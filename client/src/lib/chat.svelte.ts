@@ -253,7 +253,10 @@ export class ChatState {
 	private checkpointsToken = 0;
 	/** Bumped when the user sends something (prompt / steer / queue): the list jumps to the bottom, even if it was scrolled up. */
 	bottomRequest = $state(0);
+	/** Consumed once the completed conversation is on screen, including in an already mounted split pane. */
+	showLatestPrompt = $state(false);
 	requestBottom(): void {
+		this.showLatestPrompt = false;
 		this.bottomRequest++;
 	}
 	/** True once the first load finished. */
@@ -464,7 +467,7 @@ export class ChatState {
 		return null;
 	}
 
-	async load(options?: { firstPrompt?: boolean }): Promise<void> {
+	async load(options?: { firstPrompt?: boolean; readingDepth?: number }): Promise<void> {
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
@@ -481,7 +484,7 @@ export class ChatState {
 		// plus room for what arrived meanwhile. Cutting back to the first page made scrolled-in replies shrink and the
 		// view jump on every return, then grow again once the older page came back.
 		const loaded = this.ready && this.lastSeq >= 0 ? this.lastSeq - this.firstSeq + 1 : 0;
-		const want = Math.min(MAX_RELOAD, Math.max(FIRST_PAGE, loaded + FIRST_PAGE));
+		const want = Math.min(MAX_RELOAD, Math.max(options?.readingDepth ?? 0, loaded + FIRST_PAGE));
 		this.loading?.abort();
 		this.entriesLoad?.abort();
 		const ctl = (this.loading = new AbortController());

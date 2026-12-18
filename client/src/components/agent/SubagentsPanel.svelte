@@ -19,10 +19,11 @@
 	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
+	import { abortable } from "../../lib/abortable";
 	import { Api, errorText } from "../../lib/api";
 	import { listDetail } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
-	import { sortActiveFirst } from "../../lib/list-order";
+	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
 	import { modelRefHintOf, modelRefName, splitModelRef } from "../../lib/model-name";
@@ -59,9 +60,14 @@
 		const id = serverId;
 		const a = api;
 		const dir = cwd;
-		untrack(() => {
-			if (!a) return;
-			a.subagents(dir).then((l) => { data = { id, list: l }; loadError = ""; }).catch((e) => (loadError = errorText(e)));
+		if (!a) return;
+		return abortable((signal) => a.scoped(signal).subagents(dir), {
+			ok: (list) => {
+				tab ??= initialListScope(list.subagents);
+				data = { id, list };
+				loadError = "";
+			},
+			fail: (e) => (loadError = errorText(e)),
 		});
 	});
 
@@ -79,13 +85,15 @@
 		prompt: string;
 	};
 	let form = $state<Form | null>(null);
-	// a half-written role survives leaving the section or Settings
+	// A restored draft picks its own tab; otherwise wait for the first successful load.
 	keepDraft(() => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`, () => form, (f) => (form = f));
+
+	let tab = $state<Form["scope"] | null>(untrack(() => globalOnly ? "global" : form?.scope ?? null));
 
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: "global", description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 12, prompt: "" };
+		form = { original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 12, prompt: "" };
 	}
 	function edit(r: SubagentInfo) {
 		error = "";
@@ -132,7 +140,6 @@
 
 	const scopeText = (s: "global" | "project") => (s === "global" ? t("전역") : t("프로젝트"));
 	/** Project roles first (they win), then global ones. Both tabs always exist so the counts stay visible. */
-	let tab = $state<"project" | "global">(untrack(() => form?.scope ?? "project"));
 	const groups = $derived(
 		(globalOnly ? (["global"] as const) : (["project", "global"] as const))
 			.map((scope) => ({
@@ -246,7 +253,7 @@
 			options={groups.map((g) => ({ id: g.scope, label: `${scopeText(g.scope)} ${g.items.filter((r) => r.enabled).length}/${g.items.length}` }))}
 		/>
 		{/if}
-		{#each [globalOnly ? groups[0] : current] as g (g.scope)}
+		{#each [current] as g (g.scope)}
 			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}

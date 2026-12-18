@@ -101,10 +101,7 @@
 		lastTop = scroller.scrollTop;
 		showJump = gap() >= NEAR;
 		// Remember the reader's place for when this session comes back. Before the first restore the map still holds it.
-		if (!firstOpen && !held) {
-			if (stuck) leftAt.delete(chat.id);
-			else setMessageScroll(chat.id, scroller.scrollHeight - scroller.scrollTop);
-		}
+		remember();
 		// The older page (already fetched ahead) goes in front only while the view is at rest or has reached the top:
 		// writing scrollTop in the middle of a fling cuts its momentum and makes the view jump. A fling that reaches the
 		// top simply stops there, the page is put in front, and the reader stays on the same message.
@@ -242,10 +239,7 @@
 		setStuck(gap() < 2);
 		lastTop = scroller.scrollTop;
 		showJump = gap() >= NEAR;
-		if (!firstOpen && !held) {
-			if (stuck) leftAt.delete(chat.id);
-			else setMessageScroll(chat.id, scroller.scrollHeight - scroller.scrollTop);
-		}
+		remember();
 	}
 	$effect(() => {
 		const el = scroller;
@@ -272,6 +266,7 @@
 		cancelAnimationFrame(holdRaf);
 		hold = null;
 		setStuck(true);
+		if (!held) leftAt.delete(chat.id);
 		if (smooth) {
 			smoothing = true;
 			scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
@@ -282,35 +277,59 @@
 		pin();
 	}
 
-	/** Back to where the reader left off; the bottom if they were parked there. */
-	function restore() {
-		// The first call uses the value from before mount: scroll events during mount overwrite the map.
-		const below = firstOpen ? initialBelow : (leftAt.get(chat.id) ?? null);
-		firstOpen = false;
-		return place(below);
-	}
 	let firstOpen = true;
-	let initialBelow: number | null = untrack(() => leftAt.get(chat.id) ?? null);
-	function place(below: number | null) {
-		if (below == null) return toBottom();
-		if (!scroller) return;
-		setStuck(false);
-		showJump = true;
-		scroller.scrollTop = scroller.scrollHeight - below;
-		lastTop = scroller.scrollTop;
-		// off-screen turns settle their real height afterwards; hold the same distance from the end
-		requestAnimationFrame(() => {
-			if (!scroller || stuck) return;
-			scroller.scrollTop = scroller.scrollHeight - below;
-			lastTop = scroller.scrollTop;
-			showJump = gap() >= NEAR;
+	function remember() {
+		if (firstOpen || held || !scroller || !content || !scroller.clientHeight) return;
+		if (stuck) return void leftAt.delete(chat.id);
+		// Binary search the laid-out rows, not every message on every scroll frame.
+		const units = content.children;
+		const top = scroller.getBoundingClientRect().top;
+		let lo = 0, hi = units.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >>> 1;
+			if (units[mid]!.getBoundingClientRect().bottom <= top) lo = mid + 1;
+			else hi = mid;
+		}
+		const row = units[lo];
+		const seq = row?.getAttribute("data-seq");
+		setMessageScroll(chat.id, {
+			key: row?.getAttribute("data-row") ?? "",
+			depth: seq != null ? chat.historyTail - Number(seq) + 1 : undefined,
+			offset: row ? top - row.getBoundingClientRect().top : 0,
+			below: scroller.scrollHeight - scroller.scrollTop,
 		});
 	}
 
-	// A conversation was opened and loaded: back where it was left, or at its end.
+	function restore(completed: boolean) {
+		if (!scroller || !content || held) return;
+		firstOpen = false;
+		const saved = leftAt.get(chat.id);
+		let target: number;
+		const top = scroller.getBoundingClientRect().top;
+		if (completed) {
+			chat.showLatestPrompt = false;
+			const prompt = content.querySelectorAll<HTMLElement>("[data-prompt]");
+			const question = prompt[prompt.length - 1];
+			if (!question) return toBottom();
+			// An unusually tall prompt should still leave the start of the answer in view.
+			const rect = question.getBoundingClientRect();
+			target = scroller.scrollTop + Math.max(rect.top, rect.bottom - scroller.clientHeight / 2) - top;
+		} else if (saved) {
+			const row = content.querySelector(`[data-row="${CSS.escape(saved.key)}"]`);
+			target = row ? scroller.scrollTop + row.getBoundingClientRect().top - top + saved.offset : scroller.scrollHeight - saved.below;
+		} else return toBottom();
+		smoothing = false;
+		scroller.scrollTop = target;
+		lastTop = scroller.scrollTop;
+		setStuck(gap() < 2);
+		showJump = gap() >= NEAR;
+		remember();
+	}
+
 	$effect(() => {
-		chat.id;
-		if (chat.ready && !sk.showing) void tick().then(restore); // after a held skeleton: the list is in place only now
+		if (!chat.ready || sk.showing || held || !scroller || !content) return;
+		const completed = chat.showLatestPrompt;
+		if (firstOpen || completed) untrack(() => restore(completed));
 	});
 
 	// The user just sent something (prompt / steer / queue): go to the bottom once, even if they had scrolled up.
@@ -407,10 +426,11 @@
 			{/if}
 			{#each rows as row (row.key)}
 				{@const u = row.unit}
+				{@const seq = u.kind === "turn" ? u.items[0]?.seq : u.kind === "user" ? u.item.seq : null}
 				{@const day = heading(timestampOf(u), row.previousTs)}
 				{@const end = row.last}
 				{#if day}<div class="day" role="separator" aria-label={day}><span>{day}</span></div>{/if}
-				<div class="unit" class:live={end && chat.running}>
+				<div class="unit" data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
 					<svelte:boundary>
 						{#if u.kind === "notice"}
 							<div class="notice-row">

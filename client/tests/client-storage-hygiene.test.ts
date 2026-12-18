@@ -172,16 +172,16 @@ describe("memory-drafts blob URL cleanup & LRU cap", () => {
 
 describe("chat-scroll LRU cap", () => {
 	test("setMessageScroll bounds map size and refreshes LRU order", () => {
-		setMessageScroll("", 100);
+		setMessageScroll("", { key: "m1", offset: 0, below: 100 });
 		expect(messageScroll.size).toBe(0);
 
-		for (let i = 0; i < MAX_MESSAGE_SCROLL; i++) setMessageScroll(`s-${i}`, i);
-		setMessageScroll("s-0", 999);
-		setMessageScroll("s-new", 42);
+		for (let i = 0; i < MAX_MESSAGE_SCROLL; i++) setMessageScroll(`s-${i}`, { key: "m1", offset: 0, below: i });
+		setMessageScroll("s-0", { key: "m1", offset: 0, below: 999 });
+		setMessageScroll("s-new", { key: "m1", offset: 0, below: 42 });
 		expect(messageScroll.size).toBe(MAX_MESSAGE_SCROLL);
-		expect(messageScroll.get("s-0")).toBe(999);
+		expect(messageScroll.get("s-0")?.below).toBe(999);
 		expect(messageScroll.has("s-1")).toBe(false);
-		expect(messageScroll.get("s-new")).toBe(42);
+		expect(messageScroll.get("s-new")?.below).toBe(42);
 	});
 });
 

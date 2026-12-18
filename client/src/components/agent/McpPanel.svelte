@@ -27,6 +27,7 @@
 	import { t } from "../../lib/i18n";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
+	import { serverConfig, serverLabel } from "../../lib/mcp-server";
 	import type { McpInfo, McpServer, McpServerInfo, SkillList, SkillSource } from "../../lib/types";
 
 	/** The MCP server list and its add/edit form for one server (`api`): the dialog and the settings page both show it. */
@@ -98,11 +99,7 @@
 			busy = false;
 		}
 	}
-	const plain = (s: McpServerInfo): McpServer => {
-		const { status: _s, error: _e, tools: _t, ...rest } = s;
-		return rest;
-	};
-	const all = () => (data?.servers ?? []).map(plain);
+	const all = () => (data?.servers ?? []).map(serverConfig);
 	const toggle = (s: McpServerInfo, enabled: boolean) => save(all().map(x => (x.name === s.name ? { ...x, enabled } : x)));
 	async function removeAndClose(s: McpServerInfo) {
 		const f = form;
@@ -298,6 +295,7 @@
 		const skills = (f.skills ?? []).map((x) => x.trim()).filter(Boolean);
 		const next: McpServer = {
 			name: f.name.trim(),
+			...(old?.displayName ? { displayName: old.displayName } : {}),
 			enabled: old?.enabled ?? true,
 			transport: f.transport,
 			...(f.transport === "stdio"
@@ -326,7 +324,7 @@
 </script>
 
 {#snippet serverTitle(server: McpServerInfo)}
-	<span class="name detail-name mono">{server.name}</span>
+	<bdi class="name detail-name mono">{serverLabel(server)}</bdi>
 	{#if server.status === "error"}
 		<Badge size="sm" tone="danger">{statusText(server.status)}</Badge>
 	{:else}

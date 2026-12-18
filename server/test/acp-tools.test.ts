@@ -135,6 +135,11 @@ describe("AcpProfiles with server-installed CLIs", () => {
 });
 
 describe("model lists", () => {
+	test("Antigravity keeps only the account tier display name, never a model tier or upgrade URI", () => {
+		const read = (tier: unknown) => readCatalog({ _meta: { antigravity: { tier } } });
+		expect(read({ name: " Google AI Pro ", id: "pro", upgradeUri: "https://example.org" })).toEqual({ models: [], efforts: [], agyPlan: "Google AI Pro" });
+		for (const tier of [true, { id: "pro" }, { name: "" }, { name: "a".repeat(41) }, { name: "a\nb" }, { name: 5 }]) expect(read(tier).agyPlan).toBeUndefined();
+	});
 	test("models and efforts are read from configOptions, grouped or not, and from the older models field", () => {
 		const c = readCatalog({ configOptions: [
 			{ id: "model", category: "model", type: "select", currentValue: "default", options: [{ value: "default", name: "Default" }, { group: "g", options: [{ value: "big", name: "Big", description: "d" }, { value: "big", name: "dup" }] }] },

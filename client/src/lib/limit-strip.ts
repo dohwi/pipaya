@@ -61,6 +61,13 @@ export function piAccounts(readings: ReadonlyMap<string, AccountLimits & { provi
 	});
 }
 
+/** Server readings use lowercase identifiers; keep a source's own mixed-case branding. */
+export function planLabel(plan?: string): string {
+	const name = plan?.trim().replace(/_/g, " ") ?? "";
+	if (/^(unknown|none|n\/a)$/i.test(name)) return "";
+	return name === name.toLowerCase() ? agentLabel(name) : name;
+}
+
 /** Tiles in first-seen order (the server's profile order), the hidden ones left out. */
 export function limitTiles(accounts: LimitAccount[], hidden: readonly string[] = [], names: ReadonlyMap<string, string> = new Map()): LimitTile[] {
 	const tiles = new Map<string, LimitTile>();
@@ -285,9 +292,11 @@ export function parseExtensionLimits(owner: string, raw: unknown): LimitAccount[
 		}
 		const status = o.status === "auth" || o.status === "error" || o.status === "unavailable" ? o.status : windows.length ? "ok" : "unavailable";
 		const checked = finite(o.checkedAt);
+		const plan = text(o.plan, 40);
 		out.push({
 			key: `ext:${owner}\0${id}`,
 			name: text(o.name, 80) ?? id,
+			...(plan ? { plan } : {}),
 			// its own tile, never a CLI's: an extension naming its provider "codex" must not add to the app's own reading
 			tile: `ext:${owner}\0${provider}`,
 			provider,

@@ -279,9 +279,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	};
 	const acpLogins = new AcpLogins((id, status) => {
 		sessions.clearAcpStandby(id);
-		acpProfiles.forgetStatus(id);
-		acpQuotas.forget(id);
 		if (status === "done") {
+			if (acpProfiles.get(id)?.agent === "agy") acpProfiles.catalogs.delete(id); // the new login may have a different tier
+			acpProfiles.forgetStatus(id);
+			acpQuotas.forget(id);
 			acpProfiles.clearFault(id);
 			acpProfiles.settle(id);
 			acpFailover.clear(id); // signed in anew: maybe another account, with its own limit

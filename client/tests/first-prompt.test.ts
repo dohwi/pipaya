@@ -299,6 +299,56 @@ test("a declined standby gets one early retry, not a hot loop on a full pool", a
 	} finally { clock.mockRestore(); }
 });
 
+test("slow create replies keep the new row without stealing focus from later navigation or a newer launch", async () => {
+	for (const navigate of [false, true]) {
+		const { ctx, api } = setup();
+		Object.defineProperty(ctx, "links", { value: { test: ctx.link } });
+		Object.assign(ctx.link!.data, { sessions: ctx.sessions });
+		const slow = gate<Session>();
+		const choice = { provider: "p", model: "m", thinkingLevel: "medium" as const };
+		api.createSession = () => slow.promise;
+		const first = ctx.startChat(choice);
+		if (navigate) ctx.activeId = "other";
+		else {
+			api.createSession = async () => ({ ...choice, id: "other" } as Session);
+			await ctx.startChat(choice);
+		}
+		const row = { ...choice, id: "slow" } as Session;
+		ctx.sessions.push(row); // SSE landed before the HTTP reply
+		slow.resolve(row);
+		await first;
+		expect(ctx.activeId).toBe("other");
+		expect(ctx.sessions.filter(s => s.id === row.id)).toHaveLength(1);
+	}
+});
+
+test("a queued launch posts before the settings handoff and never restores the old conversation over it", async () => {
+	const { ctx, api } = setup();
+	const handoff = gate<void>();
+	const calls: string[] = [];
+	const link = ctx.link!;
+	Object.assign(link, { data: { sessions: [] }, loaded: true, online: true,
+		models: [{ provider: "p", id: "m", configured: true }], launchChoices: [{ ref: { provider: "p" }, cli: false }],
+	});
+	const state = ctx as any;
+	Object.defineProperty(state, "links", { value: { test: link } });
+	Object.assign(state, {
+		attachToken: 0, idleExtensions: { settled: handoff.promise },
+		pendingChat: { cwd: "project" }, activeId: "old", refreshServerExtensions: () => {}, syncLocales: () => {},
+		ensureDraftModel: () => {}, startSettingsSync: () => { calls.push("settings"); state.attachToken++; },
+		shows: () => true, openSession: async (id: string) => { calls.push(id); state.activeId = id; },
+	});
+	api.createSession = async ({ cwd }: { cwd?: string } = {}) => { calls.push(`create:${cwd}`); return { id: "new", provider: "p", model: "m" } as Session; };
+	const attaching = state.attach(link);
+	expect(calls).toEqual(["create:project"]);
+	expect(state.pendingChat).toBeNull();
+	await Bun.sleep(0);
+	expect(ctx.activeId).toBe("new");
+	handoff.resolve();
+	await attaching;
+	expect(calls).toEqual(["create:project", "new", "settings"]);
+});
+
 test("a new chat starts during a profile refresh if the selected CLI account is already available", async () => {
 	const { ctx, api } = setup();
 	const choice = { provider: "acp-agy", model: "agy1" };

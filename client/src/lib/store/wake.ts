@@ -1,4 +1,4 @@
-/** Away longer than this and a mobile OS may have killed the streams: coming back forces a full resync. */
+/** After a long absence, replace stale handshakes and legacy streams that cannot verify liveness. */
 export const LONG_AWAY_MS = 30_000;
 
 /** Minimum interval between burst wake triggers (visibilitychange + focus + pageshow). */
@@ -12,21 +12,22 @@ const WAKE_DEBOUNCE_MS = 2_000;
  * visibilitychange, so focus/pageshow wake too while `wake` merges bursts.
  */
 export function watchWake(
-  onResync: (force: boolean, networkRestored: boolean) => void,
+  onResync: (longAway: boolean, networkRestored: boolean) => void,
   now: () => number = () => Date.now(),
 ): () => void {
-  let wokeAt = 0;
-  let onlineAt = 0;
-  let leftAt = 0;
+  let wokeAt = -Infinity;
+  let onlineAt = -Infinity;
+  let leftAt: number | undefined;
   const left = () => {
-    if (!leftAt) leftAt = now();
+    leftAt ??= now();
   };
   const wake = () => {
     const t = now();
-    if (t - wokeAt < WAKE_DEBOUNCE_MS) return;
+    // Merge several signals for one return, never two actual trips to the background.
+    if (leftAt === undefined && t - wokeAt < WAKE_DEBOUNCE_MS) return;
+    const away = leftAt === undefined ? Number.POSITIVE_INFINITY : t - leftAt;
+    leftAt = undefined;
     wokeAt = t;
-    const away = leftAt ? t - leftAt : Number.POSITIVE_INFINITY;
-    leftAt = 0;
     onResync(away >= LONG_AWAY_MS, false);
   };
   const onVisibility = () => {
@@ -36,7 +37,8 @@ export function watchWake(
   const onOnline = () => {
     const t = now();
     if (t - onlineAt < WAKE_DEBOUNCE_MS) return;
-    onlineAt = t;
+    onlineAt = wokeAt = t;
+    leftAt = undefined;
     onResync(true, true);
   };
   window.addEventListener("blur", left);

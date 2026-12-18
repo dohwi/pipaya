@@ -255,6 +255,8 @@ describe("set up from the apps", () => {
 				const claims = Buffer.from(JSON.stringify({ iss: "https://accounts.google.com", email_verified: true, email: "DohwiHappy+tag@" + domain })).toString("base64url");
 				mkdirSync(".gemini/antigravity-cli", { recursive: true });
 				writeFileSync(".gemini/antigravity-cli/antigravity-oauth-token", JSON.stringify({ id_token: "fixture." + claims + ".fixture" }));
+			} else if (process.argv.includes("usage")) {
+				console.log(JSON.stringify({ command: { data: { groups: [{ buckets: [{ id: "week", remaining_fraction: 1 }] }] } } }));
 			} else await import(${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))});
 		`);
 		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(accountScript)} "$@"\n`, { mode: 0o755 });
@@ -276,6 +278,15 @@ describe("set up from the apps", () => {
 				expect(login.status).toBe("done");
 				expect(login.accountAlias).toBeUndefined();
 			}
+			const catalogs = (app.sessions as any).acp.profiles.catalogs;
+			for (let i = 0; i < 200 && catalogs.probing("agy-1"); i++) await Bun.sleep(15);
+			const options = { models: [], efforts: [] };
+			catalogs.set("agy-1", { ...options, agyPlan: "Google AI Pro" }, true);
+			catalogs.set("agy-1", options);
+			const usage = async () => (await api("GET", "/acp/usage?id=agy-1")).json.quotas[0];
+			expect(await usage()).toMatchObject({ status: "ok", plan: "Google AI Pro" });
+			catalogs.set("agy-1", options, true);
+			expect((await usage()).plan).toBeUndefined();
 			for (const [index, profile] of (await list()).entries()) {
 				const id = `agy-${index + 1}`;
 				expect(profile).toMatchObject({ id, accountAlias: "agy-dohwihappy", publicLabel: "Same name", model: `acp-agy/${id}`, configDir: join(dir, "acp-profiles", id) });

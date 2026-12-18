@@ -65,6 +65,7 @@ function plan(messages: any[]): Plan {
 		const name = call?.function?.name ?? last.name ?? "tool";
 		return { text: `Tool ${name} finished:\n${input.slice(0, 500)}` };
 	}
+	if (input === "!long") return { text: Array.from({ length: 100 }, (_, i) => `Paragraph ${i + 1}`).join("\n\n") };
 	// "!drop ..." only asks the fixture to cut the stream; the reply itself is a plain echo.
 	if (input.startsWith("!drop")) return { text: `Echo: ${input.replace(/^!drop\s*/, "")}` };
 	if (last?.role === "user" && input.startsWith("!cut")) return { text: `Echo: ${input.replace(/^!cut\s*/, "")}`, cut: true };

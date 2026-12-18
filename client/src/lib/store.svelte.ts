@@ -121,7 +121,7 @@ import type { CliFault, SettingsProblem } from "./settings-problems";
 import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
-import { forgetMessageScroll } from "./chat-scroll";
+import { forgetMessageScroll, messageScroll } from "./chat-scroll";
 import { forgetGraphPin, forgetServerGraphPins, transferGraphPin } from "./graph-pins";
 import { buildClearedSessionInput } from "./store/clear-session";
 import { revokeServerIconImages } from "./model-icon-image";
@@ -1324,7 +1324,7 @@ class AppStore {
       language = getLang();
       extensions.emit({ type: "language_changed", sessionId: null, at: Date.now() });
     });
-    const stopWake = watchWake((force, networkRestored) => this.resyncLinks(force, networkRestored));
+    const stopWake = watchWake((longAway, networkRestored) => this.resyncLinks(longAway, networkRestored));
     const saved = read<string | null>(K.currentServer, null);
     const first = this.servers.find((s) => s.id === saved) ?? this.servers[0];
     this.syncLinks(); // every saved server goes live at once; `first` is only the one in view
@@ -1605,6 +1605,7 @@ class AppStore {
     if (this.serverId && this.serverId !== id) this.rememberPrevious();
     // Clear any deferred new-chat/terminal requested for a previous server that never finished connecting.
     this.pendingTerminal = pending?.terminal ?? null;
+    this.chatLaunch = undefined;
     this.pendingChat = pending?.chat ?? null;
     this.syncLinks();
     this.attachToken++;
@@ -1656,6 +1657,7 @@ class AppStore {
   }
 
   private closeServer() {
+    this.chatLaunch = undefined;
     this.attachToken++;
     this.pendingChat = null;
     this.pendingTerminal = null;
@@ -1716,17 +1718,16 @@ class AppStore {
 
   /** A new chat to start as soon as the server being switched to is connected */
   private pendingChat: { cwd?: string } | null = null;
+  /** Only the latest navigation may take focus when a slow create finally returns. */
+  private chatLaunch?: symbol;
 
   private get activeKey(): string {
     return `${K.active}.${this.serverId}`;
   }
 
-  /**
-   * The window came back. `force` reopens every stream outright (a long absence: the socket is probably gone); otherwise
-   * a link that still says "online" is only pinged and reopens its stream when the ping fails. Neither reloads anything.
-   */
-  private resyncLinks(force: boolean, networkRestored: boolean) {
-    for (const l of Object.values(this.links)) void l.resume(force, networkRestored);
+  /** Verify each existing stream independently. A route change needs a fresh connection. */
+  private resyncLinks(longAway: boolean, networkRestored: boolean) {
+    for (const l of Object.values(this.links)) void l.resume(longAway, networkRestored);
   }
 
   /** Keep a server's scheduled tasks and goals live (all saved servers, not only the open one). */
@@ -1809,6 +1810,13 @@ class AppStore {
     if (link.id !== this.serverId) return;
     const token = ++this.attachToken;
     const api = link.api;
+    // Launch is independent of extension settings. Claim it once, ahead of background reads;
+    // neither a previous transcript nor the bounded settings handoff should delay POST /sessions.
+    const launch = this.pendingChat;
+    if (launch) {
+      this.pendingChat = null;
+      void this.startChat(undefined, launch);
+    }
     void this.refreshServerExtensions(undefined, { skipTools: !warm });
     void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
     this.ensureDraftModel();
@@ -1825,20 +1833,17 @@ class AppStore {
     const want = this.activeId ?? read<string | null>(this.activeKey, null);
     const had = Object.keys(this.chats);
     // Restoring what was open is not the user opening something: the tree stays as they folded it.
-    if (warm) {
-      if (want && !this.chats[want] && this.shows(want)) await this.openSession(want, false, false);
-    } else if (want && this.shows(want)) await this.openSession(want, true, false);
-    else if (this.activeId) this.newChat();
+    if (!launch) {
+      if (warm) {
+        if (want && !this.chats[want] && this.shows(want)) await this.openSession(want, false, false);
+      } else if (want && this.shows(want)) await this.openSession(want, true, false);
+      else if (this.activeId) this.newChat();
+    }
     if (token !== this.attachToken) return;
     if (this.pendingTerminal !== null) {
       const dir = this.pendingTerminal;
       this.pendingTerminal = null;
       void this.openTerminal(dir);
-    }
-    if (this.pendingChat) {
-      const pending = this.pendingChat;
-      this.pendingChat = null;
-      void this.startChat(undefined, pending);
     }
     // Panes of the open group missed events while we were away. A warm reconnect replayed them, so only the two things a
     // replay cannot carry are read (a run that started or ended, a reply that streamed); a cold one reloads them.
@@ -2754,6 +2759,7 @@ class AppStore {
   /* ---------- navigation ---------- */
 
   newChat() {
+    this.chatLaunch = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
     this.ui.closeChatPeek();
@@ -2837,10 +2843,13 @@ class AppStore {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
+    const launch = this.chatLaunch = Symbol();
+    const focus = this.activeId;
+    const current = () => this.link === link && this.activeId === focus && this.chatLaunch === launch;
     this.preparingChat = undefined;
     if (!selection && this.waitingForLaunch(link)) {
       await link.waitForLaunchProfiles();
-      if (this.link !== link) return;
+      if (!current()) return;
     }
     const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
     if (!d?.model) return this.newChat();
@@ -2854,9 +2863,10 @@ class AppStore {
         ...(selection?.accountPinned ? { accountPinned: true } : {}),
       });
       if (this.links[sid] !== link) return;
-      this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
-      if (this.serverId === sid) await this.openSession(s.id, true, true, { created: true });
+      if (!current()) return;
+      this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
+      await this.openSession(s.id, true, true, { created: true });
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
@@ -2975,6 +2985,8 @@ class AppStore {
    */
   async openSession(id: string, force = false, reveal = true, options?: { created: boolean }) {
     if (!this.api) return;
+    const completed = this.unread[id] && activityOf(this, id) === "done";
+    if (reveal || this.activeId !== id) this.chatLaunch = undefined;
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
@@ -3006,7 +3018,10 @@ class AppStore {
     // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
     if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
     else this.warmChat(id);
-    await this.ensureChat(id, force, options?.created);
+    const loading = this.ensureChat(id, force, options?.created);
+    const chat = this.chats[id];
+    if (completed && chat) chat.showLatestPrompt = true;
+    await loading;
   }
 
   /** Asks the server for each CLI chat at most every 20s; keyed by server so two servers' ids never share a wait. */
@@ -3079,7 +3094,7 @@ class AppStore {
     shown?.dispose();
     const chat = new ChatState(id, api, (c, kind) => this.syncChatStatus(link, c, kind));
     this.chats = { ...this.chats, [id]: chat };
-    await chat.load(created ? { firstPrompt: true } : undefined);
+    await chat.load(created ? { firstPrompt: true } : { readingDepth: messageScroll.get(id)?.depth });
     if (this.chats[id] !== chat) return;
     if (chat.notFound) {
       chat.dispose();

@@ -351,6 +351,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(find).to_have_count(0)
             expect(composer()).to_be_focused()
 
+        def b_scope_tabs():
+            # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
+            role = {"name": "reviewer", "scope": "global", "enabled": True, "tools": ["read"], "maxTurns": 12, "overridden": False}
+            tpl = {"name": "review", "scope": "global", "path": "/demo/review.md", "body": "Review", "overridden": False}
+            roles, templates = [role], [tpl]
+            role_url, tpl_url = api_base + "/configuration/subagents?*", api_base + "/templates?*"
+            page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
+            page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
+            page.reload()
+            for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
+                page.get_by_role("button", name=f"{name} 1개", exact=True).click()
+                dialog = page.get_by_role("dialog", name=name, exact=True)
+                tabs = dialog.get_by_role("tablist", name="적용 범위")
+                expect(tabs.get_by_role("tab", selected=True)).to_contain_text("전역")
+                tabs.get_by_role("tab", name=re.compile("^프로젝트")).click()
+                items.append({**items[0], "name": "second"})
+                dialog.get_by_role("button", name="새로고침").click()
+                expect(tabs.get_by_role("tab", name=re.compile("^전역 2"))).to_be_visible()
+                expect(tabs.get_by_role("tab", selected=True)).to_contain_text("프로젝트 0")
+                dialog.get_by_role("button", name=f"{name} 추가").click()
+                expect(dialog.get_by_role("button", name="프로젝트", exact=True)).to_have_attribute("aria-pressed", "true")
+                dialog.get_by_role("button", name="취소", exact=True).click()
+                page.keyboard.press("Escape")
+                expect(dialog).to_have_count(0)
+                page.unroute(endpoint)
+
         def b_picker_shortcuts():
             original = page.evaluate("localStorage.getItem('pipaya.keys')")
             page.evaluate("v => localStorage.setItem('pipaya.keys', JSON.stringify({...JSON.parse(v), findChat:'Mod+ArrowUp', modelPicker:'Mod+ArrowDown'}))", original)
@@ -804,6 +830,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="중지")).to_have_count(0)
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_visible()
 
+        def reading_position():
+            other = page.locator('[role="tab"][data-tab][aria-selected="true"]').get_attribute("data-tab")
+            sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Reading"})["id"]
+            tab = page.locator(f'[data-tab="{sid}"]')
+            view = page.locator(f'[data-pane="{sid}"] [data-part="messages"]')
+            for text in ("previous", "!long"):
+                api.call("POST", f"/sessions/{sid}/messages", {"text": text, "mode": "prompt"})
+                expect(tab).to_have_attribute("title", re.compile("작업 완료"))
+                tab.click()
+                expect(view.get_by_text("Paragraph 1" if text == "!long" else "Echo: previous", exact=True)).to_be_in_viewport()
+                if text == "previous":
+                    page.locator(f'[data-tab="{other}"]').click()
+            question = view.locator('[data-part="message.user.bubble"]').last
+            inset = question.bounding_box()["y"] - view.bounding_box()["y"]
+            assert 0 <= inset <= 16, inset
+            view.evaluate("e => e.scrollTop += 430")
+            expect(view.get_by_text("Paragraph 1", exact=True)).not_to_be_in_viewport()
+            offset = view.evaluate("e => e.scrollTop")
+            page.locator(f'[data-tab="{other}"]').click()
+            expect(view).to_be_hidden()
+            tab.click()
+            expect(view).to_be_visible()
+            assert abs(view.evaluate("e => e.scrollTop") - offset) <= 1
+
         def goal_history():
             # A goal on an empty session starts the transcript with an automatic prompt, not a user bubble.
             sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Goal history"})["id"]
@@ -1176,6 +1226,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("a. first screen -> connect", a_first_screen)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
+            step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
@@ -1186,6 +1237,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
+            step("d1. completed turn and reading position", reading_position)
             step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)

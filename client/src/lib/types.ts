@@ -317,6 +317,7 @@ export interface SkillCreateResult {
 }
 
 export interface McpServer {
+	displayName?: string;
 	name: string;
 	enabled: boolean;
 	transport: "stdio" | "http";
@@ -334,6 +335,7 @@ export interface McpServer {
 }
 
 export interface McpServerInfo extends McpServer {
+	serverTitle?: string;
 	status: "off" | "connecting" | "ready" | "error";
 	error?: string;
 	tools: { name: string; tool: string; description: string }[];

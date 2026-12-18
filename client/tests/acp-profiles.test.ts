@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACP_COMPACT, ProfileLoadOrder, compactPercentOf, groupProfilesByAgent, nextProfile, percentToCompact, planLabel, profileInput, swapProfileInAgent, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
+import { ACP_COMPACT, ProfileLoadOrder, profileLogin, compactPercentOf, groupProfilesByAgent, nextProfile, percentToCompact, planLabel, profileInput, swapProfileInAgent, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
 import type { AcpProfile } from "../src/lib/types";
 
 describe("new agent CLI account", () => {
@@ -142,4 +142,25 @@ describe("unified agent grouping and per-CLI ordering", () => {
 		expect(order.acceptRead(read2)).toBe(false);
 		expect(order.acceptRead(read3)).toBe(true);
 	});
+});
+
+test("CLI login: distinguish first login, stale local evidence, explicit refusals and quota limits", () => {
+	const p = { agent: "agy", setup: { loggedIn: true }, models: { list: [], fetchedAt: null } } as unknown as AcpProfile;
+	expect(profileLogin(p)).toBe("local");
+	expect(profileLogin(p, "error")).toBe("local");
+	expect(profileLogin(p, "ok")).toBe("ready");
+	expect(profileLogin(p, "auth")).toBe("again");
+	p.spent = { reason: "auth", until: 1 };
+	expect(profileLogin(p, "ok")).toBe("again");
+	p.spent.reason = "limit";
+	expect(profileLogin(p)).not.toBe("again");
+	delete p.spent;
+	p.setup.loggedIn = null;
+	expect(profileLogin(p)).toBe("unknown");
+	p.setup.loggedIn = false;
+	expect(profileLogin(p)).toBe("first");
+	p.models.fetchedAt = 1;
+	expect(profileLogin(p, "ok")).toBe("again");
+	p.setup.pending = true;
+	expect(profileLogin(p)).toBe("first");
 });

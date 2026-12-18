@@ -1,4 +1,18 @@
+import type { AccountLimits } from "./account-limits";
 import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "./types";
+
+/** Account hints and cached models prove past use, never that a session is still valid. */
+export function profileLogin(p: AcpProfile, usage?: AccountLimits["status"]) {
+	if (p.spent?.reason === "auth") return "again";
+	if (p.setup.pending && !p.setup.loggedIn) return "first";
+	if (usage === "auth") return "again";
+	if (p.setup.loggedIn === false) {
+		return p.account || p.models.fetchedAt != null || p.models.list.length ? "again" : "first";
+	}
+	if (usage === "ok") return "ready";
+	if (p.setup.loggedIn === null) return "unknown";
+	return p.agent === "agy" ? "local" : "ready";
+}
 
 export type AcpAgentInfo = AcpProfilesInfo["agents"][number];
 export interface AcpAgentGroup {

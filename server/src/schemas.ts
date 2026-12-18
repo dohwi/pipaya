@@ -566,6 +566,7 @@ export const StreamQuery = Type.Object({
 	types: Type.Optional(Type.String({ description: "Comma-separated event types to receive" })),
 	token: Type.Optional(Type.String({ description: "Auth token, for EventSource which cannot set headers" })),
 	ping: Type.Optional(Type.String({ description: "Set to '1' to receive named SSE 'ping' heartbeat events instead of comments" })),
+	probe: Type.Optional(Type.String({ description: "With ping=1 on /events, set to '1' to request stream_id and enable POST /events/probe" })),
 });
 export const HistoryQuery = Type.Object({
 	sessionId: Type.Optional(Type.String()),

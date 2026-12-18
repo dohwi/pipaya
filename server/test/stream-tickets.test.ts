@@ -121,6 +121,39 @@ describe("stream tickets over HTTP", () => {
 		expect((await app.server.inject({ method: "DELETE", url: `/devices/tokens/${id}`, headers: admin })).statusCode).toBe(200);
 		expect(await open(`ticket=${pending}`)).toBe(401);
 	});
+	test("a wake probe echoes only on the original device's live stream and expires on disconnect", async () => {
+		const phone = await pair();
+		const ctrl = new AbortController();
+		const r = await fetch(`${base}/events?ping=1&probe=1&ticket=${await ticketFor(phone)}`, { signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(3000)]) });
+		const reader = r.body!.getReader();
+		const decoder = new TextDecoder();
+		let frames = "";
+		const read = async (name: string) => {
+			const pattern = new RegExp(`event: ${name}\\ndata: ([^\\n]+)\\n\\n`);
+			while (!pattern.test(frames)) {
+				const { done, value } = await reader.read();
+				if (done) throw new Error("stream ended");
+				frames += decoder.decode(value, { stream: true });
+			}
+			return frames.match(pattern)![1]!;
+		};
+		const stream = await read("stream_id");
+		const probe = (token: string | null, nonce = "back") => post("/events/probe", token, { stream, nonce });
+		try {
+			expect((await probe(null)).status).toBe(401);
+			expect((await probe(phone, "not\na-frame")).status).toBe(400);
+			expect((await probe(TOKEN, "other")).json.sent).toBe(false);
+			expect((await probe(await pair(), "other")).json.sent).toBe(false);
+			expect((await probe(phone)).json.sent).toBe(true);
+			expect(await read("pong")).toBe("back");
+			expect(frames).not.toContain("id: ");
+		} finally { ctrl.abort(); }
+		for (let i = 0; i < 30; i++) {
+			await Bun.sleep(10);
+			if (!(await probe(phone)).json.sent) return;
+		}
+		throw new Error("disconnected stream still registered");
+	});
 	test("a terminal socket accepts a ticket", async () => {
 		// A plain POSIX shell from the server's own list keeps the user's rc files out of the test.
 		const shells = ((await (await fetch(`${base}/terminals/info`, { headers: { authorization: `Bearer ${TOKEN}` } })).json()) as any).shells as { name: string; path: string }[];
