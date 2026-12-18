@@ -197,7 +197,8 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				const v = profiles.view(p, undefined, showAccount);
 				// a CLI's error text can name the account: only the owner's apps see it
 				const { error, ...rest } = q;
-				return { ...rest, ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label };
+				const plan = p.agent === "agy" && q.status === "ok" ? profiles.catalogs.get(p.id)?.agyPlan : undefined;
+				return { ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label };
 			}));
 			return { quotas: list };
 		},
