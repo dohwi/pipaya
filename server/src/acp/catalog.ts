@@ -19,6 +19,8 @@ export interface AcpModelCaps { efforts: AcpModelOption[]; fast: boolean }
 /** The CLI's speed switch (`fast` / `fast-mode`, category `speed`): a boolean option, or an `on`/`off` select. */
 export interface AcpFastOption { id: string; boolean: boolean }
 export interface AcpCatalog {
+	/** Account tier from Antigravity session metadata, not a model's speed tier. */
+	agyPlan?: string;
 	fetchedAt: number;
 	/** The CLI's own config option that picks the model (`model` for most), or "set_model" for the older field. */
 	modelOption?: string;
@@ -41,6 +43,9 @@ export interface AcpCatalog {
 /** Reads models and efforts out of a `session/new` (or `session/load`) result. */
 export function readCatalog(res: Wire): Omit<AcpCatalog, "fetchedAt"> {
 	const out: Omit<AcpCatalog, "fetchedAt"> = { models: [], efforts: [] };
+	// agy usage reports buckets only. Never retain the rest of the tier (notably the upgrade URI).
+	const name = res?._meta?.antigravity?.tier?.name;
+	if (typeof name === "string" && /^[\p{L}\p{N}][\p{L}\p{N} .+()_-]{0,39}$/u.test(name.trim())) out.agyPlan = name.trim();
 	const options: Wire[] = Array.isArray(res?.configOptions) ? res.configOptions : [];
 	const select = (o: Wire) => o?.type === "select" && typeof o.id === "string" && Array.isArray(o.options);
 	const values = (o: Wire): AcpModelOption[] => flat(o.options)
@@ -150,7 +155,8 @@ export class AcpCatalogs {
 		const now = Date.now();
 		const before = this.get(profileId);
 		const perModel = mergePerModel(before, catalog);
-		const full = { ...catalog, ...(perModel ? { perModel } : {}), defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
+		// Config-only updates don't repeat session metadata; a fresh session replaces it even if absent.
+		const full = { ...(previous?.agyPlan ? { agyPlan: previous.agyPlan } : {}), ...catalog, ...(perModel ? { perModel } : {}), defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
 		return full;
 	}
