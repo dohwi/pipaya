@@ -251,6 +251,8 @@ export interface ExtensionSDK {
       id: string;
       provider: string;
       name?: string;
+      /** Subscription name shown beside the account (up to 40 characters). */
+      plan?: string;
       status?: "ok" | "unavailable" | "auth" | "error";
       checkedAt?: number;
       inUse?: boolean;

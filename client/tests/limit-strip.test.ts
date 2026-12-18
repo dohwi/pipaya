@@ -7,7 +7,7 @@ const store = new Map<string, string>();
 	removeItem: (k: string) => void store.delete(k),
 };
 
-const { accountTiles, activeAccounts, familyLabel, inUseAccounts, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
+const { accountTiles, activeAccounts, familyLabel, inUseAccounts, parseExtensionLimits, parseLimitAlertAt, parseLimitStripMode, planLabel, limitAlerts, limitTiles, rememberView, sanitizeViewMemory, tileIds, viewMemory } = await import("../src/lib/limit-strip");
 type LimitAccount = import("../src/lib/limit-strip").LimitAccount;
 
 const acct = (tile: string, profileId: string, used: number[], extra: Partial<LimitAccount> = {}): LimitAccount => ({
@@ -226,4 +226,12 @@ test("extension amounts: kept when sound, upper-cased; a bad one is dropped, nev
 	] }]);
 	expect(a!.windows.map((w) => [w.label, w.amount])).toEqual([["Monthly", { used: 18.75, limit: 150, currency: "USD" }], ["API monthly", undefined]]);
 	expect("amount" in a!.windows[1]!).toBe(false);
+});
+
+test("plan names are optional, bounded for extensions and preserve branding", () => {
+	const plans = ["  pro_200 ", "AI Ultra", " ", 42, "x".repeat(80)];
+	const accounts = parseExtensionLimits("example.relay", plans.map((plan, i) => ({ id: String(i), provider: "P", plan })));
+	expect(accounts.map((a) => planLabel(a.plan))).toEqual(["Pro 200", "AI Ultra", "", "", "X" + "x".repeat(39)]);
+	expect(planLabel("unknown")).toBe("");
+	expect(planLabel("max")).toBe("Max");
 });
