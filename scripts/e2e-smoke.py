@@ -351,6 +351,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(find).to_have_count(0)
             expect(composer()).to_be_focused()
 
+        def b_scope_tabs():
+            # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
+            role = {"name": "reviewer", "scope": "global", "enabled": True, "tools": ["read"], "maxTurns": 12, "overridden": False}
+            tpl = {"name": "review", "scope": "global", "path": "/demo/review.md", "body": "Review", "overridden": False}
+            roles, templates = [role], [tpl]
+            role_url, tpl_url = api_base + "/configuration/subagents?*", api_base + "/templates?*"
+            page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
+            page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
+            page.reload()
+            for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
+                page.get_by_role("button", name=f"{name} 1개", exact=True).click()
+                dialog = page.get_by_role("dialog", name=name, exact=True)
+                tabs = dialog.get_by_role("tablist", name="적용 범위")
+                expect(tabs.get_by_role("tab", selected=True)).to_contain_text("전역")
+                tabs.get_by_role("tab", name=re.compile("^프로젝트")).click()
+                items.append({**items[0], "name": "second"})
+                dialog.get_by_role("button", name="새로고침").click()
+                expect(tabs.get_by_role("tab", name=re.compile("^전역 2"))).to_be_visible()
+                expect(tabs.get_by_role("tab", selected=True)).to_contain_text("프로젝트 0")
+                dialog.get_by_role("button", name=f"{name} 추가").click()
+                expect(dialog.get_by_role("button", name="프로젝트", exact=True)).to_have_attribute("aria-pressed", "true")
+                dialog.get_by_role("button", name="취소", exact=True).click()
+                page.keyboard.press("Escape")
+                expect(dialog).to_have_count(0)
+                page.unroute(endpoint)
+
         def b_picker_shortcuts():
             original = page.evaluate("localStorage.getItem('pipaya.keys')")
             page.evaluate("v => localStorage.setItem('pipaya.keys', JSON.stringify({...JSON.parse(v), findChat:'Mod+ArrowUp', modelPicker:'Mod+ArrowDown'}))", original)
@@ -1200,6 +1226,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("a. first screen -> connect", a_first_screen)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
+            step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)

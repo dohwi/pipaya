@@ -1,5 +1,22 @@
 import { describe, expect, test } from "bun:test";
-import { sortActiveFirst } from "../src/lib/list-order";
+import { initialListScope, sortActiveFirst } from "../src/lib/list-order";
+
+describe("initialListScope", () => {
+	const project = { scope: "project", enabled: false } as const;
+	const global = { scope: "global", enabled: true } as const;
+
+	test("prefers project when empty or when any project row exists, even if disabled", () => {
+		expect(initialListScope([])).toBe("project");
+		expect(initialListScope([project])).toBe("project");
+		expect(initialListScope([global, project])).toBe("project");
+	});
+
+	test("opens global when it alone has rows, regardless of status", () => {
+		const inactive = { ...global, enabled: false, overridden: true };
+		expect(initialListScope([global])).toBe("global");
+		expect(initialListScope([inactive])).toBe("global");
+	});
+});
 
 describe("sortActiveFirst", () => {
 	test("handles empty and single-item lists without mutating the input", () => {
