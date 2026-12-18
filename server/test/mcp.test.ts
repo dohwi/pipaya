@@ -39,12 +39,13 @@ describe("MCP servers", () => {
 			expect((await api("PUT", "/mcp", { servers: [{ name: "w", enabled: true, transport: "http", url: "ftp://x" }] })).status).toBe(400);
 			expect((await api("PUT", "/mcp", { servers: [echo, echo] })).status).toBe(400);
 
-			const saved = await api("PUT", "/mcp", { servers: [echo] });
+			const saved = await api("PUT", "/mcp", { servers: [{ ...echo, args: [SERVER, "  My\u202eEcho\nServer  "] }] });
 			expect(saved.status).toBe(200);
 			expect(saved.json.servers[0].env).toEqual({ PREFIX: MASK });
 
 			const ready = await until(async () => (await api("GET", "/mcp")).json, (j) => j.ready === 1);
 			expect(ready).toMatchObject({ ready: 1, tools: 1 });
+			expect(ready.servers[0]).toMatchObject({ name: "echo", serverTitle: "My Echo Server" });
 			expect(ready.servers[0].tools[0]).toMatchObject({ name: "mcp_echo_echo", tool: "echo" });
 
 			// The tool reaches sessions and runs.
@@ -59,15 +60,23 @@ describe("MCP servers", () => {
 			const again = (app.sessions as any).toolDefs().mcp_echo_echo.create("/", [], {});
 			expect((await again.execute("c2", { text: "x" }, undefined)).content[0].text).toBe("hi:x");
 
+			// An advertised title echoing even a short environment secret falls back to serverInfo.name.
+			await api("PUT", "/mcp", { servers: [{ ...echo, args: [SERVER, "prefix hi:"] }] });
+			const masked = await until(async () => (await api("GET", "/mcp")).json, (j) => j.ready === 1);
+			expect(masked.servers[0].serverTitle).toBe("echo");
+
 			// A server that cannot start shows an error and no tools.
 			const broken = await api("PUT", "/mcp", { servers: [{ ...echo, command: "/no/such/program" }] });
 			expect(broken.status).toBe(200);
 			const failed = await until(async () => (await api("GET", "/mcp")).json, (j) => j.servers[0].status === "error");
 			expect(failed).toMatchObject({ ready: 0, tools: 0 });
+			expect(failed.servers[0].serverTitle).toBeUndefined();
 			expect(failed.servers[0].error).toBeTruthy();
 
 			// Switched off: no connection, no tools.
-			const off = await api("PUT", "/mcp", { servers: [{ ...echo, enabled: false }] });
+			const off = await api("PUT", "/mcp", { servers: [{ ...echo, enabled: false, serverTitle: "stale" }] });
+			expect(off.status).toBe(200);
+			expect(off.json.servers[0].serverTitle).toBeUndefined();
 			expect(off.json).toMatchObject({ ready: 0, tools: 0 });
 			expect(off.json.servers[0].status).toBe("off");
 			expect((app.sessions as any).toolDefs().mcp_echo_echo).toBeUndefined();
@@ -146,6 +155,7 @@ describe("MCP over HTTP", () => {
 
 			await api("PUT", "/mcp", { servers: [srv("secret")] });
 			const ok = await until(async () => (await api("GET", "/mcp")).json, (j) => j.ready === 1);
+			expect(ok.servers[0]).toMatchObject({ name: "remote", serverTitle: "shout" });
 			expect(ok.servers[0].tools[0]).toMatchObject({ name: "mcp_remote_shout", tool: "shout" });
 			const tool = (app.sessions as any).toolDefs().mcp_remote_shout.create("/", [], {});
 			expect((await tool.execute("c", { text: "hello" }, undefined)).content[0].text).toBe("HELLO");
@@ -556,6 +566,8 @@ describe("MCP stdio tool cache & lazy startup", () => {
 			await mgr2.waitInitial();
 			expect(readPids(startLog)).toHaveLength(1);
 
+			expect(mgr2.info().servers[0]?.serverTitle).toBeUndefined();
+			const beforeConnect = mgr2.catalogRevision;
 			const tool = mgr2.toolDefs().mcp_echo_echo!.create("/", [], {});
 
 			// Pre-aborted signal must not trigger lazy startup.
@@ -574,6 +586,12 @@ describe("MCP stdio tool cache & lazy startup", () => {
 
 			await expect(abortedCall).rejects.toThrow("cancelled-mid-start");
 			const [r1, r2] = await Promise.all([okCall, okCall2]);
+			expect(mgr2.info().servers[0]?.serverTitle).toBe("echo");
+			expect(mgr2.catalogRevision).toBeGreaterThan(beforeConnect);
+			expect(mgr2.patch("echo", { displayName: " Local label " }).servers[0]).toMatchObject({
+				name: "echo", displayName: "Local label", serverTitle: "echo", status: "ready",
+			});
+			expect(mgr2.patch("echo", { displayName: null }).servers[0]?.displayName).toBeUndefined();
 			expect(r1.content[0]).toEqual({ type: "text", text: "lazy:one" });
 			expect(r2.content[0]).toEqual({ type: "text", text: "lazy:two" });
 			expect(readPids(startLog)).toHaveLength(2);

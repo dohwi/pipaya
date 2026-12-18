@@ -16,7 +16,7 @@ if (delayMs > 0) {
 	await Bun.sleep(delayMs);
 }
 
-const server = new McpServer({ name: "echo", version: "1.0.0" });
+const server = new McpServer({ name: "echo", title: process.argv[2], version: "1.0.0" });
 server.registerTool("echo", { description: "Repeat the text back", inputSchema: { text: z.string() } }, async ({ text }) => ({
 	content: [{ type: "text", text: `${process.env.PREFIX ?? ""}${text}` }],
 }));

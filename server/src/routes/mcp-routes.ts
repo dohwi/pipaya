@@ -27,7 +27,7 @@ export function registerMcpRoutes(server: FastifyInstance, mcp: McpManager): voi
 	});
 	app.put("/mcp", {
 		schema: { body: McpBody, response: { 200: McpInfo, ...errors(400, 401) } },
-		handler: async (req) => mcp.set(req.body.servers),
+		handler: async (req) => mcp.set(req.body.servers.map(({ serverTitle: _title, ...config }) => config)),
 	});
 	app.post("/mcp/reload", {
 		schema: { body: Type.Object({ name: Type.Optional(Type.String()) }), response: { 200: McpInfo, ...errors(400, 401) } },
