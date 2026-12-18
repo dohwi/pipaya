@@ -188,8 +188,8 @@ describe("in-memory composer drafts and message scroll cleanup", () => {
 		messageScroll.clear();
 		memoryDrafts.set("", { text: "new chat", attachments: [], files: [], reply: null });
 		memoryDrafts.set("s1", { text: "hello", attachments: [], files: [], reply: null });
-		messageScroll.set("s1", 240);
-		messageScroll.set("s2", 100);
+		messageScroll.set("s1", { key: "m1", offset: 0, below: 240 });
+		messageScroll.set("s2", { key: "m1", offset: 0, below: 100 });
 
 		forgetMemoryDraft("");
 		forgetMemoryDraft("s1");
@@ -202,7 +202,7 @@ describe("in-memory composer drafts and message scroll cleanup", () => {
 		expect(isDraftForgotten("s1")).toBe(true);
 		expect(isDraftForgotten("s2")).toBe(false);
 		expect(messageScroll.has("s1")).toBe(false);
-		expect(messageScroll.get("s2")).toBe(100);
+		expect(messageScroll.get("s2")?.below).toBe(100);
 	});
 });
 
