@@ -7,6 +7,7 @@ export interface AccountLimits {
 	agent: string;
 	/** The account's display name (servers from before it omit it). */
 	label?: string;
+	plan?: string;
 	status: "ok" | "unavailable" | "auth" | "error";
 	windows: { label: string; group?: string; usedPercent: number; windowMinutes: number | null; resetsAt?: number | null; amount?: LimitAmount }[];
 	checkedAt?: number;
