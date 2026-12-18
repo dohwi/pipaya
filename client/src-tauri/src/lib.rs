@@ -1,3 +1,14 @@
+#[cfg(any(windows, target_os = "macos"))]
+mod tray;
+
+#[tauri::command]
+fn hide_to_tray(_app: tauri::AppHandle) -> bool {
+    #[cfg(any(windows, target_os = "macos"))]
+    return tray::hide_on_close(&_app);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    false
+}
+
 #[cfg(desktop)]
 mod file_clipboard;
 #[cfg(desktop)]
@@ -86,6 +97,8 @@ mod local_server {
 
     #[derive(Default)]
     pub struct State {
+        // A login launch can race the webview's normal local_server request.
+        lifecycle: Mutex<()>,
         child: Mutex<Option<Child>>,
         info: Mutex<Option<Info>>,
     }
@@ -199,6 +212,11 @@ mod local_server {
     }
 
     pub fn stop(state: &State) {
+        let _guard = lock(&state.lifecycle);
+        stop_child(state);
+    }
+
+    fn stop_child(state: &State) {
         if let Some(mut c) = lock(&state.child).take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -283,15 +301,17 @@ mod local_server {
                 break;
             }
             if Instant::now() > deadline {
-                stop(state);
+                stop_child(state);
                 return Err("server did not start in time".into());
             }
             std::thread::sleep(Duration::from_millis(100));
         }
         let mut token = String::new();
-        std::fs::File::open(data.join("token"))
-            .and_then(|mut f| f.read_to_string(&mut token))
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = std::fs::File::open(data.join("token")).and_then(|mut f| f.read_to_string(&mut token)) {
+            // Don't orphan a live sidecar if the webview retries after background startup failed.
+            stop_child(state);
+            return Err(e.to_string());
+        }
         let info = Info { base_url: format!("http://{host_port}"), token: token.trim().to_string() };
         *lock(&state.info) = Some(info.clone());
         Ok(info)
@@ -320,13 +340,14 @@ mod local_server {
         write_bind(&file, Some(&next))?;
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            stop(&st);
+            let _guard = lock(&st.lifecycle);
+            stop_child(&st);
             match start(&app, &st) {
                 Ok(i) => Ok(i),
                 Err(e) => {
                     // Put the old setting back and bring the server up where it was.
                     let _ = write_bind(&file, previous.as_deref());
-                    stop(&st);
+                    stop_child(&st);
                     let _ = start(&app, &st);
                     Err(e)
                 }
@@ -339,9 +360,12 @@ mod local_server {
     #[tauri::command]
     pub async fn local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
         let st = state.inner().clone();
-        tauri::async_runtime::spawn_blocking(move || start(&app, &st))
-            .await
-            .map_err(|e| e.to_string())?
+        tauri::async_runtime::spawn_blocking(move || {
+            let _guard = lock(&st.lifecycle);
+            start(&app, &st)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Stop and restart the bundled desktop server so settings and extensions written on disk take effect immediately.
@@ -349,7 +373,8 @@ mod local_server {
     pub async fn restart_local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            stop(&st);
+            let _guard = lock(&st.lifecycle);
+            stop_child(&st);
             start(&app, &st)
         })
         .await
@@ -566,7 +591,30 @@ fn sweep_updater_temp() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+        if !args.iter().any(|arg| arg == tray::BACKGROUND) {
+            tray::show(app);
+        }
+    }));
+    #[cfg(any(windows, target_os = "macos"))]
+    let background = std::env::args_os().any(|arg| arg == tray::BACKGROUND);
+    #[cfg(any(windows, target_os = "macos"))]
+    let context = {
+        let mut context = context;
+        if background {
+            for window in &mut context.config_mut().app.windows {
+                if window.label == "main" {
+                    window.visible = false;
+                    window.focus = false;
+                }
+            }
+        }
+        context
+    };
+    let builder = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -587,11 +635,15 @@ pub fn run() {
 
     // macOS: an app menu that leaves ⌘W and ⌘M to the app (see `macos_menu`).
     #[cfg(target_os = "macos")]
-    let builder = builder.menu(macos_menu).on_menu_event(on_macos_menu);
+    let builder = builder
+        .activate_ignoring_other_apps(!background)
+        .menu(macos_menu)
+        .on_menu_event(on_macos_menu);
 
     builder
         .invoke_handler(tauri::generate_handler![
             show_toast,
+            hide_to_tray,
             local_server::local_server,
             local_server::restart_local_server,
             local_server::local_server_bind,
@@ -623,7 +675,7 @@ pub fn run() {
             #[cfg(not(desktop))]
             let _ = (window, event);
         })
-        .setup(|app| {
+        .setup(move |app| {
             #[cfg(desktop)]
             {
                 use tauri::Manager;
@@ -632,9 +684,24 @@ pub fn run() {
                 app.manage(std::sync::Arc::new(media_duck::State::default()));
                 file_clipboard::sweep_cache(app.handle());
             }
-            // A relaunch after an update (or any start) should land in front, not behind whatever the user has open.
+            // Never leave a hidden process without a way to open it.
+            #[cfg(any(windows, target_os = "macos"))]
+            let hidden = tray::install(app.handle()).is_ok() && background;
+            #[cfg(all(desktop, not(any(windows, target_os = "macos"))))]
+            let hidden = false;
+            #[cfg(any(windows, target_os = "macos"))]
+            if hidden {
+                use tauri::Manager;
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    if local_server::local_server(handle.clone(), handle.state()).await.is_err() {
+                        tray::show(&handle);
+                    }
+                });
+            }
+            // A normal launch (including after an update) should land in front.
             #[cfg(desktop)]
-            {
+            if !hidden {
                 use tauri::Manager;
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
@@ -650,9 +717,13 @@ pub fn run() {
             let _ = app;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building tauri application")
         .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen { .. } = _event {
+                tray::show(_app);
+            }
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {
                 use tauri::Manager;
