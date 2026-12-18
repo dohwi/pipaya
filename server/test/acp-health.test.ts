@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpAgent } from "../src/acp/agent.ts";
 import type { AcpProbeHealth } from "../src/acp/catalog.ts";
+import { LOGIN_MARK } from "../src/acp/login.ts";
 import { AcpProfiles } from "../src/acp/profiles.ts";
 
 const root = mkdtempSync(join(tmpdir(), "pipaya-acp-health-"));
@@ -101,6 +102,28 @@ describe("agent CLI health", () => {
 		expect(s.setup().fault).toBeUndefined();
 		expect(s.setup().loggedIn).toBe(false);
 		expect(s.profiles.canLaunch("acp-claude", "acc")).toBe(false);
+	});
+
+	test("Antigravity: an old login marker cannot undo an auth refusal when the status cache ages", async () => {
+		const { profiles } = setup("exit 0");
+		const [p] = profiles.set([{ id: "agy1", label: "Agy", agent: "agy", enabled: true }]);
+		const dir = profiles.configDir(p!);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, LOGIN_MARK), "old");
+		const status = () => profiles.view(p!).setup.loggedIn;
+		await profiles.refreshStatus();
+		expect(status()).toBe(true);
+		const old = spyOn(Date, "now").mockReturnValue(Date.now() - 120_000);
+		try { profiles.report("agy1", { kind: "auth" }); } finally { old.mockRestore(); }
+		await profiles.refreshStatus();
+		expect(status()).toBe(false);
+		profiles.report("agy1", { kind: "ok" });
+		expect(status()).toBe(true);
+		profiles.report("agy1", { kind: "auth" });
+		profiles.forgetStatus("agy1");
+		await profiles.refreshStatus();
+		expect(status()).toBe(true);
+		await profiles.close();
 	});
 
 	test("a missing CLI hides the fault (the install state says it), a reinstall forgets it", () => {

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from "svelte";
-	import { usageFeedOf } from "../../lib/account-limit-view.svelte";
+	import { accountUsage, usageFeedOf } from "../../lib/account-limit-view.svelte";
 	import AcpCliSettingsSheet from "../models/AcpCliSettingsSheet.svelte";
 	import AcpModelSheet from "../models/AcpModelSheet.svelte";
 	import AcpNetworkSheet from "../models/AcpNetworkSheet.svelte";
@@ -29,7 +29,7 @@
 	import { flash } from "../../lib/settings-focus";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
-	import { ProfileLoadOrder, capsFor, groupProfilesByAgent, nextProfile, planLabel, profileInput as inputOf, swapProfileInAgent, withModelOptions, withModelShown, type AcpAgentInfo } from "../../lib/acp-profiles";
+	import { ProfileLoadOrder, profileLogin, capsFor, groupProfilesByAgent, nextProfile, planLabel, profileInput as inputOf, swapProfileInAgent, withModelOptions, withModelShown, type AcpAgentInfo } from "../../lib/acp-profiles";
 	import { tierLabel } from "../../lib/service-tier";
 	import type { AcpCompactionPatch, AcpFailoverEntry, AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 
@@ -98,6 +98,7 @@
 	const all = $derived(info?.profiles ?? null);
 	const groups = $derived(all ? groupProfilesByAgent(agents, all) : []);
 	const hasEnabled = $derived(!!all?.some((p) => p.enabled));
+	const usage = accountUsage(() => hasEnabled ? apiOf(serverId) : null);
 
 	const hasCliSettings = (a: AcpAgentInfo) => Boolean(info?.failover?.[a.id] || (a.compaction && info?.compaction?.[a.id]));
 	const cliSettingsAgent = $derived(cliSettings ? agents.find((a) => a.id === cliSettings) : undefined);
@@ -142,7 +143,10 @@
 			if (!view?.state?.needsCode) delete codes[id];
 		}, (state) => {
 			app.configTick++;
-			if (state.status === "done") app.toast(t("로그인됨"), "ok");
+			if (state.status === "done") {
+				void usageFeedOf(api).fetch();
+				app.toast(t("로그인됨"), "ok");
+			}
 		}, (err) => { error = errorText(err); });
 		watches = mounted;
 		return () => mounted.close();
@@ -171,7 +175,7 @@
 	function accountLine(p: AcpProfile): string {
 		const parts = p.account
 			? [p.label === p.account.email ? "" : p.account.email, p.account.organization ?? "", planLabel(p.account.plan)]
-			: [p.setup.loggedIn === true ? t("로그인됨 · 계정 정보를 읽지 못했습니다") : t("로그인 전")];
+			: [];
 		return parts.filter(Boolean).join(" · ");
 	}
 
@@ -400,7 +404,7 @@
 		try {
 			applyList(serverId, await a.refreshAcp());
 			// limits show in the header strip now; asking again here still refreshes what it reads
-			await usageFeedOf(a).fetch(true);
+			await usageFeedOf(a).fetch();
 		} catch (e) {
 			error = errorText(e);
 		} finally {
@@ -498,6 +502,9 @@
 							{#each g.profiles as p, i (p.id)}
 								{@const request = loginViews[p.id]}
 								{@const l = request?.state}
+								{@const signing = l?.status === "running" || request?.pending}
+								{@const login = profileLogin(p, usage.readings.get(`${p.provider}\0${p.id}`)?.status)}
+								{@const needsLogin = login === "first" || login === "again"}
 								{@const repeat = repeatOf(p)}
 								{@const limit = limits[`${serverId}:${p.id}`] ?? String(p.maxConcurrent ?? "")}
 								{@const parsedLimit = parseLimit(limit)}
@@ -524,10 +531,13 @@
 											</div>
 											{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
 											{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
+											{:else if signing}<Badge tone="info">{t("로그인 중…")}</Badge>
+											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
 											{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
-											{:else if p.spent}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
-											{:else if p.setup.loggedIn === true}<Badge tone="ok">{t("사용 가능")}</Badge>
-											{:else if p.setup.loggedIn === false}<Badge tone="warn">{t("로그인 필요")}</Badge>{/if}
+											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
+											{:else if !p.enabled}<Badge>{t("사용 안 함")}</Badge>
+											{:else if login === "ready"}<Badge tone="ok">{t("사용 가능")}</Badge>
+											{:else}<Badge>{login === "local" ? t("로그인 기록 있음") : t("로그인 미확인")}</Badge>{/if}
 										</div>
 										<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
 									</div>
@@ -539,9 +549,12 @@
 											{#if p.proxy}<span class="mono" title={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
 										</p>
 									{/if}
-									{#if p.spent}
+									{#if needsLogin && !signing && p.setup.installed && !p.setup.installing}
+										<div class="row"><Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{login === "again" ? t("다시 로그인") : t("로그인")}</Button></div>
+									{/if}
+									{#if p.spent?.reason === "limit"}
 										<p class="note spent">
-											{p.spent.reason === "limit" ? t("대화 중 사용량 한도에 도달해 이 계정이 자동 전환 대상에서 잠시 제외됐습니다.") : t("대화 중 로그아웃되어 이 계정이 자동 전환 대상에서 잠시 제외됐습니다.")}
+											{t("대화 중 사용량 한도에 도달해 이 계정이 자동 전환 대상에서 잠시 제외됐습니다.")}
 											<Button size="sm" variant="ghost" onclick={() => clearSpent(p)}>{t("자동 전환에 다시 포함")}</Button>
 										</p>
 									{/if}
@@ -562,7 +575,7 @@
 												<IconButton size="sm" icon="copy" label={t("설치 명령 복사")} onclick={() => copy(p.binary.install)} />
 											</div>
 										</details>
-									{:else if l?.status === "running" || request?.pending}
+									{:else if signing}
 										<div class="flow" role="status" aria-live="polite">
 											{#if l?.url}
 												<p class="note">{l.userCode ? t("아래 링크를 열고 코드를 입력하세요.") : t("아래 링크를 열어 로그인하세요.")}</p>
@@ -647,15 +660,15 @@
 											<!-- nothing to press while the server installs -->
 										{:else if !p.setup.installed}
 											<Button size="sm" variant="primary" onclick={() => install(p)}>{t("설치")}</Button>
-										{:else if !(l?.status === "running" || request?.pending)}
-											{#if p.setup.loggedIn !== true}
-												<Button size="sm" variant="primary" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button>
+										{:else if !signing}
+											{#if login === "unknown"}
+												<Button size="sm" onclick={() => watches?.start(p.id)}>{t("로그인")}</Button>
 											{/if}
-											{#if p.setup.loggedIn === true || p.models.list.length}
+											{#if !needsLogin && (p.setup.loggedIn === true || p.models.list.length)}
 												<Button size="sm" disabled={!p.enabled || p.models.loading} onclick={() => refreshModels(p)}><span class="spinwrap" class:spin={p.models.loading}><Icon name="retry" /></span> {p.models.loading ? t("불러오는 중…") : t("모델 새로고침")}</Button>
 											{/if}
-											{#if p.setup.loggedIn === true}
-												<Button size="sm" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
+											{#if !needsLogin && p.setup.loggedIn === true}
+												<Button size="sm" variant="ghost" onclick={() => watches?.start(p.id)}>{t("다시 로그인")}</Button>
 											{/if}
 										{/if}
 										{#if p.account && !p.autoLabel && p.label !== p.account.email}
@@ -759,7 +772,7 @@
 	/* Wrap the status as a unit instead of squeezing the account name to a few letters. */
 	.profile-info { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 	/* name and account share one line; a long email wraps under the name */
-	.pname { flex: 1 1 200px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+	.pname { flex: 1 1 160px; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
 	.ptitle { font-weight: 550; font-size: var(--fs-md); line-height: 20px; overflow-wrap: anywhere; }
 	.pid { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 	.acct.off .ptitle, .acct.off .pid { color: var(--text-faint); }
