@@ -344,7 +344,7 @@ export class AcpProfiles {
 
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
-	private status = new Map<string, { at: number; loggedIn: boolean | null }>();
+	private status = new Map<string, { at: number; loggedIn: boolean | null; refused?: boolean }>();
 	private checking = new Map<string, Promise<boolean | null>>();
 	/** The last time a profile's CLI failed to start or answer, per profile id (memory only: a restart checks again). */
 	private faults = new Map<string, AcpFault>();
@@ -395,13 +395,16 @@ export class AcpProfiles {
 			const key = this.statusKey(p.agent, this.configDir(p));
 			const was = this.status.get(key)?.loggedIn;
 			this.checking.delete(key);
-			this.status.set(key, { at: Date.now(), loggedIn: false });
+			this.status.set(key, { at: Date.now(), loggedIn: false, refused: p.agent === "agy" });
 			const cleared = this.faults.delete(id);
 			if (was !== false || cleared) this.onHealth?.();
 			return;
 		}
 		if (health.kind === "ok") {
-			if (this.faults.delete(id)) this.onHealth?.();
+			const key = this.statusKey(p.agent, this.configDir(p));
+			const recovered = this.status.get(key)?.refused;
+			if (recovered) this.status.set(key, { at: Date.now(), loggedIn: true });
+			if (this.faults.delete(id) || recovered) this.onHealth?.();
 			return;
 		}
 		const message = health.message.trim().slice(0, 600) || "the agent CLI stopped unexpectedly";
@@ -430,6 +433,10 @@ export class AcpProfiles {
 		const p = this.get(id);
 		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
 		this.faults.delete(id);
+		if (this.status.get(this.statusKey(p.agent, this.configDir(p)))?.refused) {
+			this.refreshModels(id, onDone);
+			return;
+		}
 		this.forgetStatus(id);
 		const loggedIn = await this.loggedIn(p);
 		if (loggedIn !== false) this.refreshModels(id, onDone);
@@ -549,9 +556,12 @@ export class AcpProfiles {
 			const now = clean.find((p) => p.id === old.id);
 			if (old.maxConcurrent !== now?.maxConcurrent || !now?.enabled) this.turns.refresh(old.id, () => now?.enabled ? now.maxConcurrent : undefined);
 			// another CLI under the same id cannot use the old CLI's models
-			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.catalogs.delete(old.id);
 			// a fault belongs to the CLI and folder it was seen with
-			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) this.faults.delete(old.id);
+			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) {
+				this.catalogs.delete(old.id);
+				this.faults.delete(old.id);
+				this.forgetStatusOf(old);
+			}
 		}
 		this.onChange?.();
 		return clean;
@@ -806,7 +816,8 @@ export class AcpProfiles {
 		const dir = this.configDir(p);
 		const key = this.statusKey(p.agent, dir);
 		const hit = this.status.get(key);
-		if (hit && Date.now() - hit.at < 60_000) return Promise.resolve(hit.loggedIn);
+		// Antigravity has no status command. Old login files cannot override an explicit refusal.
+		if (hit && (hit.refused || Date.now() - hit.at < 60_000)) return Promise.resolve(hit.loggedIn);
 		const running = this.checking.get(key);
 		if (running) return running;
 		// a status command that cannot run says nothing about the login: not known, and the CLI is shown as broken
