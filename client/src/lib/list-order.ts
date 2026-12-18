@@ -1,3 +1,10 @@
+type ListScope = "project" | "global";
+
+/** On first load only. Disabled and overridden rows still belong to their tab. */
+export function initialListScope(items: readonly { scope: ListScope }[]): ListScope {
+	return items.length > 0 && items.every((item) => item.scope === "global") ? "global" : "project";
+}
+
 /**
  * Stable partition-sort for settings and management lists: active items stay on top and
  * disabled / inactive items sink to the bottom, preserving original relative order within

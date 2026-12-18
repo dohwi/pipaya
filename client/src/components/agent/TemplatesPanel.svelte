@@ -14,10 +14,11 @@
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
+	import { abortable } from "../../lib/abortable";
 	import { Api, errorText } from "../../lib/api";
 	import { listDetail } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
-	import { sortActiveFirst } from "../../lib/list-order";
+	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
 	import type { TemplateInfo, TemplateList, TemplateScope } from "../../lib/types";
@@ -59,14 +60,14 @@
 		const id = serverId;
 		const a = api;
 		const dir = cwd;
-		untrack(() => {
-			if (!a) return;
-			a.templates(dir)
-				.then((l) => {
-					data = { id, list: l };
-					loadError = "";
-				})
-				.catch((e) => (loadError = errorText(e)));
+		if (!a) return;
+		return abortable((signal) => a.scoped(signal).templates(dir), {
+			ok: (list) => {
+				tab ??= initialListScope(list.templates);
+				data = { id, list };
+				loadError = "";
+			},
+			fail: (e) => (loadError = errorText(e)),
 		});
 	});
 
@@ -80,9 +81,11 @@
 	let form = $state<Form | null>(null);
 	keepDraft(() => `template:${JSON.stringify([serverId, cwd])}`, () => form, (f) => (form = f));
 
+	let tab = $state<TemplateScope | null>(untrack(() => form?.scope ?? null));
+
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: tab, description: "", body: "" };
+		form = { original: null, name: "", scope: current.scope, description: "", body: "" };
 	}
 	function edit(tpl: TemplateInfo) {
 		error = "";
@@ -122,7 +125,6 @@
 	const remove = (tpl: TemplateInfo) => run((a) => a.deleteTemplate(tpl.name, tpl.scope, cwd));
 
 	const scopeText = (s: TemplateScope) => (s === "global" ? t("전역") : t("프로젝트"));
-	let tab = $state<TemplateScope>(untrack(() => form?.scope ?? "project"));
 	const tilde = (p: string) => {
 		const h = p.replace(/^\/home\/[^/]+/, "~");
 		return h.length > 44 ? `…${h.slice(-43)}` : h;
