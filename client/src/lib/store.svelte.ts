@@ -121,7 +121,7 @@ import type { CliFault, SettingsProblem } from "./settings-problems";
 import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
-import { forgetMessageScroll } from "./chat-scroll";
+import { forgetMessageScroll, messageScroll } from "./chat-scroll";
 import { forgetGraphPin, forgetServerGraphPins, transferGraphPin } from "./graph-pins";
 import { buildClearedSessionInput } from "./store/clear-session";
 import { revokeServerIconImages } from "./model-icon-image";
@@ -2985,6 +2985,7 @@ class AppStore {
    */
   async openSession(id: string, force = false, reveal = true, options?: { created: boolean }) {
     if (!this.api) return;
+    const completed = this.unread[id] && activityOf(this, id) === "done";
     if (reveal || this.activeId !== id) this.chatLaunch = undefined;
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
@@ -3017,7 +3018,10 @@ class AppStore {
     // POST /sessions already started this CLI. Do not compete for a socket with its transcript.
     if (options?.created && isAcpChat(this.session(id)) && this.serverId) this.acpWarmer.mark(`${this.serverId}\0${id}`);
     else this.warmChat(id);
-    await this.ensureChat(id, force, options?.created);
+    const loading = this.ensureChat(id, force, options?.created);
+    const chat = this.chats[id];
+    if (completed && chat) chat.showLatestPrompt = true;
+    await loading;
   }
 
   /** Asks the server for each CLI chat at most every 20s; keyed by server so two servers' ids never share a wait. */
@@ -3090,7 +3094,7 @@ class AppStore {
     shown?.dispose();
     const chat = new ChatState(id, api, (c, kind) => this.syncChatStatus(link, c, kind));
     this.chats = { ...this.chats, [id]: chat };
-    await chat.load(created ? { firstPrompt: true } : undefined);
+    await chat.load(created ? { firstPrompt: true } : { readingDepth: messageScroll.get(id)?.depth });
     if (this.chats[id] !== chat) return;
     if (chat.notFound) {
       chat.dispose();
