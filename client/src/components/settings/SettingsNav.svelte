@@ -250,7 +250,6 @@
 		opacity: 0.65;
 	}
 	.nav .upmark {
-		margin-left: auto;
 		flex: none;
 		display: inline-flex;
 		color: var(--ok);
@@ -335,10 +334,10 @@
 		min-width: 0;
 		height: 32px; /* every row is 32px tall, tree rows too */
 		gap: 8px;
-		padding: 0 8px;
+		padding: 0 12px 0 8px;
 	}
 	.nav button.sub.linked {
-		padding-right: 40px; /* room for the 38px unlink button + 2px, so the label never runs under it */
+		padding-right: 40px; /* clear the companion link's hit area */
 	}
 	.nav .item::before,
 	.nav .item::after {
@@ -419,17 +418,16 @@
 		width: 14px;
 		height: 14px;
 	}
+	/* Only the name takes spare space. Status, companion and update marks stay together at the end. */
 	.nav button.sub .nl {
+		flex: 1;
+		min-width: 0;
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		font-weight: 500;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	/* off: a quieter name (no decorative dot); live: a soft Badge */
-	.nav button.sub :global(.badge) {
-		margin-left: auto;
 	}
 	.nav button.sub .nl.idle {
 		color: var(--text-faint);
@@ -573,6 +571,12 @@
 		   every arrow in the list lines up; the count keeps its 8px gap to it */
 		.nav.phone button.fold {
 			right: 8px;
+		}
+		.nav.phone button.clip.go {
+			width: 32px; /* 4px inset + 16px puts the clip on the same centre as the arrow */
+		}
+		.nav.phone button.sub.linked {
+			padding-right: 44px; /* keep the update mark clear of the clip's 44px touch target */
 		}
 		.nav.phone button.fold :global(svg) {
 			width: 16px;

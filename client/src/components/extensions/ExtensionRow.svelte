@@ -56,8 +56,10 @@
 			</span>
 			<span class="chev"><Icon name="chevron-right" /></span>
 		</button>
-		{#if busy}<Spinner label={t("처리 중")} />{/if}
-		{#if control}{@render control()}{/if}
+		<div class="controls">
+			{#if busy}<Spinner label={t("처리 중")} />{/if}
+			{#if control}{@render control()}{/if}
+		</div>
 	</div>
 	{#if notices}{@render notices()}{/if}
 </article>
@@ -65,8 +67,11 @@
 <style>
 	.card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
 	.card.dim .line { opacity: 0.55; }
-	.line { display: flex; align-items: center; gap: 12px; }
-	.expand { flex: 1; min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }
+	.line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+	.controls { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+	.controls:not(:has(*)) { display: none; }
+	/* Leave room for the logo, a normal version pair and the chevron, or move the controls together below. */
+	.expand { flex: 1 0 min(100%, 216px); min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 8px; padding: 4px; margin: -4px; /* 4px of room for the hover and focus ring, taken back: the name and the arrow sit on the card's 12px line */ border-radius: var(--radius-sm); text-align: left; color: var(--text); }
 	@media (hover: hover) { .expand:hover .ename { text-decoration: underline; text-underline-offset: 3px; } } /* not on touch: a tap left the name underlined */
 	.expand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.who { margin-left: 4px; /* 8px gap + 4px = the list icon gutter */ display: flex; flex-direction: column; min-width: 0; flex: 1; }

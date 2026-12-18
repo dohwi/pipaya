@@ -661,7 +661,7 @@
 	.extensions :global(.btn.update) { flex: none; }
 	.extensions :global(.btn.sm) { height: auto; min-height: var(--control-h-sm); padding: 4px 12px; white-space: normal; }
 
-	.bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+	.bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 	.bar-title { margin-right: auto; }
 	.market-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-set); color: var(--text); }
 	@media (hover: hover) {

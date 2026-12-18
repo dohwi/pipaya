@@ -350,6 +350,9 @@
 		justify-content: space-between;
 		gap: 12px;
 	}
+	.roles-card > :global(.btn) {
+		flex: none;
+	}
 	.roles-info {
 		display: flex;
 		flex-direction: column;

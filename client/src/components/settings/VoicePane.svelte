@@ -332,8 +332,14 @@
 		gap: 8px;
 	}
 	@media (max-width: 640px) {
+		.actions > :global(.btn) {
+			min-width: min-content;
+		}
 		.actions > :global(.btn:not(.ghost)) {
 			flex: 1 1 0;
+		}
+		.actions > :global(.btn.ghost) {
+			margin-left: auto;
 		}
 	}
 	.note {

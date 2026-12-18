@@ -112,7 +112,7 @@ describe("dictionary", () => {
 		}
 	});
 	test("English plural markers are well formed", () => {
-		for (const english of Object.values(en)) expect(english).not.toMatch(/\{\w+#[^|}]*\}/);
+		for (const english of Object.values(en)) expect(english).not.toMatch(/\{\w+(?:\||#[^|}]*\})/);
 	});
 	test("every Korean text a person reads goes through t(), tc() or msg()", () => {
 		// a line that keeps Korean on purpose says why: `// i18n-ok: <why>`

@@ -103,13 +103,15 @@
 						{/if}
 						<Icon name="chevron-right" />
 					</button>
-					{#if ontest && !form.isNew}
-						<Button variant="ghost" size="sm" class={r.disabled ? "hidden" : ""} disabled={r.disabled || probe === "running" || !canTest || r.unavailable || !id} tabindex={r.disabled ? -1 : undefined} onclick={() => ontest(id)} title={t("실제 모델 요청을 1회 보냅니다 (요금이 발생할 수 있음)")}>
-							{probe === "running" ? t("확인 중…") : t("테스트")}
-						</Button>
-					{/if}
-					<Switch checked={!r.disabled} disabled={busy} label={t("{id} 사용", { id: r.name.trim() || id || t("새 모델") })} onchange={(on) => { r.disabled = !on; }} />
-					{#if r.unavailable}<IconButton icon="trash" label={t("{name} 삭제", { name: r.name.trim() || id })} tip size="sm" disabled={busy} onclick={() => onremove(i)} />{:else if gone}<span class="tspace" aria-hidden="true"></span>{/if}
+					<div class="mcontrols">
+						{#if ontest && !form.isNew}
+							<Button variant="ghost" size="sm" class={r.disabled ? "hidden" : ""} disabled={r.disabled || probe === "running" || !canTest || r.unavailable || !id} tabindex={r.disabled ? -1 : undefined} onclick={() => ontest(id)} title={t("실제 모델 요청을 1회 보냅니다 (요금이 발생할 수 있음)")}>
+								{probe === "running" ? t("확인 중…") : t("테스트")}
+							</Button>
+						{/if}
+						<Switch checked={!r.disabled} disabled={busy} label={t("{id} 사용", { id: r.name.trim() || id || t("새 모델") })} onchange={(on) => { r.disabled = !on; }} />
+						{#if r.unavailable}<IconButton icon="trash" label={t("{name} 삭제", { name: r.name.trim() || id })} tip size="sm" disabled={busy} onclick={() => onremove(i)} />{:else if gone}<span class="tspace" aria-hidden="true"></span>{/if}
+					</div>
 				</div>
 				{#if !r.disabled && probe && probe !== "running"}
 					<span class="res {probe.ok ? 'ok' : 'bad'}" role="status">{probe.ok ? `${t("성공")} ${duration(probe.durationMs)}${probe.text ? ` · “${probe.text.trim().slice(0, 40)}”` : ""}` : (probe.error ?? t("실패"))}</span>
@@ -128,7 +130,6 @@
 		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		gap: 8px;
 	}
 	.mhead :global(svg) {
@@ -162,6 +163,8 @@
 		overflow: hidden;
 	}
 	.mact {
+		margin-left: auto;
+		justify-content: flex-end;
 		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
@@ -192,10 +195,14 @@
 		border-bottom: 1px solid var(--border);
 		transition: background var(--motion-fast) var(--ease-std);
 	}
-	.mrow {
+	.mrow,
+	.mcontrols {
 		display: flex;
 		align-items: center;
 		gap: 8px;
+	}
+	.mcontrols {
+		flex: none;
 	}
 	.mrow :global(.btn.hidden) {
 		visibility: hidden;
