@@ -238,7 +238,7 @@
 	}
 	.adds > :global(.btn) {
 		flex: 1 1 140px;
-		min-width: 0;
+		min-width: min-content;
 	}
 	/* the QR panel takes the slots' place as a card of the list's own frame */
 	.addbody {
