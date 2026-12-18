@@ -76,7 +76,10 @@ const PatchStrings = Type.Record(
 const ToolFilterList = Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { maxItems: 200 });
 const SkillNameList = Type.Array(Type.String({ minLength: 1, maxLength: MAX_SKILL_NAME }), { maxItems: MAX_MCP_SKILLS });
 
+const DisplayName = Type.String({ maxLength: 128 });
+
 export const McpServerBody = Type.Object({
+	displayName: Type.Optional(DisplayName),
 	name: Type.String({ minLength: 1, maxLength: 32, description: "Letters, digits, - and _. Part of every tool name (mcp_<name>_<tool>)" }),
 	enabled: Type.Boolean(),
 	transport: Type.Union([Type.Literal("stdio"), Type.Literal("http")], { description: "stdio: the server starts a local command. http: Streamable HTTP endpoint" }),
@@ -94,6 +97,7 @@ export const McpServerBody = Type.Object({
 export type McpServerConfig = Static<typeof McpServerBody>;
 
 export const McpServerPatchBody = Type.Object({
+	displayName: Type.Optional(Type.Union([DisplayName, Type.Null()])),
 	enabled: Type.Optional(Type.Boolean()),
 	transport: Type.Optional(Type.Union([Type.Literal("stdio"), Type.Literal("http")])),
 	command: Type.Optional(Type.String({ maxLength: 1000 })),
@@ -109,11 +113,13 @@ export const McpServerPatchBody = Type.Object({
 }, { additionalProperties: false });
 export type McpServerPatch = Static<typeof McpServerPatchBody>;
 
-export const McpBody = Type.Object({ servers: Type.Array(McpServerBody, { maxItems: MAX_SERVERS }) }, { additionalProperties: false });
+// Older clients echo unknown response fields when replacing the list. Discard the live title on PUT.
+const McpListItem = Type.Object({ ...McpServerBody.properties, serverTitle: Type.Optional(DisplayName) }, { additionalProperties: false });
+export const McpBody = Type.Object({ servers: Type.Array(McpListItem, { maxItems: MAX_SERVERS }) }, { additionalProperties: false });
 
 export const McpInfo = Type.Object({
 	servers: Type.Array(Type.Object({
-		...McpServerBody.properties,
+		...McpListItem.properties,
 		status: Type.Union([Type.Literal("off"), Type.Literal("connecting"), Type.Literal("ready"), Type.Literal("error")]),
 		error: Type.Optional(Type.String()),
 		tools: Type.Array(Type.Object({ name: Type.String(), tool: Type.String(), description: Type.String() })),
@@ -302,10 +308,10 @@ function normalizeSkills(serverName: string, raw: readonly string[] | undefined)
 	return out.length ? out : undefined;
 }
 
-/** Config fingerprint excluding metadata-only fields (`skills`, `allowSkills`) so editing them never drops a live MCP connection. */
+/** Config fingerprint excluding metadata-only fields (`displayName`, `skills`, `allowSkills`) so editing them never drops a live MCP connection. */
 function connectionConfigKey(c: McpServerConfig | undefined): string {
 	if (!c) return "";
-	const { skills: _skills, allowSkills: _allowSkills, ...conn } = c;
+	const { displayName: _displayName, skills: _skills, allowSkills: _allowSkills, ...conn } = c;
 	return JSON.stringify(conn);
 }
 
@@ -403,6 +409,7 @@ interface Conn {
 	error?: string;
 	stderrTail: string;
 	client?: Client;
+	serverTitle?: string;
 	tools: RemoteTool[];
 	gen: number;
 	ready: Promise<void>;
@@ -587,6 +594,26 @@ function redactSecrets(text: string, config: McpServerConfig): string {
 	return out;
 }
 
+// Presentation only: reject oversized metadata and strip controls, including bidi overrides.
+function cleanDisplayName(value: unknown): string | undefined {
+	if (typeof value !== "string" || value.length > 128) return undefined;
+	return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").trim() || undefined;
+}
+
+function advertisedTitle(client: Client, config: McpServerConfig): string | undefined {
+	const info = client.getServerVersion();
+	const values = [...Object.values(config.env ?? {}), ...Object.values(config.headers ?? {})];
+	for (const raw of [info?.title, info?.name]) {
+		const label = cleanDisplayName(raw);
+		if (!label || !raw) continue;
+		// A server can echo its environment or request headers. Drop the label rather than exposing them.
+		if (redactSecrets(raw, config) !== raw || redactSecrets(label, config) !== label) continue;
+		if (values.some((v) => v && (raw.includes(v) || label.includes(cleanDisplayName(v) ?? v)))) continue;
+		return label;
+	}
+	return undefined;
+}
+
 function formatConnectError(base: string, stderrTail: string, config: McpServerConfig): string {
 	const safeBase = redactSecrets(base.trim(), config);
 	const safeStderr = redactSecrets(stderrTail.trim(), config);
@@ -710,6 +737,7 @@ export class McpManager {
 		const servers = this.config().map((c) => {
 			const conn = this.conns.get(c.name);
 			const status: Status = !c.enabled ? "off" : (conn?.status ?? "connecting");
+			const title = status === "ready" ? conn?.serverTitle : undefined;
 			const tools = status === "ready"
 				? (conn?.tools ?? []).map(({ name, tool, description }) => {
 					let unique = name;
@@ -723,6 +751,7 @@ export class McpManager {
 				: [];
 			return {
 				...c,
+				...(title ? { serverTitle: title } : {}),
 				env: mask(c.env),
 				headers: mask(c.headers),
 				status,
@@ -745,6 +774,9 @@ export class McpManager {
 		const seen = new Set<string>();
 		const next = input.map((raw) => {
 			const c: McpServerConfig = { ...raw, name: raw.name.trim() };
+			const displayName = cleanDisplayName(raw.displayName);
+			if (displayName) c.displayName = displayName;
+			else delete c.displayName;
 			if (!NAME.test(c.name)) throw badRequest(`invalid server name "${c.name}": use letters, digits, - and _ (up to 32)`);
 			if (seen.has(c.name.toLowerCase())) throw badRequest(`duplicate server name "${c.name}"`);
 			seen.add(c.name.toLowerCase());
@@ -818,6 +850,8 @@ export class McpManager {
 		const headers = mergePatchRecord(cur.headers, patch.headers, "headers");
 		if (headers) merged.headers = headers;
 		else delete merged.headers;
+		if (patch.displayName === null) delete merged.displayName;
+		else if (patch.displayName !== undefined) merged.displayName = patch.displayName;
 		if (patch.allowTools === null) delete merged.allowTools;
 		else if (patch.allowTools !== undefined) merged.allowTools = patch.allowTools;
 		if (patch.denyTools === null) delete merged.denyTools;
@@ -965,6 +999,7 @@ export class McpManager {
 	private unexpectedClose(server: string, conn: Conn, client: Client, armed: () => boolean): void {
 		if (!armed() || this.conns.get(server) !== conn || conn.client !== client || conn.status !== "ready") return;
 		conn.client = undefined;
+		conn.serverTitle = undefined;
 		conn.instructions = undefined;
 		conn.instructionsKnown = false;
 		conn.skills = [];
@@ -987,6 +1022,7 @@ export class McpManager {
 				void client.close().catch(() => {});
 				return;
 			}
+			conn.serverTitle = advertisedTitle(client, c);
 			conn.tools = buildRemoteTools(c, listed.tools);
 			// Memory-only and scoped to this connection: never persisted (cache/db) or logged; a new Conn starts empty.
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
@@ -1099,11 +1135,12 @@ export class McpManager {
 			connected = true;
 			const prevJson = JSON.stringify(conn.tools);
 			const prevInstructions = conn.instructions;
+			conn.serverTitle = advertisedTitle(client, c);
 			conn.tools = buildRemoteTools(c, listed.tools);
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
 			conn.instructionsKnown = true;
 			this.saveToolCache(c, conn.tools);
-			if (JSON.stringify(conn.tools) !== prevJson || conn.instructions !== prevInstructions) this.onChange();
+			if (conn.serverTitle || JSON.stringify(conn.tools) !== prevJson || conn.instructions !== prevInstructions) this.onChange();
 			void this.refreshSkills(c.name, conn, client);
 		} catch (e) {
 			void client.close().catch(() => {});

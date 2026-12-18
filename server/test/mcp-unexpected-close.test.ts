@@ -82,10 +82,12 @@ describe("MCP: a connection that closes on its own (real stdio process exit)", (
 		try {
 			const before = t.mgr.toolNames();
 			const revision = t.mgr.catalogRevision;
+			expect(t.mgr.info().servers[0]?.serverTitle).toBeTruthy();
 			const pid = await t.kill();
 			// Still offered and listed as ready; only the live client is gone.
 			expect(t.mgr.toolNames()).toEqual(before);
 			expect(t.mgr.info().servers[0]).toMatchObject({ status: "ready" });
+			expect(t.mgr.info().servers[0]?.serverTitle).toBeUndefined();
 			expect(t.mgr.catalogRevision).toBeGreaterThan(revision);
 			expect(alive(pid)).toBe(false);
 
