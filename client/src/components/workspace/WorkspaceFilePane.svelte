@@ -1503,7 +1503,6 @@
 		flex: none;
 		flex-wrap: wrap;
 		align-items: center;
-		justify-content: space-between;
 		gap: 4px 8px;
 		padding: 4px 12px;
 		min-height: 40px;
@@ -1526,6 +1525,7 @@
 		min-width: 0;
 	}
 	.fact {
+		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
 		gap: 0; /* 32px sm buttons already carry 8px inner padding each (16px ink-to-ink), keeping icon spacing tight and uniform */
@@ -1576,7 +1576,6 @@
 	.hunk-bar {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		gap: 8px;
 		flex-wrap: wrap;
 		min-height: 28px;
@@ -1597,6 +1596,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.hunk-acts {
+		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;

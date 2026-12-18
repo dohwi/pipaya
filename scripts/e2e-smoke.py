@@ -898,10 +898,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             pp.on("console", lambda m: m.type == "error" and not (
                 m.location["url"] == api_base + "/server/update" and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
+            # A running extension with an update, beside one without. No real package, download or install.
+            ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
+                   "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
+            other = {**ext, "name": "other", "title": "Other", "settingsId": "other"}
+            update = {"id": "sample", "name": "Sample", "kind": "server", "version": "1.0.1-canary.121",
+                      "source": {"type": "git", "repo": "example/sample", "ref": "main", "commit": "a" * 40}}
+            pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json={"extensions": [ext, other], "commands": []}))
+            pp.route("**/pipaya-marketplace/main/*index.json", lambda r: r.fulfill(json={"name": "Demo", "extensions": [update]}))
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
-            pp.get_by_role("button", name="설정", exact=True).tap()
+            pp.get_by_role("button", name=re.compile(r"^(?:업데이트 있음 )?설정$")).tap()
             settings = pp.get_by_role("dialog", name="설정")
             tabs = settings.get_by_role("tab")
             expect(settings.get_by_role("tab", name="모델")).to_be_visible()
@@ -915,6 +923,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             settings.get_by_role("button", name="뒤로").tap()
             expect(settings.get_by_role("tab", name="확장")).to_be_visible()
             expect(settings.get_by_role("button", name="뒤로")).to_have_count(0)
+            extensions = settings.get_by_role("tab", name="확장")
+            extensions.locator("..").get_by_role("button", name="하위 항목 펼치기").tap()
+            sample = settings.get_by_role("tab", name=re.compile(r"^Sample"))
+            expect(sample.get_by_role("img", name="업데이트 있음")).to_be_visible()
+            assert sample.evaluate("""el => {
+                const badge = el.querySelector('.badge').getBoundingClientRect();
+                const arrow = el.querySelector('.upmark').getBoundingClientRect();
+                return Math.abs(arrow.left - badge.right - 8) < 1 &&
+                    Math.abs((arrow.top + arrow.bottom - badge.top - badge.bottom) / 2) < 1;
+            }"""), "running badge separated from update arrow"
+            other_tab = settings.get_by_role("tab", name=re.compile(r"^Other"))
+            expect(other_tab.get_by_role("img", name="업데이트 있음")).to_have_count(0)
+            extensions.tap()
+            card = settings.get_by_role("article", name="Sample")
+            expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
+            assert card.evaluate("""el => {
+                const name = el.querySelector('.who');
+                const open = el.querySelector('.expand').getBoundingClientRect();
+                const update = el.querySelector('.btn.update').getBoundingClientRect();
+                return name.scrollWidth <= name.clientWidth && (open.right <= update.left || open.bottom <= update.top);
+            }"""), "extension version overlaps the update button"
+            settings.get_by_role("button", name="뒤로", exact=True).tap()
             # Routine metadata should fit beside a short name without pushing the switch below the title.
             # Use a local response only; this never sets up or contacts a real MCP server.
             tools = [{"tool": f"tool{i}", "name": f"mcp_browser_tool{i}", "description": ""} for i in range(12)]
