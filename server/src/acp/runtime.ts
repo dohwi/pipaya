@@ -53,7 +53,7 @@ export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: A
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; unattended?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; autoAllowOnce?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -129,9 +129,8 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			if (allow) return Promise.resolve(allow.optionId);
-			// Hiding the conversational ask_user tool never grants a CLI permission. Only an owner-authorized
-			// unattended run can take a plain allow-once answer here, never one that drops later approvals.
-			if (input.unattended?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
+			// Never fall back to a persistent grant when questions are off.
+			if (input.autoAllowOnce?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
 			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,
