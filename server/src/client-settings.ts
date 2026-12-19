@@ -1,18 +1,18 @@
+import { PORTABLE_KEYS, portableProblem } from "./shared/portable-prefs.ts";
 import type { Database } from "bun:sqlite";
 import { HttpError, badRequest } from "./errors.ts";
 
 /**
  * Client settings that belong to THIS server: every client connected to it sees the same value.
- * Anything a device decides for itself (theme, shortcuts, sound, language, sidebar width and folding, server list and tokens)
- * is deliberately absent and stays on the device.
+ * Portable preference groups require device opt-in. Server lists, credentials and device layout stay local.
  */
-export const SERVER_SCOPED_KEYS = ["favModels", "favDirs", "favSkills", "extensions", "extensionStates", "notificationPolicy", "sidebar"] as const;
+export const SERVER_SCOPED_KEYS = ["favModels", "favDirs", "favSkills", "extensions", "extensionStates", "notificationPolicy", "sidebar", ...PORTABLE_KEYS] as const;
 export type ClientSettingKey = (typeof SERVER_SCOPED_KEYS)[number];
 /**
  * Per-key cap in characters of JSON. Extensions carry code and design files (a package is at most 1 MiB, client
  * MAX_PACKAGE_BYTES): the list as a whole stays under the request body limit.
  */
-export const MAX_SETTING_CHARS: Record<ClientSettingKey, number> = { favModels: 100_000, favDirs: 50_000, favSkills: 50_000, extensions: 15_000_000, extensionStates: 20_000, notificationPolicy: 1_000, sidebar: 500_000 };
+export const MAX_SETTING_CHARS: Record<ClientSettingKey, number> = { favModels: 100_000, favDirs: 50_000, favSkills: 50_000, extensions: 15_000_000, extensionStates: 20_000, notificationPolicy: 1_000, sidebar: 500_000, prefShortcuts: 16_000, prefVoice: 500, prefDisplay: 2_000, prefSound: 500, prefInput: 500 };
 
 /** Minutes a notification shown on a PC may stay unread before it is also pushed to the phone; 0 = never. */
 export const ESCALATE_MINUTES = [0, 1, 2, 3, 5, 10, 15, 30, 60] as const;
@@ -78,6 +78,8 @@ export interface WriteResult extends StoredSetting {
 	applied: boolean;
 }
 
+for (const key of PORTABLE_KEYS) VALIDATORS[key] = (v) => portableProblem(key, v);
+
 const isStringMap = (v: unknown): v is Record<string, string> =>
 	!!v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
 
@@ -127,7 +129,7 @@ export class ClientSettings {
 	 * from both the existing stored value and the incoming value are unioned atomically inside the transaction so two
 	 * upgrading devices never overwrite each other's local names.
 	 */
-	put(key: string, value: unknown, at: number | undefined, now = Date.now(), opts?: { mergeProjectNames?: boolean }): WriteResult {
+	put(key: string, value: unknown, at: number | undefined, now = Date.now(), opts?: { mergeProjectNames?: boolean; createOnly?: boolean }): WriteResult {
 		this.check(key);
 		const problem = VALIDATORS[key as ClientSettingKey]?.(value);
 		if (problem) throw badRequest(problem);
@@ -136,6 +138,7 @@ export class ClientSettings {
 		const stamp = Math.min(at ?? now, now); // a device clock in the future must not pin the key forever
 		return this.db.transaction((): WriteResult => {
 			const cur = this.get(key);
+			if (cur && opts?.createOnly) return { ...cur, applied: false };
 			const incomingObj = key === "sidebar" && opts?.mergeProjectNames && value && typeof value === "object" && !Array.isArray(value)
 				? (value as Record<string, unknown>)
 				: null;

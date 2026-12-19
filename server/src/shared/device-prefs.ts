@@ -101,7 +101,7 @@ function check(path: string, spec: Spec | { kind: "string"; max: number } | { ki
 		}
 		case "object": {
 			if (!isObj(v)) return `${path} must be an object`;
-			const unknown = Object.keys(v).filter((k) => !(k in spec.fields));
+			const unknown = Object.keys(v).filter((k) => !Object.hasOwn(spec.fields, k));
 			if (unknown.length) return `${path} has no field ${unknown.join(", ")} (fields: ${Object.keys(spec.fields).join(", ")})`;
 			for (const [k, x] of Object.entries(v)) {
 				const problem = check(`${path}.${k}`, spec.fields[k]!, x);
