@@ -76,6 +76,16 @@ test("import and restart preserve exact MCP IDs, secrets, tool calls and labels 
 		expect(info.servers[0]).toMatchObject({ name: legacy.name, displayName: label, tools: [{ name: "mcp_browser_hub_echo" }] });
 		const echo = mgr.toolDefs().mcp_browser_hub_echo!.create("/", [], {});
 		expect((await echo.execute("call", { text: "ok" })).content[0]).toEqual({ type: "text", text: "legacy:ok" });
+		const renamedLabel = "브라우저 Hub · QA";
+		const disabled = mgr.patch(legacy.name, { enabled: false, displayName: renamedLabel });
+		expect(disabled.servers[0]).toMatchObject({ name: legacy.name, enabled: false, displayName: renamedLabel, status: "off" });
+		const saved = mgr.set([{ ...legacy, displayName: renamedLabel, env: { PREFIX: MASK } }, mixed, current]);
+		expect(saved.servers[0]).toMatchObject({ name: legacy.name, enabled: false, displayName: renamedLabel });
+		mgr.patch(legacy.name, { enabled: true });
+		const restarted = await mgr.waitFor(legacy.name, 10_000);
+		expect(restarted.servers[0]).toMatchObject({ name: legacy.name, enabled: true, displayName: renamedLabel, status: "ready" });
+		const again = mgr.toolDefs().mcp_browser_hub_echo!.create("/", [], {});
+		expect((await again.execute("after", { text: "ok" })).content[0]).toEqual({ type: "text", text: "legacy:ok" });
 		mgr.remove(legacy.name);
 		expect(() => mgr.add(legacy)).toThrow(/single hyphens/);
 	} finally {

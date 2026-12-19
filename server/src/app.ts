@@ -1,5 +1,6 @@
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { askQuestion, QuestionManager } from "./questions.ts";
@@ -498,6 +499,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const authThrottle = new AuthThrottle();
 	const delegatedDevices = new Map<string, string>();
 	const internalCalls = new WeakSet<object>();
+	// Host identity is in-process only. Scope every injection, including nested and delegated calls,
+	// so neither a client header nor another extension's bulk PUT can claim a sync restore.
+	const mcpRestore = new AsyncLocalStorage<boolean>();
 	deviceTokens.onRevoke((id) => {
 		streamTickets.revokeDevice(id);
 		notifications.forgetByTokenId(id);
@@ -521,7 +525,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// `pi.api.request`: an extension calls the REST API in-process with the admin token (or delegated device/extension rights via `as`),
 	// through the same hooks, schemas, body limits and handlers as a client's request. Streams never end, so they are refused.
 	extensions.attachServer({
-		request: async ({ extension, method, url, body, signal, asDevice, asExtension }) => {
+		request: async ({ extension, delegated, method, url, body, signal, asDevice, asExtension }) => {
 			const rawPath = url.split("?")[0] ?? "";
 			let decodedPath: string;
 			let segDecodedPath: string;
@@ -544,7 +548,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 				delegatedDevices.set(bearer, asDevice);
 			}
 			try {
-				const res = await server.inject({
+				const restoring = extension === "server-sync" && !delegated && method === "PUT" && url === "/mcp";
+				const res = await mcpRestore.run(restoring, () => server.inject({
 					method, url, signal: signal ?? AbortSignal.timeout(30_000),
 					headers: {
 						authorization: `Bearer ${bearer}`,
@@ -553,7 +558,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 						...(body !== undefined ? { "content-type": "application/json" } : {}),
 					},
 					...(body !== undefined ? { payload: JSON.stringify(body) } : {}),
-				});
+				}));
 				const type = res.headers["content-type"];
 				return { status: res.statusCode, contentType: typeof type === "string" ? type : undefined, body: res.body };
 			} finally {
@@ -821,7 +826,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
-	registerMcpRoutes(server, mcp, (raw) => internalCalls.has(raw));
+	registerMcpRoutes(server, mcp, (raw) => internalCalls.has(raw) && mcpRestore.getStore() === true);
 	registerAcpBridgeRoutes(server, acpBridge, sessions);
 	registerExtensionSettingsRoutes(
 		server,

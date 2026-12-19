@@ -70,7 +70,7 @@ Only needed when the `mcp` tool is switched off in Settings → Tools, or when c
 | `POST` | `/mcp` | Add one server (`McpServerBody`; returns `201`, or `409` if name already exists) |
 | `PATCH` | `/mcp/:name` | Update one server in place (`env`/`headers` merge keys; `null` deletes a key; returns `404` if unknown) |
 | `DELETE` | `/mcp/:name` | Remove one server (`404` if unknown) |
-| `PUT` | `/mcp` | Replace the entire `{ servers: [...] }` list. Keep existing IDs exact to retain masked secrets (`••••••••`). New IDs follow the same rule as `POST`; trusted in-process bulk restores also accept legacy IDs. |
+| `PUT` | `/mcp` | Replace the entire `{ servers: [...] }` list. Keep existing IDs exact to retain masked secrets (`••••••••`). New IDs follow the same rule as `POST`; only a direct in-process `PUT /mcp` from `server-sync` can restore legacy IDs. |
 | `POST` | `/mcp/reload` | `{ name? }` reconnect one server or all |
 
 ## Source map
