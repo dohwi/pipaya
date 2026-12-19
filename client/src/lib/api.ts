@@ -30,6 +30,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ModelInfo,
 	ProviderInfo,
 	SendMode,
+	UploadFile,
 	Session,
 	SessionDetail,
 	SessionContext,
@@ -1001,14 +1002,14 @@ export class Api {
 		text: string,
 		mode: SendMode = "prompt",
 		images?: { type: "image"; data: string; mimeType: string }[],
-		files?: { name: string; data: string }[],
+		files?: Pick<UploadFile, "name" | "data" | "media">[],
 		opts?: SendOptions,
 	) => {
 		const payload = {
 			text,
 			mode,
 			...(images?.length ? { images } : {}),
-			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data })) } : {}),
+			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);

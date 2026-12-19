@@ -187,7 +187,7 @@ class VoiceStore extends VoiceRemote {
 	/** Realtime mode: phrases that landed in the composer during this recording (0 at the end = nothing was heard). */
 	private phrases = 0;
 	/** The microphone is being opened (a permission prompt may be up); `recording` follows once it is. */
-	private opening = false;
+	private opening = $state(false);
 	/** A stop or cancel came while the microphone was still opening: close it as soon as it opens instead of recording. */
 	private stopRequested = false;
 	/** The pane the recording belongs to: the text goes back into that composer. */
