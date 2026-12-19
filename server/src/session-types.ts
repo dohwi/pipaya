@@ -4,6 +4,7 @@ import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
 import type { DirectoryHints } from "./context.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
+import type { VideoBudget } from "./media-stream.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
 import type { SkillRef } from "./skills.ts";
@@ -152,6 +153,7 @@ export interface Live {
 	compactSettled?: Promise<void>;
 	/** Settles after the run's own wrap-up (run_finished) has been published, not just when the agent is idle. */
 	settled?: Promise<void>;
+	videoBudget?: VideoBudget;
 	/** Runaway guard: model calls in this run, and the last tool-call/error fingerprints (to spot repeating loops). */
 	turns: number;
 	recentCalls: string[];

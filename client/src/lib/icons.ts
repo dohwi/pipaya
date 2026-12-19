@@ -3,7 +3,7 @@
  * (`lib/video-view.ts` draws the video's own buttons) uses the same shapes instead of copying them.
  */
 export type IconName =
-	| "menu" | "plus" | "minus" | "cursor" | "square" | "arrow-up-right" | "line" | "type" | "send" | "stop" | "mic" | "mic-rec" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
+	| "menu" | "plus" | "minus" | "cursor" | "square" | "arrow-up-right" | "line" | "type" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "image" | "terminal" | "file" | "attach" | "search"
 	| "folder" | "pencil" | "brain" | "fork" | "reply" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
 	| "undo" | "download" | "bolt" | "list" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
@@ -28,6 +28,7 @@ export const ICON_PATHS: Record<IconName, string> = {
 	mic: "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6",
 	// recording: the microphone with a filled dot, so it never reads as the agent's square stop button
 	"mic-rec": "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6M19.5 4.5h.01",
+	waveform: "M4 10v4M8 7v10M12 4v16M16 7v10M20 10v4",
 	stop: "M7 7h10v10H7z",
 	// horizontally centred: shifted 0.5 left so the bubble and tail span x 3.5-20.5 (mid 12)
 	chat: "M20.5 11.25a8 8 0 0 1-11.6 7.1L3.5 19.25l1-4.6A8 8 0 1 1 20.5 11.25z",

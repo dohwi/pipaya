@@ -548,12 +548,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().fill("")
             expect(composer()).to_have_attribute("data-value", "")
 
+        def switch_default(provider, model):
+            # The API update precedes the browser's configuration_updated event. A new tab snapshots
+            # serverDefault; refreshCatalog starts /system-model only after installing the new default.
+            with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/system-model")):
+                api.default_model(provider, model)
+
         def b3_attachments_survive_reload():
             png = work / "dot.png"
             png.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
             note = work / "note.txt"
             note.write_text("a note")
-            api.default_model("seer", "seer-model")
+            switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
             page.get_by_role("menuitem").first.click()
             expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
@@ -808,7 +814,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert not leaked, f"the server token is in {len(leaked)} request URL(s), e.g. {leaked[0]}"
 
         def d_retry_notice():
-            api.default_model("dead", "dead-model")
+            switch_default("dead", "dead-model")
             # a fresh conversation takes the new default (the first one may keep the model it started with)
             page.keyboard.press("Escape")
             page.get_by_role("button", name="새 대화 또는 터미널").click()

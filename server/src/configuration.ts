@@ -8,7 +8,7 @@ import { createProvider, getSupportedThinkingLevels, type Model, type ProviderSt
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
-import { openrouterImagesApi } from "@earendil-works/pi-ai/api/openrouter-images.lazy";
+import { openrouterChatImagesApi } from "@earendil-works/pi-ai/api/openrouter-chat-images.lazy";
 import { ImageApiSchema, IMAGE_TIMEOUT_MS, requestImages, type ImageApi } from "./image-generation.ts";
 import { openAIImages } from "./openai-images.ts";
 import { sniffImage } from "./image-file.ts";
@@ -16,6 +16,7 @@ import { type Config } from "./config.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { builtinProvider, checkAdvertisedTier, checkServiceTier, isOpenRouterChat, modelDefaultTier, PROXY_TIER_APIS, type ModelRegistry } from "./models.ts";
 import { OptionalTier, Thinking, Tier } from "./schemas.ts";
+import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
 import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, isInside } from "./tools.ts";
@@ -1016,9 +1017,15 @@ export class Configuration {
 			},
 			onCooldown: (slot: { id: string; label?: string }, kind: string, ms: number) => console.warn(`[keys] ${p.id}: key ${slot.label ?? slot.id} paused for ${Math.round(ms / 1000)}s (${kind})`),
 		};
+		const primary = withKeyFailover(implementations[p.api](), keySource);
+		// A mixed CLIProxyAPI connection keeps Chat Completions for normal calls. Only a marked
+		// Astra request selects Responses, through the same origin guard, proxy and key rotation.
+		const api = usesResponsesForMedia({ provider: p.id, api: p.api, baseUrl: p.baseUrl })
+			? { [p.api]: primary, "openai-responses": withKeyFailover(openAIResponsesApi(), keySource) } : primary;
 		return createProvider({
-			id: p.id, name: p.name, baseUrl: p.baseUrl, models, api: withKeyFailover(implementations[p.api](), keySource),
-			images: { "openrouter-images": withKeyImages(openrouterImagesApi(), keySource), "openai-images": withKeyImages(openAIImages, keySource) },
+			id: p.id, name: p.name, baseUrl: p.baseUrl, models, api,
+			// pipaya’s existing `openrouter-images` setting denotes chat/completions, renamed by pi 1.10.
+			images: { "openrouter-images": withKeyImages(openrouterChatImagesApi(), keySource), "openai-images": withKeyImages(openAIImages, keySource) },
 			auth: { apiKey: {
 				name: `${p.name} API key`,
 				resolve: async ({ credential }) => {

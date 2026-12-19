@@ -6,6 +6,7 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
+import { mediaCapabilities } from "./media-input.ts";
 import { gateModels } from "./concurrency-gate.ts";
 import { observeModels, type ProviderLimits } from "./provider-limits.ts";
 
@@ -188,6 +189,9 @@ export interface ModelInfo {
 	contextWindow: number;
 	maxTokens: number;
 	vision: boolean;
+	audioInput?: boolean;
+	videoInput?: boolean;
+	mediaTarget?: string;
 	/** Makes pictures instead of text */
 	imageGeneration: boolean;
 	/** Brand mark chosen in the connection settings; absent = picked from the id */
@@ -222,6 +226,7 @@ export async function describeModels(reg: ModelRegistry, provider?: string, unav
 		contextWindow: m.contextWindow,
 		maxTokens: m.maxTokens,
 		vision: m.input.includes("image"),
+		...(!reg.isImageModel?.(m.provider, m.id) && mediaCapabilities(m)),
 		imageGeneration: reg.isImageModel?.(m.provider, m.id) ?? false,
 		...(icons.has(`${m.provider}/${m.id}`) ? { icon: icons.get(`${m.provider}/${m.id}`) } : {}),
 		...(m.reasoning && modelDefaultLevel(m) ? { defaultThinkingLevel: modelDefaultLevel(m)! } : {}),

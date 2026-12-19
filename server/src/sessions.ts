@@ -12,6 +12,8 @@ import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, re
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
+import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
+import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
@@ -125,7 +127,7 @@ export const ownerScheduledKey = Symbol("ownerScheduled");
 type SendInput = {
 	text: string;
 	images?: ImageContent[];
-	files?: { name: string; data: string }[];
+	files?: Upload[];
 	mode?: PromptMode | "auto";
 	busyMode?: "steer" | "follow_up";
 	origin?: RunOrigin;
@@ -2017,9 +2019,16 @@ export class SessionManager {
 			const saved = await saveInlineImages(uploadDir, input.images);
 			if (saved.length) content.push({ type: "text", text: inlineImagesHint(saved) });
 		}
-		if (input.files?.length) {
+		const attached = input.files?.length ? mediaNote(input.files, this.registry.models.getModel(fresh.provider, fresh.model), uploadDir) : undefined;
+		if (input.files && attached) {
 			const saved = await saveUploads(uploadDir, input.files);
-			content.push({ type: "text", text: filesNote(saved) });
+			for (const ref of attached.pipayaMedia?.refs ?? []) {
+				const file = saved[ref.n - 1]!;
+				ref.path = file.path;
+				if (ref.kind === "audio") file.mimeType = ref.mime;
+			}
+			attached.text = filesNote(saved);
+			content.push(attached);
 		}
 		// After file uploads, wait for any newly started compaction (or auto-mode abort) to settle.
 		if (isAuto || requestedMode === "prompt") {
@@ -2054,6 +2063,7 @@ export class SessionManager {
 			live = this.ensureLive(fresh);
 		}
 
+		if (attached?.pipayaMedia) verifyDestination(attached, this.registry.models.getModel(fresh.provider, fresh.model), workDirOf(fresh));
 		this.assertBudget(fresh);
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
@@ -2612,6 +2622,7 @@ export class SessionManager {
 		live.unattended = false;
 		live.runStartedAt = Date.now();
 		live.turns = 0;
+		live.videoBudget = new VideoBudget(this.cfg.dataDir);
 		live.hinted = undefined;
 		live.recentCalls = [];
 		live.cycleWindow = [];
@@ -3260,7 +3271,8 @@ export class SessionManager {
 				delete opts[firstDispatch];
 				return first;
 			}
-			return streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), requestedTier(m.provider, m.id));
+			return streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), workDirOf(this.get(record.id)),
+				(target, options) => streamAtTier(this.registry, target, ctx, options, requestedTier(m.provider, m.id)));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
@@ -3283,7 +3295,10 @@ export class SessionManager {
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
-				const first = await streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				const first = await streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), workDirOf(this.get(record.id)),
+					(target, opts, followUp) => followUp
+						? streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id))
+						: streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id), isProvisionalInputValid));
 				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
 			},
 			sessionId: record.id,

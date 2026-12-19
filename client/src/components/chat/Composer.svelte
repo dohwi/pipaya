@@ -22,7 +22,7 @@
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
-	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
+	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
@@ -48,7 +48,7 @@
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { makeQuote } from "../../lib/quote";
-	import { Attachments, releaseFiles } from "../../lib/attachments.svelte";
+	import { Attachments, rejectionText, releaseFiles } from "../../lib/attachments.svelte";
 	import DropZone from "./DropZone.svelte";
 	import ReplyBadge from "./ReplyBadge.svelte";
 	import FileStrip from "./FileStrip.svelte";
@@ -59,6 +59,9 @@
 	import { msg, t } from "../../lib/i18n";
 	import { uniqueBy } from "../../lib/unique";
 	import { voice } from "../../lib/voice.svelte";
+	import { AVAILABILITY_TEXT, FAILURE_TEXT, micFailure } from "../../lib/voice";
+	import { AudioCapture, recordingFormat } from "../../lib/composer/audio-capture";
+	import { mediaAttachments } from "../../lib/composer/media-attachments";
 	import { forgetDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
 	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
 	import { attachmentsSignature, forgetAttachments, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
@@ -78,6 +81,7 @@
 	let caret = $state(0);
 	let editor: ComposerEditor | undefined = $state();
 	let fileInput: HTMLInputElement | undefined = $state();
+	let capturePhase = $state<"opening" | "recording" | "finishing" | null>(null);
 	const attached = new Attachments({
 		vision: () => vision,
 		error: (m) => app.toast(m, "error", pane.id),
@@ -122,7 +126,9 @@
 	});
 	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
 	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");
-	const vision = $derived(app.effectiveModelOf(pane.id)?.vision ?? false);
+	const model = $derived(app.effectiveModelOf(pane.id));
+	const vision = $derived(model?.vision ?? false);
+	const media = $derived(mediaAttachments(attached.files, model));
 	let submitBusy = $state(false);
 	let duringBusy = $state(false); // a second Enter while the first is still in flight would send the same text twice
 	const sendingState = $derived(app.sendingOf(pane.id));
@@ -133,7 +139,7 @@
 	// late, not away: offline and unauthorized stay blocked below.
 	let sending = $state(false); // a send went out and has not come back yet (its request has not registered as `sendingState`)
 	const linkReady = $derived(app.net === "online" || app.net === "connecting" || app.net === "idle");
-	const canSend = $derived((text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending);
+	const canSend = $derived((text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
@@ -353,6 +359,11 @@
 	// sends it, as if the input were focused. Any other key, typing or focusing the input ends this.
 	let voiceEnter = false;
 	function onWindowKey(e: KeyboardEvent) {
+		if (capturePhase && pane.focused && e.key === "Escape" && !e.defaultPrevented) {
+			e.preventDefault();
+			stopCapture(true);
+			return;
+		}
 		if (!voiceEnter) return;
 		const wantMod = app.prefs.sendKey === "mod-enter";
 		const match =
@@ -751,13 +762,24 @@
 	 */
 	async function prepare() {
 		// The DOM is the input's truth: a key typed between the last `input` event and this call is already in it.
+		const scope = draftScope;
 		const dom = editor?.currentText() ?? text;
 		const raw = dom;
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
 		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
+		// Freeze the visible attachment choices before an asynchronous extension can change the destination.
+		const fileIds = attached.files.map(file => file.id);
+		const plans = media;
+		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
+		if (scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
+		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
+			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
+			app.toast(t("미디어 전달 조건이 바뀌었습니다. 첨부 표시를 확인하고 다시 보내세요."), "info", pane.id);
+			return null;
+		}
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
 			key: pane.id,
@@ -770,7 +792,11 @@
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
-			files: attached.files.map(({ name, data, size, mimeType }) => ({ name, data, size, mimeType })),
+			fileIds,
+			files: attached.files.map(({ name, data, size, mimeType }, i) => {
+				const plan = plans[i];
+				return { name, data, size, mimeType, ...(plan && "kind" in plan ? { media: plan.kind, mediaTarget } : {}) };
+			}),
 		};
 	}
 
@@ -779,8 +805,8 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; files: { name: string; size: number }[] }): string {
-		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f) => `${f.name}:${f.size}`).join(",")}`;
+	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
 		if (retryKey?.sig === sig) return retryKey.id;
 		const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()
@@ -823,7 +849,7 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput) return;
+		if (!hasInput || capturePhase) return;
 		if (duringBusy || Boolean(sendingState)) {
 			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
@@ -1092,13 +1118,13 @@
 		const pasted = [...(e.clipboardData?.files ?? [])];
 		if (pasted.length) {
 			e.preventDefault();
-			void attached.add(pasted);
+			addPicked(pasted);
 			return;
 		}
 		// HTML from elsewhere with inline pictures: the text pastes as usual, the pictures come along like picked files
 		// (downscaled, a file for a model that cannot see, a `#imageN` token each).
 		const pics = html ? htmlImages(html) : [];
-		if (pics.length) void attached.add(pics.map((b, i) => blockFile(b, i)));
+		if (pics.length) addPicked(pics.map((b, i) => blockFile(b, i)));
 	}
 
 	const blockFile = (b: ImageBlock, i: number) => {
@@ -1111,7 +1137,7 @@
 	function pasteWithImages(body: string, images: ImageBlock[]) {
 		// A model that cannot see takes them as files (attached the usual way), and the text as it is.
 		if (!vision) {
-			void attached.add(images.map((b, i) => blockFile(b, i)));
+			addPicked(images.map((b, i) => blockFile(b, i)));
 			images = [];
 		}
 		const before = attached.images.length;
@@ -1135,7 +1161,71 @@
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
-	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive);
+	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+
+	let capture: AudioCapture | undefined;
+	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
+		? recordingFormat((type) => MediaRecorder.isTypeSupported(type))
+		: undefined;
+	const captureUnavailable = $derived(
+		voice.availability ? t(AVAILABILITY_TEXT[voice.availability]) : !captureFormat || !navigator.mediaDevices?.getUserMedia
+			? t("이 환경에서는 오디오 녹음을 지원하지 않습니다.") : undefined,
+	);
+	const captureAllowed = $derived(!!model?.audioInput && pane.focused && !pane.readonly && !composerDisabled && !paneSending && !voice.busy && !voice.transcribing);
+
+	function stopCapture(refocus = false) {
+		capture?.cancel();
+		capture = undefined;
+		capturePhase = null;
+		if (refocus) void tick().then(() => captureButton()?.focus());
+	}
+	function captureButton() {
+		return document.getElementById(`${domId}-audio`);
+	}
+	function beginCapture() {
+		if (capture || !captureAllowed || !captureFormat || captureUnavailable) return;
+		const rejected = fileRejection({ name: "", size: 0 }, attached.files);
+		if (rejected) return app.toast(rejectionText(rejected.reason, ""), "error", pane.id);
+		const scope = draftScope, id = pane.id, api = app.api;
+		const current = () => !!scope && scope === draftScope && pane.id === id && api === app.api && captureAllowed;
+		const rec: AudioCapture = new AudioCapture({
+			mimeType: captureFormat,
+			open: () => navigator.mediaDevices.getUserMedia({ audio: true }),
+			create: (stream, mimeType) => new MediaRecorder(stream, { mimeType }),
+			current: () => rec === capture && current(),
+			onstart: () => { capturePhase = "recording"; },
+			onfile: (file) => {
+				void attached.add([file], () => rec === capture && current()).finally(() => {
+					if (rec === capture) stopCapture(current());
+				});
+			},
+			onfailure: (reason, error) => {
+				stopCapture(true);
+				app.toast(t(FAILURE_TEXT[reason === "device" ? micFailure(error) : reason]), "error", id);
+			},
+		});
+		capture = rec;
+		capturePhase = "opening";
+		void rec.start();
+		void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
+	}
+	function finishCapture() {
+		if (capturePhase !== "recording") return;
+		capturePhase = "finishing";
+		capture?.finish();
+	}
+	$effect(() => {
+		// Any pane/session/server change, lost capability, or STT start releases the mic; STT always takes priority.
+		void pane.id;
+		void app.api;
+		void captureAllowed;
+		return () => { if (capture) stopCapture(); };
+	});
+
+	function addPicked(picked: Iterable<File>) {
+		const scope = draftScope, id = pane.id, api = app.api;
+		void attached.add(picked, () => !!scope && scope === draftScope && pane.id === id && api === app.api);
+	}
 	const sessionDropCtx = {
 		get paneId() { return pane.id; },
 		get origin() { return drag.origin; },
@@ -1227,6 +1317,11 @@
 
 	function onDrop(e: DragEvent) {
 		if (!pane.focused) return;
+		if (capturePhase) {
+			e.preventDefault();
+			dragging = false;
+			return;
+		}
 		const wsRaw = e.dataTransfer?.getData(WORKSPACE_FILE_MIME);
 		if (wsRaw) {
 			e.preventDefault();
@@ -1236,7 +1331,7 @@
 		}
 		e.preventDefault();
 		dragging = false;
-		if (e.dataTransfer?.files?.length) void attached.add(e.dataTransfer.files);
+		if (e.dataTransfer?.files?.length) addPicked(e.dataTransfer.files);
 	}
 </script>
 
@@ -1248,7 +1343,7 @@
 			(e.dataTransfer?.types.includes("Files") || e.dataTransfer?.types.includes(WORKSPACE_FILE_MIME))
 		) {
 			e.preventDefault();
-			dragging = true;
+			dragging = !capturePhase;
 		}
 	}}
 	ondragleave={(e) => {
@@ -1290,7 +1385,7 @@
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
 		{#if attached.files.length}
-			<FileStrip files={attached.files} onremove={removeFile} />
+			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
@@ -1320,16 +1415,26 @@
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
 			     (the draft above stays where it is, read-only). Another pane keeps its own toolbar (its microphone stops it). -->
 			<VoiceRecording />
+		{:else if capturePhase}
+			<div class="bar" data-part="composer.audio-recording" role="group" aria-label={t("오디오 녹음 첨부")}>
+				<IconButton id={`${domId}-cancel-audio`} icon="x" label={t("녹음 취소")} tip onclick={() => stopCapture(true)} />
+				<span class="capture-status" role="status">{capturePhase === "opening" ? t("마이크 여는 중…") : capturePhase === "recording" ? t("오디오 녹음 중") : t("오디오 첨부 중…")}</span>
+				<span class="grow"></span>
+				<IconButton icon="check" data-part="composer.audio-finish" label={t("녹음을 마치고 오디오 첨부")} tip disabled={capturePhase !== "recording"} onclick={finishCapture} />
+			</div>
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
 			<IconButton icon="attach" label={t("파일 첨부")} title={vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)")} onclick={() => fileInput?.click()} />
-			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; void attached.add(picked); }} />
+			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; addPicked(picked); }} />
 
 			<ModelPicker />
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
+			{#if model?.audioInput}
+				<IconButton id={`${domId}-audio`} icon="waveform" class="capture-button" data-part="composer.audio-attach" label={t("오디오 녹음 첨부")} title={captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다.")} aria-disabled={!!captureUnavailable || undefined} disabled={paneSending || voice.busy || voice.transcribing} onclick={() => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture()} />
+			{/if}
 			<VoiceInput paneId={pane.id ?? ""} />
 
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
@@ -1476,6 +1581,20 @@
 		align-items: center;
 		gap: 4px;
 		padding: 4px 8px 8px 7px; /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+	}
+	.capture-status {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		color: var(--text-dim);
+	}
+	:global(.capture-button[aria-disabled="true"]) { color: var(--disabled-fg); }
+	@container (max-width: 340px) {
+		:global(.capture-button.iconbtn) { width: 32px; height: 32px; }
+		:global(.capture-button.iconbtn svg) { width: 16px; height: 16px; }
 	}
 	.grow {
 		flex: 1;

@@ -122,6 +122,7 @@ import type { CliFault, SettingsProblem } from "./settings-problems";
 import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
+import { supportsMarkedMedia } from "./composer/media-attachments";
 import { forgetMessageScroll, messageScroll } from "./chat-scroll";
 import { forgetGraphPin, forgetServerGraphPins, transferGraphPin } from "./graph-pins";
 import { buildClearedSessionInput } from "./store/clear-session";
@@ -3212,6 +3213,12 @@ class AppStore {
     return this.feedback.of(id, this.shownIds);
   }
 
+  private canSendMarkedMedia(files: readonly UploadFile[], to: string | null): boolean {
+    if (!files.some((file) => file.media) || supportsMarkedMedia(files, this.effectiveModelOf(to))) return true;
+    this.toast(t("미디어 전달 조건이 바뀌었습니다. 첨부 표시를 확인하고 다시 보내세요."), "info", to);
+    return false;
+  }
+
   /** `to`: the session to send to (a pane's own); omitted = the focused one. null starts a new chat. */
   async send(
     text: string,
@@ -3232,6 +3239,7 @@ class AppStore {
     if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     text = promptInputText(text, verbatim);
     if (!text && !images.length && !files.length) return false;
+    if (!this.canSendMarkedMedia(files, to)) return false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;
     const estimatedTotal =
@@ -3291,7 +3299,7 @@ class AppStore {
         if (this.api !== api || this.link !== link) return false;
         this.saveLaunchPrefs(link.id, { ...this.launchPrefsOf(link.id), recent: launchConnection(s) });
         if (!this.sessions.some((x) => x.id === s.id)) this.sessions.unshift(s);
-        if (this.activeId !== focus) return false;
+        if (this.activeId !== focus || !this.canSendMarkedMedia(files, s.id)) return false;
         if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
         // Load off-screen, but route live bootstrap events to this transcript during the snapshot.
         // Installing it in the public cache now would allow another send into a half-loaded chat.
@@ -3317,7 +3325,7 @@ class AppStore {
         if (tx.abort.signal.aborted || this.link !== link || this.chats[to] !== fresh) return false;
       }
       const chat = this.chatOf(to);
-      if (!chat) return false;
+      if (!chat || !this.canSendMarkedMedia(files, to)) return false;
       chat.clearSuggestions();
 
       // During a compaction the model context is being rewritten: wait in the queue and go out right after it.
@@ -3413,6 +3421,7 @@ class AppStore {
     const api = link?.api;
     text = promptInputText(text, verbatim);
     if (!api || !link || !chat || (!text && !images.length && !files.length)) return false;
+    if (!this.canSendMarkedMedia(files, to)) return false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;
     const estimatedTotal =

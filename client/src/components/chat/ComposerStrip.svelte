@@ -3,11 +3,16 @@
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 
 	/** The sideways-scrolling row above the composer's text that holds what is attached (image thumbnails, file chips). */
-	let { children }: { children: Snippet } = $props();
+	let { children, reveal }: { children: Snippet; reveal?: string } = $props();
+	let strip: HTMLDivElement;
+	// Show the newly attached recording (and its remove control), without moving the page or stealing focus.
+	$effect(() => {
+		if (reveal) strip.scrollLeft = strip.scrollWidth;
+	});
 </script>
 
 <!-- |global: the {#if} that shows this strip is the composer's, not this component's (see tests/motion.test.ts) -->
-<div class="strip" in:surfaceIn|global={{ y: 8 }} out:surfaceOut|global={{ y: 8 }}>
+<div class="strip" bind:this={strip} in:surfaceIn|global={{ y: 8 }} out:surfaceOut|global={{ y: 8 }}>
 	{@render children()}
 </div>
 
