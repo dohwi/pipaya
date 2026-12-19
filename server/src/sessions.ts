@@ -1475,13 +1475,7 @@ export class SessionManager {
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
 			this.activeBtw.delete(id);
-			if (live?.deferred?.length) {
-				const dropped = live.deferred.splice(0);
-				for (const d of dropped) {
-					this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
-					this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true, reason: "stopped" });
-				}
-			}
+			if (live && !live.running) this.dropQueued(id, live);
 			live?.compacting?.abort();
 			if (live?.running) this.abortRun(id, live, "close"); // closing stops the work
 			this.suggester.clear(id, { notify: true });
@@ -1771,6 +1765,7 @@ export class SessionManager {
 			(this.questions?.list(id).length ?? 0) > 0 ||
 			liveNow?.compacting ||
 			liveNow?.pendingPrompt ||
+			liveNow?.agent.hasQueuedMessages() ||
 			(liveNow?.deferred?.length ?? 0) > 0
 		) {
 			throw conflict("cannot rewind while the session is busy");
@@ -2746,8 +2741,9 @@ export class SessionManager {
 				const last = live.agent.state.messages[live.agent.state.messages.length - 1];
 				const failed = last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted");
 				const status: "ok" | "error" | "aborted" = shutdownStop ? "error" : intentionalAbort ? "aborted" : !failed && !error ? "ok" : "error";
-				// Sent while the stop took effect (the run still counted as busy, so they were queued): dropped like the rest.
-				if (status === "aborted" || shutdownStop) this.dropQueued(id, live);
+				// A native loop pause ends at a turn boundary without consuming the queue. Explicit stops still return drafts.
+				const keepQueue = live.stopCause === "limit" && !live.acp && !record.closed && !this.closing;
+				if (!keepQueue && (status === "aborted" || shutdownStop)) this.dropQueued(id, live);
 				this.store.clearActiveRun(id);
 				// The last hop of an agent-to-agent chain the person started (A → B → A, A answers) ends as "user": it notifies.
 				const settledOrigin = this.peers.settleRun(id, live.origin, status);
@@ -2760,6 +2756,7 @@ export class SessionManager {
 					origin: settledOrigin,
 					usage: this.store.usage(id),
 					...(live.stopCause ? { cause: live.stopCause } : {}),
+					...(keepQueue ? { queuePreserved: true } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
 				if (this.closing || (live.acp && (live.retireAcp || record.closed || moved || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
@@ -2777,7 +2774,7 @@ export class SessionManager {
 				) {
 					this.suggester.generate(id, this.store.nextSeq(id) - 1);
 				}
-				// Commands and messages queued behind them go on now (not after a stop: dropQueued emptied them above).
+				// Commands and messages queued behind them go on now (unless paused or stopped).
 				const next = this.drainDeferred(id, live, status);
 				this.pendingRuns.add(next);
 				void next.finally(() => this.pendingRuns.delete(next));
@@ -3326,7 +3323,12 @@ export class SessionManager {
 				if (this.exhausted(record.id, live.tokenBudget)) return { block: true, reason: BUDGET_REACHED };
 				return blocked;
 			},
-			finishTurn: () => this.checkBudget(record.id, live) ? { action: "end" } : undefined,
+			// End before pi polls steering or starts another request. Leave unconsumed messages for resume.
+			finishTurn: (turn) => {
+				if (this.checkBudget(record.id, live)) return { action: "end" };
+				this.guardRunaway(record.id, live, turn);
+				if (live.stopCause === "limit") return { action: "end" };
+			},
 			afterToolCall: async (c) => this.afterSessionTool(record.id, c),
 		});
 
@@ -4113,7 +4115,8 @@ export class SessionManager {
 	}
 
 	/** Stops a run that has gone past the turn budget, keeps issuing the identical tool call/cycle, or repeats the same tool error. */
-	private guardRunaway(sessionId: string, live: Live, event: Extract<AgentEvent, { type: "turn_end" }>): void {
+	private guardRunaway(sessionId: string, live: Live, event: Pick<Extract<AgentEvent, { type: "turn_end" }>, "message" | "toolResults">): void {
+		if (live.stopCause || !live.running) return;
 		const limits = { maxTurns: MAX_RUN_TURNS, maxRepeated: MAX_REPEATED_CALLS };
 		const rawContent = (event.message as { content?: unknown }).content;
 		const callArgsById = new Map<string, unknown>();
@@ -4144,10 +4147,14 @@ export class SessionManager {
 		live.cycleWindow = next.cycleWindow ?? [];
 		live.recentErrors = next.recentErrors ?? [];
 		const reason = runawayReason(live, limits);
-		if (!reason || !live.running) return;
+		if (!reason) return;
 		live.limitReason = reason;
+		if (!live.acp) {
+			live.stopCause = "limit";
+			this.stopped.add(sessionId);
+		}
 		this.bus.publish(sessionId, "run_limit", { reason, turns: live.turns });
-		this.abortRun(sessionId, live, "limit");
+		if (live.acp) this.abortRun(sessionId, live, "limit");
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
@@ -4426,7 +4433,7 @@ export class SessionManager {
 					{ ...event, toolResults: event.toolResults.map(stripToolMessageImages) },
 					{ persistData: { type: "turn_end", toolResults: [] } },
 				);
-				if (live.stopCause !== "budget") this.guardRunaway(sessionId, live, event);
+				if (live.acp) this.guardRunaway(sessionId, live, event);
 				return;
 			default:
 				pub(event.type, event);
@@ -4700,6 +4707,7 @@ export class SessionManager {
 	private dispose(id: string): void {
 		const live = this.live.get(id);
 		if (!live) return;
+		if (!live.running && live.stopCause === "limit" && (live.agent.hasQueuedMessages() || live.deferred?.length)) this.dropQueued(id, live);
 		live.unsubscribe();
 		this.live.delete(id);
 	}
@@ -4712,6 +4720,7 @@ export class SessionManager {
 				!live.running &&
 				!live.compacting &&
 				!live.deferred?.length &&
+				!live.agent.hasQueuedMessages() &&
 				(this.activeSends.get(id) ?? 0) === 0 && !this.terminalImports.has(id) &&
 				now - live.lastActive > IDLE_EVICT_MS
 			) {
