@@ -1,10 +1,21 @@
 # App settings kept on each device
 
-Some settings live in the app on each device, not on the server: theme, language, app zoom, notification sound,
+The app keeps these settings on each device: theme, language, app zoom, notification sound,
 keyboard shortcuts, terminal look, footer items, send key, click behaviour, reduced motion, voice-input ducking, the
-account-limit strip, and the device's new-chat default connection. The server never stores them, but every open app
+account-limit strip, and the device's new-chat default connection. Every open app
 reports its values to the server, and an agent can ask that app to change them. The app applies a change with the same
 setters as Settings, saves it on that device, and shows the user a short notice.
+
+## Sharing across devices
+
+In Settings → My settings → Share settings across devices, choose one trusted server on each device. On the source device
+first enable the groups to share: shortcuts (including `voiceInput`), voice input behavior and ducking, display and
+language, sound and alerts, or input and clicks. An empty group is seeded from that device. On other devices enable
+the same groups to adopt the server values. Changes (including `app_settings` edits) then sync both ways even while
+viewing another server. Concurrent changes use last edit per group. Restore stops sharing and reapplies the local
+snapshot taken when each group was enabled. Turning off a group alone keeps its current values and the server copy.
+Zoom, terminal, connection defaults, device identifiers and credentials are never part of these groups. This is
+restricted to the chosen server and requires both server and client support.
 
 ## With the `app_settings` tool (preferred)
 
@@ -68,4 +79,4 @@ change replaces one still waiting. The `device_prefs_requested` event (live only
 
 - Server-wide settings that every device shares (models, tools, MCP, skills, compaction, guard, retention, voice keys,
   notification escalation, favourites, sidebar arrangement): `server-settings.md`, the `mcp` tool, and the `sidebar` tool.
-- A whole settings file or backup (server list, tokens): ask the user to use Settings → General → Transfer.
+- A whole settings file or backup (server list, tokens): ask the user to use Settings → My settings → Transfer.
