@@ -403,7 +403,7 @@
 						label={t("모델 세부 구역")}
 						value={modelSubShown}
 						onchange={pickModelTop}
-						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "pisdk" as const, label: "PI SDK" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "api" as const, label: "API" }]}
+						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "api" as const, label: "API" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "pisdk" as const, label: "PI SDK" }]}
 					>
 						{#snippet option({ id, label })}
 							{@const broken = id === "acp" ? cliFaultTotal : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
