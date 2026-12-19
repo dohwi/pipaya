@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { CATALOG_ID_MAX } from "@shared/catalog-id";
+	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -128,8 +130,12 @@
 		e.preventDefault();
 		const f = form;
 		if (!f) return;
+		if (!f.original) {
+			error = catalogIdError("subagent", f.name);
+			if (error) return;
+		}
 		const body = { description: f.description, ...(f.model ? { model: f.model, ...(f.thinking ? { thinking: f.thinking } : {}) } : {}), tools: f.tools, maxTurns: f.maxTurns, prompt: f.prompt };
-		const ok = await run((a) => (f.original ? a.saveSubagent(f.original, f.scope, body, cwd) : a.createSubagent(f.name.trim(), f.scope, body, cwd)));
+		const ok = await run((a) => (f.original ? a.saveSubagent(f.original, f.scope, body, cwd) : a.createSubagent(f.name, f.scope, body, cwd)));
 		if (ok) form = null;
 	}
 	const toggle = (r: SubagentInfo, on: boolean) => run((a) => a.setSubagentEnabled(r.name, r.scope, on, cwd));
@@ -186,8 +192,8 @@
 					<InlineFacts items={[scopeText(form.scope)]} />
 				</div>
 			{:else}
-				<FormField label={t("이름")}>
-					<input class="field mono" bind:value={form.name} placeholder="reviewer" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false" required />
+				<FormField label={t("이름")} hint={catalogIdHint("subagent")}>
+					<input class="field mono" bind:value={form.name} placeholder="reviewer" maxlength={CATALOG_ID_MAX.subagent} autocomplete="off" autocapitalize="off" spellcheck="false" required />
 				</FormField>
 				{#if !globalOnly}
 					<FormField label={t("저장 위치")} group hint={scopeHint}>

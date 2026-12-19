@@ -20,7 +20,7 @@ Examples: `examples/extensions/focus.json` (declarative), `session-tools.json` (
 ```json
 {
   "manifest": {
-    "id": "my.review",
+    "id": "my-review",
     "name": "Review helper",
     "version": "1.0.0",
     "sdkVersion": 1,
@@ -33,7 +33,7 @@ Examples: `examples/extensions/focus.json` (declarative), `session-tools.json` (
 }
 ```
 
-- `id`: lowercase (`sync`, `my.review`, `team-session-tools`), ≤80 chars.
+- `id`: for new packages, start with a lowercase ASCII letter and use lowercase letters and digits with single hyphens between groups (`sync`, `my-review`, max 80 characters). Marketplace IDs can start with a digit, but client manifests require a letter. Imported packages can keep dotted IDs such as `my.review`. Use `name` for the display label.
 - `version`: semver (`1.0.0`, `1.0.0-beta.1`). No remote auto-update.
 - `sdkVersion`: exactly `1`.
 - `permissions`: only those listed below. Declarative commands also need `commands` and `composer`.
@@ -134,7 +134,7 @@ A stored package that no longer validates (e.g. a removed permission) is kept ra
 
 ```json
 {
-  "manifest": { "id": "my.blue", "name": "Blue", "version": "1.0.0", "sdkVersion": 1, "permissions": [] },
+  "manifest": { "id": "my-blue", "name": "Blue", "version": "1.0.0", "sdkVersion": 1, "permissions": [] },
   "theme": {
     "dark": { "--accent": "#60a5fa", "--accent-fg": "#101820", "--radius": "8px" },
     "light": { "--accent": "#2563eb", "--accent-fg": "#ffffff" }

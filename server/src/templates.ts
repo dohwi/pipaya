@@ -1,3 +1,4 @@
+import { CATALOG_ID_MAX, CATALOG_ID_PATTERN, catalogIdRule, isCatalogId } from "./shared/catalog-id.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -13,10 +14,10 @@ import { findRepoRoot } from "./skills.ts";
 
 export const MAX_TEMPLATES = 200;
 export const MAX_TEMPLATE_BYTES = 128 * 1024;
-export const MAX_TEMPLATE_NAME = 64;
+export const MAX_TEMPLATE_NAME = CATALOG_ID_MAX.template;
 export const MAX_TEMPLATE_DESCRIPTION = 1024;
 export const MAX_INLINE_TEMPLATE_CHARS = 60_000;
-export const TEMPLATE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const TEMPLATE_NAME = CATALOG_ID_PATTERN;
 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -182,8 +183,8 @@ export function saveTemplate(
 	input: TemplateInput,
 	create: boolean,
 ): TemplateEntry {
-	if (name.length > MAX_TEMPLATE_NAME || !TEMPLATE_NAME.test(name)) {
-		throw badRequest("template names are lowercase letters, digits and single hyphens (at most 64 chars)");
+	if (!isCatalogId("template", name)) {
+		throw badRequest(`invalid template name: ${catalogIdRule("template")}`);
 	}
 	const body = input.body.trim();
 	if (!body) throw badRequest("template body must not be empty");

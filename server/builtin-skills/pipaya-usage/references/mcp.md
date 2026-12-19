@@ -2,6 +2,8 @@
 
 MCP (Model Context Protocol) servers are configured on the pipaya server (`settings.mcp_servers` in SQLite) and shared across all sessions. Connected servers expose their tools as `mcp_<server>_<tool>` (capped at 200 per server and 128 total across all servers).
 
+**Server ID vs. display name:** For a new `name`, use lowercase ASCII letters and digits with single hyphens between groups (e.g. `team-tools`, max 32 characters). Keep existing IDs such as `browser_hub` exactly as registered: tools, icons and saved references depend on them. Set `displayName` on add or update for a label such as `GitHub 도구`; pass `null` on update to clear it. The label never changes the ID. IDs that differ only in case conflict, even during a restore.
+
 ## Preferred way: the built-in `mcp` tool
 
 Use the built-in `mcp` tool whenever it is enabled in the session — it works identically on Linux, macOS, Windows, Docker, and Tauri desktop without needing the server port or bearer token:
@@ -68,7 +70,7 @@ Only needed when the `mcp` tool is switched off in Settings → Tools, or when c
 | `POST` | `/mcp` | Add one server (`McpServerBody`; returns `201`, or `409` if name already exists) |
 | `PATCH` | `/mcp/:name` | Update one server in place (`env`/`headers` merge keys; `null` deletes a key; returns `404` if unknown) |
 | `DELETE` | `/mcp/:name` | Remove one server (`404` if unknown) |
-| `PUT` | `/mcp` | Replace the entire `{ servers: [...] }` list (sending `••••••••` keeps the stored secret) |
+| `PUT` | `/mcp` | Replace the entire `{ servers: [...] }` list. Keep existing IDs exact to retain masked secrets (`••••••••`). New IDs follow the same rule as `POST`; trusted in-process bulk restores also accept legacy IDs. |
 | `POST` | `/mcp/reload` | `{ name? }` reconnect one server or all |
 
 ## Source map

@@ -1,3 +1,4 @@
+import { CATALOG_ID_MAX, CATALOG_ID_PATTERN, catalogIdRule, type CatalogKind } from "./shared/catalog-id.ts";
 import Type, { type TSchema } from "typebox";
 import { AcpState } from "./acp/live-state.ts";
 import { PEER_EVENT_KINDS, type EventType } from "./shared/events.ts";
@@ -35,6 +36,11 @@ const ERROR_DESCRIPTIONS = {
 	502: "The model provider failed",
 	504: "The upstream server did not answer in time",
 } as const;
+
+/** Use only on create, never on selectors, imports or responses containing legacy IDs. */
+export const NewCatalogId = (kind: CatalogKind) => Type.String({
+	minLength: 1, maxLength: CATALOG_ID_MAX[kind], pattern: CATALOG_ID_PATTERN.source, description: catalogIdRule(kind),
+});
 
 export const IdParams = Type.Object({ id: Type.String() });
 

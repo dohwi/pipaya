@@ -7,7 +7,7 @@ import type { TypeBoxProvider } from "../typebox-provider.ts";
 const NameParam = Type.Object({ name: Type.String({ minLength: 1, maxLength: 64 }) });
 
 /** MCP servers: list with connection state, add/patch/remove one server, replace the whole list, and reconnect. */
-export function registerMcpRoutes(server: FastifyInstance, mcp: McpManager): void {
+export function registerMcpRoutes(server: FastifyInstance, mcp: McpManager, isInternalCall: (raw: object) => boolean): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.get("/mcp", {
 		schema: { response: { 200: McpInfo, ...errors(401) } },
@@ -27,7 +27,8 @@ export function registerMcpRoutes(server: FastifyInstance, mcp: McpManager): voi
 	});
 	app.put("/mcp", {
 		schema: { body: McpBody, response: { 200: McpInfo, ...errors(400, 401) } },
-		handler: async (req) => mcp.set(req.body.servers.map(({ serverTitle: _title, ...config }) => config)),
+		// Server extensions restore settings through the whole-list API. POST always creates.
+		handler: async (req) => mcp.set(req.body.servers.map(({ serverTitle: _title, ...config }) => config), { importing: isInternalCall(req.raw) }),
 	});
 	app.post("/mcp/reload", {
 		schema: { body: Type.Object({ name: Type.Optional(Type.String()) }), response: { 200: McpInfo, ...errors(400, 401) } },

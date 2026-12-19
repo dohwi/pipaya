@@ -1,8 +1,9 @@
+import { isCatalogId } from "../shared/catalog-id.ts";
 import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CATALOG_ID_PATTERN as ID, MAX_SETTINGS_CHARS, parseServerSettingsMetaJson, validateServerSettingsFields } from "../extension-settings.ts";
+import { MAX_SETTINGS_CHARS, parseServerSettingsMetaJson, validateServerSettingsFields } from "../extension-settings.ts";
 
 export interface GitSource {
 	/** `owner/name` on the git host. */
@@ -147,7 +148,7 @@ export function preserveExtensionState(to: string, staging: string): void {
 export async function installFromGit(id: string, src: GitSource, extensionsDir: string, hosts: readonly string[] = allowedGitHosts()): Promise<string> {
 	const host = (src.host ?? DEFAULT_GIT_HOST).toLowerCase();
 	if (!HOST.test(host) || !hosts.includes(host)) throw new Error(`invalid source: host ${host} is not allowed (PIPAYA_EXTENSION_HOSTS)`);
-	if (!ID.test(id) || !validRepo(src.repo) || !REF.test(src.ref) || src.ref.includes("..") || !COMMIT.test(src.commit) || (src.dir !== undefined && !DIR.test(src.dir))) {
+	if (!isCatalogId("extension", id) || !validRepo(src.repo) || !REF.test(src.ref) || src.ref.includes("..") || !COMMIT.test(src.commit) || (src.dir !== undefined && !DIR.test(src.dir))) {
 		throw new Error("invalid source");
 	}
 	const prev = installLocks.get(id) ?? Promise.resolve();

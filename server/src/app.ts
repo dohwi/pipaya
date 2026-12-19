@@ -821,7 +821,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
-	registerMcpRoutes(server, mcp);
+	registerMcpRoutes(server, mcp, (raw) => internalCalls.has(raw));
 	registerAcpBridgeRoutes(server, acpBridge, sessions);
 	registerExtensionSettingsRoutes(
 		server,

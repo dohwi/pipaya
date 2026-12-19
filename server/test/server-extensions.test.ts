@@ -682,6 +682,16 @@ export default (pi) => {
 		rmSync(exDir, { recursive: true, force: true });
 	});
 
+	test("an in-process bulk restore accepts legacy MCP IDs, not new registrations or unsafe names", async () => {
+		const legacy = { name: "Browser_Hub", enabled: false, transport: "stdio", command: "echo" };
+		expect((await request("POST", "/mcp", legacy)).json.result.status).toBe(400);
+		expect((await request("PUT", "/mcp", { servers: [{ ...legacy, name: "../bad" }] })).json.result.status).toBe(400);
+		const restored = (await request("PUT", "/mcp", { servers: [legacy] })).json.result;
+		expect(restored.status).toBe(200);
+		expect(restored.body.servers[0].name).toBe(legacy.name);
+		expect((await request("PUT", "/mcp", { servers: [] })).json.result.status).toBe(200);
+	});
+
 	test("a GET returns the status and the parsed body; the query is appended", async () => {
 		await request("POST", "/sessions", { cwd: ws, title: "one" });
 		await request("POST", "/sessions", { cwd: ws, title: "two" });

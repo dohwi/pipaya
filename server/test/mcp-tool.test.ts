@@ -53,16 +53,26 @@ describe("built-in mcp tool", () => {
 			await expect(tool.execute("e5", { action: "remove", name: "missing" })).rejects.toThrow("not found");
 			await expect(tool.execute("e6", { action: "reload", name: "   " })).rejects.toThrow("cannot be empty");
 
+			for (const name of ["my_tool", "MyTool", "bad--id", "-bad", "bad-", " bad", "bad ", "x".repeat(33)]) {
+				await expect(tool.execute("invalid", { action: "add", name, enabled: false, transport: "stdio", command: "echo" })).rejects.toThrow("single hyphens");
+			}
+
 			// Add disabled server (enabled: false does not connect)
 			const offRes = await tool.execute("c1", {
 				action: "add",
 				name: "dormant",
+				displayName: "GitHub 도구 (QA)",
 				enabled: false,
 				transport: "stdio",
 				command: process.execPath,
 				args: [SERVER],
 			});
 			expect(textOf(offRes)).toContain("[off]");
+			expect(textOf(offRes)).toContain("GitHub 도구 (QA)");
+			const configured = () => (app.sessions as any).toolContext("preview", undefined, root).mcp.info().servers[0];
+			expect(configured()).toMatchObject({ name: "dormant", displayName: "GitHub 도구 (QA)" });
+			await tool.execute("clear", { action: "update", name: "dormant", displayName: null });
+			expect(configured().displayName).toBeUndefined();
 			expect(offRes.details).toMatchObject({ action: "add", name: "dormant", status: "off", tools: 0 });
 
 			// Add enabled server (enabled defaults to true), waits for ready, masks secret value
@@ -191,7 +201,7 @@ describe("built-in mcp tool", () => {
 
 			const enoentRes = await tool.execute("f2", {
 				action: "add",
-				name: "missing_bin",
+				name: "missing-bin",
 				transport: "stdio",
 				command: "/definitely/no/such/binary-pipaya-test",
 			});

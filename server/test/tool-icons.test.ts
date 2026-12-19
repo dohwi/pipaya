@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { openDb } from "../src/db.ts";
 import { buildApp } from "../src/app.ts";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 
@@ -33,6 +34,10 @@ test("icon files follow installed definitions, active roles and workspace bounda
 	if (process.platform !== "win32") symlinkSync(join(root, "icons/tools/bash.png"), join(root, "icons/tools/edit.png"));
 	put(join(root, "extensions/demo/index.ts"), "export default function () {}");
 	put(join(root, "extensions/demo/icon.png"));
+	// A pre-existing server keeps its original ID and icon across startup and edits.
+	const db = openDb(join(root, "test.db"));
+	db.query("INSERT INTO settings (key, data) VALUES ('mcp_servers', ?)").run(JSON.stringify([{ name: "my_search", enabled: false, transport: "http", url: "https://example.org" }]));
+	db.close();
 	const app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: root, dbPath: join(root, "test.db"), token: "test-icons", workspaceRoot, restrictWorkspace: true, logLevel: "silent" }, { strictResponses: true, home, builtinSkills: false });
 	try {
 		const headers = { authorization: "Bearer test-icons" };

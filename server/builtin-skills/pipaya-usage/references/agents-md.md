@@ -68,7 +68,9 @@ The folder name is the role. `references/` and `scripts/` are not scanned as rol
 
 **Optional icon:** put `icon.png` next to `SUBAGENT.md`. For a legacy `review.md`, use `review.png` beside it. See [icon requirements and verification](icons.md).
 
-File format (folder name = role name, `/^[A-Za-z0-9][\w.-]*$/`, ≤40 chars via API):
+For new roles, use lowercase ASCII letters and digits with single hyphens between groups (e.g. `code-review`, max 40 characters). Keep existing role IDs (including dots, underscores and uppercase letters) unchanged in file paths and `delegate` calls.
+
+File format:
 
 ```markdown
 ---
@@ -94,7 +96,7 @@ Reusable user prompts invoked in chat as `/prompt:<name> [args]`:
 - **Project**: `.agents/templates/<name>.md` walking from `cwd` up to the git root (nearer folder wins).
 - **Global**: `~/.agents/templates/<name>.md` (project wins over global).
 
-Format: optional YAML frontmatter (`name` defaults to filename stem, lowercase kebab-case max 64 chars; `description` defaults to the first non-empty body line, max 1024 chars). Limits: 128 KiB per file, 200 templates max, 60,000 chars expanded.
+Format: optional YAML frontmatter (`name` defaults to filename stem, lowercase kebab-case, max 64 chars; `description` defaults to the first non-empty body line, max 1024 chars). Limits: 128 KiB per file, 200 templates max, 60,000 chars expanded.
 
 - If the template body contains `$ARGUMENTS`, it is replaced with the arguments after `/prompt:<name>`; otherwise arguments are appended after a blank line.
 - Templates are read from disk on every run (no restart or cache flush needed).

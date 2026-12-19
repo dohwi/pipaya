@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ProviderLogins } from "../provider-login.ts";
 import { Configuration, ConfigurationResult, CustomProviderBody, CustomProviderPublic, ToolsBody, ToolsInfo, DelegatePolicy, DefaultsBody, DefaultsResult, EndpointDefaultBody, EndpointDefaultsResult, DiscoverBody, DiscoverResult, ConnectionResult, ProxyCheckBody, ProxyCheckResult, Selection, SystemPromptBody, SystemPromptInfo, WorkdirBody, WorkdirInfo } from "../configuration.ts";
-import { IdParams, Ok, Tier, errors } from "../schemas.ts";
+import { NewCatalogId, IdParams, Ok, Tier, errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import type { EventBus } from "../events.ts";
 import { badRequest, HttpError, notFound } from "../errors.ts";
@@ -32,7 +32,7 @@ const SubagentFields = {
 	maxTurns: Type.Integer({ minimum: 1, maximum: 30 }),
 	prompt: Type.String({ maxLength: 20000, description: "The role's instructions (the file's body)" }),
 };
-const SubagentCreate = Type.Object({ name: Type.String({ maxLength: 40 }), scope: Scope, ...SubagentFields }, { additionalProperties: false });
+const SubagentCreate = Type.Object({ name: NewCatalogId("subagent"), scope: Scope, ...SubagentFields }, { additionalProperties: false });
 const SubagentUpdate = Type.Object({ scope: Scope, ...SubagentFields }, { additionalProperties: false });
 const SubagentCwd = Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096, description: "Folder whose `.agents/subagents` is the project scope; the default working folder when left out" })) });
 const SubagentScope = Type.Object({ scope: Scope, cwd: Type.Optional(Type.String({ maxLength: 4096 })) });

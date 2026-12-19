@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import type { EventBus } from "../events.ts";
-import { errors, IdParams } from "../schemas.ts";
+import { NewCatalogId, errors, IdParams } from "../schemas.ts";
 import type { SkillService } from "../skills.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -48,7 +48,7 @@ const EditBody = Type.Object({
 	cwd: Type.Optional(Type.String({ maxLength: 4096 })),
 }, { additionalProperties: false });
 const CreateBody = Type.Object({
-	name: Type.String({ minLength: 1, maxLength: 64 }),
+	name: NewCatalogId("skill"),
 	description: Type.String({ maxLength: 4096 }),
 	manualOnly: Type.Boolean({ description: "true = `disable-model-invocation: true`" }),
 	body: Type.String({ maxLength: 200_000 }),

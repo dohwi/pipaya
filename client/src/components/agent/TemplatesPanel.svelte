@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { CATALOG_ID_MAX } from "@shared/catalog-id";
+	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -113,11 +115,15 @@
 		e.preventDefault();
 		const f = form;
 		if (!f) return;
+		if (!f.original) {
+			error = catalogIdError("template", f.name);
+			if (error) return;
+		}
 		const desc = f.description.trim();
 		const ok = await run((a) =>
 			f.original
 				? a.saveTemplate(f.original, { scope: f.scope, ...(desc ? { description: desc } : {}), body: f.body }, cwd)
-				: a.createTemplate({ name: f.name.trim(), scope: f.scope, ...(desc ? { description: desc } : {}), body: f.body }, cwd),
+				: a.createTemplate({ name: f.name, scope: f.scope, ...(desc ? { description: desc } : {}), body: f.body }, cwd),
 		);
 		if (ok) form = null;
 	}
@@ -162,8 +168,8 @@
 			{#if form.original}
 				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><InlineFacts items={[scopeText(form.scope)]} /></div>
 			{:else}
-				<FormField label={t("이름")} hint={t("소문자, 숫자, 하이픈(-)만 쓸 수 있습니다. 입력창에서는 /prompt:이름 으로 부릅니다.")}>
-					<input class="field mono" bind:value={form.name} placeholder="code-review" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" required />
+				<FormField label={t("이름")} hint={catalogIdHint("template")}>
+					<input class="field mono" bind:value={form.name} placeholder="code-review" maxlength={CATALOG_ID_MAX.template} autocomplete="off" autocapitalize="off" spellcheck="false" required />
 				</FormField>
 				<FormField label={t("저장 위치")} group hint={scopeHint}>
 					<Segmented

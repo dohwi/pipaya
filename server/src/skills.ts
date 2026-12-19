@@ -1,3 +1,4 @@
+import { CATALOG_ID_MAX, CATALOG_ID_PATTERN, catalogIdRule, isCatalogId } from "./shared/catalog-id.ts";
 import type { Database } from "bun:sqlite";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -48,8 +49,8 @@ export interface SkillList {
 /** Skills bundled with the server (`server/builtin-skills/<name>/SKILL.md`). */
 export const BUILTIN_SKILLS_DIR = process.env.PIPAYA_BUILTIN_SKILLS || join(import.meta.dir, "..", "builtin-skills");
 
-export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const MAX_SKILL_NAME = 64;
+export const SKILL_NAME = CATALOG_ID_PATTERN;
+export const MAX_SKILL_NAME = CATALOG_ID_MAX.skill;
 export const MAX_SKILL_DESCRIPTION = 1024;
 export const MAX_SKILLS = 200;
 const MAX_DEPTH = 4;
@@ -396,9 +397,9 @@ export class SkillService {
 	/** Creates a new global skill under `~/.agents/skills/<name>/SKILL.md`, refusing to overwrite an existing skill. */
 	create(input: SkillCreateInput, cwdInput?: string): { list: SkillList; source: SkillSource } {
 		const cwd = this.resolveCwd(cwdInput);
-		const name = input.name.trim();
-		if (!SKILL_NAME.test(name) || name.length > MAX_SKILL_NAME) {
-			throw badRequest(`invalid skill name "${name}": use lowercase letters, digits and hyphens (up to ${MAX_SKILL_NAME})`);
+		const { name } = input;
+		if (!isCatalogId("skill", name)) {
+			throw badRequest(`invalid skill name "${name}": ${catalogIdRule("skill")}`);
 		}
 		const description = input.description.trim().replace(/\s+/g, " ");
 		if (!description) throw badRequest("a skill needs a description: the model decides from it when to use the skill");

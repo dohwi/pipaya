@@ -225,9 +225,9 @@ describe("MCP single-server REST routes", () => {
 
 			// MAX_SERVERS (50) cap enforced on POST /mcp
 			for (let i = 0; i < 49; i++) {
-				expect((await api("POST", "/mcp", { name: `s_${i}`, enabled: false, transport: "stdio", command: "echo" })).status).toBe(201);
+				expect((await api("POST", "/mcp", { name: `s-${i}`, enabled: false, transport: "stdio", command: "echo" })).status).toBe(201);
 			}
-			expect((await api("POST", "/mcp", { name: "s_overflow", enabled: false, transport: "stdio", command: "echo" })).status).toBe(400);
+			expect((await api("POST", "/mcp", { name: "s-overflow", enabled: false, transport: "stdio", command: "echo" })).status).toBe(400);
 		} finally {
 			await app.close();
 			rmSync(root, { recursive: true, force: true });

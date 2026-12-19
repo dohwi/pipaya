@@ -1,3 +1,4 @@
+import { CATALOG_ID_MAX } from "./shared/catalog-id.ts";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, resolve, sep } from "node:path";
@@ -17,9 +18,9 @@ export interface ExtensionSaveResult extends StoredExtensionSettings {
 
 /** Must accept exactly what the client's manifest validator accepts (client/src/lib/extensions/schema.ts `ID`), including one-word ids like `sync`. */
 export const EXTENSION_ID_PATTERN = /^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
-export const MAX_EXTENSION_ID_LENGTH = 80;
+export const MAX_EXTENSION_ID_LENGTH = CATALOG_ID_MAX.extension;
 /** Lowercase words joined by single dashes: the id of a catalog entry and the `companion` an extension names. Stricter than the id a folder extension may use. */
-export const CATALOG_ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+export { CATALOG_ID_PATTERN } from "./shared/catalog-id.ts";
 export const MAX_SETTINGS_CHARS = 16000;
 export const MAX_EXTENSIONS = 100;
 
