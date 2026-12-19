@@ -1,0 +1,183 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { type App, buildApp } from "../src/app.ts";
+import { anchoredContextTokens } from "../src/compaction.ts";
+import { mediaBytes, mediaCapabilities, mediaNote, type Upload, verifyDestination } from "../src/media-input.ts";
+import { SILENCE_WAV } from "../src/routes/voice-routes.ts";
+import { VideoBudget } from "../src/media-stream.ts";
+import { videoDecoderAvailable } from "../src/video-decoder.ts";
+import { ECHO_MODEL, echoProviderBody } from "./support/openai-upstream.ts";
+import { fixture } from "./support/video.ts";
+
+const astra = "gpt-6.3-astra";
+const model = { provider: "cliproxy", api: "openai-completions", id: astra, baseUrl: "https://example.invalid/v1" };
+const wav: Upload = { name: "말소리.WAV", media: "audio", mediaTarget: mediaCapabilities(model).mediaTarget, data: Buffer.from(SILENCE_WAV).toString("base64") };
+let dir: string;
+let app: App;
+const calls: any[] = [];
+const paths: string[] = [];
+const parts = (body: any) => body.input.filter((x: any) => x.role === "user").flatMap((x: any) => x.content);
+
+function reply(item?: object) {
+	const msg = { type: "message", id: "m1", role: "assistant", status: "completed", content: [{ type: "output_text", text: "heard", annotations: [] }] };
+	const response = { id: "r1", object: "response", status: "completed", model: astra, output: [item ?? msg], usage: { input_tokens: 9, output_tokens: 2, total_tokens: 11 } };
+	const preamble = { ...msg, id: "interim", content: [{ type: "output_text", text: "not the final reply", annotations: [] }] };
+	if (item) response.output.unshift(preamble);
+	const events = [
+		{ type: "response.created", response: { ...response, status: "in_progress", output: [] } },
+		...item ? [
+			{ type: "response.output_item.added", output_index: 0, item: { ...preamble, status: "in_progress", content: [] } },
+			{ type: "response.content_part.added", output_index: 0, item_id: "interim", content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+			{ type: "response.output_text.delta", output_index: 0, item_id: "interim", content_index: 0, delta: "not the final reply" },
+			{ type: "response.output_item.done", output_index: 0, item: preamble },
+		] : [],
+		{ type: "response.output_item.added", output_index: item ? 1 : 0, item: item ?? { ...msg, status: "in_progress", content: [] } },
+		...item ? [] : [
+			{ type: "response.content_part.added", output_index: 0, item_id: "m1", content_index: 0, part: { type: "output_text", text: "", annotations: [] } },
+			{ type: "response.output_text.delta", output_index: 0, item_id: "m1", content_index: 0, delta: "heard" },
+		],
+		{ type: "response.output_item.done", output_index: item ? 1 : 0, item: item ?? msg },
+		{ type: "response.completed", response },
+	];
+	return new Response(events.map((e, sequence_number) => `data: ${JSON.stringify({ ...e, sequence_number })}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
+}
+
+const upstream = Bun.serve({
+	hostname: "0.0.0.0", port: 0,
+	async fetch(request) {
+		if (request.method === "GET") return Response.json({ data: [] });
+		const body: any = await request.json();
+		paths.push(new URL(request.url).pathname);
+		calls.push(body);
+		if (body.messages) return new Response('data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
+		const video = parts(body).find((x: any) => x.type === "input_video_reference");
+		if (!video) return reply();
+		const answered = body.input.filter((i: any) => i.execution === "client" && i.output).length;
+		const base = { id: `v${answered}`, call_id: `call${answered}`, execution: "client", video_id: video.video_id };
+		if (!answered) return reply({ ...base, type: "video_metadata_call" });
+		if (answered === 1) return reply({ ...base, type: "video_read_call", status: "completed", start_seconds: 0, end_seconds: 1, frames: { fps: 2 }, modalities: ["frames", "audio"] });
+		if (answered === 2) return reply({ ...base, type: "video_read_call", video_id: "../../not-an-upload", status: "completed", start_seconds: 0, end_seconds: 1, modalities: ["audio"] });
+		return reply();
+	},
+});
+
+async function api(method: "GET" | "PUT" | "POST", url: string, payload?: object, status = 200) {
+	const r = await app.server.inject({ method, url, headers: { authorization: "Bearer test-token", "content-type": "application/json" }, payload: payload && JSON.stringify(payload) });
+	expect(r.statusCode).toBe(status);
+	return r.json();
+}
+
+beforeAll(async () => {
+	const root = resolve(import.meta.dir, "../../tmp");
+	mkdirSync(root, { recursive: true });
+	dir = mkdtempSync(join(root, "media-test-"));
+	app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: dir, logLevel: "silent" }, { strictResponses: true, home: dir, extensionDirs: [] });
+	for (const [id, apiName] of [["cliproxy", "openai-completions"], ["direct", "openai-responses"]] as const) {
+		await api("PUT", `/configuration/providers/${id}`, { ...echoProviderBody(`http://127.0.0.1:${upstream.port}/v1`), api: apiName, models: [{ ...ECHO_MODEL, id: astra, vision: true }, ECHO_MODEL] });
+	}
+});
+afterAll(async () => { upstream.stop(true); await app.close(); rmSync(dir, { recursive: true, force: true }); });
+
+async function send(provider: string, files: Upload[]) {
+	const { id } = await api("POST", "/sessions", { provider, model: astra, cwd: dir }, 201);
+	calls.length = paths.length = 0;
+	const { models } = await api("GET", `/models?provider=${provider}`);
+	const mediaTarget = models.find((m: any) => m.id === astra).mediaTarget;
+	await api("POST", `/sessions/${id}/messages`, { text: "Tell me about #file1", files: files.map(f => f.media ? { ...f, mediaTarget } : f) }, 202);
+	await app.sessions.idle();
+	const { messages } = await api("GET", `/sessions/${id}/messages`);
+	return { id, messages: messages.map((row: any) => row.message) };
+}
+
+test("Astra discovery is specific to model and protocol, including pi's native catalogs", async () => {
+	for (const provider of ["openai", "openai-codex"]) {
+		const m = builtinProviders().find(p => p.id === provider)!.getModels().find(m => m.id === astra)!;
+		expect(mediaCapabilities(m).audioInput).toBe(true);
+	}
+	for (const override of [{ id: "gpt-6.2-astra" }, { id: `${astra}-unrelated` }, { api: "acp" }, { api: "anthropic-messages" }, { provider: "other" }]) {
+		expect(mediaCapabilities({ ...model, ...override })).toEqual({});
+	}
+	const { models } = await api("GET", "/models?provider=cliproxy");
+	expect(models.find((m: any) => m.id === astra)).toMatchObject({ audioInput: true, videoInput: videoDecoderAvailable() });
+	expect(models.find((m: any) => m.id === ECHO_MODEL.id)).not.toHaveProperty("audioInput");
+});
+
+test("a provider change cannot redirect marked media to another capable destination", async () => {
+	const { models } = await api("GET", "/models?provider=direct");
+	const oldTarget = models.find((m: any) => m.id === astra).mediaTarget;
+	expect(oldTarget).toHaveLength(64);
+	const { id } = await api("POST", "/sessions", { provider: "cliproxy", model: astra, cwd: dir }, 201);
+	const before = calls.length;
+	for (const mediaTarget of [undefined, oldTarget]) {
+		const result = await api("POST", `/sessions/${id}/messages`, { text: "private", files: [{ ...wav, mediaTarget }] }, 400);
+		expect(result.error.message).toContain("destination changed");
+	}
+	expect(calls).toHaveLength(before);
+});
+
+test("rejects a mismatch, changed target or overwritten upload, without interpreting a path from text", async () => {
+	expect(() => mediaNote([{ ...wav, name: "x.mp3" }], model, dir)).toThrow("Unsupported audio");
+	expect(() => mediaNote([wav], { ...model, id: "other" }, dir)).toThrow("does not accept media");
+	const note = mediaNote([wav], model, dir);
+	expect(() => verifyDestination(note, { ...model, baseUrl: "https://other.invalid/v1" }, dir)).toThrow("destination changed");
+	const ref = note.pipayaMedia!.refs[0]!;
+	ref.path = ".pipaya/uploads/aa014f-file.wav";
+	mkdirSync(join(dir, ".pipaya/uploads"), { recursive: true });
+	writeFileSync(join(dir, ref.path), Buffer.alloc(ref.size));
+	await expect(mediaBytes(dir, ref)).rejects.toThrow("missing or changed");
+	await expect(mediaBytes(dir, { ...ref, path: "../escape" })).rejects.toThrow("missing or changed");
+});
+
+for (const provider of ["cliproxy", "direct"]) test(`${provider}: audio_url reaches Responses exactly once, not the transcript or next prompt`, async () => {
+	const { id, messages } = await send(provider, [wav, { name: "ordinary.wav", data: wav.data }]);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(paths).toEqual(["/v1/responses"]);
+	expect(parts(calls[0]).filter((p: any) => p.type === "input_audio")).toEqual([{ type: "input_audio", audio_url: `data:audio/wav;base64,${wav.data}` }]);
+	expect(JSON.stringify(messages)).not.toContain(wav.data);
+	expect(JSON.stringify(calls[0])).not.toContain("pipayaMedia");
+	await api("POST", `/sessions/${id}/messages`, { text: "next", files: [{ name: "ordinary.wav", data: wav.data }] }, 202);
+	await app.sessions.idle();
+	expect(paths[1]).toBe(provider === "cliproxy" ? "/v1/chat/completions" : "/v1/responses");
+	expect(JSON.stringify(calls[1])).not.toContain(wav.data);
+});
+
+(videoDecoderAvailable() ? test : test.skip)("video_read: replay metadata, AV samples, unknown ID diagnostic, then just one billed assistant message", async () => {
+	const video = fixture(true).toString("base64");
+	const deltas: unknown[] = [];
+	const off = app.bus.subscribe(e => { if (e.type === "message_update") deltas.push(e.data); });
+	const { messages } = await send("cliproxy", [{ name: "clip.mp4", data: video, media: "video" }, wav]).finally(off);
+	expect(JSON.stringify(deltas)).not.toContain("not the final reply");
+	expect(JSON.stringify(messages)).not.toContain("not the final reply");
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(calls).toHaveLength(4);
+	for (const body of calls) {
+		expect(body.tools).toContainEqual({ type: "video_read", execution: "client" });
+		expect(parts(body)).toContainEqual({ type: "input_video_reference", execution: "client", video_id: expect.any(String) });
+		expect(body.store).toBe(false);
+		expect(JSON.stringify(body)).not.toContain(video);
+		expect(parts(body).filter((p: any) => p.type === "input_audio")).toHaveLength(1);
+	}
+	const tail = calls[3].input.filter((part: any) => part.type?.startsWith("video_"));
+	expect(tail[1]).toMatchObject({ type: "video_metadata_call_output", call_id: "call0", output: { width: 96, height: 64, has_audio: true } });
+	expect(tail[3]).toMatchObject({ type: "video_read_call_output", execution: "client", status: "completed", call_id: "call1" });
+	expect(tail[3].output.frames).toHaveLength(2);
+	expect(tail[3].output.frames[1].image_url).toStartWith("data:image/jpeg;base64,");
+	expect(tail[3].output.audio.audio_url).toStartWith("data:audio/wav;base64,");
+	expect(tail[5].output).toContain("Unknown video_id");
+	expect(JSON.stringify(messages)).not.toContain("base64,");
+	expect(messages.filter((m: any) => m.role === "assistant")).toHaveLength(1);
+	expect(messages.at(-1).usage.totalTokens).toBe(44);
+	expect(anchoredContextTokens(messages)).toBe(11);
+});
+
+test("video budget covers multiple segments and tool continuations", () => {
+	const budget = new VideoBudget();
+	for (let i = 0; i < 16; i++) budget.reserve();
+	expect(() => budget.reserve()).toThrow("Too many video calls");
+	budget.charge(12 * 1024 * 1024);
+	budget.charge(12 * 1024 * 1024);
+	budget.charge(8 * 1024 * 1024);
+	expect(() => budget.charge(1)).toThrow("Video input too large");
+});

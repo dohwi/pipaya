@@ -25,6 +25,7 @@ export class AudioCapture {
 	private size = 0;
 	private closed = false;
 	private finishing = false;
+	private timer?: ReturnType<typeof setTimeout>;
 
 	constructor(private options: {
 		mimeType: string;
@@ -65,6 +66,8 @@ export class AudioCapture {
 				if (current) this.options.onfile(file);
 			};
 			recorder.start(1000); // bound retained chunks during a long capture, not just at stop
+			// Leave headroom for the recorder's last chunk under the provider's 20-minute limit.
+			this.timer = setTimeout(() => this.finish(), 1190_000);
 			this.options.onstart();
 		} catch (error) {
 			this.fail("device", error);
@@ -85,6 +88,7 @@ export class AudioCapture {
 	cancel(): void {
 		if (this.closed) return;
 		this.closed = true;
+		clearTimeout(this.timer);
 		const recorder = this.recorder;
 		this.recorder = undefined;
 		if (recorder) {

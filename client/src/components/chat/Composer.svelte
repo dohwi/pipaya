@@ -768,9 +768,18 @@
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
 		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
+		// Freeze the visible attachment choices before an asynchronous extension can change the destination.
+		const fileIds = attached.files.map(file => file.id);
+		const plans = media;
+		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
 		if (scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
+		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
+			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
+			app.toast(t("미디어 전달 조건이 바뀌었습니다. 첨부 표시를 확인하고 다시 보내세요."), "info", pane.id);
+			return null;
+		}
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
 			key: pane.id,
@@ -783,10 +792,10 @@
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
-			fileIds: attached.files.map((file) => file.id),
+			fileIds,
 			files: attached.files.map(({ name, data, size, mimeType }, i) => {
-				const plan = media[i];
-				return { name, data, size, mimeType, ...(plan && "kind" in plan ? { media: plan.kind } : {}) };
+				const plan = plans[i];
+				return { name, data, size, mimeType, ...(plan && "kind" in plan ? { media: plan.kind, mediaTarget } : {}) };
 			}),
 		};
 	}
@@ -796,8 +805,8 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video" }[] }): string {
-		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}`).join(",")}`;
+	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
 		if (retryKey?.sig === sig) return retryKey.id;
 		const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()

@@ -3,7 +3,7 @@ import type { ModelInfo, UploadFile } from "../types";
 
 export const MAX_AUDIO_INPUT_BYTES = 32 * 1024 * 1024;
 export type MediaInputKind = NonNullable<UploadFile["media"]>;
-type MediaModel = Pick<ModelInfo, "audioInput" | "videoInput">;
+type MediaModel = Pick<ModelInfo, "audioInput" | "videoInput" | "mediaTarget">;
 type MediaFile = Pick<UploadFile, "name" | "mimeType" | "size">;
 export type MediaAttachment = { kind: MediaInputKind } | { fallback: "model" | "size" | "format" } | null;
 
@@ -24,7 +24,7 @@ export function mediaAttachments(files: readonly MediaFile[], model: MediaModel 
 			const preview = previewKind(file.name, file.mimeType);
 			return preview === "audio" || preview === "video" || /^video\//i.test(file.mimeType) ? { fallback: "format" } : null;
 		}
-		if ((kind === "audio" ? model?.audioInput : model?.videoInput) !== true) return { fallback: "model" };
+		if (!model?.mediaTarget || (kind === "audio" ? model?.audioInput : model?.videoInput) !== true) return { fallback: "model" };
 		if (file.size <= 0) return { fallback: "format" };
 		if (file.size > (kind === "audio" ? audioLeft : MAX_FILE_BYTES)) return { fallback: "size" };
 		if (kind === "audio") audioLeft -= file.size;
@@ -35,5 +35,5 @@ export function mediaAttachments(files: readonly MediaFile[], model: MediaModel 
 /** Recheck marked inputs after a delayed send resolves its destination. Never promote a plain file on retry. */
 export function supportsMarkedMedia(files: readonly UploadFile[], model: MediaModel | undefined): boolean {
 	const marked = files.filter((file) => file.media);
-	return mediaAttachments(marked, model).every((plan, i) => plan && "kind" in plan && plan.kind === marked[i]?.media);
+	return mediaAttachments(marked, model).every((plan, i) => plan && "kind" in plan && plan.kind === marked[i]?.media && model?.mediaTarget === marked[i]?.mediaTarget);
 }

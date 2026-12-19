@@ -97,7 +97,7 @@ function container(bytes: Buffer) {
 
 // FFmpeg's fd: reads only seekable stdin (including MP4 with moov at the tail).
 // No file:, pipe:, network, cache or nested protocols are allowed on the input.
-async function withInput<T>(bytes: Buffer, signal: AbortSignal | undefined, read: (run: Runner) => Promise<T>): Promise<T> {
+async function withInput<T>(bytes: Buffer, signal: AbortSignal | undefined, read: (run: Runner) => Promise<T>, dataDir?: string): Promise<T> {
 	let dir: string | undefined;
 	try {
 		check(!signal?.aborted, ABORTED);
@@ -105,7 +105,8 @@ async function withInput<T>(bytes: Buffer, signal: AbortSignal | undefined, read
 		const tools = decoders();
 		let stdin: Buffer | Bun.BunFile = bytes; // Bun backs byte stdin with a seekable memfd on Linux.
 		if (process.platform !== "linux") {
-			const root = resolve(import.meta.dir, "../../tmp");
+			// Compiled Tauri sidecars have a read-only virtual import.meta.dir. Use the server’s private temp root.
+			const root = dataDir ? resolve(dataDir, "tmp") : resolve(import.meta.dir, "../../tmp");
 			await mkdir(root, { recursive: true, mode: 0o700 });
 			check((await lstat(root)).isDirectory());
 			dir = await mkdtemp(join(root, "video-"));
@@ -185,8 +186,8 @@ async function probe(run: Runner): Promise<Metadata> {
 	return { width, height, duration_seconds: duration, source_fps: fps, has_audio: streams.some((s: { codec_type: string }) => s.codec_type === "audio") };
 }
 
-export async function videoMetadata(bytes: Buffer, signal?: AbortSignal): Promise<Metadata> {
-	return withInput(bytes, signal, probe);
+export async function videoMetadata(bytes: Buffer, signal?: AbortSignal, dataDir?: string): Promise<Metadata> {
+	return withInput(bytes, signal, probe, dataDir);
 }
 
 function object(value: unknown): asserts value is Record<string, unknown> {
@@ -246,7 +247,7 @@ function* jpegs(data: Buffer) {
 	}
 }
 
-export async function videoSegment(bytes: Buffer, call: Record<string, unknown>, signal?: AbortSignal): Promise<Segment> {
+export async function videoSegment(bytes: Buffer, call: Record<string, unknown>, signal?: AbortSignal, dataDir?: string): Promise<Segment> {
 	object(call);
 	const { start_seconds: start, end_seconds: end, modalities } = call;
 	check(typeof start === "number" && start >= 0 && typeof end === "number" && end > start && Number.isFinite(end), INVALID);
@@ -298,5 +299,5 @@ export async function videoSegment(bytes: Buffer, call: Record<string, unknown>,
 		}
 		check(output.frames || output.audio, "The video has no audio track.");
 		return output;
-	});
+	}, dataDir);
 }

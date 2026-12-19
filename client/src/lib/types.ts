@@ -654,6 +654,7 @@ export interface ModelInfo {
 	/** Accepts original audio/video as model input (absent on older servers). */
 	audioInput?: boolean;
 	videoInput?: boolean;
+	mediaTarget?: string;
 	/** Makes pictures instead of text */
 	imageGeneration: boolean;
 	/** Brand mark chosen in the connection settings; absent = picked from the id */
@@ -1130,6 +1131,7 @@ export interface UploadFile {
 	size: number;
 	mimeType: string;
 	media?: "audio" | "video";
+	mediaTarget?: string;
 }
 
 /** A file in a session's working directory (`path` is relative to it). */

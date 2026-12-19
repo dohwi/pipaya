@@ -8,7 +8,7 @@
 </script>
 
 <span class="filechip">
-	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={onopen ? t("{name} 미리보기", { name }) : undefined} title={statusDetail}>
+	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={status ? `${name}, ${status}` : t("{name} 미리보기", { name })} title={statusDetail}>
 		{#if preview}
 			<img src={preview} alt="" />
 		{:else}
