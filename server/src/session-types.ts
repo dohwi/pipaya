@@ -196,8 +196,8 @@ export const FORCE_STOP_MS = 8000;
 /** Shorter deadline on server shutdown so runs are finalized before the supervisor's SIGKILL / exit timer. */
 export const SHUTDOWN_STOP_MS = 5000;
 
-/** A single run is stopped after this many model calls (a user can simply send another message to continue). */
-export const MAX_RUN_TURNS = Number(process.env.PIPAYA_MAX_RUN_TURNS) > 0 ? Number(process.env.PIPAYA_MAX_RUN_TURNS) : 200;
+/** Optional operator cap; long runs are otherwise limited by loop detection and explicit budgets. */
+export const MAX_RUN_TURNS = Number(process.env.PIPAYA_MAX_RUN_TURNS) > 0 ? Number(process.env.PIPAYA_MAX_RUN_TURNS) : Infinity;
 /** The same tool call (same name + arguments) this many turns in a row counts as a stuck loop. */
 export const MAX_REPEATED_CALLS = 6;
 

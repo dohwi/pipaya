@@ -41,7 +41,7 @@ export const queuedShown = (text: string): string => text.replace(/<pipaya-([a-z
  * One stream event applied to a session's waiting messages (the rules ChatState and the graph view share):
  * `message_queued` adds, `message_dequeued` takes one back, a delivered user message removes the one it was (a steer
  * first when both modes hold the same text: steers go in first), and the end of a run drops what it did not take, except
- * what the server holds for after it (`deferred`, unless the run was stopped). Returns the list to keep (the same one
+ * a queue explicitly preserved on pause or what the server holds for after it (`deferred`, unless the run was stopped). Returns the list to keep (the same one
  * when nothing changed).
  */
 export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<string, unknown>): QueuedItem[] {
@@ -57,6 +57,7 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
 			return i < 0 ? items : [...items.slice(0, i), ...items.slice(i + 1)];
 		}
 		case "run_finished":
+			if (d.queuePreserved === true) return items;
 			return items.filter((x) => x.deferred && d.status !== "aborted");
 		default:
 			return items;
