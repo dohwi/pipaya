@@ -651,6 +651,9 @@ export interface ModelInfo {
 	contextWindow: number;
 	maxTokens: number;
 	vision: boolean;
+	/** Accepts original audio/video as model input (absent on older servers). */
+	audioInput?: boolean;
+	videoInput?: boolean;
 	/** Makes pictures instead of text */
 	imageGeneration: boolean;
 	/** Brand mark chosen in the connection settings; absent = picked from the id */
@@ -1120,12 +1123,13 @@ export interface UserItem {
 	fresh?: boolean;
 }
 
-/** A file being sent: base64 bytes, saved by the server in the session's working directory. */
+/** Original file bytes. Opt in to direct model input only when `media` is set. */
 export interface UploadFile {
 	name: string;
 	data: string;
 	size: number;
 	mimeType: string;
+	media?: "audio" | "video";
 }
 
 /** A file in a session's working directory (`path` is relative to it). */

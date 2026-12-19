@@ -227,3 +227,15 @@ describe("removing and clearing", () => {
 		} finally { URL.revokeObjectURL = orig; }
 	});
 });
+
+test("a file finishing after the draft changes is not inserted or numbered in the new draft", async () => {
+	const { h, fileTokens } = host();
+	const a = new Attachments(h);
+	let current = true;
+	const added = a.add([file("old.webm", 10, "audio/webm")], () => current);
+	current = false;
+	a.load([], []);
+	await added;
+	expect(a.files).toEqual([]);
+	expect(fileTokens).toEqual([]);
+});

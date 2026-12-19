@@ -1,16 +1,26 @@
 <script lang="ts">
 	import { chipIn, chipOut, reflow } from "../../lib/motion";
+	import { t } from "../../lib/i18n";
+	import type { MediaAttachment } from "../../lib/composer/media-attachments";
 	import type { FileDraft } from "../../lib/files";
 	import ComposerStrip from "./ComposerStrip.svelte";
 	import FileChip from "./FileChip.svelte";
 
 	/** Non-image files waiting in the composer, one removable chip each. */
-	let { files, onremove }: { files: FileDraft[]; onremove: (id: string) => void } = $props();
+	let { files, media, onremove }: { files: FileDraft[]; media: readonly MediaAttachment[]; onremove: (id: string) => void } = $props();
+	function detail(plan: MediaAttachment | undefined): string | undefined {
+		if (!plan) return undefined;
+		if ("kind" in plan) return t("모델에 원본 미디어로 전달됩니다.");
+		if (plan.fallback === "model") return t("현재 모델이 이 미디어 입력을 지원하지 않아 일반 파일로 첨부됩니다.");
+		if (plan.fallback === "size") return t("미디어 입력 용량 제한을 넘어 일반 파일로 첨부됩니다.");
+		return t("지원하지 않는 미디어 형식이어서 일반 파일로 첨부됩니다.");
+	}
 </script>
 
 <ComposerStrip>
-	{#each files as f (f.id)}
-		<div class="fchip-slot" animate:reflow in:chipIn out:chipOut><FileChip name={f.name} size={f.size} preview={f.preview} onremove={() => onremove(f.id)} /></div>
+	{#each files as f, i (f.id)}
+		{@const plan = media[i]}
+		<div class="fchip-slot" animate:reflow in:chipIn out:chipOut><FileChip name={f.name} size={f.size} preview={f.preview} status={plan ? "kind" in plan ? t("원본 전달") : t("일반 파일") : undefined} statusDetail={detail(plan)} onremove={() => onremove(f.id)} /></div>
 	{/each}
 </ComposerStrip>
 
