@@ -1087,7 +1087,7 @@ export const en: Record<string, string> = {
 	"그룹": "Groups",
 	"서버 알림": "Server",
 	"이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다": "This chat's name. Other chats can call it @{name}",
-	"사용자에게 질문하고 답을 기다림. CLI 실행 승인과는 별개입니다 (ask_user)": "Ask you a question and wait. This does not change CLI execution approvals (ask_user)",
+	"끄면 질문 없이 진행하고 CLI 실행 요청을 건별로 자동 승인합니다. 1회 승인이 없으면 거절합니다 (ask_user)": "When off, skip questions and automatically approve each CLI request once. Deny requests without a one-time option (ask_user)",
 	"다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)": "Work with other chats: message, read, list, start, stop, answer, group (peer)",
 	"모델": "Models",
 	"서브에이전트 위임": "Subagent delegation",
