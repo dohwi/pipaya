@@ -1,6 +1,6 @@
 /**
- * Device preferences: theme, notification sound, keyboard shortcuts. Kept on this device only (localStorage + durable
- * mirror); a settings file or backup carries them through `capture` / `apply`.
+ * Device preferences: theme, notification sound, keyboard shortcuts. Kept locally (localStorage + durable mirror).
+ * Selected groups can sync with one chosen server; a settings file or backup carries them through `capture` / `apply`.
  */
 import { MAX_VOLUME, play, volumeGain, type Cue } from "./sound";
 import { ACTIONS, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
@@ -166,6 +166,7 @@ export class Preferences {
   /** Durable storage brought back what the WebView had lost: read everything again. */
   reload() {
     this.theme = readTheme();
+    this.bindings = readBindings();
     this.soundOn = read<boolean>(K.sound, true);
     this.soundVolume = readVolume();
     this.terminal = sanitizeTerminal(read<unknown>(K.terminal, null));

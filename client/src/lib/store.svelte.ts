@@ -63,6 +63,7 @@ import { parseConfiguration, type ConfigurationDocument } from "./extensions/con
 import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
+import { PortableLink } from "./portable-link.svelte";
 import { Preferences } from "./prefs.svelte";
 import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
@@ -574,6 +575,7 @@ class AppStore {
 
   /** Theme, sound and shortcuts of this device. */
   readonly prefs = new Preferences();
+  readonly portable = new PortableLink(this.prefs, () => notifications.id);
   /** Reports this device's own preferences to every server and applies a change an agent queued for it. */
   readonly devicePrefs = new DevicePrefsLink(
     {
@@ -1331,6 +1333,7 @@ class AppStore {
     if (first) this.openServer(first.id);
     void this.ensureLocalServer();
     const dispose = () => {
+      this.portable.stop();
       stopLang();
       stopWake();
       if (this.stopInit === dispose) this.stopInit = null;
@@ -1521,6 +1524,11 @@ class AppStore {
     else this.closeServer();
   }
 
+  connectPreferences() {
+    const target = this.servers.find((s) => s.id === this.portable.choice?.id);
+    this.portable.connect(target, target ? this.links[target.id]?.api : undefined);
+  }
+
   /** Make `links` match the saved servers: a link for each, rebuilt when its address or token changed, dropped when it is gone. */
   private syncLinks() {
     const next: Record<string, ServerLink> = {};
@@ -1550,7 +1558,10 @@ class AppStore {
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
           this.goalsTick++;
-          if (this.links[l.id] === l) this.devicePrefs.attach(l.id, l.api);
+          if (this.links[l.id] === l) {
+            this.devicePrefs.attach(l.id, l.api);
+            this.portable.ready(l.api);
+          }
           if (!warm) {
             if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
@@ -1588,6 +1599,7 @@ class AppStore {
       changed = true;
     }
     if (changed) this.links = next;
+    this.connectPreferences();
     notifications.track(Object.values(next).map((l) => l.api));
   }
 
@@ -1757,6 +1769,7 @@ class AppStore {
     else if (e.type === "device_prefs_requested") this.devicePrefs.onEvent(link.id, e.data as { deviceId?: unknown; id?: unknown });
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
+      this.portable.event(link.api, data);
       if (data.key === "sidebar") {
         void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }

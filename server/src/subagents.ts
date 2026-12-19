@@ -3,6 +3,7 @@
  * the project one wins) and the limits that keep delegation from running away. Loading is pure over the file system, so it is
  * testable without a session.
  */
+import { catalogIdRule, isCatalogId } from "./shared/catalog-id.ts";
 import type { AgentMessage, AgentTurnContext } from "@earendil-works/pi-agent-core";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -233,7 +234,8 @@ function roleFiles(dir: string, name: string) {
  * existing role, an update refuses to invent one, so two clients cannot silently replace each other's role.
  */
 export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: string, name: string, input: SubagentInput, create: boolean): SubagentDef {
-	if (!SUBAGENT_NAME.test(name)) throw badRequest("role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)");
+	if (create && !isCatalogId("subagent", name)) throw badRequest(`for new role names, ${catalogIdRule("subagent")}`);
+	if (!create && !SUBAGENT_NAME.test(name)) throw badRequest("role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)");
 	if (input.model !== undefined && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const dir = dirOf(scope, cwd, home);
 	const { file: existing, entry } = roleFiles(dir, name);

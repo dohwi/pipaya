@@ -20,6 +20,8 @@ describe("installFromGit input checks", () => {
 	test.each([
 		["bad id", "../evil", good],
 		["id with uppercase", "Evil", good],
+		["id with consecutive hyphens", "my--tools", good],
+		["oversized id", "a".repeat(81), good],
 		["repo with a host", "ok", { ...good, repo: "evil.com/x/y" }],
 		["repo with a flag", "ok", { ...good, repo: "--upload-pack=x/y" }],
 		["ref starting with a dash", "ok", { ...good, ref: "--upload-pack=x" }],

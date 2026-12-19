@@ -233,7 +233,7 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
-	test("agy: disabling questions suppresses cached ask_user attempts, not execution approvals", async () => {
+	test("agy: disabling questions rejects cached ask_user calls but permits CLI actions once", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		const path = `/sessions/${id}`;
 		const turn = async (text: string) => {
@@ -248,11 +248,8 @@ describe("skills and instructions in each profile's folder", () => {
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
 			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
-			expect((await api("POST", `${path}/messages`, { text: "ask permission" })).status).toBe(202);
-			const permission = await until(async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions[0], "CLI approval");
-			expect(permission.permission).toBe(true);
-			await api("POST", `${path}/questions/${permission.toolCallId}`, { answer: null });
-			await until(async () => !(await api("GET", `${path}/status`)).json.running, "decline");
+			expect(await turn("ask permission")).toBe("yes");
+			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
 		} finally { await api("DELETE", path); }
 	});
 

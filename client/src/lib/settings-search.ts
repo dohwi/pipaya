@@ -19,7 +19,7 @@ export const SETTINGS_TABS = [
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
-	{ id: "models", label: msg("모델"), icon: "key", sub: msg("일반 · PI SDK · CLI 계정 · API"), server: true, cluster: "agent" },
+	{ id: "models", label: msg("모델"), icon: "key", sub: msg("일반 · API · CLI 계정 · PI SDK"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
 	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -78,6 +78,7 @@ export function offlineTab(s: { tab: string; parked: string | null; online: bool
 
 /** Settings that are not a tab of their own; `words` are what a person may type to find them (any language). */
 export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: DeviceSettingGate; label: string; words: string }[] = [
+	{ tab: "general", label: msg("공유 서버"), words: "sync share preferences 기기 설정 동기화 공유" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("언어"), words: "language 한국어 english" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language

@@ -731,12 +731,12 @@ export class Api {
 		at: number,
 		origin: string,
 		signal?: AbortSignal,
-		extra?: { mergeProjectNames?: boolean },
+		extra?: { mergeProjectNames?: boolean; createOnly?: boolean },
 	) =>
 		this.req<{ value: unknown; updatedAt: number; applied: boolean }>(
 			"PUT",
 			`/client-settings/${encodeURIComponent(key)}`,
-			extra?.mergeProjectNames ? { value, at, origin, mergeProjectNames: true } : { value, at, origin },
+			{ value, at, origin, ...extra },
 			signal,
 		);
 

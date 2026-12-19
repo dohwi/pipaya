@@ -3,7 +3,7 @@ use auto_launch::{AutoLaunchBuilder, WindowsEnableMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
+    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
 use tauri_plugin_dialog::DialogExt;
@@ -68,6 +68,17 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .icon(icon.clone())
         .tooltip(name)
         .menu(&menu)
+        // Only Windows emits DoubleClick. Keep the left-click menu elsewhere.
+        .show_menu_on_left_click(!cfg!(windows))
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } = event
+            {
+                show(tray.app_handle());
+            }
+        })
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "tray-open" => show(app),
             "tray-login" => {

@@ -19,6 +19,12 @@ test("the app's build channel picks the public catalog, not the connected server
 });
 
 describe("parseCatalog", () => {
+  test("only IDs follow catalog rules, not names; first exact ID wins", () => {
+    const name = "GitHub 도구 (QA)";
+    const ids = ["2-team-tools", "a".repeat(80), "a".repeat(81), "My.Tools", "bad--id", "team_tools", "2-team-tools"];
+    const c = parseCatalog({ name: "Catalog", extensions: ids.map((id, i) => entry({ id, name: i === 0 ? name : "Other" })) });
+    expect(c.extensions.map((e) => [e.id, e.name])).toEqual([[ids[0], name], [ids[1], "Other"]]);
+  });
   test("a retired entry keeps its reason and an in-catalog replacement, and is listed after the live ones", () => {
     const url = (id: string, more: Record<string, unknown> = {}) => ({ id, kind: "client", name: id, version: "1.0.0", description: "d", source: { type: "url", url: `https://e.test/${id}.json` }, ...more });
     const c = parseCatalog({ name: "m", extensions: [
@@ -117,6 +123,15 @@ test("compareVersions", () => {
   expect(compareVersions("0.4.2", "0.4.1")).toBe(1);
   expect(compareVersions("0.4.1", "0.10.0")).toBe(-1);
   expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
+  expect(compareVersions("1.2.4-beta", "1.2.3")).toBe(1);
+});
+
+test("extension updates promote canary builds to stable without offering a downgrade", () => {
+  expect(compareVersions("1.2.4", "1.2.4-canary.1")).toBe(1);
+  expect(compareVersions("1.2.4-canary.1", "1.2.4")).toBe(-1);
+  expect(compareVersions("1.2.4-canary.10", "1.2.4-canary.9")).toBe(1);
+  expect(compareVersions("1.2.4-canary.1", "1.2.4-canary.1")).toBe(0);
+  expect(compareVersions("1.2.4-canary.1", "1.2.3")).toBe(1);
 });
 
 import { entryPageUrl, formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";

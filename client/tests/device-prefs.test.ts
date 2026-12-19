@@ -10,6 +10,8 @@ import { applyDevicePrefChange, buildReport, type PrefsLike } from "../src/lib/d
 import { getLangPref, setLangPref } from "../src/lib/i18n";
 import type { LaunchDefault } from "../src/lib/session-launch";
 import { COMBO, DEVICE_PREF_KEYS, devicePrefChangeProblem } from "@shared/device-prefs";
+import { PORTABLE_KEYS } from "@shared/portable-prefs";
+import { applyGroup, captureGroup, groupAdapter, type PortableHost } from "../src/lib/portable-prefs";
 import { ACTIONS, DEFAULT_BINDINGS } from "../src/lib/keys";
 import { FOOTER_ITEMS } from "../src/lib/footer-prefs";
 import { FOOTER_ITEM_IDS } from "@shared/device-prefs";
@@ -48,7 +50,7 @@ async function loadRunes(name: string) {
 
 let dir = "";
 let saved: Record<string, unknown> = {};
-let Preferences: new () => PrefsLike & { reload(): void; theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
+let Preferences: new () => PrefsLike & PortableHost & { reload(): void; theme: string; soundOn: boolean; soundVolume: number; uiScale: number; limitAlert: number; sendKey: string };
 beforeAll(async () => {
 	// Other test files may leave a bare stand-in behind: these globals are set for this file and put back after it.
 	const win = new Window();
@@ -164,4 +166,28 @@ test("device preferences are handled by the app, not the extension bridge", () =
 	for (const path of ["/device-prefs", "/device-prefs/phone", "/device-prefs/phone/changes", "/device-prefs/phone/changes/one/ack"]) {
 		for (const method of ["GET", "POST", "PUT"]) expect(isExtensionForbiddenClientPath(method, path)).toBe(true);
 	}
+});
+
+test("portable snapshots exclude local data, honor resets and fixed keys, and do not echo remote edits", () => {
+	const prefs = new Preferences();
+	for (const key of PORTABLE_KEYS) {
+		const snapshot = captureGroup(prefs, key);
+		expect(snapshot).toBeDefined();
+		for (const local of ["uiScale", "terminal", "launchDefault", "apiKey"]) expect(snapshot).not.toHaveProperty(local);
+	}
+	const group = groupAdapter(prefs, "prefShortcuts");
+	group.apply({ nativeInputKeys: false, bindings: { voiceInput: "Mod+Shift+V", stop: "Mod+X", newChat: "F2" } });
+	expect(prefs.bindings.voiceInput).toBe("Mod+Shift+V");
+	expect(prefs.bindings.stop).toBe("Escape");
+	expect(prefs.bindings.newChat).toBe(DEFAULT_BINDINGS.newChat);
+	expect(group.edited()).toBe(false);
+	prefs.setBinding("voiceInput", "Mod+J");
+	expect(group.edited()).toBe(true);
+	expect(group.edited()).toBe(false);
+	group.apply({ nativeInputKeys: true, bindings: {} });
+	expect(prefs.bindings.voiceInput).toBe("");
+	expect(group.edited()).toBe(false);
+	const original = prefs.captureFull();
+	applyGroup(prefs, "prefVoice", { voiceDuckLevel: 77, voiceDuckMedia: true, voiceKeyInInputs: true, uiScale: 150 });
+	expect(prefs.captureFull()).toEqual(original);
 });

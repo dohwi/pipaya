@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { PORTABLE_KEYS, type PortableKey } from "@shared/portable-prefs";
 	import { app, type ThemePref } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
@@ -75,6 +76,14 @@
 			: t("작업 중 {key}를 눌렀을 때의 기본 동작입니다", { key: primary });
 	});
 
+	const groupLabels: Record<PortableKey, string> = {
+		prefShortcuts: msg("단축키 (음성 입력 키 포함)"),
+		prefVoice: msg("입력 중 음성 키와 미디어 음량 조절"),
+		prefDisplay: msg("화면, 언어 및 푸터"),
+		prefSound: msg("알림음 및 한도 알림"),
+		prefInput: msg("입력 및 클릭 동작"),
+	};
+
 	function setTrustUpdates(on: boolean) {
 		extensions.setTrustUpdates(on);
 		if (on) void ownPageUis.acceptChanged();
@@ -94,6 +103,31 @@
 		}
 	}
 </script>
+
+<section class="set-group">
+	<div class="section-label">{t("기기 간 설정 공유")}</div>
+	<SettingRow label={t("공유 서버")} for="share-server" hint={t("각 기기에서 같은 서버를 선택하세요. 다른 서버를 열어도 이 서버로 공유합니다.")}>
+		<Select id="share-server" size="sm" width="160px" value={app.portable.choice?.id ?? ""}
+			options={[{ value: "", label: t("사용 안 함") }, ...app.servers.map((s) => ({ value: s.id, label: app.serverLabel(s) }))]}
+			onchange={(id) => app.portable.select(app.servers.find((s) => s.id === id))} />
+	</SettingRow>
+	{#if app.portable.choice}
+		<p class="hint">{t("항목을 켜면 서버에 저장된 설정을 가져옵니다. 저장된 값이 없으면 이 기기의 설정을 올립니다.")}</p>
+		{#each PORTABLE_KEYS as key (key)}
+			<SettingRow label={t(groupLabels[key])}>
+				<Switch checked={app.portable.choice.keys.includes(key)} label={t(groupLabels[key])} onchange={(on) => {
+					app.portable.toggle(key, on);
+					app.connectPreferences();
+				}} />
+			</SettingRow>
+		{/each}
+	{/if}
+	{#if app.portable.canRestore}
+		<SettingRow label={t("공유를 끄고 항목별로 켜기 전 설정 복원")}>
+			<Button size="sm" onclick={() => app.portable.restore()}>{t("복원")}</Button>
+		</SettingRow>
+	{/if}
+</section>
 
 <section class="set-group">
 	<div class="section-label">{t("화면")}</div>

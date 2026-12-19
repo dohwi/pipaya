@@ -448,6 +448,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 						{ optionId: "exit-plan-default", kind: "allow_once", name: "Yes, manually approve edits" },
 						{ optionId: "no", kind: "reject_once", name: "No, keep planning" }] } }); continue;
 				case "which collaboration": text(`${config.mode}/${config.collaboration_mode}`); break;
+				case "ask permanent":
+					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "p", title: "Run?" }, options: [
+						{ optionId: "always", kind: "allow_always", name: "Always allow" },
+						{ optionId: "bypass", kind: "allow_once", name: "Bypass permissions" }] } }); continue;
 				case "ask permission":
 					hanging = id; send({ method: "session/request_permission", id: "perm", params: { sessionId, toolCall: { toolCallId: "a", title: "Run?" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }] } }); continue;
 				case "ask then run":

@@ -881,19 +881,29 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
-	test("hiding ask_user never auto-approves CLI actions, by default or for one session", async () => {
+	test("ask_user off selects only one-time CLI grants; a chat can override either default", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			for (const local of [false, true]) {
 				if (local) expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
 				expect((await api("PUT", "/configuration/tools", { disabled: local ? [] : ["ask_user"] })).status).toBe(200);
 				await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-				await asked(id);
-				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-				expect(q).toMatchObject({ permission: true, options: ["Allow"] });
-				expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
 				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe("yes");
 			}
+			for (const [text, result] of [["ask exit plan", "exit-plan-default"], ["ask permanent", "cancelled"]]) {
+				await api("POST", `/sessions/${id}/messages`, { text });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
+			}
+			await api("PUT", "/configuration/tools", { disabled: ["ask_user"] });
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: true } })).status).toBe(200);
+			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+			await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			await api("DELETE", `/sessions/${id}`);
