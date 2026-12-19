@@ -1,4 +1,5 @@
 import { CATALOG_ID_MAX, isCatalogId } from "@shared/catalog-id";
+import { compareVersions as compareReleaseVersions } from "@shared/version";
 import { LocalizedError, t } from "../i18n";
 import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
@@ -148,8 +149,10 @@ export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Pr
   return pkg;
 }
 
-/** 1 when `a` is newer than `b`, -1 when older, 0 when equal (SemVer core, prerelease ignored). */
+/** A stable release supersedes canaries of the same version. Keep core-only comparison for other version formats. */
 export function compareVersions(a: string, b: string): number {
+  const release = compareReleaseVersions(a, b);
+  if (release !== null) return release;
   const n = (v: string) => v.split("-")[0]!.split(".").map(x => Number.parseInt(x, 10) || 0);
   const x = n(a), y = n(b);
   for (let i = 0; i < 3; i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0) ? 1 : -1;

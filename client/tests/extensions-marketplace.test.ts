@@ -123,6 +123,15 @@ test("compareVersions", () => {
   expect(compareVersions("0.4.2", "0.4.1")).toBe(1);
   expect(compareVersions("0.4.1", "0.10.0")).toBe(-1);
   expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
+  expect(compareVersions("1.2.4-beta", "1.2.3")).toBe(1);
+});
+
+test("extension updates promote canary builds to stable without offering a downgrade", () => {
+  expect(compareVersions("1.2.4", "1.2.4-canary.1")).toBe(1);
+  expect(compareVersions("1.2.4-canary.1", "1.2.4")).toBe(-1);
+  expect(compareVersions("1.2.4-canary.10", "1.2.4-canary.9")).toBe(1);
+  expect(compareVersions("1.2.4-canary.1", "1.2.4-canary.1")).toBe(0);
+  expect(compareVersions("1.2.4-canary.1", "1.2.3")).toBe(1);
 });
 
 import { entryPageUrl, formatStars, localizedDescription, parseCatalog as pc, repoLoc } from "../src/lib/extensions/marketplace";
