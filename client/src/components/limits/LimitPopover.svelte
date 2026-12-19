@@ -50,7 +50,7 @@
 	});
 	const checked = $derived(lastChecked(tile));
 	const summary = $derived(summaryRows(tile, mark, now));
-	const account = $derived(index !== undefined ? tile.accounts[0] : undefined);
+	const account = $derived(tile.accounts[0]);
 	/** A main window at 0%: the account cannot take work until it resets. */
 	const exhausted = $derived(!!account && usedUp(account));
 	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
@@ -93,7 +93,7 @@
 	onpointerenter={onenter}
 	onpointerleave={onleave}
 >
-	<!-- two lines like the sheet's card: the maker's mark with the account (or the tile when it has one account) and
+	<!-- two lines like the sheet's card: the maker's mark with the account (or the tile if no account is available) and
 	     its state, then where it comes from and which account of how many -->
 	<div class="head" class:off={exhausted}>
 		<div class="title">
