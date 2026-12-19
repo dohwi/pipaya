@@ -273,12 +273,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     settings = page.get_by_role("dialog", name="설정")
                     settings.get_by_role("tab", name="모델", exact=True).click()
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
-                    # Top row: 일반 · PI SDK · CLI · API. The agent CLIs share one "CLI" tab with its own row inside.
+                    # The agent CLIs share one tab between API and PI SDK.
                     defaults_tab = row.get_by_role("tab", name="일반", exact=True)
                     cli_tab = row.get_by_role("tab", name="CLI", exact=True)
                     api_tab = row.get_by_role("tab", name="API", exact=True)
                     expect(cli_tab).to_be_visible()
-                    expect(row.get_by_role("tab")).to_have_count(4)
+                    expect(row.get_by_role("tab")).to_have_text(["일반", "API", "CLI", "PI SDK"])
                     # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
                     expect(settings.get_by_role("tablist", name="CLI 선택")).to_have_count(0)
