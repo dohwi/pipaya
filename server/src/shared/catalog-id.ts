@@ -1,6 +1,6 @@
 /** New catalog IDs only. Never normalize stored keys, protocol names or display labels. */
 export const CATALOG_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const CATALOG_ID_MAX = { mcp: 32, subagent: 40, skill: 64, template: 64, extension: 80 } as const;
+export const CATALOG_ID_MAX = { subagent: 40, skill: 64, template: 64, extension: 80 } as const;
 export type CatalogKind = keyof typeof CATALOG_ID_MAX;
 
 export const isCatalogId = (kind: CatalogKind, id: string): boolean =>

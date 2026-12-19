@@ -1,4 +1,3 @@
-import { CATALOG_ID_MAX, catalogIdRule } from "./shared/catalog-id.ts";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type Static, type TSchema } from "typebox";
 import { MAX_MCP_SKILLS, type McpInfo, type McpServerConfig, type McpServerPatch } from "./mcp.ts";
@@ -43,7 +42,6 @@ function formatServer(s: McpServerView): string {
 		? `stdio: ${[s.command ?? "", ...(s.args ?? [])].filter(Boolean).join(" ")}`
 		: `http: ${s.url ?? ""}`;
 	const flags: string[] = [];
-	if (s.displayName) flags.push(`displayName: ${JSON.stringify(s.displayName)}`);
 	if (s.inheritEnv) flags.push("inheritEnv");
 	const envKeys = s.env ? Object.keys(s.env) : [];
 	if (envKeys.length) flags.push(`env keys: ${envKeys.join(", ")}`);
@@ -91,7 +89,7 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 const DESCRIPTION = [
 	"Manage MCP servers configured on this pipaya server (same list as Settings → MCP servers). Pick `action`; only add, change, or remove servers when the user asks to configure them.",
 	"list: show all configured MCP servers, their connection status, env/header key names (values are never returned), and exposed `mcp_<server>_<tool>` names.",
-	"add (name, displayName?, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?, skills?): register a new server (enabled defaults to true) and wait briefly for its connection.",
+	"add (name, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?, skills?): register a new server (enabled defaults to true) and wait briefly for its connection.",
 	"update (name, ...fields): change one server without touching others; env/headers merge keys (set a key to null to delete it; omitted keys keep stored secrets); allowTools/denyTools/skills accept null to clear.",
 	"skills: attach usage-guide skill names (e.g. `['mcp-browser-guide']`, including manual-only skills) so agents automatically receive the guide whenever they load or use that MCP server.",
 	"allowSkills: skills a server serves itself (MCP Skills extension) are offered as untrusted `<server>:<skill>` entries read with `mcp_skill`; set true only to allow a trusted server to offer skills (null restores the default, off).",
@@ -117,8 +115,7 @@ export const mcpTool: ToolDef = {
 			description: DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS], description: "Action: list, add, update, remove, enable, disable, or reload" }),
-				name: Type.Optional(Type.String({ minLength: 1, maxLength: CATALOG_ID_MAX.mcp, description: `Server ID. For add, ${catalogIdRule("mcp")}. Otherwise use the existing ID verbatim (optional for reload).` })),
-				displayName: Type.Optional(Type.Union([Type.String({ maxLength: 128 }), Type.Null()], { description: "add / update: optional display label, independent of the ID (null to clear)" })),
+				name: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Server name (letters, digits, - and _; required for add/update/remove/enable/disable, optional for reload)" })),
 				enabled: Type.Optional(Type.Boolean({ description: "add (default true) / update: whether the server is switched on" })),
 				transport: Type.Optional(Type.Union([Type.Literal("stdio"), Type.Literal("http")], { description: "add (required) / update: stdio (local command) or http (Streamable HTTP)" })),
 				command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio: executable to run (e.g. uvx, npx, or an absolute path)" })),
@@ -143,7 +140,7 @@ export const mcpTool: ToolDef = {
 						return text(formatSummary(info), { action: a, count: info.servers.length, ready: info.ready, tools: info.tools });
 					}
 					case "add": {
-						const name = need(p.name, "name", a);
+						const name = need(p.name, "name", a).trim();
 						const transport = need(p.transport, "transport", a);
 						const enabled = p.enabled ?? true;
 						const cleanRecord = (rec: Record<string, string | null> | null | undefined): Record<string, string> | undefined => {
@@ -156,7 +153,6 @@ export const mcpTool: ToolDef = {
 						};
 						const cfg: McpServerConfig = {
 							name,
-							...(p.displayName != null ? { displayName: p.displayName } : {}),
 							enabled,
 							transport,
 							...(p.command !== undefined ? { command: p.command } : {}),
@@ -178,7 +174,6 @@ export const mcpTool: ToolDef = {
 					case "update": {
 						const name = need(p.name, "name", a).trim();
 						const patch: McpServerPatch = {
-							...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
 							...(p.enabled !== undefined ? { enabled: p.enabled } : {}),
 							...(p.transport !== undefined ? { transport: p.transport } : {}),
 							...(p.command !== undefined ? { command: p.command } : {}),

@@ -33,15 +33,13 @@ export interface SessionBridge {
 
 /** A request an extension makes to the server's own REST API (`pi.api.request`), already checked by the host. */
 export interface InternalRequest {
-	/** Host-resolved extension name, never taken from a caller header. */
+	/** The extension that made it, for the log. */
 	extension: string;
 	method: ApiMethod;
 	/** A server path starting with `/`, the query already in it. */
 	url: string;
 	body?: unknown;
 	signal: AbortSignal;
-	/** Even an admin caller with neither a device nor a client extension can be delegated. */
-	delegated: boolean;
 	/** Optional paired-device identity when the extension delegates a client caller via `{ as: caller }`. */
 	asDevice?: string;
 	/** Optional client extension id when `{ as: caller }` delegates a `sdk.server.call` caller. */
@@ -489,7 +487,6 @@ export class ExtensionHost {
 		try {
 			res = await server.request({
 				extension: ext.name,
-				delegated: o.as !== undefined,
 				method: method.toUpperCase() as ApiMethod,
 				url,
 				...(body !== undefined ? { body } : {}),

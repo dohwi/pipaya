@@ -1,4 +1,3 @@
-import { CATALOG_ID_MAX, catalogIdRule, isCatalogId } from "./shared/catalog-id.ts";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -39,7 +38,7 @@ import { buildChildEnv, type ToolDef } from "./tools.ts";
 /** Shown instead of a stored secret (env value, header value); sending it back keeps the stored one. */
 export const MASK = "••••••••";
 const SETTING_KEY = "mcp_servers";
-const LEGACY_NAME = /^[a-zA-Z0-9_-]{1,32}$/;
+const NAME = /^[a-zA-Z0-9_-]{1,32}$/;
 const CONNECT_TIMEOUT_MS = 20_000;
 const CALL_TIMEOUT_MS = 120_000;
 export const MAX_RESULT_CHARS = 50_000;
@@ -81,7 +80,7 @@ const DisplayName = Type.String({ maxLength: 128 });
 
 export const McpServerBody = Type.Object({
 	displayName: Type.Optional(DisplayName),
-	name: Type.String({ minLength: 1, maxLength: CATALOG_ID_MAX.mcp, description: `Part of mcp_<name>_<tool>. For new servers, ${catalogIdRule("mcp")}. Keep existing IDs verbatim.` }),
+	name: Type.String({ minLength: 1, maxLength: 32, description: "Letters, digits, - and _. Part of every tool name (mcp_<name>_<tool>)" }),
 	enabled: Type.Boolean(),
 	transport: Type.Union([Type.Literal("stdio"), Type.Literal("http")], { description: "stdio: the server starts a local command. http: Streamable HTTP endpoint" }),
 	command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio: program to run" })),
@@ -769,26 +768,18 @@ export class McpManager {
 		};
 	}
 
-	set(input: McpServerConfig[], { importing = false } = {}): Static<typeof McpInfo> {
+	set(input: McpServerConfig[]): Static<typeof McpInfo> {
 		if (input.length > MAX_SERVERS) throw badRequest(`at most ${MAX_SERVERS} MCP servers are allowed`);
 		const old = new Map(this.config().map((c) => [c.name, c]));
-		const storedNames = new Set([...old.keys()].map((name) => name.toLowerCase()));
 		const seen = new Set<string>();
 		const next = input.map((raw) => {
-			const c: McpServerConfig = { ...raw };
+			const c: McpServerConfig = { ...raw, name: raw.name.trim() };
 			const displayName = cleanDisplayName(raw.displayName);
 			if (displayName) c.displayName = displayName;
 			else delete c.displayName;
-			// A trusted bulk import may restore an old ID on a fresh server. Ordinary edits
-			// must keep its exact spelling: secrets, icons and tool references are keyed by it.
-			const before = old.get(c.name);
-			const key = c.name.toLowerCase();
-			if (seen.has(key) || (!before && storedNames.has(key))) throw badRequest(`duplicate server name "${c.name}"`);
-			const valid = before || importing ? LEGACY_NAME.test(c.name) : isCatalogId("mcp", c.name);
-			if (!valid) {
-				throw badRequest(`invalid server name "${c.name}": ${catalogIdRule("mcp")}`);
-			}
-			seen.add(key);
+			if (!NAME.test(c.name)) throw badRequest(`invalid server name "${c.name}": use letters, digits, - and _ (up to 32)`);
+			if (seen.has(c.name.toLowerCase())) throw badRequest(`duplicate server name "${c.name}"`);
+			seen.add(c.name.toLowerCase());
 			if (c.transport === "stdio") {
 				if (!c.command?.trim()) throw badRequest(`${c.name}: command is required`);
 				delete c.url;
@@ -806,6 +797,7 @@ export class McpManager {
 				delete c.inheritEnv;
 			}
 			// A masked value means "unchanged": put the stored secret back.
+			const before = old.get(c.name);
 			for (const key of ["env", "headers"] as const) {
 				const rec = c[key];
 				if (!rec) continue;
@@ -829,11 +821,11 @@ export class McpManager {
 
 	/** Add a single MCP server without touching existing servers. */
 	add(raw: McpServerConfig): Static<typeof McpInfo> {
-		const { name } = raw;
+		const name = raw.name.trim();
 		const cfg = this.config();
 		if (cfg.some((c) => c.name.toLowerCase() === name.toLowerCase())) throw conflict(`MCP server "${name}" already exists`);
 		if (cfg.length >= MAX_SERVERS) throw badRequest(`at most ${MAX_SERVERS} MCP servers are allowed`);
-		return this.set([...cfg, raw]);
+		return this.set([...cfg, { ...raw, name }]);
 	}
 
 	/** Update one MCP server in place, merging env/headers and preserving untouched fields and secrets. */

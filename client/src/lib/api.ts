@@ -908,7 +908,6 @@ export class Api {
 		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
 	toolIcons = (cwd?: string | null) => this.req<import("./item-icons").IconCatalog>("GET", `/tool-icons${cwd === null ? "?scope=server" : cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
-	addMcp = (server: McpServer) => this.req<McpInfo>("POST", "/mcp", server, undefined, 60_000);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);
 	reloadMcp = (name?: string) => this.req<McpInfo>("POST", "/mcp/reload", name ? { name } : {}, undefined, 60_000);

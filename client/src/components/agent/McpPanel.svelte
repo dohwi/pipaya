@@ -1,6 +1,4 @@
 <script lang="ts">
-	import { CATALOG_ID_MAX } from "@shared/catalog-id";
-	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
 	import Badge from "../ui/Badge.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
@@ -85,13 +83,13 @@
 
 	const skillMap = $derived(new Map((skillList?.skills ?? []).map((s) => [s.name, s])));
 
-	/** Add atomically so an out-of-date list cannot overwrite another client's registration. */
-	async function save(servers: McpServer[] | McpServer): Promise<boolean> {
+	/** Saving sends the whole list; the server answers with the new state and starts connecting. */
+	async function save(servers: McpServer[]): Promise<boolean> {
 		if (busy) return false;
 		busy = true;
 		error = "";
 		try {
-			data = await (Array.isArray(servers) ? api.setMcp(servers) : api.addMcp(servers));
+			data = await api.setMcp(servers);
 			app.mcpTick++;
 			return true;
 		} catch (e) {
@@ -122,7 +120,7 @@
 	}
 
 	/* ---------- form ---------- */
-	type Form = { original: string | null; name: string; displayName: string; transport: "stdio" | "http"; command: string; args: string; env: string; allowSkillsEdited?: boolean; allowSkills: boolean; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
+	type Form = { original: string | null; name: string; transport: "stdio" | "http"; command: string; args: string; env: string; allowSkillsEdited?: boolean; allowSkills: boolean; inheritEnv: boolean; url: string; headers: string; denyTools: string; skills: string[] };
 	// Drafts are memory-only, one per connection. A sidebar jump must neither discard the old
 	// draft nor show it under a different name. Only resume a form with actual unsaved changes.
 	const draftRoot = untrack(() => `mcp:${JSON.stringify([serverId, api.baseUrl])}`);
@@ -159,13 +157,12 @@
 	const show = (r: Record<string, string> | undefined, sep: string) => Object.entries(r ?? {}).map(([k, v]) => `${k}${sep}${v}`).join("\n");
 
 	function add() {
-		openForm(null, { original: null, name: "", displayName: "", transport: "stdio", command: "", args: "", env: "", allowSkills: false, inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] });
+		openForm(null, { original: null, name: "", transport: "stdio", command: "", args: "", env: "", allowSkills: false, inheritEnv: false, url: "", headers: "", denyTools: "", skills: [] });
 	}
 	function edit(s: McpServerInfo) {
 		openForm(s.name, {
 			original: s.name,
 			name: s.name,
-			displayName: s.displayName ?? "",
 			transport: s.transport,
 			command: s.command ?? "",
 			args: (s.args ?? []).join("\n"),
@@ -190,7 +187,7 @@
 		if (form) discard(form);
 		backToList();
 	}
-	async function saveForm(f: Form, servers: McpServer[] | McpServer) {
+	async function saveForm(f: Form, servers: McpServer[]) {
 		const submitted = fingerprint(f);
 		if (!(await save(servers))) return;
 		// The user may have opened a different row, or even re-opened this one and typed again.
@@ -223,10 +220,10 @@
 	}
 	async function createGuideSkill() {
 		if (!form || skillBusy) return;
-		const serverName = form.original ?? form.name;
-		if (!form.original) {
-			error = catalogIdError("mcp", serverName);
-			if (error) return;
+		const serverName = form.name.trim();
+		if (!serverName) {
+			error = t("서버 이름을 먼저 입력해 주세요.");
+			return;
 		}
 		if ((form.skills ?? []).length >= MAX_ATTACHED_SKILLS) return;
 		const targetOriginal = form.original;
@@ -292,18 +289,13 @@
 		e.preventDefault();
 		const f = form;
 		if (!f || !data) return;
-		if (!f.original) {
-			error = catalogIdError("mcp", f.name);
-			if (error) return;
-		}
 		const old = all().find(x => x.name === f.original);
 		if (f.original && !old) return;
-		const displayName = f.displayName.trim();
 		const denyTools = lines(f.denyTools ?? "");
 		const skills = (f.skills ?? []).map((x) => x.trim()).filter(Boolean);
 		const next: McpServer = {
-			name: f.original ?? f.name,
-			...(displayName ? { displayName } : {}),
+			name: f.name.trim(),
+			...(old?.displayName ? { displayName: old.displayName } : {}),
 			enabled: old?.enabled ?? true,
 			transport: f.transport,
 			...(f.transport === "stdio"
@@ -314,7 +306,9 @@
 			...(denyTools.length ? { denyTools } : {}),
 			...(skills.length ? { skills } : {}),
 		};
-		await saveForm(f, f.original ? all().map(x => (x.name === f.original ? next : x)) : next);
+		const rest = all().filter(x => x.name !== f.original);
+		const list = f.original ? all().map(x => (x.name === f.original ? next : x)) : [...rest, next];
+		await saveForm(f, list);
 	}
 
 	/** One server's card only (picked in the settings sidebar); the whole list when it is gone or not asked for, switched-off last. */
@@ -387,11 +381,8 @@
 					{/if}
 				</div>
 			{/if}
-			<FormField label={t("서버 ID")} hint={form.original ? undefined : catalogIdHint("mcp")}>
-				<input class="field mono" bind:value={form.name} readonly={!!form.original} placeholder="github" maxlength={CATALOG_ID_MAX.mcp} autocomplete="off" autocapitalize="off" spellcheck="false" required />
-			</FormField>
-			<FormField label={t("표시 이름")}>
-				<input class="field" bind:value={form.displayName} placeholder={editingServer?.serverTitle || form.name || "GitHub"} maxlength="128" autocomplete="off" />
+			<FormField label={t("이름")}>
+				<input class="field mono" bind:value={form.name} placeholder="github" maxlength="32" autocomplete="off" required />
 			</FormField>
 			<FormField label={t("연결 방식")} group>
 				<Segmented

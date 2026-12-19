@@ -671,10 +671,6 @@ export default (pi) => {
 		exDir = join(dir, "api-exts");
 		mkdirSync(exDir, { recursive: true });
 		writeFileSync(join(exDir, "caller.js"), CALLER);
-		mkdirSync(join(exDir, "server-sync"));
-		writeFileSync(join(exDir, "server-sync", "index.js"), `export default (pi) => {
-			pi.registerMethod("apply", (p, _ctx, caller) => pi.api.request(p.method, "/mcp", p.body, p.delegate ? { as: caller } : undefined));
-		};`);
 		const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: join(dir, "api-data"), dbPath: join(dir, "api.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 		other = await buildApp(cfg, { strictResponses: true, extensionDirs: [exDir], home: dir });
 		// Set up through pi.api itself: a PUT goes through the public route's validation and is applied.
@@ -684,27 +680,6 @@ export default (pi) => {
 	afterAll(async () => {
 		await other.close();
 		rmSync(exDir, { recursive: true, force: true });
-	});
-
-	test("only a direct server-sync PUT can restore legacy MCP IDs", async () => {
-		const legacy = { name: "Browser_Hub", enabled: false, transport: "stdio", command: "echo" };
-		const payload = { servers: [legacy] };
-		const apply = async (method: string, body: unknown, delegate = false) =>
-			(await call("/server-extensions/server-sync/methods/apply", { method, body, delegate })).json.result;
-		expect((await request("POST", "/mcp", legacy)).json.result.status).toBe(400);
-		expect((await request("PUT", "/mcp", payload)).json.result.status).toBe(400);
-		expect((await apply("POST", legacy)).status).toBe(400);
-		expect((await apply("PUT", payload, true)).status).toBe(400);
-		expect((await apply("PUT", { servers: [{ ...legacy, name: "../bad" }] })).status).toBe(400);
-		for (const [header, expected] of [["x-pipaya-internal", 400], ["x-pipaya-extension", 403], ["x-pipaya-extension-rpc", 403]] as const) {
-			const spoofed = await other.server.inject({ method: "PUT", url: "/mcp", payload, headers: { authorization: "Bearer test-token", [header]: "server-sync" } });
-			expect(spoofed.statusCode).toBe(expected);
-		}
-		expect((await request("GET", "/mcp")).json.result.body.servers).toEqual([]);
-		const restored = await apply("PUT", payload);
-		expect(restored.status).toBe(200);
-		expect(restored.body.servers[0].name).toBe(legacy.name);
-		expect((await request("PUT", "/mcp", { servers: [] })).json.result.status).toBe(200);
 	});
 
 	test("a GET returns the status and the parsed body; the query is appended", async () => {
