@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { homedir } from "node:os";
 import Type from "typebox";
 import type { EventBus } from "../events.ts";
-import { errors } from "../schemas.ts";
+import { NewCatalogId, errors } from "../schemas.ts";
 import { listTemplates, MAX_TEMPLATE_BYTES, MAX_TEMPLATE_DESCRIPTION, MAX_TEMPLATE_NAME, removeTemplate, resolveTemplateCwd, saveTemplate } from "../templates.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -33,7 +33,7 @@ const ScopeQuery = Type.Object({ scope: Scope, cwd: Type.Optional(Type.String({ 
 
 const TemplateCreateBody = Type.Object(
 	{
-		name: Type.String({ minLength: 1, maxLength: MAX_TEMPLATE_NAME }),
+		name: NewCatalogId("template"),
 		scope: Scope,
 		description: Type.Optional(Type.String({ maxLength: MAX_TEMPLATE_DESCRIPTION })),
 		body: Type.String({ minLength: 1, maxLength: MAX_TEMPLATE_BYTES }),

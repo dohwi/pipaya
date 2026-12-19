@@ -2,6 +2,7 @@ import type { FastifySchemaCompiler, FastifySerializerCompiler, FastifyTypeProvi
 import type { Static, TSchema } from "typebox";
 import Value from "typebox/value";
 import { HttpError } from "./errors.ts";
+import { CATALOG_ID_FORMAT, CATALOG_ID_PATTERN } from "./shared/catalog-id.ts";
 
 /** Infers `req.body` / `req.query` / `req.params` types from TypeBox route schemas. */
 export interface TypeBoxProvider extends FastifyTypeProvider {
@@ -11,7 +12,10 @@ export interface TypeBoxProvider extends FastifyTypeProvider {
 const describe = (httpPart: string, schema: TSchema, data: unknown): string =>
 	[...Value.Errors(schema, data)]
 		.slice(0, 5)
-		.map((e) => `${httpPart}${e.instancePath} ${e.message}`)
+		.map((e) => {
+			const message = e.keyword === "pattern" && e.params.pattern === CATALOG_ID_PATTERN.source ? CATALOG_ID_FORMAT : e.message;
+			return `${httpPart}${e.instancePath} ${message}`;
+		})
 		.join("; ") || `invalid ${httpPart}`;
 
 /**

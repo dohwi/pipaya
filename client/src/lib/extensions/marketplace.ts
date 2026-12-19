@@ -1,3 +1,4 @@
+import { CATALOG_ID_MAX, isCatalogId } from "@shared/catalog-id";
 import { LocalizedError, t } from "../i18n";
 import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
@@ -33,8 +34,6 @@ export type MarketEntry = {
 };
 export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[] };
 
-/** Same shape as the server's CATALOG_ID_PATTERN (server/src/extension-settings.ts). */
-const ID = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
 
 /** Accept only https (plus http for loopback while developing). */
@@ -57,8 +56,8 @@ export function parseCatalog(input: unknown): MarketCatalog {
   for (const item of raw.extensions.slice(0, 500)) {
     if (!item || typeof item !== "object") continue;
     const e = item as Record<string, unknown>;
-    const id = str(e.id, 80), ename = str(e.name, 80), version = str(e.version, 80);
-    if (!id || !ID.test(id) || seen.has(id) || !ename || !version) continue;
+    const id = str(e.id, CATALOG_ID_MAX.extension), ename = str(e.name, 80), version = str(e.version, 80);
+    if (!id || !isCatalogId("extension", id) || seen.has(id) || !ename || !version) continue;
     if (e.kind !== "server" && e.kind !== "client") continue;
     const s = e.source as Record<string, unknown> | undefined;
     let source: MarketSource | undefined;
@@ -81,9 +80,9 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(str(e.author, 80) ? { author: str(e.author, 80) } : {}),
       ...(str(e.license, 40) ? { license: str(e.license, 40) } : {}),
       ...(typeof e.homepage === "string" && safeUrl(e.homepage) ? { homepage: e.homepage } : {}),
-      ...(e.kind === "server" && typeof e.companion === "string" && e.companion.length <= 80 && ID.test(e.companion) ? { companion: e.companion } : {}),
+      ...(e.kind === "server" && typeof e.companion === "string" && isCatalogId("extension", e.companion) ? { companion: e.companion } : {}),
       ...(typeof e.deprecated === "string" && e.deprecated.trim() ? { deprecated: e.deprecated.trim().slice(0, 300) } : {}),
-      ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && e.replacedBy.length <= 80 && ID.test(e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
+      ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && isCatalogId("extension", e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
     });
   }
   // a replacement must be in this catalog; the live entries come first, each group in catalog order

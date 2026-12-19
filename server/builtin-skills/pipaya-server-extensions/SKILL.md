@@ -7,6 +7,8 @@ description: Read when writing, installing, debugging or changing pipaya server 
 
 A server extension is a `.ts`/`.js` file (or a folder with `index.ts`, or a `package.json` with `"pipaya": { "extensions": ["./a.ts"] }`) that default-exports `(pi) => { ... }`. It runs **inside the server process with the server's full privileges**: it can read any file the server can, run commands and see every credential. Only install code you trust. That is why `POST /server-extensions/reload` needs the admin token, and why a paired phone can call extension methods but never reload or install anything.
 
+For new marketplace IDs, use lowercase ASCII letters and digits with single hyphens between groups (e.g. `team-tools`, max 80 characters). Use `pipaya.title` for the display label. Keep existing file, folder and package IDs unchanged.
+
 A folder extension can describe itself in `package.json` so Settings shows a page like a client extension's: `version`, `description`, and under `"pipaya"`: `title`, `descriptions` (`{ "en": "...", "ko": "..." }`) and `settings`, a list of fields (`key`, `type` string/number/boolean/select, `label`, `description`, `placeholder`, `default`, `required`, `secret`, `device`, `format`, `min`, `max`, `options`, `readonly`, `component` (a `ui-components` component of the companion client extension that draws this one field), `when` (show a field only for some values of an earlier one, e.g. `{ "key": "mode", "equals": "advanced" }`), max 20; same shape as a client manifest's `settings`). The form edits the object behind `pi.settings`.
 
 Korean and English are both required for anything a person reads (rule book: `docs/i18n.md` in the app repository):

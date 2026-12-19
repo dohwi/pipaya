@@ -2,7 +2,7 @@ import { Transform } from "node:stream";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { badRequest, HttpError, notFound } from "../errors.ts";
-import { errors, IdParams } from "../schemas.ts";
+import { NewCatalogId, errors, IdParams } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { ROUTE_PREFIX, type ExtensionHost } from "./host.ts";
 import { installFromGit, removeInstalled } from "./install.ts";
@@ -141,7 +141,7 @@ export function registerServerExtensionRoutes(
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.post("/server-extensions/install", {
 		schema: {
-			body: Type.Object({ id: Type.String(), repo: Type.String(), host: Type.Optional(Type.String({ description: "Git host; default github.com. Others must be listed in PIPAYA_EXTENSION_HOSTS" })), dir: Type.Optional(Type.String()), ref: Type.String(), commit: Type.String() }),
+			body: Type.Object({ id: NewCatalogId("extension"), repo: Type.String(), host: Type.Optional(Type.String({ description: "Git host; default github.com. Others must be listed in PIPAYA_EXTENSION_HOSTS" })), dir: Type.Optional(Type.String()), ref: Type.String(), commit: Type.String() }),
 			response: { 200: Type.Object({ extensions: Type.Array(Info) }), ...errors(400, 401, 403) },
 		},
 		handler: async (req) => {
