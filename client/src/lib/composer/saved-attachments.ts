@@ -98,19 +98,18 @@ function db(): Promise<IDBDatabase | null> {
 	}));
 }
 
-/** One request in its own transaction; resolves with its result, or the fallback when storage is unavailable or fails. */
+/** A missing key is not a failed transaction: migration must never confuse the two. */
 async function run<T>(mode: IDBTransactionMode, fallback: T, make: (s: IDBObjectStore) => IDBRequest): Promise<T> {
 	const d = await db();
-	if (!d) return fallback;
-	return new Promise((resolve) => {
+	if (!d) throw new Error("Draft storage unavailable");
+	return new Promise((resolve, reject) => {
 		try {
 			const tx = d.transaction(STORE, mode);
 			const req = make(tx.objectStore(STORE));
 			tx.oncomplete = () => resolve((req.result as T) ?? fallback);
-			tx.onabort = () => resolve(fallback);
-			req.onerror = () => resolve(fallback);
-		} catch {
-			resolve(fallback);
+			tx.onabort = () => reject(tx.error);
+		} catch (error) {
+			reject(error);
 		}
 	});
 }
@@ -183,16 +182,20 @@ export async function listAttachmentKeys(): Promise<string[]> {
 	}
 }
 
-export async function loadAttachments(key: string, legacy?: string): Promise<{ images: Attachment[]; files: FileDraft[] } | null> {
+/** Strict read for migration and handoff. A missing row is the only successful empty read. */
+export async function storedAttachments(key: string): Promise<StoredAttachments | null> {
 	await prune();
+	const value = await store.get(key);
+	if (value == null) return null;
+	if (!isStored(value)) throw new Error("Invalid draft attachments");
+	return value;
+}
+
+export async function loadAttachments(key: string, expected?: string): Promise<{ images: Attachment[]; files: FileDraft[] } | null> {
 	try {
-		const current = await store.get(key);
-		if (current || legacy === undefined) return fromStored(current);
-		const old = await store.get(legacy);
-		if (!isStored(old)) return null;
-		await store.put(key, old);
-		if (isStored(await store.get(key))) await store.delete(legacy);
-		return fromStored(old);
+		const value = await storedAttachments(key);
+		if (!value || (expected !== undefined && attachmentsSignature(value.images, value.files) !== expected)) return null;
+		return fromStored(value);
 	} catch {
 		return null;
 	}

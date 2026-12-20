@@ -1,3 +1,4 @@
+import { flushDrafts } from "./composer/draft-flush";
 import { bounds, changeLayout, features, rememberBounds } from "./window-layout";
 import { SvelteSet } from "svelte/reactivity";
 import { isDesktopTauri, isTauri } from "./tauri";
@@ -60,17 +61,17 @@ function request(action: MainAction | "prepare" | "flush", route: Route): Promis
 	});
 }
 
-// A synchronous same-origin call keeps browser popup permission attached to the click.
+// Never open a second editor on an incomplete draft.
 // The main tab owns the child handles even when a graph was the source of the gesture.
 export async function routeWindow(action: Action, route: Route): Promise<boolean> {
 	if (action === "open" && !canSeparate()) return false;
 	try {
-		if (action === "close" && conversation) window.dispatchEvent(new Event("pipaya:flush-drafts"));
+		if (action === "close" && conversation && !await flushDrafts(key(route))) return false;
 		if (action === "open" && desktop) {
 			// A detached graph has no editor. Flush the main document before the child reads its draft.
 			if (host && "__PIPAYA_GRAPH__" in host) {
 				if (!await request("flush", route)) return false;
-			} else window.dispatchEvent(new Event("pipaya:flush-drafts"));
+			} else if (!await flushDrafts(key(route))) return false;
 		}
 		if (desktop && (action === "open" || action === "close")) {
 			await native(action, route);
@@ -93,24 +94,24 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 		changeLayout(id, visible);
 		update();
 	};
-	const prepare = async () => {
-		window.dispatchEvent(new Event("pipaya:flush-drafts"));
-		return !!(await prepareDock?.());
-	};
+	const prepare = async () => !!(await prepareDock?.());
 	if (host && conversation) host.prepareDock = prepare;
 	if (host && open) host.pipayaSessionWindow = async (action, r) => {
 		const id = key(r);
 		let child = windows.get(id);
 		if (action === "open") {
 			if (desktop || !canSeparate() || docking.has(id)) return false;
-			host.dispatchEvent(new Event("pipaya:flush-drafts"));
 			if (!child || child.closed) {
+				if (!await flushDrafts(id) || !host.pipayaSessionWindow || docking.has(id)) return false;
+				const existing = windows.get(id);
+				if (existing && !existing.closed) { existing.focus(); return true; }
 				const u = new URL(location.pathname, location.origin);
 				u.hash = `conversation?${new URLSearchParams({...r,owner})}`;
 				const w = window.open(u, "_blank", features(id,760));
 				if (!w) return false;
 				child = w;
 				windows.set(id, child);
+				track(id, true);
 			}
 			child.focus();
 			return true;
@@ -165,8 +166,7 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 		if (!desktop || typeof data.requestId !== "string") return;
 		const ack = (ok: boolean) => publish({action:"ack", requestId:data.requestId, ok});
 		if (data.action === "flush" && open) {
-			window.dispatchEvent(new Event("pipaya:flush-drafts"));
-			ack(true);
+			void flushDrafts(key(r)).then(ack, () => ack(false));
 		} else if (data.action === "prepare" && conversation && key(conversation) === key(r)) {
 			void prepare().then(ack, () => ack(false));
 		} else if (open && (data.action === "dock" || data.action === "show" || data.action === "peek")) {

@@ -2457,6 +2457,8 @@ export const en: Record<string, string> = {
 	"세션 창으로 이동": "Focus session window",
 	"세션을 새 창에서 열기": "Open session in a new window",
 	"목표가 바뀌었습니다. 다시 확인하세요.": "The goal changed. Review it and try again.",
+	"기존 첨부 없이 계속": "Continue without the old attachments",
+	"초안의 첨부 파일을 불러오지 못했습니다. 대화를 다시 열어 주세요.": "Couldn’t load the draft attachments. Reopen the conversation to try again.",
 	"초안을 저장하지 못해 창을 닫지 않았습니다": "The window stayed open because the draft could not be saved",
 	"미리 보기를 닫고 대화를 연 뒤 다시 시도하세요": "Close the preview, open the chat and try again",
 	"메인 창에서 사용하세요": "Use this in the main window",

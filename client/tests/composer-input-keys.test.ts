@@ -215,11 +215,13 @@ describe("typedAfter", () => {
 		expect(typedAfter("sent textnext line", "sent text")).toBe("next line");
 		expect(typedAfter("sent text\nsecond", "sent text")).toBe("\nsecond");
 	});
-	test("an input that is no longer the sent text's extension leaves nothing", () => {
-		// deleted into it, replaced by a history step, or a draft restored from another session
-		expect(typedAfter("sent", "sent text")).toBe("");
+	test("the final value wins for replacements, mid-string edits, deletions and undo", () => {
+		expect(typedAfter("sent", "sent text")).toBe("sent");
 		expect(typedAfter("", "sent text")).toBe("");
-		expect(typedAfter("other", "sent text")).toBe("");
-		expect(typedAfter("anything", "")).toBe("");
+		expect(typedAfter("other", "sent text")).toBe("other");
+		expect(typedAfter("sXent text", "sent text")).toBe("sXent text");
+		expect(typedAfter("anything", "")).toBe("anything");
+		expect(typedAfter("sent textX", "sent text")).toBe("X");
+		expect(typedAfter("sent text", "sent text")).toBe("");
 	});
 });
