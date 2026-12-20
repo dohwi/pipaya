@@ -4,11 +4,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, CallToolResultSchema, ListToolsRequestSchema, ListToolsResultSchema } from "@modelcontextprotocol/sdk/types.js";
 
 /** What a CLI learns about where it runs, from the MCP server's own instructions (the CLIs pass them to the model). */
-export const bridgeInstructions = (questions = true) => "Use pipaya's peer to create, message or group sessions. Always use pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler. "
+export const bridgeInstructions = "Use pipaya's peer to create, message or group sessions. Always use pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler. "
 	+ "When continuing work in a different git worktree, use pipaya workdir move (back to return); a one-off cd does not move the session. "
-	+ (questions
-		? "Only ask via pipaya's ask_user when listed. Otherwise do not ask in chat or via tools; state reasonable assumptions and proceed. "
-		: "The user disabled questions. Do not ask for clarification in chat or via tools. State reasonable assumptions and continue; stop rather than guess on irreversible decisions. ")
 	+ "Native subagents are in-session helpers; report their outcome. If another required pipaya tool is missing, name it; don't substitute or seek credentials.";
 
 /** Where a terminal session's CLI finds the lease file when its MCP config is shared by all its sessions (Antigravity). Not a credential. */
@@ -34,7 +31,7 @@ export function readLease(path: string): { url: string; authorization: string } 
 
 async function serve(path: string): Promise<void> {
 	const { url, authorization } = readLease(path);
-	const server = new Server({ name: "pipaya", version: "1" }, { capabilities: { tools: {} }, instructions: `Pipaya tools in these instructions refer only to tools on this MCP server. ${bridgeInstructions()}` });
+	const server = new Server({ name: "pipaya", version: "1" }, { capabilities: { tools: {} }, instructions: `Pipaya tools in these instructions refer only to tools on this MCP server. ${bridgeInstructions}` });
 	const lifetime = new AbortController();
 	process.stdin.once("end", () => lifetime.abort());
 	process.stdin.once("close", () => lifetime.abort());

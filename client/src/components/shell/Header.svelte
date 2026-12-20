@@ -25,7 +25,8 @@
 	import { viewport } from "../../lib/viewport.svelte";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
-	import { closeContextMenu, openContextMenu } from "../../lib/context-menu";
+	import { windowMenu } from "../../lib/session-window-menu";
+	import { closeContextMenu, openContextMenu, type MenuItem } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
 	import { tailKeepLast } from "../../lib/fit-text";
 	import { tilde } from "../../lib/format";
@@ -122,7 +123,7 @@
 	function titleMenu(pt: Point) {
 		const wdLabel = workdirMenuLabel(wd, { pick: t("작업 폴더 선택"), move: t("작업 폴더 옮기기") });
 		if (!target && !wdLabel) return;
-		const items: { icon: "pencil" | "folder" | "fork" | "settings"; label: string; title: string; run: () => void }[] = [];
+		const items: MenuItem[] = targetChat ? windowMenu(app.serverId, { kind: "session", x: targetChat }) : [];
 		if (target) {
 			const { id, name } = target;
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });

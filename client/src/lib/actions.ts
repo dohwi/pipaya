@@ -424,6 +424,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   },
   newChat: () => app.newChatInPane(),
   clearChat: () => app.clearChatInPane(),
+  toggleTabPin: () => {
+    if (app.graphOpen || workspaceViewer.activeFile || !app.serverId || !app.activeTab) return;
+    app.sidebar.toggleTabPinned(app.serverId, app.activeTab.tab.id);
+  },
   closeSession: () => {
     if (workspaceViewer.activeFile) {
       workspaceViewer.closeFile(workspaceViewer.activeFile);

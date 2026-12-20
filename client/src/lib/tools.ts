@@ -85,6 +85,13 @@ const peerHandle = (v: unknown): string => {
 	return s ? `@${s}` : "";
 };
 
+/** A remote handle must never fall back to a local session with the same name. */
+function scopedPeer(server: unknown, value: unknown): string {
+	const host = peerHandle(server);
+	const target = peerHandle(value);
+	return host && target && !target.includes("/") ? `${host}/${target.slice(1)}` : target;
+}
+
 /**
  * Ordered `@`-less handle candidates a `peer` call acted on. `rename` returns `[newName, name]` so callers fall back
  * to the old handle if the rename failed or has not completed yet.
@@ -97,12 +104,14 @@ export function peerTargetsOf(args: Record<string, unknown>, output = ""): strin
 	const list = (...vals: (string | null)[]) => vals.filter((v, i, a): v is string => !!v && a.indexOf(v) === i);
 	switch (str(args.action)) {
 		case "send":
-			return list(clean(args.to));
+			return list(clean(scopedPeer(args.server, args.to)));
+		case "read":
+			return list(clean(scopedPeer(args.server, args.name)));
 		case "rename":
 			return list(clean(args.newName), clean(args.name));
 		case "create": {
 			const m = /^Created @([^\s(,.:;!?]+)/.exec(output.trim());
-			return list(m ? m[1]! : null);
+			return list(m ? clean(scopedPeer(args.server, m[1])) : null);
 		}
 		case "group_create": {
 			const m = /^Group @([^\s(,.:;!?]+)/.exec(output.trim());
@@ -213,8 +222,10 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 			return clip(`${str(args.role)}: ${firstLine(str(args.task))}`, 90);
 		case "peer": {
 			const action = str(args.action);
-			if (action === "send") return clip([action, peerHandle(args.to), firstLine(str(args.message))].filter(Boolean).join(" · "), 90);
-			if (action === "create") return clip([action, firstLine(str(args.title || args.purpose || args.message))].filter(Boolean).join(" · "), 90);
+			if (action === "list" && args.server) return clip(`list · ${str(args.server)}`, 90);
+			if (action === "read") return clip([action, scopedPeer(args.server, args.name)].filter(Boolean).join(" · "), 90);
+			if (action === "send") return clip([action, scopedPeer(args.server, args.to), firstLine(str(args.message))].filter(Boolean).join(" · "), 90);
+			if (action === "create") return clip([action, str(args.server), firstLine(str(args.title || args.purpose || args.message))].filter(Boolean).join(" · "), 90);
 			if (action === "rename") {
 				const to = peerHandle(args.newName);
 				return clip([action, peerHandle(args.name), to ? `→ ${to}` : ""].filter(Boolean).join(" · "), 90);

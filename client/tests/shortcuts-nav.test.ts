@@ -218,6 +218,15 @@ describe("shortcut catalogue", () => {
 		expect(actionFor("Mod+B+BracketLeft", DEFAULT_BINDINGS)).toBe("collapseAllSidebar");
 	});
 
+	test("the current tab pin shortcut appears after Mod+B and can be rebound", () => {
+		const prefix = { mod: true, alt: false, shift: false, keys: ["B"] };
+		expect(chordOptions(prefix, DEFAULT_BINDINGS)).toContainEqual({ id: "toggleTabPin", rest: "P" });
+		expect(actionFor("Mod+B+P", DEFAULT_BINDINGS)).toBe("toggleTabPin");
+		const moved = { ...DEFAULT_BINDINGS, toggleTabPin: "Alt+P" };
+		expect(actionFor("Mod+B+P", moved)).toBeUndefined();
+		expect(actionFor("Alt+P", moved)).toBe("toggleTabPin");
+	});
+
 	test("the waiting strip folds the four Ctrl+B arrows into one option, and keeps every other one", () => {
 		const prefix = { mod: true, alt: false, shift: false, keys: ["B"] };
 		const opts = chordOptions(prefix, DEFAULT_BINDINGS);

@@ -209,6 +209,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
+            # The editor mounts before the server catalog and its default model arrive.
+            expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
 
@@ -228,24 +230,68 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         def check_new_chat_effect():
             # on by default on the empty screen, never in the way of the composer
-            fx = page.locator('.pane.centered .winter')
+            fx = page.locator('.pane.centered .dunes')
             expect(fx).to_have_count(1)
-            expect(fx.locator('.snowman')).to_be_visible()
-            assert fx.locator('.flake').count() > 0
+            expect(fx).to_have_css('pointer-events', 'none')
             assert composer().evaluate("e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && e.contains(hit); }"), "new chat effect covers the composer"
-            # reduced motion: the falling stops, the still scene stays
-            def moving():
-                return fx.evaluate("w => [getComputedStyle(w.querySelector('.flake')).display, getComputedStyle(w.querySelector('.snowman')).animationName]")
-            assert moving() != ["none", "none"], moving()
-            page.evaluate("document.documentElement.dataset.reducedMotion = 'true'")
+            # Reduced motion keeps the scene but stops the fireflies, stars and clouds.
+            landscape = fx.locator('.landscape')
+            fly = fx.locator('.firefly').first
+            sky = fx.locator('.sky')
+            star = fx.locator('.glint').first
             try:
-                assert moving() == ["none", "none"], moving()
-                expect(fx.locator('.snowman')).to_be_visible()
+                page.emulate_media(color_scheme="dark")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-night.*'))
+                expect(fly).to_be_visible()
+                expect(star).to_be_visible()
+                assert fly.evaluate("e => getComputedStyle(e).animationName") != "none"
+                page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+                expect(fly).to_have_css("animation-name", "none")
+                expect(star).to_have_css("animation-name", "none")
+                expect(landscape).to_be_visible()
+                page.emulate_media(color_scheme="light", reduced_motion="reduce")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-day.*'))
+                expect(fly).to_be_hidden()
+                expect(star).to_be_hidden()
+                assert sky.evaluate("e => getComputedStyle(e, '::before').animationName") == "none"
+                page.emulate_media(color_scheme="light", reduced_motion="no-preference")
+                page.wait_for_function("() => getComputedStyle(document.querySelector('.dunes .sky'), '::before').animationName !== 'none'")
             finally:
-                page.evaluate("delete document.documentElement.dataset.reducedMotion")
+                page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+
+        def folder_drafts():
+            root = work / "data/workspace"
+            folder = root / "nested"
+            folder.mkdir(parents=True, exist_ok=True)
+
+            def choose(path):
+                page.get_by_role("button", name=re.compile("^작업 폴더: ")).click()
+                picker = page.get_by_role("dialog", name="작업 폴더 선택")
+                field = picker.get_by_label("경로", exact=True)
+                expect(field).not_to_have_value("")
+                field.fill(str(path))
+                field.press("Enter")
+                expect(field).to_have_value(str(path) + os.sep)
+                # Wait beyond the live search debounce: it must not restore the parent listing.
+                page.wait_for_timeout(250)
+                picker.get_by_role("button", name="여기서 시작").click()
+                expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
+
+            composer().fill("root only")
+            choose(folder)
+            expect(composer()).to_have_attribute("data-value", "")
+            composer().fill("nested only")
+            choose(root)
+            expect(composer()).to_have_attribute("data-value", "root only")
+            composer().fill("")
+            choose(folder)
+            expect(composer()).to_have_attribute("data-value", "nested only")
+            composer().fill("")
+            choose(root)
+            expect(composer()).to_have_attribute("data-value", "")
 
         def b_send():
             composer().fill("hello smoke")
@@ -255,7 +301,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
             expect(page.locator('.pane.centered')).to_have_count(0)
             expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
-            expect(page.locator('.winter')).to_have_count(0)  # the new chat effect leaves with the first message
+            expect(page.locator('.dunes')).to_have_count(0)  # the new chat effect leaves with the first message
             wrap = page.locator('[data-part="composer"]')
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
@@ -503,6 +549,40 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             finally:
                 page.unroute("**/*", hold)
 
+        def b0_edit_before_ack():
+            # Release the POST after editing but before autosave. Waiting in the route handler would
+            # block Playwright itself, so keep the route and continue it after the edit instead.
+            held = []
+            pattern = "**/sessions/*/messages"
+            def delay(route):
+                if route.request.method == "POST":
+                    held.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, delay)
+            try:
+                editor = page.locator('[data-part="composer"] [contenteditable="true"]').first
+                for edit, expected in (("replace", "next draft"), ("undo", "")):
+                    body = "edit before ack " + edit
+                    editor.fill(body)
+                    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")):
+                        editor.press("Enter")
+                    if edit == "replace":
+                        editor.fill(expected)
+                    else:
+                        editor.press("End")
+                        page.keyboard.type("X")
+                        expect(editor).to_have_attribute("data-value", body + "X")
+                        editor.press("Backspace")
+                    assert len(held) == 1
+                    held.pop().continue_()
+                    expect(page.get_by_text("Echo: " + body, exact=True)).to_be_visible()
+                    expect(composer()).to_have_attribute("data-value", expected)
+            finally:
+                page.unroute(pattern, delay)
+                for route in held:
+                    route.continue_()
+
         def b0b_queue_moves():
             """A message queued mid-run slides the strip above the input in (the rows are not flipped out of the flow)."""
             composer().fill("!bash sleep 20")  # holds the run open; stopped at the end of the step
@@ -548,18 +628,45 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().fill("")
             expect(composer()).to_have_attribute("data-value", "")
 
+        def switch_default(provider, model):
+            # The API update precedes the browser's configuration_updated event. A new tab snapshots
+            # serverDefault; refreshCatalog starts /system-model only after installing the new default.
+            with page.expect_request(lambda r: r.method == "GET" and r.url.endswith("/system-model")):
+                api.default_model(provider, model)
+
         def b3_attachments_survive_reload():
             png = work / "dot.png"
             png.write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="))
             note = work / "note.txt"
             note.write_text("a note")
-            api.default_model("seer", "seer-model")
+            switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
-            page.get_by_role("menuitem").first.click()
-            expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
-            page.mouse.move(700, 400)
-            expect(composer()).to_be_empty()
+            # A fresh session must not paint its composer at the bottom while waiting for history.
+            pending = []
+            pattern = "**/sessions/*/messages?*"
+            box = page.locator('[data-part="composer.box"]')
+            def hold_history(route):
+                if route.request.method == "GET":
+                    pending.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, hold_history)
+            try:
+                with page.expect_request(lambda r: r.method == "GET" and "/messages?" in r.url):
+                    page.get_by_role("menuitem").first.click()
+                expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
+                page.mouse.move(700, 400)
+                expect(composer()).to_be_empty()
+                check_centered_input()
+                first_y = box.bounding_box()["y"]
+            finally:
+                for route in pending:
+                    route.continue_()
+                page.unroute(pattern, hold_history)
+            assert pending, "new transcript was not held"
+            page.wait_for_timeout(250)
             check_centered_input()
+            assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
@@ -589,6 +696,35 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.reload()
             expect(page.get_by_role("button", name="dot.png 크게 보기")).to_have_count(0)
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
+            expect(composer()).to_have_attribute("data-value", "")
+
+        def b3_previews():
+            # Start after the reloaded session has settled, not the transient new-chat composer.
+            expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
+            expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
+            # The optimistic chip has no path. It must become usable when this exact
+            # send is confirmed, without a tab switch or history reload.
+            page.locator('input[type="file"]').set_input_files([
+                {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
+                {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
+            ])
+            expect(page.locator('[data-part="composer"] .filechip')).to_have_count(2)
+            composer().press("End")
+            composer().type(" check attached files")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")) as sent:
+                page.get_by_role("button", name="보내기", exact=True).click()
+            assert [f["name"] for f in sent.value.post_data_json["files"]] == ["example.ps1", "empty.unknown"]
+            for name in ("example.ps1", "empty.unknown"):
+                chip = page.locator('[data-part="message.user"]').get_by_role("button", name=f"{name} 미리보기", exact=True)
+                expect(chip).to_be_enabled()
+                chip.click()
+                dialog = page.locator(".modal").last
+                if name.endswith(".ps1"):
+                    expect(dialog.locator("pre")).to_contain_text('Write-Output "example"')
+                else:
+                    expect(dialog.locator(".unsupported")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(dialog).not_to_be_visible()
             expect(composer()).to_have_attribute("data-value", "")
 
         def b4_annotate_attachment():
@@ -808,7 +944,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert not leaked, f"the server token is in {len(leaked)} request URL(s), e.g. {leaked[0]}"
 
         def d_retry_notice():
-            api.default_model("dead", "dead-model")
+            switch_default("dead", "dead-model")
             # a fresh conversation takes the new default (the first one may keep the model it started with)
             page.keyboard.press("Escape")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
@@ -853,6 +989,120 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(view).to_be_visible()
             assert abs(view.evaluate("e => e.scrollTop") - offset) <= 1
 
+        def graph_window():
+            active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
+            original = active.get_attribute("data-tab")
+            page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            with page.expect_popup() as opened:
+                page.get_by_role("button", name="그래프 뷰를 새 창에서 열기").click()
+            graph = opened.value
+            try:
+                expect(page.locator(".graph")).to_have_count(0)
+                expect(graph.locator(".graph .card.session").first).to_be_visible()
+                # A session created after detaching must arrive over the graph's own stream.
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Graph test"})["id"]
+                card = graph.locator(f'.card.session[data-card$="/{sid}"]')
+                card.click()
+                expect(card).to_have_class(re.compile(r"\bsel\b"))
+                expect(active).to_have_attribute("data-tab", original)
+                card.dblclick()
+                expect(active).to_have_attribute("data-tab", sid)
+                expect(card).to_be_visible()
+                graph.locator(f'.card.session[data-card$="/{original}"]').click()
+                graph.keyboard.press("Enter")
+                expect(active).to_have_attribute("data-tab", original)
+                with ctx.expect_page() as popup:
+                    card.dblclick(modifiers=["Shift"])
+                chat = popup.value
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                expect(card.locator(".separate")).to_be_visible()
+                # An online window with a failed transcript must offer retry, not wait forever or send blind.
+                transcript = f"**/sessions/{sid}/messages?*"
+                chat.route(transcript, lambda r: r.fulfill(status=503, json={"error": "synthetic transcript error"}))
+                chat.reload()
+                retry = chat.get_by_role("button", name="다시 시도", exact=True)
+                expect(retry).to_be_visible()
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_have_count(0)
+                chat.unroute(transcript)
+                retry.click()
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                expect(active).to_have_attribute("data-tab", original)
+                box = chat.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+                box.fill("from separate window")
+                box.press("Enter")
+                expect(chat.get_by_text("Echo: from separate window")).to_be_visible()
+                card.dblclick()
+                expect(active).to_have_attribute("data-tab", original)
+                card.click(button="right")
+                with chat.expect_event("close"):
+                    graph.get_by_role("menuitem", name="메인 창으로 가져오기").click()
+                expect(card.locator(".separate")).to_have_count(0)
+                expect(active).to_have_attribute("data-tab", sid)
+                expect(page.get_by_text("Echo: from separate window")).to_be_visible()
+                page.locator(f'[data-tab="{original}"]').click()
+            finally:
+                graph.close()
+
+            # No graph open: launch a background session from the sidebar, then manage it from its tab.
+            sidebar = page.locator('[data-part="sidebar"]')
+            row = sidebar.locator(".item.tab").filter(has_text="Graph test").first
+            if not row.is_visible():
+                sidebar.locator('.dirfold[aria-expanded="false"]').first.click()
+            row.click(button="right")
+            with ctx.expect_page() as popup:
+                page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
+            chat = popup.value
+            expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+            expect(active).to_have_attribute("data-tab", original)
+            tab = page.locator(f'[data-tab="{sid}"]')
+            tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_have_count(0)
+            page.get_by_role("menuitem", name="세션 창으로 이동").click()
+            expect(active).to_have_attribute("data-tab", original)
+            expect(page.get_by_role("menu")).to_have_count(0)
+            row.hover()
+            row.locator(".more").hover()
+            with chat.expect_event("close"):
+                page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
+            expect(active).to_have_attribute("data-tab", sid)
+            # Detaching an already active session transfers the draft, not a second writable copy.
+            composer().fill("before detach")
+            tab.click(button="right")
+            with ctx.expect_page() as opened:
+                page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
+            child = opened.value
+            try:
+                editor = child.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+                expect(editor).to_have_attribute("data-value", "before detach")
+                expect(page.locator(f'[data-pane="{sid}"] [data-part="composer"]')).to_have_count(0)
+                editor.fill("/clear")
+                child.keyboard.press("Enter")
+                expect(child.get_by_text("메인 창에서 사용하세요", exact=True).first).to_be_visible()
+                editor = child.locator('[data-part="composer"] [contenteditable="true"]').first
+                expect(editor).to_have_attribute("data-value", "/clear")
+                editor.fill("changed in separate window")
+                child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
+                expect(child.locator(".filechip")).to_have_count(1)
+                with child.expect_event("close"):
+                    child.get_by_role("button", name="메인 창으로 가져오기").click()
+                expect(composer()).to_have_attribute("data-value", re.compile("changed in separate window"))
+                # Tab-strip navigation retains keyboard focus on the invoking tab; otherwise the editor takes it.
+                expect(active).to_have_attribute("data-tab", sid)
+                assert composer().evaluate("(editor,id) => document.hasFocus() && (document.activeElement === editor || document.activeElement?.closest('[data-tab]')?.dataset.tab === id)", sid)
+                expect(page.locator(".filechip")).to_have_count(1)
+                page.locator(f'[data-tab="{original}"]').click()
+                tab.click()
+                expect(composer()).to_have_attribute("data-value", re.compile("changed in separate window"))
+                expect(page.locator(".filechip")).to_have_count(1)
+            finally:
+                if not child.is_closed():
+                    child.close()
+            page.locator('[data-part="header.title"]').click(button="right")
+            expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("menu")).to_have_count(0)
+            page.locator(f'[data-tab="{original}"]').click()
+
         def goal_history():
             # A goal on an empty session starts the transcript with an automatic prompt, not a user bubble.
             sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Goal history"})["id"]
@@ -893,9 +1143,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                                "localStorage.setItem('pipaya.server',JSON.stringify('smoke'));sessionStorage.__seeded=1}")
             pp = ph.new_page()
             pp.on("pageerror", lambda e: errors.append(f"pageerror(phone): {scrub(str(e))[:300]}"))
-            # Server update status is owner-only, so a paired phone's settings sheet may receive an expected 403 there.
+            # The update and canary import previews are owner-only. Verify the denial on
+            # the paired device instead of suppressing any other failed phone request.
+            owner_previews = {api_base + "/server/update", api_base + "/server/import-stable"}
+            def check_owner_preview(response):
+                if response.url in owner_previews and (response.request.method != "GET" or response.status != 403):
+                    errors.append(f"unexpected owner preview response to paired device: {response.status}")
+            pp.on("response", check_owner_preview)
             pp.on("console", lambda m: m.type == "error" and not (
-                m.location["url"] == api_base + "/server/update" and "403 (Forbidden)" in m.text
+                m.location["url"] in owner_previews and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
@@ -1041,14 +1297,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             zoomed.get_by_role("button", name="작게 보기", exact=True).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
+            expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
+            # RowMenu stays in the DOM during its exit transition. Wait for it to leave
+            # before opening another session menu with identical accessible item names.
+            expect(menu).to_have_count(0)
             pane = page.locator(f'[data-pane="{cli}"]')
             header = pane.locator("header.bar")
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
@@ -1063,9 +1324,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(initial_picker).to_have_count(0)
             assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
             entry.click()  # settle pane focus before filling its session-scoped draft
-            entry.fill("which model")
-            pane.get_by_role("button", name="보내기", exact=True).click()
+            # The active element may change while the first request is awaiting its ACK.
+            # A late selection update must not focus the old contenteditable and reactivate its pane.
+            held = []
+            def delay_cli(route):
+                if route.request.method == "POST":
+                    held.append(route)
+                else:
+                    route.continue_()
+            path = f"**/sessions/{cli}/messages"
+            other_editor = page.locator(f'[data-pane="{other}"] [data-part="composer"] [contenteditable="true"]')
+            page.route(path, delay_cli)
+            try:
+                entry.fill("which model")
+                with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")):
+                    pane.get_by_role("button", name="보내기", exact=True).click()
+                other_editor.click()
+                expect(other_editor).to_be_focused()
+                assert len(held) == 1
+                held.pop().continue_()
+            finally:
+                page.unroute(path, delay_cli)
             expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
+            expect(entry).to_have_attribute("data-value", "")
+            expect(other_editor).to_be_focused()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
             trigger = pane.locator('button[title="모델 선택"]')
@@ -1222,6 +1504,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert len(api.call("GET", f"/sessions/{cli}/messages")["messages"]) == len(original)
             child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
             assert child["id"] == failed_child["id"]
+            expect(page.locator(f'[data-pane="{child["id"]}"] [data-part="composer"] [contenteditable="true"]')).to_be_focused()
             assert child["provider"] == "echo" and child["model"] == "echo-model"
             assert len([m for m in api.call("GET", f"/sessions/{child['id']}/messages")["messages"] if m.get("role") == "user"]) == 1
 
@@ -1253,6 +1536,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
@@ -1260,13 +1544,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
             step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
+            step("b0a. replacement survives an early ACK and undo does not revive deleted text", b0_edit_before_ack)
             step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
+            step("b3p. sent files open without a reload and empty unknown files show a fallback", b3_previews)
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("d1. completed turn and reading position", reading_position)
+            step("d1g. detached graph routes chats to the main window", graph_window)
             step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)

@@ -14,6 +14,7 @@
 	import TabControls from "./TabControls.svelte";
 	import Pin from "../ui/Pin.svelte";
 	import PinMark from "../ui/PinMark.svelte";
+	import { popOutTab, windowMenu } from "../../lib/session-window-menu";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import { rowMenuEntries, type RowTarget } from "../../lib/sidebar-model";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
@@ -198,7 +199,7 @@
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	function tabMenu(pt: Point, x: Tab) {
-		menu?.openAt(pt, x.id, tabItems(x));
+		menu?.openAt(pt, x.id, [...windowMenu(app.serverId, targetOf(x)), ...tabItems(x)]);
 		return () => menuId === x.id && menu?.close();
 	}
 	function commitRename() {
@@ -261,7 +262,7 @@
 	{@const pinned = !!app.serverId && app.sidebar.isTabPinned(app.serverId, x.id)}
 	{@const who = handleOf(x)}
 	{@const parent = parentOf(x)}
-	{@const drafting = !on && (x.kind === "session" ? hasDraft(x.id) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id)))}
+	{@const drafting = !on && (x.kind === "session" ? hasDraft(x.id, app.serverId) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id, app.serverId)))}
 	{@const sched = x.kind === "session" && app.serverId ? app.schedules.of(app.serverId, x.id) : { count: 0, next: null }}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
@@ -276,7 +277,7 @@
 				tabindex={on ? 0 : -1}
 				aria-selected={on}
 				title="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
-				use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
+				use:dragSource={{ id: x.id, outside: x.kind === "session" ? () => popOutTab(app.serverId, targetOf(x)) : undefined, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 				use:dropTarget={tabTarget(x)}
 				onclick={() => {
 					if (rename.is(x.id)) return;

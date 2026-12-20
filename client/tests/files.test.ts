@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cleanWorkdirPath, fileRefOfHref, fileRejection, filePathOf, formatFileLine, isImagePath, isInlineImage, MAX_FILE_BYTES, MAX_FILES, MAX_FILES_TOTAL, MAX_IMAGES, isLocalFilePath, isWorkdirPath, parseInlineCodeFilePath, parseTable, previewKind, sizeLabel, splitFilePath, splitFileRef } from "../src/lib/files";
+import { cleanWorkdirPath, fileRefOfHref, fileRejection, filePathOf, formatFileLine, isImagePath, isInlineImage, MAX_FILE_BYTES, MAX_FILES, MAX_FILES_TOTAL, MAX_IMAGES, isLocalFilePath, isWorkdirPath, parseInlineCodeFilePath, parseTable, previewKind, previewText, sizeLabel, splitFilePath, splitFileRef } from "../src/lib/files";
 
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
@@ -191,4 +191,17 @@ describe("mediaKindOf", () => {
 		expect(mediaKindOf("a.mp3")).toBe("audio");
 		expect(mediaKindOf("a.png")).toBeNull();
 	});
+});
+
+test("preview scripts and sniff unknown plain text without rendering binary data", async () => {
+	for (const ext of ["cmd", "BAT", "ps1", "psm1", "psd1", "bash"]) expect(previewKind(`Install.${ext}`)).toBe("text");
+	expect(await previewText(new Blob(["한글\r\n<script>"]), 100, true)).toBe("한글\r\n<script>");
+	expect(await previewText(new Blob([new Uint8Array([255, 254, 65, 0])]), 100, true)).toBe("A");
+	expect(await previewText(new Blob([]), 100, false)).toBe("");
+	for (const bytes of [[], [255, 254], [0, 1], [255, 42], [80, 75, 3, 4]]) {
+		expect(await previewText(new Blob([new Uint8Array(bytes)]), 100, true)).toBeNull();
+	}
+	const prefix = await previewText(new Blob(["한".repeat(100)]), 10, true);
+	expect(prefix!.length).toBeGreaterThan(10);
+	expect(prefix!.length).toBeLessThan(100);
 });

@@ -46,7 +46,7 @@ export function itemIcons(context: () => { serverId: string | null; cwd?: string
 		let previous: number | undefined;
 		$effect(() => {
 			const current = refresh?.();
-			const revision = `${app.skillsTick}/${app.mcpTick}/${app.serverExtensionsTick}`;
+			const revision = `${app.skillsTick}/${app.mcpTick}/${app.serverExtensionsTick}/${link.itemIconsTick}`;
 			if (previous !== undefined && previous !== current) {
 				for (const other of folders.values()) other.load(revision, true);
 			} else entry.load(revision, false);

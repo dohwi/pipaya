@@ -151,7 +151,7 @@ export class AcpAgent {
 	private ready = false;
 	private opening?: Pick<AcpTurnTiming, "connection" | "standby" | "initializeMs" | "openMs">;
 	private pendingTiming?: { sent: number; setupWaitMs: number };
-	private sentBridgeInstructions = false;
+	private lastBridgeInstructions?: string;
 	private bridgeSeen = false;
 	/** Called only by authenticated tools/list or tools/call on this live session. */
 	bridgeAttached() {
@@ -741,7 +741,7 @@ export class AcpAgent {
 		this.calls.clear(); this.interrupted.clear(); this.completedWaits.clear(); this.codex = new CodexOutcomes();
 		this.liveState = undefined;
 		this.lastPromptNote = undefined;
-		this.sentBridgeInstructions = false;
+		this.lastBridgeInstructions = undefined;
 		this.codexBridgeName = undefined;
 		this.bridgeSeen = false;
 		const notify = (m: string, p: Wire) => this.onUpdate(m, p);
@@ -968,10 +968,11 @@ export class AcpAgent {
 				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt(message) });
 				this.handoffOnNextPrompt = undefined;
 			}
-			if (!this.sentBridgeInstructions && this.opts.bridgeInstructions && !command) {
+			const guidance = !command && this.opts.bridgeInstructions?.();
+			if (guidance && guidance !== this.lastBridgeInstructions) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
-				prompt.push({ type: "text", text: `<pipaya-hint>${target}${this.opts.bridgeInstructions()}</pipaya-hint>` });
-				this.sentBridgeInstructions = true;
+				prompt.push({ type: "text", text: `<pipaya-hint>${target}${guidance}</pipaya-hint>` });
+				this.lastBridgeInstructions = guidance;
 			}
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.

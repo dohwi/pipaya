@@ -12,10 +12,12 @@
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
 	import AgentBadge from "./AgentBadge.svelte";
 	import EmptyHero from "../chat/EmptyHero.svelte";
-	import Snow from "../chat/Snow.svelte";
+	import Dunes from "../chat/Dunes.svelte";
 	import MessageList from "../chat/MessageList.svelte";
 	import FindBar from "../chat/FindBar.svelte";
 	import BtwPopover from "../chat/BtwPopover.svelte";
+	import Button from "../ui/Button.svelte";
+	import { conversation, inWindow, routeWindow } from "../../lib/session-windows.svelte";
 	import Composer from "../chat/Composer.svelte";
 	import DropLayer from "./DropLayer.svelte";
 	import SessionToasts from "./SessionToasts.svelte";
@@ -75,8 +77,8 @@
 	/** A terminal pane: the server's shell instead of a conversation */
 	const term = $derived(app.terminal(id));
 	const isTerm = $derived(isTerminalId(id));
-	// An unloaded transcript is not an empty chat: leave its skeleton, held messages or error in place.
-	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat?.ready && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
+	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
+	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
@@ -196,8 +198,7 @@
 	{:else if needsCliChatUpdate(session)}
 		<div class="gone">{#if id}<SessionToasts {id} />{/if}{t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요.")}</div>
 	{:else}
-	<!-- over the whole pane (input included) so the snow falls past the composer to the bottom edge; settings → 화면 → 새 채팅 효과 turns it off -->
-	{#if centered && app.prefs.seasonal}<Snow />{/if}
+	{#if centered && app.prefs.seasonal}<Dunes reduced={app.prefs.isReducedMotion} />{/if}
 
 	<ExtensionMount slot="pane.top" props={{ paneId: id }} />
 	<div class="body">
@@ -219,13 +220,22 @@
 
 	<ExtensionSlot slot="footer" />
 	<ExtensionMount slot="pane.bottom" props={{ paneId: id }} />
+	{#if !conversation && id && app.serverId && inWindow(app.serverId, id)}
+		{@const route = { server: app.serverId, session: id }}
+		<div class="detached-actions">
+			<Button size="sm" onclick={() => void routeWindow("open", route)}>{t("세션 창으로 이동")}</Button>
+			<Button size="sm" onclick={() => void routeWindow("dock", route)}>{t("메인 창으로 가져오기")}</Button>
+		</div>
+	{:else}
 	<Composer {centered} />
 	<!-- covers the input and the stats line too, so a drop zone reaches the bottom edge of the pane -->
 	{#if id && !peek}<DropLayer target={id} />{/if}
 	{/if}
+	{/if}
 </section>
 
 <style>
+	.detached-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 12px; }
 	.pane {
 		flex: 1;
 		min-width: 0;
@@ -234,7 +244,7 @@
 		flex-direction: column;
 		position: relative;
 		container-type: inline-size;
-		isolation: isolate; /* the empty-state grid sits at z-index -1 inside it: above the pane background, below the content */
+		isolation: isolate; /* the empty-state landscape sits at z-index -1 inside it: above the pane background, below the content */
 		background: var(--bg);
 	}
 	.pane.grouped {

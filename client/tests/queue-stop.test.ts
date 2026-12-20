@@ -36,6 +36,18 @@ const event = (type: string, data: unknown = {}): PipayaEvent => ({ id: ++seq, s
 const chat = () => new ChatState("s", {} as unknown as Api);
 const img = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
 
+test("a loop pause keeps the queue and attached images for resume", () => {
+	const c = chat();
+	c.apply(event("run_started", { mode: "prompt" }));
+	c.mine.push({ text: "mine", images: [img], files: [] });
+	c.apply(event("message_queued", { mode: "follow_up", text: "mine" }));
+	c.apply(event("message_queued", { mode: "follow_up", text: "/compact", deferred: true }));
+	c.apply(event("run_finished", { status: "aborted", cause: "limit", queuePreserved: true }));
+	expect(c.queued.map(q => q.text)).toEqual(["mine", "/compact"]);
+	expect(c.mine[0]?.images).toEqual([img]);
+	expect(c.restored).toEqual([]);
+});
+
 describe("a stop hands queued messages back", () => {
 	test("own messages dropped by a stop come back with their pictures; a peer's does not", () => {
 		const c = chat();

@@ -22,7 +22,7 @@
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
-	import { baseName, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
+	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
@@ -48,7 +48,7 @@
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { makeQuote } from "../../lib/quote";
-	import { Attachments, releaseFiles } from "../../lib/attachments.svelte";
+	import { Attachments, rejectionText, releaseFiles } from "../../lib/attachments.svelte";
 	import DropZone from "./DropZone.svelte";
 	import ReplyBadge from "./ReplyBadge.svelte";
 	import FileStrip from "./FileStrip.svelte";
@@ -59,9 +59,14 @@
 	import { msg, t } from "../../lib/i18n";
 	import { uniqueBy } from "../../lib/unique";
 	import { voice } from "../../lib/voice.svelte";
-	import { forgetDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
+	import { AVAILABILITY_TEXT, FAILURE_TEXT, micFailure } from "../../lib/voice";
+	import { AudioCapture, recordingFormat } from "../../lib/composer/audio-capture";
+	import { mediaAttachments } from "../../lib/composer/media-attachments";
+	import { K } from "../../lib/persist";
+	import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
+	import { draftReadable, registerDraftWriter } from "../../lib/composer/draft-flush";
 	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
-	import { attachmentsSignature, forgetAttachments, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
+	import { attachmentsSignature, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
 
 	const domId = $props.id();
 	const menuListId = `${domId}-menu`;
@@ -78,6 +83,7 @@
 	let caret = $state(0);
 	let editor: ComposerEditor | undefined = $state();
 	let fileInput: HTMLInputElement | undefined = $state();
+	let capturePhase = $state<"opening" | "recording" | "finishing" | null>(null);
 	const attached = new Attachments({
 		vision: () => vision,
 		error: (m) => app.toast(m, "error", pane.id),
@@ -122,7 +128,9 @@
 	});
 	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
 	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");
-	const vision = $derived(app.effectiveModelOf(pane.id)?.vision ?? false);
+	const model = $derived(app.effectiveModelOf(pane.id));
+	const vision = $derived(model?.vision ?? false);
+	const media = $derived(mediaAttachments(attached.files, model));
 	let submitBusy = $state(false);
 	let duringBusy = $state(false); // a second Enter while the first is still in flight would send the same text twice
 	const sendingState = $derived(app.sendingOf(pane.id));
@@ -133,7 +141,30 @@
 	// late, not away: offline and unauthorized stay blocked below.
 	let sending = $state(false); // a send went out and has not come back yet (its request has not registered as `sendingState`)
 	const linkReady = $derived(app.net === "online" || app.net === "connecting" || app.net === "idle");
-	const canSend = $derived((text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending);
+	let attachLoading = $state(false);
+	let attachFailed = false;
+	let afterLoad: (() => void)[] = [];
+	function finishLoading() {
+		attachLoading = false;
+		attachFailed = false;
+		for (const add of afterLoad.splice(0)) add();
+		saveNow();
+		reportLive();
+	}
+	function missingAttachments() {
+		const seq = loadSeq;
+		app.toast(t("초안의 첨부 파일을 불러오지 못했습니다. 대화를 다시 열어 주세요."), "error", pane.id, {
+			label: t("기존 첨부 없이 계속"),
+			run: () => {
+				if (seq !== loadSeq || !attachFailed || freshDraft(storageKey)?.revision !== revision) return;
+				// Drop only the reference after acknowledgement; never delete an unread or mismatched row.
+				attachSaved = "|";
+				lastSaved = "";
+				finishLoading();
+			},
+		});
+	}
+	const canSend = $derived(!attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
@@ -154,56 +185,69 @@
 	// property for the whole document: the empty conversation's hero giving way to the message list moved the input, and the
 	// page (~3,900 elements) was restyled right in the frames after a send.
 
-	// Each conversation has its own input: stash the one being left, restore the one being entered.
+	// The session window owns editing while detached. Keep a revision even across
+	// unmounts: a delayed save or send acknowledgement can outlive its pane.
 	let draftKey: string | null | undefined;
-	let draftScope: object | null = null;
-	/** Saving to storage waits for a pause in typing; leaving the session, the page or the component saves at once. */
+	let storageKey = "";
+	type DraftScope = { revision?: string; stashedText?: string };
+	let draftScope: DraftScope | null = null;
+	let revision: string | undefined;
+	let lastSaved = "";
+	let attachSaved = attachmentsSignature([], []);
+	let loadSeq = 0;
+	let fileWrite = Promise.resolve(true);
+	const signature = () => JSON.stringify([text, reply?.text, reply?.who]);
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	function saveNow() {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
-		if (draftKey !== undefined && !(draftKey && isDraftForgotten(draftKey))) saveDraft(draftKey ?? "", text, reply);
+		if (draftKey === undefined || isDraftForgotten(storageKey)) return false;
+		const current = signature();
+		const sig = attachLoading ? attachSaved : attachmentsSignature(attached.images, attached.files);
+		if (current === lastSaved && sig === attachSaved) return true;
+		const changeFiles = sig !== attachSaved;
+		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig)) return false;
+		lastSaved = current;
+		attachSaved = sig;
+		revision = loadDraft(storageKey)?.revision;
+		if (draftScope) draftScope.revision = revision;
+		if (changeFiles) fileWrite = saveAttachments(storageKey, attached.images, attached.files);
+		return true;
 	}
 	$effect(() => {
 		void text;
 		void reply;
-		untrack(() => {
-			clearTimeout(saveTimer);
-			saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
-		});
-		return () => {
-			clearTimeout(saveTimer);
-			saveTimer = undefined;
-		};
+		clearTimeout(saveTimer);
+		saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+		return () => clearTimeout(saveTimer);
 	});
 	$effect(() => {
 		const hidden = () => { if (document.visibilityState === "hidden") saveNow(); };
+		const unregister = registerDraftWriter(() => storageKey, async () => {
+			const busy = () => attachLoading || paneSending || capturePhase || voiceActive || ime.composing;
+			if (busy() || !saveNow()) return false;
+			const scope = draftScope, snapshot = lastSaved, sig = attachSaved, files = fileWrite;
+			const unchanged = () => scope === draftScope && fileWrite === files && signature() === snapshot &&
+				attachmentsSignature(attached.images, attached.files) === sig && !busy();
+			if (!await files || !unchanged()) return false;
+			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
+		});
 		window.addEventListener("pagehide", saveNow);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
+			unregister();
 			window.removeEventListener("pagehide", saveNow);
 			document.removeEventListener("visibilitychange", hidden);
 		};
 	});
-	// Attachments are saved as soon as they change (they change rarely, and a picture is not re-typed after a crash).
-	/** What is stored for `draftKey`, as a signature: an unchanged set is not written again. */
-	let attachSaved = attachmentsSignature([], []);
-	/** The stored attachments of `draftKey` are still being read: saving now would erase them. */
-	let attachLoading = false;
-	function saveAttachmentsNow(sig = attachmentsSignature(attached.images, attached.files)) {
-		if (draftKey === undefined || attachLoading || sig === attachSaved || (draftKey && isDraftForgotten(draftKey))) return;
-		attachSaved = sig;
-		void saveAttachments(draftKey ?? "", attached.images, attached.files);
-	}
 	$effect(() => {
 		const sig = attachmentsSignature(attached.images, attached.files);
-		untrack(() => saveAttachmentsNow(sig));
+		if (!attachLoading && sig !== attachSaved) untrack(saveNow);
 	});
-	/** Tell the draft indicator what this composer holds right now (no save delay); attachments unknown while loading. */
 	function reportLive() {
 		if (!draftKey) return;
-		setLiveDraft(draftKey, text.trim() !== "" || reply !== null, attachLoading ? null : attached.any, domId);
+		setLiveDraft(storageKey, text.trim() !== "" || reply !== null, attachLoading ? null : attached.any, domId);
 	}
 	$effect(() => {
 		void text;
@@ -212,54 +256,88 @@
 		untrack(reportLive);
 	});
 	function stash() {
-		if (draftKey === undefined || (draftKey && isDraftForgotten(draftKey))) return;
+		if (draftKey === undefined || isDraftForgotten(storageKey)) return;
+		if (draftScope) draftScope.stashedText = text;
 		saveNow();
-		saveAttachmentsNow();
-		const k = draftKey ?? "";
-		if (text || attached.any || reply) setMemoryDraft(k, { text, attachments: attached.images, files: attached.files, reply });
-		else deleteMemoryDraft(k);
+		if (attachLoading || freshDraft(storageKey)?.revision !== revision) return;
+		if (text || attached.any || reply) setMemoryDraft(storageKey, { text, attachments: attached.images, files: attached.files, reply, revision });
+		else deleteMemoryDraft(storageKey);
 	}
+	function restoreDraft(key: string, legacy?: { server: string; session: string }) {
+		const seq = ++loadSeq;
+		attachFailed = false;
+		const saved = freshDraft(key);
+		if (drafts.get(key)?.revision !== saved?.revision) releaseMemoryDraft(key);
+		const kept = drafts.get(key);
+		const d = kept ?? saved;
+		revision = d?.revision;
+		if (draftScope) draftScope.revision = revision;
+		fileWrite = Promise.resolve(true);
+		text = d?.text ?? "";
+		caret = text.length;
+		reply = d?.reply ?? null;
+		lastSaved = JSON.stringify([saved?.text ?? "", saved?.reply?.text, saved?.reply?.who]);
+		retryKey = null;
+		attached.load(kept?.attachments ?? [], kept?.files ?? []);
+		attachSaved = saved?.attachments ?? "|";
+		attachLoading = !kept && !!(saved?.attachments || legacy);
+		if (attachLoading) void (async () => {
+			if (legacy && await claimLegacyDraft(legacy.server, legacy.session, () =>
+				seq === loadSeq && !text && !attached.any && !reply && !ime.composing)) {
+				if (seq === loadSeq) {
+					restoreDraft(key);
+					if (!attachLoading) finishLoading();
+				}
+				return;
+			}
+			if (seq !== loadSeq) return;
+			// A leftover IDB row (failed delete or interrupted reload) is not a draft.
+			const back = saved?.attachments ? await loadAttachments(saved.legacyFiles ?? key, saved.attachments) : null;
+			if (seq !== loadSeq) {
+				if (back) releaseFiles(back.files);
+				return;
+			}
+			if (saved?.attachments && !back) {
+				// Don't let the empty strip overwrite a failed read or send text without its files.
+				attachFailed = true;
+				missingAttachments();
+				return;
+			}
+			if (back) attached.load(back.images, back.files);
+			finishLoading();
+		})();
+		reportLive();
+	}
+	// Pane context also reads its focused flag. A focus-only change must not replace
+	// this scope while an ACK is pending, or stash/restore the already sent input.
+	const sessionId = $derived(pane.id);
+	const serverId = $derived(pane.server);
 	$effect(() => {
-		const id = pane.id;
-		let cancelled = false;
-		const unclaim = claimMemoryDraft(id ?? "");
+		const id = sessionId, server = serverId;
+		const workdir = id ? "." : app.workdir;
+		const key = draftStorageKey(server, id, workdir);
+		const unclaim = claimMemoryDraft(key);
 		untrack(() => {
-			stash();
 			draftKey = id;
+			storageKey = key;
 			draftScope = {};
-			const kept = drafts.get(id ?? "");
-			const d = kept ?? loadDraft(id ?? "");
-			text = d?.text ?? "";
-			caret = text.length;
-			attached.load(kept?.attachments ?? [], kept?.files ?? []);
-			reply = d?.reply ?? null;
-			attachSaved = attachmentsSignature(attached.images, attached.files);
-			// Nothing in memory (the app was restarted): the attachments come back from storage, unless some were added meanwhile.
-			attachLoading = !kept;
-			if (!kept)
-				void loadAttachments(id ?? "").then((back) => {
-					if (cancelled || draftKey !== id) {
-						if (back) releaseFiles(back.files);
-						return;
-					}
-					attachLoading = false;
-					if (back && !attached.any) {
-						attached.load(back.images, back.files);
-						attachSaved = attachmentsSignature(back.images, back.files);
-					} else {
-						if (back) releaseFiles(back.files);
-						saveAttachmentsNow();
-					}
-					reportLive();
-				});
-			reportLive();
+			restoreDraft(key, server && workdir === "." ? { server, session: id ?? "" } : undefined);
 		});
-		if (pane.focused && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
+		const sync = (e: StorageEvent) => {
+			if (e.key !== K.drafts && e.key !== null) return;
+			if (paneSending || ime.composing || signature() !== lastSaved || freshDraft(key)?.revision === revision) return;
+			restoreDraft(key);
+		};
+		window.addEventListener("storage", sync);
+		if (untrack(() => pane.focused) && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
 		return () => {
-			cancelled = true;
-			draftScope = null;
+			window.removeEventListener("storage", sync);
+			loadSeq++;
+			afterLoad = [];
 			untrack(stash);
-			clearLiveDraft(id ?? "", domId);
+			draftKey = undefined;
+			draftScope = null;
+			clearLiveDraft(key, domId);
 			unclaim();
 		};
 	});
@@ -278,7 +356,7 @@
 	// with its pictures and files, ahead of whatever is typed now. Declared after the draft restore so it adds to it.
 	$effect(() => {
 		const back = chat?.restored;
-		if (!back?.length || !chat || chat.id !== pane.id) return;
+		if (attachLoading || !back?.length || !chat || chat.id !== pane.id) return;
 		const list = back.splice(0).sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
 		untrack(() => {
 			// In the order they were sent, as one block ahead of what is typed; each one's #imageN / #fileN follows the attachments before it.
@@ -353,6 +431,11 @@
 	// sends it, as if the input were focused. Any other key, typing or focusing the input ends this.
 	let voiceEnter = false;
 	function onWindowKey(e: KeyboardEvent) {
+		if (capturePhase && pane.focused && e.key === "Escape" && !e.defaultPrevented) {
+			e.preventDefault();
+			stopCapture(true);
+			return;
+		}
 		if (!voiceEnter) return;
 		const wantMod = app.prefs.sendKey === "mod-enter";
 		const match =
@@ -585,6 +668,11 @@
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
+		const disabled = cmd.disabledReason;
+		if (disabled) {
+			app.toast(t(disabled), "info", pane.id);
+			return;
+		}
 		if (acpChat && isUnavailableInAcpChat(cmd)) {
 			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
 			return;
@@ -686,53 +774,39 @@
 		else pickSlash(cmd);
 	}
 
-	/**
-	 * Text typed while a message was in flight. A send is not instant (a new chat is created first), and sending from one
-	 * switches this pane to the new session mid-await: the switch stashes this input under the new-chat key and clears it, so
-	 * what was typed after the message left is tracked here and put back once it is out.
-	 */
-	let typedDuringSend = "";
-	let sendBase = "";
-	$effect(() => {
-		const now = text;
-		untrack(() => {
-			if (!sending) return;
-			if (now !== sendBase) typedDuringSend = typedAfter(now, sendBase) || typedDuringSend;
-		});
-	});
-
-	/**
-	 * After a successful send, forget the input. Sending from a new chat creates a session and switches this pane to it
-	 * mid-await, which stashes the just-sent text under the new-chat key; drop that or the next new chat shows it again.
-	 *
-	 * What is left behind is decided against what the input held when the message left (`domAtSend`): text typed while the
-	 * send was in flight is kept, the sent text is not. A blind wipe took that typing with it, and keeping the input because
-	 * it had changed left the sent text behind with the new typing stuck to it (see `typedAfter`).
-	 */
-	function clearSent(key: string | null, sentText: string, domAtSend: string) {
-		// Read the editor, not `text`: a key typed a moment ago is in the DOM before its `input` event reaches this component,
-		// and clearing on the older `text` would wipe that keystroke (the pending event then writes it back).
-		const typed = typedDuringSend || typedAfter(editor?.currentText() ?? text, domAtSend);
-		if (pane.id !== key) {
-			// Already moved to the new session, whose input was restored empty. What was typed meanwhile goes back in the next
-			// flush: the pane switch that moved us here is still stashing this input, and would restore the draft it saved
-			// (with the sent text in it) over anything written now.
-			releaseMemoryDraft(key ?? "");
-			forgetDraft(key ?? "");
-			forgetAttachments(key ?? "");
-			if (typed) queueMicrotask(() => setAfterSend(typed));
+	/** Resolve against the final editor value, not an accumulated suffix or the 300 ms
+	 * autosave snapshot. A new chat stashes the source input before switching panes. */
+	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; reply: typeof reply }, created?: string) {
+		const same = draftScope === out.scope && pane.id === out.key && storageKey === out.storage;
+		const moved = created && pane.id === created && out.key === null && out.server === pane.server;
+		const current = freshDraft(out.storage);
+		if (current?.revision !== out.scope.revision) {
+			if (same && signature() === lastSaved) restoreDraft(out.storage);
 			return;
 		}
-		deleteMemoryDraft(key ?? "");
-		forgetDraft(key ?? "");
-		if (typed) setAfterSend(typed);
-		else {
-			text = "";
-			caret = 0;
+		if (same) {
+			// Don't consume new files or a different reply added while the request was pending.
+			if (attachmentsSignature(attached.images, attached.files) !== out.attachmentIds ||
+				reply?.text !== out.reply?.text || reply?.who !== out.reply?.who) return;
+			const next = typedAfter(editor?.currentText() ?? text, out.domAtSend);
+			deleteMemoryDraft(out.storage);
+			attached.clear();
+			reply = null;
+			setAfterSend(next);
+			saveNow();
+			return;
 		}
-		forgetAttachments(key ?? "");
-		reply = null;
-		attached.clear();
+		const stashed = out.scope.stashedText ?? out.domAtSend;
+		const next = typedAfter(stashed, out.domAtSend);
+		if (next && (!moved || text || attached.any || reply || attachLoading)) return;
+		if (current?.revision !== out.revision && (current?.text !== stashed || (current?.attachments ?? "|") !== out.attachmentIds)) return;
+		if (next) {
+			setAfterSend(next);
+			if (!saveNow()) return;
+		}
+		if (!consumeDraft(out.storage, current?.revision)) return;
+		releaseMemoryDraft(out.storage);
+		if (out.attachmentIds !== "|") void saveAttachments(out.storage, [], []);
 	}
 
 	/** Put `next` in the input and leave the caret at its end. */
@@ -740,7 +814,10 @@
 		text = next;
 		caret = next.length;
 		queueMicrotask(() => {
-			editor?.setSelection(caret, caret);
+			// Selection.addRange focuses a contenteditable in Chromium. A late ACK must not
+			// steal focus from another pane or undo a successful model handoff.
+			if (!editor?.isFocused() || !pane.focused) return;
+			editor.setSelection(caret, caret);
 			syncCaret();
 		});
 	}
@@ -750,18 +827,32 @@
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
+		if (attachFailed) return void missingAttachments(), null;
+		if (attachLoading || !draftScope) return null;
+		const saved = saveNow();
+		const sentRevision = saved ? revision : undefined;
 		// The DOM is the input's truth: a key typed between the last `input` event and this call is already in it.
+		const scope = draftScope;
 		const dom = editor?.currentText() ?? text;
 		const raw = dom;
 		const parsed = parseSlash(raw);
 		if (parsed) return void runSlash(parsed.cmd, parsed.arg), null;
 		const cliCommand = !!acp && isCliCommandMessage(acp.commands, raw);
+		// Freeze the visible attachment choices before an asynchronous extension can change the destination.
+		const fileIds = attached.files.map(file => file.id);
+		const plans = media;
+		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
+		if (scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
+		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
+			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
+			app.toast(t("미디어 전달 조건이 바뀌었습니다. 첨부 표시를 확인하고 다시 보내세요."), "info", pane.id);
+			return null;
+		}
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
-			key: pane.id,
-			sentText: raw,
+			server: pane.server, key: pane.id, storage: storageKey, revision: sentRevision, scope, attachmentIds: attachmentsSignature(attached.images, attached.files),
 			// What the input held when this message left: what is typed while it is in flight is kept, the rest is dropped.
 			domAtSend: dom,
 			// Do not turn indented plain text into a CLI command through ordinary send trimming.
@@ -770,7 +861,11 @@
 			reply: replyCopy,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
-			files: attached.files.map(({ name, data, size, mimeType }) => ({ name, data, size, mimeType })),
+			fileIds,
+			files: attached.files.map(({ name, data, size, mimeType }, i) => {
+				const plan = plans[i];
+				return { name, data, size, mimeType, ...(plan && "kind" in plan ? { media: plan.kind, mediaTarget } : {}) };
+			}),
 		};
 	}
 
@@ -779,10 +874,10 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; files: { name: string; size: number }[] }): string {
-		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f) => `${f.name}:${f.size}`).join(",")}`;
+	function requestIdFor(out: { key: string | null; storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		const sig = `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
 		if (retryKey?.sig === sig) return retryKey.id;
-		const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+		const id = out.revision && !retryKey ? `draft-${out.revision}` : typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()
 			: `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 		retryKey = { sig, id };
@@ -797,19 +892,19 @@
 			if (hasInput && Boolean(sendingState)) app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
 		}
+		if (attachFailed) return missingAttachments();
 		if (!canSend) return;
 		submitBusy = true;
 		sending = true;
-		sendBase = editor?.currentText() ?? text;
-		typedDuringSend = "";
 		try {
 			const out = await prepare();
 			if (!out) return;
 			const reqId = requestIdFor(out);
 			let recalled = false;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim)) {
+			let created: string | undefined;
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; })) {
 				retryKey = null;
-				clearSent(out.key, out.sentText, out.domAtSend);
+				clearSent(out, created);
 			} else if (recalled) {
 				retryKey = null;
 			}
@@ -823,7 +918,7 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput) return;
+		if (!hasInput || capturePhase) return;
 		if (duringBusy || Boolean(sendingState)) {
 			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
@@ -842,7 +937,7 @@
 				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
 			if (ok) {
 				retryKey = null;
-				clearSent(out.key, out.sentText, out.domAtSend);
+				clearSent(out);
 			} else if (recalled) {
 				retryKey = null;
 			}
@@ -1092,13 +1187,13 @@
 		const pasted = [...(e.clipboardData?.files ?? [])];
 		if (pasted.length) {
 			e.preventDefault();
-			void attached.add(pasted);
+			addPicked(pasted);
 			return;
 		}
 		// HTML from elsewhere with inline pictures: the text pastes as usual, the pictures come along like picked files
 		// (downscaled, a file for a model that cannot see, a `#imageN` token each).
 		const pics = html ? htmlImages(html) : [];
-		if (pics.length) void attached.add(pics.map((b, i) => blockFile(b, i)));
+		if (pics.length) addPicked(pics.map((b, i) => blockFile(b, i)));
 	}
 
 	const blockFile = (b: ImageBlock, i: number) => {
@@ -1109,9 +1204,10 @@
 	};
 
 	function pasteWithImages(body: string, images: ImageBlock[]) {
+		if (attachLoading) return deferAttachment(() => pasteWithImages(body, images));
 		// A model that cannot see takes them as files (attached the usual way), and the text as it is.
 		if (!vision) {
-			void attached.add(images.map((b, i) => blockFile(b, i)));
+			addPicked(images.map((b, i) => blockFile(b, i)));
 			images = [];
 		}
 		const before = attached.images.length;
@@ -1135,7 +1231,79 @@
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
-	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive);
+	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+
+	let capture: AudioCapture | undefined;
+	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
+		? recordingFormat((type) => MediaRecorder.isTypeSupported(type))
+		: undefined;
+	const captureUnavailable = $derived(
+		voice.availability ? t(AVAILABILITY_TEXT[voice.availability]) : !captureFormat || !navigator.mediaDevices?.getUserMedia
+			? t("이 환경에서는 오디오 녹음을 지원하지 않습니다.") : undefined,
+	);
+	const captureAllowed = $derived(!attachLoading && !!model?.audioInput && pane.focused && !pane.readonly && !composerDisabled && !paneSending && !voice.busy && !voice.transcribing);
+
+	function stopCapture(refocus = false) {
+		capture?.cancel();
+		capture = undefined;
+		capturePhase = null;
+		if (refocus) void tick().then(() => captureButton()?.focus());
+	}
+	function captureButton() {
+		return document.getElementById(`${domId}-audio`);
+	}
+	function beginCapture() {
+		if (capture || !captureAllowed || !captureFormat || captureUnavailable) return;
+		const rejected = fileRejection({ name: "", size: 0 }, attached.files);
+		if (rejected) return app.toast(rejectionText(rejected.reason, ""), "error", pane.id);
+		const scope = draftScope, id = pane.id, api = app.api;
+		const current = () => !!scope && scope === draftScope && pane.id === id && api === app.api && captureAllowed;
+		const rec: AudioCapture = new AudioCapture({
+			mimeType: captureFormat,
+			open: () => navigator.mediaDevices.getUserMedia({ audio: true }),
+			create: (stream, mimeType) => new MediaRecorder(stream, { mimeType }),
+			current: () => rec === capture && current(),
+			onstart: () => { capturePhase = "recording"; },
+			onfile: (file) => {
+				void attached.add([file], () => rec === capture && current()).finally(() => {
+					if (rec === capture) stopCapture(current());
+				});
+			},
+			onfailure: (reason, error) => {
+				stopCapture(true);
+				app.toast(t(FAILURE_TEXT[reason === "device" ? micFailure(error) : reason]), "error", id);
+			},
+		});
+		capture = rec;
+		capturePhase = "opening";
+		void rec.start();
+		void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
+	}
+	function finishCapture() {
+		if (capturePhase !== "recording") return;
+		capturePhase = "finishing";
+		capture?.finish();
+	}
+	$effect(() => {
+		// Any pane/session/server change, lost capability, or STT start releases the mic; STT always takes priority.
+		void pane.id;
+		void app.api;
+		void captureAllowed;
+		return () => { if (capture) stopCapture(); };
+	});
+
+	function deferAttachment(add: () => void): void {
+		afterLoad.push(add);
+		if (attachFailed) missingAttachments();
+	}
+	function addPicked(picked: Iterable<File>) {
+		if (attachLoading) {
+			const files = [...picked];
+			return deferAttachment(() => addPicked(files));
+		}
+		const scope = draftScope, id = pane.id, api = app.api;
+		void attached.add(picked, () => !!scope && scope === draftScope && pane.id === id && api === app.api);
+	}
 	const sessionDropCtx = {
 		get paneId() { return pane.id; },
 		get origin() { return drag.origin; },
@@ -1209,7 +1377,7 @@
 		const scope = draftScope, api = app.api, id = pane.id;
 		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
-		if (!dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
+		if (!attachLoading && !dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
 			try {
 				const blob = await api.fetchFile(id, path);
 				if (!current()) return;
@@ -1227,6 +1395,11 @@
 
 	function onDrop(e: DragEvent) {
 		if (!pane.focused) return;
+		if (capturePhase) {
+			e.preventDefault();
+			dragging = false;
+			return;
+		}
 		const wsRaw = e.dataTransfer?.getData(WORKSPACE_FILE_MIME);
 		if (wsRaw) {
 			e.preventDefault();
@@ -1236,7 +1409,7 @@
 		}
 		e.preventDefault();
 		dragging = false;
-		if (e.dataTransfer?.files?.length) void attached.add(e.dataTransfer.files);
+		if (e.dataTransfer?.files?.length) addPicked(e.dataTransfer.files);
 	}
 </script>
 
@@ -1248,7 +1421,7 @@
 			(e.dataTransfer?.types.includes("Files") || e.dataTransfer?.types.includes(WORKSPACE_FILE_MIME))
 		) {
 			e.preventDefault();
-			dragging = true;
+			dragging = !capturePhase;
 		}
 	}}
 	ondragleave={(e) => {
@@ -1290,7 +1463,7 @@
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
 		{#if attached.files.length}
-			<FileStrip files={attached.files} onremove={removeFile} />
+			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
@@ -1320,16 +1493,26 @@
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
 			     (the draft above stays where it is, read-only). Another pane keeps its own toolbar (its microphone stops it). -->
 			<VoiceRecording />
+		{:else if capturePhase}
+			<div class="bar" data-part="composer.audio-recording" role="group" aria-label={t("오디오 녹음 첨부")}>
+				<IconButton id={`${domId}-cancel-audio`} icon="x" label={t("녹음 취소")} tip onclick={() => stopCapture(true)} />
+				<span class="capture-status" role="status">{capturePhase === "opening" ? t("마이크 여는 중…") : capturePhase === "recording" ? t("오디오 녹음 중") : t("오디오 첨부 중…")}</span>
+				<span class="grow"></span>
+				<IconButton icon="check" data-part="composer.audio-finish" label={t("녹음을 마치고 오디오 첨부")} tip disabled={capturePhase !== "recording"} onclick={finishCapture} />
+			</div>
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
 			<IconButton icon="attach" label={t("파일 첨부")} title={vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)")} onclick={() => fileInput?.click()} />
-			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; void attached.add(picked); }} />
+			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; addPicked(picked); }} />
 
 			<ModelPicker />
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
+			{#if model?.audioInput}
+				<IconButton id={`${domId}-audio`} icon="waveform" class="capture-button" data-part="composer.audio-attach" label={t("오디오 녹음 첨부")} title={captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다.")} aria-disabled={!!captureUnavailable || undefined} disabled={paneSending || voice.busy || voice.transcribing} onclick={() => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture()} />
+			{/if}
 			<VoiceInput paneId={pane.id ?? ""} />
 
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
@@ -1476,6 +1659,20 @@
 		align-items: center;
 		gap: 4px;
 		padding: 4px 8px 8px 7px; /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+	}
+	.capture-status {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		color: var(--text-dim);
+	}
+	:global(.capture-button[aria-disabled="true"]) { color: var(--disabled-fg); }
+	@container (max-width: 340px) {
+		:global(.capture-button.iconbtn) { width: 32px; height: 32px; }
+		:global(.capture-button.iconbtn svg) { width: 16px; height: 16px; }
 	}
 	.grow {
 		flex: 1;

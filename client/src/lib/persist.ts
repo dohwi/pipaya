@@ -11,7 +11,8 @@ export const K = {
   active: "pipaya.active", // per server: pipaya.active.<serverId>
   draft: "pipaya.draft",
   nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session
-  drafts: "pipaya.composer.drafts", // unsent composer text per session ("" = new chat): { <sessionId>: { text, reply, at } }
+  legacyDraftOwner: "pipaya.composer.legacyOwner", // sole possible original server, or null when ambiguous
+  drafts: "pipaya.composer.drafts", // unsent composer text and revision by [server, session]
   sidebar: "pipaya.sidebar", // "1" when collapsed (desktop)
   sidebarW: "pipaya.sidebar.w", // desktop width in px
   dock: "pipaya.dock", // true when right extension dock is collapsed (desktop)
@@ -32,7 +33,7 @@ export const K = {
   mentionClick: "pipaya.click.mention", // @mention click action: "peek" | "open"
   graphClick: "pipaya.click.graph", // graph session click action: "peek" | "open"
   noticeClick: "pipaya.click.notice", // done/failed toast notice click action: "peek" | "open"
-  seasonal: "pipaya.seasonal", // winter decorations on the empty chat screen (snow, snowman): true | false
+  seasonal: "pipaya.seasonal", // Desert landscape on the empty chat screen: true | false
   mentionHover: "pipaya.hover.mention", // show floating hover preview card on @mentions: true | false
   sendKey: "pipaya.input.sendKey", // desktop composer send key: "enter" | "mod-enter"
   cliRunningEnter: "pipaya.input.cliRunningEnter",

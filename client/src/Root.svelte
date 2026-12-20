@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { conversation } from "./lib/session-windows.svelte";
+	import { detached } from "./lib/graph-window";
+	import Lazy from "./components/ui/Lazy.svelte";
 	import App from "./App.svelte";
 	import { t } from "./lib/i18n";
 	import { copyText } from "./lib/clipboard";
@@ -19,7 +22,7 @@
 
 <!-- A render error anywhere would otherwise unmount the whole app and leave a blank window; offer a retry instead. -->
 <svelte:boundary onerror={caught}>
-	<App />
+	{#if conversation}<Lazy load={() => import("./components/shell/SessionWindow.svelte")} route={conversation} />{:else if detached}<Lazy load={() => import("./components/graph/GraphWindow.svelte")} />{:else}<App />{/if}
 	{#snippet failed(error, reset)}
 		<div class="crash" role="alert">
 			<p>{t("화면을 그리다 문제가 생겼습니다")}</p>

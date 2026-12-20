@@ -14,7 +14,7 @@ import type { AssistantItem, ModelInfo, Session, UserItem } from "./types";
 import { msg, t } from "./i18n";
 import { SKILL_PREFIX } from "./slash-menu";
 import { errorText } from "./api";
-import { goalLabel, resumable } from "./goals";
+import { goalLabel, readGoal, resumable, sameGoal } from "./goals";
 import { bestRank, matchRank, NO_MATCH, rankBy } from "./text-match";
 
 export interface CommandArgument {
@@ -295,10 +295,17 @@ const DEFINITIONS: SlashCommand[] = [
 			const api = app.api;
 			if (!id || !serverId || !api) return;
 			const arg = a.trim();
-			const g = app.goals.of(serverId, id);
-			if (!arg || arg === "edit") return void app.openGoal(id);
+			const seen = app.goals.of(serverId, id);
 			try {
+				const g = await readGoal(api, id);
+				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return;
+				// A newer server event may have populated the book while this request was pending.
+				const now = app.goals.of(serverId, id);
+				if (!sameGoal(now, seen) && !sameGoal(now, g)) return void app.openGoal(id);
+				app.goals.patch(serverId, id, g);
+				if (!arg || arg === "edit") return void app.openGoal(id);
 				if (arg === "pause" || arg === "resume" || arg === "clear") {
+					if (!sameGoal(seen, g)) return void app.openGoal(id);
 					if (!g) return void app.toast(t("이 대화에는 목표가 없습니다"), "error", id);
 					if (arg === "clear") {
 						await api.deleteGoal(id);
@@ -312,8 +319,8 @@ const DEFINITIONS: SlashCommand[] = [
 					return void app.toast(arg === "clear" ? t("목표를 지웠습니다") : arg === "pause" ? t("목표를 일시정지했습니다") : t("목표를 다시 이어 갑니다"), "ok", id);
 				}
 				// `/goal <text>`: a new goal starts at once; one that is still open is edited in the dialog so it is not overwritten silently.
-				if (g && g.status !== "complete") return void app.openGoal(id);
-				const saved = await api.putGoal(id, { objective: arg, tokenBudget: null });
+				if ((g && g.status !== "complete") || (seen && !sameGoal(seen, g))) return void app.openGoal(id);
+				const saved = await api.putGoal(id, { objective: arg });
 				app.goals.patch(serverId, id, saved);
 				app.toast(t("목표를 정했습니다. 끝날 때까지 이어서 작업합니다"), "ok", id);
 			} catch (e) {
@@ -397,7 +404,23 @@ const DEFAULT_ORDER = ["new", "clear", "model", "resume", "fork", "tree", "renam
 const ACP_UNSUPPORTED = new Set(["compact", "retry", "btw", "budget"]);
 export const isUnavailableInAcpChat = (cmd: Pick<SlashCommand, "name">): boolean => ACP_UNSUPPORTED.has(cmd.name);
 
-export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => DEFINITIONS.find((c) => c.name === name)!);
+// Keep disabled commands reserved (including aliases and ./clear); never pass them to the model as text.
+const MAIN_ONLY = new Set(["resume", "close", "clear", "delete", "cd"]);
+export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => {
+	const cmd = DEFINITIONS.find((c) => c.name === name)!;
+	if (!MAIN_ONLY.has(name)) return cmd;
+	const reason = () => app.conversation ? msg("메인 창에서 사용하세요")
+		: name === "clear" && app.chatPeek ? msg("미리 보기를 닫고 대화를 연 뒤 다시 시도하세요") : undefined;
+	return {
+		...cmd,
+		get disabledReason() { return reason(); },
+		run(arg: string) {
+			const blocked = reason();
+			if (blocked) return void app.toast(t(blocked), "info", focusedId());
+			return cmd.run(arg);
+		},
+	};
+});
 
 /** Run a built-in command by name, as a shortcut would: with its "needs an open chat" rule applied. */
 export function runCommand(name: string, arg = ""): void | Promise<void> {
@@ -421,6 +444,7 @@ export function serverCommands(taken: Set<string>): SlashCommand[] {
 			name: c.name,
 			args: c.args ?? "[args]",
 			desc: c.description || c.extension,
+			disabledReason: app.conversation && app.chat?.compacting ? msg("압축이 끝난 뒤 다시 보내세요") : undefined,
 			run: async (arg: string) => { await app.send(`${COMMAND_PREFIX}${c.name}${arg.trim() ? ` ${arg.trim()}` : ""}`, [], focusedId()); },
 		}));
 }

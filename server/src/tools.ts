@@ -1,4 +1,5 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
+import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -8,11 +9,13 @@ import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "
 import { DEFAULT_LIMITS, exifOrientation, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
 import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
+import type { PeerNetworkRequest } from "./extensions/types.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
+import { isLocalGroupTag } from "./shared/peer-handles.ts";
 import { PEER_PROJECT_HINT } from "./peer-sidebar.ts";
 import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
 import { devicePrefsTool, type DevicePrefsOps } from "./device-prefs-tool.ts";
@@ -92,10 +95,12 @@ export interface ToolContext {
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
-	peerEnabled?(): boolean;
+	peerToolAvailable?(): boolean;
 	/** Other sessions of this server (`peer`). */
 	peers?: {
-		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean }): Promise<string>;
+		hasGroup(handle: string): boolean;
+		network?(request: Omit<PeerNetworkRequest, "sender">): Promise<string>;
+		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
 		abort(name: string): Promise<string>;
@@ -136,6 +141,7 @@ export interface ToolContext {
 
 /** One question, or several asked together (`items`; `question`/`options` describe the first). */
 export interface AskRequest {
+	adminHandoff?: boolean;
 	question: string;
 	options?: string[];
 	recommended?: string;
@@ -1786,7 +1792,7 @@ const bashTool: ToolDef = {
 					throw new Error(`Command timed out after ${timeoutS}s${reason}\n${out}`);
 				}
 				if (res.exitCode !== 0) {
-					return { ...text(`${out}\n[exit code ${res.exitCode}]`, details), isError: true };
+					return { ...text(`${out}\n[exit code ${res.exitCode}]${privilegeHint(out)}`, details), isError: true };
 				}
 				return text(out || "(no output)", details);
 			},
@@ -1794,14 +1800,14 @@ const bashTool: ToolDef = {
 	},
 };
 
-const ASK_USER_DESCRIPTION =
+const ASK_USER_DESCRIPTION = ADMIN_HELP + " " +
 	"Ask the user a question and wait for the answer. Use it only when a requirement is genuinely ambiguous or a decision is hard to undo; " +
 	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known, " +
 	"and set `recommended` to the option you suggest (it is highlighted for the user). " +
 	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5). " +
 	"Set `multiple` when the user may pick several options (the answer lists them one per line). " +
 	"Give `descriptions` (one short line per option) when a label alone does not say what it means. " +
-	"The user may also leave a question to you; then decide yourself and continue.";
+	"The user may also leave a question to you; then decide ordinary details yourself, but do not infer required consent.";
 
 const askOptions = (extra: Record<string, unknown> = {}) => Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 2, maxItems: 8, ...extra }));
 const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "The option you recommend; must be one of `options`" }));
@@ -1821,6 +1827,7 @@ const askUserTool: ToolDef = {
 			label: "Ask user",
 			description: ASK_USER_DESCRIPTION,
 			parameters: Type.Object({
+				adminCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "Manual admin handoff only. Never executed by Pipaya. Supply only question and adminCommand." })),
 				question: Type.Optional(Type.String({ minLength: 1, maxLength: 2000, description: "One clear question. Omit when using `questions`" })),
 				options: askOptions({ description: "Suggested answers" }),
 				recommended: askRecommended,
@@ -1845,6 +1852,13 @@ const askUserTool: ToolDef = {
 			}),
 			async execute(id, p, signal) {
 				if (!ctx?.ask) throw new Error("ask_user is not available in this session");
+				if (p.adminCommand !== undefined) {
+					if (!p.question || Object.keys(p).some(k => k !== "question" && k !== "adminCommand")) throw new Error("Supply only question and adminCommand");
+					const request = adminPrompt(p.question, p.adminCommand);
+					const answer = await withAskLock(ctx.sessionId ?? "__default__", signal, () => ctx.ask!(id, request, signal));
+					const status = adminResult(answer);
+					return text(status, { question: request.question, answer: status });
+				}
 				if (p.question && p.questions?.length) {
 					throw new Error("ask_user takes either `question` or `questions`, not both");
 				}
@@ -1883,7 +1897,7 @@ export function modelList(ids: readonly string[]): string {
 	return [...by].map(([p, ms]) => `${p}: ${ms.join(", ")}`).join("; ") + more;
 }
 
-const PEER_ACTIONS = ["send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
+const PEER_ACTIONS = ["servers", "send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
 type PeerAction = (typeof PEER_ACTIONS)[number];
 const need = <T>(v: T | undefined, what: string, action: string): T => {
 	if (v === undefined || v === "") throw new Error(`peer ${action} needs \`${what}\``);
@@ -1899,8 +1913,9 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Use delegate for quick one-off results; use create for edits, long tasks or work the user may inspect or take over.",
-				"send (to, message, mode?, notify?): message a session or all other group members. Ask for a reply via peer send if needed. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
-				"read (name, count?, detail?): recent activity, text only, newest last. list: other open sessions with status, title, branch and directory.",
+				"servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared.",
+				"send (to, message, mode?, notify?, wake?): message a session or group. For local groups containing / use @group:full/handle. Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
+				"read (name, count?, detail?): recent activity, text only, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: provider/model choices for create and set. Check delegate eligibility in the listing.",
 				"abort (name): stop only a stuck or misdirected run; try steer first.",
 				"answer (name, answer | answers, toolCallId?): resolve pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
@@ -1908,15 +1923,17 @@ const peerTool: ToolDef = {
 				PEER_PROJECT_HINT,
 				"close (name): hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume (name): reopen. delete (name): permanently erase only idle sessions you created. Never close or delete busy sessions.",
 				"cancel_queued (name, mode?, text?): list pending messages or retract one by text. rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
-				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention @group or send to the group name. One group per session; groups dissolve below two members.",
+				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention or send to the group tag. One group per session; groups dissolve below two members.",
 				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: [...PEER_ACTIONS] }),
-				name: Type.Optional(Type.String({ maxLength: 60, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, set)" })),
-				to: Type.Optional(Type.String({ maxLength: 60, description: "send: session or group name, without @" })),
+				server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Peer network destination (omit for local)" })),
+				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, set)" })),
+				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(Type.Union([Type.Literal("follow_up"), Type.Literal("steer")], { description: "send, cancel_queued: which delivery / queue" })),
+				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "send, create: report to you when it ends its run" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
@@ -1937,6 +1954,26 @@ const peerTool: ToolDef = {
 			}),
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
+				const target = (a === "send" ? p.to : a === "read" ? p.name : undefined)?.replace(/^@/, "");
+				const localGroup = target && isLocalGroupTag(target);
+				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
+				const slash = localGroup ? -1 : target?.indexOf("/") ?? -1;
+				if (slash >= 0 && p.server === undefined && ctx?.peers?.hasGroup(target!)) {
+					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote send/read. No request was sent.");
+				}
+				if (a === "servers" || p.server !== undefined || slash >= 0) {
+					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error("unsupported remote peer action");
+					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");
+					const server = slash >= 0 ? target!.slice(0, slash) : p.server;
+					if (p.server !== undefined && p.server !== server) throw new Error("conflicting peer servers");
+					if (p.wake === false) throw new Error("wake:false is local only; no remote request was sent. Do not retry with wake enabled.");
+					if (p.mode === "steer" || p.notify || p.detail || p.cwd || p.provider || p.model || p.title || p.purpose || p.thinkingLevel) throw new Error("unsupported remote peer options");
+					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
+					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);
+					if (a === "read") request.count = p.count ?? 10;
+					if (a === "send" || a === "create") request.message = need(p.message, "message", a);
+					return text(await ctx.peers.network(request), { action: a, server, name: request.name });
+				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];
 					const list = modelList(ids);
@@ -1948,7 +1985,7 @@ const peerTool: ToolDef = {
 				if (!peers) throw new Error("messaging other sessions is not available in this session");
 				const name = () => need(p.name, "name", a);
 				switch (a) {
-					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify }), { action: a, to: p.to });
+					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify, wake: p.wake }), { action: a, to: p.to });
 					case "read": return text(peers.read(name(), p.count ?? 10, p.detail), { action: a, name: p.name });
 					case "list": return text(peers.list(), { action: a });
 					case "abort": return text(await peers.abort(name()), { action: a, name: p.name });
@@ -2030,12 +2067,12 @@ function batchDetails(each: unknown[]): Record<string, unknown> {
 
 const MODEL_HINT = "Pick a fast, cheap model for searches, summaries and simple checks, a strong one for root-cause analysis or design judgement. Omit `model` to use the role's own model, else this session's.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
-export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerEnabled = true): { tool: string; param: string } | null {
+export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerToolAvailable = true): { tool: string; param: string } | null {
 	if (!p || p.policy === "defined") return null;
 	if (p.policy === "allowlist") return { tool: ` ${MODEL_HINT}`, param: `provider/model, one of: ${p.models.join(", ")}` };
 	return {
 		tool: ` ${MODEL_HINT}`,
-		param: peerEnabled
+		param: peerToolAvailable
 			? 'provider/model of any configured model; call peer(action="list_models") to see available models'
 			: "provider/model of any configured model",
 	};
@@ -2046,7 +2083,7 @@ const delegateTool: ToolDef = {
 	description: "Run a one-off subagent and return its answer.",
 	create(_cwd, _roots, ctx) {
 		const free = ctx?.delegateRoles?.() === "any";
-		const models = delegateModelText(ctx?.delegateModels?.(), ctx?.peerEnabled?.() ?? true);
+		const models = delegateModelText(ctx?.delegateModels?.(), ctx?.peerToolAvailable?.() ?? true);
 		return defineTool({
 			name: DELEGATE_TOOL,
 			label: "Delegate to a subagent",

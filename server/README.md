@@ -77,7 +77,7 @@ Register endpoints and models through `/configuration/providers/:id` (or the cli
 | GET/PUT | `/system-model` | `{model, tasks?, refreshEvery?}`: the light model that writes session titles, `purpose` (role), optional `@name`, and group names in the background. `model` is `{provider, model, thinkingLevel?}` or `null` = off; `refreshEvery` (`0` = off) re-checks auto-written title/purpose every N user messages |
 | GET | `/sessions?limit=&before=&beforeId=&closed=` | Sessions; pass `nextBefore` and `nextBeforeId` together for the next page |
 | GET/PATCH/DELETE | `/sessions/:id` | Read/update/delete a session; PATCH also accepts `closed` |
-| POST | `/sessions/:id/messages` | `{text,mode?,images?}`; async `202` |
+| POST | `/sessions/:id/messages` | `{text,mode?,images?,files?}`; async `202` |
 | GET | `/sessions/:id/messages?after=&limit=` | Persisted transcript, ordered by `seq` |
 | GET | `/sessions/:id/status` | Includes the streaming partial message for late joiners |
 | GET | `/sessions/:id/usage` | Token/cost totals |
@@ -123,6 +123,13 @@ Invalid state returns `409`. `systemPrompt` and `tools` are frozen after the fir
 Thinking levels: `minimal`, `low`, `medium` (default), `high`, `xhigh`, `max`.
 Disabling reasoning with `off` is not supported; existing `off` sessions migrate to `medium`.
 Models without reasoning support ignore the selected strength.
+
+**Audio and video attachments** (native GPT-6.3 Astra chats). Check `audioInput` and `videoInput` on the selected `/models` entry. Send `files: [{name, data, media, mediaTarget}]` with base64 `data` and the selected model’s `mediaTarget` from `/models`. If the destination changed, review it before resending. Omit both media fields for a regular file. Every upload is saved under `.pipaya/uploads` in the session workspace and remains accessible to the agent's normal file tools. Only marked attachments are included as media in the current exchange.
+
+- `media: "audio"` sends the original audio, not a transcript. Use WAV, MP3, M4A, WebM or Ogg (including Opus). Keep recordings under 20 minutes each and within 32 MiB total per message. The record button adds a file to the draft; it does not start dictation or send the message.
+- For WebM, use `media: "audio"` only for audio-only recordings. Use `media: "video"` if there is a video track. The app checks the track list in the first 96 KiB rather than relying on the browser’s MIME type. If the list is missing or incomplete, the app keeps the attachment as a regular file. The server rejects conflicting media markers instead of switching from video excerpts to original audio.
+- `media: "video"` accepts MP4, M4V, MOV and WebM. Install FFmpeg and ffprobe with `fd` input support on the server and restart it. The server answers the model's `video_read` requests with metadata, JPEG frames and PCM audio for requested sections, not the whole video. Limits: 50 MiB per file, 100 MiB total uploads per message, 16 video calls and 32 MiB of decoded replies per run. Each continuation is another model request.
+- Use a Responses connection that supports [audio input](https://developers.openai.com/api/docs/guides/audio-understanding) and [client video reads](https://developers.openai.com/api/docs/guides/tools-video-understanding). For a Chat Completions connection named `cliproxy` or pointed at the OpenAI API, marked Astra requests use `/responses` on the same endpoint. A proxy or account may not support every capability. Other models keep regular file attachments.
 
 **Session token budget** (native chats only, off by default): `/budget` shows usage, `/budget 50000` sets the cumulative threshold, and `/budget off` clears it (`PATCH /sessions/:id` with `tokenBudget` set to a positive integer or `null`). At 80% the app warns you. Once reached, the session pauses before new tools or another model turn. Raise or clear the threshold and send a message to continue. An active goal pauses separately; use `/goal resume` to resume it.
 

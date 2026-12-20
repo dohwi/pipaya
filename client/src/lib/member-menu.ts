@@ -1,4 +1,5 @@
 import { canScheduleSession } from "./agent-family";
+import { windowMenu } from "./session-window-menu";
 import { rowMenuEntries } from "./sidebar-model";
 import type { MenuItem } from "./context-menu";
 import { chooseGroup } from "./group-picker";
@@ -35,5 +36,5 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 		true,
 	);
 	const at = entries.findIndex((e) => e.icon === "pencil") + 1;
-	return [...entries.slice(0, at), ...extra, ...entries.slice(at)];
+	return [...windowMenu(app.serverId, target), ...entries.slice(0, at), ...extra, ...entries.slice(at)];
 }

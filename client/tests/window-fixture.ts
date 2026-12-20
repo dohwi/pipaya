@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+
+const mode = process.argv.at(-1);
+const define = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
+const data = new Map<string, string>();
+const storage = {
+	getItem: (key: string) => data.get(key) ?? null,
+	setItem: (key: string, value: string) => data.set(key, value),
+	removeItem: (key: string) => data.delete(key),
+};
+define("localStorage", storage);
+define("sessionStorage", storage);
+let network = 0;
+define("fetch", async () => { network++; throw new Error("Unexpected network access"); });
+const tick = () => Bun.sleep(5);
+
+async function conversation() {
+	const { compileModule } = await import("svelte/compiler");
+	const { default: ts } = await import("typescript");
+	Bun.plugin({ name: "window-runes", setup(builder) {
+		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+			const source = ts.transpileModule(await Bun.file(path).text(), {
+				compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+			}).outputText;
+			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+		});
+		builder.onResolve({ filter: /^@shared\// }, ({ path }) => ({ path: `${import.meta.dir}/../../server/src/shared/${path.slice(8)}.ts` }));
+	} });
+	const { app } = await import("../src/lib/store.svelte");
+	const { ServerLink } = await import("../src/lib/server-link.svelte");
+	const { runCommand, parseSlash } = await import("../src/lib/commands");
+	const { K } = await import("../src/lib/persist");
+	const { ApiError } = await import("../src/lib/api");
+	const { sameGoal } = await import("../src/lib/goals");
+	const host = new EventTarget();
+	define("window", host);
+	define("document", { visibilityState: "hidden", hasFocus: () => false });
+	ServerLink.prototype.start = () => {};
+	data.set(K.servers, JSON.stringify(["a", "b"].map(id => ({ id, baseUrl: `https://${id}.invalid`, name: id }))));
+	data.set(`${K.active}.b`, JSON.stringify("other"));
+	const source = { id: "s", name: "start", title: "src", cwd: "/fixture", provider: "p", model: "m", thinkingLevel: "medium", closed: false };
+	const dest = { ...source, id: "d", name: "dest", provider: "acp-demo", model: "profile/alt", runtime: "acp" };
+	const routes: unknown[] = [], sends: string[] = [], stops: string[] = [], writes: unknown[] = [];
+	const old = { sessionId: "s", goalId: "old", objective: "original", tokenBudget: 15, tokensUsed: 15, status: "budget_limited" as const, createdAt: 1, updatedAt: 1, timeUsedSeconds: 1 };
+	let goals = [old], schedules = 0, readFailed = false, loadFailed = false;
+	let handoffs = 0, sendFailed = false;
+	let loading: (() => Promise<void>) | undefined;
+	const ctx = app as any;
+	ctx.prefs.init = ctx.toast = ctx.warmChat = () => {};
+	ctx.showInMain = async (...args: unknown[]) => { routes.push(args); return false; };
+	const end = app.attachConversation("b", "s");
+	const link = ctx.link;
+	link.api = {
+		tailMessages: async (id: string) => {
+			if (loadFailed) throw new ApiError(404, "not_found", "synthetic load error");
+			if (id === "d" && loading) await loading();
+			return [{ seq: 0, createdAt: 1, message: { role: "user", content: "bootstrap" } }];
+		},
+		questions: async () => [], serverExtensionEntries: async () => [],
+		getSession: async (id: string) => ({ ...(id === "s" ? source : dest), status: { running: false, pendingToolCalls: [], pendingQuestions: 0 } }),
+		handoffSession: async () => { handoffs++; return dest; }, forkSession: async () => dest,
+		send: async (id: string) => {
+			if (sendFailed) throw new Error("synthetic upload failure");
+			sends.push(id);
+		},
+		abort: async (id: string) => { stops.push(id); return { aborted: true }; },
+		goals: async () => { if (readFailed) throw new Error("no goals"); return { goals }; },
+		schedules: async () => { schedules++; return { schedules: [] }; },
+		putGoal: async (id: string, body: object) => { writes.push([id, body]); return { ...old, ...body }; },
+		deleteGoal: async () => writes.push("delete"), patchSession: async () => writes.push("patch"),
+		clearSession: async () => writes.push("clear"), createSession: async () => writes.push("create"),
+	};
+	link.net = "online";
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
+	link.loaded = true;
+	link.hooks.ready(link, false);
+	await tick();
+	const emit = (sessionId: string | null, type: string) => link.hooks.event(link, { type, sessionId, data: {}, ts: 5, id: 2 });
+	assert.equal(app.chat?.ready, true);
+	// W1: neither a preview nor an open (even the same session id on another server) moves the command target.
+	app.openMention({ kind: "session", id: "other" }, { direct: false });
+	app.openMention({ kind: "session", server: "a", id: "s" }, { direct: true });
+	assert.deepEqual(routes, [["b", "other", true], ["a", "s", false]]);
+	assert.equal(app.chatPeek, null);
+	await runCommand("stop");
+	assert.deepEqual(stops, ["s"]);
+	for (const input of ["/clear", "./clear", "/close", "/rm", "/reopen", "/cwd /foo"]) {
+		const parsed = parseSlash(input)!;
+		assert(parsed.cmd.disabledReason);
+		await parsed.cmd.run(parsed.arg);
+	}
+	await app.clearChatInPane();
+	assert.equal(app.palette, null);
+	assert.deepEqual(writes, []);
+	assert.equal(await app.fork("s"), false); // simulated main unavailable
+	assert.deepEqual(routes.at(-1), ["b", "d"]);
+	routes.length = 0;
+	// W3: server books follow global events, but a command must not assume that the book is current.
+	assert.equal(app.goals.of("b", "s")?.tokenBudget, 15);
+	assert.equal(app.goals.of("a", "s"), null);
+	goals = [{ ...old, objective: "edited" }];
+	emit(null, "goals_updated");
+	emit(null, "schedules_updated");
+	await Bun.sleep(350);
+	assert.equal(app.goals.of("b", "s")?.objective, "edited");
+	assert.equal(schedules, 2);
+	app.goals.patch("b", "s", null);
+	await runCommand("goal", "new objective");
+	assert.equal(app.goalDialog, "s");
+	assert.equal(app.goals.of("b", "s")?.status, "budget_limited");
+	app.goalDialog = null;
+	goals = [{ ...old, goalId: "replacement" }];
+	await runCommand("goal", "clear");
+	assert.equal(app.goalDialog, "s");
+	assert(!sameGoal(old, { ...old, tokenBudget: 25 }));
+	assert(sameGoal(old, { ...old, tokensUsed: 25 }));
+	app.goalDialog = null;
+	app.goals.patch("b", "s", null);
+	readFailed = true;
+	await runCommand("goal", "do not overwrite");
+	assert.deepEqual(writes, []);
+	readFailed = false;
+	goals = [];
+	const stale = runCommand("goal", "changed during fetch");
+	app.goals.patch("b", "s", old);
+	await stale;
+	assert.deepEqual(writes, []);
+	assert.equal(app.goals.of("b", "s")?.tokenBudget, 15);
+	app.goalDialog = null;
+	app.goals.patch("b", "s", null);
+	await runCommand("goal", "fresh");
+	assert.deepEqual(writes, [["s", { objective: "fresh" }]]);
+	// W5: no acknowledgement or memory-only queue, even for the steer and follow-up paths.
+	emit("s", "compaction_started");
+	for (const result of [await app.send("held"), await app.steer("held"), await app.queue("held")]) assert.equal(result, false);
+	assert.equal(app.chat?.held.length, 0);
+	emit("s", "compaction_finished");
+	assert.deepEqual(sends, []);
+	// W2: late choice during destination load wins. A failed navigation after POST must not invite a resend.
+	assert(await app.chooseChatModel({ provider: dest.provider, model: dest.model }, "s"));
+	let release!: () => void;
+	loading = () => new Promise(resolve => { release = resolve; });
+	const pending = app.send("first");
+	await tick();
+	data.set(K.nextConnections, "{}");
+	// The browser has not delivered the corresponding storage event yet.
+	release();
+	assert.equal(await pending, false);
+	assert.deepEqual(sends, []);
+	loading = undefined;
+	assert(await app.chooseChatModel({ provider: dest.provider, model: dest.model }, "s"));
+	sendFailed = true;
+	assert.equal(await app.send("first"), false);
+	assert.equal(app.nextConnection("s")?.destination, "d");
+	assert.equal(app.continuedIn, null);
+	sendFailed = false;
+	assert(await app.send("first"));
+	assert.equal(handoffs, 2); // stale choice + failed upload; the retry reused the second session
+	assert.equal(app.continuedIn, "d");
+	assert.deepEqual(routes, [["b", "d"]]);
+	assert.equal(app.activeId, "s");
+	assert.equal(app.serverId, "b");
+	assert.equal(app.focusedSessionId, "s");
+	assert.equal(app.chatOf("d"), null);
+	assert.equal(await app.send("wrong route", [], "d"), false);
+	emit("s", "run_started");
+	assert.equal(app.chat?.running, true);
+	assert(await app.send("second"));
+	assert.deepEqual(sends, ["d", "s"]);
+	// W7: even a 404 during refresh must leave the route and retry affordance intact.
+	loadFailed = true;
+	await app.ensureChat("s", true);
+	assert(app.chat?.notFound && app.chat.loadError);
+	assert.equal(data.get(`${K.active}.b`), JSON.stringify("other"));
+	loadFailed = false;
+	await app.ensureChat("s", true);
+	assert.equal(app.chat?.loadError, "");
+	// Clear from a live preview in the main window cannot clear the active chat underneath it either.
+	ctx.conversation = null;
+	app.chatPeek = { server: "b", session: "other" };
+	assert(parseSlash("/clear")?.cmd.disabledReason);
+	await app.clearChatInPane();
+	assert.equal(writes.length, 1);
+	end();
+}
+
+async function windows() {
+	const desktop = mode === "desktop", mobile = mode === "mobile", phone = mode === "phone";
+	const opened: any[] = [], ipc: string[] = [], routes: unknown[] = [];
+	let ready = false, flushes = 0, fail = false;
+	const url = new URL("https://audit.invalid/app");
+	const host = Object.assign(new EventTarget(), {
+		location: url, opener: null, focus() {}, open() {
+			const w = { closed: false, focus() {}, close() { this.closed = true; }, prepareDock: async () => ready };
+			opened.push(w);
+			return w;
+		},
+		...(desktop || mobile ? { __TAURI_INTERNALS__: { invoke: async (_: string, args: { action: string }) => {
+			ipc.push(args.action);
+			if (fail) throw new Error("IPC failed");
+		} } } : {}),
+	});
+	define("window", host);
+	define("location", url);
+	define("document", Object.assign(new EventTarget(), { hidden: false, referrer: "", documentElement: {} }));
+	define("navigator", { userAgent: mobile ? "Android" : "Browser", platform: "Linux" });
+	define("$state", (value: unknown) => value);
+	define("matchMedia", (q: string) => ({ matches: phone && q.includes("600px"), addEventListener() {} }));
+	const { routeWindow, graphFragment, inWindow, watchWindows } = await import("../src/lib/session-windows.svelte");
+	const { previousLayout } = await import("../src/lib/window-layout");
+	const { registerDraftWriter } = await import("../src/lib/composer/draft-flush");
+	let canFlush = false;
+	registerDraftWriter(() => JSON.stringify(["a", "s"]), async () => { flushes++; await tick(); return canFlush; });
+	const route = { server: "a", session: "s" }, other = { server: "b", session: "s" };
+	const stop = watchWindows((server, session, action) => { routes.push([server, session, action]); return true; });
+	if (phone || mobile) {
+		assert(!await routeWindow("open", route));
+		assert.equal(opened.length + ipc.length, 0);
+		stop();
+		return;
+	}
+	const owner = new URLSearchParams(graphFragment.split("?")[1]).get("owner");
+	const remote = new BroadcastChannel("pipaya.sessions");
+	let ack = false;
+	remote.onmessage = ({ data: m }) => {
+		if (m.action === "prepare") remote.postMessage({ owner, action: "ack", requestId: m.requestId, ok: ready });
+		if (m.action === "ack" && m.requestId === "child") ack = m.ok;
+	};
+	assert(!await routeWindow("open", route));
+	assert.equal(opened.length + ipc.length, 0);
+	assert(!inWindow("a", "s"));
+	assert.equal(previousLayout().length, 0);
+	canFlush = true;
+	assert(await routeWindow("open", route));
+	assert.equal(flushes, 2);
+	remote.postMessage({ owner, action: "ready", route });
+	remote.postMessage({ owner: "other-tab", action: "ready", route: other });
+	for (let i = 0; !inWindow("a", "s") && i < 100; i++) await tick();
+	assert(inWindow("a", "s") && !inWindow("b", "s"));
+	assert(!await routeWindow("dock", route)); // child is uploading or draft flush failed
+	assert.equal(routes.length, 0);
+	ready = true;
+	if (desktop) {
+		assert.deepEqual(ipc, ["open"]);
+		remote.postMessage({ owner, action: "flush", route, requestId: "child" });
+		for (let i = 0; !ack && i < 100; i++) await tick();
+		assert(ack);
+		assert.equal(flushes, 3);
+		ack = false;
+		fail = true;
+		assert(!await routeWindow("dock", route));
+		assert(inWindow("a", "s"));
+		assert.equal(previousLayout().length, 1);
+		fail = false;
+		assert(await routeWindow("dock", route));
+		assert.deepEqual(ipc, ["open", "dock", "dock"]);
+		assert(!inWindow("a", "s")); // no pagehide / gone was sent
+		assert.equal(previousLayout().length, 0);
+		remote.postMessage({ owner, action: "ready", route: other });
+		remote.postMessage({ owner, action: "dock", route: other, requestId: "child" });
+		for (let i = 0; !ack && i < 50; i++) await tick();
+		assert(ack);
+		assert.deepEqual(routes.at(-1), ["b", "s", "dock"]);
+		assert(!inWindow("b", "s"));
+	} else {
+		assert(await routeWindow("open", route));
+		assert(await routeWindow("open", other));
+		assert.equal(opened.length, 2);
+		assert(await routeWindow("peek", other));
+		assert(!opened[1].closed);
+		assert(await routeWindow("dock", route));
+		assert(opened[0].closed && !opened[1].closed);
+		assert.deepEqual(routes, [["b", "s", "peek"], ["a", "s", "dock"]]);
+	}
+	stop();
+	remote.close();
+}
+
+if (mode === "conversation") await conversation();
+else await windows();
+assert.equal(network, 0);
+process.exit(0);

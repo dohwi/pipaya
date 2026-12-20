@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { afterTurn, callSignature, isEmptyFailedReply, runawayReason, type RunGuardState } from "../src/run-guard.ts";
+import { MAX_RUN_TURNS } from "../src/session-types.ts";
 
 const limits = { maxTurns: 5, maxRepeated: 3 };
 const call = (name: string, args: unknown) => ({ type: "toolCall", name, arguments: args });
@@ -37,6 +38,15 @@ describe("run guard", () => {
 		expect(runawayReason(s, limits)).toBeNull();
 		s = afterTurn(s, [call("t", { i: 4 })], limits);
 		expect(runawayReason(s, limits)).toBe("Stopped after 5 model calls in one run. Send a message to continue.");
+	});
+
+	test("distinct calls can pass 200 turns by default", () => {
+		const config = { ...limits, maxTurns: MAX_RUN_TURNS };
+		let s = fresh;
+		for (let i = 0; i < 250; i++) {
+			s = afterTurn(s, [call("read", { path: String(i) })], config);
+			expect(runawayReason(s, config)).toBeNull();
+		}
 	});
 
 	test("the history never grows past the repeat window", () => {

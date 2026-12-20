@@ -30,6 +30,7 @@ import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultMo
 	ModelInfo,
 	ProviderInfo,
 	SendMode,
+	UploadFile,
 	Session,
 	SessionDetail,
 	SessionContext,
@@ -342,7 +343,7 @@ export async function consumeBtwSse(
 
 export type CheckedFileResult =
 	| { status: "not_modified"; etag: string | null }
-	| { status: "ok"; blob: Blob; etag: string | null };
+	| { status: "ok"; blob: Blob; etag: string | null; localPath?: string };
 
 export class Api {
 	constructor(
@@ -1001,14 +1002,14 @@ export class Api {
 		text: string,
 		mode: SendMode = "prompt",
 		images?: { type: "image"; data: string; mimeType: string }[],
-		files?: { name: string; data: string }[],
+		files?: Pick<UploadFile, "name" | "data" | "media" | "mediaTarget">[],
 		opts?: SendOptions,
 	) => {
 		const payload = {
 			text,
 			mode,
 			...(images?.length ? { images } : {}),
-			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data })) } : {}),
+			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media, mediaTarget: f.mediaTarget } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);
@@ -1046,9 +1047,10 @@ export class Api {
 		id: string,
 		path: string,
 		signal?: AbortSignal,
-		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null },
+		opts?: { max?: number; timeoutMs?: number; ifNoneMatch?: string | null; location?: boolean },
 	): Promise<CheckedFileResult> {
 		const params = new URLSearchParams({ path });
+		if (opts?.location) params.set("location", "1");
 		if (opts?.max !== undefined) params.set("max", String(opts.max));
 		const deadline = this.defaultTimeout(opts?.timeoutMs ?? 60_000);
 		const ifNoneMatch = opts?.ifNoneMatch?.trim() || null;
@@ -1064,7 +1066,16 @@ export class Api {
 			const json = await res.json().catch(() => undefined);
 			throw this.toApiError(res, json);
 		}
-		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag") };
+		const location = opts?.location && !res.redirected && res.headers.get("x-pipaya-file-path");
+		let localPath: string | undefined;
+		if (location) {
+			try {
+				const path = decodeURIComponent(location);
+				// Reject network shares, device names and relative paths.
+				if (/^(?:\/(?![\/\\])|[a-z]:[\\/])/i.test(path) && !path.includes("\0")) localPath = path;
+			} catch { /* malformed optional header must not break the preview */ }
+		}
+		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag"), ...(localPath ? { localPath } : {}) };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>

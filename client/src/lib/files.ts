@@ -14,7 +14,7 @@ export interface FileDraft extends UploadFile {
 
 export type PreviewKind = "image" | "pdf" | "audio" | "video" | "markdown" | "html" | "table" | "text" | "other";
 
-const TEXT_EXT = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|ini|xml|html?|css|[cm]?[jt]sx?|svelte|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sh|sql|diff|patch|env)$/i;
+const TEXT_EXT = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|ini|xml|html?|css|[cm]?[jt]sx?|svelte|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sh|bash|zsh|fish|cmd|bat|ps1|psm1|psd1|sql|diff|patch|env)$/i;
 
 export function previewKind(name: string, mimeType = ""): PreviewKind {
 	if (/^image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)$/.test(mimeType) || /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(name)) return "image";
@@ -26,6 +26,27 @@ export function previewKind(name: string, mimeType = ""): PreviewKind {
 	if (/\.(csv|tsv)$/i.test(name)) return "table";
 	if (mimeType.startsWith("text/") || mimeType === "application/json" || TEXT_EXT.test(name)) return "text";
 	return "other";
+}
+
+/** Decode only a bounded prefix. Unknown formats must look like plain text, never active markup. */
+export async function previewText(blob: Blob, limit: number, unknown: boolean): Promise<string | null> {
+	const bytes = new Uint8Array(await blob.slice(0, 4 * (limit + 1) + 3).arrayBuffer());
+	const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+		: bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+	let text: string;
+	try {
+		text = new TextDecoder(encoding, { fatal: unknown }).decode(bytes, { stream: bytes.length < blob.size });
+	} catch {
+		return null;
+	}
+	if (unknown) {
+		if (!text) return null;
+		for (const ch of text) {
+			const code = ch.charCodeAt(0);
+			if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127) return null;
+		}
+	}
+	return text;
 }
 
 export function sizeLabel(bytes?: number): string {

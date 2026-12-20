@@ -79,6 +79,96 @@ afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+test("one extension can bridge peer requests; inbound dispatch is local and bounded", async () => {
+	const sync = join(extDir, "bridge.js");
+	const other = join(extDir, "other.js");
+	writeFileSync(other, `export default pi => pi.registerMethod("access", async () => {
+		try { pi.registerPeerNetwork(async () => "duplicate"); return true; } catch {}
+		try { await pi.localPeer({action: "list", server: "dev", sender: "Remote"}); return true; } catch { return false; }
+	})`);
+	writeFileSync(sync, `export default pi => {
+		const handler = async (request, local) => {
+			if (local !== pi.localPeer) throw Error("wrong dispatcher");
+			return JSON.stringify(request);
+		};
+		const stale = pi.registerPeerNetwork(handler);
+		const oldDispatch = pi.localPeer;
+		pi.registerMethod("stale", async () => {
+			try { await oldDispatch({action: "list", server: "dev", sender: "Remote"}); return true; }
+			catch { return false; }
+		});
+		stale();
+		const release = pi.registerPeerNetwork(handler);
+		stale();
+		pi.registerMethod("release", () => { release(); release(); return true; });
+		pi.registerMethod("incoming", p => pi.localPeer(p));
+	}`);
+	const inbound = (request: object) => api("POST", "/server-extensions/bridge/methods/incoming", { server: "맥북", sender: "Remote", ...request });
+	const id = await newSession();
+	const sender = (await api("GET", `/sessions/${id}`)).json.name;
+	const run = async (args: object) => {
+		await api("POST", `/sessions/${id}/messages`, { text: `!peer ${JSON.stringify(args)}` });
+		await untilIdle(id);
+		return (await messages(id)).findLast((m) => m.role === "toolResult").content[0].text;
+	};
+	try {
+		await api("POST", "/server-extensions/reload");
+		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(false);
+		expect((await api("POST", "/server-extensions/bridge/methods/stale")).json.result).toBe(false);
+		expect(JSON.parse(await run({ action: "servers" }))).toEqual({ action: "servers", server: "", sender });
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, name: "A1", message: "hi" });
+		expect(JSON.parse(await run({ action: "read", name: "@dev/B1", count: 3 }))).toEqual({ action: "read", server: "dev", sender, name: "B1", count: 3 });
+		expect(await run({ action: "send", server: "other", to: "dev/A1", message: "hi" })).toContain("conflicting");
+		expect(await run({ action: "delete", server: "dev", name: sender })).toContain("unsupported");
+		expect((await inbound({ action: "list" })).json.result).toBe(`@${sender} · idle`);
+		const member = await newSession();
+		const group = await api("POST", "/groups", { name: "Lab Team/T", layout: {
+			type: "split", dir: "row", ratio: 0.5, a: { type: "pane", sessionId: id }, b: { type: "pane", sessionId: member },
+		} });
+		expect(group.json.name).toBe("Lab Team/T");
+		expect(app.sessions.peers.hints(id, "@lab-team/T").join("")).toContain("Ambiguous");
+		expect(app.sessions.peers.hints(id, "@GROUP:Lab-Team/T").join("")).toContain("Group @group:Lab-Team/T");
+		expect(await run({ action: "send", to: "@lab-Team/t", message: "ambiguous" })).toContain("Ambiguous");
+		expect(await run({ action: "read", name: "Lab-Team/T" })).toContain("Ambiguous");
+		expect(await run({ action: "send", to: "@group:Lab-Team/T", server: "Lab-Team", message: "conflict" })).toContain("local send only");
+		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, name: "T", message: "remote" });
+		expect(JSON.parse(await run({ action: "read", server: "Lab-Team", name: "T" }))).toEqual({ action: "read", server: "Lab-Team", sender, name: "T", count: 10 });
+		expect(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" })).toContain("local only");
+		expect(await messages(member)).toHaveLength(0);
+		expect(await run({ action: "send", to: "@group:lab-team/T", message: "online-local" })).toContain("Sent to group");
+		await untilIdle(member);
+		expect(JSON.stringify(await messages(member))).toContain("online-local");
+		for (const invalid of [{ action: "servers" }, { action: "delete" }, { action: "read", name: "elsewhere/B1" }, { action: "read", name: sender, count: -1 }, { action: "send", name: sender, message: "x", sender: "bad\nname" }, { action: "create", message: "x".repeat(8001) }]) {
+			expect((await inbound(invalid)).status).toBe(409);
+		}
+		expect((await inbound({ action: "send", name: sender, message: "remote hello" })).status).toBe(200);
+		await untilIdle(id);
+		expect((await inbound({ action: "read", name: sender })).json.result).toContain("remote hello");
+		expect(JSON.stringify(await messages(id))).toContain("[from @맥북/Remote, another session via peer network;");
+		const created = (await inbound({ action: "create", message: "new remote task", cwd: "not-a-local-directory" })).json.result;
+		expect(created).toContain("Created @");
+		for (let i = 0; i < 8; i++) expect((await inbound({ action: "send", name: "missing", message: "x" })).status).toBe(404);
+		expect((await inbound({ action: "create", message: "over limit" })).status).toBe(409);
+		expect((await api("POST", "/server-extensions/bridge/methods/release")).json.result).toBe(true);
+		expect(await run({ action: "send", to: "Lab-Team/T", message: "ambiguous-offline" })).toContain("Ambiguous");
+		expect(await run({ action: "send", server: "Lab-Team", to: "T", message: "no-fallback" })).toContain("unavailable");
+		expect(await run({ action: "send", to: "group:Lab-Team/T", message: "offline-local" })).toContain("Sent to group");
+		await untilIdle(member);
+		const local = JSON.stringify(await messages(member));
+		expect(local).toContain("offline-local");
+		expect(local).not.toMatch(/no-fallback|ambiguous-offline/);
+		expect(await run({ action: "servers" })).toContain("unavailable");
+		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(true);
+		expect(await run({ action: "servers" })).toBe("duplicate");
+		expect((await inbound({ action: "list" })).status).not.toBe(200);
+	} finally {
+		rmSync(sync);
+		rmSync(other);
+		await api("POST", "/server-extensions/reload");
+	}
+	expect(await run({ action: "servers" })).toContain("unavailable");
+});
+
 describe("server extension reload", () => {
 	const folder = () => join(dir, "extensions", "multi");
 	const value = async () => (await api("POST", "/server-extensions/multi/methods/value")).json.result;
@@ -193,6 +283,21 @@ describe("server extensions", () => {
 		await untilIdle(id);
 		const sys = upstream.requests.at(-1)!.body.messages.find((m: any) => m.role === "system");
 		expect(JSON.stringify(sys)).toContain("EXTENSION-PROMPT");
+	});
+
+	test("the live model follows ask_user overrides, not just the tool list or extension prompt", async () => {
+		const id = await newSession({ tools: ["read"] });
+		const path = `/sessions/${id}`;
+		for (const [setting, expected] of [[null, "unavailable, not disabled"], [false, "direct user reply"], [true, "Only ask via"]] as const) {
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: setting } })).status).toBe(200);
+			expect((await api("POST", `${path}/messages`, { text: "hello" })).status).toBe(202);
+			await untilIdle(id);
+			const system = upstream.requests.at(-1)!.body.messages.find((m: any) => m.role === "system").content;
+			expect(system).toContain("EXTENSION-PROMPT");
+			expect(system).toContain(expected);
+			expect(system.split("Pipaya: make reasonable assumptions")).toHaveLength(2);
+			expect((await api("GET", `${path}/context`)).json.effectiveSystemPrompt).toContain(expected);
+		}
 	});
 
 	test("flags read PIPAYA_FLAG_<NAME> and fall back to the default", async () => {

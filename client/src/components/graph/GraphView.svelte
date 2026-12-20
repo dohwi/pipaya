@@ -13,7 +13,7 @@
 	import { formatCombo, isMac } from "../../lib/keys";
 	import { toolSummary } from "../../lib/tools";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
-	import { onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
+	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
 	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -30,6 +30,11 @@
 	import { isAcpProvider } from "../../lib/agent-family";
 	import { bareModelId, modelRefHint, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
 	import { panesOf } from "../../lib/layout";
+	import RowMenu from "../ui/RowMenu.svelte";
+	import { inWindow, routeWindow, sessionActions, watchWindows } from "../../lib/session-windows.svelte";
+	import { closeGraphWindow, detached, detachGraph, requestChat } from "../../lib/graph-window";
+	import { isDesktopTauri, isTauri } from "../../lib/tauri";
+	import { viewport } from "../../lib/viewport.svelte";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
 
 	/**
@@ -124,8 +129,15 @@
 	}
 	let legendOpen = $state(false);
 	let pins = $state(readGraphPins());
-	const savePins = () => writeGraphPins(pins);
+
 	$effect(() => {
+		const syncPins = (e: StorageEvent) => {
+			if (e.key !== GRAPH_PINS_KEY && e.key !== null) return;
+			const latest = readGraphPins();
+			if (dragging && pins[dragging]) latest[dragging] = pins[dragging];
+			pins = latest;
+		};
+		window.addEventListener("storage", syncPins);
 		const offForgotten = onGraphPinForgotten((key) => {
 			if (!Object.hasOwn(pins, key)) return;
 			const { [key]: _, ...rest } = pins;
@@ -136,6 +148,7 @@
 			pins = { ...rest, [toKey]: pin };
 		});
 		return () => {
+			window.removeEventListener("storage", syncPins);
 			offForgotten();
 			offTransferred();
 		};
@@ -717,12 +730,43 @@
 	let hover = $state<string | null>(null);
 	let selected = $state<string | null>(null);
 	/** The chat the quick look shows (the store keeps it: it opens that chat on its server under the dialog). */
+	async function popOut() {
+		try {
+			await detachGraph();
+			app.toggleGraph(false);
+		} catch {
+			app.toast(t("그래프 창을 열 수 없습니다. 팝업 허용 여부를 확인하세요."), "error");
+		}
+	}
 	const quick = $derived(app.graphPeek);
 	const peek = (server: string, session: string) => void app.peekChat(server, session);
 	/** The server, provider, model or subagent card whose details are open. */
 	let detail = $state<string | null>(null);
 	/** Open a session from the graph canvas or GraphDetail according to `prefs.graphClick` (inverted when `mod` is held). */
+	let windowMenu: ReturnType<typeof RowMenu> | undefined = $state();
+	onMount(() => detached ? watchWindows() : undefined);
+	const popupError = () => app.toast(t("세션 창을 열 수 없습니다"), "error");
+	function separateCard(c: Card) {
+		if (c.session) void routeWindow("open", { server: c.server, session: c.session.id }).then(ok => { if (!ok) popupError(); });
+	}
+	function sessionMenu(e: MouseEvent) {
+		const card = graph.cards.get(cardAt(e.target) ?? "");
+		if (!card?.session) return;
+		const items = sessionActions(card.server, card.session.id, popupError);
+		if (!items.length) return;
+		e.preventDefault();
+		selected = card.id;
+		windowMenu?.openAt({x: e.clientX, y: e.clientY}, card.id, items);
+	}
 	function openSessionFromGraph(server: string, sessionId: string, mod: boolean) {
+		if (inWindow(server, sessionId)) {
+			void routeWindow("open", {server, session:sessionId}).then(ok => { if (!ok) popupError(); });
+			return;
+		}
+		if (detached) {
+			if (!requestChat(server, sessionId)) app.toast(t("메인 창이 닫혀 있습니다"), "error");
+			return;
+		}
 		const closed = Boolean(app.sessionAny(sessionId, server)?.closed);
 		if (resolveSessionOpen(app.prefs.graphClick, mod, { closed }) === "open") {
 			app.graphFrom = null;
@@ -815,7 +859,11 @@
 		}
 		else view = { ...view, x: drag.vx + e.clientX - drag.x, y: drag.vy + e.clientY - drag.y };
 	}
+	let previousTap: string | null = null;
+	let doubleTarget: string | null = null;
 	function up(e: PointerEvent) {
+		const last = previousTap;
+		previousTap = doubleTarget = null;
 		fingers.delete(e.pointerId);
 		if (pinch) {
 			// the pinch ends with its first lifted finger; the other does not start a pan
@@ -826,19 +874,27 @@
 		drag = null;
 		panning = false;
 		if (dragging) {
+			const pin = pins[dragging];
+			if (pin) pins = moveGraphPin(dragging, pin, pins);
 			dragging = null;
-			savePins();
 		}
-		if (!d || d.moved) return;
+		if (!d || d.moved || e.type === "pointercancel") return;
 		const c = d.tapped ? graph.cards.get(d.tapped) : undefined;
 		selected = c?.id ?? null;
 		if (!c) return;
+		// Pointer capture sends native dblclick to .view, not the card. Require two taps on the same card.
+		if ((detached || e.shiftKey) && c.kind === "session") {
+			previousTap = c.id;
+			if (last === c.id) doubleTarget = c.id;
+			viewEl?.closest("section")?.focus({ preventScroll: true });
+			return;
+		}
 		// a click opens the chat per `prefs.graphClick` (Ctrl/⌘ + click does the opposite); other cards open details
 		openCard(c, goKey(e));
 	}
 	function arrange() {
 		pins = {};
-		savePins();
+		writeGraphPins(pins);
 	}
 	function key(e: KeyboardEvent) {
 		if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -888,7 +944,8 @@
 			}
 		} else if (e.key === "Enter" && c) {
 			e.preventDefault();
-			openCard(c, e.shiftKey);
+			if (detached && e.shiftKey && c.session) separateCard(c);
+			else openCard(c, e.shiftKey);
 		} else if (e.key === "f") refit();
 		else if (e.key === "+" || e.key === "=") zoomBy(ZOOM_STEP);
 		else if (e.key === "-") zoomBy(1 / ZOOM_STEP);
@@ -972,7 +1029,7 @@
 	});
 	/** On a chat card: what a click does, and the modifier that performs the opposite action. */
 	const openHint = $derived(
-		app.prefs.graphClick === "open"
+		detached ? t("더블클릭으로 이동 · Shift + 더블클릭으로 새 창") : app.prefs.graphClick === "open"
 			? t("클릭: 대화로 이동 · {key}+클릭: 빠른 보기", { key: isMac ? "⌘" : "Ctrl" })
 			: t("클릭: 빠른 보기 · {key}+클릭: 대화로 이동", { key: isMac ? "⌘" : "Ctrl" }),
 	);
@@ -992,20 +1049,36 @@
 <section class="graph" aria-label={t("그래프 뷰")} tabindex="0" onkeydown={key}>
 	<header class="head">
 		<!-- the app header's extension parts (Header.svelte drops them while this view covers it), so each mounts once -->
-		<ExtensionMount slot="header.start" />
+		{#if !detached}<ExtensionMount slot="header.start" />{/if}
 		<div class="ttl">
 			<span class="t">{t("그래프 뷰")}</span>
 			<span class="sub mono">{summary}</span>
 		</div>
-		<NavbarItems />
-		<ExtensionMount slot="header.end" />
-		<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + keyHint} class="gclose" onclick={() => app.toggleGraph(false)} />
+		{#if detached}
+			<span class="hint">{openHint}</span>
+		{:else}
+			<NavbarItems />
+			<ExtensionMount slot="header.end" />
+			{#if isDesktopTauri() || (!isTauri() && !viewport.phone)}
+				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} onclick={popOut} />
+			{/if}
+		{/if}
+		<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} class="gclose" onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
 	</header>
 
 	<div class="body">
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		class="view"
+		oncontextmenu={sessionMenu}
+		ondblclick={(e) => {
+			const card = doubleTarget && graph.cards.get(doubleTarget);
+			if (card && selected === card.id) {
+				if (e.shiftKey) separateCard(card);
+				else openCard(card);
+			}
+			doubleTarget = null;
+		}}
 		data-own-swipe
 		class:panning
 		bind:this={viewEl}
@@ -1179,8 +1252,10 @@
 						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
 						{@const name = s.name ? `@${s.name}` : sessionTitle(s.title)}
 						<span class="nm fl" class:who={!!s.name} title={name}>{@render flow(name)}</span>
-						{#if !busy || multiServer || c.group}
+						{@const separate = inWindow(c.server, s.id)}
+						{#if separate || !busy || multiServer || c.group}
 							<span class="when">
+								{#if separate}<span class="separate" title={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
 								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv">{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
 							</span>
 						{/if}
@@ -1280,6 +1355,7 @@
 		<span class="when"></span>
 	</div>
 </section>
+<RowMenu bind:this={windowMenu} />
 
 {#if detail && !quick}
 	<GraphDetail
@@ -1334,6 +1410,9 @@
 		font-weight: 600;
 		line-height: 20px;
 	}
+	.separate { display: inline-flex; color: var(--text); }
+	.hint { color: var(--text-dim); font-size: var(--fs-sm); margin-right: 8px; }
+	@media (max-width: 640px) { .hint { display: none; } }
 	.ttl .sub {
 		font-size: var(--fs-2xs);
 		line-height: 16px;

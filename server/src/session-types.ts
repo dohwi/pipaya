@@ -4,6 +4,7 @@ import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
 import type { DirectoryHints } from "./context.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
+import type { VideoBudget } from "./media-stream.ts";
 import type { RunStopCause } from "./run-guard.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
 import type { SkillRef } from "./skills.ts";
@@ -152,6 +153,7 @@ export interface Live {
 	compactSettled?: Promise<void>;
 	/** Settles after the run's own wrap-up (run_finished) has been published, not just when the agent is idle. */
 	settled?: Promise<void>;
+	videoBudget?: VideoBudget;
 	/** Runaway guard: model calls in this run, and the last tool-call/error fingerprints (to spot repeating loops). */
 	turns: number;
 	recentCalls: string[];
@@ -194,8 +196,8 @@ export const FORCE_STOP_MS = 8000;
 /** Shorter deadline on server shutdown so runs are finalized before the supervisor's SIGKILL / exit timer. */
 export const SHUTDOWN_STOP_MS = 5000;
 
-/** A single run is stopped after this many model calls (a user can simply send another message to continue). */
-export const MAX_RUN_TURNS = Number(process.env.PIPAYA_MAX_RUN_TURNS) > 0 ? Number(process.env.PIPAYA_MAX_RUN_TURNS) : 200;
+/** Optional operator cap; long runs are otherwise limited by loop detection and explicit budgets. */
+export const MAX_RUN_TURNS = Number(process.env.PIPAYA_MAX_RUN_TURNS) > 0 ? Number(process.env.PIPAYA_MAX_RUN_TURNS) : Infinity;
 /** The same tool call (same name + arguments) this many turns in a row counts as a stuck loop. */
 export const MAX_REPEATED_CALLS = 6;
 

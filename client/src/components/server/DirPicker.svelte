@@ -167,7 +167,7 @@
 			submit();
 		}}
 	>
-		<input class="mono" bind:this={input} bind:value={browser.typed} oninput={() => browser.typedChanged()} onkeydown={onkey} spellcheck="false" autocomplete="off" aria-label={t("경로")} placeholder="/home/user/project" use:focus />
+		<input class="mono" bind:this={input} value={browser.typed} oninput={(e) => { browser.typed = e.currentTarget.value; browser.typedChanged(); }} onkeydown={onkey} spellcheck="false" autocomplete="off" aria-label={t("경로")} placeholder="/home/user/project" use:focus />
 		{#if !remote && browser.listing}
 			{@const fav = app.isFavDir(browser.listing.path)}
 			<button type="button" class="favbtn tap" class:on={fav} aria-pressed={fav} onclick={() => app.toggleFavDir(browser.listing!.path)} aria-label={fav ? t("즐겨찾기 해제") : t("즐겨찾기")} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
@@ -248,7 +248,7 @@
 		{:else if mode === "pick" && onreset}
 			<Button variant="ghost" disabled={saving} onclick={() => { onreset(); onclose(); }}>{resetLabel ?? t("자동 설정으로")}</Button>
 		{/if}
-		<Button variant="primary" disabled={!browser.listing || saving} onclick={() => browser.listing && void choose(browser.listing.path)}>
+		<Button variant="primary" disabled={!browser.confirmedPath || saving} onclick={() => browser.confirmedPath && void choose(browser.confirmedPath)}>
 			{mode === "pick" ? (confirmLabel ?? t("선택")) : mode === "default" ? t("기본값으로 저장") : t("여기서 시작")}
 		</Button>
 	</DialogFooter>

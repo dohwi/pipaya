@@ -6,6 +6,8 @@ import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { PeerService, type PeerHost } from "../src/peers.ts";
 import type { QuestionManager } from "../src/questions.ts";
+import { PeerInbox } from "../src/peer-inbox.ts";
+import { noteBlock } from "../src/session-helpers.ts";
 import type { Live } from "../src/session-types.ts";
 import type { PeerEventData } from "../src/shared/events.ts";
 import { SessionStore } from "../src/store.ts";
@@ -84,6 +86,50 @@ function makeHost(store: SessionStore, overrides: Partial<PeerHost> = {}) {
 }
 
 describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
+	test("peer reads hide client metadata, remote reads omit tools and explain empty windows", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			seed("b", "B1");
+			const { peers } = makeHost(store);
+			const remote = (count: number) => peers.localPeer({ action: "read", server: "lab", sender: "R", name: "B1", count });
+			store.appendMessage("b", 0, { role: "user", timestamp: 1, content: [
+				{ type: "text", text: "visible" },
+				{ type: "text", text: noteBlock({ text: "label", data: { field: "client-only" } }, "/prompt:sample") },
+				{ type: "text", text: "<pipaya-hint>index</pipaya-hint>" },
+				{ type: "text", text: "<pipaya-files>paths</pipaya-files>" },
+			] });
+			for (const detail of [false, true]) expect(peers.read("a", "B1", 1, detail)).toBe("user: visible");
+			store.appendMessage("b", 1, { role: "assistant", content: [{ type: "toolCall", name: "ls", id: "call", arguments: { arg: "arg-only" } }] } as any);
+			store.appendMessage("b", 2, { role: "toolResult", toolName: "ls", toolCallId: "call", isError: false, content: [{ type: "text", text: "result-only" }], timestamp: 2 });
+			expect(await remote(3)).toBe("user: visible");
+			expect(await remote(1)).toContain("no visible messages");
+			expect(await remote(2)).toContain("no visible messages");
+			expect(peers.read("a", "B1", 3, true)).toContain("result-only");
+			expect(JSON.stringify(store.lastMessages("b", 3))).toContain("client-only");
+			const inbox = new PeerInbox(db);
+			inbox.put("b", "private-mail");
+			const prompt = { role: "user" as const, timestamp: 3, content: [{ type: "text" as const, text: "next" }] };
+			inbox.attach("b", prompt);
+			store.appendMessage("b", 3, prompt);
+			expect(await remote(1)).toBe("user: next");
+			expect(JSON.stringify(store.lastMessages("b", 1))).toContain("private-mail");
+			store.appendMessage("b", 4, { role: "user", timestamp: 4, content: [
+				{ type: "text", text: "<pipaya-docs> example" },
+				{ type: "text", text: "<pipaya-schedule>private</pipaya-schedule>" },
+				{ type: "text", text: "<pipaya-goal>private</pipaya-goal>" },
+				{ type: "text", text: "<pipaya-note>truncated" },
+				{ type: "text", text: "<pipaya-extra>private</pipaya-extra>" },
+			] });
+			expect(peers.read("a", "B1", 1, true)).toBe("user: <pipaya-docs> example");
+			expect(await remote(1)).toBe("user: <pipaya-docs> example");
+			store.appendMessage("b", 5, { role: "user", timestamp: 5, content: "<pipaya-docs> plain string" });
+			expect(await remote(1)).toBe("user: <pipaya-docs> plain string");
+		} finally {
+			db.close();
+		}
+	});
+
 	test("bug 1: direct peer(send) reply suppresses duplicate normal-completion report, but still reports errors/questions/re-watch", async () => {
 		const { db, store, seed } = makeStore();
 		try {
@@ -340,6 +386,104 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		upstream?.stop();
 		rmSync(dir, { recursive: true, force: true });
 	});
+
+	test("remote batches yield to people without draining local inbox mail or accepting a hop override", async () => {
+		const [a, target] = [await mk(), await mk()];
+		const { peers } = app.sessions;
+		const name = app.sessions.get(target).name;
+		const remote = (message: string) => {
+			const request = { action: "send" as const, server: "lab", sender: "R", name, message, hops: 0 };
+			return peers.localPeer(request);
+		};
+		const release = await holdWatcher(target);
+		try {
+			// The initial user prompt must have passed message_start before mail arrives.
+			await until(() => upstream.requests.some(r => JSON.stringify(r.body?.messages.at(-1)).includes(`hold watcher ${target}`)));
+			await peers.send(a, name, "passive-only", { wake: false });
+			await remote("remote-one");
+			await remote("remote-two");
+			await app.sessions.send(target, { mode: "follow_up", text: "person" });
+			const queue = app.sessions.status(target).queuedMessages;
+			expect(queue).toHaveLength(2);
+			expect(queue[0]?.text).toBe("person");
+			expect(queue[1]?.text).toMatch(/remote-one[\s\S]*remote-two/);
+			expect(app.sessions.cancelQueued(target, "follow_up", "person")).toBe(true);
+			peers.received(target, 6);
+		} finally { release(); }
+		await idle(target);
+		expect(await said(target)).toContain("remote-two");
+		expect(await said(target)).not.toContain("passive-only");
+		expect(await peers.send(target, app.sessions.get(a).name, "still capped")).toContain("hop limit");
+		await app.sessions.send(target, { text: "next local prompt" });
+		await idle(target);
+		expect(await said(target)).toContain("passive-only");
+	});
+
+	test("cancelling command barriers preserves peer order and surviving watches across both queues", async () => {
+		const [a, b, target] = [await mk(), await mk(), await mk()];
+		const { peers } = app.sessions;
+		const name = app.sessions.get(target).name;
+		const release = await holdWatcher(target);
+		const compact = (text: string) => app.sessions.send(target, { mode: "follow_up", text, command: { name: "compact" } });
+		const rows = () => app.sessions.status(target).queuedMessages.map(q => q.text.split("\n").at(-1));
+		try {
+			await peers.send(a, name, "first", { notify: true });
+			await compact("/compact 1");
+			await peers.send(a, name, "one");
+			await compact("/compact 2");
+			await peers.localPeer({ action: "send", server: "lab", sender: "R", name, message: "two" });
+			await peers.send(b, name, "three", { notify: true });
+			await app.sessions.send(target, { mode: "follow_up", text: "person" });
+			expect(rows()).toEqual(["first", "/compact 1", "one", "/compact 2", "person", "two", "three"]);
+			for (const n of [1, 2]) expect(app.sessions.cancelQueued(target, "follow_up", `/compact ${n}`, true)).toBe(true);
+			expect(rows()).toEqual(["person", "first", "one", "two", "three"]);
+			await app.sessions.send(target, { mode: "follow_up", text: "again" });
+			expect(rows()).toEqual(["person", "again", "first", "one", "two", "three"]);
+			await compact("/compact 3");
+			await peers.send(a, name, "last");
+			await app.sessions.send(target, { mode: "follow_up", text: "new" });
+			expect(rows()).toEqual(["person", "again", "first", "one", "two", "three", "/compact 3", "new", "last"]);
+			expect(app.sessions.cancelQueued(target, "follow_up", "/compact 3", true)).toBe(true);
+			expect(rows()).toEqual(["person", "again", "new", "first", "one", "two", "three", "last"]);
+		} finally { release(); }
+		await until(() => !app.sessions.isRunning(target) && !app.sessions.status(target).queuedMessages.length);
+		await Promise.all([idle(a), idle(b)]);
+		expect(await said(a)).toContain("finished its run");
+		expect(await said(b)).toContain("finished its run");
+	});
+
+	for (const deferred of [false, true]) {
+		test(`${deferred ? "deferred" : "live"} batch: retracted notify leaves no watch and preserves an independent watch`, async () => {
+			const [a, b, c, target] = [await mk(), await mk(), await mk(), await mk()];
+			const { peers } = app.sessions;
+			const store = (app.sessions as unknown as { store: SessionStore }).store;
+			const name = app.sessions.get(target).name;
+			const release = await holdWatcher(target);
+			try {
+				if (deferred) await app.sessions.send(target, { mode: "follow_up", text: "/compact", command: { name: "compact" } });
+				watch(target, c);
+				await peers.send(a, name, "drop-steer", { mode: "steer", notify: true });
+				peers.manage(a, name, "cancel_queued", { text: "drop-steer" });
+				await peers.send(a, name, "drop-row", { notify: true });
+				const row = app.sessions.status(target).queuedMessages.at(-1)!;
+				expect(app.sessions.cancelQueued(target, row.mode, row.text, row.deferred)).toBe(true);
+				await peers.send(a, name, "drop-a", { notify: true });
+				await peers.send(b, name, "keep-b", { notify: true });
+				await peers.send(c, name, "drop-c", { notify: true });
+				for (const text of ["drop-a", "drop-c"]) peers.manage(a, name, "cancel_queued", { text });
+				expect(store.watchers(target)).toEqual([c]);
+				const queue = app.sessions.status(target).queuedMessages;
+				expect(queue.at(-1)?.text).toContain("keep-b");
+				expect(queue.at(-1)?.text).not.toContain("drop-");
+			} finally { release(); }
+			await until(() => !app.sessions.isRunning(target) && !app.sessions.status(target).queuedMessages.length);
+			await Promise.all([idle(a), idle(b), idle(c)]);
+			expect(await said(a)).not.toContain("finished its run");
+			expect(await said(b)).toContain("finished its run");
+			expect(await said(c)).toContain("finished its run");
+			expect(store.watchers(target)).toEqual([]);
+		});
+	}
 
 	test("bug 2 (integration): closing a running watched session via SessionManager.update produces no ghost report", async () => {
 		const a = await mk();

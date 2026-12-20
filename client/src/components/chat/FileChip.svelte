@@ -4,11 +4,11 @@
 	import RemoveBadge from "./RemoveBadge.svelte";
 
 	/** A file as a small card: a thumbnail (images) or the extension, the name and the size. A press opens the preview. */
-	let { name, size, preview, onopen, onremove }: { name: string; size?: number; preview?: string; onopen?: () => void; onremove?: () => void } = $props();
+	let { name, size, preview, onopen, onremove, status, statusDetail }: { name: string; size?: number; preview?: string; status?: string; statusDetail?: string; onopen?: () => void; onremove?: () => void } = $props();
 </script>
 
 <span class="filechip">
-	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={t("{name} 미리보기", { name })}>
+	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={status ? `${name}, ${status}` : t("{name} 미리보기", { name })} title={statusDetail}>
 		{#if preview}
 			<img src={preview} alt="" />
 		{:else}
@@ -16,7 +16,11 @@
 		{/if}
 		<span class="meta">
 			<span class="nm">{name}</span>
-			{#if size !== undefined}<span class="sz mono">{sizeLabel(size)}</span>{/if}
+			{#if status}
+				<span class="detail"><span class="status">{status}</span>{#if size !== undefined}<span class="sz mono">{sizeLabel(size)}</span>{/if}</span>
+			{:else if size !== undefined}
+				<span class="sz mono">{sizeLabel(size)}</span>
+			{/if}
 		</span>
 	</button>
 	{#if onremove}
@@ -79,6 +83,19 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--fs-sm);
+	}
+	.detail {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		line-height: 16px;
+		white-space: nowrap;
+	}
+	.status {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--text-dim);
+		font-size: var(--fs-xs);
 	}
 	.sz {
 		font-size: var(--fs-xs);

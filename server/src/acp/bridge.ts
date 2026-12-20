@@ -1,3 +1,4 @@
+import { ADMIN_HELP } from "../admin-handoff.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -178,7 +179,7 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["generate_image", "Generate or edit an image and save it in the workspace."],
 	["sidebar", `Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. ${SIDEBAR_POLICY}`],
 	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Only change what the user asked for."],
-	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer."],
+	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer. " + ADMIN_HELP],
 ]);
 
 /** Codex labels MCP calls as execute, just like commands. Match the adapter's full envelope. */

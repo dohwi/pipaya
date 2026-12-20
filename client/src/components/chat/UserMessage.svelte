@@ -192,7 +192,7 @@
 		{#if !pane.readonly && header && !("server" in header && header.server)}
 			<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={() => onreply(header.body, header.from)} />
 		{/if}
-		{#if !pane.readonly && item.seq !== null && session && item.text}
+		{#if !app.conversation && !pane.readonly && item.seq !== null && session && item.text}
 			<IconButton icon="fork" label={t("여기서 분기해 다시 쓰기")} tip size="sm" onclick={() => app.branchEdit(session.id, item.seq!, item.text)} />
 		{/if}
 		{#if checkpoint && session && !isAcpChat(session) && item.seq !== null}

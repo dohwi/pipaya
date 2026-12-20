@@ -252,7 +252,7 @@ describe("rare batched cache-safe tool-result pruning", () => {
 
 		const delNoPeer = buildTools(["delegate"], tmpdir(), [], {
 			delegateModels: () => ({ policy: "any", models: [] }),
-			peerEnabled: () => false,
+			peerToolAvailable: () => false,
 		})[0]!;
 		expect((delNoPeer.parameters as any).properties.model.description).not.toContain('peer(action="list_models")');
 	});
@@ -661,8 +661,9 @@ describe("end-to-end harness evaluation suite", () => {
 		let cycleTurn = 0;
 		const cycleUpstream = startScriptedUpstream(() => {
 			cycleTurn++;
+			if (cycleTurn > 6) return { text: "resumed" };
 			const path = cycleTurn % 2 === 1 ? "." : "./";
-			return { toolCalls: [{ id: `cy-${cycleTurn}`, name: "ls", args: { path } }] };
+			return { delayMs: cycleTurn === 1 ? 50 : 0, toolCalls: [{ id: `cy-${cycleTurn}`, name: "ls", args: { path } }] };
 		});
 		// 2) 5 DIFFERENT bash commands exiting 1 must NOT falsely trip repeated-error guard
 		let diffErrTurn = 0;
@@ -690,11 +691,19 @@ describe("end-to-end harness evaluation suite", () => {
 				if (e.sessionId === id1 && e.type === "run_limit") limits1.push((e.data as any).reason);
 			});
 			expect((await api("POST", `/sessions/${id1}/messages`, { text: "loop cycle" })).status).toBe(202);
+			await app.sessions.send(id1, { text: "queued task", mode: "follow_up" });
 			await app.sessions.idle();
 			unsub1();
 			expect(limits1.length).toBe(1);
 			expect(limits1[0]).toMatch(/cycle|loop/i);
-			expect(cycleTurn).toBeLessThanOrEqual(8);
+			expect(cycleTurn).toBe(6);
+			expect(app.bus.history({ sessionId: id1, after: 0, limit: 200 }).find(e => e.type === "run_finished")?.data).toMatchObject({ cause: "limit", queuePreserved: true });
+			expect(app.sessions.status(id1).queuedMessages).toEqual([{ mode: "follow_up", text: "queued task" }]);
+			app.sessions.retry(id1);
+			await app.sessions.idle();
+			expect(cycleTurn).toBe(8);
+			expect(JSON.stringify(cycleUpstream.requests.at(-1).messages)).toContain("queued task");
+			expect(app.sessions.status(id1).queuedMessages).toEqual([]);
 
 			const idDiff = (await api("POST", "/sessions", { cwd: ws, provider: "diff-err-eval", model: ECHO_MODEL.id })).json.id as string;
 			const limitsDiff: string[] = [];

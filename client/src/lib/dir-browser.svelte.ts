@@ -45,7 +45,14 @@ export class DirBrowser {
 
 	/** The listing's folders that match what is typed */
 	get shown() {
+		if (isAbs(this.typed.trim()) && splitTyped(this.typed.trim()).dir !== this.listing?.path) return [];
 		return typedMatches(this.listing?.entries ?? [], this.typed, this.listing?.path);
+	}
+
+	/** Never confirm an earlier listing while navigating or filtering a different path. */
+	get confirmedPath(): string | null {
+		const path = this.listing?.path;
+		return path && !this.loading && !this.error && !this.missing && asDir(path) === this.typed.trim() ? path : null;
 	}
 
 	/**
@@ -55,6 +62,9 @@ export class DirBrowser {
 	async go(path?: string, live = false): Promise<void> {
 		const src = this.src();
 		if (!src) return;
+		// An explicit Enter or row click supersedes the debounced parent lookup.
+		clearTimeout(this.timer);
+		this.missing = false;
 		const mine = ++this.seq;
 		this.loading = true;
 		this.error = "";
@@ -72,7 +82,7 @@ export class DirBrowser {
 				this.missing = true;
 				return;
 			}
-			if (!this.fallback && path) {
+			if (!this.listing && !this.fallback && path) {
 				this.fallback = true;
 				return this.go();
 			}
@@ -85,6 +95,9 @@ export class DirBrowser {
 	/** The path box changed: an absolute path is listed live after a pause (a relative one is not listed). */
 	typedChanged(): void {
 		this.active = -1;
+		this.seq++;
+		this.error = "";
+		this.loading = false;
 		clearTimeout(this.timer);
 		const v = this.typed.trim();
 		if (!isAbs(v)) return;
@@ -138,7 +151,7 @@ export class DirBrowser {
 			const hit = shown.find((d) => d.name === part) ?? (shown.length === 1 ? shown[0] : undefined);
 			if (hit) return void this.go(hit.path);
 		}
-		if (isAbs(v) && /[\\/]$/.test(v) && !this.missing && this.listing && splitTyped(v).dir === this.listing.path && !busy) return { confirm: this.listing.path };
+		if (!busy && this.confirmedPath) return { confirm: this.confirmedPath };
 		void this.go(v);
 	}
 

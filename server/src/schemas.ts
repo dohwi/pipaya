@@ -381,7 +381,11 @@ export const SendBody = Type.Object({
 	),
 	files: Type.Optional(
 		Type.Array(
-			Type.Object({ name: Type.String({ minLength: 1, maxLength: 255 }), data: Type.String({ description: "base64" }) }),
+			Type.Object({
+				name: Type.String({ minLength: 1, maxLength: 255 }), data: Type.String({ description: "base64" }),
+				mediaTarget: Type.Optional(Type.String({ minLength: 64, maxLength: 64, description: "Selected model’s mediaTarget; required with media" })),
+				media: Type.Optional(Type.Union([Type.Literal("audio"), Type.Literal("video")], { description: "Also supply this recording or video to the selected model. Omit for a normal file." })),
+			}),
 			{ maxItems: 8, description: "Saved under .pipaya/uploads/ in the session's working directory; the agent is told where" },
 		),
 	),
@@ -462,6 +466,9 @@ export const ModelInfo = Type.Object({
 	contextWindow: Type.Number(),
 	maxTokens: Type.Number(),
 	vision: Type.Boolean(),
+	audioInput: Type.Optional(Type.Boolean()),
+	videoInput: Type.Optional(Type.Boolean()),
+	mediaTarget: Type.Optional(Type.String()),
 	cliDelegate: Type.Optional(Type.Boolean({ description: "This CLI supports restricted headless delegation" })),
 	agentFamily: Type.Optional(Type.String({ description: "Which agent keeps a chat's memory with this model: \"pi\" for every API model, \"acp:<provider>:<profile>\" per agent CLI profile. A session with messages switches only within its family (else 400 agent_locked; continue with POST /sessions/:id/handoff)" })),
 	acpAuto: Type.Optional(Type.Boolean({ description: "An agent CLI model listed once for all accounts of its CLI (id `*/<model>`): a session created with or switched to it is put on an account that can run it (the one it is on when that can, else the first in the settings order), and its `model` then names that account" })),
@@ -701,6 +708,7 @@ export const EVENTS: EventDef[] = [
 			origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")], { description: "Who the run was for; peer = agent-to-agent traffic, which the quietPeers notification policy keeps silent; schedule = a scheduled task (notifies like user); goal = automatic continuation of a session goal (silent while active, notifies on final stop). The last hop of an agent-to-agent chain a user run started (A → B → A, A passes nothing more on) ends as user, so it notifies" })),
 			usage: Usage,
 			cause: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("limit"), Type.Literal("budget"), Type.Literal("close"), Type.Literal("shutdown"), Type.Literal("restart"), Type.Literal("force")], { description: "Who stopped the run from outside; absent when it ended by itself (or in an older record)" })),
+			queuePreserved: Type.Optional(Type.Boolean({ description: "Unconsumed messages remain queued until the session resumes" })),
 			recalledPrompt: Type.Optional(Type.Object({
 				text: Type.String(),
 				fromSeq: Nullable(Type.Integer()),

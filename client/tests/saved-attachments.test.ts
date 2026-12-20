@@ -130,3 +130,13 @@ describe("saved attachments: keys and change events", () => {
 		expect(await listAttachmentKeys()).toEqual([]);
 	});
 });
+
+
+test("unreferenced and mismatched rows are never substituted for the requested attachments", async () => {
+	await saveAttachments("s", [{ ...image, editVersion: 3 }], [file]);
+	expect(await loadAttachments("a/s", "i1:3,|,f1")).toBeNull();
+	expect(await loadAttachments("s", "|")).toBeNull();
+	expect(await loadAttachments("s", "i1:1,|,f1")).toBeNull();
+	expect((await loadAttachments("s", "i1:3,|,f1"))?.files[0]?.data).toBe(file.data);
+	expect([...mem.keys()]).toEqual(["s"]);
+});

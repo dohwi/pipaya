@@ -34,7 +34,7 @@
 	const goal = $derived(app.goals.of(n.server.id, x.id));
 	/** Unsent composer input in a conversation that is not the one on screen (the open one shows its own composer). */
 	const active = $derived(!app.graphOpen && !workspaceViewer.activeFile && n.current && x.id === app.activeId);
-	const drafting = $derived(!active && hasDraft(x.id));
+	const drafting = $derived(!active && hasDraft(x.id, n.server.id));
 	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), drafting ? t("작성 중") : ""].filter(Boolean).join(" · "));
 	/** Switched-on scheduled tasks of this conversation (kept current for every live server). */
 	const sched = $derived(app.schedules.of(n.server.id, x.id));

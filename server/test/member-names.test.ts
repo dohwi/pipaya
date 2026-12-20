@@ -86,6 +86,8 @@ describe("member names", () => {
 	});
 
 	test("@mentions pick the longest known name, match case-insensitively, and respect word boundaries", () => {
+		expect(memberAt("맥북/A1", ["맥", "맥북", "A1"])).toBeNull();
+		expect(memberAt("맥북/A1한테", ["맥북", "맥북/A1"])).toBe("맥북/A1");
 		expect(memberAt("A1한테", ["A1", "B1"])).toBe("A1"); // Korean particle may follow
 		expect(memberAt("a1.", ["A1"])).toBe("A1");
 		expect(memberAt("A10", ["A1", "A10"])).toBe("A10");

@@ -1,15 +1,3 @@
-diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-1dbcf34560eb03f8 b/.bun-tag-1dbcf34560eb03f8
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-2b70f690cf8e845e b/.bun-tag-2b70f690cf8e845e
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-41a4c3eaa9dd3bae b/.bun-tag-41a4c3eaa9dd3bae
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
-diff --git a/node_modules/@earendil-works/pi-agent-core/.bun-tag-44c42d0b582ed625 b/.bun-tag-44c42d0b582ed625
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
 index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b10917fed6592 100644
 --- a/dist/agent-loop.js

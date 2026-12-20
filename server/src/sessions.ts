@@ -9,9 +9,12 @@ import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
+import { questionPolicy } from "./question-policy.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
+import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
+import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
 import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
@@ -38,6 +41,8 @@ import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
+import { PeerBatches } from "./peer-batches.ts";
+import { PeerInbox } from "./peer-inbox.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
@@ -115,6 +120,8 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
 
 // A JSON message body cannot tag itself as a server-generated notice.
+// Only PeerHost can mark a delivery. Remote work batches too, but has no local hop chain or inbox access.
+const peerDeliveryKey = Symbol("peerDelivery");
 const questionNoticeKey = Symbol("questionNotice");
 /**
  * Set only by the scheduler, for a task the owner made as it stands: nobody is at the keyboard, so an agent CLI's tool
@@ -125,7 +132,7 @@ export const ownerScheduledKey = Symbol("ownerScheduled");
 type SendInput = {
 	text: string;
 	images?: ImageContent[];
-	files?: { name: string; data: string }[];
+	files?: Upload[];
 	mode?: PromptMode | "auto";
 	busyMode?: "steer" | "follow_up";
 	origin?: RunOrigin;
@@ -133,6 +140,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
+	[peerDeliveryKey]?: { hops?: number };
 	[ownerScheduledKey]?: true;
 };
 
@@ -196,6 +204,8 @@ export class SessionManager {
 	private bgBash = new BackgroundBashManager();
 	/** What a session handed off from another agent tells that agent with its first prompt. */
 	private handoffNotes: HandoffNotes;
+	private inbox: PeerInbox;
+	private batches = new PeerBatches((id, event, item) => this.bus.publish(id, event, item));
 	/** Handoffs by request id, so a repeated request returns the session the first one made. */
 	private handoffRequests = new Map<string, Promise<string>>();
 
@@ -241,6 +251,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
+		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
 			store,
@@ -284,7 +295,8 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted, questionNotice) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerDeliveryKey]: { hops }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			post: (id, text) => this.inbox.put(id, text),
 			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
 			abort: (id) => this.abortAndWait(id),
@@ -311,8 +323,14 @@ export class SessionManager {
 			create: (input, parentId) => this.create(input, parentId),
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
-			cancelQueued: (id, mode, text) => this.cancelQueued(id, mode, text),
-			queued: (id, mode) => this.queuedOf(id, mode),
+			cancelQueued: (id, mode, text) => {
+				const live = this.live.get(id);
+				return !!(live && mode === "follow_up" && this.batches.retract(id, live, text)) || this.cancelQueued(id, mode, text);
+			},
+			queued: (id, mode) => {
+				const live = this.live.get(id);
+				return live ? this.batches.expand(live, this.queuedOf(id, mode)) : [];
+			},
 			groupOps: {
 				create: (name, ids) => this.groupOps.create(name, ids),
 				add: (g, ids) => this.groupOps.add(g, ids),
@@ -487,6 +505,11 @@ export class SessionManager {
 			}
 		}
 		return { disabled: [...off], pinned };
+	}
+
+	private questionGuidance(id: string | undefined, available: boolean): string {
+		const live = id ? this.live.get(id) : undefined;
+		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", this.disabledTools(id).includes(ASK_USER_TOOL), available);
 	}
 
 	private disabledTools(id?: string): string[] {
@@ -919,10 +942,11 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
+		const policy = this.questionGuidance(id, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
 		const breakdown = historyBytes !== undefined
 			? buildContextBreakdown({
-					systemPrompt: sysPrompt,
+					systemPrompt: sysPrompt + policy,
 					envContext,
 					skillsPrompt: combinedSkillsPrompt,
 					instructions,
@@ -941,7 +965,7 @@ export class SessionManager {
 				skills,
 				envContext,
 				renderedMcpGuides,
-			),
+			) + policy,
 			// baseDir is an internal read allow-list entry, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: snapshot ? "applied" : "preview",
@@ -965,9 +989,10 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(undefined, base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(tools, cwd, "preview");
+		const policy = this.questionGuidance(undefined, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		return {
 			...base,
-			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides),
+			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides) + policy,
 			skillsPrompt: combinedSkillsPrompt,
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: "preview",
@@ -976,7 +1001,7 @@ export class SessionManager {
 			systemPrompts: this.systemPromptList(),
 			readFiles: [],
 			breakdown: buildContextBreakdown({
-				systemPrompt: base.systemPrompt,
+				systemPrompt: base.systemPrompt + policy,
 				envContext,
 				skillsPrompt: combinedSkillsPrompt,
 				instructions: base.instructions,
@@ -1473,13 +1498,7 @@ export class SessionManager {
 			this.peers.onClosed(id);
 			this.activeBtw.get(id)?.abort();
 			this.activeBtw.delete(id);
-			if (live?.deferred?.length) {
-				const dropped = live.deferred.splice(0);
-				for (const d of dropped) {
-					this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
-					this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: d.text, deferred: true, reason: "stopped" });
-				}
-			}
+			if (live && !live.running) this.dropQueued(id, live);
 			live?.compacting?.abort();
 			if (live?.running) this.abortRun(id, live, "close"); // closing stops the work
 			this.suggester.clear(id, { notify: true });
@@ -1561,7 +1580,7 @@ export class SessionManager {
 	isEmpty(id: string): boolean {
 		const record = this.get(id);
 		if (record.tokenBudget || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
-		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
+		if (this.store.nextSeq(id) > 0 || this.store.context(id) || this.inbox.has(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
 		if (this.scheduler?.list(id).length) return false;
@@ -1595,6 +1614,7 @@ export class SessionManager {
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
 		this.handoffNotes.forget(id);
+		this.inbox.forget(id);
 		const spillDir = this.spillDir(id);
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
@@ -1769,6 +1789,7 @@ export class SessionManager {
 			(this.questions?.list(id).length ?? 0) > 0 ||
 			liveNow?.compacting ||
 			liveNow?.pendingPrompt ||
+			liveNow?.agent.hasQueuedMessages() ||
 			(liveNow?.deferred?.length ?? 0) > 0
 		) {
 			throw conflict("cannot rewind while the session is busy");
@@ -2017,9 +2038,16 @@ export class SessionManager {
 			const saved = await saveInlineImages(uploadDir, input.images);
 			if (saved.length) content.push({ type: "text", text: inlineImagesHint(saved) });
 		}
-		if (input.files?.length) {
+		const attached = input.files?.length ? mediaNote(input.files, this.registry.models.getModel(fresh.provider, fresh.model), uploadDir) : undefined;
+		if (input.files && attached) {
 			const saved = await saveUploads(uploadDir, input.files);
-			content.push({ type: "text", text: filesNote(saved) });
+			for (const ref of attached.pipayaMedia?.refs ?? []) {
+				const file = saved[ref.n - 1]!;
+				ref.path = file.path;
+				if (ref.kind === "audio") file.mimeType = ref.mime;
+			}
+			attached.text = filesNote(saved);
+			content.push(attached);
 		}
 		// After file uploads, wait for any newly started compaction (or auto-mode abort) to settle.
 		if (isAuto || requestedMode === "prompt") {
@@ -2054,6 +2082,7 @@ export class SessionManager {
 			live = this.ensureLive(fresh);
 		}
 
+		if (attached?.pipayaMedia) verifyDestination(attached, this.registry.models.getModel(fresh.provider, fresh.model), workDirOf(fresh));
 		this.assertBudget(fresh);
 		const question = input[questionNoticeKey];
 		if (question && !this.peers.isQuestionNoticePending(question)) throw notFound("pending question");
@@ -2063,6 +2092,9 @@ export class SessionManager {
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const delivery = input[peerDeliveryKey];
+		const hops = delivery?.hops;
+		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
 			request: question,
 			check: () => this.peers.isQuestionNoticePending(question),
@@ -2084,13 +2116,17 @@ export class SessionManager {
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
 			if (mode === "steer") {
-				input.onAccepted?.();
+				if (delivery && input.onAccepted) this.batches.watchSteer(message, input.onAccepted);
+				else input.onAccepted?.();
 				live.agent.steer(message);
 				const queuedAs = this.queueMode(live, mode);
 				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
 			const notice = questionNotices.get(message);
+			if (delivery && !notice && this.batches.merge(id, live, message, input.text, input.onAccepted)) {
+				return { accepted: mode, ...(live.deferred?.length ? { deferred: true } : {}) };
+			}
 			if (live.deferred?.length) {
 				if (notice) notice.queuedAs = "deferred";
 				live.deferred.push({
@@ -2098,16 +2134,18 @@ export class SessionManager {
 					text: input.text,
 					message,
 					origin,
-					...(input.onAccepted ? { onStart: input.onAccepted } : {}),
+					...(!delivery && input.onAccepted ? { onStart: input.onAccepted } : {}),
 					...(reqKey ? { reqKey } : {}),
 				});
 				this.bus.publish(id, "message_queued", { mode, text: input.text, deferred: true });
+				if (origin === "user") this.batches.prioritize(id, live);
 				return { accepted: mode, deferred: true };
 			}
-			input.onAccepted?.();
+			if (!delivery) input.onAccepted?.();
 			if (notice) notice.queuedAs = "follow_up";
 			live.agent.followUp(message);
 			this.bus.publish(id, "message_queued", { mode, text: input.text });
+			if (origin === "user") this.batches.prioritize(id, live);
 			return { accepted: mode };
 		}
 
@@ -2260,6 +2298,7 @@ export class SessionManager {
 				this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
 			}
 			this.bus.publish(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
+			if (removed?.kind === "compact") this.batches.commandRemoved(id, live);
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
@@ -2612,6 +2651,7 @@ export class SessionManager {
 		live.unattended = false;
 		live.runStartedAt = Date.now();
 		live.turns = 0;
+		live.videoBudget = new VideoBudget(this.cfg.dataDir);
 		live.hinted = undefined;
 		live.recentCalls = [];
 		live.cycleWindow = [];
@@ -2735,8 +2775,9 @@ export class SessionManager {
 				const last = live.agent.state.messages[live.agent.state.messages.length - 1];
 				const failed = last?.role === "assistant" && (last.stopReason === "error" || last.stopReason === "aborted");
 				const status: "ok" | "error" | "aborted" = shutdownStop ? "error" : intentionalAbort ? "aborted" : !failed && !error ? "ok" : "error";
-				// Sent while the stop took effect (the run still counted as busy, so they were queued): dropped like the rest.
-				if (status === "aborted" || shutdownStop) this.dropQueued(id, live);
+				// A native loop pause ends at a turn boundary without consuming the queue. Explicit stops still return drafts.
+				const keepQueue = live.stopCause === "limit" && !live.acp && !record.closed && !this.closing;
+				if (!keepQueue && (status === "aborted" || shutdownStop)) this.dropQueued(id, live);
 				this.store.clearActiveRun(id);
 				// The last hop of an agent-to-agent chain the person started (A → B → A, A answers) ends as "user": it notifies.
 				const settledOrigin = this.peers.settleRun(id, live.origin, status);
@@ -2749,6 +2790,7 @@ export class SessionManager {
 					origin: settledOrigin,
 					usage: this.store.usage(id),
 					...(live.stopCause ? { cause: live.stopCause } : {}),
+					...(keepQueue ? { queuePreserved: true } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
 				if (this.closing || (live.acp && (live.retireAcp || record.closed || moved || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
@@ -2766,7 +2808,7 @@ export class SessionManager {
 				) {
 					this.suggester.generate(id, this.store.nextSeq(id) - 1);
 				}
-				// Commands and messages queued behind them go on now (not after a stop: dropQueued emptied them above).
+				// Commands and messages queued behind them go on now (unless paused or stopped).
 				const next = this.drainDeferred(id, live, status);
 				this.pendingRuns.add(next);
 				void next.finally(() => this.pendingRuns.delete(next));
@@ -3260,7 +3302,8 @@ export class SessionManager {
 				delete opts[firstDispatch];
 				return first;
 			}
-			return streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), requestedTier(m.provider, m.id));
+			return streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(opts, queueObserver), check), workDirOf(this.get(record.id)),
+				(target, options) => streamAtTier(this.registry, target, ctx, options, requestedTier(m.provider, m.id)));
 		}, {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
@@ -3283,7 +3326,10 @@ export class SessionManager {
 				const { isProvisionalInputValid, ...options } = opts ?? {};
 				if (!isProvisionalInputValid) return stream(m, ctx, opts);
 				// Don't start pi's stream (or publish the provisional message) until the gate dispatches it.
-				const first = await streamAtTier(this.registry, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), requestedTier(m.provider, m.id), isProvisionalInputValid);
+				const first = await streamWithMedia(live.videoBudget, m, ctx, beforeDispatch(onQueue(options, queueObserver), check), workDirOf(this.get(record.id)),
+					(target, opts, followUp) => followUp
+						? streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id))
+						: streamAtTier(this.registry, target, ctx, opts, requestedTier(m.provider, m.id), isProvisionalInputValid));
 				return first && stream(m, ctx, { ...options, [firstDispatch]: first });
 			},
 			sessionId: record.id,
@@ -3311,7 +3357,12 @@ export class SessionManager {
 				if (this.exhausted(record.id, live.tokenBudget)) return { block: true, reason: BUDGET_REACHED };
 				return blocked;
 			},
-			finishTurn: () => this.checkBudget(record.id, live) ? { action: "end" } : undefined,
+			// End before pi polls steering or starts another request. Leave unconsumed messages for resume.
+			finishTurn: (turn) => {
+				if (this.checkBudget(record.id, live)) return { action: "end" };
+				this.guardRunaway(record.id, live, turn);
+				if (live.stopCause === "limit") return { action: "end" };
+			},
 			afterToolCall: async (c) => this.afterSessionTool(record.id, c),
 		});
 
@@ -3388,6 +3439,7 @@ export class SessionManager {
 				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
+				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Only an explicit tool preference or an authorized schedule opts in, not a missing bridge.
 				autoAllowOnce: () => !!live.unattended || this.disabledTools(record.id).includes(ASK_USER_TOOL),
 				waitForClose: () => closing ?? Promise.resolve(),
@@ -3721,7 +3773,7 @@ export class SessionManager {
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerEnabled: () => !this.disabledTools(sessionId).includes("peer") });
+		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -3794,8 +3846,13 @@ export class SessionManager {
 				return this.chatModelIds;
 			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
-			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
+			peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
+				hasGroup: (handle) => !!this.peers.localGroup(handle),
+				network: (request) => {
+					if (!this.ext) throw new Error("Peer network is unavailable");
+					return this.ext.networkPeer(this.peers.outbound(sessionId, request));
+				},
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
 				read: (from, count, detail) => this.peers.read(sessionId, from, count, detail),
 				list: () => this.peers.list(sessionId),
@@ -3819,7 +3876,10 @@ export class SessionManager {
 			},
 		};
 		if (q) {
-			ctx.ask = (toolCallId, req, signal) => askQuestion(q, sessionId, toolCallId, req, signal);
+			ctx.ask = async (toolCallId, req, signal) => {
+				if (req.adminHandoff && this.live.get(sessionId)?.unattended) throw new Error("Admin handoff unavailable in unattended runs");
+				return askQuestion(q, sessionId, toolCallId, req, signal);
+			};
 		}
 		ctx.canSeeImages = () => {
 			const liveModel = this.live.get(sessionId)?.agent.state.model;
@@ -4098,7 +4158,8 @@ export class SessionManager {
 	}
 
 	/** Stops a run that has gone past the turn budget, keeps issuing the identical tool call/cycle, or repeats the same tool error. */
-	private guardRunaway(sessionId: string, live: Live, event: Extract<AgentEvent, { type: "turn_end" }>): void {
+	private guardRunaway(sessionId: string, live: Live, event: Pick<Extract<AgentEvent, { type: "turn_end" }>, "message" | "toolResults">): void {
+		if (live.stopCause || !live.running) return;
 		const limits = { maxTurns: MAX_RUN_TURNS, maxRepeated: MAX_REPEATED_CALLS };
 		const rawContent = (event.message as { content?: unknown }).content;
 		const callArgsById = new Map<string, unknown>();
@@ -4129,10 +4190,14 @@ export class SessionManager {
 		live.cycleWindow = next.cycleWindow ?? [];
 		live.recentErrors = next.recentErrors ?? [];
 		const reason = runawayReason(live, limits);
-		if (!reason || !live.running) return;
+		if (!reason) return;
 		live.limitReason = reason;
+		if (!live.acp) {
+			live.stopCause = "limit";
+			this.stopped.add(sessionId);
+		}
 		this.bus.publish(sessionId, "run_limit", { reason, turns: live.turns });
-		this.abortRun(sessionId, live, "limit");
+		if (live.acp) this.abortRun(sessionId, live, "limit");
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
@@ -4216,10 +4281,11 @@ export class SessionManager {
 		// First, on the raw transcript, so the picture keys match the ones recoverFromImageLimit chose.
 		let out = live?.omittedImages ? omitImages(messages, live.omittedImages) : messages;
 		const sys = live?.runSystem;
-		if (sys && out[0]?.role === "system") {
+		if (live && out[0]?.role === "system") {
 			const head = out[0] as { content?: unknown };
 			const base = typeof head.content === "string" ? head.content : "";
-			const body = `${sys.replace ?? base}${sys.append ?? ""}`;
+			const policy = this.questionGuidance(sessionId, live.agent.state.tools.some(t => t.name === ASK_USER_TOOL));
+			const body = `${sys?.replace ?? base}${sys?.append ?? ""}${policy}`;
 			out = [{ ...out[0], content: body } as AgentMessage, ...out.slice(1)];
 		}
 		out = withoutNotes(out);
@@ -4314,6 +4380,9 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				// Both pi and ACP emit this synchronously before consuming the user content.
+				this.batches.start(sessionId, event.message);
+				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
 				if (event.message.role === "assistant") live.streamOffsets = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
@@ -4362,6 +4431,11 @@ export class SessionManager {
 					(event.message as { thinkingLevel?: string }).thinkingLevel = st.thinkingLevel;
 				}
 				this.store.appendMessage(sessionId, seq, event.message);
+				if (event.message.role === "user") {
+					this.inbox.ack(sessionId, event.message);
+					const hops = this.batches.hops.get(event.message);
+					if (hops !== undefined) this.peers.received(sessionId, hops);
+				}
 				if (event.message.role === "user" && live.origin !== "goal") {
 					this.describer.maybeRefresh(sessionId);
 				}
@@ -4411,7 +4485,7 @@ export class SessionManager {
 					{ ...event, toolResults: event.toolResults.map(stripToolMessageImages) },
 					{ persistData: { type: "turn_end", toolResults: [] } },
 				);
-				if (live.stopCause !== "budget") this.guardRunaway(sessionId, live, event);
+				if (live.acp) this.guardRunaway(sessionId, live, event);
 				return;
 			default:
 				pub(event.type, event);
@@ -4685,6 +4759,7 @@ export class SessionManager {
 	private dispose(id: string): void {
 		const live = this.live.get(id);
 		if (!live) return;
+		if (!live.running && live.stopCause === "limit" && (live.agent.hasQueuedMessages() || live.deferred?.length)) this.dropQueued(id, live);
 		live.unsubscribe();
 		this.live.delete(id);
 	}
@@ -4697,6 +4772,7 @@ export class SessionManager {
 				!live.running &&
 				!live.compacting &&
 				!live.deferred?.length &&
+				!live.agent.hasQueuedMessages() &&
 				(this.activeSends.get(id) ?? 0) === 0 && !this.terminalImports.has(id) &&
 				now - live.lastActive > IDLE_EVICT_MS
 			) {
