@@ -85,6 +85,31 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
+	test("synced icon assets invalidate only their own link, including restores and missed live events", async () => {
+		const { link, state, finish, streams } = setup();
+		const other = setup().link;
+		const emit = (keys: unknown, sessionId: string | null = null) => state.receive({
+			id: 0, sessionId, type: "extension_event", data: { extension: "demo", type: "synced", data: { keys } },
+		});
+		try {
+			emit(["asset:icons/tools/bash.png"], "other");
+			emit([null, "asset:templates/sample.md", "up:asset:icons/tools/bash.png"]);
+			emit("asset:icons/tools/bash.png");
+			expect(link.itemIconsTick).toBe(0);
+			emit(["asset:icons/mcp/search.png", "asset:icons/client/test.png"]);
+			emit(["restore:asset:skills/demo/icon.png"]);
+			emit(["asset:subagents/review.png"]);
+			expect(link.itemIconsTick).toBe(3);
+			const wake = link.resume(false);
+			finish(false);
+			await wake;
+			streams[0]!.onOpen!();
+			await Bun.sleep(0);
+			expect(link.itemIconsTick).toBe(4);
+			expect(other.itemIconsTick).toBe(0);
+		} finally { link.stop(); other.stop(); }
+	});
+
 	test("a half-open socket replays once from the last id, and creating a chat during catch-up does not reset the link", async () => {
 		const { link, finish, streams, cursors, counts, ready } = setup();
 		try {
