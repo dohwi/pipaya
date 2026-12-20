@@ -1,4 +1,5 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
+import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -138,6 +139,7 @@ export interface ToolContext {
 
 /** One question, or several asked together (`items`; `question`/`options` describe the first). */
 export interface AskRequest {
+	adminHandoff?: boolean;
 	question: string;
 	options?: string[];
 	recommended?: string;
@@ -1788,7 +1790,7 @@ const bashTool: ToolDef = {
 					throw new Error(`Command timed out after ${timeoutS}s${reason}\n${out}`);
 				}
 				if (res.exitCode !== 0) {
-					return { ...text(`${out}\n[exit code ${res.exitCode}]`, details), isError: true };
+					return { ...text(`${out}\n[exit code ${res.exitCode}]${privilegeHint(out)}`, details), isError: true };
 				}
 				return text(out || "(no output)", details);
 			},
@@ -1796,14 +1798,14 @@ const bashTool: ToolDef = {
 	},
 };
 
-const ASK_USER_DESCRIPTION =
+const ASK_USER_DESCRIPTION = ADMIN_HELP + " " +
 	"Ask the user a question and wait for the answer. Use it only when a requirement is genuinely ambiguous or a decision is hard to undo; " +
 	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known, " +
 	"and set `recommended` to the option you suggest (it is highlighted for the user). " +
 	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5). " +
 	"Set `multiple` when the user may pick several options (the answer lists them one per line). " +
 	"Give `descriptions` (one short line per option) when a label alone does not say what it means. " +
-	"The user may also leave a question to you; then decide yourself and continue.";
+	"The user may also leave a question to you; then decide ordinary details yourself, but do not infer required consent.";
 
 const askOptions = (extra: Record<string, unknown> = {}) => Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 2, maxItems: 8, ...extra }));
 const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "The option you recommend; must be one of `options`" }));
@@ -1823,6 +1825,7 @@ const askUserTool: ToolDef = {
 			label: "Ask user",
 			description: ASK_USER_DESCRIPTION,
 			parameters: Type.Object({
+				adminCommand: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "Manual admin handoff only. Never executed by Pipaya. Supply only question and adminCommand." })),
 				question: Type.Optional(Type.String({ minLength: 1, maxLength: 2000, description: "One clear question. Omit when using `questions`" })),
 				options: askOptions({ description: "Suggested answers" }),
 				recommended: askRecommended,
@@ -1847,6 +1850,13 @@ const askUserTool: ToolDef = {
 			}),
 			async execute(id, p, signal) {
 				if (!ctx?.ask) throw new Error("ask_user is not available in this session");
+				if (p.adminCommand !== undefined) {
+					if (!p.question || Object.keys(p).some(k => k !== "question" && k !== "adminCommand")) throw new Error("Supply only question and adminCommand");
+					const request = adminPrompt(p.question, p.adminCommand);
+					const answer = await withAskLock(ctx.sessionId ?? "__default__", signal, () => ctx.ask!(id, request, signal));
+					const status = adminResult(answer);
+					return text(status, { question: request.question, answer: status });
+				}
 				if (p.question && p.questions?.length) {
 					throw new Error("ask_user takes either `question` or `questions`, not both");
 				}

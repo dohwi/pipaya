@@ -243,12 +243,18 @@ describe("skills and instructions in each profile's folder", () => {
 		};
 		try {
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
-			expect(await turn("bridge guidance")).toContain("The user disabled questions");
+			const hint = await turn("bridge guidance");
+			expect(hint).toContain("The user disabled questions");
+			expect(hint).toContain("unambiguous direct user reply");
 			expect(app.sessions.bridgeTools(id).map(t => t.name)).not.toContain("ask_user");
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
 			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
 			expect(await turn("ask permission")).toBe("yes");
+			expect(await turn("bridge guidance")).toBe("no hint");
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: true } })).status).toBe(200);
+			expect(await turn("bridge guidance")).toContain("Only ask via pipaya's ask_user");
+			expect(await turn("bridge guidance")).toBe("no hint");
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
 		} finally { await api("DELETE", path); }
 	});
@@ -270,7 +276,7 @@ describe("skills and instructions in each profile's folder", () => {
 				if (seen) expect(answer).toContain("No goal");
 				else {
 					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
-					expect(answer).toContain("Only ask via pipaya's ask_user when listed. Otherwise do not ask in chat or via tools");
+					expect(answer).toContain("Only ask via pipaya's ask_user when listed");
 					expect(answer).toContain("Native subagents");
 				}
 			}

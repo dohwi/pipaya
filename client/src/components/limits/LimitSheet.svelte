@@ -5,7 +5,6 @@
 	import DialogBody from "../ui/DialogBody.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
-	import Badge from "../ui/Badge.svelte";
 	import LimitRows from "./LimitRows.svelte";
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { lastChecked, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
@@ -38,8 +37,7 @@
 				mark,
 				accounts: accountTiles(tile, active).map((one) => {
 					const a = one.accounts[0]!;
-					const inUse = tile.accounts.length > 1 && active.has(a.key);
-					return { key: a.key, name: a.name, plan: planLabel(a.plan), status: a.status, off: usedUp(a), inUse, checked: lastChecked(one), rows: summaryRows(one, mark, now) };
+					return { key: a.key, name: a.name, plan: planLabel(a.plan), status: a.status, off: usedUp(a), checked: lastChecked(one), rows: summaryRows(one, mark, now) };
 				}),
 			};
 		}),
@@ -93,7 +91,6 @@
 						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
 								<span class="name" title={a.name}>{a.name}</span>
-								{#if a.inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
 								{#if a.plan}<span class="plan" title={a.plan}>{a.plan}</span>{/if}
 								{#if a.off}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 								{#if a.checked && newest - a.checked > STALE_MS}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}

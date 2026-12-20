@@ -245,6 +245,21 @@ describe("server extensions", () => {
 		expect(JSON.stringify(sys)).toContain("EXTENSION-PROMPT");
 	});
 
+	test("the live model follows ask_user overrides, not just the tool list or extension prompt", async () => {
+		const id = await newSession({ tools: ["read"] });
+		const path = `/sessions/${id}`;
+		for (const [setting, expected] of [[null, "unavailable, not disabled"], [false, "direct user reply"], [true, "Only ask via"]] as const) {
+			expect((await api("PATCH", path, { toolOverrides: { ask_user: setting } })).status).toBe(200);
+			expect((await api("POST", `${path}/messages`, { text: "hello" })).status).toBe(202);
+			await untilIdle(id);
+			const system = upstream.requests.at(-1)!.body.messages.find((m: any) => m.role === "system").content;
+			expect(system).toContain("EXTENSION-PROMPT");
+			expect(system).toContain(expected);
+			expect(system.split("Pipaya: make reasonable assumptions")).toHaveLength(2);
+			expect((await api("GET", `${path}/context`)).json.effectiveSystemPrompt).toContain(expected);
+		}
+	});
+
 	test("flags read PIPAYA_FLAG_<NAME> and fall back to the default", async () => {
 		const flags = (await api("GET", "/server-extensions")).json.extensions.find((e: any) => e.name === "demo").flags;
 		expect(flags).toMatchObject([{ name: "shout", type: "boolean", value: false }]);

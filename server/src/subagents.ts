@@ -274,7 +274,7 @@ export function removeSubagent(scope: SubagentDef["scope"], cwd: string, home: s
 
 /** What a subagent is told besides its role text. */
 export const subagentSystem = (def: SubagentDef, cwd: string) =>
-	`${def.prompt || `You are the "${def.name}" subagent.`}\n\nYou work for another agent and cannot ask questions: you get one task and answer with your final message only. Working directory: ${cwd}`;
+	`${def.prompt || `You are the "${def.name}" subagent.`}\n\nYou work for another agent and cannot ask questions: you get one task and answer with your final message only. Defer actions needing user approval and report them to the calling agent. Working directory: ${cwd}`;
 
 export const SUBAGENT_WRAP_UP = "This is your final model call. No tools are available. Return a concise answer based only on the evidence already available. Say what you verified, what remains unverified, and what the calling agent should do next if the work is incomplete. Do not imply that you performed work that you could not do.";
 

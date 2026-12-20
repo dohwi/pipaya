@@ -9,6 +9,7 @@ import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
+import { questionPolicy } from "./question-policy.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
@@ -491,6 +492,11 @@ export class SessionManager {
 		return { disabled: [...off], pinned };
 	}
 
+	private questionGuidance(id: string | undefined, available: boolean): string {
+		const live = id ? this.live.get(id) : undefined;
+		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", this.disabledTools(id).includes(ASK_USER_TOOL), available);
+	}
+
 	private disabledTools(id?: string): string[] {
 		return this.toolChoices(id).disabled;
 	}
@@ -921,10 +927,11 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(id, snapshot ? snapshot : base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(base.tools, workDirOf(record), record.id);
+		const policy = this.questionGuidance(id, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		const { readFiles, historyBytes } = this.store.contextHistory(id, record.cwd, opts.includeBreakdown !== false);
 		const breakdown = historyBytes !== undefined
 			? buildContextBreakdown({
-					systemPrompt: sysPrompt,
+					systemPrompt: sysPrompt + policy,
 					envContext,
 					skillsPrompt: combinedSkillsPrompt,
 					instructions,
@@ -943,7 +950,7 @@ export class SessionManager {
 				skills,
 				envContext,
 				renderedMcpGuides,
-			),
+			) + policy,
 			// baseDir is an internal read allow-list entry, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: snapshot ? "applied" : "preview",
@@ -967,9 +974,10 @@ export class SessionManager {
 		const renderedMcpGuides = this.currentMcpGuides(undefined, base);
 		const combinedSkillsPrompt = [renderedSkillsPrompt, renderedMcpGuides].filter(Boolean).join("\n\n");
 		const toolSpecs = this.toolSpecs(tools, cwd, "preview");
+		const policy = this.questionGuidance(undefined, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		return {
 			...base,
-			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides),
+			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides) + policy,
 			skillsPrompt: combinedSkillsPrompt,
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: "preview",
@@ -978,7 +986,7 @@ export class SessionManager {
 			systemPrompts: this.systemPromptList(),
 			readFiles: [],
 			breakdown: buildContextBreakdown({
-				systemPrompt: base.systemPrompt,
+				systemPrompt: base.systemPrompt + policy,
 				envContext,
 				skillsPrompt: combinedSkillsPrompt,
 				instructions: base.instructions,
@@ -3405,6 +3413,7 @@ export class SessionManager {
 				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
+				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Only an explicit tool preference or an authorized schedule opts in, not a missing bridge.
 				autoAllowOnce: () => !!live.unattended || this.disabledTools(record.id).includes(ASK_USER_TOOL),
 				waitForClose: () => closing ?? Promise.resolve(),
@@ -3840,7 +3849,10 @@ export class SessionManager {
 			},
 		};
 		if (q) {
-			ctx.ask = (toolCallId, req, signal) => askQuestion(q, sessionId, toolCallId, req, signal);
+			ctx.ask = async (toolCallId, req, signal) => {
+				if (req.adminHandoff && this.live.get(sessionId)?.unattended) throw new Error("Admin handoff unavailable in unattended runs");
+				return askQuestion(q, sessionId, toolCallId, req, signal);
+			};
 		}
 		ctx.canSeeImages = () => {
 			const liveModel = this.live.get(sessionId)?.agent.state.model;
@@ -4242,10 +4254,11 @@ export class SessionManager {
 		// First, on the raw transcript, so the picture keys match the ones recoverFromImageLimit chose.
 		let out = live?.omittedImages ? omitImages(messages, live.omittedImages) : messages;
 		const sys = live?.runSystem;
-		if (sys && out[0]?.role === "system") {
+		if (live && out[0]?.role === "system") {
 			const head = out[0] as { content?: unknown };
 			const base = typeof head.content === "string" ? head.content : "";
-			const body = `${sys.replace ?? base}${sys.append ?? ""}`;
+			const policy = this.questionGuidance(sessionId, live.agent.state.tools.some(t => t.name === ASK_USER_TOOL));
+			const body = `${sys?.replace ?? base}${sys?.append ?? ""}${policy}`;
 			out = [{ ...out[0], content: body } as AgentMessage, ...out.slice(1)];
 		}
 		out = withoutNotes(out);

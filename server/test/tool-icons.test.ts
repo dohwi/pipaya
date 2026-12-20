@@ -56,9 +56,22 @@ test("icon files follow installed definitions, active roles and workspace bounda
 		const updated = await get();
 		expect(updated("skill-dir:sample")).toBeUndefined();
 		expect(updated("path:.agents/skills/sample/SKILL.md")).toBe(png);
+		// Sync writes icons without reloading the installed definitions.
+		const replacement = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==";
+		for (const path of ["icons/mcp/my_search.png", "icons/client/paper.png", "icons/tools/bash.png", "extensions/demo/icon.png"]) {
+			put(join(root, path), Buffer.from(replacement, "base64"));
+		}
+		const project = await get();
 		const server = await app.server.inject({ method: "GET", url: "/tool-icons?scope=server", headers });
 		expect(server.json().keys["skill:sample"]).toBeUndefined();
-		expect(server.json().keys["mcp:my_search"]).toBeNumber();
+		expect(server.headers["cache-control"]).toContain("no-store");
+		const { keys, images } = server.json();
+		for (const key of ["mcp:my_search", "client:paper", "tool:bash", "server:demo"]) {
+			expect(project(key)).toBe(replacement);
+			expect(images[keys[key]]).toBe(replacement);
+		}
+		rmSync(join(root, "icons/mcp/my_search.png"));
+		expect((await get())("mcp:my_search")).toBeUndefined();
 		expect(updated("role:review")).toBe(png);
 		expect(updated("role:project/review")).toBe(png);
 		expect((await get(home))("role:review")).toBeUndefined();

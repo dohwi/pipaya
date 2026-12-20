@@ -209,6 +209,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
+            # The editor mounts before the server catalog and its default model arrive.
+            expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
 
@@ -228,21 +230,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         def check_new_chat_effect():
             # on by default on the empty screen, never in the way of the composer
-            fx = page.locator('.pane.centered .winter')
+            fx = page.locator('.pane.centered .dunes')
             expect(fx).to_have_count(1)
-            expect(fx.locator('.snowman')).to_be_visible()
-            assert fx.locator('.flake').count() > 0
+            expect(fx).to_have_css('pointer-events', 'none')
             assert composer().evaluate("e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && e.contains(hit); }"), "new chat effect covers the composer"
-            # reduced motion: the falling stops, the still scene stays
-            def moving():
-                return fx.evaluate("w => [getComputedStyle(w.querySelector('.flake')).display, getComputedStyle(w.querySelector('.snowman')).animationName]")
-            assert moving() != ["none", "none"], moving()
-            page.evaluate("document.documentElement.dataset.reducedMotion = 'true'")
+            # Reduced motion keeps the landscape but stops the fireflies.
+            landscape = fx.locator('.landscape')
+            fly = fx.locator('.firefly').first
             try:
-                assert moving() == ["none", "none"], moving()
-                expect(fx.locator('.snowman')).to_be_visible()
+                page.emulate_media(color_scheme="dark")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-night.*'))
+                expect(fly).to_be_visible()
+                assert fly.evaluate("e => getComputedStyle(e).animationName") != "none"
+                page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+                expect(fly).to_have_css("animation-name", "none")
+                expect(landscape).to_be_visible()
+                page.emulate_media(color_scheme="light")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-day.*'))
+                expect(fly).to_be_hidden()
             finally:
-                page.evaluate("delete document.documentElement.dataset.reducedMotion")
+                page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -255,7 +262,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
             expect(page.locator('.pane.centered')).to_have_count(0)
             expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
-            expect(page.locator('.winter')).to_have_count(0)  # the new chat effect leaves with the first message
+            expect(page.locator('.dunes')).to_have_count(0)  # the new chat effect leaves with the first message
             wrap = page.locator('[data-part="composer"]')
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
@@ -561,11 +568,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             note.write_text("a note")
             switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
-            page.get_by_role("menuitem").first.click()
-            expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
-            page.mouse.move(700, 400)
-            expect(composer()).to_be_empty()
+            # A fresh session must not paint its composer at the bottom while waiting for history.
+            pending = []
+            pattern = "**/sessions/*/messages?*"
+            box = page.locator('[data-part="composer.box"]')
+            def hold_history(route):
+                if route.request.method == "GET":
+                    pending.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, hold_history)
+            try:
+                with page.expect_request(lambda r: r.method == "GET" and "/messages?" in r.url):
+                    page.get_by_role("menuitem").first.click()
+                expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
+                page.mouse.move(700, 400)
+                expect(composer()).to_be_empty()
+                check_centered_input()
+                first_y = box.bounding_box()["y"]
+            finally:
+                for route in pending:
+                    route.continue_()
+                page.unroute(pattern, hold_history)
+            assert pending, "new transcript was not held"
+            page.wait_for_timeout(250)
             check_centered_input()
+            assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
