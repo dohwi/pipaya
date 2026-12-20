@@ -132,17 +132,26 @@ export async function claimLegacyDraft(server: string, legacy: string, untouched
 	if (!server || !eligible()) return false;
 	try {
 		const source = await storedAttachments(legacy);
-		const files = source ? attachmentsSignature(source.images, source.files) : "";
+		// Pruning is once per startup. A long-lived window can still see expired rows
+		// after the corresponding claim marker has aged out of localStorage.
+		if (source && Date.now() - source.at >= MAX_AGE_MS) return false;
+		const files = source && (source.images.length || source.files.length) ? attachmentsSignature(source.images, source.files) : "";
 		if (!files && !freshDraft(legacy)) return false;
 		const scopedFiles = await storedAttachments(key);
 		const map = readMap();
 		if (!map || !eligible()) return false;
 		const old = Object.hasOwn(map, legacy) ? map[legacy] : undefined;
 		if (old?.archived || (!old && !files)) return false;
-		const claim = untouched() && !Object.hasOwn(map, key) && !scopedFiles && (!old?.attachments || old.attachments === files);
+		const conflict = Object.hasOwn(map, key) || !!scopedFiles;
+		// A cancelled read alone is not a claim. Keep it available for the next restore.
+		if (!conflict && !untouched()) return false;
+		const claim = !conflict && (!old?.attachments || old.attachments === files);
 		const original = old ?? { text: "", reply: null, at: source!.at };
-		map[legacy] = { ...original, archived: true };
-		if (claim) map[key] = { ...original, revision: uid(), ...(files && { attachments: files, legacyFiles: legacy }) };
+		// Text and files were persisted independently. Never retire the marker before
+		// either source, even when the attachment was saved just before the upgrade.
+		const at = Math.max(original.at, source?.at ?? 0);
+		map[legacy] = { ...original, at, archived: true };
+		if (claim) map[key] = { ...original, at, revision: uid(), ...(files && { attachments: files, legacyFiles: legacy }) };
 		return commit(map, null) && claim;
 	} catch {
 		return false;

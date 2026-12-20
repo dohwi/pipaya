@@ -809,7 +809,10 @@
 		text = next;
 		caret = next.length;
 		queueMicrotask(() => {
-			editor?.setSelection(caret, caret);
+			// Selection.addRange focuses a contenteditable in Chromium. A late ACK must not
+			// steal focus from another pane or undo a successful model handoff.
+			if (!editor?.isFocused() || !pane.focused) return;
+			editor.setSelection(caret, caret);
 			syncCaret();
 		});
 	}

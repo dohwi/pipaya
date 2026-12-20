@@ -267,3 +267,32 @@ test("attachment-only changes also receive a revision and a stale cached ack can
 	expect(consumeDraft(key, original.revision)).toBe(false);
 	expect(loadDraft(key)?.attachments).toBe("|,file2");
 });
+
+
+test("legacy text aging before the attachment cannot resurrect the sent file, even without a restart", async () => {
+	servers("a");
+	const originalNow = Date.now;
+	const start = originalNow();
+	try {
+		Date.now = () => start;
+		saveDraft("s", "old #file1", null);
+		Date.now = () => start + 20_000;
+		await saveAttachments("s", [], [file]);
+		expect(await claim()).toBe(true);
+		expect(consumeDraft(key, freshDraft(key)?.revision)).toBe(true);
+		for (const delta of [10_000, 21_000]) {
+			Date.now = () => start + MAX_AGE_MS + delta;
+			expect(blobs.has("s")).toBe(true);
+			expect(await claim()).toBe(false);
+			expect(freshDraft(key)).toBeNull();
+		}
+	} finally { Date.now = originalNow; }
+});
+
+test("cancelling a restore before the read finishes leaves a single-server draft available", async () => {
+	servers("a");
+	saveDraft("s", "old", null);
+	expect(await claimLegacyDraft("a", "s", () => false)).toBe(false);
+	expect(await claim()).toBe(true);
+	expect(freshDraft(key)?.text).toBe("old");
+});
