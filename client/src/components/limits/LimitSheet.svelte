@@ -65,7 +65,7 @@
 		<DialogBody>
 			{#if limitBoard.problem}<div class="problem"><Notice tone="warn" size="sm" onretry={() => void limitBoard.retry()}>{limitBoard.problem}</Notice></div>{/if}
 			{#each groups as g (g.tile.id)}
-				<section class="tile" class:full={g.accounts.length > 2 || groups.length === 1} data-tile={g.tile.id} aria-label={g.tile.label}>
+				<section class="tile" class:full={g.accounts.length >= 4 || groups.length === 1} data-tile={g.tile.id} aria-label={g.tile.label}>
 					<div class="head">
 						{#if g.mark}
 							{#if g.mark.image}
@@ -119,7 +119,7 @@
 		gap: 16px;
 		align-items: start;
 	}
-	/* Large groups use both columns for accounts instead of leaving a tall gap beside them. */
+	/* Keep small groups paired. Four accounts can fill two complete rows on their own. */
 	.problem,
 	.full {
 		grid-column: 1 / -1;
@@ -192,9 +192,10 @@
 		line-height: 16px;
 	}
 	.who {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) fit-content(35%);
 		align-items: center;
-		gap: 8px;
+		gap: 4px 8px;
 		min-width: 0;
 		line-height: 20px;
 	}
@@ -206,8 +207,7 @@
 		white-space: nowrap;
 	}
 	.plan {
-		flex: none;
-		max-width: 35%;
+		text-align: right;
 		color: var(--text-dim);
 	}
 	.name {
@@ -219,13 +219,11 @@
 	.acct.off .name {
 		color: var(--text-faint);
 	}
-	.who:has(.when) {
-		flex-wrap: wrap;
-		row-gap: 4px;
+	.name:not(:has(+ .plan)),
+	.when {
+		grid-column: 1 / -1;
 	}
 	.when {
-		margin-left: auto;
-		flex: none;
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		font-variant-numeric: tabular-nums;

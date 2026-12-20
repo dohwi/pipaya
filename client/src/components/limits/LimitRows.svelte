@@ -165,7 +165,7 @@
 	}
 	/* Keep the reset and spend in the middle column, outside the accessible meter. */
 	.wide {
-		grid-template-columns: fit-content(32%) minmax(0, 1fr) 20px 40px;
+		grid-template-columns: fit-content(32%) minmax(0, 1fr) 40px 20px;
 		column-gap: 8px;
 	}
 	.wide .row-wrap {
@@ -192,8 +192,11 @@
 		overflow-wrap: anywhere;
 		margin-left: auto;
 	}
+	.wide .value {
+		grid-area: 1 / 3;
+	}
 	.ring {
-		grid-column: 3;
+		grid-area: 1 / 4;
 		width: 20px;
 		height: 20px;
 	}
