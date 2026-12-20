@@ -4,12 +4,7 @@
 	import { amountText } from "../../lib/account-limits";
 	import { resetIn, type SummaryRow } from "../../lib/limit-meter";
 
-	/**
-	 * One account's windows as bars: the window, a bar in the maker's colour (warn / danger when low), the percentage, and
-	 * when it fills up again under it (a budget window adds what it has spent of its allowance at the right, "$18 / $150"); a pool's name over its rows. The strip's popover and the "전체 보기" sheet both draw
-	 * these, so an account reads the same in both. `wide`: inside the sheet's card (pools part by space, not a rule).
-	 * `off`: a used-up account, switched off: grey text and pale bars until it resets.
-	 */
+	/** The sheet (wide) shows rings beside reset times; the popover keeps bars above them. */
 	let { rows, now, wide = false, off = false }: { rows: SummaryRow[]; now: number; wide?: boolean; off?: boolean } = $props();
 
 	/** When it fills up again; a past reset waits for the next reading; a full window with none has not started its clock. */
@@ -29,7 +24,16 @@
 		<div class="row-wrap">
 			<div class="row" role="meter" aria-label={row.pool ? `${row.pool} ${row.label}` : row.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={row.remaining ?? undefined} aria-valuetext={row.remaining === null ? t("잔량 정보 없음") : pct(row.remaining)}>
 				<span class="label" title={row.label}>{row.label}</span>
-				<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
+				{#if wide}
+					<svg class="ring" class:unknown={row.remaining === null} viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke-width="4">
+						<circle cx="20" cy="20" r="18" stroke="var(--border-strong)" />
+						{#if row.remaining}
+							<circle class="arc" cx="20" cy="20" r="18" pathLength="100" transform="rotate(-90 20 20)" stroke="currentColor" style:--bar={row.color} stroke-dasharray="{row.remaining} 100" data-tone={row.tone} />
+						{/if}
+					</svg>
+				{:else}
+					<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
+				{/if}
 				<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
 			</div>
 			{#if when || row.amount}
@@ -43,9 +47,7 @@
 </div>
 
 <style>
-	/* one table per account in both the popover and the sheet: the window names sized to the longest (up to half), the
-	   bars taking the rest and starting on one line across the account's rows and pools, the percent in a 40px column.
-	   When it resets sits under its bar, so the label column stays a clean list of windows. */
+	/* Share label and percentage columns across all windows and pools in an account. */
 	.lrows {
 		display: grid;
 		grid-template-columns: fit-content(50%) minmax(0, 1fr) 40px;
@@ -103,7 +105,7 @@
 		background: var(--border-strong);
 		overflow: hidden;
 	}
-	.track.unknown {
+	.unknown {
 		opacity: 0.45;
 	}
 	.fill {
@@ -111,23 +113,21 @@
 		height: 100%;
 		min-width: 2px;
 		border-radius: inherit;
-		background: var(--bar);
+		background: currentColor;
 	}
-	.fill[data-tone="warn"] {
-		background: var(--warn);
-	}
-	.fill[data-tone="danger"] {
-		background: var(--danger);
+	.fill,
+	.arc {
+		color: var(--bar);
 	}
 	.value {
 		text-align: right;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}
-	.value[data-tone="warn"] {
+	[data-tone="warn"] {
 		color: var(--warn);
 	}
-	.value[data-tone="danger"] {
+	[data-tone="danger"] {
 		color: var(--danger);
 	}
 	/* under the bar: when it resets on the left, a budget's spend on the right, ending on the percent's right edge */
@@ -159,7 +159,49 @@
 	.off .sub {
 		color: var(--text-faint);
 	}
-	.off .fill {
+	.off .fill,
+	.off .arc {
 		opacity: 0.3;
+	}
+	/* Keep the reset and spend in the middle column, outside the accessible meter. */
+	.wide {
+		grid-template-columns: fit-content(32%) minmax(0, 1fr) 40px 20px;
+		column-gap: 8px;
+	}
+	/* Short period names share a reset column across cards. Longer labels can still take up to 32%. */
+	.wide .label {
+		min-width: 48px;
+	}
+	.wide .row-wrap {
+		min-height: 24px;
+		align-items: center;
+	}
+	.wide .row,
+	.wide .sub {
+		grid-row: 1;
+	}
+	.wide .sub {
+		grid-column: 2;
+		margin-right: 4px;
+		align-items: center;
+		flex-wrap: wrap;
+		row-gap: 0;
+	}
+	.wide .reset {
+		white-space: normal;
+	}
+	.wide .amount {
+		max-width: 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
+		margin-left: auto;
+	}
+	.wide .value {
+		grid-area: 1 / 3;
+	}
+	.ring {
+		grid-area: 1 / 4;
+		width: 20px;
+		height: 20px;
 	}
 </style>
