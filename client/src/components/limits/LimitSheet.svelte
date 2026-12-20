@@ -57,7 +57,7 @@
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width="min(var(--modal-w-xl), 720px)" maxHeight="760px" portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width={tiles.length === 1 && tiles[0]?.accounts.length === 1 ? "s" : "720px"} maxHeight="760px" portal>
 	{#snippet headerActions()}
 		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={limitBoard.refreshing} onclick={() => void limitBoard.retry()} />
 	{/snippet}
@@ -65,7 +65,7 @@
 		<DialogBody>
 			{#if limitBoard.problem}<div class="problem"><Notice tone="warn" size="sm" onretry={() => void limitBoard.retry()}>{limitBoard.problem}</Notice></div>{/if}
 			{#each groups as g (g.tile.id)}
-				<section class="tile" data-tile={g.tile.id} aria-label={g.tile.label}>
+				<section class="tile" class:full={g.accounts.length > 2 || groups.length === 1} data-tile={g.tile.id} aria-label={g.tile.label}>
 					<div class="head">
 						{#if g.mark}
 							{#if g.mark.image}
@@ -112,18 +112,23 @@
 		overscroll-behavior: contain;
 	}
 	.wrap > :global(.dbody) {
+		--account-columns: repeat(auto-fit, minmax(min(100%, 312px), 1fr));
 		overflow: visible;
+		display: grid;
+		grid-template-columns: var(--account-columns);
+		gap: 16px;
+		align-items: start;
 	}
-	.problem {
-		margin-bottom: 16px;
+	/* Large groups use both columns for accounts instead of leaving a tall gap beside them. */
+	.problem,
+	.full {
+		grid-column: 1 / -1;
 	}
 	.tile {
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-	.tile + .tile {
-		margin-top: 24px;
 	}
 	/* the maker's mark and the tile's name, kept on top while its accounts scroll under it */
 	.head {
@@ -167,10 +172,10 @@
 		font-variant-numeric: tabular-nums;
 		color: var(--text-faint);
 	}
-	/* accounts side by side once the dialog is wide enough (two at full width); one column on phones */
+	/* Keep the same column minimum as the provider grid. */
 	.accts {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+		grid-template-columns: var(--account-columns);
 		gap: 8px;
 		align-items: start;
 	}
