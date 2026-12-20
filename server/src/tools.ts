@@ -15,6 +15,7 @@ import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
+import { isLocalGroupTag } from "./shared/peer-handles.ts";
 import { PEER_PROJECT_HINT } from "./peer-sidebar.ts";
 import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
 import { devicePrefsTool, type DevicePrefsOps } from "./device-prefs-tool.ts";
@@ -97,6 +98,7 @@ export interface ToolContext {
 	peerEnabled?(): boolean;
 	/** Other sessions of this server (`peer`). */
 	peers?: {
+		hasGroup(handle: string): boolean;
 		network?(request: Omit<PeerNetworkRequest, "sender">): Promise<string>;
 		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
@@ -1911,9 +1913,9 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Use delegate for quick one-off results; use create for edits, long tasks or work the user may inspect or take over.",
-				"servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept @server/name. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared.",
-				"send (to, message, mode?, notify?, wake?): message a session or group. Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
-				"read (name, count?, detail?): recent activity, text only, newest last. list: other open sessions with status, title, branch and directory.",
+				"servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared.",
+				"send (to, message, mode?, notify?, wake?): message a session or group. For local groups containing / use @group:full/handle. Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
+				"read (name, count?, detail?): recent activity, text only, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: provider/model choices for create and set. Check delegate eligibility in the listing.",
 				"abort (name): stop only a stuck or misdirected run; try steer first.",
 				"answer (name, answer | answers, toolCallId?): resolve pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
@@ -1921,14 +1923,14 @@ const peerTool: ToolDef = {
 				PEER_PROJECT_HINT,
 				"close (name): hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume (name): reopen. delete (name): permanently erase only idle sessions you created. Never close or delete busy sessions.",
 				"cancel_queued (name, mode?, text?): list pending messages or retract one by text. rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
-				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention @group or send to the group name. One group per session; groups dissolve below two members.",
+				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention or send to the group tag. One group per session; groups dissolve below two members.",
 				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: [...PEER_ACTIONS] }),
 				server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Peer network destination (omit for local)" })),
 				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, set)" })),
-				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group name, without @" })),
+				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(Type.Union([Type.Literal("follow_up"), Type.Literal("steer")], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
@@ -1953,7 +1955,12 @@ const peerTool: ToolDef = {
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
 				const target = (a === "send" ? p.to : a === "read" ? p.name : undefined)?.replace(/^@/, "");
-				const slash = target?.indexOf("/") ?? -1;
+				const localGroup = target && isLocalGroupTag(target);
+				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
+				const slash = localGroup ? -1 : target?.indexOf("/") ?? -1;
+				if (slash >= 0 && p.server === undefined && ctx?.peers?.hasGroup(target!)) {
+					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote send/read. No request was sent.");
+				}
 				if (a === "servers" || p.server !== undefined || slash >= 0) {
 					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error("unsupported remote peer action");
 					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");

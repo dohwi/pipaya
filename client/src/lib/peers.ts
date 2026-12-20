@@ -1,12 +1,12 @@
 /** Sessions that address each other by `@name`: the label, the `@` completions and the sender of a message. Free of components so it can be unit-tested. */
+import { groupHandle, groupTag, isLocalGroupTag } from "@shared/peer-handles";
 import { t } from "./i18n";
 import { workDir } from "./nav";
 import { panesOf } from "./layout";
 import type { Group, Session } from "./types";
 import { matchRank, NO_MATCH, rankBy } from "./text-match";
 
-/** How a group or server is written in a message: its name with whitespace turned into "-" so the tag stays one token. */
-export const groupHandle = (name: string): string => name.trim().replace(/\s+/g, "-");
+export { groupHandle };
 
 export type MentionTarget =
 	| { kind: "session"; id: string; closed?: boolean; server?: string }
@@ -107,8 +107,10 @@ export function buildMentionIndex(
 		if (s.closed || !s.name) continue;
 		map.set(s.name.toLowerCase(), { kind: "session", id: s.id });
 	}
+	const ambiguous = new Set<string>();
 	for (const g of groups) {
-		const handle = groupHandle(g.name);
+		if (g.name.includes("/")) ambiguous.add(groupHandle(g.name).toLowerCase());
+		const handle = groupTag(g.name);
 		if (!handle) continue;
 		const key = handle.toLowerCase();
 		if (!map.has(key)) map.set(key, { kind: "group", id: g.id });
@@ -118,18 +120,25 @@ export function buildMentionIndex(
 		const key = s.name.toLowerCase();
 		if (!map.has(key)) map.set(key, { kind: "session", id: s.id, closed: true });
 	}
+	// Never link an ambiguous shorthand to a remote (or pick one of two identically labelled servers by array order).
+	const servers = new Map<string, string>();
 	for (const remote of opts?.remotes ?? []) {
 		const prefix = groupHandle(remote.handle).toLowerCase();
-		if (!prefix) continue;
+		const prior = servers.get(prefix);
+		servers.set(prefix, prior === undefined || prior === remote.serverId ? remote.serverId : "");
+	}
+	for (const remote of opts?.remotes ?? []) {
+		const prefix = groupHandle(remote.handle).toLowerCase();
+		if (!prefix || isLocalGroupTag(`${prefix}/`) || servers.get(prefix) !== remote.serverId) continue;
 		for (const s of remote.sessions) {
 			if (s.closed || !s.name) continue;
 			const key = `${prefix}/${s.name.toLowerCase()}`;
-			if (!map.has(key)) map.set(key, { kind: "session", id: s.id, server: remote.serverId });
+			if (!ambiguous.has(key) && !map.has(key)) map.set(key, { kind: "session", id: s.id, server: remote.serverId });
 		}
 		for (const s of remote.closedSessions ?? []) {
 			if (!s.name) continue;
 			const key = `${prefix}/${s.name.toLowerCase()}`;
-			if (!map.has(key)) map.set(key, { kind: "session", id: s.id, server: remote.serverId, closed: true });
+			if (!ambiguous.has(key) && !map.has(key)) map.set(key, { kind: "session", id: s.id, server: remote.serverId, closed: true });
 		}
 	}
 	return {
@@ -165,7 +174,7 @@ export function peerMentions(sessions: readonly Session[], groups: readonly Grou
 	const items: PeerMention[] = [];
 	for (const g of groups) {
 		const n = panesOf(g.layout).filter((id) => id !== self && known.has(id)).length;
-		const handle = groupHandle(g.name);
+		const handle = groupTag(g.name);
 		if (!n || !handle) continue;
 		items.push({ insert: `@${handle}`, desc: t("대화 {n}개", { n }), group: t("그룹"), keywords: g.name, except: "" });
 	}

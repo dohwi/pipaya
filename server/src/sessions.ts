@@ -120,7 +120,8 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
 
 // A JSON message body cannot tag itself as a server-generated notice.
-const peerHopsKey = Symbol("peerHops");
+// Only PeerHost can mark a delivery. Remote work batches too, but has no local hop chain or inbox access.
+const peerDeliveryKey = Symbol("peerDelivery");
 const questionNoticeKey = Symbol("questionNotice");
 /**
  * Set only by the scheduler, for a task the owner made as it stands: nobody is at the keyboard, so an agent CLI's tool
@@ -139,7 +140,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
-	[peerHopsKey]?: number;
+	[peerDeliveryKey]?: { hops?: number };
 	[ownerScheduledKey]?: true;
 };
 
@@ -294,7 +295,7 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerHopsKey]: hops, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerDeliveryKey]: { hops }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
 			post: (id, text) => this.inbox.put(id, text),
 			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
@@ -1579,7 +1580,7 @@ export class SessionManager {
 	isEmpty(id: string): boolean {
 		const record = this.get(id);
 		if (record.tokenBudget || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
-		if (this.store.nextSeq(id) > 0 || this.store.context(id)) return false;
+		if (this.store.nextSeq(id) > 0 || this.store.context(id) || this.inbox.has(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
 		if (this.scheduler?.list(id).length) return false;
@@ -2091,7 +2092,8 @@ export class SessionManager {
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		const hops = input[peerHopsKey];
+		const delivery = input[peerDeliveryKey];
+		const hops = delivery?.hops;
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
 			request: question,
@@ -2114,14 +2116,15 @@ export class SessionManager {
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
 			if (mode === "steer") {
-				input.onAccepted?.();
+				if (delivery && input.onAccepted) this.batches.watchSteer(message, input.onAccepted);
+				else input.onAccepted?.();
 				live.agent.steer(message);
 				const queuedAs = this.queueMode(live, mode);
 				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
 			const notice = questionNotices.get(message);
-			if (hops !== undefined && !notice && this.batches.merge(id, live, message, input.text, input.onAccepted)) {
+			if (delivery && !notice && this.batches.merge(id, live, message, input.text, input.onAccepted)) {
 				return { accepted: mode, ...(live.deferred?.length ? { deferred: true } : {}) };
 			}
 			if (live.deferred?.length) {
@@ -2131,14 +2134,14 @@ export class SessionManager {
 					text: input.text,
 					message,
 					origin,
-					...(input.onAccepted ? { onStart: input.onAccepted } : {}),
+					...(!delivery && input.onAccepted ? { onStart: input.onAccepted } : {}),
 					...(reqKey ? { reqKey } : {}),
 				});
 				this.bus.publish(id, "message_queued", { mode, text: input.text, deferred: true });
 				if (origin === "user") this.batches.prioritize(id, live);
 				return { accepted: mode, deferred: true };
 			}
-			input.onAccepted?.();
+			if (!delivery) input.onAccepted?.();
 			if (notice) notice.queuedAs = "follow_up";
 			live.agent.followUp(message);
 			this.bus.publish(id, "message_queued", { mode, text: input.text });
@@ -2295,6 +2298,7 @@ export class SessionManager {
 				this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
 			}
 			this.bus.publish(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
+			if (removed?.kind === "compact") this.batches.commandRemoved(id, live);
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
@@ -3844,6 +3848,7 @@ export class SessionManager {
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
+				hasGroup: (handle) => !!this.peers.localGroup(handle),
 				network: (request) => {
 					if (!this.ext) throw new Error("Peer network is unavailable");
 					return this.ext.networkPeer(this.peers.outbound(sessionId, request));
@@ -4376,6 +4381,7 @@ export class SessionManager {
 				return;
 			case "message_start":
 				// Both pi and ACP emit this synchronously before consuming the user content.
+				this.batches.start(sessionId, event.message);
 				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
 				if (event.message.role === "assistant") live.streamOffsets = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.

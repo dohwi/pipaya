@@ -1,3 +1,5 @@
+import { isLocalGroupTag } from "./shared/peer-handles.ts";
+
 // Codename handles for sessions (`@name`): language-neutral lineage codes like A1, B1, A2, AA1.
 // Independent sessions take the next free letter prefix (`A1`, `B1`, `C1`, ...); sessions spawned or forked from
 // another session stay in the parent's prefix (`A2`, `A3`, ...).
@@ -65,8 +67,7 @@ export const nameKey = (name: string): string => name.toLowerCase();
 /** Whether two written names mean the same session (case-insensitive). */
 export const sameName = (a: string, b: string): boolean => nameKey(a) === nameKey(b);
 
-/** What a group is called in a message: its name with whitespace turned into "-" so the tag stays one token. */
-export const groupHandle = (name: string): string => name.trim().replace(/\s+/g, "-");
+export { groupHandle } from "./shared/peer-handles.ts";
 
 /**
  * The member a `@name` token starts with (case-insensitive): the longest known name, not cut out of
@@ -80,7 +81,7 @@ export function memberAt(token: string, names: readonly string[]): string | null
 		const written = n.toLowerCase();
 		if (!written || !low.startsWith(written) || written.length <= bestLen) continue;
 		// A qualified @server/name must not resolve to a local prefix.
-		if (!written.includes("/") && /^[\p{L}\p{N}_.-]+\//u.test(low)) continue;
+		if (!written.includes("/") && (isLocalGroupTag(low) || /^[\p{L}\p{N}_.-]+\//u.test(low))) continue;
 		if (/[a-z0-9_-]$/.test(written) && /^[a-z0-9_-]/.test(low.slice(written.length))) continue;
 		best = n;
 		bestLen = written.length;

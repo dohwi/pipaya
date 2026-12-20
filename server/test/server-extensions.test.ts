@@ -121,6 +121,23 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(await run({ action: "send", server: "other", to: "dev/A1", message: "hi" })).toContain("conflicting");
 		expect(await run({ action: "delete", server: "dev", name: sender })).toContain("unsupported");
 		expect((await inbound({ action: "list" })).json.result).toBe(`@${sender} · idle`);
+		const member = await newSession();
+		const group = await api("POST", "/groups", { name: "Lab Team/T", layout: {
+			type: "split", dir: "row", ratio: 0.5, a: { type: "pane", sessionId: id }, b: { type: "pane", sessionId: member },
+		} });
+		expect(group.json.name).toBe("Lab Team/T");
+		expect(app.sessions.peers.hints(id, "@lab-team/T").join("")).toContain("Ambiguous");
+		expect(app.sessions.peers.hints(id, "@GROUP:Lab-Team/T").join("")).toContain("Group @group:Lab-Team/T");
+		expect(await run({ action: "send", to: "@lab-Team/t", message: "ambiguous" })).toContain("Ambiguous");
+		expect(await run({ action: "read", name: "Lab-Team/T" })).toContain("Ambiguous");
+		expect(await run({ action: "send", to: "@group:Lab-Team/T", server: "Lab-Team", message: "conflict" })).toContain("local send only");
+		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, name: "T", message: "remote" });
+		expect(JSON.parse(await run({ action: "read", server: "Lab-Team", name: "T" }))).toEqual({ action: "read", server: "Lab-Team", sender, name: "T", count: 10 });
+		expect(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" })).toContain("local only");
+		expect(await messages(member)).toHaveLength(0);
+		expect(await run({ action: "send", to: "@group:lab-team/T", message: "online-local" })).toContain("Sent to group");
+		await untilIdle(member);
+		expect(JSON.stringify(await messages(member))).toContain("online-local");
 		for (const invalid of [{ action: "servers" }, { action: "delete" }, { action: "read", name: "elsewhere/B1" }, { action: "read", name: sender, count: -1 }, { action: "send", name: sender, message: "x", sender: "bad\nname" }, { action: "create", message: "x".repeat(8001) }]) {
 			expect((await inbound(invalid)).status).toBe(409);
 		}
@@ -133,6 +150,13 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		for (let i = 0; i < 8; i++) expect((await inbound({ action: "send", name: "missing", message: "x" })).status).toBe(404);
 		expect((await inbound({ action: "create", message: "over limit" })).status).toBe(409);
 		expect((await api("POST", "/server-extensions/bridge/methods/release")).json.result).toBe(true);
+		expect(await run({ action: "send", to: "Lab-Team/T", message: "ambiguous-offline" })).toContain("Ambiguous");
+		expect(await run({ action: "send", server: "Lab-Team", to: "T", message: "no-fallback" })).toContain("unavailable");
+		expect(await run({ action: "send", to: "group:Lab-Team/T", message: "offline-local" })).toContain("Sent to group");
+		await untilIdle(member);
+		const local = JSON.stringify(await messages(member));
+		expect(local).toContain("offline-local");
+		expect(local).not.toMatch(/no-fallback|ambiguous-offline/);
 		expect(await run({ action: "servers" })).toContain("unavailable");
 		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(true);
 		expect(await run({ action: "servers" })).toBe("duplicate");
