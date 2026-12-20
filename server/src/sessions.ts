@@ -3845,7 +3845,10 @@ export class SessionManager {
 			},
 		};
 		if (q) {
-			ctx.ask = (toolCallId, req, signal) => askQuestion(q, sessionId, toolCallId, req, signal);
+			ctx.ask = async (toolCallId, req, signal) => {
+				if (req.adminHandoff && this.live.get(sessionId)?.unattended) throw new Error("Admin handoff unavailable in unattended runs");
+				return askQuestion(q, sessionId, toolCallId, req, signal);
+			};
 		}
 		ctx.canSeeImages = () => {
 			const liveModel = this.live.get(sessionId)?.agent.state.model;

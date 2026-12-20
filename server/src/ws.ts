@@ -199,7 +199,7 @@ export async function registerWebSocket(
 			abort: async (m) => ({ aborted: await deps.sessions.abortAndWait(parse(Abort, m).sessionId) }),
 			answer: (m) => {
 				const a = parse(Answer, m);
-				const r = deps.questions.answer(a.sessionId, a.toolCallId, { answer: a.answer });
+				const r = deps.questions.answer(a.sessionId, a.toolCallId, { answer: a.answer }, "client");
 				if (r === "not_found") throw new HttpError(404, "not_found", "pending question not found");
 				if (r === "invalid") throw new HttpError(400, "invalid_request", "the answer is empty or not one of the options");
 				return { ok: true };

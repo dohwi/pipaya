@@ -399,7 +399,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req) => {
 			const { id, toolCallId } = req.params;
 			sessions.get(id);
-			const r = questions.answer(id, toolCallId, req.body);
+			const r = questions.answer(id, toolCallId, req.body, "client");
 			if (r === "not_found") throw notFound("pending question");
 			if (r === "invalid") throw badRequest("the answer is empty or not one of the options");
 			return { ok: true };
