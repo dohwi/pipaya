@@ -3,7 +3,9 @@
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Spinner from "../ui/Spinner.svelte";
-	import { onDestroy, tick, untrack } from "svelte";
+	import DOMPurify from "dompurify";
+	import { highlightCode, languageFromPath, onHighlightReady, splitHighlightedLines } from "../../lib/code-highlight";
+	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { errorText } from "../../lib/api";
@@ -102,6 +104,17 @@
 		return () => disposeAudioPlayer(player);
 	});
 
+	let grammarVersion = $state(0);
+	onMount(() => onHighlightReady(() => grammarVersion++));
+	const highlighted = $derived.by(() => {
+		if (!text || !open || (kind === "markdown" && !targetLine) || (kind === "html" && !source)) return null;
+		void grammarVersion;
+		const html = highlightCode(text.replace(/\r\n?/g, "\n"), languageFromPath(open.file.name));
+		if (!html || html === "wait") return null;
+		return DOMPurify.sanitize(html, { ALLOWED_TAGS: ["span"], ALLOWED_ATTR: ["class"], FORCE_BODY: true });
+	});
+	const coloredLines = $derived(highlighted ? splitHighlightedLines(highlighted) : null);
+
 	const MAX_NUMBERED_LINES = 2000;
 	const LINE_WINDOW_PAD = 300;
 	const kind = $derived(open ? previewKind(open.file.name, open.file.mimeType) : "other");
@@ -109,7 +122,7 @@
 	const targetEnd = $derived(targetLine ? Math.max(targetLine, open?.file.endLine ?? targetLine) : null);
 	const lineView = $derived.by(() => {
 		if (text === null || targetLine === null || !(kind === "text" || kind === "other" || kind === "markdown" || (kind === "html" && source))) return null;
-		const all = text.split(/\r?\n/);
+		const all = text.split(/\r\n?|\n/);
 		const total = all.length;
 		if (total <= MAX_NUMBERED_LINES) return { start: 1, total, rows: all };
 		const start = Math.max(1, targetLine - LINE_WINDOW_PAD);
@@ -427,9 +440,10 @@
 					{#each lineView.rows as ln, idx}
 						{@const n = lineView.start + idx}
 						{@const isHl = targetLine !== null && targetEnd !== null && n >= targetLine && n <= targetEnd}
+						{@const colored = ln && coloredLines?.[n - 1]}
 						<div class="line" data-ln={n} class:hl={isHl} aria-current={isHl ? "location" : undefined}>
 							<span class="lno" aria-hidden="true">{n}</span>
-							<span class="ltxt">{ln || " "}</span>
+							<span class="ltxt">{#if colored}{@html colored}{:else}{ln || " "}{/if}</span>
 						</div>
 					{/each}
 					{#if endLineNum < lineView.total}
@@ -452,7 +466,7 @@
 				</div>
 				{#if truncated || table.more}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else if text !== null}
-				<pre>{text}</pre>
+				<pre>{#if highlighted}{@html highlighted}{:else}{text}{/if}</pre>
 				{#if truncated}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else}
 				<div class="unsupported">

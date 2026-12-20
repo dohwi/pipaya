@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { MAX_HIGHLIGHT_CHARS, highlightCode, languageOf, onHighlightReady, preloadLanguage } from "../src/lib/code-highlight";
+import { MAX_HIGHLIGHT_CHARS, highlightCode, languageFromPath, languageOf, onHighlightReady, preloadLanguage } from "../src/lib/code-highlight";
 
 /** Resolves on the next "a grammar finished loading" signal. */
 const ready = () => new Promise<void>((resolve) => { const off = onHighlightReady(() => { off(); resolve(); }); });
@@ -69,4 +69,17 @@ describe("highlightCode", () => {
 		preloadLanguage("go");
 		expect(highlightCode("package main", "golang")).toContain("hljs-keyword");
 	});
+});
+
+test("Windows script paths load batch and PowerShell grammars", async () => {
+	for (const [name, language, sample] of [
+		["Install.CMD", "dos", "@echo off"], ["run.bat", "dos", "echo %PATH%"],
+		["setup.ps1", "powershell", "$name = 'Ember'"], ["module.psm1", "powershell", "function Test {}"],
+		["data.psd1", "powershell", "@{ Key = 'value' }"],
+	] as const) {
+		const label = languageFromPath(name);
+		expect(label).toBe(language);
+		if (highlightCode(sample, label) === "wait") await ready();
+		expect(highlightCode(sample, label)).toContain("hljs-");
+	}
 });
