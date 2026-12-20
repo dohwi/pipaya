@@ -566,11 +566,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             note.write_text("a note")
             switch_default("seer", "seer-model")
             page.get_by_role("button", name="새 대화 또는 터미널").click()
-            page.get_by_role("menuitem").first.click()
-            expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
-            page.mouse.move(700, 400)
-            expect(composer()).to_be_empty()
+            # A fresh session must not paint its composer at the bottom while waiting for history.
+            pending = []
+            pattern = "**/sessions/*/messages?*"
+            box = page.locator('[data-part="composer.box"]')
+            def hold_history(route):
+                if route.request.method == "GET":
+                    pending.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, hold_history)
+            try:
+                with page.expect_request(lambda r: r.method == "GET" and "/messages?" in r.url):
+                    page.get_by_role("menuitem").first.click()
+                expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
+                page.mouse.move(700, 400)
+                expect(composer()).to_be_empty()
+                check_centered_input()
+                first_y = box.bounding_box()["y"]
+            finally:
+                for route in pending:
+                    route.continue_()
+                page.unroute(pattern, hold_history)
+            assert pending, "new transcript was not held"
+            page.wait_for_timeout(250)
             check_centered_input()
+            assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
             page.locator('input[type="file"]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")

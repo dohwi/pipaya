@@ -259,6 +259,8 @@ export class ChatState {
 		this.showLatestPrompt = false;
 		this.bottomRequest++;
 	}
+	/** The create response already identifies an empty chat, before its first snapshot arrives. */
+	awaitingFirstPrompt = $state(false);
 	/** True once the first load finished. */
 	ready = $state(false);
 	/** When the last load finished (ms). */
@@ -468,6 +470,7 @@ export class ChatState {
 	}
 
 	async load(options?: { firstPrompt?: boolean; readingDepth?: number }): Promise<void> {
+		this.awaitingFirstPrompt = !!options?.firstPrompt && !this.ready;
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
@@ -577,6 +580,7 @@ export class ChatState {
 			clearTimeout(deadline);
 			if (this.loading === ctl) this.loading = null;
 			if (token === this.token) {
+				this.awaitingFirstPrompt = false;
 				this.syncing = false;
 				if (!fetched && this.supersededBuffer.length > 0) {
 					for (const e of this.supersededBuffer.splice(0)) this.reduce(e);

@@ -75,8 +75,8 @@
 	/** A terminal pane: the server's shell instead of a conversation */
 	const term = $derived(app.terminal(id));
 	const isTerm = $derived(isTerminalId(id));
-	// An unloaded transcript is not an empty chat: leave its skeleton, held messages or error in place.
-	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat?.ready && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
+	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
+	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
