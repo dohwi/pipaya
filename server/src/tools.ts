@@ -95,7 +95,7 @@ export interface ToolContext {
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
-	peerEnabled?(): boolean;
+	peerToolAvailable?(): boolean;
 	/** Other sessions of this server (`peer`). */
 	peers?: {
 		hasGroup(handle: string): boolean;
@@ -2067,12 +2067,12 @@ function batchDetails(each: unknown[]): Record<string, unknown> {
 
 const MODEL_HINT = "Pick a fast, cheap model for searches, summaries and simple checks, a strong one for root-cause analysis or design judgement. Omit `model` to use the role's own model, else this session's.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
-export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerEnabled = true): { tool: string; param: string } | null {
+export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerToolAvailable = true): { tool: string; param: string } | null {
 	if (!p || p.policy === "defined") return null;
 	if (p.policy === "allowlist") return { tool: ` ${MODEL_HINT}`, param: `provider/model, one of: ${p.models.join(", ")}` };
 	return {
 		tool: ` ${MODEL_HINT}`,
-		param: peerEnabled
+		param: peerToolAvailable
 			? 'provider/model of any configured model; call peer(action="list_models") to see available models'
 			: "provider/model of any configured model",
 	};
@@ -2083,7 +2083,7 @@ const delegateTool: ToolDef = {
 	description: "Run a one-off subagent and return its answer.",
 	create(_cwd, _roots, ctx) {
 		const free = ctx?.delegateRoles?.() === "any";
-		const models = delegateModelText(ctx?.delegateModels?.(), ctx?.peerEnabled?.() ?? true);
+		const models = delegateModelText(ctx?.delegateModels?.(), ctx?.peerToolAvailable?.() ?? true);
 		return defineTool({
 			name: DELEGATE_TOOL,
 			label: "Delegate to a subagent",

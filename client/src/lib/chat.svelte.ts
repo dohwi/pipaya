@@ -119,7 +119,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 	const switched = m.pipayaAccountSwitch;
 	// Blocks the server or an extension adds (`<pipaya-…>`: attached files, hints for the model, notes) are not message text.
 	const shown = Array.isArray(m.content)
-		? m.content.filter((c) => {
+		? m.content.filter((c, index) => {
 				if (c?.type !== "text") return true;
 				const s = String(c.text ?? "");
 				if (s.startsWith("<pipaya-files>")) {
@@ -133,7 +133,6 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 					goal = true; // a turn the goal started by itself: labelled "목표" on the message
 					return false;
 				}
-				if (s.startsWith("<pipaya-switch>")) return true; // ordinary user text, never control data
 				if (s.startsWith("<pipaya-schedule>")) {
 					scheduled = true; // sent by a scheduled task: labelled "예약" on the message
 					return false;
@@ -150,7 +149,7 @@ function userFields(m: Extract<AgentMessage, { role: "user" }>): { text: string;
 					if (hit && !skills.includes(hit[1]!)) skills.push(hit[1]!);
 					return false;
 				}
-				return !s.startsWith("<pipaya-");
+				return index === 0 || !s.startsWith("<pipaya-") || s.startsWith("<pipaya-switch>");
 			})
 		: m.content;
 	return { text: textOf(shown), images, files, ...(skills.length ? { skills } : {}), ...(note ? { note } : {}), ...(scheduled ? { scheduled: true as const } : {}), ...(goal ? { goal: true as const } : {}), ...(switched ? { switched } : {}) };
@@ -1259,6 +1258,8 @@ export class ChatState {
 						const full = userFields(m);
 						if (full.note) Object.assign(opt, { text: full.text, note: full.note });
 						if (full.skills?.length) opt.skills = full.skills;
+						// Only the confirmed upload has a workspace path for preview and download.
+						if (full.files.length) opt.files = full.files;
 					} else {
 						const incoming: UserItem = { kind: "user", key: `m${seq}`, seq, ts: m.timestamp ?? e.ts, fresh: true, ...userFields(m) };
 						const pending = this.optimistic[0];

@@ -200,7 +200,6 @@ async function windows() {
 			if (fail) throw new Error("IPC failed");
 		} } } : {}),
 	});
-	host.addEventListener("pipaya:flush-drafts", () => { flushes++; });
 	define("window", host);
 	define("location", url);
 	define("document", Object.assign(new EventTarget(), { hidden: false, referrer: "", documentElement: {} }));
@@ -209,6 +208,9 @@ async function windows() {
 	define("matchMedia", (q: string) => ({ matches: phone && q.includes("600px"), addEventListener() {} }));
 	const { routeWindow, graphFragment, inWindow, watchWindows } = await import("../src/lib/session-windows.svelte");
 	const { previousLayout } = await import("../src/lib/window-layout");
+	const { registerDraftWriter } = await import("../src/lib/composer/draft-flush");
+	let canFlush = false;
+	registerDraftWriter(() => JSON.stringify(["a", "s"]), async () => { flushes++; await tick(); return canFlush; });
 	const route = { server: "a", session: "s" }, other = { server: "b", session: "s" };
 	const stop = watchWindows((server, session, action) => { routes.push([server, session, action]); return true; });
 	if (phone || mobile) {
@@ -224,8 +226,13 @@ async function windows() {
 		if (m.action === "prepare") remote.postMessage({ owner, action: "ack", requestId: m.requestId, ok: ready });
 		if (m.action === "ack" && m.requestId === "child") ack = m.ok;
 	};
+	assert(!await routeWindow("open", route));
+	assert.equal(opened.length + ipc.length, 0);
+	assert(!inWindow("a", "s"));
+	assert.equal(previousLayout().length, 0);
+	canFlush = true;
 	assert(await routeWindow("open", route));
-	assert.equal(flushes, 1);
+	assert.equal(flushes, 2);
 	remote.postMessage({ owner, action: "ready", route });
 	remote.postMessage({ owner: "other-tab", action: "ready", route: other });
 	for (let i = 0; !inWindow("a", "s") && i < 100; i++) await tick();
@@ -238,7 +245,7 @@ async function windows() {
 		remote.postMessage({ owner, action: "flush", route, requestId: "child" });
 		for (let i = 0; !ack && i < 100; i++) await tick();
 		assert(ack);
-		assert.equal(flushes, 2);
+		assert.equal(flushes, 3);
 		ack = false;
 		fail = true;
 		assert(!await routeWindow("dock", route));

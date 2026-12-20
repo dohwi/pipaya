@@ -1,15 +1,23 @@
+import { WEBM_PREFIX_BYTES, webmKind } from "@shared/webm";
 import { MAX_FILE_BYTES, previewKind } from "../files";
 import type { ModelInfo, UploadFile } from "../types";
 
 export const MAX_AUDIO_INPUT_BYTES = 32 * 1024 * 1024;
 export type MediaInputKind = NonNullable<UploadFile["media"]>;
 type MediaModel = Pick<ModelInfo, "audioInput" | "videoInput" | "mediaTarget">;
-type MediaFile = Pick<UploadFile, "name" | "mimeType" | "size">;
+type MediaFile = Pick<UploadFile, "name" | "mimeType" | "size" | "data">;
 export type MediaAttachment = { kind: MediaInputKind } | { fallback: "model" | "size" | "format" } | null;
 
 /** Match the upload route, not the wider set of formats the client can play in a preview. */
 function inputKind(file: MediaFile): MediaInputKind | null {
-	if (/\.webm$/i.test(file.name)) return /^audio\//i.test(file.mimeType) ? "audio" : "video";
+	if (/\.webm$/i.test(file.name)) {
+		// Browsers often label even audio-only WebM as video/webm. Decide before showing
+		// the original-audio vs requested-segments notice; never switch on the server.
+		try {
+			const prefix = atob(file.data.slice(0, WEBM_PREFIX_BYTES / 3 * 4));
+			return webmKind(Uint8Array.from(prefix, c => c.charCodeAt(0)));
+		} catch { return null; }
+	}
 	if (/\.(wav|mp3|m4a|ogg|oga|opus)$/i.test(file.name)) return "audio";
 	if (/\.(mp4|m4v|mov)$/i.test(file.name)) return "video";
 	return null;

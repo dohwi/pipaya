@@ -1,12 +1,24 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { draftReadable, flushDrafts } from "../src/lib/composer/draft-flush";
+import { deleteMemoryDraft, setMemoryDraft } from "../src/lib/composer/memory-drafts";
+import { loadAttachments, saveAttachments, useAttachmentStore } from "../src/lib/composer/saved-attachments";
 import { K } from "../src/lib/persist";
 import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, forgetDraft, loadDraft, MAX_AGE_MS, MAX_CHARS, MAX_DRAFTS, pruneDrafts, resetDraftCache, saveDraft } from "../src/lib/composer/saved-drafts";
 
 const store = new Map<string, string>();
+const blobs = new Map<string, unknown>();
+const file = { id: "f", name: "note.txt", data: "YWJj", size: 3, mimeType: "text/plain" };
 let writes = 0;
 
 beforeEach(() => {
 	store.clear();
+	blobs.clear();
+	useAttachmentStore({
+		get: async k => blobs.get(k) ?? null,
+		put: async (k, v) => { blobs.set(k, structuredClone(v)); },
+		delete: async k => { blobs.delete(k); },
+		entries: async () => [...blobs],
+	});
 	writes = 0;
 	(globalThis as any).localStorage = {
 		getItem: (k: string) => store.get(k) ?? null,
@@ -129,17 +141,106 @@ test("separate windows keep other sessions' pending models and reject stale comp
 });
 
 
-test("scope drafts by server, including new chat, without replicating ambiguous old text", () => {
-	const a = draftStorageKey("a", "same"), b = draftStorageKey("b", "same");
-	expect(draftStorageKey("a", null)).not.toBe(draftStorageKey("b", null));
-	saveDraft("same", "old", null);
-	claimLegacyDraft(a, "same", false);
-	expect(loadDraft(a)).toBeNull();
-	claimLegacyDraft(a, "same", true);
-	claimLegacyDraft(b, "same", true);
-	expect(loadDraft(a)?.text).toBe("old");
-	expect(loadDraft(b)).toBeNull();
-	expect(loadDraft("same")).toBeNull();
+const servers = (...ids: string[]) => store.set(K.servers, JSON.stringify(ids.map(id => ({ id }))));
+const claim = (server = "a", id = "s") => claimLegacyDraft(server, id, () => true);
+const key = draftStorageKey("a", "s");
+
+test("multi-server legacy drafts remain recoverable but never join new text or return after ACK", async () => {
+	servers("a", "b");
+	saveDraft("s", "old #file1", null);
+	await saveAttachments("s", [], [file]);
+	expect(await claim()).toBe(false);
+	saveDraft(key, "new", null);
+	servers("a");
+	expect(await claim()).toBe(false);
+	expect(freshDraft(key)?.attachments).toBeUndefined();
+	expect(consumeDraft(key, freshDraft(key)?.revision)).toBe(true);
+	expect(await claim()).toBe(false);
+	expect(freshDraft(key)).toBeNull();
+	expect(freshDraft("s")?.text).toBe("old #file1");
+	expect((await loadAttachments("s"))?.files[0]?.data).toBe(file.data);
+});
+
+test("a scoped draft already exists on first upgrade: archive legacy without merging or resurrecting", async () => {
+	servers("a");
+	saveDraft("s", "old", null);
+	await saveAttachments("s", [], [file]);
+	saveDraft(key, "new", null);
+	expect(await claim()).toBe(false);
+	expect(freshDraft(key)?.attachments).toBeUndefined();
+	forgetDraft(key);
+	expect(await claim()).toBe(false);
+	expect(freshDraft(key)).toBeNull();
+	expect(JSON.parse(store.get(K.drafts)!).s.text).toBe("old");
+	expect(blobs.has("s")).toBe(true);
+});
+
+test("a sole server claims text/reply, file-only or both once and keeps rollback data", async () => {
+	servers("a");
+	for (const [id, text, files] of [["", "new chat", false], ["s", "note", true], ["file", "", true]] as const) {
+		const scoped = draftStorageKey("a", id);
+		if (text) saveDraft(id, text, { text: "quoted" });
+		if (files) await saveAttachments(id, [], [file]);
+		expect(await claim("a", id)).toBe(true);
+		const saved = freshDraft(scoped)!;
+		expect(saved.text).toBe(text);
+		expect(saved.attachments).toBe(files ? "|,f" : undefined);
+		expect(await draftReadable(scoped, saved.revision, text, saved.reply, files ? "|,f" : "|")).toBe(true);
+		if (files) {
+			saveDraft(scoped, "edited", null, "|,f");
+			expect(freshDraft(scoped)?.legacyFiles).toBe(id);
+			saveDraft(scoped, "edited", null);
+			expect(freshDraft(scoped)?.legacyFiles).toBeUndefined();
+			expect(blobs.has(id)).toBe(true);
+		}
+		forgetDraft(scoped);
+		expect(await claim("a", id)).toBe(false);
+		expect(loadDraft(id)).toBeNull();
+	}
+	servers("b");
+	expect(await claim("b")).toBe(false);
+});
+
+test("a quota error or unreadable IDB never migrates just one half", async () => {
+	servers("a");
+	saveDraft("s", "old", null);
+	await saveAttachments("s", [], [file]);
+	const original = store.get(K.drafts);
+	const put = localStorage.setItem;
+	localStorage.setItem = (k, v) => { if (k === K.drafts) throw new Error("quota"); put(k, v); };
+	expect(await claim()).toBe(false);
+	expect(store.get(K.drafts)).toBe(original);
+	expect(loadDraft(key)).toBeNull();
+	localStorage.setItem = put;
+	useAttachmentStore({ get: async () => { throw new Error("read"); }, put: async () => {}, delete: async () => {}, entries: async () => [] });
+	expect(await claim()).toBe(false);
+	expect(store.get(K.drafts)).toBe(original);
+	expect(blobs.has("s")).toBe(true);
+});
+
+test("oversized and quota-failed writes retain the prior revision and prevent an inactive handoff", async () => {
+	const original = "x".repeat(MAX_CHARS);
+	expect(saveDraft(key, original, null)).toBe(true);
+	const rev = freshDraft(key)!.revision;
+	expect(saveDraft(key, original + "!", null)).toBe(false);
+	expect(await draftReadable(key, rev, original, null, "|")).toBe(true);
+	localStorage.setItem = () => { throw new Error("quota"); };
+	expect(saveDraft(key, "new", null)).toBe(false);
+	expect(consumeDraft(key, rev)).toBe(false);
+	expect(freshDraft(key)?.text).toBe(original);
+	setMemoryDraft(key, { text: "new", reply: null, attachments: [], files: [], revision: rev });
+	try { expect(await flushDrafts(key)).toBe(false); } finally { deleteMemoryDraft(key); }
+});
+
+test("handoff verifies the exact attachment signature and reply, not just a completed write", async () => {
+	saveDraft(key, "body", { text: "quote" }, "|,f");
+	const saved = freshDraft(key)!;
+	expect(await flushDrafts(key)).toBe(false);
+	await saveAttachments(key, [], [{ ...file, id: "old" }]);
+	expect(await flushDrafts(key)).toBe(false);
+	await saveAttachments(key, [], [file]);
+	expect(await draftReadable(key, saved.revision, "body", null, "|,f")).toBe(false);
+	expect(await flushDrafts(key)).toBe(true);
 });
 
 test("an ACK is scoped to a single revision, even when the text matches", () => {
@@ -165,4 +266,33 @@ test("attachment-only changes also receive a revision and a stale cached ack can
 	store.set(K.drafts, JSON.stringify({ [key]: { ...original, revision: "edited", attachments: "|,file2" } }));
 	expect(consumeDraft(key, original.revision)).toBe(false);
 	expect(loadDraft(key)?.attachments).toBe("|,file2");
+});
+
+
+test("legacy text aging before the attachment cannot resurrect the sent file, even without a restart", async () => {
+	servers("a");
+	const originalNow = Date.now;
+	const start = originalNow();
+	try {
+		Date.now = () => start;
+		saveDraft("s", "old #file1", null);
+		Date.now = () => start + 20_000;
+		await saveAttachments("s", [], [file]);
+		expect(await claim()).toBe(true);
+		expect(consumeDraft(key, freshDraft(key)?.revision)).toBe(true);
+		for (const delta of [10_000, 21_000]) {
+			Date.now = () => start + MAX_AGE_MS + delta;
+			expect(blobs.has("s")).toBe(true);
+			expect(await claim()).toBe(false);
+			expect(freshDraft(key)).toBeNull();
+		}
+	} finally { Date.now = originalNow; }
+});
+
+test("cancelling a restore before the read finishes leaves a single-server draft available", async () => {
+	servers("a");
+	saveDraft("s", "old", null);
+	expect(await claimLegacyDraft("a", "s", () => false)).toBe(false);
+	expect(await claim()).toBe(true);
+	expect(freshDraft(key)?.text).toBe("old");
 });

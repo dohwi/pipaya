@@ -252,7 +252,7 @@ describe("rare batched cache-safe tool-result pruning", () => {
 
 		const delNoPeer = buildTools(["delegate"], tmpdir(), [], {
 			delegateModels: () => ({ policy: "any", models: [] }),
-			peerEnabled: () => false,
+			peerToolAvailable: () => false,
 		})[0]!;
 		expect((delNoPeer.parameters as any).properties.model.description).not.toContain('peer(action="list_models")');
 	});

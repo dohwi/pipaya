@@ -14,6 +14,24 @@ export class VideoBudget {
 	constructor(readonly dataDir?: string) {}
 	private calls = MAX_CALLS;
 	private remaining = MAX_REPLAY_BYTES;
+	private readonly metadata = new Map<string, Awaited<ReturnType<typeof videoMetadata>>>();
+
+	// Metadata replies cannot carry diagnostics. Probe before sending a reference, not after
+	// the first billed model turn. Cache only the result for these exact verified bytes.
+	async inspect(ref: MediaRef, bytes: Buffer, signal?: AbortSignal) {
+		let result = this.metadata.get(ref.digest);
+		if (!result) {
+			try {
+				result = await videoMetadata(bytes, signal, this.dataDir);
+			} catch (error) {
+				if (signal?.aborted) throw error;
+				// Permanent input failure: retrying the same Responses payload cannot fix it.
+				throw new Error(`Invalid request: cannot read video #file${ref.n}. Check the file or attach it as a regular file.`);
+			}
+			this.metadata.set(ref.digest, result);
+		}
+		return result;
+	}
 
 	reserve() {
 		if (--this.calls < 0) throw new Error("Too many video calls. Try a shorter clip.");
@@ -56,7 +74,10 @@ class MediaRequest {
 						this.audio.set(ref.id, `data:${ref.mime};base64,${bytes.toString("base64")}`);
 					}
 					content.push({ type: "input_audio", audio_url: this.audio.get(ref.id) });
-				} else content.push({ type: "input_video_reference", execution: "client", video_id: ref.id });
+				} else {
+					if (!this.replay.length) await this.budget.inspect(ref, await mediaBytes(this.cwd, ref, this.signal), this.signal);
+					content.push({ type: "input_video_reference", execution: "client", video_id: ref.id });
+				}
 			}
 			input[input.indexOf(user)] = { ...user, content };
 		}
@@ -92,7 +113,7 @@ class MediaRequest {
 			if (ref) {
 				const bytes = await mediaBytes(this.cwd, ref, this.signal);
 				try {
-					output = read ? await videoSegment(bytes, item, this.signal, this.budget.dataDir) : await videoMetadata(bytes, this.signal, this.budget.dataDir);
+					output = read ? await videoSegment(bytes, item, this.signal, this.budget.dataDir) : await this.budget.inspect(ref, bytes, this.signal);
 				} catch (error) {
 					this.signal?.throwIfAborted();
 					output = error instanceof Error ? error.message : "Unable to read video.";

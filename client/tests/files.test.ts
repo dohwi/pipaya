@@ -197,7 +197,8 @@ test("preview scripts and sniff unknown plain text without rendering binary data
 	for (const ext of ["cmd", "BAT", "ps1", "psm1", "psd1", "bash"]) expect(previewKind(`Install.${ext}`)).toBe("text");
 	expect(await previewText(new Blob(["한글\r\n<script>"]), 100, true)).toBe("한글\r\n<script>");
 	expect(await previewText(new Blob([new Uint8Array([255, 254, 65, 0])]), 100, true)).toBe("A");
-	for (const bytes of [[0, 1], [255, 42], [80, 75, 3, 4]]) {
+	expect(await previewText(new Blob([]), 100, false)).toBe("");
+	for (const bytes of [[], [255, 254], [0, 1], [255, 42], [80, 75, 3, 4]]) {
 		expect(await previewText(new Blob([new Uint8Array(bytes)]), 100, true)).toBeNull();
 	}
 	const prefix = await previewText(new Blob(["한".repeat(100)]), 10, true);
