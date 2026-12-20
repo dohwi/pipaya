@@ -12,11 +12,12 @@ import { RETIRED_EXTENSIONS } from "./retired.ts";
 import { markExtensionImports } from "./loader.ts";
 import { ExtensionStore } from "./store.ts";
 import type {
-	ApiMethod, AskRequest, EventHandler, EventName, CommandResult, ExtensionAPI, ExtensionCaller, ExtensionCommand, ExtensionCommandFamily, ExtensionContext, MessageNote, ExtensionFactory, ExtensionFlag, ExtensionPanelEvent, ExtensionPanelNode, ExtensionGroups, ExtensionServerInfo, ExtensionModels, ExtensionTerminals, ExtensionSessions, ExtensionSessionData, ExtensionTool, PromptMode, RouteContext, RouteMethod, ServerEvent, ToolResult,
+	LocalPeer, PeerNetwork, PeerNetworkRequest, ApiMethod, AskRequest, EventHandler, EventName, CommandResult, ExtensionAPI, ExtensionCaller, ExtensionCommand, ExtensionCommandFamily, ExtensionContext, MessageNote, ExtensionFactory, ExtensionFlag, ExtensionPanelEvent, ExtensionPanelNode, ExtensionGroups, ExtensionServerInfo, ExtensionModels, ExtensionTerminals, ExtensionSessions, ExtensionSessionData, ExtensionTool, PromptMode, RouteContext, RouteMethod, ServerEvent, ToolResult,
 } from "./types.ts";
 
 /** What the host needs from the session layer (set after both exist, to avoid a construction cycle). */
 export interface SessionBridge {
+	localPeer?: LocalPeer;
 	cwd(sessionId: string): string | undefined;
 	send(sessionId: string, text: string, mode: PromptMode): Promise<unknown>;
 	abort(sessionId: string): boolean;
@@ -218,6 +219,8 @@ interface Loaded extends ExtensionInfo {
 	toolDefs: Map<string, ExtensionTool>;
 	commandDefs: Map<string, ExtensionCommand>;
 	familyDefs: Map<string, ExtensionCommandFamily>;
+	peerNetwork?: PeerNetwork;
+	localPeer?: LocalPeer;
 	methodDefs: Map<string, (params: unknown, ctx: ExtensionContext | null, caller: ExtensionCaller) => unknown>;
 	routeDefs: CompiledRoute[];
 	providerIds: Set<string>;
@@ -671,6 +674,12 @@ export class ExtensionHost {
 		}));
 	}
 
+	async networkPeer(request: PeerNetworkRequest): Promise<string> {
+		const ext = this.active().find((e) => e.peerNetwork);
+		if (!ext?.peerNetwork || !ext.localPeer) throw new Error("Peer network is unavailable");
+		return ext.peerNetwork(request, ext.localPeer);
+	}
+
 	private active(): Loaded[] {
 		return this.running;
 	}
@@ -799,6 +808,14 @@ export class ExtensionHost {
 				for (const other of this.loaded) if (other !== ext && other.familyDefs.has(prefix)) throw new Error(`command prefix "${prefix}" is already used by ${other.name}`);
 				ext.familyDefs.set(prefix, family);
 				ext.commandFamilies.push({ prefix, ...(family.label ? { label: family.label } : {}) });
+			},
+			localPeer: ext.localPeer = async (request: PeerNetworkRequest) => {
+				if (!ext.peerNetwork || !this.active().includes(ext) || !this.bridge?.localPeer) throw new Error("Peer network is inactive");
+				return this.bridge.localPeer(request);
+			},
+			registerPeerNetwork: (handler: PeerNetwork) => {
+				if (typeof handler !== "function" || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
+				ext.peerNetwork = handler;
 			},
 			registerMethod: (name, handler) => {
 				if (typeof name !== "string" || !METHOD_NAME.test(name)) throw new Error(`invalid method name "${name}"`);

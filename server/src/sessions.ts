@@ -3813,6 +3813,10 @@ export class SessionManager {
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
+				network: (request) => {
+					if (!this.ext) throw new Error("Peer network is unavailable");
+					return this.ext.networkPeer(this.peers.outbound(sessionId, request));
+				},
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
 				read: (from, count, detail) => this.peers.read(sessionId, from, count, detail),
 				list: () => this.peers.list(sessionId),

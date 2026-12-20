@@ -1,3 +1,4 @@
+import type { PeerNetworkRequest } from "./extensions/types.ts";
 import { conflict, notFound } from "./errors.ts";
 import { branchOf } from "./git-info.ts";
 import { workDirOf } from "./work-tree.ts";
@@ -130,7 +131,7 @@ export interface PeerHost {
 	/** Answer a waiting question; false when nothing matched or the answer is invalid. */
 	answer(id: string, toolCallId: string, a: QuestionAnswer): "ok" | "not_found" | "invalid";
 	/** A new session; `send` starts its first run. */
-	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string): Promise<SessionRecord>;
+	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string | null): Promise<SessionRecord>;
 	/** Close (stops its work) / resume / delete a session. */
 	update(id: string, patch: SessionPatch): void;
 	remove(id: string): void;
@@ -396,6 +397,60 @@ export class PeerService {
 
 	// ── tools ───────────────────────────────────────────────────────────────
 
+	private reserveSend(selfId: string): void {
+		const count = (this.sends.get(selfId) ?? 0) + 1;
+		if (count > MAX_SENDS_PER_RUN) throw conflict(`at most ${MAX_SENDS_PER_RUN} peer messages per run; stop and report to the user instead`);
+		this.sends.set(selfId, count);
+	}
+
+	outbound(selfId: string, request: Omit<PeerNetworkRequest, "sender">): PeerNetworkRequest {
+		const self = this.host.store.get(selfId);
+		if (!self?.name || self.closed) throw conflict("no active peer sender");
+		if (request.action === "send" || request.action === "create") this.reserveSend(selfId);
+		return { ...request, sender: self.name };
+	}
+
+	// Bound cross-run ping-pong, even across changing senders, sessions and extension reloads.
+	private inboundWrites: number[] = [];
+
+	/** Terminal dispatch only. The bridge authenticates the source server, not the remote agent. */
+	async localPeer(r: PeerNetworkRequest): Promise<string> {
+		if (typeof r?.server !== "string" || !/^[\p{L}\p{N}._ -]{1,100}$/u.test(r.server) || !r.server.trim()
+			|| typeof r.sender !== "string" || !SESSION_NAME_RE.test(r.sender)) throw conflict("invalid remote peer source");
+		if (r.action === "list") {
+			const rows = this.others("").map((peer) => `@${peer.name} · ${this.host.isRunning(peer.id) ? "working" : "idle"}`);
+			return rows.join("\n").slice(0, 24000) || "No open sessions.";
+		}
+		if (r.action !== "send" && r.action !== "read" && r.action !== "create") throw conflict("unsupported inbound peer action");
+		if (r.action !== "create" && (typeof r.name !== "string" || !SESSION_NAME_RE.test(r.name))) throw conflict("invalid remote peer target");
+		if (r.action === "read") {
+			const count = r.count ?? 10;
+			if (!Number.isInteger(count) || count < 1 || count > 40) throw conflict("invalid remote peer count");
+			return this.read("", r.name!, count, false, true);
+		}
+		if (typeof r.message !== "string" || !r.message.trim() || r.message.length > 8000) throw conflict("invalid remote peer message");
+		const now = Date.now();
+		this.inboundWrites = this.inboundWrites.filter((at) => now - at < 60000);
+		if (this.inboundWrites.length >= MAX_SENDS_PER_RUN) throw conflict("remote peer message limit reached; stop and report to the user");
+		this.inboundWrites.push(now);
+		const sender = `@${r.server}/${r.sender}`;
+		const body = `[from ${sender}, another session via peer network; answer with peer(action=send) to ${sender} only if a reply is needed]\n${r.message}`;
+		if (r.action === "send") {
+			const target = this.find("", r.name!);
+			await this.host.deliver(target.id, body, "auto");
+			return `Sent to @${target.name}.`;
+		}
+		// Remote creates have no local parent, watches, working directory or model overrides.
+		const created = await this.host.create({}, null);
+		try {
+			await this.host.deliver(created.id, body, "prompt");
+		} catch (e) {
+			this.host.remove(created.id);
+			throw e;
+		}
+		return `Created @${created.name}.`;
+	}
+
 	/** `peer(action=send)`: to one session by name, or to every other session of a group by its handle. */
 	async send(selfId: string, to: string, message: string, opts: { mode?: "steer" | "follow_up"; notify?: boolean } = {}): Promise<string> {
 		const name = to.replace(/^@/, "");
@@ -404,9 +459,7 @@ export class PeerService {
 		const group = isSession ? undefined : this.host.groups().find((g) => groupHandle(g.name).toLowerCase() === name.toLowerCase());
 		const targets = group ? all.filter((p) => group.sessionIds.includes(p.id)) : [this.find(selfId, name)];
 		if (group && !targets.length) throw notFound(`active sessions in group @${name} other than yourself`);
-		const count = (this.sends.get(selfId) ?? 0) + 1;
-		if (count > MAX_SENDS_PER_RUN) throw conflict(`at most ${MAX_SENDS_PER_RUN} peer messages per run; stop and report to the user instead`);
-		this.sends.set(selfId, count);
+		this.reserveSend(selfId);
 		const self = this.host.store.get(selfId)?.name;
 		const body = peerMessage(self, message);
 		const done = await Promise.all(targets.map(async (t) => {
@@ -480,9 +533,7 @@ export class PeerService {
 	async create(selfId: string, input: PeerCreateInput): Promise<string> {
 		const notify = input.notify ?? true;
 		const { r, ownName } = await this.withCreateLock(selfId, async () => {
-			const count = (this.sends.get(selfId) ?? 0) + 1;
-			if (count > MAX_SENDS_PER_RUN) throw conflict(`at most ${MAX_SENDS_PER_RUN} peer messages per run; stop and report to the user instead`);
-			this.sends.set(selfId, count);
+			this.reserveSend(selfId);
 			const own = this.host.store.get(selfId);
 			const created = await this.host.create({ title: input.title, cwd: input.cwd ?? (own ? workDirOf(own) : undefined), provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel }, selfId);
 			if (input.purpose) this.host.update(created.id, { purpose: input.purpose.slice(0, 200) });
@@ -582,16 +633,16 @@ export class PeerService {
 	}
 
 	/** `peer(action=read)`: the latest messages of another session, text only. */
-	read(selfId: string, from: string, count: number, detail = false): string {
+	read(selfId: string, from: string, count: number, detail = false, remote = false): string {
 		const peer = this.find(selfId, from.replace(/^@/, ""));
 		const rows = this.host.store.lastMessages(peer.id, Math.min(40, Math.max(1, count)));
-		const waiting = this.host.questions(peer.id);
+		const waiting = remote ? [] : this.host.questions(peer.id);
 		const status = [
 			this.host.isRunning(peer.id) ? `@${peer.name} is still working.` : "",
 			waiting.length ? `@${peer.name} waits for an answer (peer(action=answer)): ${waiting.map((q) => oneLine(q.question, 200)).join(" / ")}` : "",
 		].filter(Boolean).join("\n");
 		if (!rows.length) return `${status ? `${status}\n` : ""}@${peer.name} has no messages yet.`;
-		const lines = rows.map(({ message: m }) => {
+		const lines = rows.filter(({ message }) => !remote || message.role === "assistant" || message.role === "user").map(({ message: m }) => {
 			const parts = (Array.isArray(m.content) ? m.content : []) as { type: string; text?: string; name?: string; arguments?: unknown }[];
 			const body = parts.map((c) => {
 				if (c.type === "text") return c.text?.startsWith(HINT_OPEN) ? "" : c.text;

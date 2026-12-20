@@ -79,6 +79,56 @@ afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
+test("one extension can bridge peer requests; inbound dispatch is local and bounded", async () => {
+	const sync = join(extDir, "bridge.js");
+	const other = join(extDir, "other.js");
+	writeFileSync(other, `export default pi => pi.registerMethod("access", async () => {
+		try { pi.registerPeerNetwork(async () => "duplicate"); return true; } catch {}
+		try { await pi.localPeer({action: "list", server: "dev", sender: "Remote"}); return true; } catch { return false; }
+	})`);
+	writeFileSync(sync, `export default pi => {
+		pi.registerPeerNetwork(async (request, local) => {
+			if (local !== pi.localPeer) throw Error("wrong dispatcher");
+			return JSON.stringify(request);
+		});
+		pi.registerMethod("incoming", p => pi.localPeer(p));
+	}`);
+	const inbound = (request: object) => api("POST", "/server-extensions/bridge/methods/incoming", { server: "맥북", sender: "Remote", ...request });
+	const id = await newSession();
+	const sender = (await api("GET", `/sessions/${id}`)).json.name;
+	const run = async (args: object) => {
+		await api("POST", `/sessions/${id}/messages`, { text: `!peer ${JSON.stringify(args)}` });
+		await untilIdle(id);
+		return (await messages(id)).findLast((m) => m.role === "toolResult").content[0].text;
+	};
+	try {
+		await api("POST", "/server-extensions/reload");
+		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(false);
+		expect(JSON.parse(await run({ action: "servers" }))).toEqual({ action: "servers", server: "", sender });
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, name: "A1", message: "hi" });
+		expect(JSON.parse(await run({ action: "read", name: "@dev/B1", count: 3 }))).toEqual({ action: "read", server: "dev", sender, name: "B1", count: 3 });
+		expect(await run({ action: "send", server: "other", to: "dev/A1", message: "hi" })).toContain("conflicting");
+		expect(await run({ action: "delete", server: "dev", name: sender })).toContain("unsupported");
+		expect((await inbound({ action: "list" })).json.result).toBe(`@${sender} · idle`);
+		for (const invalid of [{ action: "servers" }, { action: "delete" }, { action: "read", name: "elsewhere/B1" }, { action: "read", name: sender, count: -1 }, { action: "send", name: sender, message: "x", sender: "bad\nname" }, { action: "create", message: "x".repeat(8001) }]) {
+			expect((await inbound(invalid)).status).toBe(409);
+		}
+		expect((await inbound({ action: "send", name: sender, message: "remote hello" })).status).toBe(200);
+		await untilIdle(id);
+		expect((await inbound({ action: "read", name: sender })).json.result).toContain("remote hello");
+		expect(JSON.stringify(await messages(id))).toContain("[from @맥북/Remote, another session via peer network;");
+		const created = (await inbound({ action: "create", message: "new remote task", cwd: "not-a-local-directory" })).json.result;
+		expect(created).toContain("Created @");
+		for (let i = 0; i < 8; i++) expect((await inbound({ action: "send", name: "missing", message: "x" })).status).toBe(404);
+		expect((await inbound({ action: "create", message: "over limit" })).status).toBe(409);
+	} finally {
+		rmSync(sync);
+		rmSync(other);
+		await api("POST", "/server-extensions/reload");
+	}
+	expect(await run({ action: "servers" })).toContain("unavailable");
+});
+
 describe("server extension reload", () => {
 	const folder = () => join(dir, "extensions", "multi");
 	const value = async () => (await api("POST", "/server-extensions/multi/methods/value")).json.result;
