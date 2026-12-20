@@ -84,6 +84,7 @@ export class ServerLink {
 	readonly api: Api;
 	net = $state<NetState>("connecting");
 	netError = $state("");
+	itemIconsTick = $state(0);
 	/** What the server said about its version on connect (`/health`), or null before that. */
 	versions = $state<ServerVersions | null>(null);
 	/** True once the lists below were read at least once. */
@@ -512,6 +513,11 @@ export class ServerLink {
 		if (e.type === "run_started" || e.type === "run_finished" || e.type.startsWith("question_") ||
 			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
 			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;
+		if (e.type === "extension_event" && e.data?.extension === "server-sync" && e.data.type === "synced") {
+			const keys: unknown = e.data.data?.keys;
+			if (Array.isArray(keys) && keys.some((key) => typeof key === "string" &&
+				/^(?:restore:)?asset:(?:icons|skills|subagents)\/.+\.png$/.test(key))) this.itemIconsTick++;
+		}
 		this.hooks.event(this, e);
 	}
 
@@ -634,6 +640,8 @@ export class ServerLink {
 						return;
 					}
 					void this.catchUp();
+					// A warm reconnect can skip the offline state and miss ephemeral sync events.
+					this.itemIconsTick++;
 					this.hooks.ready(this, true);
 				},
 				onError: () => {
