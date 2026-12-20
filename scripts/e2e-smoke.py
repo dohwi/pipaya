@@ -922,6 +922,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 chat = popup.value
                 expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
                 expect(card.locator(".separate")).to_be_visible()
+                # An online window with a failed transcript must offer retry, not wait forever or send blind.
+                transcript = f"**/sessions/{sid}/messages?*"
+                chat.route(transcript, lambda r: r.fulfill(status=503, json={"error": "synthetic transcript error"}))
+                chat.reload()
+                retry = chat.get_by_role("button", name="다시 시도", exact=True)
+                expect(retry).to_be_visible()
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_have_count(0)
+                chat.unroute(transcript)
+                retry.click()
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                expect(active).to_have_attribute("data-tab", original)
                 box = chat.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
                 box.fill("from separate window")
                 box.press("Enter")

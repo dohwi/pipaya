@@ -114,15 +114,18 @@ describe("notice navigation & actionable feedback", () => {
 		expect(src).toContain('label: t("대화로 이동")');
 	});
 
-	test("App.svelte mounts SessionQuickModal after management modals and before lightbox/preview/goal dialogs", async () => {
-		const src = await Bun.file("src/App.svelte").text();
+	test("ConversationDialogs mounts SessionQuickModal after management modals and before lightbox/preview/goal dialogs", async () => {
+		const src = await Bun.file("src/components/shell/ConversationDialogs.svelte").text();
 		const templatesPos = src.indexOf("{#if app.templatesDialog");
-		expect(src).toContain('chatPeek: () => import("./components/shell/SessionQuickModal.svelte")');
+		expect(src).toContain('chatPeek: () => import("./SessionQuickModal.svelte")');
 		const peekPos = src.indexOf("<Lazy load={load.chatPeek}");
 		const viewerPos = src.indexOf("{#if app.viewer");
 		expect(templatesPos).toBeGreaterThan(-1);
 		expect(peekPos).toBeGreaterThan(templatesPos);
 		expect(viewerPos).toBeGreaterThan(peekPos);
-		expect(src).toContain("app.dismissOverlaysForNavigation()");
+		for (const file of ["src/App.svelte", "src/components/shell/SessionWindow.svelte"]) {
+			expect(await Bun.file(file).text()).toContain("<ConversationDialogs />");
+		}
+		expect(await Bun.file("src/App.svelte").text()).toContain("app.dismissOverlaysForNavigation()");
 	});
 });

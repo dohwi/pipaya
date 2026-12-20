@@ -94,7 +94,7 @@ export function openMentionMenu(
 			const anchorGroup = anchorId ? app.groupOf(anchorId) : undefined;
 			const targetGroup = app.groupOf(target.id);
 			const alreadyTogether = !!anchorGroup && anchorGroup.id === targetGroup?.id;
-			if (!viewport.narrow && anchorId && anchorId !== target.id && anchorSession && !anchorSession.scheduled && !targetSession?.scheduled && !alreadyTogether) {
+			if (!app.conversation && !viewport.narrow && anchorId && anchorId !== target.id && anchorSession && !anchorSession.scheduled && !targetSession?.scheduled && !alreadyTogether) {
 				items.push({
 					icon: "columns",
 					label: t("옆에 분할해서 열기"),

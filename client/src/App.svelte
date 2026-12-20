@@ -35,15 +35,12 @@
 	import { navChain } from "./lib/nav-focus";
 	import Header from "./components/shell/Header.svelte";
 	import Pane from "./components/shell/Pane.svelte";
-	import MentionHoverCard from "./components/chat/MentionHoverCard.svelte";
 	import GroupView from "./components/shell/GroupView.svelte";
 	import TabBar from "./components/shell/TabBar.svelte";
-	import Palette from "./components/shell/Palette.svelte";
 	import NoServer from "./components/shell/NoServer.svelte";
+	import ConversationDialogs from "./components/shell/ConversationDialogs.svelte";
 	import Toasts from "./components/shell/Toasts.svelte";
 	import LimitWatch from "./components/limits/LimitWatch.svelte";
-	import RowMenu from "./components/ui/RowMenu.svelte";
-	import { registerContextMenu } from "./lib/context-menu";
 	import Lazy, { preload } from "./components/ui/Lazy.svelte";
 	import UpdateBanner from "./components/shell/UpdateBanner.svelte";
 	import VersionNotice from "./components/shell/VersionNotice.svelte";
@@ -57,7 +54,6 @@
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
-	import RewindDialog from "./components/chat/RewindDialog.svelte";
 	import { guardWindowClose } from "./lib/window-close";
 	import { createAttention } from "./lib/attention";
 	import { summarize } from "./lib/activity";
@@ -87,25 +83,13 @@
 	// Dialogs and settings panels load on first open, keeping them (and ModelConnections, Extensions, Backup…) out of the start-up chunk.
 	const load = {
 		settings: () => import("./components/settings/Settings.svelte"),
-		skills: () => import("./components/agent/SkillsDialog.svelte"),
-		templates: () => import("./components/agent/TemplatesDialog.svelte"),
-		commands: () => import("./components/agent/CommandFamiliesDialog.svelte"),
-		mcp: () => import("./components/agent/McpDialog.svelte"),
-		schedules: () => import("./components/agent/SchedulesDialog.svelte"),
 		tabOverview: () => import("./components/shell/TabOverview.svelte"),
 		graph: () => import("./components/graph/GraphView.svelte"),
-		subagents: () => import("./components/agent/SubagentsDialog.svelte"),
-		lightbox: () => import("./components/chat/Lightbox.svelte"),
-		queue: () => import("./components/chat/QueueModal.svelte"),
-		sessionSettings: () => import("./components/agent/SessionSettingsDialog.svelte"),
-		goal: () => import("./components/agent/GoalDialog.svelte"),
-		filePreview: () => import("./components/chat/FilePreview.svelte"),
 		workspaceFile: () => import("./components/workspace/WorkspaceFilePane.svelte"),
 		dirPicker: () => import("./components/server/DirPicker.svelte"),
 		serverForm: () => import("./components/server/ServerForm.svelte"),
 		linkCard: () => import("./components/chat/LinkCard.svelte"),
 		sessions: () => import("./components/agent/SessionsDialog.svelte"),
-		chatPeek: () => import("./components/shell/SessionQuickModal.svelte"),
 	};
 
 	// "작업 완료" on what is on screen is read as soon as the user comes back to the window or clicks on it (blank space included).
@@ -156,12 +140,16 @@
 		document.addEventListener("visibilitychange", restoreWindows);
 		return () => document.removeEventListener("visibilitychange", restoreWindows);
 	});
-	onMount(() => listenForGraph((server, session) => {
-		if (!app.links[server]?.sessionById?.has(session)) return false;
+	onMount(() => listenForGraph((server, session, action) => {
+		if (!server || !session || !app.links[server]?.loaded) return false;
+		const target = app.sessionAny(session, server);
+		if (!target || (action === "dock" && target.closed)) return false;
 		app.dismissOverlaysForNavigation();
+		workspaceViewer.deactivateFile();
 		app.graphFrom = null;
 		app.graphOpen = false;
-		void app.openAnyOn(server, session);
+		if (action === "peek") app.openMention({ kind: "session", id: session, server }, { direct: false });
+		else void app.openAnyOn(server, session);
 		return true;
 	}));
 	onMount(() => guardWindowClose(() => app.requestClose()));
@@ -199,12 +187,6 @@
 		}
 		const id = setTimeout(run, 500);
 		return () => clearTimeout(id);
-	});
-	/** The shared context menu of the rail, pane title bars and the phone's pane strip (lib/context-menu). */
-	let contextMenu: ReturnType<typeof RowMenu> | undefined = $state();
-	$effect(() => {
-		registerContextMenu(contextMenu);
-		return () => registerContextMenu(undefined);
 	});
 	// Taskbar / dock: count of sessions waiting for the user (asking, failed, finished unread).
 	const setAttention = createAttention();
@@ -612,51 +594,12 @@
 
 {#if app.settingsOpen}<Lazy load={load.settings} />{/if}
 {#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} />{/if}
-{#if app.skillsDialog && app.api}
-	{#key app.serverId}<Lazy load={load.skills} dialog={app.skillsDialog} api={app.api} onclose={() => (app.skillsDialog = null)} />{/key}
-{/if}
-{#if app.mcpDialog && app.api}
-	{#key app.serverId}<Lazy load={load.mcp} api={app.api} onclose={() => (app.mcpDialog = false)} />{/key}
-{/if}
 {#if app.tabOverview && app.serverId}
 	{#key app.serverId}<Lazy load={load.tabOverview} onclose={() => (app.tabOverview = false)} />{/key}
 {/if}
-{#if app.schedulesDialog && app.serverId}
-	{#key app.serverId}<Lazy load={load.schedules} serverId={app.serverId} onclose={() => (app.schedulesDialog = false)} />{/key}
-{/if}
-{#if app.subagentsDialog && app.api}
-	{#key app.serverId}<Lazy load={load.subagents} dialog={app.subagentsDialog} api={app.api} onclose={() => (app.subagentsDialog = null)} />{/key}
-{/if}
-{#if app.commandsDialog && app.api}
-	{#key app.serverId}<Lazy load={load.commands} dialog={app.commandsDialog} api={app.api} onclose={() => (app.commandsDialog = null)} />{/key}
-{/if}
-{#if app.templatesDialog && app.api}
-	{#key app.serverId}<Lazy load={load.templates} dialog={app.templatesDialog} api={app.api} onclose={() => (app.templatesDialog = null)} />{/key}
-{/if}
-{#if !app.graphOpen && app.chatPeek && app.sessionAny(app.chatPeek.session, app.chatPeek.server)}
-	<Lazy load={load.chatPeek} server={app.chatPeek.server} session={app.chatPeek.session} mode="chat" onclose={() => app.closeChatPeek()} />
-{/if}
+<ConversationDialogs />
 {#if app.servers.length === 0}
 	<button class="extension-entry" onclick={() => app.openSettings("srvext")}>{t("설정 · 확장")}</button>
-{/if}
-
-{#if app.viewer}
-	<Lazy load={load.lightbox} onclose={() => (app.viewer = null)} />
-{/if}
-
-{#if app.filePreview}
-	<Lazy load={load.filePreview} />
-{/if}
-
-{#if app.queueDialog}
-	<Lazy load={load.queue} />
-{/if}
-
-{#if app.ui.sessionSettings}
-	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} />{/key}
-{/if}
-{#if app.goalDialog}
-	{#key app.goalDialog}<Lazy load={load.goal} />{/key}
 {/if}
 
 {#if app.dirPicker}
@@ -686,9 +629,6 @@
 {/if}
 
 {#if app.linking}<Lazy load={load.linkCard} />{/if}
-<Palette />
-<RowMenu bind:this={contextMenu} />
-<MentionHoverCard />
 <Toasts />
 <LimitWatch />
 <UpdateBanner />
@@ -698,7 +638,6 @@
 <ExtensionApproval />
 <ExtensionDialog />
 <SessionCloseConfirm />
-<RewindDialog />
 <CloseConfirm />
 
 <style>

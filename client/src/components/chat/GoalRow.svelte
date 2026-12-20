@@ -5,7 +5,7 @@
 	import { errorText } from "../../lib/api";
 	import { t } from "../../lib/i18n";
 	import { QUEUE_BADGE_W } from "../../lib/queue";
-	import { goalLabel, goalLevel, goalTone, goalUsage } from "../../lib/goals";
+	import { goalLabel, goalLevel, goalTone, goalUsage, readGoal, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
 	import type { Goal } from "../../lib/types";
 
@@ -18,51 +18,41 @@
 	let { g, serverId, sessionId, blocked = () => false }: { g: Goal; serverId: string; sessionId: string; blocked?: () => boolean } = $props();
 
 	const level = $derived(goalLevel(g));
-	let asking = $state(false);
+	let asking = $state.raw<{ goal: Goal; server: string } | null>(null);
 	let busy = $state(false);
 	const tip = $derived([g.objective, goalLabel(g.status), goalUsage(g)].join(" · "));
 
-	async function run(fn: () => Promise<void>) {
-		if (busy) return;
+	async function change(action: "pause" | "clear" | "resume", target = asking) {
+		if (busy || !target) return;
+		asking = null;
+		const { server, goal } = target;
+		const id = goal.sessionId;
+		const api = app.links[server]?.api;
+		if (!api) return;
 		busy = true;
 		try {
-			await fn();
+			const latest = await readGoal(api, id);
+			if (app.links[server]?.api !== api) return;
+			if (!sameGoal(goal, app.goals.of(server, id))) throw new Error(t("목표가 바뀌었습니다. 다시 확인하세요."));
+			app.goals.patch(server, id, latest);
+			if (!sameGoal(goal, latest)) throw new Error(t("목표가 바뀌었습니다. 다시 확인하세요."));
+			if (action === "clear") {
+				await api.deleteGoal(id);
+				app.goals.patch(server, id, null);
+				app.toast(t("목표를 지웠습니다"), "ok", id);
+				return;
+			}
+			const saved = await api.patchGoal(id, { status: action === "pause" ? "paused" : "active" });
+			app.goals.patch(server, id, saved);
+			if (action === "pause") app.toast(t("목표를 일시정지했습니다. /goal resume으로 이어 갑니다"), "ok", id, {
+				label: t("재개"),
+				run: () => void change("resume", { server, goal: saved }),
+			});
 		} catch (e) {
-			app.toast(errorText(e), "error", sessionId);
+			app.toast(errorText(e), "error", id);
 		} finally {
 			busy = false;
 		}
-	}
-	function pause() {
-		asking = false;
-		const api = app.api;
-		if (!api) return;
-		const targetServer = serverId;
-		const targetSession = sessionId;
-		void run(async () => {
-			app.goals.patch(targetServer, targetSession, await api.patchGoal(targetSession, { status: "paused" }));
-			app.toast(t("목표를 일시정지했습니다. /goal resume으로 이어 갑니다"), "ok", targetSession, {
-				label: t("재개"),
-				run: () => {
-					const linkApi = app.links[targetServer]?.api;
-					if (!linkApi) return;
-					void linkApi
-						.patchGoal(targetSession, { status: "active" })
-						.then((next) => app.goals.patch(targetServer, targetSession, next))
-						.catch((e) => app.toast(errorText(e), "error", targetSession));
-				},
-			});
-		});
-	}
-	function clear() {
-		asking = false;
-		const api = app.api;
-		if (!api) return;
-		void run(async () => {
-			await api.deleteGoal(sessionId);
-			app.goals.patch(serverId, sessionId, null);
-			app.toast(t("목표를 지웠습니다"), "ok", sessionId);
-		});
 	}
 </script>
 
@@ -71,7 +61,7 @@
 	<span class="gt"><span class="obj">{g.objective}</span>{#if g.status !== "active"}<span class="st {goalTone(g.status)}">{` · ${goalLabel(g.status)}`}</span>{/if}</span>
 	<span class="use {level}">{goalUsage(g)}</span>
 </button>
-<button type="button" class="gx" onclick={() => (asking = true)} disabled={busy} aria-label={t("목표 멈추기")} title={t("일시정지 또는 지우기")}><Icon name="x" /></button>
+<button type="button" class="gx" onclick={() => (asking = { goal: g, server: serverId })} disabled={busy} aria-label={t("목표 멈추기")} title={t("일시정지 또는 지우기")}><Icon name="x" /></button>
 
 {#if asking}
 	<ConfirmDialog
@@ -82,11 +72,11 @@
 		description={g.status === "active"
 			? t("일시정지하면 지금 턴이 끝난 뒤 이어서 진행하지 않고, 목표는 대기열에 남습니다. 지우면 진행 기록도 함께 사라집니다.")
 			: t("지우면 목표와 진행 기록이 사라집니다.")}
-		oncancel={() => (asking = false)}
+		oncancel={() => (asking = null)}
 		actions={[
-			...(g.status === "active" ? [{ label: t("일시정지"), variant: "primary" as const, onclick: pause }] : []),
-			{ label: t("지우기"), variant: "ghost", destructive: true, onclick: clear },
-			{ label: t("취소"), variant: "ghost", onclick: () => (asking = false), focus: g.status !== "active" },
+			...(g.status === "active" ? [{ label: t("일시정지"), variant: "primary" as const, onclick: () => void change("pause") }] : []),
+			{ label: t("지우기"), variant: "ghost", destructive: true, onclick: () => void change("clear") },
+			{ label: t("취소"), variant: "ghost", onclick: () => (asking = null), focus: g.status !== "active" },
 		]}
 	/>
 {/if}

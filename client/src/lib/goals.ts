@@ -1,3 +1,4 @@
+import type { Api } from "./api";
 import type { Activity } from "./activity";
 import { compact } from "./format";
 import { msg, t } from "./i18n";
@@ -46,3 +47,15 @@ export const goalUsage = (g: Goal) =>
 /** "" | warn (80% of its budget) | danger (the budget stopped it). */
 export const goalLevel = (g: Goal): "" | "warn" | "danger" =>
 	g.status === "budget_limited" ? "danger" : g.tokenBudget && g.tokensUsed >= g.tokenBudget * 0.8 ? "warn" : "";
+
+/** Token accounting changes during a turn. Only changes to the goal the user saw invalidate an edit. */
+export function sameGoal(a: Goal | null, b: Goal | null): boolean {
+	return a?.goalId === b?.goalId && a?.objective === b?.objective && a?.tokenBudget === b?.tokenBudget && a?.status === b?.status;
+}
+
+/** A missing entry in the local book does not mean that creating a goal is safe. */
+export async function readGoal(api: Pick<Api, "goals">, id: string): Promise<Goal | null> {
+	const { goals } = await api.goals(id);
+	if (!Array.isArray(goals) || goals.length > 1 || (goals.length && goals[0]?.sessionId !== id)) throw new Error(t("불러오지 못했습니다"));
+	return goals[0] ?? null;
+}
