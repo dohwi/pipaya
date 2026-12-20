@@ -36,41 +36,56 @@
 		position: absolute;
 		inset: 0 0 auto;
 		height: min(27cqh, calc(50cqh - 178px));
-	}
-	.moon, .star {
-		position: absolute;
-		border-radius: 50%;
+		background: linear-gradient(#19203855, transparent);
 	}
 	.moon {
-		top: 39%;
+		position: absolute;
+		top: 44%;
 		right: 14%;
-		width: clamp(15px, 2cqw, 23px);
+		translate: 50% -50%;
+		width: clamp(35px, 4.8cqw, 58px);
 		aspect-ratio: 1;
-		background: #e6d5b1;
-		mask-image: radial-gradient(circle at 69% 33%, transparent 44%, black 49%);
+		background: url("./moon.webp") center / contain no-repeat;
 	}
-	.star { background: #d4dcf3; opacity: 0.42; }
+	.moon::before {
+		content: "";
+		position: absolute;
+		inset: -110%;
+		background: radial-gradient(circle, #ffcd8014, transparent 68%);
+	}
+	.star {
+		position: absolute;
+		border-radius: 50%;
+		background: #e1e6ff;
+		opacity: 0.5;
+	}
 	.glint { animation: glint 4s ease-in-out infinite alternate; }
 	.glint ~ .glint { animation-delay: -3s; }
-	@keyframes glint { from { opacity: 0.26; } to { opacity: 0.8; } }
+	@keyframes glint { from { opacity: 0.26; } to { opacity: 0.85; } }
+	:global(:root[data-theme="light"]) .sky {
+		background: linear-gradient(#e9f1fa99, transparent);
+	}
 	:global(:root[data-theme="light"]) .sky > span { display: none; }
 	:global(:root[data-theme="light"]) .sky::before,
 	:global(:root[data-theme="light"]) .sky::after {
 		content: "";
 		position: absolute;
-		width: clamp(126px, 26cqw, 340px);
-		aspect-ratio: 880 / 230;
+		width: clamp(104px, 18cqw, 215px);
+		aspect-ratio: 1254 / 403;
 		background: url("./cloud.webp") center / contain no-repeat;
-		opacity: 0.22;
-		left: 4%;
-		top: 17%;
+		opacity: 0.58;
+		left: 9%;
+		top: 24%;
 		animation: breeze 32s ease-in-out infinite alternate;
 	}
 	:global(:root[data-theme="light"]) .sky::after {
+		background-image: url("./wisp.webp");
+		aspect-ratio: 1254 / 278;
+		width: clamp(86px, 14cqw, 165px);
+		opacity: 0.42;
 		left: auto;
-		right: 5%;
+		right: 10%;
 		top: 51%;
-		scale: -0.72 0.68;
 		animation-delay: -19s;
 	}
 	@keyframes breeze { to { translate: 15px 0; } }
