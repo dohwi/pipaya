@@ -425,8 +425,8 @@ export type LocalPeer = (request: PeerNetworkRequest) => Promise<string>;
 export type PeerNetwork = (request: PeerNetworkRequest, local: LocalPeer) => Promise<string>;
 
 export interface ExtensionAPI {
-	/** One trusted extension may bridge peer requests. Authenticate the source and authorize each action before localPeer. */
-	registerPeerNetwork?(handler: PeerNetwork): void;
+	/** Acquire the exclusive peer bridge only while enabled. Call the returned release function on disable. Authenticate and authorize before localPeer. */
+	registerPeerNetwork?(handler: PeerNetwork): () => void;
 	localPeer?: LocalPeer;
 	/** typebox, so tool schemas need no import: `pi.Type.Object({ ... })`. */
 	Type: typeof import("typebox").default;

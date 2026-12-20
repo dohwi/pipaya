@@ -647,6 +647,8 @@ export class ExtensionHost {
 				try { await Promise.race([Promise.resolve(h({ name: ext.name }, null as unknown as ExtensionContext)), new Promise((r) => setTimeout(r, 2000))]); }
 				catch (e) { this.recordError(ext.name, "on:extension_unload", e); }
 			}
+			delete ext.peerNetwork;
+			delete ext.localPeer;
 			this.cleanup(ext);
 		}
 		this.loaded = [];
@@ -702,6 +704,7 @@ export class ExtensionHost {
 	}
 
 	private apiFor(ext: Loaded): ExtensionAPI {
+		const inactivePeer = async (): Promise<never> => { throw new Error("Peer network is inactive"); };
 		const bridgeSessions = (): ExtensionSessions => {
 			if (!this.bridge) throw new Error("sessions are not ready");
 			return this.bridge.sessions;
@@ -809,13 +812,21 @@ export class ExtensionHost {
 				ext.familyDefs.set(prefix, family);
 				ext.commandFamilies.push({ prefix, ...(family.label ? { label: family.label } : {}) });
 			},
-			localPeer: ext.localPeer = async (request: PeerNetworkRequest) => {
-				if (!ext.peerNetwork || !this.active().includes(ext) || !this.bridge?.localPeer) throw new Error("Peer network is inactive");
-				return this.bridge.localPeer(request);
-			},
+			get localPeer() { return ext.localPeer ?? inactivePeer; },
 			registerPeerNetwork: (handler: PeerNetwork) => {
-				if (typeof handler !== "function" || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
-				ext.peerNetwork = handler;
+				if (typeof handler !== "function" || !this.loaded.includes(ext) || ext.error || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
+				// A stale release must not revoke a later registration of the same handler.
+				const registration: PeerNetwork = (request, local) => handler(request, local);
+				ext.peerNetwork = registration;
+				ext.localPeer = async (request: PeerNetworkRequest) => {
+					if (ext.peerNetwork !== registration || !this.active().includes(ext) || !this.bridge?.localPeer) return inactivePeer();
+					return this.bridge.localPeer(request);
+				};
+				return () => {
+					if (ext.peerNetwork !== registration) return;
+					delete ext.peerNetwork;
+					delete ext.localPeer;
+				};
 			},
 			registerMethod: (name, handler) => {
 				if (typeof name !== "string" || !METHOD_NAME.test(name)) throw new Error(`invalid method name "${name}"`);

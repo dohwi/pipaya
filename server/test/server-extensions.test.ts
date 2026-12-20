@@ -87,10 +87,20 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		try { await pi.localPeer({action: "list", server: "dev", sender: "Remote"}); return true; } catch { return false; }
 	})`);
 	writeFileSync(sync, `export default pi => {
-		pi.registerPeerNetwork(async (request, local) => {
+		const handler = async (request, local) => {
 			if (local !== pi.localPeer) throw Error("wrong dispatcher");
 			return JSON.stringify(request);
+		};
+		const stale = pi.registerPeerNetwork(handler);
+		const oldDispatch = pi.localPeer;
+		pi.registerMethod("stale", async () => {
+			try { await oldDispatch({action: "list", server: "dev", sender: "Remote"}); return true; }
+			catch { return false; }
 		});
+		stale();
+		const release = pi.registerPeerNetwork(handler);
+		stale();
+		pi.registerMethod("release", () => { release(); release(); return true; });
 		pi.registerMethod("incoming", p => pi.localPeer(p));
 	}`);
 	const inbound = (request: object) => api("POST", "/server-extensions/bridge/methods/incoming", { server: "맥북", sender: "Remote", ...request });
@@ -104,6 +114,7 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 	try {
 		await api("POST", "/server-extensions/reload");
 		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(false);
+		expect((await api("POST", "/server-extensions/bridge/methods/stale")).json.result).toBe(false);
 		expect(JSON.parse(await run({ action: "servers" }))).toEqual({ action: "servers", server: "", sender });
 		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, name: "A1", message: "hi" });
 		expect(JSON.parse(await run({ action: "read", name: "@dev/B1", count: 3 }))).toEqual({ action: "read", server: "dev", sender, name: "B1", count: 3 });
@@ -121,6 +132,11 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(created).toContain("Created @");
 		for (let i = 0; i < 8; i++) expect((await inbound({ action: "send", name: "missing", message: "x" })).status).toBe(404);
 		expect((await inbound({ action: "create", message: "over limit" })).status).toBe(409);
+		expect((await api("POST", "/server-extensions/bridge/methods/release")).json.result).toBe(true);
+		expect(await run({ action: "servers" })).toContain("unavailable");
+		expect((await api("POST", "/server-extensions/other/methods/access")).json.result).toBe(true);
+		expect(await run({ action: "servers" })).toBe("duplicate");
+		expect((await inbound({ action: "list" })).status).not.toBe(200);
 	} finally {
 		rmSync(sync);
 		rmSync(other);
