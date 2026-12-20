@@ -1,5 +1,6 @@
 import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { webmKind } from "./shared/webm.ts";
 
 const MiB = 1024 * 1024;
 const MAX_URLS = 12 * MiB;
@@ -62,37 +63,33 @@ export function videoDecoderAvailable(): boolean {
 	try { decoders(); return true; } catch { return false; }
 }
 
-// Read only the EBML header's DocType, not an arbitrary 'webm' substring in Matroska data.
-function isWebM(bytes: Buffer) {
-	if (bytes.readUInt32BE(0) !== 0x1a45dfa3) return false;
-	let offset = 4;
-	function vint(id: boolean) {
-		const first = bytes[offset++] ?? 0;
-		const length = Math.clz32(first) - 23;
-		check(length <= (id ? 4 : 8) && offset + length - 1 <= bytes.length, UNSUPPORTED);
-		let value = id ? first : first & (0xff >> length);
-		for (let i = 1; i < length; i++) value = value * 256 + bytes[offset++]!;
-		return value;
-	}
-	const end = vint(false) + offset;
-	if (end > Math.min(bytes.length, 4096)) return false;
-	while (offset < end) {
-		const id = vint(true);
-		const size = vint(false);
-		if (offset + size > end) return false;
-		if (id === 0x4282) return size === 4 && bytes.toString("latin1", offset, offset + size) === "webm";
+// QuickTime before ftyp: accept leading wide padding only with real top-level movie
+// and media boxes. Never infer MOV from an embedded signature or skip a disallowed ftyp.
+function wideMovie(bytes: Buffer) {
+	let movie = false, media = false;
+	for (let offset = 0, count = 0; offset < bytes.length && count++ < 4096;) {
+		if (bytes.length - offset < 8) return false;
+		const size = bytes.readUInt32BE(offset);
+		if (size < 8 || size > bytes.length - offset) return false;
+		const type = bytes.toString("latin1", offset + 4, offset + 8);
+		if (type === "ftyp") return false;
+		if (type === "moov" && size > 8) movie = true;
+		if (type === "mdat" && size > 8) media = true;
 		offset += size;
+		if (offset === bytes.length) return movie && media;
 	}
 	return false;
 }
 
-function container(bytes: Buffer) {
-	check(Buffer.isBuffer(bytes) && bytes.length >= 16 && bytes.length <= 64 * MiB, UNSUPPORTED);
+/** Same container gate for uploads and the forced demuxer. */
+export function videoContainer(bytes: Buffer) {
+	if (!Buffer.isBuffer(bytes) || bytes.length < 16 || bytes.length > 64 * MiB) return null;
+	const type = bytes.toString("latin1", 4, 8);
 	const size = bytes.readUInt32BE(0);
-	if (bytes.toString("latin1", 4, 8) === "ftyp" && size >= 16 && size <= bytes.length &&
-		/^(?:iso[m2-9]|mp4[12]|avc1|hvc1|hev1|M4V |M4VH|M4VP|qt {2}|dash|MSNV)$/.test(bytes.toString("latin1", 8, 12))) return "mov";
-	check(isWebM(bytes), UNSUPPORTED);
-	return "webm";
+	if (type === "ftyp" && size >= 16 && size <= bytes.length &&
+		/^(?:iso[m2-9]|mp4[12]|avc1|hvc1|hev1|M4V |M4VH|M4VP|qt {2}|dash|MSNV|XAVC)$/.test(bytes.toString("latin1", 8, 12))) return "mov";
+	if (type === "wide" && wideMovie(bytes)) return "wide";
+	return webmKind(bytes) === "video" ? "webm" : null;
 }
 
 // FFmpeg's fd: reads only seekable stdin (including MP4 with moov at the tail).
@@ -101,7 +98,9 @@ async function withInput<T>(bytes: Buffer, signal: AbortSignal | undefined, read
 	let dir: string | undefined;
 	try {
 		check(!signal?.aborted, ABORTED);
-		const format = container(bytes);
+		const kind = videoContainer(bytes);
+		check(kind, UNSUPPORTED);
+		const format = kind === "wide" ? "mov" : kind;
 		const tools = decoders();
 		let stdin: Buffer | Bun.BunFile = bytes; // Bun backs byte stdin with a seekable memfd on Linux.
 		if (process.platform !== "linux") {

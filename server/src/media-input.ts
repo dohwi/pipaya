@@ -5,7 +5,8 @@ import { open } from "node:fs/promises";
 import { resolve } from "node:path";
 import { sniffAudio } from "./audio-file.ts";
 import { badRequest, HttpError } from "./errors.ts";
-import { videoDecoderAvailable } from "./video-decoder.ts";
+import { webmKind } from "./shared/webm.ts";
+import { videoContainer, videoDecoderAvailable } from "./video-decoder.ts";
 
 const MAX_AUDIO_BYTES = 32 * 1024 * 1024;
 const MAX_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -57,17 +58,23 @@ export function mediaNote(files: Upload[], model: Target | undefined, cwd: strin
 		if (!f.media) continue;
 		const ext = /\.([a-z0-9]+)$/i.exec(f.name)?.[1]?.toLowerCase() ?? "";
 		const bytes = Buffer.from(f.data, "base64");
-		const mime = sniffAudio(bytes);
+		let mime: string;
 		if (f.media === "audio") {
-			if (!mime || audioTypes.get(ext) !== mime) throw badRequest("Unsupported audio. Use WAV, MP3, M4A, WebM or Ogg matching the file extension.");
+			const audioMime = sniffAudio(bytes);
+			if (!audioMime || audioTypes.get(ext) !== audioMime || (ext === "webm" && webmKind(bytes) !== "audio")) throw badRequest("Unsupported audio. Use WAV, MP3, M4A, WebM or Ogg matching the file extension.");
+			mime = audioMime;
 			audio += bytes.length;
 			if (audio > MAX_AUDIO_BYTES) throw new HttpError(413, "too_large", "Inline audio may total 32 MiB per message");
 		} else {
 			if (bytes.length > MAX_VIDEO_BYTES) throw new HttpError(413, "too_large", "Video files may not exceed 50 MiB");
 			if (!videoDecoderAvailable()) throw badRequest("Video input needs FFmpeg and ffprobe with fd support on the server.");
-			if (ext === "webm" ? mime !== "audio/webm" : !["mp4", "m4v", "mov"].includes(ext) || mime !== "audio/mp4") throw badRequest("Unsupported video. Use MP4, MOV, M4V or WebM.");
+			const container = videoContainer(bytes);
+			if (container === "webm" && ext === "webm") mime = "video/webm";
+			else if ((container === "mov" || container === "wide") && ext === "mov") mime = "video/quicktime";
+			else if (container === "mov" && (ext === "mp4" || ext === "m4v")) mime = "video/mp4";
+			else throw badRequest("Unsupported video. Use MP4, MOV, M4V or WebM with a video track. Attach audio-only WebM as audio.");
 		}
-		refs.push({ id: randomUUID(), kind: f.media, n: index + 1, mime: mime!, path: "", size: bytes.length, digest: hash(bytes) });
+		refs.push({ id: randomUUID(), kind: f.media, n: index + 1, mime, path: "", size: bytes.length, digest: hash(bytes) });
 	}
 	note.pipayaMedia = { refs, target, directory: hash(resolve(cwd)) };
 	return note;

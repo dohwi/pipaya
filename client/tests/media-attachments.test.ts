@@ -4,11 +4,18 @@ import { MAX_AUDIO_INPUT_BYTES as AUDIO_MAX, mediaAttachments, supportsMarkedMed
 import { MAX_FILE_BYTES } from "../src/lib/files";
 
 const file = (name: string, size = 16, mimeType = "application/octet-stream") => ({ name, size, mimeType, data: "AA==" });
+// EBML DocType, unknown-size Segment, Tracks with one or more TrackEntry/TrackType fields.
+function webm(types: number[], mimeType = "", size = 32) {
+	const entries = types.flatMap(type => [0xae, 0x83, 0x83, 0x81, type]);
+	const bytes = [0x1a, 0x45, 0xdf, 0xa3, 0x87, 0x42, 0x82, 0x84, ...[..."webm"].map(c => c.charCodeAt(0)),
+		0x18, 0x53, 0x80, 0x67, 0xff, 0x16, 0x54, 0xae, 0x6b, 0x80 + entries.length, ...entries];
+	return { ...file("clip.webm", size, mimeType), data: btoa(String.fromCharCode(...bytes)) };
+}
 const mediaTarget = "a".repeat(64);
 const both = { audioInput: true, videoInput: true, mediaTarget };
 
 test("media input follows advertised capability, not preview formats", () => {
-	const files = [file("a.WAV"), file("b.webm", 16, "audio/webm;codecs=opus"), file("c.webm"), file("d.mov"), file("e.flac"), file("f.zip")];
+	const files = [file("a.WAV"), webm([2], "audio/webm;codecs=opus"), webm([1]), file("d.mov"), file("e.flac"), file("f.zip")];
 	expect(mediaAttachments(files, both)).toEqual([
 		{ kind: "audio" }, { kind: "audio" }, { kind: "video" }, { kind: "video" }, { fallback: "format" }, null,
 	]);
@@ -20,6 +27,26 @@ test("media input follows advertised capability, not preview formats", () => {
 	]);
 });
 
+test("WebM track types override MIME before allocating audio and rechecking a delayed send", () => {
+	for (const mime of ["", "application/octet-stream", "video/webm", "audio/webm"]) {
+		const audio = webm([2], mime, AUDIO_MAX);
+		expect(mediaAttachments([audio, webm([2]), webm([2, 1], mime), webm([1, 2], mime)], both)).toEqual([
+			{ kind: "audio" }, { fallback: "size" }, { kind: "video" }, { kind: "video" },
+		]);
+		expect(mediaAttachments([audio], { audioInput: true, mediaTarget })).toEqual([{ kind: "audio" }]);
+		expect(supportsMarkedMedia([{ ...audio, media: "video", mediaTarget }], both)).toBe(false);
+		expect(supportsMarkedMedia([{ ...audio, media: "audio", mediaTarget }], both)).toBe(true);
+		expect(supportsMarkedMedia([audio], undefined)).toBe(true);
+	}
+});
+
+test("an incomplete Tracks list never triggers whole-file audio delivery", () => {
+	const mixed = webm([2, 1], "audio/webm");
+	for (const data of [mixed.data.slice(0, -4), "!", btoa("webm A_OPUS"), webm([]).data]) {
+		expect(mediaAttachments([{ ...mixed, data }], both)).toEqual([{ fallback: "format" }]);
+	}
+});
+
 test("the audio budget is allocated in order; oversized files don't consume it", () => {
 	const files = [file("too-large.wav", AUDIO_MAX + 1), file("one.wav", AUDIO_MAX - 2), file("two.m4a", 3), file("last.mp3", 2), file("zero.oga", 0), file("cap.mp4", MAX_FILE_BYTES), file("too-large.mov", MAX_FILE_BYTES + 1)];
 	expect(mediaAttachments(files, both)).toEqual([
@@ -28,7 +55,7 @@ test("the audio budget is allocated in order; oversized files don't consume it",
 });
 
 test("a delayed upload must not send a stale marker or promote a regular file", () => {
-	const recording = { ...file("a.webm", AUDIO_MAX, "audio/webm"), media: "audio" as const, mediaTarget };
+	const recording = { ...webm([2], "audio/webm", AUDIO_MAX), media: "audio" as const, mediaTarget };
 	expect(supportsMarkedMedia([recording, file("b.wav")], both)).toBe(true);
 	expect(supportsMarkedMedia([recording], { videoInput: true, mediaTarget })).toBe(false);
 	expect(supportsMarkedMedia([recording], { ...both, mediaTarget: "b".repeat(64) })).toBe(false);

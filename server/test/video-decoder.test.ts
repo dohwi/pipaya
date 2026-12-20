@@ -11,6 +11,8 @@ describe("video input validation without a decoder", () => {
 			Buffer.alloc(0), bad, Buffer.from("https://example.invalid/clip.mp4"),
 			Buffer.from("ffconcat version 1.0\nfile 'nested.mp4'"),
 			Buffer.from("\x00\x00\x00\x10ftypavif\x00\x00\x00\x00", "latin1"),
+			Buffer.from("000000087769646500000010667479706176696600000000", "hex"), // wide before disallowed ftyp
+			Buffer.from("0000000877696465000000086d6f6f76000000ff6d646174", "hex"), // invalid wide movie
 			Buffer.from("1a45dfa38b4282886d6174726f736b617765626d", "hex"), // Matroska, then 'webm'
 			Buffer.from("1a45dfa3000000000000000000000000", "hex"),
 			Buffer.from("1a45dfa3854282847765626d00000000", "hex"), // truncated header
@@ -94,6 +96,11 @@ describe("client video reads with ffmpeg and ffprobe", () => {
 		expect(rgb[2]).toBeLessThan(20);
 		expect((await videoSegment(bytes, { ...read, frames, compression: 0.9 })).frames).toEqual(out.frames!);
 		await expect(videoSegment(bytes, { ...read, frames: { ...frames, crop: { ...frames.crop, x: 1 } } })).rejects.toThrow(/Invalid/);
+	});
+
+	integration("audio-only WebM is not a video, even with valid EBML and a usable audio stream", async () => {
+		const bytes = ffmpeg(["-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "libopus", "-f", "webm"]);
+		await expect(videoMetadata(bytes)).rejects.toThrow(/^Unsupported video\./);
 	});
 
 	integration("recovers omitted WebM duration from video packets", async () => {
