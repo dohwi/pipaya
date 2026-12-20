@@ -11,6 +11,7 @@ export const K = {
   active: "pipaya.active", // per server: pipaya.active.<serverId>
   draft: "pipaya.draft",
   nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session
+  legacyDraftOwner: "pipaya.composer.legacyOwner", // sole possible original server, or null when ambiguous
   drafts: "pipaya.composer.drafts", // unsent composer text and revision by [server, session]
   sidebar: "pipaya.sidebar", // "1" when collapsed (desktop)
   sidebarW: "pipaya.sidebar.w", // desktop width in px
