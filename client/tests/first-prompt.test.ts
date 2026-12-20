@@ -86,7 +86,7 @@ test("a first POST waits for the transcript, not display-only records; late entr
 	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
 });
 
-for (const cause of ["cancel", "navigate", "delete"] as const) {
+for (const cause of ["cancel", "navigate", "delete", "folder"] as const) {
 	test(`${cause} during bootstrap never posts or changes focus`, async () => {
 		const { ctx, snapshot, loading, calls, loadingChat } = setup();
 		const sending = ctx.send("keep this draft");
@@ -94,6 +94,7 @@ for (const cause of ["cancel", "navigate", "delete"] as const) {
 		if (cause === "cancel") ctx.cancelSend(null);
 		if (cause === "navigate") ctx.activeId = "other";
 		if (cause === "delete") ctx.sessions.splice(0);
+		if (cause === "folder") ctx.workdir = "another";
 		snapshot.resolve();
 		expect(await sending).toBe(false);
 		expect(ctx.activeId).toBe(cause === "navigate" ? "other" : null);
@@ -370,4 +371,39 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 	ctx.prepareChat("test", ".", "menu");
 	await ctx.startChat();
 	expect(calls).toEqual(["hint", "create", "wait", "create"]);
+});
+
+
+test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
+	for (const cause of ["navigation", "failure", "edit", "empty"] as const) {
+		const { ctx, api, calls } = setup();
+		const state = ctx as any;
+		const link = ctx.link!;
+		const closed: string[] = [];
+		Object.assign(link.data, { sessions: ctx.sessions, groups: [] });
+		const old = { id: "old", cwd: "/work", model: "m", provider: "p", thinkingLevel: "medium" } as Session;
+		ctx.sessions.push(old);
+		ctx.activeId = old.id;
+		const before = { ready: true, items: [] as string[] };
+		Object.assign(ctx.chats, { old: before });
+		for (const [key, value] of Object.entries({ links: { test: link }, schedules: { of: () => ({ count: 0 }) },
+			effectiveOf: () => old, closeHoldFor: () => null, fail: () => {}, close: (id: string) => closed.push(id),
+			openSession: async (id: string) => { state.activeId = id; state.chats[id] = { ready: true }; },
+		})) Object.defineProperty(ctx, key, { value });
+		const slow = gate<Session>();
+		api.createSession = async () => { await slow.promise; if (cause === "failure") throw new Error("failed"); return slow.promise; };
+		const start = ctx.startChat.bind(ctx);
+		let pending: Promise<void> | undefined;
+		state.startChat = (...args: Parameters<typeof start>) => pending = start(...args);
+		expect(ctx.changeWorkdir("project")).toBe(true);
+		expect(ctx.workdir).toBe(".");
+		expect(await ctx.send("no wrong folder")).toBe(false);
+		expect(calls).toEqual([]);
+		if (cause === "navigation") ctx.activeId = "elsewhere";
+		if (cause === "edit") before.items.push("new message");
+		slow.resolve({ ...old, id: "new", cwd: "/work/project" });
+		await pending;
+		expect(closed).toEqual(cause === "empty" ? ["old"] : []);
+		expect(ctx.activeId).toBe(cause === "navigation" ? "elsewhere" : cause === "failure" ? "old" : "new");
+	}
 });

@@ -62,14 +62,14 @@ import { activityOf, mostUrgent, type Activity } from "./activity";
 import { parseConfiguration, type ConfigurationDocument } from "./extensions/configuration";
 import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { readChoices, updateChoice } from "./composer/next-connections";
-import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
+import { hasDraft, initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
 import { PortableLink } from "./portable-link.svelte";
 import { Preferences } from "./prefs.svelte";
 import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
 import { Feedback, type Notice, type Toast } from "./feedback.svelte";
-import { routeWindow } from "./session-windows.svelte";
+import { inWindow, routeWindow } from "./session-windows.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { AcpWarmer, needsEarlyPrepare } from "./acp-warm";
@@ -121,7 +121,7 @@ import { draftFromDefault, loadServers, normalizeThinking, pinLocal, readDraft }
 import type { Draft, PaletteSpec, Server } from "./store-model";
 import type { ServiceTier } from "./types";
 import type { CliFault, SettingsProblem } from "./settings-problems";
-import { draftStorageKey, forgetDraft, resetDraftCache } from "./composer/saved-drafts";
+import { draftStorageKey, freshDraft, forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
 import { supportsMarkedMedia } from "./composer/media-attachments";
@@ -1839,6 +1839,7 @@ class AppStore {
   private pendingChat: { cwd?: string } | null = null;
   /** Only the latest navigation may take focus when a slow create finally returns. */
   private chatLaunch?: symbol;
+  private folderLaunch?: { launch: symbol; source: string };
 
   private get activeKey(): string {
     return `${K.active}.${this.serverId}`;
@@ -2574,21 +2575,34 @@ class AppStore {
       return false;
     }
     const rel = norm.path;
-    const same = this.current && this.relPath(workDir(this.current)) === rel;
+    const cur = this.current;
+    if (this.conversation || (cur && this.serverId && inWindow(this.serverId, cur.id))) {
+      this.toast(t("메인 창에서 사용하세요"), "info");
+      return false;
+    }
+    if (this.isSending()) {
+      this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "info");
+      return false;
+    }
+    if (cur && this.relPath(workDir(cur)) === rel) {
+      this.chatLaunch = undefined;
+      this.setWorkdir(rel);
+      return true;
+    }
+    const chat = this.chat;
+    if (cur && !this.groupOf(cur.id) && chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length && !chat.running && !chat.compacting) {
+      // Keep the old folder and its editor authoritative until the new session actually opens.
+      void this.startChat(this.effectiveOf(cur.id), { cwd: rel, replaceEmpty: cur.id });
+      return true;
+    }
     this.setWorkdir(rel);
-    if (same) return true;
     const p = this.tabProject;
     const nextAbs = this.workdirAbs;
     if (p && p.serverId === this.serverId && nextAbs && !this.projectDirs(p.serverId, p.root)?.some((d) => d.path === nextAbs)) {
       this.tabProject = null;
     }
-    const cur = this.current;
-    if (cur && !this.groupOf(cur.id) && this.chats[cur.id]?.items.length === 0) {
-      // An empty session made by "new chat" moves to the new folder: start one there and close the empty one.
-      void this.startChat().then(() => {
-        if (this.activeId !== cur.id) void this.close(cur.id, true);
-      });
-    } else this.newChat();
+    if (this.activeId) this.newChat();
+    else this.chatLaunch = undefined;
     return true;
   }
 
@@ -2974,7 +2988,7 @@ class AppStore {
   }
 
   /** Start a fresh session in the requested folder, even if another empty session is already open. */
-  async startChat(selection?: Draft, { cwd = this.workdir }: { cwd?: string } = {}): Promise<void> {
+  async startChat(selection?: Draft, { cwd = this.workdir, replaceEmpty }: { cwd?: string; replaceEmpty?: string } = {}): Promise<void> {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
@@ -2987,7 +3001,8 @@ class AppStore {
       if (!current()) return;
     }
     const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
-    if (!d?.model) return this.newChat();
+    if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
+    if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
     try {
       const s = await link.api.createSession({
         cwd: cwd && cwd !== "." ? cwd : undefined,
@@ -3002,9 +3017,22 @@ class AppStore {
       if (!current()) return;
       this.saveLaunchPrefs(sid, { ...this.launchPrefsOf(sid), recent: launchConnection(s) });
       await this.openSession(s.id, true, true, { created: true });
+      if (replaceEmpty && this.link === link && this.activeId === s.id && this.chat?.ready && !this.chat.loadError) {
+        // No transcript does not mean no user data. Keep a drafted tab in its original folder,
+        // even if typing or an attachment arrived during the create request.
+        const old = this.chatOf(replaceEmpty);
+        if (old?.ready && !old.loadError && !old.hasEarlier && !old.items.length && !old.running && !old.compacting &&
+          !this.isSending(replaceEmpty) && !this.groupOf(replaceEmpty) && !inWindow(sid, replaceEmpty) &&
+          !this.closeHoldFor(replaceEmpty, sid, this.schedules.of(sid, replaceEmpty).count) &&
+          !hasDraft(replaceEmpty, sid) && !freshDraft(draftStorageKey(sid, replaceEmpty)) && !freshDraft(replaceEmpty)) {
+          await this.close(replaceEmpty, true, sid);
+        }
+      }
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
+    } finally {
+      if (this.folderLaunch?.launch === launch) this.folderLaunch = undefined;
     }
   }
 
@@ -3375,6 +3403,8 @@ class AppStore {
     if (!api || !link || !this.canSendFromWindow(to)) return false;
     if (needsCliChatUpdate(this.session(to))) return void this.toast(t("이 CLI 대화를 채팅으로 열려면 연결된 서버를 업데이트하세요."), "info", to), false;
     clientRequestId ??= uid();
+    if (this.folderLaunch && this.folderLaunch.launch === this.chatLaunch && this.folderLaunch.source === to)
+      return void this.toast(t("입력 처리 중입니다. 잠시 후 다시 시도하세요."), "info", to), false;
     if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     text = promptInputText(text, verbatim);
     if (!text && !images.length && !files.length) return false;
@@ -3414,13 +3444,14 @@ class AppStore {
         }
       }
       if (!to) {
-        const focus = this.activeId;
+        const focus = this.activeId, cwd = this.workdir;
+        const stillHere = () => this.activeId === focus && this.workdir === cwd;
         // The composer is usable a moment before the server's model list is read: a message typed and sent in that window
         // used to be refused as "no model". Wait for the first load (bounded), then let the draft resolve from it.
         if (!this.draft.model && !this.sessionsLoaded) {
           await this.link?.waitForLoaded();
           if (tx.abort.signal.aborted || this.link !== link) return false;
-          if (this.activeId !== focus) return false;
+          if (!stillHere()) return false;
           this.ensureDraftModel();
         }
         const d = this.draft;
@@ -3442,7 +3473,7 @@ class AppStore {
         if (this.api !== api || this.link !== link) return false;
         this.saveLaunchPrefs(link.id, { ...this.launchPrefsOf(link.id), recent: launchConnection(s) });
         if (!this.sessions.some((x) => x.id === s.id)) this.sessions.unshift(s);
-        if (this.activeId !== focus || !this.canSendMarkedMedia(files, s.id)) return false;
+        if (!stillHere() || !this.canSendMarkedMedia(files, s.id)) return false;
         if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
         // Load off-screen, but route live bootstrap events to this transcript during the snapshot.
         // Installing it in the public cache now would allow another send into a half-loaded chat.
@@ -3450,7 +3481,7 @@ class AppStore {
         this.draftLoads.set(link, fresh);
         try {
           await fresh.load({ firstPrompt: true });
-          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || this.activeId !== focus || this.chats[s.id] || this.isSending(s.id)) return false;
+          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
           if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
           this.chats = { ...this.chats, [s.id]: fresh };
           this.syncChatStatus(link, fresh, "load");

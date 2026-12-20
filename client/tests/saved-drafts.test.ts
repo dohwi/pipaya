@@ -296,3 +296,20 @@ test("cancelling a restore before the read finishes leaves a single-server draft
 	expect(await claim()).toBe(true);
 	expect(freshDraft(key)?.text).toBe("old");
 });
+
+
+test("folder drafts isolate text, reply, attachments and send acknowledgements; real session keys stay stable", () => {
+	const root = draftStorageKey("srv", null);
+	const a = draftStorageKey("srv", null, "a");
+	const b = draftStorageKey("srv", null, "b");
+	expect(root).toBe(draftStorageKey("srv", ""));
+	expect(draftStorageKey("srv", "id", "a")).toBe(draftStorageKey("srv", "id", "b"));
+	saveDraft(root, "root", null);
+	saveDraft(a, "task", { text: "reply" }, "|,f");
+	expect(freshDraft(b)).toBeNull();
+	expect(freshDraft(draftStorageKey("other", null, "a"))).toBeNull();
+	saveDraft(b, "task", null);
+	expect(consumeDraft(b, freshDraft(b)?.revision)).toBe(true);
+	expect(freshDraft(a)).toMatchObject({ text: "task", reply: { text: "reply" }, attachments: "|,f" });
+	expect(freshDraft(root)?.text).toBe("root");
+});

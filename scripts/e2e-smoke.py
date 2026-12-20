@@ -262,6 +262,37 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
 
+        def folder_drafts():
+            root = work / "data/workspace"
+            folder = root / "nested"
+            folder.mkdir(parents=True, exist_ok=True)
+
+            def choose(path):
+                page.get_by_role("button", name=re.compile("^작업 폴더: ")).click()
+                picker = page.get_by_role("dialog", name="작업 폴더 선택")
+                field = picker.get_by_label("경로", exact=True)
+                expect(field).not_to_have_value("")
+                field.fill(str(path))
+                field.press("Enter")
+                expect(field).to_have_value(str(path) + os.sep)
+                # Wait beyond the live search debounce: it must not restore the parent listing.
+                page.wait_for_timeout(250)
+                picker.get_by_role("button", name="여기서 시작").click()
+                expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
+
+            composer().fill("root only")
+            choose(folder)
+            expect(composer()).to_have_attribute("data-value", "")
+            composer().fill("nested only")
+            choose(root)
+            expect(composer()).to_have_attribute("data-value", "root only")
+            composer().fill("")
+            choose(folder)
+            expect(composer()).to_have_attribute("data-value", "nested only")
+            composer().fill("")
+            choose(root)
+            expect(composer()).to_have_attribute("data-value", "")
+
         def b_send():
             composer().fill("hello smoke")
             expect(composer()).to_have_attribute("data-value", "hello smoke")
@@ -1505,6 +1536,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)

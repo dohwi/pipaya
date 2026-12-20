@@ -207,6 +207,23 @@ describe("keys", () => {
 });
 
 describe("submit", () => {
+	test("Enter beats a delayed parent listing and only the visible destination can be confirmed", async () => {
+		const s = source(); const b = new DirBrowser(() => s.src, 10);
+		await b.go("/home");
+		b.typed = "/home/alpha"; b.typedChanged();
+		expect(b.confirmedPath).toBeNull();
+		b.submit(false);
+		expect(b.confirmedPath).toBeNull();
+		await wait(35);
+		expect(b.confirmedPath).toBe("/home/alpha");
+		expect(b.submit(false)).toEqual({ confirm: "/home/alpha" });
+		b.typed = "/elsewhere/src"; b.typedChanged();
+		expect(b.shown).toEqual([]);
+		b.submit(false); await wait(20);
+		expect(b.confirmedPath).toBeNull();
+		expect(s.calls.at(-1)?.path).toBe("/elsewhere/src");
+	});
+
 	test("opens the highlighted row", async () => {
 		const s = source(); const b = new DirBrowser(() => s.src, 5);
 		await b.go("/home");
