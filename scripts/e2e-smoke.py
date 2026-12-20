@@ -518,6 +518,40 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             finally:
                 page.unroute("**/*", hold)
 
+        def b0_edit_before_ack():
+            # Release the POST after editing but before autosave. Waiting in the route handler would
+            # block Playwright itself, so keep the route and continue it after the edit instead.
+            held = []
+            pattern = "**/sessions/*/messages"
+            def delay(route):
+                if route.request.method == "POST":
+                    held.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, delay)
+            try:
+                editor = page.locator('[data-part="composer"] [contenteditable="true"]').first
+                for edit, expected in (("replace", "next draft"), ("undo", "")):
+                    body = "edit before ack " + edit
+                    editor.fill(body)
+                    with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")):
+                        editor.press("Enter")
+                    if edit == "replace":
+                        editor.fill(expected)
+                    else:
+                        editor.press("End")
+                        page.keyboard.type("X")
+                        expect(editor).to_have_attribute("data-value", body + "X")
+                        editor.press("Backspace")
+                    assert len(held) == 1
+                    held.pop().continue_()
+                    expect(page.get_by_text("Echo: " + body, exact=True)).to_be_visible()
+                    expect(composer()).to_have_attribute("data-value", expected)
+            finally:
+                page.unroute(pattern, delay)
+                for route in held:
+                    route.continue_()
+
         def b0b_queue_moves():
             """A message queued mid-run slides the strip above the input in (the rows are not flipped out of the flow)."""
             composer().fill("!bash sleep 20")  # holds the run open; stopped at the end of the step
@@ -634,6 +668,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_have_attribute("data-value", "")
 
         def b3_previews():
+            # Start after the reloaded session has settled, not the transient new-chat composer.
+            expect(page.get_by_role("button", name=re.compile("Seer"))).to_be_visible()
+            expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             # The optimistic chip has no path. It must become usable when this exact
             # send is confirmed, without a tab switch or history reload.
             page.locator('input[type="file"]').set_input_files([
@@ -643,7 +680,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.locator('[data-part="composer"] .filechip')).to_have_count(2)
             composer().press("End")
             composer().type(" check attached files")
-            composer().press("Enter")
+            with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")) as sent:
+                page.get_by_role("button", name="보내기", exact=True).click()
+            assert [f["name"] for f in sent.value.post_data_json["files"]] == ["example.ps1", "empty.unknown"]
             for name in ("example.ps1", "empty.unknown"):
                 chip = page.get_by_role("button", name=f"{name} 미리보기")
                 expect(chip).to_be_enabled()
@@ -1438,6 +1477,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
             step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
+            step("b0a. replacement survives an early ACK and undo does not revive deleted text", b0_edit_before_ack)
             step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
