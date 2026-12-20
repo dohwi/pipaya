@@ -16,6 +16,7 @@
 	import { activityOf } from "../../lib/activity";
 	import { isMac } from "../../lib/keys";
 	import type { SubagentInfo } from "../../lib/types";
+	import { detached } from "../../lib/graph-window";
 	import Modal from "../ui/Modal.svelte";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
@@ -232,7 +233,7 @@
 {#snippet chatRow(c: Card)}
 	{@const s = c.session!}
 	<li>
-		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={app.prefs.graphClick === "open" && !s.closed ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !s.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={s.id} server={c.server} state={c.activity} size={20} /></span>
 			<span class="nm {c.activity}" class:who={!!s.name}>{s.name ? `@${s.name}` : sessionTitle(s.title)}</span>
 			{#if s.name}<span class="sub">{sessionTitle(s.title)}</span>{/if}
@@ -249,7 +250,7 @@
 	{@const mn = refName(r.model)}
 	{@const caller = chatOf(server, r.sessionId)}
 	<li>
-		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={app.prefs.graphClick === "open" && !caller?.closed ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !caller?.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={r.sessionId} {server} state={act} size={20} /></span>
 			<span class="nm {act}" class:who={!!chatOf(server, r.sessionId)?.name}>{chatName(server, r.sessionId)}</span>
 			<span class="sub model" title={modelRefHintOf(r.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={mn === ref.id}>{mn}</span></span>
@@ -456,7 +457,7 @@
 			{#snippet start()}
 				{#if (card.kind === "server" && saved) || custom}<Button size="sm" onclick={copyAddress}><Icon name="copy" />{t("주소 복사")}</Button>{/if}
 			{/snippet}
-			<Button size="sm" onclick={openSettings}><Icon name="settings" />{t("설정 열기")}</Button>
+			{#if !detached}<Button size="sm" onclick={openSettings}><Icon name="settings" />{t("설정 열기")}</Button>{/if}
 		</DialogFooter>
 	</Modal>
 {/if}

@@ -18,6 +18,7 @@
 	import LimitStrip from "../limits/LimitStrip.svelte";
 	import { hoverScope } from "../../lib/hover-scope";
 	import { treeKeys } from "../../lib/tree-keys";
+	import { windowMenu } from "../../lib/session-window-menu";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
@@ -559,7 +560,10 @@
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
 		};
 	};
-	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => rowMenuEntries(target, rowActionsFor(n, target), member);
+	const menuItems = (n: Node, target: MenuTarget, member = false): RowMenuItem[] => [
+		...windowMenu(n.server.id, target),
+		...rowMenuEntries(target, rowActionsFor(n, target), member),
+	];
 	let rowMenu: ReturnType<typeof RowMenu> | undefined = $state();
 	/** Id of the session or group whose menu is open (its button stays highlighted). */
 	let menuId = $state<string | null>(null);

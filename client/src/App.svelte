@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ExtensionMount from "./components/extensions/ExtensionMount.svelte";
 	import { onMount, untrack } from "svelte";
+	import { listenForGraph, restoreLayout } from "./lib/graph-window";
 	import { installFocusRescue } from "./lib/focus-rescue";
 	import { isTouch } from "./lib/format";
 	import { warmMarkdown } from "./lib/markdown";
@@ -149,6 +150,20 @@
 		untrack(() => { void notifications.heartbeat(); });
 	});
 
+	const restoreWindows = restoreLayout((server, session) => !!app.links[server]?.loaded && app.links[server]?.sessionById.has(session) === true);
+	$effect(() => { if (app.servers.length) restoreWindows(); });
+	onMount(() => {
+		document.addEventListener("visibilitychange", restoreWindows);
+		return () => document.removeEventListener("visibilitychange", restoreWindows);
+	});
+	onMount(() => listenForGraph((server, session) => {
+		if (!app.links[server]?.sessionById?.has(session)) return false;
+		app.dismissOverlaysForNavigation();
+		app.graphFrom = null;
+		app.graphOpen = false;
+		void app.openAnyOn(server, session);
+		return true;
+	}));
 	onMount(() => guardWindowClose(() => app.requestClose()));
 	// Focus that would fall to <body> when what held it goes away (a menu, a rename field, the folding sidebar) goes back
 	// to where it was before, else to the open pane's input (lib/focus-rescue). Not on touch: that would pop the keyboard.

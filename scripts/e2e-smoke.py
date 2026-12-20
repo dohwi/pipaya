@@ -895,6 +895,76 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(view).to_be_visible()
             assert abs(view.evaluate("e => e.scrollTop") - offset) <= 1
 
+        def graph_window():
+            active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
+            original = active.get_attribute("data-tab")
+            page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            with page.expect_popup() as opened:
+                page.get_by_role("button", name="그래프 뷰를 새 창에서 열기").click()
+            graph = opened.value
+            try:
+                expect(page.locator(".graph")).to_have_count(0)
+                expect(graph.locator(".graph .card.session").first).to_be_visible()
+                # A session created after detaching must arrive over the graph's own stream.
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Graph test"})["id"]
+                card = graph.locator(f'.card.session[data-card$="/{sid}"]')
+                card.click()
+                expect(card).to_have_class(re.compile(r"\bsel\b"))
+                expect(active).to_have_attribute("data-tab", original)
+                card.dblclick()
+                expect(active).to_have_attribute("data-tab", sid)
+                expect(card).to_be_visible()
+                graph.locator(f'.card.session[data-card$="/{original}"]').click()
+                graph.keyboard.press("Enter")
+                expect(active).to_have_attribute("data-tab", original)
+                with ctx.expect_page() as popup:
+                    card.dblclick(modifiers=["Shift"])
+                chat = popup.value
+                expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+                expect(card.locator(".separate")).to_be_visible()
+                box = chat.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+                box.fill("from separate window")
+                box.press("Enter")
+                expect(chat.get_by_text("Echo: from separate window")).to_be_visible()
+                card.dblclick()
+                expect(active).to_have_attribute("data-tab", original)
+                card.click(button="right")
+                with chat.expect_event("close"):
+                    graph.get_by_role("menuitem", name="메인 창으로 가져오기").click()
+                expect(card.locator(".separate")).to_have_count(0)
+                expect(active).to_have_attribute("data-tab", sid)
+                expect(page.get_by_text("Echo: from separate window")).to_be_visible()
+                page.locator(f'[data-tab="{original}"]').click()
+            finally:
+                graph.close()
+
+            # No graph open: launch a background session from the sidebar, then manage it from its tab.
+            sidebar = page.locator('[data-part="sidebar"]')
+            row = sidebar.locator(".item.tab").filter(has_text="Graph test").first
+            if not row.is_visible():
+                sidebar.locator('.dirfold[aria-expanded="false"]').first.click()
+            row.click(button="right")
+            with ctx.expect_page() as popup:
+                page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
+            chat = popup.value
+            expect(chat.locator(f'[data-pane="{sid}"]')).to_be_visible()
+            expect(active).to_have_attribute("data-tab", original)
+            tab = page.locator(f'[data-tab="{sid}"]')
+            tab.click(button="right")
+            expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_have_count(0)
+            page.get_by_role("menuitem", name="세션 창으로 이동").click()
+            expect(active).to_have_attribute("data-tab", original)
+            expect(page.get_by_role("menu")).to_have_count(0)
+            row.hover()
+            row.locator(".more").hover()
+            with chat.expect_event("close"):
+                page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
+            expect(active).to_have_attribute("data-tab", sid)
+            page.locator('[data-part="header.title"]').click(button="right")
+            expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
+            page.keyboard.press("Escape")
+            page.locator(f'[data-tab="{original}"]').click()
+
         def goal_history():
             # A goal on an empty session starts the transcript with an automatic prompt, not a user bubble.
             sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Goal history"})["id"]
@@ -1083,6 +1153,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             zoomed.get_by_role("button", name="작게 보기", exact=True).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
+            expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
@@ -1091,6 +1162,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             header = pane.locator("header.bar")
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
+            expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
@@ -1309,6 +1381,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)
             step("d1. completed turn and reading position", reading_position)
+            step("d1g. detached graph routes chats to the main window", graph_window)
             step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)

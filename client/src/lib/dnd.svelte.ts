@@ -26,6 +26,7 @@ export interface DropOpts {
 	drop: (id: string, pt: Point, origin?: string | null) => void;
 }
 export interface SourceOpts {
+	outside?: () => void;
 	id: string;
 	disabled?: boolean;
 	/** Optional tag identifying where the drag started (e.g. `"sidebar"`). */
@@ -205,10 +206,15 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		st.x = e.clientX;
 		st.y = e.clientY;
 		activate();
+		if (opts.outside && e.pointerType === "mouse" && node.isConnected) node.setPointerCapture(e.pointerId);
 	}
 	function up(e: PointerEvent) {
 		if (!st || e.pointerId !== st.pid) return;
-		if (active) drag.end(true);
+		if (active) {
+			const outside = opts.outside && e.pointerType === "mouse" && (e.clientX < 0 || e.clientY < 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight);
+			drag.end(!outside);
+			if (outside) opts.outside?.();
+		}
 		// the click that follows letting go (or the long press that opened the menu) is not a click on the row
 		if (active || st.held) swallowClick();
 		// held and let go in place: the menu opens now, where the finger was (not under it while it is still down)
