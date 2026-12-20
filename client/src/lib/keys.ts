@@ -15,6 +15,7 @@ export type ActionId =
   | "toggleFiles"
   | "toggleDock"
   | "renameTab"
+  | "toggleTabPin"
   | "newChat"
   | "clearChat"
   | "closeSession"
@@ -128,6 +129,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     hint: msg("사이드바 행, 탭, 창 제목, 위쪽 제목 중 마지막으로 클릭한 곳의 이름을 바꿉니다. 터미널 안에서는 셸이 F2를 받습니다"),
     default: RENAME_KEY,
     fixed: true,
+  },
+  {
+    id: "toggleTabPin",
+    label: msg("현재 탭 고정 / 해제"),
+    hint: msg("현재 탭을 폴더 맨 위에 고정하거나 고정을 해제합니다. 분할 탭은 그룹 전체에 적용됩니다"),
+    default: "Mod+B+P",
   },
   {
     id: "newChat",
