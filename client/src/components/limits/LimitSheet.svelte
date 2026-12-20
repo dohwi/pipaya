@@ -11,12 +11,7 @@
 	import { accountTiles, planLabel, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import { scrollMemory } from "../../lib/scroll-memory";
 
-	/**
-	 * "전체 보기": every account behind the strip, a card each, drawn like the meter's popover (the maker's bars per window,
-	 * when it fills up again) so the two read as one thing. Grouped by tile under the maker's mark; usable accounts first,
-	 * then used-up ones, then those without a reading. A bottom sheet on a phone. Remembers per server where it was
-	 * scrolled; `focus` scrolls to one tile instead. The model picker keeps its plain numbers; this is the place for bars.
-	 */
+	/** All accounts by provider, usable first. Keep the scroll position per server unless opened at a specific tile. */
 	let { tiles, server, active = new Set(), focus = null, onclose }: { tiles: LimitTile[]; server: string; active?: ReadonlySet<string>; focus?: string | null; onclose: () => void } = $props();
 
 	// svelte-ignore state_referenced_locally
@@ -62,7 +57,7 @@
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width="xl" maxHeight="760px" portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width="min(var(--modal-w-xl), 720px)" maxHeight="760px" portal>
 	{#snippet headerActions()}
 		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={limitBoard.refreshing} onclick={() => void limitBoard.retry()} />
 	{/snippet}
@@ -133,7 +128,7 @@
 	/* the maker's mark and the tile's name, kept on top while its accounts scroll under it */
 	.head {
 		position: sticky;
-		top: calc(-1 * var(--dlg-body-t));
+		top: 0;
 		z-index: 1;
 		display: flex;
 		align-items: center;
@@ -172,7 +167,7 @@
 		font-variant-numeric: tabular-nums;
 		color: var(--text-faint);
 	}
-	/* accounts side by side once the dialog is wide enough (two at XL, more on big screens); one column on phones */
+	/* accounts side by side once the dialog is wide enough (two at full width); one column on phones */
 	.accts {
 		display: grid;
 		grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
@@ -214,7 +209,7 @@
 		font-size: var(--fs-sm);
 		font-weight: 600;
 	}
-	/* used up: switched off (name and bars in grey, red included) and sorted under the usable ones. It keeps the card's
+	/* used up: switched off (name and rings in grey, red included) and sorted under the usable ones. It keeps the card's
 	   tint: a bare card read brighter than the live ones on a light theme. */
 	.acct.off .name {
 		color: var(--text-faint);
