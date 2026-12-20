@@ -228,13 +228,18 @@ async function windows() {
 	assert.equal(flushes, 1);
 	remote.postMessage({ owner, action: "ready", route });
 	remote.postMessage({ owner: "other-tab", action: "ready", route: other });
-	await tick();
+	for (let i = 0; !inWindow("a", "s") && i < 100; i++) await tick();
 	assert(inWindow("a", "s") && !inWindow("b", "s"));
 	assert(!await routeWindow("dock", route)); // child is uploading or draft flush failed
 	assert.equal(routes.length, 0);
 	ready = true;
 	if (desktop) {
 		assert.deepEqual(ipc, ["open"]);
+		remote.postMessage({ owner, action: "flush", route, requestId: "child" });
+		for (let i = 0; !ack && i < 100; i++) await tick();
+		assert(ack);
+		assert.equal(flushes, 2);
+		ack = false;
 		fail = true;
 		assert(!await routeWindow("dock", route));
 		assert(inWindow("a", "s"));

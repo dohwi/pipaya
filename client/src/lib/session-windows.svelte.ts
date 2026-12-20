@@ -41,7 +41,7 @@ function native(action: Action, route: Route) {
 
 // BroadcastChannel doesn't echo to the sender. The main webview calls its manager directly;
 // other native windows wait for the owner to accept the exact request and finish IPC.
-function request(action: MainAction | "prepare", route: Route): Promise<boolean> {
+function request(action: MainAction | "prepare" | "flush", route: Route): Promise<boolean> {
 	const bus = channel;
 	if (!bus) return Promise.resolve(false);
 	const requestId = uid();
@@ -65,7 +65,13 @@ function request(action: MainAction | "prepare", route: Route): Promise<boolean>
 export async function routeWindow(action: Action, route: Route): Promise<boolean> {
 	if (action === "open" && !canSeparate()) return false;
 	try {
-		if (action === "open" && desktop && host?.pipayaSessionWindow) host.dispatchEvent(new Event("pipaya:flush-drafts"));
+		if (action === "close" && conversation) window.dispatchEvent(new Event("pipaya:flush-drafts"));
+		if (action === "open" && desktop) {
+			// A detached graph has no editor. Flush the main document before the child reads its draft.
+			if (host && "__PIPAYA_GRAPH__" in host) {
+				if (!await request("flush", route)) return false;
+			} else window.dispatchEvent(new Event("pipaya:flush-drafts"));
+		}
 		if (desktop && (action === "open" || action === "close")) {
 			await native(action, route);
 			if (action === "close") publish({ action: "gone", route });
@@ -87,7 +93,11 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 		changeLayout(id, visible);
 		update();
 	};
-	if (host && conversation) host.prepareDock = prepareDock;
+	const prepare = async () => {
+		window.dispatchEvent(new Event("pipaya:flush-drafts"));
+		return !!(await prepareDock?.());
+	};
+	if (host && conversation) host.prepareDock = prepare;
 	if (host && open) host.pipayaSessionWindow = async (action, r) => {
 		const id = key(r);
 		let child = windows.get(id);
@@ -154,8 +164,11 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 		if (open && data.action === "gone") track(key(r), false);
 		if (!desktop || typeof data.requestId !== "string") return;
 		const ack = (ok: boolean) => publish({action:"ack", requestId:data.requestId, ok});
-		if (data.action === "prepare" && conversation && key(conversation) === key(r) && prepareDock) {
-			void prepareDock().then(ack, () => ack(false));
+		if (data.action === "flush" && open) {
+			window.dispatchEvent(new Event("pipaya:flush-drafts"));
+			ack(true);
+		} else if (data.action === "prepare" && conversation && key(conversation) === key(r)) {
+			void prepare().then(ack, () => ack(false));
 		} else if (open && (data.action === "dock" || data.action === "show" || data.action === "peek")) {
 			void routeWindow(data.action, {server:r.server, session:r.session}).then(ack);
 		}
