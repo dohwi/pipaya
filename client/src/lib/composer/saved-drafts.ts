@@ -77,7 +77,9 @@ export function listDraftKeys(): string[] {
 	return Object.keys(all());
 }
 
-export function draftStorageKey(server: string | null | undefined, session: string | null): string {
+export function draftStorageKey(server: string | null | undefined, session: string | null, workdir = "."): string {
+	// Keep the existing key for the default folder and for every real session.
+	if (!session && workdir !== ".") return JSON.stringify([server ?? "", "", workdir]);
 	return JSON.stringify([server ?? "", session ?? ""]);
 }
 

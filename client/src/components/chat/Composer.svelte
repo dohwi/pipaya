@@ -314,13 +314,14 @@
 	const serverId = $derived(pane.server);
 	$effect(() => {
 		const id = sessionId, server = serverId;
-		const key = draftStorageKey(server, id);
+		const workdir = id ? "." : app.workdir;
+		const key = draftStorageKey(server, id, workdir);
 		const unclaim = claimMemoryDraft(key);
 		untrack(() => {
 			draftKey = id;
 			storageKey = key;
 			draftScope = {};
-			restoreDraft(key, server ? { server, session: id ?? "" } : undefined);
+			restoreDraft(key, server && workdir === "." ? { server, session: id ?? "" } : undefined);
 		});
 		const sync = (e: StorageEvent) => {
 			if (e.key !== K.drafts && e.key !== null) return;
@@ -775,9 +776,9 @@
 
 	/** Resolve against the final editor value, not an accumulated suffix or the 300 ms
 	 * autosave snapshot. A new chat stashes the source input before switching panes. */
-	function clearSent(out: { key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; reply: typeof reply }, created?: string) {
+	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; reply: typeof reply }, created?: string) {
 		const same = draftScope === out.scope && pane.id === out.key && storageKey === out.storage;
-		const moved = created && pane.id === created && out.storage === draftStorageKey(pane.server, null);
+		const moved = created && pane.id === created && out.key === null && out.server === pane.server;
 		const current = freshDraft(out.storage);
 		if (current?.revision !== out.scope.revision) {
 			if (same && signature() === lastSaved) restoreDraft(out.storage);
@@ -851,7 +852,7 @@
 		}
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
-			key: pane.id, storage: storageKey, revision: sentRevision, scope, attachmentIds: attachmentsSignature(attached.images, attached.files),
+			server: pane.server, key: pane.id, storage: storageKey, revision: sentRevision, scope, attachmentIds: attachmentsSignature(attached.images, attached.files),
 			// What the input held when this message left: what is typed while it is in flight is kept, the rest is dropped.
 			domAtSend: dom,
 			// Do not turn indented plain text into a CLI command through ordinary send trimming.
