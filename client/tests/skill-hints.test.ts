@@ -8,7 +8,7 @@ import type { Api } from "../src/lib/api";
 import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
 import type { PipayaEvent, UserItem } from "../src/lib/types";
 
-describe("skill hints on user messages", () => {
+describe("user message metadata", () => {
 	let ChatState: typeof ChatStateType;
 	let dir: string;
 
@@ -61,11 +61,11 @@ describe("skill hints on user messages", () => {
 		}),
 	};
 
-	const msg = (seq: number, content: unknown): PipayaEvent => ({
+	const msg = (seq: number, content: unknown, clientRequestId?: string): PipayaEvent => ({
 		id: seq,
 		sessionId: "s",
 		type: "message_end",
-		data: { seq, message: { role: "user", content, timestamp: 1 } },
+		data: { seq, clientRequestId, message: { role: "user", content, timestamp: 1 } },
 		ts: 1,
 	});
 	const users = (chat: InstanceType<typeof ChatStateType>) => chat.items.filter((x): x is UserItem => x.kind === "user");
@@ -87,6 +87,27 @@ describe("skill hints on user messages", () => {
 		expect([...(withSkills!.skills ?? [])]).toEqual(["review", "my-skill"]);
 		expect(plain!.text).toBe("plain message");
 		expect(plain!.skills).toBeUndefined();
+	});
+
+	test("only the matching send acquires its confirmed attachment paths without reloading", () => {
+		const chat = new ChatState("s", api as unknown as Api);
+		const pending = { name: "demo.ps1", mimeType: "application/octet-stream", size: 17, path: "" };
+		for (const id of ["first", "second"]) chat.addOptimisticUser("review", [], [{ ...pending }], id);
+		const saved = { ...pending, path: ".pipaya/uploads/second-demo.ps1" };
+		chat.apply(msg(0, [
+			{ type: "text", text: "review" },
+			{ type: "text", text: `<pipaya-files>${JSON.stringify([saved])}</pipaya-files>\nattachment details` },
+		], "second"));
+		expect(users(chat).map(u => u.files?.[0]?.path)).toEqual(["", saved.path]);
+		expect(users(chat)[1]?.text).toBe("review");
+		chat.apply(msg(1, [{ type: "text", text: "review" }], "first"));
+		expect(users(chat)[0]?.files).toEqual([pending]);
+	});
+
+	test("keeps literal pipaya-prefixed user text while hiding metadata", () => {
+		const chat = new ChatState("s", api as unknown as Api);
+		chat.apply(msg(0, [{ type: "text", text: "<pipaya-docs> example" }, { type: "text", text: "<pipaya-hint>private</pipaya-hint>" }]));
+		expect(users(chat)[0]?.text).toBe("<pipaya-docs> example");
 	});
 
 	test("attaches confirmed skills onto an optimistic user message when the server echoes it", () => {

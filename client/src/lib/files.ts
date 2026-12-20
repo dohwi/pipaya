@@ -40,6 +40,7 @@ export async function previewText(blob: Blob, limit: number, unknown: boolean): 
 		return null;
 	}
 	if (unknown) {
+		if (!text) return null;
 		for (const ch of text) {
 			const code = ch.charCodeAt(0);
 			if ((code < 32 && code !== 9 && code !== 10 && code !== 13) || code === 127) return null;

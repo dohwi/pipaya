@@ -633,6 +633,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             expect(composer()).to_have_attribute("data-value", "")
 
+        def b3_previews():
+            # The optimistic chip has no path. It must become usable when this exact
+            # send is confirmed, without a tab switch or history reload.
+            page.locator('input[type="file"]').set_input_files([
+                {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
+                {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
+            ])
+            expect(page.locator('[data-part="composer"] .filechip')).to_have_count(2)
+            composer().press("End")
+            composer().type(" check attached files")
+            composer().press("Enter")
+            for name in ("example.ps1", "empty.unknown"):
+                chip = page.get_by_role("button", name=f"{name} 미리보기")
+                expect(chip).to_be_enabled()
+                chip.click()
+                dialog = page.locator(".modal").last
+                if name.endswith(".ps1"):
+                    expect(dialog.locator("pre")).to_contain_text('Write-Output "example"')
+                else:
+                    expect(dialog.locator(".unsupported")).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(dialog).not_to_be_visible()
+            expect(composer()).to_have_attribute("data-value", "")
+
         def b4_annotate_attachment():
             # Generate a large transparent PNG with the browser (no fixture dependency) and a 1px image.
             def png(w, h):
@@ -1417,6 +1441,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
+            step("b3p. sent files open without a reload and empty unknown files show a fallback", b3_previews)
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)
             step("d. model call fails -> retry notice -> stop", d_retry_notice)

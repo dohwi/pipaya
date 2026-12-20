@@ -24,7 +24,7 @@ const KNOWN: Known[] = [
 	{
 		id: "server-sync",
 		title: "Server Sync",
-		keys: ["remoteUrl", "shareCode", "followerName", "syncApp", "syncMcpServers", "syncExtensions", "syncLocalExtensions", "syncAgent", "syncProviders", "syncSecrets", "shareSecrets"],
+		keys: ["remoteUrl", "shareCode", "followerName", "syncApp", "syncMcpServers", "syncExtensions", "syncLocalExtensions", "syncAgent", "syncProviders", "syncSecrets", "shareSecrets", "peerEnabled"],
 		words: ["follower", "followers", "팔로워", "기준 서버"],
 	},
 	{ id: "quota-monitor", title: "Quota Monitor", keys: ["pollSeconds"] },

@@ -114,6 +114,17 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			store.appendMessage("b", 3, prompt);
 			expect(await remote(1)).toBe("user: next");
 			expect(JSON.stringify(store.lastMessages("b", 1))).toContain("private-mail");
+			store.appendMessage("b", 4, { role: "user", timestamp: 4, content: [
+				{ type: "text", text: "<pipaya-docs> example" },
+				{ type: "text", text: "<pipaya-schedule>private</pipaya-schedule>" },
+				{ type: "text", text: "<pipaya-goal>private</pipaya-goal>" },
+				{ type: "text", text: "<pipaya-note>truncated" },
+				{ type: "text", text: "<pipaya-extra>private</pipaya-extra>" },
+			] });
+			expect(peers.read("a", "B1", 1, true)).toBe("user: <pipaya-docs> example");
+			expect(await remote(1)).toBe("user: <pipaya-docs> example");
+			store.appendMessage("b", 5, { role: "user", timestamp: 5, content: "<pipaya-docs> plain string" });
+			expect(await remote(1)).toBe("user: <pipaya-docs> plain string");
 		} finally {
 			db.close();
 		}

@@ -3773,7 +3773,7 @@ export class SessionManager {
 	}
 
 	private toolSpecs(names: string[], cwd: string, sessionId = "preview"): ContextTool[] {
-		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerEnabled: () => !this.disabledTools(sessionId).includes("peer") });
+		return describeTools(this.toolPlan(names, sessionId), this.sessionToolDefs(sessionId), cwd, { ...this.toolContext("preview", undefined, cwd), peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer") });
 	}
 
 	private spillDir(sessionId: string): string | undefined {
@@ -3846,7 +3846,7 @@ export class SessionManager {
 				return this.chatModelIds;
 			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
-			peerEnabled: () => !this.disabledTools(sessionId).includes("peer"),
+			peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
 				hasGroup: (handle) => !!this.peers.localGroup(handle),
 				network: (request) => {

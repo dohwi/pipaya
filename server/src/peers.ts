@@ -685,12 +685,16 @@ export class PeerService {
 		].filter(Boolean).join("\n");
 		if (!rows.length) return `${status ? `${status}\n` : ""}@${peer.name} has no messages yet.`;
 		const lines = rows.filter(({ message }) => !remote || message.role === "assistant" || message.role === "user").map(({ message: m }) => {
-			const parts = (Array.isArray(m.content) ? m.content : []) as { type: string; text?: string; name?: string; arguments?: unknown }[];
-			const body = parts.map((c) => {
+			const parts = (typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? m.content : []) as { type: string; text?: string; name?: string; arguments?: unknown }[];
+			const body = parts.map((c, index) => {
 				// User metadata (notes with the original call/data, hints, file paths, etc.) is not transcript text.
 				if (c.type === "text") {
 					if (c.text?.startsWith(HINT_OPEN)) return "";
-					if (m.role === "user" && c.text?.startsWith("<pipaya-") && !c.text.startsWith("<pipaya-switch>")) return "";
+					// The first block is the prompt. Keep literal tags there, but fail closed for
+					// extension metadata appended after it, even for unknown block types.
+					if (m.role === "user" && c.text?.startsWith("<pipaya-") && !c.text.startsWith("<pipaya-switch>")) {
+						if (index > 0 || /^<pipaya-(?:note|files|schedule|goal)>/.test(c.text)) return "";
+					}
 					if (remote && c.text?.startsWith(INBOX_OPEN)) return "";
 					return c.text;
 				}
