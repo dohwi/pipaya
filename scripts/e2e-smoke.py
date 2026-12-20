@@ -237,14 +237,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # Reduced motion keeps the scene but stops the fireflies, stars and clouds.
             landscape = fx.locator('.landscape')
             fly = fx.locator('.firefly').first
-            moon = fx.locator('.moon')
             sky = fx.locator('.sky')
             star = fx.locator('.glint').first
             try:
                 page.emulate_media(color_scheme="dark")
                 expect(landscape).to_have_css('background-image', re.compile('.*dunes-night.*'))
                 expect(fly).to_be_visible()
-                expect(moon).to_be_visible()
                 expect(star).to_be_visible()
                 assert fly.evaluate("e => getComputedStyle(e).animationName") != "none"
                 page.emulate_media(color_scheme="dark", reduced_motion="reduce")
@@ -254,7 +252,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 page.emulate_media(color_scheme="light", reduced_motion="reduce")
                 expect(landscape).to_have_css('background-image', re.compile('.*dunes-day.*'))
                 expect(fly).to_be_hidden()
-                expect(moon).to_be_hidden()
+                expect(star).to_be_hidden()
                 assert sky.evaluate("e => getComputedStyle(e, '::before').animationName") == "none"
                 page.emulate_media(color_scheme="light", reduced_motion="no-preference")
                 page.wait_for_function("() => getComputedStyle(document.querySelector('.dunes .sky'), '::before').animationName !== 'none'")

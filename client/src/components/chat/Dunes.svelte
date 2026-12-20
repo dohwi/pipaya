@@ -11,7 +11,6 @@
 
 <div class="dunes" class:still={reduced} aria-hidden="true">
 	<div class="sky">
-		<span class="moon"></span>
 		{#each stars as [x, y, size] (x)}
 			<span class="star" class:glint={size === 2} style:left="{x}%" style:top="{y}%" style:width="{size}px" style:height="{size}px"></span>
 		{/each}
@@ -36,34 +35,19 @@
 		position: absolute;
 		inset: 0 0 auto;
 		height: min(27cqh, calc(50cqh - 178px));
-		background: linear-gradient(#19203855, transparent);
-	}
-	.moon {
-		position: absolute;
-		top: 44%;
-		right: 14%;
-		translate: 50% -50%;
-		width: clamp(35px, 4.8cqw, 58px);
-		aspect-ratio: 1;
-		background: url("./moon.webp") center / contain no-repeat;
-	}
-	.moon::before {
-		content: "";
-		position: absolute;
-		inset: -110%;
-		background: radial-gradient(circle, #ffcd8014, transparent 68%);
+		background: linear-gradient(#19203830, transparent);
 	}
 	.star {
 		position: absolute;
 		border-radius: 50%;
 		background: #e1e6ff;
-		opacity: 0.5;
+		opacity: 0.38;
 	}
 	.glint { animation: glint 4s ease-in-out infinite alternate; }
 	.glint ~ .glint { animation-delay: -3s; }
-	@keyframes glint { from { opacity: 0.26; } to { opacity: 0.85; } }
+	@keyframes glint { from { opacity: 0.2; } to { opacity: 0.56; } }
 	:global(:root[data-theme="light"]) .sky {
-		background: linear-gradient(#e9f1fa99, transparent);
+		background: linear-gradient(#e9f1fa42, transparent);
 	}
 	:global(:root[data-theme="light"]) .sky > span { display: none; }
 	:global(:root[data-theme="light"]) .sky::before,
@@ -73,7 +57,8 @@
 		width: clamp(104px, 18cqw, 215px);
 		aspect-ratio: 1254 / 403;
 		background: url("./cloud.webp") center / contain no-repeat;
-		opacity: 0.58;
+		opacity: 0.19;
+		mask-image: linear-gradient(black 30%, transparent 98%);
 		left: 9%;
 		top: 24%;
 		animation: breeze 32s ease-in-out infinite alternate;
@@ -82,13 +67,13 @@
 		background-image: url("./wisp.webp");
 		aspect-ratio: 1254 / 278;
 		width: clamp(86px, 14cqw, 165px);
-		opacity: 0.42;
+		opacity: 0.15;
 		left: auto;
 		right: 10%;
 		top: 51%;
 		animation-delay: -19s;
 	}
-	@keyframes breeze { to { translate: 15px 0; } }
+	@keyframes breeze { to { translate: 9px 0; } }
 	.still .glint, :global(:root[data-theme="light"]) .still .sky::before,
 	:global(:root[data-theme="light"]) .still .sky::after { animation: none; }
 	@container (max-height: 560px) { .sky { display: none; } }
