@@ -41,6 +41,8 @@ import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { sameName } from "./member-names.ts";
+import { PeerBatches } from "./peer-batches.ts";
+import { PeerInbox } from "./peer-inbox.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
@@ -118,6 +120,7 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
 
 // A JSON message body cannot tag itself as a server-generated notice.
+const peerHopsKey = Symbol("peerHops");
 const questionNoticeKey = Symbol("questionNotice");
 /**
  * Set only by the scheduler, for a task the owner made as it stands: nobody is at the keyboard, so an agent CLI's tool
@@ -136,6 +139,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
+	[peerHopsKey]?: number;
 	[ownerScheduledKey]?: true;
 };
 
@@ -199,6 +203,8 @@ export class SessionManager {
 	private bgBash = new BackgroundBashManager();
 	/** What a session handed off from another agent tells that agent with its first prompt. */
 	private handoffNotes: HandoffNotes;
+	private inbox: PeerInbox;
+	private batches = new PeerBatches((id, event, item) => this.bus.publish(id, event, item));
 	/** Handoffs by request id, so a repeated request returns the session the first one made. */
 	private handoffRequests = new Map<string, Promise<string>>();
 
@@ -244,6 +250,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
+		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
 			store,
@@ -287,7 +294,8 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted, questionNotice) => this.send(id, { text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerHopsKey]: hops, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			post: (id, text) => this.inbox.put(id, text),
 			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
 			abort: (id) => this.abortAndWait(id),
@@ -314,8 +322,14 @@ export class SessionManager {
 			create: (input, parentId) => this.create(input, parentId),
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
-			cancelQueued: (id, mode, text) => this.cancelQueued(id, mode, text),
-			queued: (id, mode) => this.queuedOf(id, mode),
+			cancelQueued: (id, mode, text) => {
+				const live = this.live.get(id);
+				return !!(live && mode === "follow_up" && this.batches.retract(id, live, text)) || this.cancelQueued(id, mode, text);
+			},
+			queued: (id, mode) => {
+				const live = this.live.get(id);
+				return live ? this.batches.expand(live, this.queuedOf(id, mode)) : [];
+			},
 			groupOps: {
 				create: (name, ids) => this.groupOps.create(name, ids),
 				add: (g, ids) => this.groupOps.add(g, ids),
@@ -1599,6 +1613,7 @@ export class SessionManager {
 		this.dispose(id);
 		this.clearSessionMemory(id, true);
 		this.handoffNotes.forget(id);
+		this.inbox.forget(id);
 		const spillDir = this.spillDir(id);
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
@@ -2076,6 +2091,8 @@ export class SessionManager {
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		const hops = input[peerHopsKey];
+		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
 			request: question,
 			check: () => this.peers.isQuestionNoticePending(question),
@@ -2104,6 +2121,9 @@ export class SessionManager {
 				return { accepted: queuedAs };
 			}
 			const notice = questionNotices.get(message);
+			if (hops !== undefined && !notice && this.batches.merge(id, live, message, input.text, input.onAccepted)) {
+				return { accepted: mode, ...(live.deferred?.length ? { deferred: true } : {}) };
+			}
 			if (live.deferred?.length) {
 				if (notice) notice.queuedAs = "deferred";
 				live.deferred.push({
@@ -2115,12 +2135,14 @@ export class SessionManager {
 					...(reqKey ? { reqKey } : {}),
 				});
 				this.bus.publish(id, "message_queued", { mode, text: input.text, deferred: true });
+				if (origin === "user") this.batches.prioritize(id, live);
 				return { accepted: mode, deferred: true };
 			}
 			input.onAccepted?.();
 			if (notice) notice.queuedAs = "follow_up";
 			live.agent.followUp(message);
 			this.bus.publish(id, "message_queued", { mode, text: input.text });
+			if (origin === "user") this.batches.prioritize(id, live);
 			return { accepted: mode };
 		}
 
@@ -4353,6 +4375,8 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				// Both pi and ACP emit this synchronously before consuming the user content.
+				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
 				if (event.message.role === "assistant") live.streamOffsets = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
@@ -4401,6 +4425,11 @@ export class SessionManager {
 					(event.message as { thinkingLevel?: string }).thinkingLevel = st.thinkingLevel;
 				}
 				this.store.appendMessage(sessionId, seq, event.message);
+				if (event.message.role === "user") {
+					this.inbox.ack(sessionId, event.message);
+					const hops = this.batches.hops.get(event.message);
+					if (hops !== undefined) this.peers.received(sessionId, hops);
+				}
 				if (event.message.role === "user" && live.origin !== "goal") {
 					this.describer.maybeRefresh(sessionId);
 				}

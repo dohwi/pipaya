@@ -155,6 +155,7 @@ export function inlineImagesHint(saved: SavedInlineImage[]): string {
 }
 
 export const FileQuery = Type.Object({
+	location: Type.Optional(Type.Literal("1")),
 	path: Type.String({ minLength: 1, description: "Relative to the session's working directory, or absolute" }),
 	max: Type.Optional(Type.Integer({ minimum: 64, maximum: 4096, description: "Optional max dimension in pixels for raster image previews" })),
 });
@@ -249,6 +250,8 @@ export function registerFileRoutes(
 				if (info.isFile()) break;
 				info = undefined;
 			}
+			// Only reveal the actual working file, never the internal archive fallback.
+			const location = info && req.query.location ? encodeURIComponent(abs) : null;
 			if (!info && fallbackOf) {
 				const archived = await fallbackOf(req.params.id, req.query.path);
 				if (archived) {
@@ -266,6 +269,7 @@ export function registerFileRoutes(
 			if (!info) throw notFound("file");
 			if (info.size > MAX_FILE_BYTES) throw new HttpError(413, "too_large", "file is too large to preview");
 
+			if (location && location.length <= 8192) reply.header("x-pipaya-file-path", location);
 			const origMime = mimeOf(abs);
 			const maxDim = req.query.max;
 			const usePreview = maxDim !== undefined && PREVIEW_MIME.has(origMime) && info.size > PREVIEW_MIN_BYTES;

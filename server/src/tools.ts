@@ -98,7 +98,7 @@ export interface ToolContext {
 	/** Other sessions of this server (`peer`). */
 	peers?: {
 		network?(request: Omit<PeerNetworkRequest, "sender">): Promise<string>;
-		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean }): Promise<string>;
+		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
 		abort(name: string): Promise<string>;
@@ -1911,8 +1911,8 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Use delegate for quick one-off results; use create for edits, long tasks or work the user may inspect or take over.",
-				"servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept @server/name. No groups, tool details, steering or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared.",
-				"send (to, message, mode?, notify?): message a session or all other group members. Ask for a reply via peer send if needed. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
+				"servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept @server/name. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared.",
+				"send (to, message, mode?, notify?, wake?): message a session or group. Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
 				"read (name, count?, detail?): recent activity, text only, newest last. list: other open sessions with status, title, branch and directory.",
 				"list_models: provider/model choices for create and set. Check delegate eligibility in the listing.",
 				"abort (name): stop only a stuck or misdirected run; try steer first.",
@@ -1931,6 +1931,7 @@ const peerTool: ToolDef = {
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group name, without @" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(Type.Union([Type.Literal("follow_up"), Type.Literal("steer")], { description: "send, cancel_queued: which delivery / queue" })),
+				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "send, create: report to you when it ends its run" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
@@ -1958,6 +1959,7 @@ const peerTool: ToolDef = {
 					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");
 					const server = slash >= 0 ? target!.slice(0, slash) : p.server;
 					if (p.server !== undefined && p.server !== server) throw new Error("conflicting peer servers");
+					if (p.wake === false) throw new Error("wake:false is local only; no remote request was sent. Do not retry with wake enabled.");
 					if (p.mode === "steer" || p.notify || p.detail || p.cwd || p.provider || p.model || p.title || p.purpose || p.thinkingLevel) throw new Error("unsupported remote peer options");
 					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
 					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);
@@ -1976,7 +1978,7 @@ const peerTool: ToolDef = {
 				if (!peers) throw new Error("messaging other sessions is not available in this session");
 				const name = () => need(p.name, "name", a);
 				switch (a) {
-					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify }), { action: a, to: p.to });
+					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify, wake: p.wake }), { action: a, to: p.to });
 					case "read": return text(peers.read(name(), p.count ?? 10, p.detail), { action: a, name: p.name });
 					case "list": return text(peers.list(), { action: a });
 					case "abort": return text(await peers.abort(name()), { action: a, name: p.name });

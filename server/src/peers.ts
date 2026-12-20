@@ -1,5 +1,5 @@
 import type { PeerNetworkRequest } from "./extensions/types.ts";
-import { conflict, notFound } from "./errors.ts";
+import { badRequest, conflict, notFound } from "./errors.ts";
 import { branchOf } from "./git-info.ts";
 import { workDirOf } from "./work-tree.ts";
 import { groupHandle, mentioned, nameKey, nextMemberName, sameName, SESSION_NAME_RE } from "./member-names.ts";
@@ -15,8 +15,10 @@ import type { SessionPatch, SessionRecord, SessionStore, ThinkingLevel } from ".
  */
 
 export const HINT_OPEN = "<pipaya-hint>";
-/** How many messages one run may send to other sessions; keeps two sessions from answering each other forever. */
+/** How many messages one run may send to other sessions; limits fan-out. */
 export const MAX_SENDS_PER_RUN = 10;
+const MAX_PEER_HOPS = 6;
+export type PeerSendOptions = { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean };
 const MESSAGE_CHARS = 600;
 const TOTAL_CHARS = 6000;
 const MAX_LISTED = 12;
@@ -113,7 +115,9 @@ export interface PeerHost {
 		busyMode?: "steer" | "follow_up",
 		onAccepted?: () => void,
 		questionNotice?: QuestionRequest,
+		hops?: number,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void>;
+	post?(id: string, text: string): void;
 	/** Change a session's name and tell the clients. */
 	rename(id: string, name: string): void;
 	/** Stop a session's current run; false when there was nothing to stop. */
@@ -147,6 +151,18 @@ export interface PeerHost {
 export class PeerService {
 	/** `peer(action=send)` calls in each session's current run. */
 	private sends = new Map<string, number>();
+	private passive = new Map<string, number>();
+	private hops = new Map<string, number>();
+
+	/** Advance on consumption, not enqueue: busy sessions may still be doing unrelated work. */
+	received(id: string, hops: number): void {
+		this.hops.set(id, hops);
+	}
+
+	private post(id: string, text: string): void {
+		if (!this.host.post) throw conflict("peer inbox unavailable");
+		this.host.post(id, text);
+	}
 
 	/** Sessions that `id` directly messaged via `peer(action=send)` during its current run; avoids duplicate normal-completion reports. */
 	private repliedTo = new Map<string, Set<string>>();
@@ -205,6 +221,7 @@ export class PeerService {
 	}
 
 	private async tell(watcher: string, body: string, ev?: { from: string; kind: "report" | "question" }, questionNotice?: QuestionRequest): Promise<boolean> {
+		const hops = (ev ? this.hops.get(ev.from) ?? 0 : 0) + 1;
 		for (let attempt = 0; ; attempt++) {
 			if (questionNotice && this.reported.get(`${questionNotice.sessionId}:${questionNotice.toolCallId}`) !== questionNotice) return false;
 			let r: SessionRecord | undefined;
@@ -215,7 +232,11 @@ export class PeerService {
 			}
 			if (!r || r.closed) return false;
 			try {
-				await this.host.deliver(watcher, body, "auto", undefined, undefined, questionNotice);
+				if (!questionNotice && hops > MAX_PEER_HOPS) {
+					this.post(watcher, body);
+					return true;
+				}
+				await this.host.deliver(watcher, body, "auto", undefined, undefined, questionNotice, hops);
 				if (ev) this.emitPeerEvent({ from: ev.from, to: watcher, kind: ev.kind });
 				return true;
 			} catch (e) {
@@ -302,7 +323,7 @@ export class PeerService {
 	 */
 	settleRun(id: string, origin: RunOrigin, status: string): RunOrigin {
 		if (status === "aborted") return origin; // a stopped run is silent anyway and decides nothing about the chain
-		const sent = (this.sends.get(id) ?? 0) > 0;
+		const sent = (this.sends.get(id) ?? 0) > (this.passive.get(id) ?? 0);
 		const pending = this.hasPendingWatches(id);
 		if (origin !== "peer") {
 			if (sent || pending) this.chains.add(id);
@@ -317,6 +338,8 @@ export class PeerService {
 	/** Starts a new run of this session: its send allowance and direct-reply tracking reset. */
 	resetRun(id: string): void {
 		this.sends.delete(id);
+		this.passive.delete(id);
+		// A retry or continuation is not new user input. received() resets depth on a real user message.
 		this.repliedTo.delete(id);
 	}
 
@@ -325,6 +348,8 @@ export class PeerService {
 		const watchers = this.host.store.watchers(id);
 		this.host.store.unwatch(id);
 		this.sends.delete(id);
+		this.passive.delete(id);
+		this.hops.delete(id);
 		this.chains.delete(id);
 		this.repliedTo.delete(id);
 		const prefix = `${id}:`;
@@ -452,7 +477,7 @@ export class PeerService {
 	}
 
 	/** `peer(action=send)`: to one session by name, or to every other session of a group by its handle. */
-	async send(selfId: string, to: string, message: string, opts: { mode?: "steer" | "follow_up"; notify?: boolean } = {}): Promise<string> {
+	async send(selfId: string, to: string, message: string, opts: PeerSendOptions = {}): Promise<string> {
 		const name = to.replace(/^@/, "");
 		const all = this.others(selfId);
 		const isSession = all.some((p) => sameName(p.name, name));
@@ -462,6 +487,13 @@ export class PeerService {
 		this.reserveSend(selfId);
 		const self = this.host.store.get(selfId)?.name;
 		const body = peerMessage(self, message);
+		const hops = (this.hops.get(selfId) ?? 0) + 1;
+		if (opts.wake === false && (opts.notify || opts.mode === "steer")) throw badRequest("wake:false cannot be combined with notify:true or steer");
+		if (opts.wake === false || hops > MAX_PEER_HOPS) {
+			this.passive.set(selfId, (this.passive.get(selfId) ?? 0) + 1);
+			for (const t of targets) this.post(t.id, body);
+			return `Saved to ${targets.map(t => `@${t.name}`).join(", ")} inbox for the next prompt; no wake or notification.${hops > MAX_PEER_HOPS ? " Automatic peer hop limit reached. Stop and report to the user." : ""}`;
+		}
 		const done = await Promise.all(targets.map(async (t) => {
 			const busy = this.host.isRunning(t.id);
 			const had = this.host.store.watchers(t.id).includes(selfId);
@@ -478,7 +510,7 @@ export class PeerService {
 			replied.add(t.id);
 			let res: { accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void;
 			try {
-				res = await this.host.deliver(t.id, body, "auto", opts.mode, registerWatch);
+				res = await this.host.deliver(t.id, body, "auto", opts.mode, registerWatch, undefined, hops);
 				if (!res?.deferred) registerWatch();
 			} catch (e) {
 				if (watchRegistered && !had) this.host.store.unwatch(t.id, selfId);
@@ -531,6 +563,8 @@ export class PeerService {
 
 	/** `peer(action=create)`: a new session that starts on `message`. The caller hears when it ends or asks something, unless `notify` is false. */
 	async create(selfId: string, input: PeerCreateInput): Promise<string> {
+		const hops = (this.hops.get(selfId) ?? 0) + 1;
+		if (hops > MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
 		const notify = input.notify ?? true;
 		const { r, ownName } = await this.withCreateLock(selfId, async () => {
 			this.reserveSend(selfId);
@@ -541,7 +575,7 @@ export class PeerService {
 			return { r: created, ownName: own?.name };
 		});
 		try {
-			await this.host.deliver(r.id, peerMessage(ownName, input.message), "prompt");
+			await this.host.deliver(r.id, peerMessage(ownName, input.message), "prompt", undefined, undefined, undefined, hops);
 		} catch (e) {
 			this.host.store.unwatch(r.id);
 			this.host.remove(r.id); // a session that never got its task is of no use

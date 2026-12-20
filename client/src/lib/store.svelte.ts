@@ -1373,8 +1373,15 @@ class AppStore {
     if (info) await this.applyLocalInfo(info);
   }
 
+  // A persisted server entry alone is not proof that this desktop started it.
+  private bundledUrl = $state<string>();
+  get usingBundledServer(): boolean {
+    return !!this.bundledUrl && !!this.server?.local && this.api?.baseUrl === this.bundledUrl;
+  }
+
   private async applyLocalInfo(info: LocalServerInfo) {
     const baseUrl = normalizeUrl(info.baseUrl);
+    this.bundledUrl = baseUrl;
     const cur = this.servers.find((s) => s.local);
     if (cur) {
       if (cur.baseUrl !== baseUrl || cur.token !== info.token) {

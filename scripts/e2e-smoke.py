@@ -234,20 +234,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(fx).to_have_count(1)
             expect(fx).to_have_css('pointer-events', 'none')
             assert composer().evaluate("e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && e.contains(hit); }"), "new chat effect covers the composer"
-            # Reduced motion keeps the landscape but stops the fireflies.
+            # Reduced motion keeps the scene but stops the fireflies, stars and clouds.
             landscape = fx.locator('.landscape')
             fly = fx.locator('.firefly').first
+            sky = fx.locator('.sky')
+            star = fx.locator('.glint').first
             try:
                 page.emulate_media(color_scheme="dark")
                 expect(landscape).to_have_css('background-image', re.compile('.*dunes-night.*'))
                 expect(fly).to_be_visible()
+                expect(star).to_be_visible()
                 assert fly.evaluate("e => getComputedStyle(e).animationName") != "none"
                 page.emulate_media(color_scheme="dark", reduced_motion="reduce")
                 expect(fly).to_have_css("animation-name", "none")
+                expect(star).to_have_css("animation-name", "none")
                 expect(landscape).to_be_visible()
-                page.emulate_media(color_scheme="light")
+                page.emulate_media(color_scheme="light", reduced_motion="reduce")
                 expect(landscape).to_have_css('background-image', re.compile('.*dunes-day.*'))
                 expect(fly).to_be_hidden()
+                expect(star).to_be_hidden()
+                assert sky.evaluate("e => getComputedStyle(e, '::before').animationName") == "none"
+                page.emulate_media(color_scheme="light", reduced_motion="no-preference")
+                page.wait_for_function("() => getComputedStyle(document.querySelector('.dunes .sky'), '::before').animationName !== 'none'")
             finally:
                 page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 

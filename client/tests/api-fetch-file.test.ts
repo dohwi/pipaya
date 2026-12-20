@@ -11,6 +11,8 @@ beforeAll(() => {
 		port: 0,
 		hostname: "127.0.0.1",
 		fetch: (req) => {
+			const query = new URL(req.url).searchParams;
+			if (query.has("location")) return new Response(body, { headers: { "x-pipaya-file-path": encodeURIComponent(query.get("path")!) } });
 			const inm = req.headers.get("if-none-match");
 			seenIfNoneMatch.push(inm);
 			if (inm && inm === etag) {
@@ -81,4 +83,12 @@ describe("Api.fetchFile and fetchFileChecked", () => {
 			fetchSpy.mockRestore();
 		}
 	});
+});
+
+test("optional file locations accept absolute local paths only", async () => {
+	const api = new Api({ baseUrl: `http://127.0.0.1:${server.port}`, token: "t" });
+	for (const path of ["C:\\설치 파일.cmd", "/home/a #1", "relative", "//host/a", "\\\\host\\file", "file:///etc", "/a\0b"]) {
+		const result = await api.fetchFileChecked("s", path, undefined, { location: true });
+		expect(result.status === "ok" && result.localPath).toBe(path.startsWith("C:") || path.startsWith("/home") ? path : undefined);
+	}
 });

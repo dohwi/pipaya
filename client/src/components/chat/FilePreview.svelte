@@ -3,13 +3,16 @@
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Spinner from "../ui/Spinner.svelte";
-	import { onDestroy, tick, untrack } from "svelte";
+	import DOMPurify from "dompurify";
+	import { highlightCode, languageFromPath, onHighlightReady, splitHighlightedLines } from "../../lib/code-highlight";
+	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { errorText } from "../../lib/api";
 	import { canInterceptCopyKey, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { topLayer } from "../../lib/dialog";
-	import { formatFileLine, parseTable, previewKind, sizeLabel } from "../../lib/files";
+	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
+	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import { saveFile } from "../../lib/save-file";
@@ -26,6 +29,18 @@
 	const FILE_PREVIEW_IMAGE_MAX = 1600;
 	let url = $state<string | null>(null);
 	let text = $state<string | null>(null);
+	const local = $derived(isDesktopTauri() && app.usingBundledServer);
+	let localPath = $state<string>();
+	async function reveal() {
+		const path = localPath;
+		if (!local || !path) return;
+		try {
+			const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+			if (local && path === localPath) await revealItemInDir(path);
+		} catch {
+			app.toast(t("파일 위치를 열 수 없습니다"), "error");
+		}
+	}
 	let truncated = $state(false);
 	let failed = $state<string | null>(null);
 	let loading = $state(true);
@@ -89,14 +104,25 @@
 		return () => disposeAudioPlayer(player);
 	});
 
+	let grammarVersion = $state(0);
+	onMount(() => onHighlightReady(() => grammarVersion++));
+	const highlighted = $derived.by(() => {
+		if (!text || !open || (kind === "markdown" && !targetLine) || (kind === "html" && !source)) return null;
+		void grammarVersion;
+		const html = highlightCode(text.replace(/\r\n?/g, "\n"), languageFromPath(open.file.name));
+		if (!html || html === "wait") return null;
+		return DOMPurify.sanitize(html, { ALLOWED_TAGS: ["span"], ALLOWED_ATTR: ["class"], FORCE_BODY: true });
+	});
+	const coloredLines = $derived(highlighted ? splitHighlightedLines(highlighted) : null);
+
 	const MAX_NUMBERED_LINES = 2000;
 	const LINE_WINDOW_PAD = 300;
 	const kind = $derived(open ? previewKind(open.file.name, open.file.mimeType) : "other");
 	const targetLine = $derived(open?.file.line && open.file.line >= 1 ? open.file.line : null);
 	const targetEnd = $derived(targetLine ? Math.max(targetLine, open?.file.endLine ?? targetLine) : null);
 	const lineView = $derived.by(() => {
-		if (text === null || targetLine === null || !(kind === "text" || kind === "markdown" || (kind === "html" && source))) return null;
-		const all = text.split(/\r?\n/);
+		if (text === null || targetLine === null || !(kind === "text" || kind === "other" || kind === "markdown" || (kind === "html" && source))) return null;
+		const all = text.split(/\r\n?|\n/);
 		const total = all.length;
 		if (total <= MAX_NUMBERED_LINES) return { start: 1, total, rows: all };
 		const start = Math.max(1, targetLine - LINE_WINDOW_PAD);
@@ -156,6 +182,7 @@
 			loadedPreviewTarget = targetKey;
 			previewEtag = null;
 			untrack(revoke);
+			localPath = undefined;
 			text = null;
 			failed = null;
 			truncated = false;
@@ -174,6 +201,7 @@
 		app.api
 			.fetchFileChecked(f.sessionId, f.file.path, ctl.signal, {
 				...(reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : {}),
+				location: local,
 				ifNoneMatch: hasExistingPreview ? previewEtag : null,
 			})
 			.then(async (res) => {
@@ -183,16 +211,19 @@
 					return;
 				}
 				const blob = res.blob;
+				localPath = local ? res.localPath : undefined;
 				previewEtag = res.etag;
 				// Keep the known original file size when loading a downscaled image preview.
 				if (reqKind !== "image") size = blob.size;
 				// the server names the type; trust the file name for the preview kind, and always hand the browser the right type
 				const k = previewKind(f.file.name, blob.type || f.file.mimeType);
-				if (k === "text" || k === "markdown" || k === "table" || k === "html") {
-					const raw = await blob.text();
+				if (k === "text" || k === "markdown" || k === "table" || k === "html" || k === "other") {
+					const raw = await previewText(blob, MAX_TEXT, k === "other");
 					if (ctl.signal.aborted) return;
-					truncated = raw.length > MAX_TEXT;
-					text = truncated ? raw.slice(0, MAX_TEXT) : raw;
+					if (raw !== null) {
+						truncated = raw.length > MAX_TEXT;
+						text = truncated ? raw.slice(0, MAX_TEXT) : raw;
+					}
 				}
 				// the server sends html as text/plain; the frame needs the real type
 				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: "text/html;charset=utf-8" })) : null;
@@ -370,6 +401,9 @@
 			{:else if canCopyFile}
 				<IconButton icon={copied ? "check" : "copy"} label={t("파일 복사")} tip onclick={copy} disabled={!url || copying} />
 			{/if}
+			{#if local && localPath}
+				<IconButton icon="folder" label={t("파일 위치 열기")} tip onclick={reveal} />
+			{/if}
 			<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
 		{/snippet}
 		<div class="body" bind:this={bodyEl}>
@@ -406,9 +440,10 @@
 					{#each lineView.rows as ln, idx}
 						{@const n = lineView.start + idx}
 						{@const isHl = targetLine !== null && targetEnd !== null && n >= targetLine && n <= targetEnd}
+						{@const colored = ln && coloredLines?.[n - 1]}
 						<div class="line" data-ln={n} class:hl={isHl} aria-current={isHl ? "location" : undefined}>
 							<span class="lno" aria-hidden="true">{n}</span>
-							<span class="ltxt">{ln || " "}</span>
+							<span class="ltxt">{#if colored}{@html colored}{:else}{ln || " "}{/if}</span>
 						</div>
 					{/each}
 					{#if endLineNum < lineView.total}
@@ -431,7 +466,7 @@
 				</div>
 				{#if truncated || table.more}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else if text !== null}
-				<pre>{text}</pre>
+				<pre>{#if highlighted}{@html highlighted}{:else}{text}{/if}</pre>
 				{#if truncated}<div class="note">{t("파일이 커서 앞부분만 보여 줍니다")}</div>{/if}
 			{:else}
 				<div class="unsupported">
