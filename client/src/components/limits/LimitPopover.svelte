@@ -5,7 +5,6 @@
 	import { pastLabel } from "../../lib/format";
 	import { lastChecked, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
-	import Badge from "../ui/Badge.svelte";
 	import LimitRows from "./LimitRows.svelte";
 
 	/**
@@ -17,7 +16,6 @@
 	let {
 		tile,
 		source = "",
-		inUse = false,
 		index,
 		total = 1,
 		anchor,
@@ -28,8 +26,6 @@
 		tile: LimitTile;
 		/** Who reports the tile (an agent CLI or an extension); its prefix is dropped from the title. */
 		source?: string;
-		/** The account is the one its CLI works on now. */
-		inUse?: boolean;
 		/** Which of the CLI's accounts this meter is (0-based), when it has several; `total` counts them. */
 		index?: number;
 		total?: number;
@@ -107,7 +103,6 @@
 				{/if}
 			{/if}
 			<span class="name" title={account?.name ?? tile.label}>{account?.name ?? name}</span>
-			{#if inUse}<Badge size="sm" tone="ok">{t("사용 중")}</Badge>{/if}
 			{#if exhausted}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 		</div>
 		{#if subText || index !== undefined}

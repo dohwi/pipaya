@@ -162,7 +162,6 @@
 								<LimitMeter
 									tile={m.one}
 									account={m.total > 1 ? m.one.accounts[0]?.name : undefined}
-									inUse={m.total > 1 && active.has(m.one.id)}
 									open={pop?.id === m.one.id}
 									size={place === "sidebar" ? "md" : "sm"}
 									bind:el={meters[m.one.id]}
@@ -181,7 +180,7 @@
 	{/key}
 {/if}
 {#if pop && popTile}
-	<LimitPopover tile={popTile} source={popSource} inUse={!!popMeter && popMeter.total > 1 && active.has(popMeter.one.id)} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
+	<LimitPopover tile={popTile} source={popSource} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
