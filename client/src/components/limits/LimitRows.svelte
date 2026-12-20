@@ -168,6 +168,10 @@
 		grid-template-columns: fit-content(32%) minmax(0, 1fr) 40px 20px;
 		column-gap: 8px;
 	}
+	/* Short period names share a reset column across cards. Longer labels can still take up to 32%. */
+	.wide .label {
+		min-width: 48px;
+	}
 	.wide .row-wrap {
 		min-height: 24px;
 		align-items: center;
@@ -178,7 +182,7 @@
 	}
 	.wide .sub {
 		grid-column: 2;
-		margin-inline: 4px;
+		margin-right: 4px;
 		align-items: center;
 		flex-wrap: wrap;
 		row-gap: 0;

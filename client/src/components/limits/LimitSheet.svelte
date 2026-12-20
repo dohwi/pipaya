@@ -176,7 +176,7 @@
 	.accts {
 		display: grid;
 		grid-template-columns: var(--account-columns);
-		gap: 8px;
+		gap: 8px 16px;
 		align-items: start;
 	}
 	/* one account: the dialog's hairline tinted card (ListItem's), 12px inside its border */
