@@ -16,6 +16,7 @@ export interface QuestionItem {
 }
 
 export interface QuestionRequest {
+	adminHandoff?: boolean;
 	sessionId: string;
 	toolCallId: string;
 	/** The first question, or the only one. */
@@ -53,6 +54,7 @@ interface Pending {
 export type DecideResult = "ok" | "not_found" | "invalid";
 
 export interface AskQuestionInput {
+	adminHandoff?: boolean;
 	question: string;
 	options?: string[];
 	recommended?: string;
@@ -77,6 +79,7 @@ export async function askQuestion(
 			sessionId,
 			toolCallId,
 			question: req.question,
+			...(req.adminHandoff ? { adminHandoff: true } : {}),
 			options: req.options,
 			...(req.recommended ? { recommended: req.recommended } : {}),
 			...(req.scale ? { scale: true } : {}),
@@ -167,10 +170,11 @@ export class QuestionManager {
 	 * "not_found": nothing is waiting (already answered or the run was aborted).
 	 * "invalid": an answer is empty, is not one of the options when free text is not allowed, or the count does not match.
 	 */
-	answer(sessionId: string, toolCallId: string, a: QuestionAnswer): DecideResult {
+	answer(sessionId: string, toolCallId: string, a: QuestionAnswer, source: "client" | "automation" = "automation"): DecideResult {
 		const entry = this.pending.get(this.key(sessionId, toolCallId));
 		if (!entry) return "not_found";
 		const { request } = entry;
+		if (request.adminHandoff && source !== "client") return "invalid";
 
 		if (request.items?.length) {
 			if (!Array.isArray(a.answers) || a.answers.length !== request.items.length) return "invalid";
