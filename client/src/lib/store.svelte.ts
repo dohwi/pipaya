@@ -61,6 +61,7 @@ import { resolveSessionOpen } from "./ux-prefs";
 import { activityOf, mostUrgent, type Activity } from "./activity";
 import { parseConfiguration, type ConfigurationDocument } from "./extensions/configuration";
 import { rehydrateSettingsFromDurable } from "./durable-storage";
+import { readChoices, updateChoice } from "./composer/next-connections";
 import { initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
 import { PortableLink } from "./portable-link.svelte";
@@ -1074,12 +1075,17 @@ class AppStore {
   }
 
   // A model chosen for another connection is a draft choice, not a mutation of the CLI that owns the current chat.
-  private nextConnections = $state(read<Record<string, { choice: Draft; requestId: string; destination?: string }>>(K.nextConnections, {}) ?? {});
+  private nextConnections = $state(readChoices());
   private configureQueues = new Map<string, Promise<unknown>>();
-  private forgetNext(key: string) {
-    if (!Object.hasOwn(this.nextConnections, key)) return;
-    delete this.nextConnections[key];
-    write(K.nextConnections, this.nextConnections);
+  private watchChoices() {
+    const refresh = (event: StorageEvent) => {
+      if (event.key === K.nextConnections || event.key === null) this.nextConnections = readChoices();
+    };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  }
+  private forgetNext(key: string, expected?: string) {
+    this.nextConnections = updateChoice(this.nextConnections, key, undefined, expected);
   }
   nextConnection(id: string | null) {
     return id ? this.nextConnections[this.sendKey(this.serverId, id)] : undefined;
@@ -1158,8 +1164,7 @@ class AppStore {
     if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
     const key = this.sendKey(this.serverId, id);
     if (!sameAgentFamily(source, choice, this.models)) {
-      this.nextConnections[key] = { choice, requestId: uid() };
-      write(K.nextConnections, this.nextConnections);
+      this.nextConnections = updateChoice(this.nextConnections, key, { choice, requestId: uid() });
       return true;
     }
     const beforeNextId = this.nextConnections[key]?.requestId;
@@ -1169,7 +1174,7 @@ class AppStore {
       ...(patch.serviceTier !== undefined ? { serviceTier: choice.serviceTier } : {}),
     };
     const ok = await this.configureNow(nextPatch, id);
-    if (ok && this.nextConnections[key]?.requestId === beforeNextId) this.forgetNext(key);
+    if (ok && beforeNextId) this.forgetNext(key, beforeNextId);
     return ok;
   }
 
@@ -1299,6 +1304,40 @@ class AppStore {
 
   private stopInit: (() => void) | null = null;
 
+  /** A secondary window owns one pane, not main-window navigation, device sync or notification delivery. */
+  attachConversation(server: string, id: string): () => void {
+    this.prefs.init();
+    const conn = loadServers().find(s => s.id === server);
+    if (!conn) return () => {};
+    this.servers = [conn];
+    this.serverId = server;
+    this.activeId = id;
+    this.serverPrefs.load(server);
+    const link = new ServerLink(conn, {
+      ready: (l) => {
+        if (l.sessionById.has(id)) {
+          this.warmChat(id);
+          void this.ensureChat(id, true);
+        }
+      },
+      event: (l, e) => {
+        applyLiveEvent(l.data, e);
+        applyLinkEvent(l.data, e, () => void l.refreshActivity());
+        if (e.sessionId !== id) return;
+        const chat = this.chats[id];
+        if (!chat) return;
+        chat.apply(e);
+        if (e.type === "run_finished" || e.type === "compaction_finished" || e.type === "session_rewound" || e.type === "session_updated") void chat.refreshContext();
+        if (e.type === "run_finished") void chat.loadCheckpoints();
+        if (e.type === "compaction_finished" || e.type === "compaction_failed") void this.flushHeld(chat);
+      },
+    });
+    this.links = { [server]: link };
+    link.start();
+    const stopChoices = this.watchChoices();
+    return () => { stopChoices(); link.stop(); this.chats[id]?.dispose(); };
+  }
+
   init(): () => void {
     if (this.stopInit) return this.stopInit;
     this.sidebar.onEdit = (id) => this.onSidebarEdit(id);
@@ -1327,6 +1366,7 @@ class AppStore {
       language = getLang();
       extensions.emit({ type: "language_changed", sessionId: null, at: Date.now() });
     });
+    const stopChoices = this.watchChoices();
     const stopWake = watchWake((longAway, networkRestored) => this.resyncLinks(longAway, networkRestored));
     const saved = read<string | null>(K.currentServer, null);
     const first = this.servers.find((s) => s.id === saved) ?? this.servers[0];
@@ -1336,6 +1376,7 @@ class AppStore {
     const dispose = () => {
       this.portable.stop();
       stopLang();
+      stopChoices();
       stopWake();
       if (this.stopInit === dispose) this.stopInit = null;
     };
@@ -3262,15 +3303,16 @@ class AppStore {
         const { session, kind } = pending.destination
           ? { session: await api.getSession(pending.destination), kind: "handedOff" }
           : await handoffOrSwitch(api, sourceId, { ...pending.choice, requestId: pending.requestId, snapshot: true });
-        if (tx.abort.signal.aborted || this.link !== link || this.nextConnection(sourceId) !== pending) return false;
+        if (tx.abort.signal.aborted || this.link !== link || this.nextConnection(sourceId)?.requestId !== pending.requestId) return false;
         if (!sameChoice(session, pending.choice)) throw new Error(t("변경하지 못했습니다"));
         const i = this.sessions.findIndex(s => s.id === session.id);
         if (i >= 0) this.sessions[i] = session; else this.sessions.unshift(session);
         to = session.id;
         if (kind === "handedOff") {
           destination = to;
-          pending.destination = to; // retry the same conversation after a failed upload, even across a reload
-          write(K.nextConnections, this.nextConnections);
+          // Keep a failed upload retry on its original destination, even across reloads.
+          this.nextConnections = updateChoice(this.nextConnections, this.sendKey(link.id, sourceId), { ...pending, destination: to }, pending.requestId);
+          if (this.nextConnection(sourceId)?.requestId !== pending.requestId) return false;
           const cached = this.chatOf(to);
           await this.ensureChat(to, !!cached && !cached.ready);
           if (tx.abort.signal.aborted || this.link !== link) return false;
@@ -3375,7 +3417,7 @@ class AppStore {
         throw e;
       }
       if (sourceId && pending) {
-        this.forgetNext(this.sendKey(link.id, sourceId));
+        this.forgetNext(this.sendKey(link.id, sourceId), pending.requestId);
         if (destination && this.link === link && this.focusedSessionId === sourceId) await this.openSession(destination);
       }
       return true;
@@ -4402,8 +4444,7 @@ class AppStore {
     choice.thinkingLevel = clampThinkingLevel(choice.thinkingLevel, target);
     if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
     if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
-    this.nextConnections[key] = { choice, requestId: uid() };
-    write(K.nextConnections, this.nextConnections);
+    this.nextConnections = updateChoice(this.nextConnections, key, { choice, requestId: uid() });
   }
 
   /* ---------- generic extension configuration capability ---------- */

@@ -56,6 +56,13 @@ const notify = (key: string | null): void => {
 	}
 };
 
+// Other conversation windows share the draft map. Invalidate snapshots before the next write.
+if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("storage", e => {
+	if (e.key !== K.drafts && e.key !== null) return;
+	cache = null;
+	notify(null);
+});
+
 /** Keys that hold a saved draft (text or reply). */
 export function listDraftKeys(): string[] {
 	return Object.keys(all());
@@ -67,7 +74,7 @@ export function loadDraft(key: string): SavedDraft | null {
 
 /** Save (or, when there is nothing worth keeping, forget) the draft of `key`. Writes only when something changed. */
 export function saveDraft(key: string, text: string, reply: SavedDraft["reply"]): void {
-	const map = all();
+	const map = pruneDrafts(read<unknown>(K.drafts, {}), Date.now());
 	const prev = map[key];
 	const keep = (text.trim() !== "" || reply !== null) && text.length <= MAX_CHARS;
 	if (!keep) {

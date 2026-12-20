@@ -529,7 +529,9 @@ const MENU_MINIMIZE: &str = "pipaya-minimize";
 #[cfg(target_os = "macos")]
 fn on_macos_menu(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
     use tauri::Manager;
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.webview_windows().into_values()
+        .find(|w| w.is_focused().unwrap_or(false))
+        .or_else(|| app.get_webview_window("main")) else { return };
     match event.id().as_ref() {
         MENU_CLOSE_WINDOW => {
             let _ = window.close();
@@ -589,6 +591,146 @@ fn sweep_updater_temp() {
     });
 }
 
+#[derive(serde::Deserialize)]
+struct WindowBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+}
+
+#[cfg(desktop)]
+fn restore_bounds(child: &tauri::WebviewWindow, bounds: Option<WindowBounds>) {
+    let Some(b) = bounds else { return };
+    let Ok(monitors) = child.available_monitors() else {
+        return;
+    };
+    for monitor in monitors {
+        let area = monitor.work_area();
+        let scale = monitor.scale_factor();
+        let x = (b.x as f64 * scale) as i32;
+        let y = (b.y as f64 * scale) as i32;
+        let left = area.position.x;
+        let top = area.position.y;
+        let right = left + area.size.width as i32;
+        let bottom = top + area.size.height as i32;
+        if x < left || x >= right || y < top || y >= bottom {
+            continue;
+        }
+        let width = ((b.width as f64 * scale) as u32).min(area.size.width);
+        let height = ((b.height as f64 * scale) as u32).min(area.size.height);
+        let _ = child.set_size(tauri::PhysicalSize::new(width, height));
+        let _ = child.set_position(tauri::PhysicalPosition::new(
+            x.min(right - width as i32),
+            y.min(bottom - height as i32),
+        ));
+        break;
+    }
+}
+
+#[tauri::command]
+async fn session_window(
+    window: tauri::WebviewWindow,
+    bounds: Option<WindowBounds>,
+    action: String,
+    server: String,
+    session: String,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use std::hash::{Hash, Hasher};
+        use tauri::Manager;
+        let app = window.app_handle();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (&server, &session).hash(&mut hasher);
+        let label = format!("conversation-{:016x}", hasher.finish());
+        let existing = app.get_webview_window(&label);
+        let target = match (window.label(), action.as_str()) {
+            ("main" | "graph", "open") => match existing {
+                Some(w) => w,
+                None => {
+                    let route = serde_json::json!({"server": server, "session": session});
+                    let child =
+                        tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::default())
+                            .title("pipaya")
+                            .inner_size(760.0, 800.0)
+                            .min_inner_size(400.0, 360.0)
+                            .disable_drag_drop_handler()
+                            .initialization_script(format!("window.__PIPAYA_SESSION__ = {route};"))
+                            .build()
+                            .map_err(|e| e.to_string())?;
+                    restore_bounds(&child, bounds);
+                    child
+                }
+            },
+            ("main", "dock") => {
+                if let Some(child) = existing {
+                    child.close().map_err(|e| e.to_string())?;
+                }
+                window
+            }
+            (caller, "close") if caller == label => {
+                return window.close().map_err(|e| e.to_string())
+            }
+            _ => return Err("Invalid session window action".into()),
+        };
+        target.show().map_err(|e| e.to_string())?;
+        target.unminimize().map_err(|e| e.to_string())?;
+        target.set_focus().map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, action, server, session, bounds);
+        Err("Desktop only".into())
+    }
+}
+
+// Keep creation native: the frontend cannot choose a URL, inject scripts or create arbitrary windows.
+#[tauri::command]
+async fn graph_window(
+    window: tauri::WebviewWindow,
+    bounds: Option<WindowBounds>,
+    action: String,
+) -> Result<(), String> {
+    #[cfg(desktop)]
+    {
+        use tauri::Manager;
+        let app = window.app_handle();
+        let target = match (window.label(), action.as_str()) {
+            ("main", "open") => match app.get_webview_window("graph") {
+                Some(graph) => graph,
+                None => {
+                    let child = tauri::WebviewWindowBuilder::new(
+                        app,
+                        "graph",
+                        tauri::WebviewUrl::default(),
+                    )
+                    .title("pipaya")
+                    .inner_size(1120.0, 800.0)
+                    .min_inner_size(640.0, 480.0)
+                    .disable_drag_drop_handler()
+                    .initialization_script("window.__PIPAYA_GRAPH__ = true;")
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                    restore_bounds(&child, bounds);
+                    child
+                }
+            },
+            ("main", "focus") => window,
+            ("graph", "close") => return window.close().map_err(|e| e.to_string()),
+            _ => return Err("Invalid graph window action".into()),
+        };
+        target.show().map_err(|e| e.to_string())?;
+        target.unminimize().map_err(|e| e.to_string())?;
+        target.set_focus().map_err(|e| e.to_string())
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, action, bounds);
+        Err("Desktop only".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let context = tauri::generate_context!();
@@ -642,6 +784,8 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            graph_window,
+            session_window,
             show_toast,
             hide_to_tray,
             local_server::local_server,
@@ -657,6 +801,7 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 use tauri::Manager;
+                if window.label() != "main" { return; }
                 if let Some(st) = window.app_handle().try_state::<std::sync::Arc<media_duck::State>>() {
                     media_duck::restore(&st, false);
                 }
@@ -668,6 +813,12 @@ pub fn run() {
             #[cfg(desktop)]
             if let tauri::WindowEvent::Destroyed = event {
                 use tauri::Manager;
+                if window.label() != "main" { return; }
+                for (label, child) in window.app_handle().webview_windows() {
+                    if label == "graph" || label.starts_with("conversation-") {
+                        let _ = child.destroy();
+                    }
+                }
                 if let Some(st) = window.app_handle().try_state::<std::sync::Arc<media_duck::State>>() {
                     media_duck::restore(&st, false);
                 }

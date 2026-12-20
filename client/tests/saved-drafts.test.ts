@@ -27,6 +27,13 @@ describe("saved drafts", () => {
 		expect(loadDraft("other")).toBeNull();
 	});
 
+	test("a second window's draft survives a save from a stale cache", () => {
+		saveDraft("a", "first", null);
+		store.set(K.drafts, JSON.stringify({ b: { text: "other window", reply: null, at: Date.now() } }));
+		saveDraft("a", "edited", null);
+		expect(loadDraft("b")?.text).toBe("other window");
+	});
+
 	test("an empty input forgets the draft", () => {
 		saveDraft("s1", "hello", null);
 		saveDraft("s1", "   ", null);
@@ -106,4 +113,17 @@ describe("saved drafts: keys and change events", () => {
 		saveDraft("c", "y", null);
 		expect(seen).toEqual(["a", "a", null]);
 	});
+});
+
+test("separate windows keep other sessions' pending models and reject stale completions", async () => {
+	const { updateChoice } = await import("../src/lib/composer/next-connections");
+	const choice = { provider: "test", model: "demo", thinkingLevel: "off" as const };
+	const left = updateChoice({}, "one", { choice, requestId: "a" });
+	const right = updateChoice({}, "two", { choice, requestId: "b" });
+	expect(right.one.requestId).toBe("a");
+	const latest = updateChoice(left, "one", { choice, requestId: "c" });
+	expect(latest.two.requestId).toBe("b");
+	expect(updateChoice(right, "one", undefined, "a")).toEqual(latest);
+	expect(updateChoice(right, "one", { ...right.one, destination: "old" }, "a")).toEqual(latest);
+	expect(updateChoice(right, "two", undefined, "b")).toEqual({ one: latest.one });
 });
