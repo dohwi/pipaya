@@ -57,7 +57,7 @@ function setup() {
 	const draftLoads = new Map();
 	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
 	const ctx = Object.create(Object.getPrototypeOf(app));
-	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
 		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
 		nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
 		toast: () => {}, probeIfNetwork: () => {}, openSession: async (id: string) => { ctx.activeId = id; },

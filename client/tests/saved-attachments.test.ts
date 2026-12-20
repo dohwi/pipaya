@@ -130,3 +130,13 @@ describe("saved attachments: keys and change events", () => {
 		expect(await listAttachmentKeys()).toEqual([]);
 	});
 });
+
+
+test("legacy files can only be claimed once and keep their edit signature", async () => {
+	await saveAttachments("s", [{ ...image, editVersion: 3 }], [file]);
+	expect(await loadAttachments("a/s")).toBeNull();
+	const migrated = await loadAttachments("a/s", "s");
+	expect(migrated?.images[0]?.editVersion).toBe(3);
+	expect(migrated?.files[0]?.data).toBe(file.data);
+	expect(await loadAttachments("b/s", "s")).toBeNull();
+});

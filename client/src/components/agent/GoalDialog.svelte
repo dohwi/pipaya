@@ -11,7 +11,7 @@
 	import { errorText } from "../../lib/api";
 	import { compact } from "../../lib/format";
 	import { localeTag, t } from "../../lib/i18n";
-	import { goalLabel, goalLevel, goalTime, goalTone, resumable } from "../../lib/goals";
+	import { goalLabel, goalLevel, goalTime, goalTone, readGoal, resumable, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
 
 	/**
@@ -21,14 +21,16 @@
 	 * the next turn reads, and a larger budget lets a goal the old one stopped carry on. The footer pauses / resumes it and
 	 * clears it (asked twice).
 	 */
-	const id = $derived(app.goalDialog);
-	const serverId = $derived(app.serverId);
+	const id = untrack(() => app.goalDialog);
+	const serverId = untrack(() => app.serverId);
+	const api = untrack(() => app.api);
 	const g = $derived(app.goals.of(serverId, id));
 	const MAX = 4000;
-	let objective = $state(untrack(() => g?.objective ?? ""));
+	const initial = untrack(() => g);
+	let objective = $state(initial?.objective ?? "");
 	const PRESETS = ["500000", "1000000", "2000000", "5000000"];
 	// a budget set some other way (an API call) that is not a preset stays as one more choice
-	const own = untrack(() => g?.tokenBudget ?? null);
+	const own = initial?.tokenBudget ?? null;
 	const choices = own && !PRESETS.includes(String(own)) ? [...PRESETS, String(own)].sort((a, b) => Number(a) - Number(b)) : PRESETS;
 	const budgets = $derived([{ id: "none", label: t("제한 없음") }, ...choices.map((v) => ({ id: v, label: compact(Number(v)).replace(/\.0(?=[kM])/, "") }))]);
 	let budget = $state(own === null ? "none" : String(own));
@@ -38,11 +40,18 @@
 	const close = () => { if (!busy) app.goalDialog = null; };
 
 	async function run(fn: () => Promise<void>) {
-		if (busy) return;
+		if (busy || !id || !serverId || !api) return;
+		const current = () => app.api === api && app.serverId === serverId && app.goalDialog === id;
 		busy = true;
 		try {
+			if (!current()) return;
+			const latest = await readGoal(api, id);
+			if (!current()) return;
+			if (!sameGoal(initial, g)) throw new Error(t("목표가 바뀌었습니다. 창을 닫고 다시 열어 확인하세요."));
+			app.goals.patch(serverId, id, latest);
+			if (!sameGoal(initial, latest)) throw new Error(t("목표가 바뀌었습니다. 창을 닫고 다시 열어 확인하세요."));
 			await fn();
-			app.goalDialog = null;
+			if (current()) app.goalDialog = null;
 		} catch (e) {
 			app.toast(errorText(e), "error");
 		} finally {
@@ -53,18 +62,19 @@
 	function save(e?: SubmitEvent) {
 		e?.preventDefault();
 		const text = objective.trim();
-		const api = app.api;
 		if (!id || !serverId || !api || !text) return;
 		const wasFresh = fresh;
 		void run(async () => {
-			const saved = await api.putGoal(id, { objective: text, tokenBudget: budgetValue });
+			const saved = await api.putGoal(id, {
+				objective: text,
+				...(budgetValue !== own || (wasFresh && own !== null) ? { tokenBudget: budgetValue } : {}),
+			});
 			app.goals.patch(serverId, id, saved);
 			app.toast(wasFresh ? t("목표를 정했습니다. 끝날 때까지 이어서 작업합니다") : t("목표를 고쳤습니다"), "ok", id);
 		});
 	}
 
 	function setStatus(status: "paused" | "active") {
-		const api = app.api;
 		if (!id || !serverId || !api) return;
 		void run(async () => {
 			const saved = await api.patchGoal(id, { status });
@@ -74,7 +84,6 @@
 	}
 
 	function clearGoal() {
-		const api = app.api;
 		if (!id || !serverId || !api) return;
 		void run(async () => {
 			await api.deleteGoal(id);

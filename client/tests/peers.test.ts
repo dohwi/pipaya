@@ -63,6 +63,22 @@ describe("parentLabel", () => {
 });
 
 describe("buildMentionIndex (closed & remote sessions)", () => {
+	test("slash groups use explicit local tags and make the bare address ambiguous even offline", () => {
+		const g = group("Lab Team/T", "a", "b");
+		const remote = { serverId: "r", handle: "lab-team", sessions: [s("r1", "t")] };
+		for (const remotes of [[], [remote]]) {
+			const idx = buildMentionIndex([], [g], { remotes });
+			expect(idx.resolve("@LAB-Team/T")).toBeUndefined();
+			expect(idx.names).not.toContain("lab-team/t");
+			expect(idx.resolve("@group:lab-team/T")).toEqual({ kind: "group", id: g.id });
+		}
+		expect(peerMentions([s("b", "B")], [g], "a")[0]?.insert).toBe("@group:Lab-Team/T");
+		const other = { ...remote, serverId: "other", handle: "Lab Team" };
+		for (const remotes of [[remote, other], [other, remote]]) {
+			expect(buildMentionIndex([], [], { remotes }).resolve("@lab-team/T")).toBeUndefined();
+		}
+	});
+
 	test("indexes closed sessions without overriding active sessions or groups, and indexes @server/name remotes", () => {
 		const idx = buildMentionIndex(
 			[s("s1", "A1")],

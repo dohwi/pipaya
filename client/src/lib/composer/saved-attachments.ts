@@ -3,12 +3,12 @@ import { uploadFileToDraft, type FileDraft } from "../files";
 
 /**
  * Pictures and files attached to the composer's unsent message, kept on this device so they survive a restart. They are
- * too big for localStorage (megabytes of base64), so they live in IndexedDB, per session ("" = new chat) like the text
+ * too big for localStorage (megabytes of base64), so they live in IndexedDB, per server and session like the text
  * in saved-drafts.ts. Previews are not stored: they are rebuilt from the data (a data: URL for a picture, a blob: URL for
  * a file's thumbnail).
  */
 export interface StoredAttachments {
-	images: { id: string; name: string; data: string; mimeType: string; annotation?: AnnotationDraft }[];
+	images: { id: string; name: string; data: string; mimeType: string; editVersion?: number; annotation?: AnnotationDraft }[];
 	files: { id: string; name: string; data: string; size: number; mimeType: string }[];
 	/** Last change, ms since epoch: old entries are dropped. */
 	at: number;
@@ -32,7 +32,7 @@ export const attachmentsSignature = (images: readonly Pick<Attachment, "id" | "e
 
 export function toStored(images: readonly Attachment[], files: readonly FileDraft[], at: number): StoredAttachments {
 	return {
-		images: images.map(({ id, name, data, mimeType, annotation }) => ({ id, name, data, mimeType, ...(annotation && { annotation: plainAnnotation(annotation) }) })),
+		images: images.map(({ id, name, data, mimeType, editVersion, annotation }) => ({ id, name, data, mimeType, ...(editVersion && { editVersion }), ...(annotation && { annotation: plainAnnotation(annotation) }) })),
 		files: files.map(({ id, name, data, size, mimeType }) => ({ id, name, data, size, mimeType })),
 		at,
 	};
@@ -104,8 +104,10 @@ async function run<T>(mode: IDBTransactionMode, fallback: T, make: (s: IDBObject
 	if (!d) return fallback;
 	return new Promise((resolve) => {
 		try {
-			const req = make(d.transaction(STORE, mode).objectStore(STORE));
-			req.onsuccess = () => resolve((req.result as T) ?? fallback);
+			const tx = d.transaction(STORE, mode);
+			const req = make(tx.objectStore(STORE));
+			tx.oncomplete = () => resolve((req.result as T) ?? fallback);
+			tx.onabort = () => resolve(fallback);
 			req.onerror = () => resolve(fallback);
 		} catch {
 			resolve(fallback);
@@ -115,8 +117,19 @@ async function run<T>(mode: IDBTransactionMode, fallback: T, make: (s: IDBObject
 
 const idb: AttachmentStore = {
 	get: (key) => run<unknown>("readonly", null, (s) => s.get(key)),
-	put: (key, value) => run<void>("readwrite", undefined, (s) => s.put(value, key)),
-	delete: (key) => run<void>("readwrite", undefined, (s) => s.delete(key)),
+	put: async (key, value) => {
+		if (await run<IDBValidKey | null>("readwrite", null, (s) => s.put(value, key)) !== key) throw new Error("Draft storage unavailable");
+	},
+	delete: async (key) => {
+		const d = await db();
+		if (!d) throw new Error("Draft storage unavailable");
+		await new Promise<void>((resolve, reject) => {
+			const tx = d.transaction(STORE, "readwrite");
+			tx.oncomplete = () => resolve();
+			tx.onabort = () => reject(tx.error);
+			tx.objectStore(STORE).delete(key);
+		});
+	},
 	entries: async () => {
 		const keys = await run<IDBValidKey[]>("readonly", [], (s) => s.getAllKeys());
 		const values = await run<unknown[]>("readonly", [], (s) => s.getAll());
@@ -170,23 +183,30 @@ export async function listAttachmentKeys(): Promise<string[]> {
 	}
 }
 
-export async function loadAttachments(key: string): Promise<{ images: Attachment[]; files: FileDraft[] } | null> {
+export async function loadAttachments(key: string, legacy?: string): Promise<{ images: Attachment[]; files: FileDraft[] } | null> {
 	await prune();
 	try {
-		return fromStored(await store.get(key));
+		const current = await store.get(key);
+		if (current || legacy === undefined) return fromStored(current);
+		const old = await store.get(legacy);
+		if (!isStored(old)) return null;
+		await store.put(key, old);
+		if (isStored(await store.get(key))) await store.delete(legacy);
+		return fromStored(old);
 	} catch {
 		return null;
 	}
 }
 
 /** Save what is attached under `key`; nothing attached deletes the entry. */
-export async function saveAttachments(key: string, images: readonly Attachment[], files: readonly FileDraft[]): Promise<void> {
+export async function saveAttachments(key: string, images: readonly Attachment[], files: readonly FileDraft[]): Promise<boolean> {
 	try {
 		if (!images.length && !files.length) await store.delete(key);
 		else await store.put(key, toStored(images, files, Date.now()));
 		notify(key, images.length > 0 || files.length > 0);
+		return true;
 	} catch {
-		/* storage full or unavailable: the attachments just do not survive a restart */
+		return false;
 	}
 }
 

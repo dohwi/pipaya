@@ -262,7 +262,7 @@
 	{@const pinned = !!app.serverId && app.sidebar.isTabPinned(app.serverId, x.id)}
 	{@const who = handleOf(x)}
 	{@const parent = parentOf(x)}
-	{@const drafting = !on && (x.kind === "session" ? hasDraft(x.id) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id)))}
+	{@const drafting = !on && (x.kind === "session" ? hasDraft(x.id, app.serverId) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id, app.serverId)))}
 	{@const sched = x.kind === "session" && app.serverId ? app.schedules.of(app.serverId, x.id) : { count: 0, next: null }}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div

@@ -16,6 +16,8 @@
 	import MessageList from "../chat/MessageList.svelte";
 	import FindBar from "../chat/FindBar.svelte";
 	import BtwPopover from "../chat/BtwPopover.svelte";
+	import Button from "../ui/Button.svelte";
+	import { conversation, inWindow, routeWindow } from "../../lib/session-windows.svelte";
 	import Composer from "../chat/Composer.svelte";
 	import DropLayer from "./DropLayer.svelte";
 	import SessionToasts from "./SessionToasts.svelte";
@@ -218,13 +220,22 @@
 
 	<ExtensionSlot slot="footer" />
 	<ExtensionMount slot="pane.bottom" props={{ paneId: id }} />
+	{#if !conversation && id && app.serverId && inWindow(app.serverId, id)}
+		{@const route = { server: app.serverId, session: id }}
+		<div class="detached-actions">
+			<Button size="sm" onclick={() => void routeWindow("open", route)}>{t("세션 창으로 이동")}</Button>
+			<Button size="sm" onclick={() => void routeWindow("dock", route)}>{t("메인 창으로 가져오기")}</Button>
+		</div>
+	{:else}
 	<Composer {centered} />
 	<!-- covers the input and the stats line too, so a drop zone reaches the bottom edge of the pane -->
 	{#if id && !peek}<DropLayer target={id} />{/if}
 	{/if}
+	{/if}
 </section>
 
 <style>
+	.detached-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 12px; }
 	.pane {
 		flex: 1;
 		min-width: 0;

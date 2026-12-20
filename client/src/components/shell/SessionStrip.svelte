@@ -55,7 +55,7 @@
 		{#each items as x (x.id)}
 			{@const st = app.terminal(x.id) ? "idle" : activityOf(app, x.id)}
 			{@const who = whoOf(x.id)}
-			{@const drafting = !(open && x.id === app.activeId) && !app.terminal(x.id) && hasDraft(x.id)}
+			{@const drafting = !(open && x.id === app.activeId) && !app.terminal(x.id) && hasDraft(x.id, app.serverId)}
 			{#if rename.is(x.id)}
 				<InlineRenameField
 					variant="tab"

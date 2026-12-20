@@ -62,9 +62,11 @@
 	import { AVAILABILITY_TEXT, FAILURE_TEXT, micFailure } from "../../lib/voice";
 	import { AudioCapture, recordingFormat } from "../../lib/composer/audio-capture";
 	import { mediaAttachments } from "../../lib/composer/media-attachments";
-	import { forgetDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
+	import { K, read } from "../../lib/persist";
+	import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
+	import { registerDraftWriter } from "../../lib/composer/draft-flush";
 	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
-	import { attachmentsSignature, forgetAttachments, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
+	import { attachmentsSignature, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
 
 	const domId = $props.id();
 	const menuListId = `${domId}-menu`;
@@ -139,7 +141,8 @@
 	// late, not away: offline and unauthorized stay blocked below.
 	let sending = $state(false); // a send went out and has not come back yet (its request has not registered as `sendingState`)
 	const linkReady = $derived(app.net === "online" || app.net === "connecting" || app.net === "idle");
-	const canSend = $derived((text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
+	let attachLoading = $state(false);
+	const canSend = $derived(!attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
@@ -160,56 +163,70 @@
 	// property for the whole document: the empty conversation's hero giving way to the message list moved the input, and the
 	// page (~3,900 elements) was restyled right in the frames after a send.
 
-	// Each conversation has its own input: stash the one being left, restore the one being entered.
+	// The session window owns editing while detached. Keep a revision even across
+	// unmounts: a delayed save or send acknowledgement can outlive its pane.
 	let draftKey: string | null | undefined;
-	let draftScope: object | null = null;
-	/** Saving to storage waits for a pause in typing; leaving the session, the page or the component saves at once. */
+	let storageKey = "";
+	type DraftScope = { revision?: string };
+	let draftScope: DraftScope | null = null;
+	let revision: string | undefined;
+	let lastSaved = "";
+	let attachSaved = attachmentsSignature([], []);
+	let loadSeq = 0;
+	let fileWrite = Promise.resolve(true);
+	const signature = () => JSON.stringify([text, reply?.text, reply?.who]);
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 	function saveNow() {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
-		if (draftKey !== undefined && !(draftKey && isDraftForgotten(draftKey))) saveDraft(draftKey ?? "", text, reply);
+		if (draftKey === undefined || isDraftForgotten(storageKey)) return;
+		const current = signature();
+		const sig = attachLoading ? attachSaved : attachmentsSignature(attached.images, attached.files);
+		if (current === lastSaved && sig === attachSaved) return;
+		const changeFiles = sig !== attachSaved;
+		lastSaved = current;
+		attachSaved = sig;
+		saveDraft(storageKey, text, reply, sig === "|" ? "" : sig);
+		revision = loadDraft(storageKey)?.revision;
+		if (draftScope) draftScope.revision = revision;
+		if (changeFiles) fileWrite = saveAttachments(storageKey, attached.images, attached.files);
 	}
 	$effect(() => {
 		void text;
 		void reply;
-		untrack(() => {
-			clearTimeout(saveTimer);
-			saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
-		});
-		return () => {
-			clearTimeout(saveTimer);
-			saveTimer = undefined;
-		};
+		clearTimeout(saveTimer);
+		saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+		return () => clearTimeout(saveTimer);
 	});
 	$effect(() => {
 		const hidden = () => { if (document.visibilityState === "hidden") saveNow(); };
+		const unregister = registerDraftWriter(async () => {
+			if (attachLoading || paneSending || capturePhase || voiceActive || ime.composing) return false;
+			saveNow();
+			const saved = freshDraft(storageKey);
+			if (saved?.revision !== revision || (saved?.text ?? "") !== (text.trim() || reply || attached.any ? text : "")) return false;
+			const snapshot = lastSaved;
+			const files = fileWrite;
+			return await files && fileWrite === files && signature() === snapshot && !paneSending;
+		});
 		window.addEventListener("pagehide", saveNow);
+		window.addEventListener("pipaya:flush-drafts", saveNow);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
+			unregister();
 			window.removeEventListener("pagehide", saveNow);
+			window.removeEventListener("pipaya:flush-drafts", saveNow);
 			document.removeEventListener("visibilitychange", hidden);
 		};
 	});
-	// Attachments are saved as soon as they change (they change rarely, and a picture is not re-typed after a crash).
-	/** What is stored for `draftKey`, as a signature: an unchanged set is not written again. */
-	let attachSaved = attachmentsSignature([], []);
-	/** The stored attachments of `draftKey` are still being read: saving now would erase them. */
-	let attachLoading = false;
-	function saveAttachmentsNow(sig = attachmentsSignature(attached.images, attached.files)) {
-		if (draftKey === undefined || attachLoading || sig === attachSaved || (draftKey && isDraftForgotten(draftKey))) return;
-		attachSaved = sig;
-		void saveAttachments(draftKey ?? "", attached.images, attached.files);
-	}
 	$effect(() => {
 		const sig = attachmentsSignature(attached.images, attached.files);
-		untrack(() => saveAttachmentsNow(sig));
+		if (!attachLoading && sig !== attachSaved) untrack(saveNow);
 	});
-	/** Tell the draft indicator what this composer holds right now (no save delay); attachments unknown while loading. */
 	function reportLive() {
 		if (!draftKey) return;
-		setLiveDraft(draftKey, text.trim() !== "" || reply !== null, attachLoading ? null : attached.any, domId);
+		setLiveDraft(storageKey, text.trim() !== "" || reply !== null, attachLoading ? null : attached.any, domId);
 	}
 	$effect(() => {
 		void text;
@@ -218,54 +235,73 @@
 		untrack(reportLive);
 	});
 	function stash() {
-		if (draftKey === undefined || (draftKey && isDraftForgotten(draftKey))) return;
+		if (draftKey === undefined || isDraftForgotten(storageKey)) return;
 		saveNow();
-		saveAttachmentsNow();
-		const k = draftKey ?? "";
-		if (text || attached.any || reply) setMemoryDraft(k, { text, attachments: attached.images, files: attached.files, reply });
-		else deleteMemoryDraft(k);
+		if (attachLoading || freshDraft(storageKey)?.revision !== revision) return;
+		if (text || attached.any || reply) setMemoryDraft(storageKey, { text, attachments: attached.images, files: attached.files, reply, revision });
+		else deleteMemoryDraft(storageKey);
 	}
-	$effect(() => {
-		const id = pane.id;
-		let cancelled = false;
-		const unclaim = claimMemoryDraft(id ?? "");
-		untrack(() => {
-			stash();
-			draftKey = id;
-			draftScope = {};
-			const kept = drafts.get(id ?? "");
-			const d = kept ?? loadDraft(id ?? "");
-			text = d?.text ?? "";
-			caret = text.length;
-			attached.load(kept?.attachments ?? [], kept?.files ?? []);
-			reply = d?.reply ?? null;
-			attachSaved = attachmentsSignature(attached.images, attached.files);
-			// Nothing in memory (the app was restarted): the attachments come back from storage, unless some were added meanwhile.
-			attachLoading = !kept;
-			if (!kept)
-				void loadAttachments(id ?? "").then((back) => {
-					if (cancelled || draftKey !== id) {
-						if (back) releaseFiles(back.files);
-						return;
-					}
-					attachLoading = false;
-					if (back && !attached.any) {
-						attached.load(back.images, back.files);
-						attachSaved = attachmentsSignature(back.images, back.files);
-					} else {
-						if (back) releaseFiles(back.files);
-						saveAttachmentsNow();
-					}
-					reportLive();
-				});
+	function restoreDraft(key: string, legacy?: string) {
+		const seq = ++loadSeq;
+		const saved = freshDraft(key);
+		if (drafts.get(key)?.revision !== saved?.revision) releaseMemoryDraft(key);
+		const kept = drafts.get(key);
+		const d = kept ?? saved;
+		revision = d?.revision;
+		if (draftScope) draftScope.revision = revision;
+		fileWrite = Promise.resolve(true);
+		text = d?.text ?? "";
+		caret = text.length;
+		reply = d?.reply ?? null;
+		lastSaved = signature();
+		retryKey = null;
+		attached.load(kept?.attachments ?? [], kept?.files ?? []);
+		attachSaved = kept ? attachmentsSignature(attached.images, attached.files) : saved?.attachments ?? "|";
+		attachLoading = !kept;
+		if (!kept) void loadAttachments(key, legacy).then((back) => {
+			if (seq !== loadSeq) {
+				if (back) releaseFiles(back.files);
+				return;
+			}
+			attachLoading = false;
+			if (back && !attached.any) {
+				attached.load(back.images, back.files);
+				attachSaved = attachmentsSignature(back.images, back.files);
+			} else {
+				if (back) releaseFiles(back.files);
+				saveNow();
+			}
 			reportLive();
 		});
-		if (pane.focused && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
+		reportLive();
+	}
+	$effect(() => {
+		const id = pane.id, server = pane.server;
+		const key = draftStorageKey(server, id);
+		const unclaim = claimMemoryDraft(key);
+		untrack(() => {
+			draftKey = id;
+			storageKey = key;
+			draftScope = {};
+			const servers = read<{ id: string }[]>(K.servers, []);
+			const legacy = server && servers?.length === 1 && servers[0]?.id === server ? id ?? "" : undefined;
+			if (legacy !== undefined) claimLegacyDraft(key, legacy, true);
+			restoreDraft(key, legacy);
+		});
+		const sync = (e: StorageEvent) => {
+			if (e.key !== K.drafts && e.key !== null) return;
+			if (paneSending || ime.composing || signature() !== lastSaved || freshDraft(key)?.revision === revision) return;
+			restoreDraft(key);
+		};
+		window.addEventListener("storage", sync);
+		if (untrack(() => pane.focused) && !isTouch()) queueMicrotask(() => { if (shouldTakeFocus(document.activeElement)) editor?.focus(); });
 		return () => {
-			cancelled = true;
-			draftScope = null;
+			window.removeEventListener("storage", sync);
+			loadSeq++;
 			untrack(stash);
-			clearLiveDraft(id ?? "", domId);
+			draftKey = undefined;
+			draftScope = null;
+			clearLiveDraft(key, domId);
 			unclaim();
 		};
 	});
@@ -596,6 +632,11 @@
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
+		const disabled = cmd.disabledReason;
+		if (disabled) {
+			app.toast(t(disabled), "info", pane.id);
+			return;
+		}
 		if (acpChat && isUnavailableInAcpChat(cmd)) {
 			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
 			return;
@@ -720,30 +761,36 @@
 	 * send was in flight is kept, the sent text is not. A blind wipe took that typing with it, and keeping the input because
 	 * it had changed left the sent text behind with the new typing stuck to it (see `typedAfter`).
 	 */
-	function clearSent(key: string | null, sentText: string, domAtSend: string) {
-		// Read the editor, not `text`: a key typed a moment ago is in the DOM before its `input` event reaches this component,
-		// and clearing on the older `text` would wipe that keystroke (the pending event then writes it back).
-		const typed = typedDuringSend || typedAfter(editor?.currentText() ?? text, domAtSend);
-		if (pane.id !== key) {
-			// Already moved to the new session, whose input was restored empty. What was typed meanwhile goes back in the next
-			// flush: the pane switch that moved us here is still stashing this input, and would restore the draft it saved
-			// (with the sent text in it) over anything written now.
-			releaseMemoryDraft(key ?? "");
-			forgetDraft(key ?? "");
-			forgetAttachments(key ?? "");
-			if (typed) queueMicrotask(() => setAfterSend(typed));
+	function clearSent(out: { key: string | null; storage: string; hasAttachments: boolean; revision?: string; domAtSend: string; scope: DraftScope }, created?: string) {
+		const same = draftScope === out.scope && pane.id === out.key && storageKey === out.storage;
+		const moved = created && pane.id === created && out.storage === draftStorageKey(pane.server, null);
+		const typed = same ? typedDuringSend || typedAfter(editor?.currentText() ?? text, out.domAtSend) : moved ? typedDuringSend : "";
+		const current = freshDraft(out.storage);
+		// A newer revision belongs to another edit. Never erase it just because
+		// this window received an ACK for a previous message.
+		if (current?.revision !== out.revision && !(out.scope.revision === current?.revision && typed && current?.text === out.domAtSend + typed)) {
+			if (same && signature() === lastSaved) restoreDraft(out.storage);
 			return;
 		}
-		deleteMemoryDraft(key ?? "");
-		forgetDraft(key ?? "");
-		if (typed) setAfterSend(typed);
-		else {
-			text = "";
-			caret = 0;
+		if (!consumeDraft(out.storage, current?.revision)) return;
+		if (same) deleteMemoryDraft(out.storage);
+		else releaseMemoryDraft(out.storage);
+		const cleared = saveAttachments(out.storage, [], []);
+		if (!same) {
+			if (moved && typed && !text && !attached.any && !reply) setAfterSend(typed);
+			return;
 		}
-		forgetAttachments(key ?? "");
+		fileWrite = out.hasAttachments ? cleared : Promise.resolve(true);
+		loadSeq++;
+		attachLoading = false;
+		revision = undefined;
+		text = "";
+		caret = 0;
 		reply = null;
 		attached.clear();
+		attachSaved = attachmentsSignature([], []);
+		lastSaved = signature();
+		if (typed) setAfterSend(typed);
 	}
 
 	/** Put `next` in the input and leave the caret at its end. */
@@ -761,6 +808,9 @@
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
+		if (attachLoading || !draftScope) return null;
+		saveNow();
+		const sentRevision = revision;
 		// The DOM is the input's truth: a key typed between the last `input` event and this call is already in it.
 		const scope = draftScope;
 		const dom = editor?.currentText() ?? text;
@@ -782,8 +832,7 @@
 		}
 		const replyCopy = reply && !cliCommand ? { ...reply } : null;
 		return {
-			key: pane.id,
-			sentText: raw,
+			key: pane.id, storage: storageKey, revision: sentRevision, scope, hasAttachments: attached.any,
 			// What the input held when this message left: what is typed while it is in flight is kept, the rest is dropped.
 			domAtSend: dom,
 			// Do not turn indented plain text into a CLI command through ordinary send trimming.
@@ -805,10 +854,10 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
-		const sig = `${out.key ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
+	function requestIdFor(out: { key: string | null; storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		const sig = `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
 		if (retryKey?.sig === sig) return retryKey.id;
-		const id = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+		const id = out.revision && !retryKey ? `draft-${out.revision}` : typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()
 			: `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 		retryKey = { sig, id };
@@ -833,9 +882,10 @@
 			if (!out) return;
 			const reqId = requestIdFor(out);
 			let recalled = false;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim)) {
+			let created: string | undefined;
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; })) {
 				retryKey = null;
-				clearSent(out.key, out.sentText, out.domAtSend);
+				clearSent(out, created);
 			} else if (recalled) {
 				retryKey = null;
 			}
@@ -857,6 +907,7 @@
 		// Late, not away: the first sync after a connect may still be opening the stream, so this one is tried like an online one.
 		if (app.net === "offline" || app.net === "unauthorized" || app.net === "incompatible") return void app.toast(t("서버에 연결되어 있지 않아 보내지 못했습니다"), "error", pane.id);
 		duringBusy = true;
+		typedDuringSend = "";
 		try {
 			const out = await prepare();
 			if (!out) return;
@@ -868,7 +919,7 @@
 				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
 			if (ok) {
 				retryKey = null;
-				clearSent(out.key, out.sentText, out.domAtSend);
+				clearSent(out);
 			} else if (recalled) {
 				retryKey = null;
 			}

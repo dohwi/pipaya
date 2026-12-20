@@ -219,7 +219,7 @@
 				{#each tabs as x (x.id)}
 					{@const on = x.id === activeTab}
 					{@const st = stateOf(x)}
-					{@const drafting = x.kind === "session" ? hasDraft(x.id) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id))}
+					{@const drafting = x.kind === "session" ? hasDraft(x.id, app.serverId) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id, app.serverId))}
 					{@const p = x.kind === "session" ? previewOf(x.id) : null}
 					<li class="cell" class:before={slot?.id === x.id && !slot.after} class:after={slot?.id === x.id && slot.after} animate:reflow out:rowOut use:dropTarget={cardTarget(x)}>
 						<!-- Enter / Space / Delete and the arrows are handled once for the whole grid (`keys` on the list) -->

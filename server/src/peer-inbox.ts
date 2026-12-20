@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { conflict } from "./errors.ts";
 
+export const INBOX_OPEN = "\n\n[Peer inbox: background only. Prioritize the current request. Do not acknowledge or reply automatically.]";
 const MAX_CHARS = 64_000;
 const key = (id: string) => `peer_inbox:${id}`;
 
@@ -9,6 +10,10 @@ const key = (id: string) => `peer_inbox:${id}`;
 export class PeerInbox {
 	private attached = new WeakMap<AgentMessage, string>();
 	constructor(private db: Database) {}
+
+	has(id: string): boolean {
+		return !!this.db.query("SELECT 1 FROM settings WHERE key = ?").get(key(id));
+	}
 
 	private read(id: string): string {
 		const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(key(id)) as { data: string } | null;
@@ -30,7 +35,7 @@ export class PeerInbox {
 		if (message.role !== "user" || !Array.isArray(message.content)) return;
 		const mail = this.read(id);
 		if (!mail) return;
-		message.content.push({ type: "text", text: `\n\n[Peer inbox: background only. Prioritize the current request. Do not acknowledge or reply automatically.]${mail}` });
+		message.content.push({ type: "text", text: `${INBOX_OPEN}${mail}` });
 		this.attached.set(message, mail);
 	}
 

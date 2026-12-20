@@ -13,7 +13,7 @@
 	import { formatCombo, isMac } from "../../lib/keys";
 	import { toolSummary } from "../../lib/tools";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
-	import { onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
+	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
 	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -129,8 +129,15 @@
 	}
 	let legendOpen = $state(false);
 	let pins = $state(readGraphPins());
-	const savePins = () => writeGraphPins(pins);
+
 	$effect(() => {
+		const syncPins = (e: StorageEvent) => {
+			if (e.key !== GRAPH_PINS_KEY && e.key !== null) return;
+			const latest = readGraphPins();
+			if (dragging && pins[dragging]) latest[dragging] = pins[dragging];
+			pins = latest;
+		};
+		window.addEventListener("storage", syncPins);
 		const offForgotten = onGraphPinForgotten((key) => {
 			if (!Object.hasOwn(pins, key)) return;
 			const { [key]: _, ...rest } = pins;
@@ -141,6 +148,7 @@
 			pins = { ...rest, [toKey]: pin };
 		});
 		return () => {
+			window.removeEventListener("storage", syncPins);
 			offForgotten();
 			offTransferred();
 		};
@@ -866,8 +874,9 @@
 		drag = null;
 		panning = false;
 		if (dragging) {
+			const pin = pins[dragging];
+			if (pin) pins = moveGraphPin(dragging, pin, pins);
 			dragging = null;
-			savePins();
 		}
 		if (!d || d.moved || e.type === "pointercancel") return;
 		const c = d.tapped ? graph.cards.get(d.tapped) : undefined;
@@ -885,7 +894,7 @@
 	}
 	function arrange() {
 		pins = {};
-		savePins();
+		writeGraphPins(pins);
 	}
 	function key(e: KeyboardEvent) {
 		if (e.ctrlKey || e.metaKey || e.altKey) return;

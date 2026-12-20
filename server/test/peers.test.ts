@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { RETIRED_EXTENSIONS } from "../src/extensions/retired.ts";
 import { codenamePrefixOf } from "../src/member-names.ts";
+import { TOOL_DEFS } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 describe("peer sessions: names, peer / peer read and @mentions", () => {
@@ -42,6 +43,9 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 	});
 
 	test("the peer tools and ask_user are built in and can be switched off", async () => {
+		const description = TOOL_DEFS.peer!.create(dir).description;
+		expect(description).toContain("Remote list returns names and status only");
+		expect(description).toContain("Local list: other open sessions with status, title, branch and directory");
 		const info = (await api("GET", "/configuration")).json.tools;
 		for (const n of ["ask_user", "peer", "peer"]) expect(info.toggleable).toContain(n);
 		expect((await api("GET", "/tools")).json.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["ask_user", "peer", "peer"]));
@@ -51,10 +55,14 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		const [a, b] = [await mk(), await mk()];
 		const name = await nameOf(b);
 		const before = await said(b);
+		expect(app.sessions.isEmpty(b)).toBe(true);
 		await api("POST", `/sessions/${a}/messages`, { text: `!peer ${JSON.stringify({ action: "send", to: name, message: "passive-marker", wake: false })}` });
 		await idle(a);
 		expect(await said(a)).toContain("no wake");
 		expect(await said(b)).toBe(before);
+		expect(app.sessions.isEmpty(b)).toBe(false);
+		expect((await api("PATCH", `/sessions/${b}?deleteIfEmpty=true`, { closed: true })).json.closed).toBe(true);
+		expect((await api("PATCH", `/sessions/${b}`, { closed: false })).json.closed).toBe(false);
 		expect(app.sessions.status(b).queuedMessages).toEqual([]);
 		await expect(app.sessions.peers.send(a, name, "bad", { wake: false, notify: true })).rejects.toThrow(/wake:false/);
 		await app.sessions.send(b, { text: "first" });

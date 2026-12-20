@@ -11,7 +11,7 @@ export const K = {
   active: "pipaya.active", // per server: pipaya.active.<serverId>
   draft: "pipaya.draft",
   nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session
-  drafts: "pipaya.composer.drafts", // unsent composer text per session ("" = new chat): { <sessionId>: { text, reply, at } }
+  drafts: "pipaya.composer.drafts", // unsent composer text and revision by [server, session]
   sidebar: "pipaya.sidebar", // "1" when collapsed (desktop)
   sidebarW: "pipaya.sidebar.w", // desktop width in px
   dock: "pipaya.dock", // true when right extension dock is collapsed (desktop)
