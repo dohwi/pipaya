@@ -11,7 +11,6 @@
 	let {
 		tile,
 		account,
-		inUse = false,
 		open = false,
 		size = "sm",
 		onpick,
@@ -22,8 +21,6 @@
 		tile: LimitTile;
 		/** The account it stands for, when its CLI has several (each gets a meter of its own). */
 		account?: string;
-		/** That account is the one its source works on now: it sits first and screen readers say so (the popover shows the "사용 중" badge; the tile itself is not framed). */
-		inUse?: boolean;
 		open?: boolean;
 		/** Compact in the desktop header; comfortable and touch-sized in the phone sidebar so it scrolls rather than cramping. */
 		size?: "sm" | "md";
@@ -40,10 +37,9 @@
 	/** A one-account meter whose account is used up (the popover's "소진"): grey mark, faded bars. */
 	const off = $derived(tile.accounts.length === 1 && usedUp(tile.accounts[0]!));
 	const aria = $derived(
-		(inUse ? `${t("사용 중")} · ` : "") +
-		(tile.remaining === null
+		tile.remaining === null
 			? `${who} ${t("잔량 정보 없음")}`
-			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${off ? ` · ${t("소진")}` : tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`),
+			: `${who} ${tile.window} ${t("잔량")} ${pct(tile.remaining)}${off ? ` · ${t("소진")}` : tile.tone === "danger" || tile.tone === "warn" ? ` · ${t("부족")}` : ""}`,
 	);
 </script>
 
