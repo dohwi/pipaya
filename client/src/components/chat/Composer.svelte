@@ -308,8 +308,12 @@
 		})();
 		reportLive();
 	}
+	// Pane context also reads its focused flag. A focus-only change must not replace
+	// this scope while an ACK is pending, or stash/restore the already sent input.
+	const sessionId = $derived(pane.id);
+	const serverId = $derived(pane.server);
 	$effect(() => {
-		const id = pane.id, server = pane.server;
+		const id = sessionId, server = serverId;
 		const key = draftStorageKey(server, id);
 		const unclaim = claimMemoryDraft(key);
 		untrack(() => {

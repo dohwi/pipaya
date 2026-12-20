@@ -1055,6 +1055,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 with child.expect_event("close"):
                     child.get_by_role("button", name="메인 창으로 가져오기").click()
                 expect(composer()).to_have_attribute("data-value", re.compile("changed in separate window"))
+                # Tab-strip navigation retains keyboard focus on the invoking tab; otherwise the editor takes it.
+                expect(active).to_have_attribute("data-tab", sid)
+                assert composer().evaluate("(editor,id) => document.hasFocus() && (document.activeElement === editor || document.activeElement?.closest('[data-tab]')?.dataset.tab === id)", sid)
                 expect(page.locator(".filechip")).to_have_count(1)
                 page.locator(f'[data-tab="{original}"]').click()
                 tab.click()
@@ -1108,9 +1111,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                                "localStorage.setItem('pipaya.server',JSON.stringify('smoke'));sessionStorage.__seeded=1}")
             pp = ph.new_page()
             pp.on("pageerror", lambda e: errors.append(f"pageerror(phone): {scrub(str(e))[:300]}"))
-            # Server update status is owner-only, so a paired phone's settings sheet may receive an expected 403 there.
+            # The update and canary import previews are owner-only. Verify the denial on
+            # the paired device instead of suppressing any other failed phone request.
+            owner_previews = {api_base + "/server/update", api_base + "/server/import-stable"}
+            def check_owner_preview(response):
+                if response.url in owner_previews and (response.request.method != "GET" or response.status != 403):
+                    errors.append(f"unexpected owner preview response to paired device: {response.status}")
+            pp.on("response", check_owner_preview)
             pp.on("console", lambda m: m.type == "error" and not (
-                m.location["url"] == api_base + "/server/update" and "403 (Forbidden)" in m.text
+                m.location["url"] in owner_previews and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
@@ -1280,9 +1289,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(initial_picker).to_have_count(0)
             assert api.call("GET", f"/sessions/{cli}/messages")["messages"] == []
             entry.click()  # settle pane focus before filling its session-scoped draft
-            entry.fill("which model")
-            pane.get_by_role("button", name="보내기", exact=True).click()
+            # The active element may change while the first request is awaiting its ACK.
+            # A late selection update must not focus the old contenteditable and reactivate its pane.
+            held = []
+            def delay_cli(route):
+                if route.request.method == "POST":
+                    held.append(route)
+                else:
+                    route.continue_()
+            path = f"**/sessions/{cli}/messages"
+            other_editor = page.locator(f'[data-pane="{other}"] [data-part="composer"] [contenteditable="true"]')
+            page.route(path, delay_cli)
+            try:
+                entry.fill("which model")
+                with page.expect_request(lambda r: r.method == "POST" and r.url.endswith(f"/sessions/{cli}/messages")):
+                    pane.get_by_role("button", name="보내기", exact=True).click()
+                other_editor.click()
+                expect(other_editor).to_be_focused()
+                assert len(held) == 1
+                held.pop().continue_()
+            finally:
+                page.unroute(path, delay_cli)
             expect(pane.locator('[data-part="message.assistant"]')).to_be_visible()
+            expect(entry).to_have_attribute("data-value", "")
+            expect(other_editor).to_be_focused()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
             trigger = pane.locator('button[title="모델 선택"]')
@@ -1439,6 +1469,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert len(api.call("GET", f"/sessions/{cli}/messages")["messages"]) == len(original)
             child = next(s for s in api.call("GET", "/sessions?limit=200")["sessions"] if s.get("parentId") == cli)
             assert child["id"] == failed_child["id"]
+            expect(page.locator(f'[data-pane="{child["id"]}"] [data-part="composer"] [contenteditable="true"]')).to_be_focused()
             assert child["provider"] == "echo" and child["model"] == "echo-model"
             assert len([m for m in api.call("GET", f"/sessions/{child['id']}/messages")["messages"] if m.get("role") == "user"]) == 1
 
