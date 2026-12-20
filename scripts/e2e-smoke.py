@@ -1069,6 +1069,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.locator('[data-part="header.title"]').click(button="right")
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             page.keyboard.press("Escape")
+            expect(page.get_by_role("menu")).to_have_count(0)
             page.locator(f'[data-tab="{original}"]').click()
 
         def goal_history():
@@ -1270,6 +1271,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
+            # RowMenu stays in the DOM during its exit transition. Wait for it to leave
+            # before opening another session menu with identical accessible item names.
+            expect(menu).to_have_count(0)
             pane = page.locator(f'[data-pane="{cli}"]')
             header = pane.locator("header.bar")
             header.click(button="right")
