@@ -228,21 +228,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         def check_new_chat_effect():
             # on by default on the empty screen, never in the way of the composer
-            fx = page.locator('.pane.centered .winter')
+            fx = page.locator('.pane.centered .dunes')
             expect(fx).to_have_count(1)
-            expect(fx.locator('.snowman')).to_be_visible()
-            assert fx.locator('.flake').count() > 0
+            expect(fx).to_have_css('pointer-events', 'none')
             assert composer().evaluate("e => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!hit && e.contains(hit); }"), "new chat effect covers the composer"
-            # reduced motion: the falling stops, the still scene stays
-            def moving():
-                return fx.evaluate("w => [getComputedStyle(w.querySelector('.flake')).display, getComputedStyle(w.querySelector('.snowman')).animationName]")
-            assert moving() != ["none", "none"], moving()
-            page.evaluate("document.documentElement.dataset.reducedMotion = 'true'")
+            # Reduced motion keeps the landscape but stops the fireflies.
+            landscape = fx.locator('.landscape')
+            fly = fx.locator('.firefly').first
             try:
-                assert moving() == ["none", "none"], moving()
-                expect(fx.locator('.snowman')).to_be_visible()
+                page.emulate_media(color_scheme="dark")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-night.*'))
+                expect(fly).to_be_visible()
+                assert fly.evaluate("e => getComputedStyle(e).animationName") != "none"
+                page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+                expect(fly).to_have_css("animation-name", "none")
+                expect(landscape).to_be_visible()
+                page.emulate_media(color_scheme="light")
+                expect(landscape).to_have_css('background-image', re.compile('.*dunes-day.*'))
+                expect(fly).to_be_hidden()
             finally:
-                page.evaluate("delete document.documentElement.dataset.reducedMotion")
+                page.emulate_media(color_scheme="light", reduced_motion="no-preference")
 
         def composer():
             return page.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
@@ -255,7 +260,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("Echo: hello smoke")).to_be_visible()
             expect(page.locator('.pane.centered')).to_have_count(0)
             expect(page.get_by_role("heading", name="무엇을 해볼까요?")).to_have_count(0)
-            expect(page.locator('.winter')).to_have_count(0)  # the new chat effect leaves with the first message
+            expect(page.locator('.dunes')).to_have_count(0)  # the new chat effect leaves with the first message
             wrap = page.locator('[data-part="composer"]')
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")

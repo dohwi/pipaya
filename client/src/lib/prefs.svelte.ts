@@ -120,7 +120,7 @@ export class Preferences {
   noticeClick = $state<SessionOpenMode>(parseSessionOpenMode(read<unknown>(K.noticeClick, "open"), "open"));
   /** Show the floating preview card on mouse hover over `@mention` chips. */
   mentionHover = $state<boolean>(parseMentionHover(read<unknown>(K.mentionHover, true)));
-  /** Winter decorations on the empty chat screen (snow, snowman). */
+  /** Desert landscape on the empty chat screen. */
   seasonal = $state<boolean>(parseSeasonal(read<unknown>(K.seasonal, true)));
   /** Desktop composer send key ("enter" = Enter, "mod-enter" = Ctrl/⌘+Enter). */
   sendKey = $state<SendKeyMode>(parseSendKeyMode(read<unknown>(K.sendKey, "enter")));
