@@ -1801,7 +1801,7 @@ const ASK_USER_DESCRIPTION =
 	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5). " +
 	"Set `multiple` when the user may pick several options (the answer lists them one per line). " +
 	"Give `descriptions` (one short line per option) when a label alone does not say what it means. " +
-	"The user may also leave a question to you; then decide yourself and continue.";
+	"The user may also leave a question to you; then decide ordinary details yourself, but do not infer required consent.";
 
 const askOptions = (extra: Record<string, unknown> = {}) => Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 2, maxItems: 8, ...extra }));
 const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "The option you recommend; must be one of `options`" }));

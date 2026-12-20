@@ -53,7 +53,7 @@ export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: A
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; autoAllowOnce?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; questionGuidance: (available: boolean) => string; autoAllowOnce?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -88,7 +88,10 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		onDropQueued: input.onDropQueued,
 		mcpServers: entry ? [...servers, entry] : servers,
 		// Resolve at the first prompt, not when the agent is constructed (the session is not live yet).
-		bridgeInstructions: bridge && (() => `${bridgeInstructions(input.bridgeToolNames().includes("ask_user"))} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}.`),
+		bridgeInstructions: () => {
+			const policy = input.questionGuidance(!!bridge && input.bridgeToolNames().includes("ask_user"));
+			return bridge ? `${bridgeInstructions} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}. ${policy}` : policy;
+		},
 		expectBridge: !!bridge,
 		codexBridge,
 		promptNote: input.promptNote,
