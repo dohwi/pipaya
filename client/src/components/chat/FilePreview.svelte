@@ -9,7 +9,8 @@
 	import { errorText } from "../../lib/api";
 	import { canInterceptCopyKey, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { topLayer } from "../../lib/dialog";
-	import { formatFileLine, parseTable, previewKind, sizeLabel } from "../../lib/files";
+	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
+	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import { saveFile } from "../../lib/save-file";
@@ -26,6 +27,18 @@
 	const FILE_PREVIEW_IMAGE_MAX = 1600;
 	let url = $state<string | null>(null);
 	let text = $state<string | null>(null);
+	const local = $derived(isDesktopTauri() && app.usingBundledServer);
+	let localPath = $state<string>();
+	async function reveal() {
+		const path = localPath;
+		if (!local || !path) return;
+		try {
+			const { revealItemInDir } = await import("@tauri-apps/plugin-opener");
+			if (local && path === localPath) await revealItemInDir(path);
+		} catch {
+			app.toast(t("파일 위치를 열 수 없습니다"), "error");
+		}
+	}
 	let truncated = $state(false);
 	let failed = $state<string | null>(null);
 	let loading = $state(true);
@@ -95,7 +108,7 @@
 	const targetLine = $derived(open?.file.line && open.file.line >= 1 ? open.file.line : null);
 	const targetEnd = $derived(targetLine ? Math.max(targetLine, open?.file.endLine ?? targetLine) : null);
 	const lineView = $derived.by(() => {
-		if (text === null || targetLine === null || !(kind === "text" || kind === "markdown" || (kind === "html" && source))) return null;
+		if (text === null || targetLine === null || !(kind === "text" || kind === "other" || kind === "markdown" || (kind === "html" && source))) return null;
 		const all = text.split(/\r?\n/);
 		const total = all.length;
 		if (total <= MAX_NUMBERED_LINES) return { start: 1, total, rows: all };
@@ -156,6 +169,7 @@
 			loadedPreviewTarget = targetKey;
 			previewEtag = null;
 			untrack(revoke);
+			localPath = undefined;
 			text = null;
 			failed = null;
 			truncated = false;
@@ -174,6 +188,7 @@
 		app.api
 			.fetchFileChecked(f.sessionId, f.file.path, ctl.signal, {
 				...(reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : {}),
+				location: local,
 				ifNoneMatch: hasExistingPreview ? previewEtag : null,
 			})
 			.then(async (res) => {
@@ -183,16 +198,19 @@
 					return;
 				}
 				const blob = res.blob;
+				localPath = local ? res.localPath : undefined;
 				previewEtag = res.etag;
 				// Keep the known original file size when loading a downscaled image preview.
 				if (reqKind !== "image") size = blob.size;
 				// the server names the type; trust the file name for the preview kind, and always hand the browser the right type
 				const k = previewKind(f.file.name, blob.type || f.file.mimeType);
-				if (k === "text" || k === "markdown" || k === "table" || k === "html") {
-					const raw = await blob.text();
+				if (k === "text" || k === "markdown" || k === "table" || k === "html" || k === "other") {
+					const raw = await previewText(blob, MAX_TEXT, k === "other");
 					if (ctl.signal.aborted) return;
-					truncated = raw.length > MAX_TEXT;
-					text = truncated ? raw.slice(0, MAX_TEXT) : raw;
+					if (raw !== null) {
+						truncated = raw.length > MAX_TEXT;
+						text = truncated ? raw.slice(0, MAX_TEXT) : raw;
+					}
 				}
 				// the server sends html as text/plain; the frame needs the real type
 				const nextHtmlUrl = k === "html" ? URL.createObjectURL(new Blob([await blob.arrayBuffer()], { type: "text/html;charset=utf-8" })) : null;
@@ -369,6 +387,9 @@
 				<IconButton icon={copied ? "check" : "copy"} label={t("이미지 복사")} tip onclick={copy} disabled={!url || copying} />
 			{:else if canCopyFile}
 				<IconButton icon={copied ? "check" : "copy"} label={t("파일 복사")} tip onclick={copy} disabled={!url || copying} />
+			{/if}
+			{#if local && localPath}
+				<IconButton icon="folder" label={t("파일 위치 열기")} tip onclick={reveal} />
 			{/if}
 			<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
 		{/snippet}

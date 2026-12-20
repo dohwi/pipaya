@@ -925,7 +925,12 @@ describe("files", () => {
 		const note = JSON.stringify(json.messages[0]);
 		const path = /\.pipaya\/uploads\/[a-f0-9]{6}-notes_1\.txt/.exec(note)?.[0];
 		expect(path).toBeTruthy();
-		const got = await raw(`/sessions/${made.json.id}/files?path=${encodeURIComponent(path!)}`);
+		const url = `/sessions/${made.json.id}/files?path=${encodeURIComponent(path!)}`;
+		const got = await raw(url);
+		expect(got.headers.has("x-pipaya-file-path")).toBe(false);
+		const located = await raw(`${url}&location=1`);
+		expect(decodeURIComponent(located.headers.get("x-pipaya-file-path") ?? "").replaceAll("\\", "/")).toEndWith(`/${path}`);
+		expect(await located.text()).toBe("hello");
 		expect(got.status).toBe(200);
 		expect(got.headers.get("content-type")).toBe("text/plain");
 		expect(got.headers.get("x-content-type-options")).toBe("nosniff");
