@@ -120,7 +120,7 @@ import { draftFromDefault, loadServers, normalizeThinking, pinLocal, readDraft }
 import type { Draft, PaletteSpec, Server } from "./store-model";
 import type { ServiceTier } from "./types";
 import type { CliFault, SettingsProblem } from "./settings-problems";
-import { forgetDraft, resetDraftCache } from "./composer/saved-drafts";
+import { draftStorageKey, forgetDraft, resetDraftCache } from "./composer/saved-drafts";
 import { forgetMemoryDraft } from "./composer/memory-drafts";
 import { forgetAttachments } from "./composer/saved-attachments";
 import { supportsMarkedMedia } from "./composer/media-attachments";
@@ -2550,9 +2550,10 @@ class AppStore {
     this.closedHistory.remove(serverId, id);
     const changed = this.sidebar.forgetTab(serverId, id, remote);
     forgetGraphPin(serverId, id);
-    forgetDraft(id);
-    forgetMemoryDraft(id);
-    forgetAttachments(id);
+    const draftId = draftStorageKey(serverId, id);
+    forgetDraft(draftId);
+    forgetMemoryDraft(draftId);
+    forgetAttachments(draftId);
     forgetMessageScroll(id);
     notifications.forgetSession(id);
     if (this.serverId === serverId) {
@@ -3278,6 +3279,7 @@ class AppStore {
     replyBody?: string,
     onRecalled?: () => void,
     verbatim = false,
+    onCreated?: (session: string) => void,
   ): Promise<boolean> {
     const link = this.link;
     const api = link?.api;
@@ -3370,6 +3372,7 @@ class AppStore {
         }
         to = s.id;
         tx.migrate(to);
+        onCreated?.(to);
         await this.openSession(to, false, true, { created: true });
         if (tx.abort.signal.aborted || this.link !== link || this.chats[to] !== fresh) return false;
       }

@@ -11,7 +11,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import { isDraftForgotten, isMemoryDraftNonEmpty, memoryDrafts, onMemoryDraftChange } from "./memory-drafts";
 import { listAttachmentKeys, onSavedAttachmentChange } from "./saved-attachments";
-import { listDraftKeys, loadDraft, onSavedDraftChange } from "./saved-drafts";
+import { draftStorageKey, listDraftKeys, loadDraft, onSavedDraftChange } from "./saved-drafts";
 
 interface Live {
 	text: boolean;
@@ -107,8 +107,8 @@ export function initDraftState(): void {
 }
 
 /** Reactive: does conversation `id` hold unsent input? Subscribes to that key only. */
-export function hasDraft(id: string): boolean {
-	return shown.has(id);
+export function hasDraft(id: string, server?: string | null): boolean {
+	return shown.has(server === undefined ? id : draftStorageKey(server, id));
 }
 
 /** A mounted Composer's input, reported as it changes. `owner` isolates multiple Composers for the same id (e.g. quick modal). */

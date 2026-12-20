@@ -53,6 +53,19 @@ export function writeGraphPins(pins: GraphPins): void {
 	}
 }
 
+/** A drag edits one card, not the snapshot taken when the graph window opened. */
+export function moveGraphPin(key: string, pin: GraphPin, fallback: GraphPins): GraphPins {
+	let latest: GraphPins;
+	try {
+		latest = localStorage.getItem(GRAPH_PINS_KEY) === null ? {} : readGraphPins();
+	} catch {
+		latest = fallback;
+	}
+	const next = { ...latest, [key]: pin };
+	writeGraphPins(next);
+	return next;
+}
+
 /** Remove the saved graph pin for a closed or deleted session (no-op when absent). */
 export function forgetGraphPin(serverId: string, sessionId: string): void {
 	if (!serverId || !sessionId) return;

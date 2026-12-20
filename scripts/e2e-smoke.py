@@ -960,6 +960,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             with chat.expect_event("close"):
                 page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
             expect(active).to_have_attribute("data-tab", sid)
+            # Detaching an already active session transfers the draft, not a second writable copy.
+            composer().fill("before detach")
+            tab.click(button="right")
+            with ctx.expect_page() as opened:
+                page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
+            child = opened.value
+            try:
+                editor = child.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
+                expect(editor).to_have_attribute("data-value", "before detach")
+                expect(page.locator(f'[data-pane="{sid}"] [data-part="composer"]')).to_have_count(0)
+                editor.fill("changed in separate window")
+                child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
+                expect(child.locator(".filechip")).to_have_count(1)
+                with child.expect_event("close"):
+                    child.get_by_role("button", name="메인 창으로 가져오기").click()
+                expect(composer()).to_have_attribute("data-value", re.compile("changed in separate window"))
+                expect(page.locator(".filechip")).to_have_count(1)
+                page.locator(f'[data-tab="{original}"]').click()
+                tab.click()
+                expect(composer()).to_have_attribute("data-value", re.compile("changed in separate window"))
+                expect(page.locator(".filechip")).to_have_count(1)
+            finally:
+                if not child.is_closed():
+                    child.close()
             page.locator('[data-part="header.title"]').click(button="right")
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             page.keyboard.press("Escape")

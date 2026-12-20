@@ -2,6 +2,7 @@ import type { Attachment as DraftAttachment } from "../images";
 import type { FileDraft } from "../files";
 
 export interface ComposerMemoryDraft {
+	revision?: string;
 	text: string;
 	attachments: DraftAttachment[];
 	files: FileDraft[];

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { K } from "../src/lib/persist";
-import { forgetDraft, loadDraft, MAX_AGE_MS, MAX_CHARS, MAX_DRAFTS, pruneDrafts, resetDraftCache, saveDraft } from "../src/lib/composer/saved-drafts";
+import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, forgetDraft, loadDraft, MAX_AGE_MS, MAX_CHARS, MAX_DRAFTS, pruneDrafts, resetDraftCache, saveDraft } from "../src/lib/composer/saved-drafts";
 
 const store = new Map<string, string>();
 let writes = 0;
@@ -126,4 +126,43 @@ test("separate windows keep other sessions' pending models and reject stale comp
 	expect(updateChoice(right, "one", undefined, "a")).toEqual(latest);
 	expect(updateChoice(right, "one", { ...right.one, destination: "old" }, "a")).toEqual(latest);
 	expect(updateChoice(right, "two", undefined, "b")).toEqual({ one: latest.one });
+});
+
+
+test("scope drafts by server, including new chat, without replicating ambiguous old text", () => {
+	const a = draftStorageKey("a", "same"), b = draftStorageKey("b", "same");
+	expect(draftStorageKey("a", null)).not.toBe(draftStorageKey("b", null));
+	saveDraft("same", "old", null);
+	claimLegacyDraft(a, "same", false);
+	expect(loadDraft(a)).toBeNull();
+	claimLegacyDraft(a, "same", true);
+	claimLegacyDraft(b, "same", true);
+	expect(loadDraft(a)?.text).toBe("old");
+	expect(loadDraft(b)).toBeNull();
+	expect(loadDraft("same")).toBeNull();
+});
+
+test("an ACK is scoped to a single revision, even when the text matches", () => {
+	const key = draftStorageKey("srv", "s");
+	saveDraft(key, "hi", null);
+	const sent = loadDraft(key)!.revision;
+	expect(sent).toBeTruthy();
+	saveDraft(key, "hi", null);
+	expect(freshDraft(key)?.revision).toBe(sent);
+	saveDraft(key, "hi", null, "image:1,|");
+	const newer = freshDraft(key)!;
+	expect(newer.revision).not.toBe(sent);
+	expect(consumeDraft(key, sent)).toBe(false);
+	expect(loadDraft(key)).toEqual(newer);
+	expect(consumeDraft(key, newer.revision)).toBe(true);
+	expect(loadDraft(key)).toBeNull();
+});
+
+test("attachment-only changes also receive a revision and a stale cached ack cannot erase them", () => {
+	const key = draftStorageKey("srv", "s");
+	saveDraft(key, "", null, "|,file1");
+	const original = loadDraft(key)!;
+	store.set(K.drafts, JSON.stringify({ [key]: { ...original, revision: "edited", attachments: "|,file2" } }));
+	expect(consumeDraft(key, original.revision)).toBe(false);
+	expect(loadDraft(key)?.attachments).toBe("|,file2");
 });

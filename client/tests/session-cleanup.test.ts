@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type * as SidebarModule from "../src/lib/sidebar.svelte";
-import { forgetGraphPin, GRAPH_PINS_KEY, graphSessionPinKey, onGraphPinForgotten, readGraphPins, writeGraphPins } from "../src/lib/graph-pins";
+import { moveGraphPin, transferGraphPin, forgetGraphPin, GRAPH_PINS_KEY, graphSessionPinKey, onGraphPinForgotten, readGraphPins, writeGraphPins } from "../src/lib/graph-pins";
 import { forgetMemoryDraft, isDraftForgotten, memoryDrafts } from "../src/lib/composer/memory-drafts";
 import { forgetMessageScroll, messageScroll } from "../src/lib/chat-scroll";
 import type * as EventHandlerModule from "../src/lib/store/event-handler";
@@ -151,6 +151,21 @@ describe("SidebarState unpinTab & forgetTab", () => {
 });
 
 describe("graph pins cleanup", () => {
+	test("a stale detached graph can move another card without reversing transfers or deletions", () => {
+		const before = globalThis.localStorage;
+		(globalThis as any).localStorage = makeStorage().storage;
+		try {
+			writeGraphPins({ "s:a/s": { x: 10, y: 20 }, "s:a/c": { x: 5, y: 12 } });
+			const stale = readGraphPins();
+			transferGraphPin("a", "s", "d");
+			forgetGraphPin("a", "c");
+			moveGraphPin("s:b/other", { x: 9, y: 2 }, stale);
+			expect(readGraphPins()).toEqual({ "s:a/d": { x: 10, y: 20 }, "s:b/other": { x: 9, y: 2 } });
+		} finally {
+			(globalThis as any).localStorage = before;
+		}
+	});
+
 	test("forgetGraphPin removes only the target session pin and notifies live listeners", () => {
 		const { map, storage } = makeStorage();
 		const prev = (globalThis as any).localStorage;
