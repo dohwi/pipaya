@@ -981,6 +981,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 editor = child.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
                 expect(editor).to_have_attribute("data-value", "before detach")
                 expect(page.locator(f'[data-pane="{sid}"] [data-part="composer"]')).to_have_count(0)
+                editor.fill("/clear")
+                child.keyboard.press("Enter")
+                expect(child.get_by_text("메인 창에서 사용하세요", exact=True).first).to_be_visible()
+                editor = child.locator('[data-part="composer"] [contenteditable="true"]').first
+                expect(editor).to_have_attribute("data-value", "/clear")
                 editor.fill("changed in separate window")
                 child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
                 expect(child.locator(".filechip")).to_have_count(1)

@@ -632,6 +632,11 @@
 	});
 
 	async function runSlash(cmd: SlashCommand, arg: string) {
+		const disabled = cmd.disabledReason;
+		if (disabled) {
+			app.toast(t(disabled), "info", pane.id);
+			return;
+		}
 		if (acpChat && isUnavailableInAcpChat(cmd)) {
 			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
 			return;
