@@ -9,7 +9,7 @@ import { SILENCE_WAV } from "../src/routes/voice-routes.ts";
 import { VideoBudget } from "../src/media-stream.ts";
 import { videoDecoderAvailable } from "../src/video-decoder.ts";
 import { ECHO_MODEL, echoProviderBody } from "./support/openai-upstream.ts";
-import { fixture } from "./support/video.ts";
+import { ffmpeg, fixture } from "./support/video.ts";
 
 const astra = "gpt-6.3-astra";
 const model = { provider: "cliproxy", api: "openai-completions", id: astra, baseUrl: "https://example.invalid/v1" };
@@ -143,7 +143,51 @@ for (const provider of ["cliproxy", "direct"]) test(`${provider}: audio_url reac
 	expect(JSON.stringify(calls[1])).not.toContain(wav.data);
 });
 
-(videoDecoderAvailable() ? test : test.skip)("video_read: replay metadata, AV samples, unknown ID diagnostic, then just one billed assistant message", async () => {
+const integration = videoDecoderAvailable() ? test : test.skip;
+
+integration("WebM requires the actual track kind: a stale video marker never authorizes original audio", async () => {
+	const data = ffmpeg(["-f", "lavfi", "-i", "sine=f=400:d=1", "-c:a", "libopus", "-f", "webm"]).toString("base64");
+	const file = { name: "voice.webm", data };
+	const { id } = await api("POST", "/sessions", { provider: "cliproxy", model: astra, cwd: dir }, 201);
+	const { models } = await api("GET", "/models?provider=cliproxy");
+	const mediaTarget = models.find((m: any) => m.id === astra).mediaTarget;
+	const before = calls.length;
+	const result = await api("POST", `/sessions/${id}/messages`, { text: "review", files: [{ ...file, media: "video", mediaTarget }] }, 400);
+	expect(result.error.message).toContain("audio-only WebM");
+	expect(calls).toHaveLength(before);
+	const { messages } = await send("cliproxy", [{ ...file, media: "audio" }, file]);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(calls).toHaveLength(1);
+	expect(parts(calls[0]).filter((p: any) => p.type === "input_audio")).toEqual([{ type: "input_audio", audio_url: `data:audio/webm;base64,${data}` }]);
+	expect(JSON.stringify(calls[0])).not.toContain("input_video_reference");
+	expect(JSON.stringify(messages)).not.toContain(data);
+});
+
+integration("MOV wide and XAVC reach Responses with usable metadata and frames", async () => {
+	for (const [name, marker, offset] of [["old.mov", "wide", 4], ["camera.mp4", "XAVC", 8]] as const) {
+		const bytes = fixture();
+		bytes.write(marker, offset);
+		const data = bytes.toString("base64");
+		const { messages } = await send("cliproxy", [{ name, data, media: "video" }]);
+		expect(messages.at(-1)?.stopReason).toBe("stop");
+		expect(calls).toHaveLength(4);
+		const outputs = calls[3].input.filter((p: any) => p.execution === "client" && p.output);
+		expect(outputs[0].output).toMatchObject({ width: 96, height: 64 });
+		expect(outputs[1].output.frames).toHaveLength(2);
+		expect(JSON.stringify(calls)).not.toContain(data);
+		if (marker === "wide") expect(() => mediaNote([{ name: "bad.mp4", data, media: "video", mediaTarget: wav.mediaTarget }], model, dir)).toThrow("Unsupported video");
+	}
+}, 15000);
+
+integration("a recognized but undecodable container fails before any model request", async () => {
+	const data = fixture().subarray(0, 48).toString("base64");
+	const { messages } = await send("cliproxy", [{ name: "bad.mp4", data, media: "video" }]);
+	expect(calls).toHaveLength(0);
+	expect(messages.at(-1)?.stopReason).toBe("error");
+	expect(messages.at(-1)?.errorMessage).toContain("cannot read video #file1");
+});
+
+integration("video_read: replay metadata, AV samples, unknown ID diagnostic, then just one billed assistant message", async () => {
 	const video = fixture(true).toString("base64");
 	const deltas: unknown[] = [];
 	const off = app.bus.subscribe(e => { if (e.type === "message_update") deltas.push(e.data); });
