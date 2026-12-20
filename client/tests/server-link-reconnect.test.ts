@@ -88,8 +88,8 @@ describe("foreground recovery", () => {
 	test("synced icon assets invalidate only their own link, including restores and missed live events", async () => {
 		const { link, state, finish, streams } = setup();
 		const other = setup().link;
-		const emit = (keys: unknown, extension = "server-sync") => state.receive({
-			id: 0, sessionId: null, type: "extension_event", data: { extension, type: "synced", data: { keys } },
+		const emit = (keys: unknown, sessionId: string | null = null) => state.receive({
+			id: 0, sessionId, type: "extension_event", data: { extension: "demo", type: "synced", data: { keys } },
 		});
 		try {
 			emit(["asset:icons/tools/bash.png"], "other");
