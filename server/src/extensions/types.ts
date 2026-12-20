@@ -412,7 +412,22 @@ export interface EventMap {
 export type EventName = keyof EventMap;
 export type EventHandler<E extends EventName> = (event: EventMap[E][0], ctx: ExtensionContext) => EventMap[E][1] | Promise<EventMap[E][1]>;
 
+export interface PeerNetworkRequest {
+	action: "servers" | "list" | "read" | "send" | "create";
+	/** Destination outbound (empty for discovery); authenticated source inbound. */
+	server: string;
+	sender: string;
+	name?: string;
+	message?: string;
+	count?: number;
+}
+export type LocalPeer = (request: PeerNetworkRequest) => Promise<string>;
+export type PeerNetwork = (request: PeerNetworkRequest, local: LocalPeer) => Promise<string>;
+
 export interface ExtensionAPI {
+	/** Acquire the exclusive peer bridge only while enabled. Call the returned release function on disable. Authenticate and authorize before localPeer. */
+	registerPeerNetwork?(handler: PeerNetwork): () => void;
+	localPeer?: LocalPeer;
 	/** typebox, so tool schemas need no import: `pi.Type.Object({ ... })`. */
 	Type: typeof import("typebox").default;
 	/** Name of this extension (file or folder name). */

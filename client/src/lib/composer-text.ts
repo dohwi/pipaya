@@ -85,6 +85,8 @@ export function knownMention(token: string, names: readonly string[]): string | 
 	for (const n of names) {
 		const l = n.toLowerCase();
 		if (!low.startsWith(l) || (best && n.length <= best.length)) continue;
+		// A qualified @server/name must not resolve to a local prefix.
+		if (!l.includes("/") && /^[\p{L}\p{N}_.-]+\//u.test(low)) continue;
 		if (/[a-z0-9_-]$/.test(l) && /^[a-z0-9_-]/.test(low.slice(l.length))) continue;
 		best = n;
 	}

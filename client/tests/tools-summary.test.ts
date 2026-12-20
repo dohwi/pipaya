@@ -43,6 +43,14 @@ describe("tool icons", () => {
 });
 
 describe("peer tool summary and target", () => {
+	test("keeps remote peer targets scoped to their server", () => {
+		expect(toolSummary("peer", { action: "send", server: "맥북", to: "@A1", message: "확인" })).toBe("send · @맥북/A1 · 확인");
+		expect(toolSummary("peer", { action: "list", server: "desktop" })).toBe("list · desktop");
+		expect(peerTargetOf({ action: "read", server: "desktop", name: "A1" })).toBe("desktop/A1");
+		expect(peerTargetOf({ action: "send", server: "desktop", to: "@desktop/A1" })).toBe("desktop/A1");
+		expect(peerTargetOf({ action: "create", server: "desktop" }, "Created @B1 (remote)")).toBe("desktop/B1");
+	});
+
 	test("formats peer actions cleanly instead of dumping JSON", () => {
 		expect(toolSummary("peer", { action: "send", to: "서아", message: "작업 확인해줘\n둘째 줄" })).toBe("send · @서아 · 작업 확인해줘");
 		expect(toolSummary("peer", { action: "create", title: "UI 전담 세션", message: "구현해줘" })).toBe("create · UI 전담 세션");
