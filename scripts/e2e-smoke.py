@@ -684,7 +684,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 page.get_by_role("button", name="보내기", exact=True).click()
             assert [f["name"] for f in sent.value.post_data_json["files"]] == ["example.ps1", "empty.unknown"]
             for name in ("example.ps1", "empty.unknown"):
-                chip = page.get_by_role("button", name=f"{name} 미리보기")
+                chip = page.locator('[data-part="message.user"]').get_by_role("button", name=f"{name} 미리보기", exact=True)
                 expect(chip).to_be_enabled()
                 chip.click()
                 dialog = page.locator(".modal").last
