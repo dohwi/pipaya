@@ -209,6 +209,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
+            # The editor mounts before the server catalog and its default model arrive.
+            expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
 
