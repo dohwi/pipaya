@@ -1156,6 +1156,7 @@ export const en: Record<string, string> = {
 	"이 서버의 기본값입니다. 대화나 탭을 우클릭해 세션 설정에서 따로 바꿀 수 있습니다.": "Defaults for this server. Right-click a chat or tab and choose Session settings to override them.",
 	"세션 설정": "Session settings",
 	"세션 ID": "Session ID",
+	"기기 ID 복사": "Copy device ID",
 	"세션 ID 복사": "Copy session ID",
 	"이미 사용 중인 @이름입니다.": "That @name is already taken.",
 	"@이름은 글자, 숫자, - 또는 _로 1~30자까지 입력하세요.": "Use 1–30 letters, numbers, hyphens or underscores for the @name.",

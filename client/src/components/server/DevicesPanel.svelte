@@ -121,6 +121,11 @@
 		}
 	}
 
+	async function copyDeviceId(id: string) {
+		const ok = await copyText(id);
+		app.toast(ok ? t("복사됨") : t("복사하지 못했습니다"), ok ? "ok" : "error");
+	}
+
 	const platformName = (p: NotificationDevice["platform"]) =>
 		p === "android" ? "Android" : p === "ios" ? "iOS" : p === "web" ? t("웹 브라우저") : t("데스크톱 앱");
 	const icon = (d: NotificationDevice): "phone" | "monitor" => {
@@ -208,6 +213,7 @@
 							<span class="name">{p.name}</span>
 							<span class="sub">{p.lastUsedAt ? t("마지막 사용 {ago}", { ago: livePast(p.lastUsedAt) }) : t("아직 사용하지 않음")}</span>
 						</div>
+						<IconButton icon="copy" size="sm" label={t("기기 ID 복사")} tip onclick={() => copyDeviceId(p.id)} />
 						<ConfirmButton size="sm" confirmLabel={t("정말 취소")} disabled={revoking === p.id} onconfirm={() => revoke(p.id)}>{t("접속 취소")}</ConfirmButton>
 					</li>
 				{/each}

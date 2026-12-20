@@ -79,6 +79,8 @@ export function memberAt(token: string, names: readonly string[]): string | null
 	for (const n of names) {
 		const written = n.toLowerCase();
 		if (!written || !low.startsWith(written) || written.length <= bestLen) continue;
+		// A qualified @server/name must not resolve to a local prefix.
+		if (!written.includes("/") && /^[\p{L}\p{N}_.-]+\//u.test(low)) continue;
 		if (/[a-z0-9_-]$/.test(written) && /^[a-z0-9_-]/.test(low.slice(written.length))) continue;
 		best = n;
 		bestLen = written.length;

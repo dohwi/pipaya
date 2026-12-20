@@ -101,6 +101,8 @@ describe("insertToken", () => {
 
 describe("knownMention", () => {
 	test("takes the longest name and lets a Korean particle follow", () => {
+		expect(knownMention("맥북/A1", ["맥", "맥북", "A1"])).toBeNull();
+		expect(knownMention("맥북/A1한테", ["맥북", "맥북/A1"])).toBe("맥북/A1");
 		expect(knownMention("미나랑", ["철수", "미나"])).toBe("미나");
 		expect(knownMention("미나2랑", ["미나", "미나2"])).toBe("미나2");
 		expect(knownMention("bobby", ["bob"])).toBeNull();

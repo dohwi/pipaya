@@ -31,6 +31,7 @@ describe("peers", () => {
 
 	test("parsePeer reads the sender and the body", () => {
 		expect(parsePeer("[from @A1, another session on this server; answer with peer_send to @A1 only if a reply is needed]\n안녕")).toEqual({ from: "@A1", body: "안녕" });
+		expect(parsePeer("[from @맥북/A1, another session via peer network; reply only if needed]\n첫째\n둘째")).toEqual({ from: "@맥북/A1", body: "첫째\n둘째" });
 		expect(parsePeer("hello")).toBeNull();
 		const r = parsePeer("[from the server: @B1 finished its run. This is a report you asked for; no reply needed.]\nlast words: \"끝\"\nUse peer(action=read).");
 		expect(r?.server).toBe(true);

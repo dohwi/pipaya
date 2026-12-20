@@ -191,7 +191,7 @@ export function matchMentions<T extends { insert: string; keywords: string }>(it
 
 /** A message another session sent with peer(action=send): `[from @name, another session on this server; ...]\nbody`. */
 export function parsePeer(text: string): { from: string; body: string; server?: boolean } | null {
-	const m = /^\[from (@[^,\]\n]+), another session on this server;[^\]\n]*\]\n?([\s\S]*)$/.exec(text);
+	const m = /^\[from (@[^,\]\n]+), another session (?:on this server|via peer network);[^\]\n]*\]\n?([\s\S]*)$/.exec(text);
 	if (m) return { from: m[1]!.trim(), body: m[2]! };
 	// a report from the server itself (`[from the server: @name finished its run. ...]\nmore`): the first line stays in the body
 	const s = /^\[from the server: ([^\n]*)\]\n?([\s\S]*)$/.exec(text);
