@@ -47,6 +47,99 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		expect((await api("GET", "/tools")).json.tools.map((t: any) => t.name)).toEqual(expect.arrayContaining(["ask_user", "peer", "peer"]));
 	});
 
+	test("wake:false delivers once on the next prompt without starting a run or a watch", async () => {
+		const [a, b] = [await mk(), await mk()];
+		const name = await nameOf(b);
+		const before = await said(b);
+		await api("POST", `/sessions/${a}/messages`, { text: `!peer ${JSON.stringify({ action: "send", to: name, message: "passive-marker", wake: false })}` });
+		await idle(a);
+		expect(await said(a)).toContain("no wake");
+		expect(await said(b)).toBe(before);
+		expect(app.sessions.status(b).queuedMessages).toEqual([]);
+		await expect(app.sessions.peers.send(a, name, "bad", { wake: false, notify: true })).rejects.toThrow(/wake:false/);
+		await app.sessions.send(b, { text: "first" });
+		await idle(b);
+		const history = await said(b);
+		expect(history).toContain("passive-marker");
+		await app.sessions.send(b, { text: "second" });
+		await idle(b);
+		expect((await said(b)).split("passive-marker").length).toBe(history.split("passive-marker").length);
+	});
+
+	test("concurrent peer follow-ups share one row, yield to the user and retract individually", async () => {
+		const [a, b, target] = [await mk(), await mk(), await mk()];
+		const name = await nameOf(target);
+		const rows = () => app.sessions.status(target).queuedMessages.map(q => q.text);
+		try {
+			await app.sessions.send(target, { text: `!ask_user {"question":"Wait?"}` });
+			for (let i = 0; i < 100 && !(await api("GET", `/questions?sessionId=${target}`)).json.questions.length; i++) await Bun.sleep(25);
+			await Promise.all([a, b, a].map((id, i) => app.sessions.peers.send(id, name, `batch-${i}`)));
+			expect(rows()).toHaveLength(1);
+			for (let i = 0; i < 3; i++) expect(rows()[0]).toContain(`batch-${i}`);
+			await app.sessions.peers.send(a, name, "quiet-update", { wake: false });
+			await app.sessions.send(target, { mode: "follow_up", text: "person first" });
+			expect(rows()[0]).toBe("person first");
+			app.sessions.peers.manage(b, name, "cancel_queued", { text: "batch-1" });
+			expect(rows()).toHaveLength(2);
+			expect(rows()[1]).not.toContain("batch-1");
+			app.sessions.peers.answer(a, name, { answer: "yes" });
+			await idle(target);
+			const history = await said(target);
+			expect(history).toContain("quiet-update");
+			expect(history).toContain("batch-0");
+			expect(history).toContain("batch-2");
+			expect(history).not.toContain("batch-1");
+		} finally {
+			await api("POST", `/sessions/${target}/abort`);
+			await idle(target);
+		}
+	});
+
+	test("peer batches respect compact barriers and defer each watch until delivery", async () => {
+		const [a, b, target] = [await mk(), await mk(), await mk()];
+		const name = await nameOf(target);
+		try {
+			await app.sessions.send(target, { text: `!ask_user {"question":"Wait?"}` });
+			for (let i = 0; i < 100 && !(await api("GET", `/questions?sessionId=${target}`)).json.questions.length; i++) await Bun.sleep(25);
+			await app.sessions.peers.send(a, name, "before-barrier");
+			await app.sessions.send(target, { mode: "follow_up", text: "/compact", command: { name: "compact" } });
+			await app.sessions.peers.send(a, name, "after-one", { notify: true });
+			await app.sessions.peers.send(b, name, "after-two", { notify: true });
+			const rows = app.sessions.status(target).queuedMessages;
+			expect(rows).toHaveLength(3);
+			expect(rows[0]?.text).toContain("before-barrier");
+			expect(rows[1]?.text).toBe("/compact");
+			expect(rows[2]?.deferred).toBe(true);
+			expect(rows[2]?.text).toContain("after-one");
+			expect(rows[2]?.text).toContain("after-two");
+			app.sessions.peers.answer(a, name, { answer: "yes" });
+			for (let i = 0; i < 150 && !(await said(b)).includes("finished its run"); i++) await Bun.sleep(30);
+			expect(await said(a)).toContain("finished its run");
+			expect(await said(b)).toContain("finished its run");
+			expect(await said(target)).toContain("after-two");
+		} finally {
+			await api("POST", `/sessions/${target}/abort`);
+			await Promise.all([idle(target), idle(a), idle(b)]);
+		}
+	});
+
+	test("automatic hops survive run boundaries, stop at six, and reset on user input", async () => {
+		const [a, b] = [await mk(), await mk()];
+		const names = [await nameOf(a), await nameOf(b)];
+		for (let i = 0; i < 6; i++) {
+			const result = await app.sessions.peers.send(i % 2 ? b : a, names[(i + 1) % 2]!, `hop-${i}`);
+			expect(result).toContain("Sent to");
+			await idle(i % 2 ? a : b);
+		}
+		expect(await app.sessions.peers.send(a, names[1]!, "held-hop")).toContain("hop limit");
+		expect(await said(b)).not.toContain("held-hop");
+		await app.sessions.send(a, { text: "new work" });
+		await idle(a);
+		expect(await app.sessions.peers.send(a, names[1]!, "resume")).toContain("Sent to");
+		await idle(b);
+		expect(await said(b)).toContain("held-hop");
+	});
+
 	test("peer reaches another session and peer read shows its answer", async () => {
 		const [a, b] = [await mk(), await mk()];
 		const bName = await nameOf(b);
