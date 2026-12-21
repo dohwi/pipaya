@@ -14,3 +14,11 @@ export function popOutTab(server: string | null, target: RowTarget) {
 	if (!server || target.kind !== "session" || !canSeparate()) return;
 	void routeWindow("open", { server, session: target.x.id }).then(ok => { if (!ok) failed(); });
 }
+
+/** Settings and close must target the clicked server, even when another chat is active. */
+export function manageSession(server: string, session: string, action: "settings" | "close") {
+	if (!app.links[server]?.sessionById.has(session)) return false;
+	if (action === "settings") app.openSessionSettings(session, server);
+	else void app.close(session, false, server);
+	return true;
+}

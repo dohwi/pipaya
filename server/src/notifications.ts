@@ -1,12 +1,12 @@
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { questionText, lang as toLang, runText, testText, type Lang, type Text } from "./notification-text.ts";
+import { privateTitle, questionText, lang as toLang, runText, testText, type Lang, type Text } from "./notification-text.ts";
 import type { EventBus, PipayaEvent } from "./events.ts";
 
 export type DevicePlatform = "desktop" | "android" | "ios" | "web";
 export type PushProvider = "fcm" | "apns";
 export interface PushRegistration { provider: PushProvider; token: string }
-export interface DevicePresence { platform: DevicePlatform; focused: boolean; enabled: boolean; visibleSessionIds: string[]; /** The focused pane, when it differs from the other visible ones (split view): only it counts as read */ activeSessionId?: string; lang?: string; /** What the device calls itself ("MacBook Air"), shown in the device list */ name?: string; /** "macOS 15.1 · arm64" */ os?: string; /** "Desktop app 0.1.42", "Chrome 126" */ app?: string }
+export interface DevicePresence { platform: DevicePlatform; focused: boolean; enabled: boolean; previews?: boolean; visibleSessionIds: string[]; /** The focused pane, when it differs from the other visible ones (split view): only it counts as read */ activeSessionId?: string; lang?: string; /** What the device calls itself ("MacBook Air"), shown in the device list */ name?: string; /** "macOS 15.1 · arm64" */ os?: string; /** "Desktop app 0.1.42", "Chrome 126" */ app?: string }
 /** One connected device as the device list shows it. `live`: heard from within the lease. `push`: can receive a push while the app is closed. */
 export interface DeviceInfo { id: string; platform: DevicePlatform; name: string | null; os: string | null; app: string | null; enabled: boolean; live: boolean; push: boolean; lastSeen: number | null }
 export interface NotificationInput { title: string; body?: string; kind?: string; sessionId?: string; key?: string; /** Built-in notices: the facts the text is written from, once per language. Extension notices have none. */ facts?: BuiltinFacts }
@@ -109,9 +109,9 @@ export class NotificationService {
     }
   }
   /** A report that leaves out what the device is called, runs or is (older clients, a browser) must not erase what an earlier one said. */
-  private known(id: string, now: DevicePresence): Pick<DevicePresence, "name" | "os" | "app"> {
+  private known(id: string, now: DevicePresence): Pick<DevicePresence, "name" | "os" | "app" | "previews" | "lang"> {
     const before = this.presence.get(id);
-    return { name: now.name ?? before?.name, os: now.os ?? before?.os, app: now.app ?? before?.app };
+    return { previews: now.previews ?? before?.previews, lang: now.lang ?? before?.lang, name: now.name ?? before?.name, os: now.os ?? before?.os, app: now.app ?? before?.app };
   }
   get providers() { return Object.keys(this.push) as PushProvider[]; }
   get pushConfigured() { return this.providers.length > 0; }
@@ -143,9 +143,16 @@ export class NotificationService {
     if (count >= 100 && !this.db.query("SELECT id FROM notification_devices WHERE id = ?").get(id)) throw new Error("device limit reached");
     // A rotated/reinstalled native device must not leave two registrations for the same token.
     if (registration) this.db.query("UPDATE notification_devices SET token = NULL WHERE token = ? AND provider = ? AND id != ?").run(registration.token, registration.provider, id);
-    this.presence.set(id, { ...presence, ...this.known(id, presence), at: this.now(), ownerToken: ownerTag });
-    this.db.query("INSERT INTO notification_devices (id, platform, enabled, token, provider, lang, name, os, app, last_seen, owner_token) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET platform = excluded.platform, enabled = excluded.enabled, lang = COALESCE(excluded.lang, lang), name = COALESCE(excluded.name, name), os = COALESCE(excluded.os, os), app = COALESCE(excluded.app, app), last_seen = excluded.last_seen, owner_token = excluded.owner_token, token = CASE WHEN ? THEN excluded.token ELSE token END, provider = CASE WHEN ? THEN excluded.provider ELSE provider END")
-      .run(id, presence.platform, presence.enabled ? 1 : 0, registration?.token ?? null, registration?.provider ?? "fcm", presence.lang ?? null, presence.name ?? null, presence.os ?? null, presence.app ?? null, this.now(), ownerTag, registration !== undefined ? 1 : 0, registration !== undefined ? 1 : 0);
+    // Omitted fields (older clients and disconnect reports) must never turn previews back on.
+    const previews = presence.previews === undefined ? null : Number(presence.previews);
+    const saved = this.db.query(`INSERT INTO notification_devices (id, platform, enabled, token, provider, lang, name, os, app, last_seen, owner_token, previews)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1)) ON CONFLICT(id) DO UPDATE SET
+      platform = excluded.platform, enabled = excluded.enabled, lang = COALESCE(excluded.lang, lang), name = COALESCE(excluded.name, name),
+      os = COALESCE(excluded.os, os), app = COALESCE(excluded.app, app), last_seen = excluded.last_seen, owner_token = excluded.owner_token,
+      token = CASE WHEN ? THEN excluded.token ELSE token END, provider = CASE WHEN ? THEN excluded.provider ELSE provider END,
+      previews = COALESCE(?, previews) RETURNING previews, lang`)
+      .get(id, presence.platform, presence.enabled ? 1 : 0, registration?.token ?? null, registration?.provider ?? "fcm", presence.lang ?? null, presence.name ?? null, presence.os ?? null, presence.app ?? null, this.now(), ownerTag, previews, registration !== undefined ? 1 : 0, registration !== undefined ? 1 : 0, previews) as { previews: number; lang: string | null };
+    this.presence.set(id, { ...presence, ...this.known(id, presence), previews: saved.previews === 1, lang: saved.lang ?? undefined, at: this.now(), ownerToken: ownerTag });
   }
   /**
    * Every device this server's token has been used from: the registered phones (kept across restarts) and the PC / browser windows
@@ -256,7 +263,7 @@ export class NotificationService {
     // Only one live window gets a local OS notification, never every tab/device.
     // Phones that can be pushed are left out: a backgrounded app cannot be trusted to show a local notification, the OS push can.
     const target = this.live().filter(([id, p]) => p.enabled && !this.pushable(id, p)).sort((a, b) => (a[1].platform === "desktop" ? 0 : 1) - (b[1].platform === "desktop" ? 0 : 1) || b[1].at - a[1].at)[0];
-    if (target) this.bus.publish(input.sessionId ?? null, "notification", { deviceId: target[0], notification: this.forDevice(payload, target[1].lang) }, { ephemeral: true });
+    if (target) this.bus.publish(input.sessionId ?? null, "notification", { deviceId: target[0], notification: this.forDevice(payload, target[1]) }, { ephemeral: true });
     // Stale sockets without a receipt fall back to a delayed push; a PC that did show it gets until escalateMs() to be looked at.
     if (this.pushConfigured) {
       this.queued.set(payload.id, { payload, target: target?.[1].platform ?? null, phase: "first", looksAtStart: this.looks });
@@ -278,7 +285,7 @@ export class NotificationService {
     // "test-" ids are only ever made here: the client shows these even while the window is in front.
     const lang = toLang((this.db.query("SELECT lang FROM notification_devices WHERE id = ?").get(deviceId) as { lang: string | null } | null)?.lang ?? live.lang);
     const payload: NotificationPayload = { id: `test-${randomUUID()}`, at: this.now(), source: "pipaya", ...testText(lang), kind: "info" };
-    this.bus.publish(null, "notification", { deviceId, notification: payload }, { ephemeral: true });
+    this.bus.publish(null, "notification", { deviceId, notification: this.forDevice(payload, live) }, { ephemeral: true });
     return { ...base, status: "sent" as const, id: payload.id };
   }
   acknowledge(notificationId: string) { if (this.timers.has(notificationId)) this.receipts.add(notificationId); }
@@ -286,8 +293,11 @@ export class NotificationService {
   private async deliverPush({ payload, looksAtStart }: Pending) {
     // Someone has looked at a window since this notification came up: it has been seen, wherever it was shown.
     if (!this.pushConfigured || this.attended() || this.looks > looksAtStart) return;
-    const devices = this.db.query("SELECT id, token, platform, provider, lang, owner_token FROM notification_devices WHERE platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null; owner_token: string | null }[];
-    for (const device of devices) {
+    // Sending to another phone may take time. Read each registration and its privacy setting after that await.
+    const ids = this.db.query("SELECT id FROM notification_devices WHERE enabled = 1 AND token IS NOT NULL").all() as { id: string }[];
+    for (const { id } of ids) {
+      const device = this.db.query("SELECT id, token, platform, provider, lang, previews, owner_token FROM notification_devices WHERE id = ? AND platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").get(id) as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null; previews: number; owner_token: string | null } | null;
+      if (!device) continue;
       if (!device.owner_token) { this.forget(device.id); continue; }
       if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
         this.forgetByTokenId(device.owner_token);
@@ -297,8 +307,8 @@ export class NotificationService {
       try {
         const transport = this.push[device.provider];
         if (!transport) continue;
-        const text = wording(payload, toLang(device.lang));
-        const result = await transport.send(device.token, { ...payload, ...text, facts: undefined }, device.platform);
+        const notice = this.forDevice(payload, { lang: device.lang ?? undefined, previews: device.previews === 1 });
+        const result = await transport.send(device.token, notice, device.platform);
         if (result === "invalid") this.db.query("UPDATE notification_devices SET token = NULL WHERE id = ? AND token = ?").run(device.id, device.token);
         else if (payload.sessionId) this.pushed.set(payload.sessionId, this.now());
       } catch { /* Never leak tokens into logs or interrupt agent runs. Retry on the next notification. */ }
@@ -350,7 +360,13 @@ export class NotificationService {
     }
   }
   /** The notice as the receiving device should read it: built-in notices are rewritten in its language, facts are not sent on. */
-  private forDevice(p: NotificationPayload, lang: string | undefined): NotificationPayload {
+  private forDevice(p: NotificationPayload, { lang, previews }: Pick<DevicePresence, "lang" | "previews">): NotificationPayload {
+    if (previews === false) {
+      // Allowlist routing metadata only: extensions control the source, key and both text fields.
+      const kind = NOTIFICATION_KINDS.find(k => k === p.kind) ?? "info";
+      const title = p.id.startsWith("test-") ? testText(toLang(lang)).title : privateTitle(kind, toLang(lang));
+      return { id: p.id, at: p.at, sessionId: p.sessionId, source: "pipaya", kind, title };
+    }
     if (!p.facts) return p;
     const { facts: _facts, ...rest } = p;
     return { ...rest, ...wording(p, toLang(lang)) };

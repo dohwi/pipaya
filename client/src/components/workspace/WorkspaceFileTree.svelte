@@ -106,7 +106,13 @@
 		}
 		return frozenPanelW;
 	});
-	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+	// Never send a queued search to a different workspace, or after the drawer closes.
+	$effect(() => {
+		const query = workspaceViewer.search;
+		if (!open || !sessionId || !query.trim()) return;
+		const timer = setTimeout(() => void workspaceViewer.runSearch(query), 160);
+		return () => clearTimeout(timer);
+	});
 
 	const filterOptions = $derived([
 		{ id: "all", label: t("전체") },
@@ -118,17 +124,6 @@
 					: t("변경됨"),
 		},
 	]);
-
-	// Refresh tree when the drawer transitions from closed -> open (binding/session switches already refresh in App.svelte).
-	let wasOpen = untrack(() => open);
-	$effect(() => {
-		const nowOpen = open;
-		const sid = sessionId;
-		if (nowOpen && !wasOpen && sid) {
-			void workspaceViewer.refreshTree({ preserveOpenDirs: true });
-		}
-		wasOpen = nowOpen;
-	});
 
 	function refreshNow() {
 		void workspaceViewer.refreshTree({ preserveOpenDirs: true });
@@ -169,13 +164,7 @@
 	});
 
 	function onSearchInput(e: Event) {
-		const val = (e.currentTarget as HTMLInputElement).value;
-		workspaceViewer.search = val;
-		if (searchTimer) clearTimeout(searchTimer);
-		searchTimer = setTimeout(() => {
-			searchTimer = null;
-			void workspaceViewer.runSearch(val);
-		}, 160);
+		workspaceViewer.setSearch((e.currentTarget as HTMLInputElement).value);
 	}
 
 	async function pickFile(path: string, mode?: "file" | "diff") {

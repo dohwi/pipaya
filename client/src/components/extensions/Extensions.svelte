@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { listDetail } from "../../lib/dialog";
-	import { errorText } from "../../lib/api";
+	import { errorText, type Api, type ExtensionExecutionChange } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
 	import { LocalizedError, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -19,9 +19,9 @@
 	import { serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { planPartialSave } from "../../lib/extensions/settings-save";
 	import { formKeys } from "../../lib/extensions/settings-store";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import Marketplace from "./Marketplace.svelte";
-	import { fetchCompanion } from "../../lib/extensions/marketplace";
-	import { compareVersions, fetchCatalog, fetchPackage, DEFAULT_MARKETPLACE_URL, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { fetchCompanion, hasMarketUpdate, fetchPackage, type MarketEntry } from "../../lib/extensions/marketplace";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import ImportDialogs from "./ImportDialogs.svelte";
 	import InstalledDetail from "./InstalledDetail.svelte";
@@ -41,41 +41,59 @@
 	$effect(() => { if (marketFor) { marketQuery = marketFor; market = true; marketFor = null; } });
 	let preview = $state<ExtensionPackage | null>(null);
 	/** The connection of the server being listed: the one picked in the settings window, else the open one. */
-	const srvApi = $derived((serverId ? app.links[serverId]?.api : null) ?? app.api);
+	const srvApi = $derived(serverId ? app.links[serverId]?.api ?? null : app.api);
 	const serverName = $derived(app.servers.find((s) => s.id === (serverId ?? app.serverId))?.name ?? "");
 	/**
 	 * Where this pane reads and writes. The open server is the extension host. Any other saved server is its own idle
 	 * editor: its list, its connection, its sync, so nothing here can touch the open server.
 	 */
 	const store = $derived(app.extensionStoreOf(serverId));
-	const src = $derived(store ? storeSource(store) : hostSource(extensions));
+	// Idle editors are plain objects. Refresh detail and row controls even when the selected id did not change.
+	const src = $derived(store ? (void app.extensionStoreTick, storeSource(store)) : hostSource(extensions));
 	/** A server other than the open one whose editor is not ready yet (its list is still being read) */
 	const pendingStore = $derived(!!serverId && serverId !== app.serverId && !store);
 	// Re-run when the open server changes: the one just left now needs its own editor, the one just opened has the host.
 	// Also when the connection arrives: without one attach does nothing, and the pane would wait for its list forever.
 	$effect(() => { void app.serverId; if (serverId && app.links[serverId]?.api) void app.attachExtensionStore(serverId); });
-	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled);
+	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : src.serverEnabled(entry.package.manifest.id) && !src.devicePaused(entry.package.manifest.id) && !src.needsApproval(entry.package.manifest.id));
 	// While another server's list is still being read, show nothing rather than the open server's list.
 	const rows = $derived((void app.extensionStoreTick, pendingStore ? [] : src.list()));
 	const list = $derived(sortActiveFirst(rows, isEntryOn));
 	const unreadable = $derived((void app.extensionStoreTick, pendingStore ? [] : src.unreadable()).map((item) => ({ item, index: item.index })));
 	let filename = $state("");
 	let market = $state(false);
-	/** Extensions that run inside the server (installed from the marketplace); read-only here. */
+	/** Extensions that run on the listed server. */
 	let serverSide = $state<ServerExt[]>([]);
 	/** Saved settings of the server extensions, by settings id (`GET /extensions/settings`). */
 	let serverSettings = $state<Record<string, StoredExtensionSettings>>({});
 	const openServer = $derived(selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
 	/** A server extension whose client half is not installed on this server runs only half: say so. */
 	const missingClient = (companion?: string) => !!companion && !app.clientExtensionsOf(serverId ?? app.serverId).some((e) => e.id === companion);
-	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => !missingClient(ext.companion)));
+	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => ext.enabled !== false && !ext.error && !missingClient(ext.companion)));
 	/** The server being listed, whether or not it is the open one: its events (settings saved, page changed, reloaded) keep the pages current. */
 	const listed = $derived(serverId ?? app.serverId);
+	let canManage = $state(false);
+	let fetchRevision = 0;
+	let ownerApi: Api | null = null;
 	async function loadServerSide() {
 		const api = srvApi;
-		if (!api) { serverSide = []; return; }
-		try { const next = (await api.serverExtensions()).extensions; if (api === srvApi) serverSide = next; } catch { if (api === srvApi) serverSide = []; }
+		const revision = ++fetchRevision;
+		if (ownerApi !== api) { ownerApi = api; serverSide = []; serverSettings = {}; canManage = false; }
+		if (!api) return;
+		const res = await api.serverExtensions().catch(() => null);
+		if (srvApi !== api || revision !== fetchRevision) return;
+		canManage = !!res?.canManage;
+		if (res) serverSide = res.extensions;
 		await loadServerSettings();
+	}
+
+	function configure(ext: ServerExt, change: ExtensionExecutionChange) {
+		const api = srvApi;
+		if (!api || api !== ownerApi || !canManage || !serverSide.includes(ext)) return;
+		void run(srvKey(ext.name), async () => {
+			await api.setExtensionExecution(ext.name, change);
+			if (srvApi === api) await reloadServer();
+		});
 	}
 	/** Only the saved settings: an extension wrote its own, or another device saved. */
 	async function loadServerSettings() {
@@ -146,19 +164,15 @@
 	}
 	$effect(() => { void srvApi; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
 	/** The catalog, read quietly in the background so updates can be offered without opening the marketplace. */
-	let catalog = $state<MarketCatalog | null>(null);
-	$effect(() => {
-		const ctrl = new AbortController();
-		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog = c; }).catch(() => { /* offline: no update hints */ });
-		return () => ctrl.abort();
-	});
+	const catalog = $derived(extensionUpdates.catalog);
+	$effect(() => { if (extensionUpdates.autoCheck) void extensionUpdates.loadCatalog().catch(() => { /* offline: no update hints */ }); });
 	/** Newer catalog entry of an installed extension of this tab, by id. */
 	const newerEntry = (id: string, kind: "client" | "server", have?: string): MarketEntry | undefined => {
 		const e = catalog?.extensions.find((x) => x.id === id && x.kind === kind);
-		return e && have && compareVersions(e.version, have) > 0 ? e : undefined;
+		return e && hasMarketUpdate(e, have) ? e : undefined;
 	};
 	const clientUpdate = (entry: Installed) => newerEntry(entry.package.manifest.id, "client", entry.package.manifest.version);
-	const serverUpdate = (ext: ServerExt) => { const e = newerEntry(ext.name, "server", ext.version); return e?.source.type === "git" ? e : undefined; };
+	const serverUpdate = (ext: ServerExt) => newerEntry(ext.name, "server", ext.version);
 	let updating = $state<Record<string, boolean>>({});
 	/** Client: download, then the usual preview (permissions) before replacing. Server: reinstall at the catalog's commit. */
 	function update(entry: MarketEntry) {
@@ -209,7 +223,7 @@
 						const wasEnabled = old.enabled;
 						src.install(pkg, { keepState: resume });
 						if (resume) {
-							try { await src.enable(entry.id); } catch (cause) { src.disable(entry.id); throw cause; }
+							await src.enable(entry.id);
 						} else if (wasEnabled) {
 							needsConsent++;
 							continue;
@@ -245,11 +259,11 @@
 	}
 	/**
 	 * The client half: the copy the server extension carries in its own folder when it has one (same version as the
-	 * server half, works without the marketplace), else the catalog's.
+	 * server half, works offline), unless the user opted into marketplace previews for this client.
 	 */
 	async function companionPackage(id: string): Promise<ExtensionPackage> {
 		const owner = serverSide.find((e) => e.companion === id && e.clientPackage);
-		if (owner && srvApi) {
+		if (owner && srvApi && !extensionUpdates.isOpted("client", id)) {
 			const raw = await srvApi.serverExtensionClient(owner.name).catch(() => null);
 			if (raw !== null) {
 				const pkg = parsePackage(raw);
@@ -257,7 +271,8 @@
 				return pkg;
 			}
 		}
-		return fetchCompanion(id);
+		if (!catalog) await extensionUpdates.loadCatalog();
+		return fetchCompanion(id, extensionUpdates.catalog);
 	}
 	const tasks = new ExtensionTasks();
 	// the raw-JSON settings typed for each extension survive leaving this page or Settings until saved
@@ -331,7 +346,7 @@
 				await src.enable(id);
 				tasks.result = { tone: "ok", title: t("확장을 교체하고 다시 실행했습니다"), detail: t("새 권한이 없어 다시 동의를 받지 않고 바로 실행했습니다."), pkg, running: true, replaced };
 			} catch (cause) {
-				src.disable(id);
+				// A failed restart stops this runtime, not the other devices on this server.
 				const why = errorText(cause);
 				tasks.result = { tone: "warn", title: t("교체했지만 실행하지 못했습니다"), detail: `${t("꺼진 상태로 남아 있습니다.")} ${why}`, pkg, running: false, replaced };
 			}
@@ -487,25 +502,33 @@
 	{@const fields = entry.package.manifest.settings}
 	{@const gated = !!fields && src.configRequired(id)}
 	{@const on = isEntryOn(entry)}
+	{@const shared = src.serverEnabled(id)}
+	{@const paused = src.devicePaused(id)}
 	{@const problem = on ? "" : gated ? t(CONFIG_REQUIRED) : src.settingsProblem(id)}
 	{@const upd = clientUpdate(entry)}
 	{@const needServer = extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
 	<ExtensionRow logo={{ serverId: listed, kind: "client", id, off: !on }} id="extension-{id}" name={manifestName(entry.package.manifest)} brief={manifestDescription(entry.package.manifest)} busy={tasks.busy[id] || entry.state === "starting"} dim={!!needServer} onopen={() => (selected = id)}>
-		{#snippet meta()}{#if upd}{@render updateMeta(entry.package.manifest.version, upd)}{/if}<span class="facts">{#if !upd}v{entry.package.manifest.version}{/if}{#if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{#if needServer}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}{/snippet}
+		{#snippet meta()}{#if upd}{@render updateMeta(entry.package.manifest.version, upd)}{/if}<span class="facts">{#if !upd}v{entry.package.manifest.version}{/if}{#if paused} · {t("이 기기에서 중지됨")}{:else if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{#if needServer}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}{/snippet}
 		{#snippet control()}
 			{#if upd}{@render updateButton(upd, !!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all)}{/if}
 			<Switch
-				checked={on}
-				label={t("{name} 사용", { name: manifestName(entry.package.manifest) })}
-				disabled={tasks.busy[id] || entry.state === "starting" || (!on && (extensions.safeMode || !!problem))}
+				checked={shared}
+				label={t("이 서버에서 {name} 사용", { name: manifestName(entry.package.manifest) })}
+				disabled={tasks.busy[id] || entry.state === "starting" || (!shared && (extensions.safeMode || !!problem))}
 				describedby={problem ? `extension-blocked-${id}` : undefined}
 				onchange={(next) => (next ? enable(id) : disable(id))}
 			/>
 		{/snippet}
 		{#snippet notices()}
+			<PreviewSwitch kind="client" {id} name={manifestName(entry.package.manifest)} disabled={!!tasks.busy[id] || !!tasks.busy.$all || !!tasks.busy.$import} />
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
-			{:else if !on && src.needsApproval(id)}<Notice tone="warn" size="sm" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
+			{:else if !on && src.needsApproval(id)}
+				<Notice tone="warn" size="sm" animated role="status">
+					{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}
+					{#snippet action()}<button type="button" onclick={() => (selected = id)}>{t("권한과 실행 안내")}</button>{/snippet}
+				</Notice>
+			{/if}
 		{/snippet}
 	</ExtensionRow>
 {/snippet}
@@ -550,6 +573,7 @@
 			configuredSecrets={serverSettings[openServer.settingsId]?.configuredSecrets}
 			page={pageOf(openServer)}
 			api={srvApi}
+			onconfigure={canManage ? (change) => configure(openServer, change) : undefined}
 			onsavepartial={(partial) => saveServerPartial(openServer, partial)}
 			oncall={(method, params) => callServerMethod(openServer, method, params)}
 			onpageevent={(event) => sendPageEvent(openServer, event)}
@@ -559,14 +583,14 @@
 			onsave={(settings) => saveServerSettings(openServer, settings)}
 			oninstallclient={installCompanion}
 			onopenclient={(id) => (selected = id)}
-			onenableclient={enable}
+			onenableclient={(id) => src.devicePaused(id) || src.needsApproval(id) ? (selected = id) : enable(id)}
 			removing={tasks.removing === srvKey(openServer.name)}
 			onaskremove={(event) => askRemove(srvKey(openServer.name), event)}
 			oncancelremove={cancelRemove}
 			onremove={(keepSettings) => removeServer(openServer, keepSettings)}
 		/>
 	{:else}
-	<button type="button" class="market-btn wide" disabled={tasks.busy.$import} onclick={() => (market = true)}>
+	<button type="button" class="market-btn wide" disabled={tasks.busy.$import || tasks.busy.$all} onclick={() => (market = true)}>
 		<span class="market-ico" aria-hidden="true"><Icon name="store" /></span>
 		<span class="market-copy">
 			<span class="market-head">
@@ -612,16 +636,17 @@
 		{/each}
 		{#each orderedServerSide as ext (ext.name)}
 			{@const upd = serverUpdate(ext)}
-			{@const half = missingClient(ext.companion)}
+			{@const half = ext.enabled !== false && missingClient(ext.companion)}
 			<div class="ext-slot" animate:reflow>
-				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half} onopen={() => (selected = srvKey(ext.name))}>
+				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name, off: ext.enabled === false }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half || ext.enabled === false} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
+						<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={!!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all} />
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
 					{/snippet}
 					{#snippet control()}{#if upd}{@render updateButton(upd, !!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all)}{/if}{/snippet}
 					{#snippet meta()}
 						{#if upd && ext.version}{@render updateMeta(ext.version, upd)}{:else if ext.version}<span class="facts">v{ext.version}</span>{/if}
-						{#if half}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}
+						{#if ext.enabled === false}<Badge>{t("실행 중지됨")}</Badge>{:else if half}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}
 					{/snippet}
 				</ExtensionRow>
 			</div>
@@ -641,7 +666,7 @@
 </div>
 
 {#if market}
-	<Marketplace api={srvApi} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
+	<Marketplace api={srvApi} onservers={(entries) => (serverSide = entries)} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
 {/if}
 
 <ImportDialogs {preview} result={tasks.result} {replacement} {willResume} {filename} {serverName} busy={tasks.busy} oncancel={cancelPreview} onimport={importPackage} onclose={closeResult} onshow={showInstalled} />

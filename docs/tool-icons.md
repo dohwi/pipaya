@@ -11,6 +11,6 @@
 | 내장 도구 / Built-in tool | `<dataDir>/icons/tools/<tool-name>.png`, e.g. `bash.png` |
 | 클라이언트 확장 / Client extension | `<dataDir>/icons/client/<id>.png`, otherwise its server companion's icon |
 
-`<dataDir>`는 해당 서버의 데이터 폴더입니다(기본 `~/.pipaya`, 카나리 등 별도 설치는 다를 수 있음). 파일 추가·교체 후 목록의 새로고침을 누르거나 앱을 다시 여세요. 역할 이름이 같으면 현재 프로젝트에서 실제로 선택된 역할을 따릅니다. 다른 폴더로 옮기거나 이름을 바꿀 때 파일도 함께 옮기세요. 기존 대화도 현재 파일을 사용합니다. 여러 도구의 묶음은 요약 아이콘을 유지하고, 펼치면 각각의 로고가 보입니다.
+`<dataDir>`는 해당 서버의 데이터 폴더입니다(기본 `~/.pipaya`, 카나리 등 별도 설치는 다를 수 있음). `<dataDir>/icons` 아래의 변경은 자동으로 반영됩니다. 다른 위치의 파일은 서버 확장에서 `pi.ui?.invalidateIcons?.()`를 호출해 갱신할 수 있습니다. 자동 감시가 지원되지 않으면 목록을 새로고침하세요. 역할 이름이 같으면 현재 프로젝트에서 실제로 선택된 역할을 따릅니다. 다른 폴더로 옮기거나 이름을 바꿀 때 파일도 함께 옮기세요. 기존 대화도 현재 파일을 사용합니다. 여러 도구의 묶음은 요약 아이콘을 유지하고, 펼치면 각각의 로고가 보입니다.
 
-Place a PNG in the server-side location above. Reload the list or reopen the client after replacing files. The catalog is limited to 2 MiB of image bytes per workspace. Missing or invalid images and older servers fall back to standard glyphs. No external image fetches. Mixed tool groups keep their summary glyph; individual calls and single-tool summaries use the applicable image.
+Place a PNG in the server-side location above. Changes under `<dataDir>/icons` refresh connected clients automatically. A server extension can call `pi.ui?.invalidateIcons?.()` after changing files elsewhere. Reload the list if the platform cannot watch a directory. The catalog is limited to 2 MiB of image bytes per workspace. Missing or invalid images and older servers fall back to standard glyphs. No external image fetches. Mixed tool groups keep their summary glyph; individual calls and single-tool summaries use the applicable image.

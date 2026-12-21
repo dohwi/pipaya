@@ -1117,7 +1117,7 @@ describe("session labels, mentions and sender rules", () => {
 			{ id: "b", provider: "P", status: "auth", windows: [{ label: "x", usedPercent: 1 }] },
 		]]);
 		const accounts = host.limitAccounts;
-		expect(accounts.map((a) => [a.key, a.tile, a.name, a.status, a.source])).toEqual([[`ext:${id}\0a`, `ext:${id}\0Relay · Alpha`, "me@x", "ok", id], [`ext:${id}\0b`, `ext:${id}\0P`, "b", "auth", id]]);
+		expect(accounts.map((a) => [a.key, a.tile, a.name, a.status, a.source])).toEqual([[`ext:${id}\0a`, `ext:${id}\0Relay · Alpha`, "me@x", "ok", `ext:${id}`], [`ext:${id}\0b`, `ext:${id}\0P`, "b", "auth", `ext:${id}`]]);
 		expect(accounts[0]!.windows).toEqual([{ label: "5-hour", usedPercent: 100, windowMinutes: null, resetsAt: 5 }]);
 		expect(accounts[1]!.windows).toEqual([]);
 		expect(() => call(host, id, "accountLimits.set", [{}])).toThrow();
@@ -1386,6 +1386,23 @@ describe("trusted UI (ui-style / ui-components)", () => {
 	const ui = (id: string, extra: Record<string, unknown> = {}, permissions = ["ui-components", "ui-style"]) =>
 		pkg(id, permissions, { components: { Chip: "<p/>", Send: "<p/>" }, mounts: [{ slot: "header.end", component: "Chip" }, { slot: "header.end", component: "Chip", order: -1 }], replaces: { "composer.send": "Send" }, styles: "[data-part='header']{height:60px}", ...extra });
 
+	test("conflicting replacements await a per-server choice and cannot replace private pages", async () => {
+		const { host } = newHost();
+		const a = await activate(host, ui("example.one"));
+		const b = await activate(host, ui("example.two"));
+		expect(host.replacementFor("composer.send")).toBeUndefined();
+		expect(host.partChoices(a.id)).toEqual([{ part: "composer.send", candidates: [a.id, b.id], selected: "" }]);
+		host.choosePart("composer.send", b.id);
+		expect(host.replacementFor("composer.send")?.owner).toBe(b.id);
+		host.disable(b.id);
+		expect(host.replacementFor("composer.send")).toBeUndefined();
+		host.choosePart("composer.send", a.id);
+		expect(host.replacementFor("composer.send")?.owner).toBe(a.id);
+		host.choosePart("composer.send", "");
+		expect(host.replacementFor("composer.send")).toBeUndefined();
+		host.choosePart("extension.settings", a.id);
+		expect(host.replacementFor("extension.settings")).toBeUndefined();
+	});
 	test("nothing is mounted or injected until the extension is enabled", () => {
 		const { host } = newHost();
 		host.install(ui("example.skin"));

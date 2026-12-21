@@ -15,6 +15,7 @@ class MemoryStorage implements ListStorage {
 	map = new Map<string, string>();
 	getItem(k: string) { return this.map.has(k) ? this.map.get(k)! : null; }
 	setItem(k: string, v: string) { this.map.set(k, v); }
+	removeItem(k: string) { this.map.delete(k); }
 }
 
 /** A fake server connection that records what was sent to it. */
@@ -47,6 +48,49 @@ describe("server extension store", () => {
 		expect(JSON.parse(storage.map.get("pipaya.extensions.v1.a")!).map((e: any) => e.package.manifest.id)).toEqual(["only-a"]);
 		expect(JSON.parse(storage.map.get("pipaya.extensions.v1.b")!).map((e: any) => e.package.manifest.id)).toEqual(["only-b"]);
 		expect(make("a", null).installed.map((e) => e.package.manifest.id)).toEqual(["only-a"]);
+	});
+
+	test("pause is per device, server and id; failures do not flip it or notify the server", () => {
+		const a = make("a", null), b = make("b", null);
+		for (const store of [a, b]) {
+			store.applyPackages([pkg("x"), pkg("y")]);
+			store.applyStates({ x: true, y: true });
+		}
+		a.setDevicePaused("x", true);
+		expect(a.states()).toEqual({ x: true, y: true });
+		expect(a.devicePaused("y")).toBe(false);
+		expect(b.devicePaused("x")).toBe(false);
+		expect(make("a", null).devicePaused("x")).toBe(true);
+		const other = new ServerExtensionStore({ serverId: "a", storage: new MemoryStorage(), api: () => null, changed: () => {} });
+		other.applyPackages(a.packages()); other.applyStates(a.states());
+		expect(other.devicePaused("x")).toBe(false);
+		expect(other.find("x").enabled).toBe(true);
+		storage.removeItem = () => { throw new Error("blocked"); };
+		expect(() => a.setDevicePaused("x", false)).toThrow();
+		expect(a.devicePaused("x")).toBe(true);
+		expect(a.find("x").enabled).toBe(false);
+		storage.setItem = () => { throw new Error("quota"); };
+		expect(() => a.setDevicePaused("y", true)).toThrow();
+		expect(a.devicePaused("y")).toBe(false);
+		expect(a.find("y").enabled).toBe(true);
+		expect(changes).toEqual([]);
+	});
+
+	test("pausing a legacy local entry never shares it when a sibling switch changes", () => {
+		storage.setItem("pipaya.extensions.v1.a", JSON.stringify([{ package: pkg("x"), enabled: true }]));
+		const a = make("a", null);
+		a.setDevicePaused("x", true);
+		expect(a.serverEnabled("x")).toBe(true);
+		expect(a.states()).toBeUndefined();
+		const next = make("a", null);
+		next.install(pkg("y")); next.setEnabled("y", true);
+		expect(next.states()).toEqual({ y: true });
+		next.setDevicePaused("x", false);
+		expect(next.states()).toEqual({ y: true });
+		next.applyStates({ x: false });
+		expect(next.serverEnabled("x")).toBe(false);
+		storage.getItem = () => { throw new Error("unavailable"); };
+		expect(next.devicePaused("y")).toBe(true);
 	});
 
 	test("a change is reported for its own server only", () => {

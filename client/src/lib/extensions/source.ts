@@ -2,7 +2,7 @@ import { CONFIG_REQUIRED, extensions, type ExtensionHost, type InstalledExtensio
 import { LocalizedError, t } from "../i18n";
 import type { ServerExtensionStore, StoredExtension } from "./server-store";
 import type { ExtensionPackage } from "./schema";
-import { approve, canAutoApproveUpdate, IN_APP_PERMISSIONS, isApproved, revokeApproval } from "./approvals";
+import { approve, canAutoApproveUpdate, hasApproved, IN_APP_PERMISSIONS, isApproved, revokeApproval } from "./approvals";
 
 /**
  * Where the extension pane reads and writes: the extension host (the open server's extensions, which run here) or the
@@ -27,7 +27,11 @@ export interface ExtensionSource {
 	find(id: string): ExtensionRow | undefined;
 	configRequired(id: string): boolean;
 	settingsProblem(id: string): string;
-	/** The user's own action: also approves this exact package on this device (see approvals.ts). */
+	/** The shared switch, independent of whether this device is running or has approved the package. */
+	serverEnabled(id: string): boolean;
+	devicePaused(id: string): boolean;
+	setDevicePaused(id: string, paused: boolean): void;
+	/** A direct enable approves this package here unless execution on this device is paused. */
 	enable(id: string): Promise<void>;
 	disable(id: string): void;
 	/** Switched on elsewhere, waiting for this device's approval before it runs here. */
@@ -51,6 +55,9 @@ export function hostSource(host: ExtensionHost): ExtensionSource {
 		find: (id) => host.installed.find((e) => e.package.manifest.id === id),
 		configRequired: (id) => host.configRequired(id),
 		settingsProblem: (id) => host.settingsProblem(id),
+		serverEnabled: (id) => host.serverEnabled(id),
+		devicePaused: (id) => host.devicePaused(id),
+		setDevicePaused: (id, paused) => host.setDevicePaused(id, paused),
 		enable: (id) => host.enable(id),
 		disable: (id) => host.disable(id),
 		needsApproval: (id) => host.needsApproval(id),
@@ -75,6 +82,12 @@ export function storeSource(
 	const safeMode = opts?.safeMode ?? (() => extensions.safeMode);
 	const trustUpdates = opts?.trustUpdates ?? (() => extensions.trustUpdates);
 	const storage = opts?.storage;
+	const needsApproval = (id: string) => {
+		if (store.devicePaused(id) || !store.serverEnabled(id)) return false;
+		const pkg = store.find(id).package;
+		const scope = { serverId: store.serverId, storage };
+		return !isApproved(pkg, scope) && !canAutoApproveUpdate(pkg, { ...scope, trustInApp: trustUpdates() });
+	};
 	const row = (e: StoredExtension): ExtensionRow => ({ package: e.package, enabled: e.enabled, state: "disabled", settings: e.settings, configured: e.configured });
 	return {
 		runs: false,
@@ -83,18 +96,21 @@ export function storeSource(
 		find: (id) => { const e = store.installed.find((x) => x.package.manifest.id === id); return e ? row(e) : undefined; },
 		configRequired: (id) => store.configRequired(id),
 		settingsProblem: (id) => store.settingsProblem(id),
+		serverEnabled: (id) => store.serverEnabled(id),
+		devicePaused: (id) => store.devicePaused(id),
+		setDevicePaused: (id, paused) => store.setDevicePaused(id, paused),
 		enable: async (id) => {
 			if (store.configRequired(id)) throw new LocalizedError(t(CONFIG_REQUIRED));
 			const problem = store.settingsProblem(id);
 			if (problem) throw new Error(problem);
 			// Switched on here by the user: this device agrees to run it once that server is open.
 			const entry = store.installed.find((x) => x.package.manifest.id === id);
-			if (entry) approve(entry.package, { serverId: store.serverId, storage });
+			if (entry && !store.devicePaused(id)) approve(entry.package, { serverId: store.serverId, storage });
 			store.setEnabled(id, true);
 		},
 		disable: (id) => store.setEnabled(id, false),
-		needsApproval: () => false,
-		approvalReason: () => null,
+		needsApproval,
+		approvalReason: (id) => !needsApproval(id) ? null : hasApproved(id, { serverId: store.serverId, storage }) ? "updated" : "new",
 		install: (pkg, installOpts) => store.install(pkg, installOpts),
 		remove: async (id, removeOpts) => {
 			await store.remove(id, removeOpts);

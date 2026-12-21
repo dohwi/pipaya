@@ -1,12 +1,12 @@
 import { CATALOG_ID_MAX, isCatalogId } from "@shared/catalog-id";
-import { compareVersions as compareReleaseVersions } from "@shared/version";
+import { compareVersions as compareReleaseVersions, parseVersion } from "@shared/version";
+import { uid } from "../format";
 import { LocalizedError, t } from "../i18n";
-import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
+import { isLocalUrl } from "./local-address";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
-/** Canary can offer packages that need an unreleased SDK. Browse, updates and companion installs share this URL. */
-export const DEFAULT_MARKETPLACE_URL = `https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${RELEASE_TAG === "canary" ? "canary-index.json" : "index.json"}`;
+export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json";
 export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =
@@ -33,7 +33,7 @@ export type MarketEntry = {
   replacedBy?: string;
   source: MarketSource;
 };
-export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[] };
+export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[]; previews?: MarketEntry[] };
 
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
 
@@ -52,9 +52,28 @@ export function parseCatalog(input: unknown): MarketCatalog {
   const raw = input as Record<string, unknown>;
   const name = str(raw.name, 80);
   if (!name || !Array.isArray(raw.extensions)) throw new LocalizedError(t("마켓플레이스 형식이 올바르지 않습니다."));
+  const extensions = parseEntries(raw.extensions);
+  const stable = new Map(extensions.map(e => [e.id, e]));
+  const previews = Array.isArray(raw.previews) ? parseEntries(raw.previews).filter(e => {
+    const base = stable.get(e.id);
+    if (!base || base.kind !== e.kind || !canonicalVersion(base.version, false) || !canonicalVersion(e.version, true)) return false;
+    const pinned = e.kind === "server" ? e.source.type === "git" : e.source.type === "url" && !!e.source.sha256;
+    return pinned && compareReleaseVersions(e.version, base.version) === 1;
+  }) : [];
+  for (const x of [...extensions, ...previews]) if (x.replacedBy && !stable.has(x.replacedBy)) delete x.replacedBy;
+  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions, ...(previews.length ? { previews } : {}) };
+}
+
+function canonicalVersion(version: string, preview: boolean): boolean {
+  const parts = parseVersion(version);
+  if (!parts || parts.length !== (preview ? 4 : 3)) return false;
+  return version === parts.slice(0, 3).join(".") + (preview ? `-canary.${parts[3]}` : "");
+}
+
+function parseEntries(items: unknown[]): MarketEntry[] {
   const seen = new Set<string>();
   const extensions: MarketEntry[] = [];
-  for (const item of raw.extensions.slice(0, 500)) {
+  for (const item of items.slice(0, 500)) {
     if (!item || typeof item !== "object") continue;
     const e = item as Record<string, unknown>;
     const id = str(e.id, CATALOG_ID_MAX.extension), ename = str(e.name, 80), version = str(e.version, 80);
@@ -86,11 +105,16 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && isCatalogId("extension", e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
     });
   }
-  // a replacement must be in this catalog; the live entries come first, each group in catalog order
-  const ids = new Set(extensions.map(x => x.id));
-  for (const x of extensions) if (x.replacedBy && !ids.has(x.replacedBy)) delete x.replacedBy;
-  const ordered = [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
-  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions: ordered };
+  return [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
+}
+
+export const previewKey = (kind: MarketEntry["kind"], id: string) => `${kind}:${id}`;
+
+/** Select whole pinned entries, never splice a preview version onto a stable source. */
+export function selectCatalog(catalog: MarketCatalog, opted: ReadonlySet<string>): MarketCatalog {
+  const selected = new Map(catalog.previews?.filter(e => opted.has(previewKey(e.kind, e.id))).map(e => [e.id, e]));
+  if (!selected.size) return catalog;
+  return { ...catalog, extensions: catalog.extensions.map(e => selected.get(e.id) ?? e) };
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
@@ -129,11 +153,59 @@ async function readLimited(res: Response, limit: number): Promise<ArrayBuffer> {
   return out.buffer as ArrayBuffer;
 }
 
-export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<MarketCatalog> {
-  if (!safeUrl(url)) throw new LocalizedError(t("https 주소만 사용할 수 있습니다."));
-  const res = await fetch(url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
+/** Only explicit refreshes need a new CDN cache key. */
+export async function fetchCatalog(url: string, signal?: AbortSignal, manual = false): Promise<MarketCatalog> {
+  const target = safeUrl(url);
+  if (!target) throw new LocalizedError(t("https 주소만 사용할 수 있습니다."));
+  if (manual) target.searchParams.set("refresh", uid());
+  const res = await fetch(manual ? target.href : url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
   const buf = await readLimited(res, MAX_CATALOG_BYTES);
   return parseCatalog(JSON.parse(new TextDecoder().decode(buf)));
+}
+
+export const MAX_CUSTOM_CATALOG_URL = 2048;
+
+/** Check the literal host. DNS resolution is browser-managed; never follow redirects or fetch catalog-provided resources. */
+function publicHttpsUrl(value: string): URL | undefined {
+  if (value.length > MAX_CUSTOM_CATALOG_URL || !/^https:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(value)) return;
+  if ([...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return;
+  const url = safeUrl(value);
+  if (url?.protocol === "https:" && !url.username && !url.password && !isLocalUrl(url)) return url;
+}
+
+/** A separate, display-only projection: no package locators or companion/replacement actions cross this boundary. */
+export type CustomCatalog = {
+  origin: string;
+  name: string;
+  description?: string;
+  entries: Pick<MarketEntry, "id" | "kind" | "name" | "version" | "description" | "descriptions" | "homepage">[];
+};
+
+export async function fetchCustomCatalog(input: string, signal: AbortSignal): Promise<CustomCatalog> {
+  const url = publicHttpsUrl(input.trim());
+  if (!url) throw new LocalizedError(t("인증 정보, 쿼리, 프래그먼트가 없는 공개 HTTPS 주소를 입력해 주세요."));
+  let res: Response;
+  try {
+    res = await fetch(url.href, { signal, mode: "cors", cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
+  } catch {
+    throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  }
+  if (res.redirected || (res.url && res.url !== url.href)) throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  let buf: ArrayBuffer;
+  try { buf = await readLimited(res, MAX_CATALOG_BYTES); } catch (cause) {
+    if (cause instanceof LocalizedError) throw cause;
+    throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  }
+  let raw: unknown;
+  try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf)); } catch {
+    throw new LocalizedError(t("마켓플레이스 형식이 올바르지 않습니다."));
+  }
+  const { name, description, extensions } = parseCatalog(raw);
+  const entries = extensions.map(({ id, kind, name, version, description, descriptions, homepage }) => ({
+    id, kind, name, version, description, descriptions,
+    homepage: homepage ? publicHttpsUrl(homepage)?.href : undefined,
+  }));
+  return { origin: url.origin, name, description, entries };
 }
 
 /** Download a client extension, check its hash when the catalog gives one, and validate it as a package. */
@@ -147,6 +219,11 @@ export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Pr
   if (pkg.manifest.id !== entry.id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
   if (pkg.manifest.version !== entry.version) throw new LocalizedError(t("패키지 버전이 카탈로그와 다릅니다. 설치하지 않았습니다."));
   return pkg;
+}
+
+/** Both the installed list and the marketplace must offer the same upgrades. */
+export function hasMarketUpdate(entry: MarketEntry, installed?: string): boolean {
+  return !!installed && (entry.kind === "client" || entry.source.type === "git") && compareVersions(entry.version, installed) > 0;
 }
 
 /** A stable release supersedes canaries of the same version. Keep core-only comparison for other version formats. */
@@ -188,7 +265,7 @@ export function entryPageUrl(entry: MarketEntry): string | undefined {
 }
 
 /** The description in the user's language: exact tag, then base language, then the default `description`. */
-export function localizedDescription(entry: MarketEntry, lang: string): string {
+export function localizedDescription(entry: Pick<MarketEntry, "description" | "descriptions">, lang: string): string {
   const d = entry.descriptions;
   const l = lang.toLowerCase();
   if (d) for (const k of [l, l.split("-")[0]!]) { const hit = Object.entries(d).find(([tag]) => tag.toLowerCase() === k); if (hit) return hit[1]; }
@@ -265,8 +342,8 @@ export function clearStarCache(): void {
 export const formatStars = (n: number): string => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, "")}k` : String(n);
 
 /** Finds the client extension `id` in the marketplace catalog and downloads it, so a server extension can offer "install the client half". */
-export async function fetchCompanion(id: string, signal?: AbortSignal): Promise<ExtensionPackage> {
-  const entry = (await fetchCatalog(DEFAULT_MARKETPLACE_URL, signal)).extensions.find((e) => e.id === id && e.kind === "client");
+export async function fetchCompanion(id: string, catalog: MarketCatalog | null, signal?: AbortSignal): Promise<ExtensionPackage> {
+  const entry = catalog?.extensions.find((e) => e.id === id && e.kind === "client");
   if (!entry) throw new LocalizedError(t("마켓플레이스에서 ‘{id}’ 확장을 찾을 수 없습니다.", { id }));
   return fetchPackage(entry, signal);
 }

@@ -42,17 +42,17 @@ afterAll(async () => {
 });
 
 describe("foreground recovery", () => {
-	function setup() {
+	function setup(mobile = false) {
 		const ready: boolean[] = [];
 		const link = new ServerLink({ id: "wake", name: "Phone", baseUrl: "http://srv", token: "tok" }, {
-			event: () => {}, ready: (_, warm) => { ready.push(warm); },
+			mobile, event: () => {}, ready: (_, warm) => { ready.push(warm); },
 		});
 		const streams: { onOpen?: () => void; onError?: () => void; onEvent: (event: { id: number; type: string }) => void }[] = [];
 		const cursors: number[] = [];
 		let activityReads = 0;
 		const api = {
 			activity: async () => { activityReads++; return { sessions: [], unread: [] }; },
-			terminals: async () => [], terminalSupport: async () => null, latestEventId: async () => 40,
+			terminals: async () => [], terminalSupport: async () => null, eventHead: async () => ({ latestId: 40 }),
 			subscribe: (handlers: typeof streams[number], after: number) => {
 				streams.push(handlers);
 				cursors.push(after);
@@ -85,27 +85,24 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
-	test("synced icon assets invalidate only their own link, including restores and missed live events", async () => {
+	test("icon changes invalidate only their own link, including missed live events", async () => {
 		const { link, state, finish, streams } = setup();
 		const other = setup().link;
-		const emit = (keys: unknown, sessionId: string | null = null) => state.receive({
-			id: 0, sessionId, type: "extension_event", data: { extension: "demo", type: "synced", data: { keys } },
+		const emit = (type: string, sessionId: string | null = null) => state.receive({
+			id: 0, sessionId, type, data: {},
 		});
 		try {
-			emit(["asset:icons/tools/bash.png"], "other");
-			emit([null, "asset:templates/sample.md", "up:asset:icons/tools/bash.png"]);
-			emit("asset:icons/tools/bash.png");
+			emit("tool_icons_updated", "other");
+			emit("extension_event");
 			expect(link.itemIconsTick).toBe(0);
-			emit(["asset:icons/mcp/search.png", "asset:icons/client/test.png"]);
-			emit(["restore:asset:skills/demo/icon.png"]);
-			emit(["asset:subagents/review.png"]);
-			expect(link.itemIconsTick).toBe(3);
+			emit("tool_icons_updated");
+			expect(link.itemIconsTick).toBe(1);
 			const wake = link.resume(false);
 			finish(false);
 			await wake;
 			streams[0]!.onOpen!();
 			await Bun.sleep(0);
-			expect(link.itemIconsTick).toBe(4);
+			expect(link.itemIconsTick).toBe(2);
 			expect(other.itemIconsTick).toBe(0);
 		} finally { link.stop(); other.stop(); }
 	});
@@ -131,7 +128,8 @@ describe("foreground recovery", () => {
 		const { link, api, streams } = setup();
 		let activityReads = 0, terminalReads = 0;
 		Object.assign(api, {
-			activity: async () => ({ sessions: ++activityReads === 1 ? [] : [{ sessionId: "live", running: true, pendingQuestions: 0 }], unread: [] }),
+			eventHead: async () => { activityReads++; return { latestId: 40, activity: { sessions: [], unread: [] } }; },
+			activity: async () => { activityReads++; return { sessions: [{ sessionId: "live", running: true, pendingQuestions: 0 }], unread: [] }; },
 			terminals: async () => ++terminalReads === 1 ? [] : [{ id: "new-terminal" }],
 		});
 		try {
@@ -144,6 +142,137 @@ describe("foreground recovery", () => {
 			expect(link.data.running.live).toBe(true);
 			expect(link.data.terminals.map(t => t.id)).toEqual(["new-terminal"]);
 			expect([activityReads, terminalReads]).toEqual([2, 2]);
+		} finally { link.stop(); }
+	});
+
+	test("returning to a phone replaces a frozen ticket immediately, without accepting late callbacks or duplicating focus", async () => {
+		const { link, state, streams, cursors, ready } = setup(true);
+		try {
+			await link.resume(true, true);
+			state.net = "offline";
+			await link.resume(false, false, true); // real app switch, well below 30s
+			await link.resume(false); // pageshow/focus burst
+			expect(cursors).toEqual([40, 40]);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ id: 99, type: "session_created" });
+			streams[0]!.onError!();
+			expect(link.online).toBe(false);
+			expect(state.cursor).toBe(40);
+			streams[1]!.onOpen!();
+			expect(link.online).toBe(true);
+			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("a background drop waits for visibility, preserves the cursor and queues the visible reply before metadata", async () => {
+		const { link, state, streams, cursors, ready, api } = setup(true);
+		const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+		const doc = { hidden: false };
+		Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+		const order: string[] = [];
+		try {
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ id: 41, type: "session_created" });
+			doc.hidden = true;
+			state.retryDelay = 10;
+			streams[0]!.onError!(); // interrupted before its stability timer fired
+			await link.resume(true, true); // background route change
+			await Bun.sleep(40);
+			expect(cursors).toEqual([40]);
+			expect(state.warmRetry).toBe(true);
+			state.hooks.catchUpChats = () => order.push("chat");
+			// Cursor and activity share one request; a cursor-only response uses the legacy fallback.
+			api.eventHead = async () => { order.push("head"); return { latestId: 41 }; };
+			api.activity = async () => { order.push("activity"); return { sessions: [], unread: [] }; };
+			doc.hidden = false;
+			await link.resume(false, false, true);
+			expect(cursors).toEqual([40, 41]);
+			streams[1]!.onOpen!();
+			expect(order).toEqual(["chat", "head"]);
+			await Bun.sleep(0);
+			expect(order).toEqual(["chat", "head", "activity"]);
+			expect(ready).toEqual([true, true]);
+		} finally {
+			link.stop();
+			if (previous) Object.defineProperty(globalThis, "document", previous);
+			else Reflect.deleteProperty(globalThis, "document");
+		}
+	});
+
+	test("a second trip supersedes an unfinished probe; a delayed failure cannot replace a verified stream", async () => {
+		const { link, state, cursors } = setup(true);
+		const probes: ((live: boolean) => void)[] = [];
+		state.unsubscribe.verify = () => new Promise<boolean>(resolve => probes.push(resolve));
+		try {
+			const first = link.resume(false, false, true);
+			const second = link.resume(false, false, true);
+			await link.resume(true); // duplicate focus shares the second check
+			expect(probes).toHaveLength(2);
+			probes[1]!(true);
+			await second;
+			probes[0]!(false);
+			await first;
+			expect(cursors).toEqual([]);
+		} finally { link.stop(); }
+	});
+
+	test("a suspended socket error racing the phone probe replays once, even before stability", async () => {
+		const { link, state, streams, cursors, finish } = setup(true);
+		try {
+			const verify = state.unsubscribe.verify;
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			state.unsubscribe.verify = verify;
+			const wake = link.resume(false, false, true);
+			streams[0]!.onError!();
+			expect(cursors).toEqual([40, 40]);
+			// Simulate Api.stop() completing the outstanding verification.
+			finish(false);
+			await wake;
+			expect(cursors).toEqual([40, 40]);
+		} finally { link.stop(); }
+	});
+
+	test("a phone keeps a responsive stream but does not spend seconds probing a silent one", async () => {
+		const { link, state, finish, counts, cursors } = setup(true);
+		try {
+			const live = link.resume(false, false, true);
+			finish(true);
+			await live;
+			expect(counts()).toEqual({ probes: 1, closed: 0, activityReads: 0 });
+			state.unsubscribe.verify = (signal: AbortSignal) => new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
+			const wake = link.resume(true, false, true);
+			await Promise.race([wake, Bun.sleep(800)]);
+			expect(cursors).toEqual([40]);
+			expect(link.online).toBe(true);
+		} finally { link.stop(); }
+	});
+
+	test("a stalled foreground handshake gets exactly one fresh attempt, then the normal slow-link budget", async () => {
+		const { link, streams, cursors, ready } = setup(true);
+		try {
+			await link.resume(true, true);
+			await Bun.sleep(1600);
+			expect(link.net).toBe("offline");
+			expect(cursors).toEqual([40, 40]);
+			streams[0]!.onOpen!();
+			expect(ready).toEqual([]);
+			streams[1]!.onOpen!();
+			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("a fast foreground error retries once without waiting for the normal backoff", async () => {
+		const { link, streams, cursors, state } = setup(true);
+		try {
+			await link.resume(true, true);
+			streams[0]!.onError!();
+			await Bun.sleep(350);
+			expect(cursors).toEqual([40, 40]);
+			streams[1]!.onError!();
+			expect(state.warmRetry).toBe(false); // repeated failure still falls back to the full snapshot
+			expect(state.retryDelay).toBe(4000);
 		} finally { link.stop(); }
 	});
 
@@ -217,7 +346,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
-			latestEventId: async () => latestId,
+			eventHead: async () => ({ latestId }),
 			configuration: async () => null,
 			compactionSettings: async () => null,
 			systemModelSettings: async () => null,
@@ -252,7 +381,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		link.stop();
 	});
 
-	test("sync captures latestEventId before reading activity so events during slow catalog load are replayed", async () => {
+	test("sync captures eventHead before reading activity so events during slow catalog load are replayed", async () => {
 		const order: string[] = [];
 		let subscribedAfter = -1;
 		const link = new ServerLink(
@@ -267,9 +396,9 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			groups: async () => [],
 			terminals: async () => [],
 			terminalSupport: async () => null,
-			latestEventId: async () => {
-				order.push("latestEventId");
-				return 42;
+			eventHead: async () => {
+				order.push("eventHead");
+				return { latestId: 42 };
 			},
 			activity: async () => {
 				order.push("activity");
@@ -290,8 +419,21 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		(link as any).api = fakeApi;
 
 		await link.sync();
-		expect(order).toEqual(["latestEventId", "activity"]);
+		expect(order).toEqual(["eventHead", "activity"]);
 		expect(subscribedAfter).toBe(42);
+
+		// Current servers attach activity to the cursor, including an empty database (cursor 0).
+		order.length = 0;
+		fakeApi.eventHead = async () => {
+			order.push("eventHead");
+			return { latestId: 0, activity: { sessions: [{ sessionId: "s", running: true, pendingQuestions: 1 }], unread: [{ sessionId: "other", kind: "done" }] } };
+		};
+		await link.sync();
+		expect(order).toEqual(["eventHead"]);
+		expect(subscribedAfter).toBe(0);
+		expect(link.data.running.s).toBe(true);
+		expect(link.data.awaiting.s).toBe(1);
+		expect(link.data.unread.other).toBe(true);
 		link.stop();
 	});
 
@@ -342,7 +484,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
-			latestEventId: async () => latestId,
+			eventHead: async () => ({ latestId }),
 			configuration: async () => null,
 			compactionSettings: async () => null,
 			systemModelSettings: async () => null,
@@ -401,7 +543,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
-			latestEventId: async () => latestId,
+			eventHead: async () => ({ latestId }),
 			configuration: async () => null,
 			compactionSettings: async () => null,
 			systemModelSettings: async () => null,
@@ -451,7 +593,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
-			latestEventId: async () => 10,
+			eventHead: async () => ({ latestId: 10 }),
 			configuration: async () => null,
 			compactionSettings: async () => null,
 			systemModelSettings: async () => null,
@@ -504,7 +646,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
-			latestEventId: async () => 1,
+			eventHead: async () => ({ latestId: 1 }),
 			configuration: async () => null,
 			compactionSettings: async () => null,
 			systemModelSettings: async () => null,
@@ -555,7 +697,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			models: () => new Promise(() => {}),
 			providers: () => new Promise(() => {}),
 			tools: () => new Promise(() => {}),
-			latestEventId: () => new Promise(() => {}),
+			eventHead: () => new Promise(() => {}),
 			configuration: () => new Promise(() => {}),
 			subscribe: () => () => {},
 		};
@@ -611,7 +753,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminals: async () => [],
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
-			latestEventId: async () => 5,
+			eventHead: async () => ({ latestId: 5 }),
 			models: async () => { order.push("models"); return []; },
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
@@ -679,7 +821,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminals: async () => [],
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
-			latestEventId: async () => 1,
+			eventHead: async () => ({ latestId: 1 }),
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
@@ -706,6 +848,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		openStream?.();
 		await new Promise((r) => setTimeout(r, 20));
 
+		expect(repoCalls).toHaveLength(1);
 		expect(repoCalls.some((batch) => batch.includes("/w/app") && batch.includes("/w/app-wt") && !batch.includes(""))).toBe(true);
 		expect(link.repos["/w/app"]).toEqual({ root: "/w/app", top: "/w/app", branch: "main" });
 		expect(link.repos["/w/app-wt"]).toEqual({ root: "/w/app", top: "/w/app-wt", branch: "fix/test" });
@@ -748,7 +891,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminals: async () => [],
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
-			latestEventId: async () => 1,
+			eventHead: async () => ({ latestId: 1 }),
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
@@ -820,7 +963,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminals: async () => [],
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
-			latestEventId: async () => 1,
+			eventHead: async () => ({ latestId: 1 }),
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
@@ -897,7 +1040,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminals: async () => terminalsList,
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
-			latestEventId: async () => 42,
+			eventHead: async () => ({ latestId: 42 }),
 			models: async () => [],
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),

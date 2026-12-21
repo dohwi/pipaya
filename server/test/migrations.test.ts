@@ -6,6 +6,22 @@ const schema = (db: ReturnType<typeof openDb>) => JSON.stringify((db.query("SELE
 	.map((o) => (o.type === "table" ? { type: o.type, name: o.name, columns: (db.query(`PRAGMA table_info(${o.name})`).all() as { name: string; type: string; notnull: number; dflt_value: unknown; pk: number }[]).map(({ name, type, notnull, dflt_value, pk }) => ({ name, type, notnull, dflt_value, pk })).sort((a, b) => a.name.localeCompare(b.name)) } : o)));
 
 describe("migrations", () => {
+	test("both intermediate schemas preserve local opt-outs when reconciled", () => {
+		const db = openDb(":memory:");
+		const step = MIGRATIONS[62]; // v63 reconciles the two v62 layouts.
+		if (typeof step !== "function") throw new Error("Missing extension and notification migration");
+		db.exec(`INSERT INTO extension_execution(id, data) VALUES(1, '{"disabled":["sample"]}');
+			ALTER TABLE notification_devices DROP COLUMN previews;`);
+		step(db);
+		expect(db.query("SELECT data FROM extension_execution").get()).toEqual({ data: '{"disabled":["sample"]}' });
+		db.exec(`INSERT INTO notification_devices (id, platform, enabled, previews) VALUES('d','android',1,0);
+			DROP TABLE extension_execution;`);
+		step(db);
+		expect(db.query("SELECT previews FROM notification_devices").get()).toEqual({ previews: 0 });
+		expect(db.query("SELECT * FROM extension_execution").all()).toEqual([]);
+		db.close();
+	});
+
 	test("every step can run again on a finished database without failing or changing the schema", () => {
 		const db = openDb(":memory:");
 		const before = schema(db);

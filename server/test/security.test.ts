@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
@@ -44,6 +44,28 @@ describe("createCorsPolicy", () => {
 });
 
 describe.skipIf(process.platform === "win32")("filesystem permissions", () => {
+	test("startup tightens an existing token but does not chmod a symlink's target", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-token-mode-"));
+		try {
+			const dir = join(root, "server");
+			const file = join(dir, "token");
+			const env = { PIPAYA_DATA_DIR: dir };
+			const original = loadConfig(env);
+			chmodSync(file, 0o644);
+			expect(loadConfig(env).token === original.token).toBe(true);
+			expect(statSync(file).mode & 0o777).toBe(0o600);
+
+			const external = join(root, "managed");
+			writeFileSync(external, "managed-test-credential");
+			chmodSync(external, 0o640);
+			symlinkSync(external, join(root, "token"));
+			expect(loadConfig({ PIPAYA_DATA_DIR: root }).token).toBe("managed-test-credential");
+			expect(statSync(external).mode & 0o777).toBe(0o640);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+
 	test("loadConfig and openDb tighten permissive existing data directories and SQLite WAL/SHM files", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-perms-"));
 		try {

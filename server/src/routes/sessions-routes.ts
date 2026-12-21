@@ -99,14 +99,20 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.get("/sessions/:id", {
-		schema: { params: S.IdParams, response: { 200: S.SessionDetail, ...S.errors(401, 404) } },
+		schema: {
+			params: S.IdParams,
+			querystring: Type.Object({ view: Type.Optional(Type.Literal("chat")) }),
+			response: { 200: S.SessionDetail, ...S.errors(400, 401, 404) },
+		},
 		handler: async (req) => {
 			const record = sessions.get(req.params.id);
+			const pending = questions.list(record.id);
 			return {
 				...record,
-				status: sessions.status(record.id),
+				status: sessions.statusFor(record, pending.length),
+				...(req.query.view === "chat" ? { chat: { questions: pending, ...store.chatExtras(record.id) } } : {}),
 				...sessions.detailMetrics(record),
-				compaction: { supported: true, autoEnabled: (sessions.compactionFor(record.id) ?? compactionSettings.get()).auto },
+				compaction: { supported: true, autoEnabled: compactionSettings.forModel(record).auto },
 			};
 		},
 	});

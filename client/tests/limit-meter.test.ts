@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { lastChecked, usedUp, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
+import { tileInitial, lastChecked, usedUp, meterColumns, poolColor, resetIn, summaryRows, tileMark } from "../src/lib/limit-meter";
 import type { LimitAccount, LimitTile } from "../src/lib/limit-strip";
 
 type Win = LimitAccount["windows"][number];
@@ -138,4 +138,10 @@ test("budget rows carry the spend: one account's own, several summed in one curr
 	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 1, limit: 10, currency: "USD" })]), acct("m", "b", [m(20, { used: 1, limit: 10, currency: "EUR" })])]))).toEqual([null]);
 	// an account without the window does not block the others' total
 	expect(amt(tile("M", [acct("m", "a", [m(10, { used: 1, limit: 10 })]), acct("m", "b", [m(20, { used: 2, limit: 10 })]), acct("m", "c", [])]))).toEqual([{ used: 3, limit: 20 }]);
+});
+
+test("a missing logo uses the provider initial for every source", () => {
+	expect(tileInitial("Service · Region · Alpha")).toBe("A");
+	expect(tileInitial("🪐 home")).toBe("🪐");
+	expect(tileInitial("계정")).toBe("계");
 });

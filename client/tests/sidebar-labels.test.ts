@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { indexFolderLabels } from "../src/lib/sidebar-labels";
+import { indexFolderLabels, indexProjectLabels } from "../src/lib/sidebar-labels";
 import type { SidebarBlock } from "../src/lib/projects";
 
 const dir = (path: string) => ({ path, tabs: [] });
@@ -34,4 +34,20 @@ test("each folder is looked up once, regardless of the number of other folders",
 	const index = indexFolderLabels(blocks, {}, "C:\\dev", () => { calls++; return undefined; });
 	expect(index.size).toBe(200);
 	expect(calls).toBe(200);
+});
+
+test("project names are indexed once, with aliases but without manual or standalone folder collisions", () => {
+	const roots = Array.from({ length: 1000 }, (_, i) => `/w/${i}/src/app${i}`);
+	let reads = 0;
+	const manual = { id: "custom", name: "src/app0", dirs: ["/w/x", "/w/y"], workdir: "/w/x" };
+	const index = indexProjectLabels([
+		...roots.map(root => git(root, root)),
+		{ kind: "project", root: "manual:custom", manual: true, dirs: manual.dirs.map(dir) },
+		{ kind: "dir", dir: dir("/w/other/src/app0") },
+	], [manual], "/w", root => { reads++; return root === roots[1] ? "src/app0" : undefined; });
+	expect(reads).toBe(roots.length);
+	expect(index.get(roots[0]!)!.parents.map(p => p.above)).toEqual(["~/0", "~/1"]);
+	expect(index.get(roots[1]!)!.parents).toBe(index.get(roots[0]!)!.parents);
+	expect(index.get(roots[2]!)!.parents).toHaveLength(1);
+	expect(index.get("manual:custom")).toEqual({ name: "src/app0", parents: [], manual });
 });

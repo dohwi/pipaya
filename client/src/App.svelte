@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ExtensionMount from "./components/extensions/ExtensionMount.svelte";
 	import { onMount, untrack } from "svelte";
+	import { manageSession } from "./lib/session-window-menu";
 	import { listenForGraph, restoreLayout } from "./lib/graph-window";
 	import { observeDraftServers } from "./lib/composer/saved-drafts";
 	import { installFocusRescue } from "./lib/focus-rescue";
@@ -144,6 +145,7 @@
 	});
 	onMount(() => listenForGraph((server, session, action) => {
 		if (!server || !session || !app.links[server]?.loaded) return false;
+		if (action === "settings" || action === "close") return manageSession(server, session, action);
 		const target = app.sessionAny(session, server);
 		if (!target || (action === "dock" && target.closed)) return false;
 		app.dismissOverlaysForNavigation();
@@ -304,9 +306,11 @@
 		const sid = workspaceSessionId;
 		const dir = targetDir;
 		const online = app.net === "online";
+		const visible = app.filesOpen && !app.graphOpen;
 		untrack(() => {
 			workspaceViewer.bind(api, sid, dir, (id) => app.chatOf(id), {
 				initialRepo: dir ? app.link?.repos[dir] ?? null : null,
+				refreshRepo: path => app.link?.refreshRepos([path]),
 				getSessionDir: (id) => {
 					const found = app.session(id);
 					return found ? workDir(found) : null;
@@ -328,9 +332,7 @@
 					}
 				},
 			});
-			if (api && online && sid) {
-				void workspaceViewer.refreshTree({ preserveOpenDirs: true });
-			}
+			void workspaceViewer.followTree(visible, online);
 		});
 	});
 

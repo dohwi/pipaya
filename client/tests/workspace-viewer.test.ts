@@ -309,6 +309,87 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.head).toBeNull();
 	});
 
+	it("an expanded folder survives a racing legacy root refresh, but not a newer read of the same folder", async () => {
+		const store = new WorkspaceViewerStore();
+		const older = Promise.withResolvers<unknown>();
+		let folderReads = 0;
+		const api = {
+			baseUrl: "http://example.test",
+			listDirs: async () => ({ entries: [{ name: "src" }] }),
+			listFiles: async (_: string, q: string) => {
+				if (!q) return { entries: [] };
+				if (++folderReads === 2) return older.promise;
+				return { entries: [{ path: `src/${folderReads}.ts`, dir: false }] };
+			},
+		} as never;
+		store.bind(api, "s", "/repo");
+		store.supported = false;
+		await Promise.all([store.toggleDir("src"), store.refreshTree()]);
+		expect(store.dirEntries.src?.[0]?.name).toBe("1.ts");
+		const load = store.loadDir("src");
+		await store.loadDir("src");
+		older.resolve({ entries: [] });
+		await load;
+		expect(store.dirEntries.src?.[0]?.name).toBe("3.ts");
+	});
+
+	it("skips hidden listings on navigation and edit bursts, catches up once on open and keeps open files live", async () => {
+		const store = new WorkspaceViewerStore();
+		const calls: string[] = [];
+		const api = {
+			baseUrl: "http://example.test",
+			workspaceTree: async (sid: string, opts: { dir?: string }) => {
+				calls.push(`${sid}:${opts.dir ?? "root"}`);
+				return { workDir: "/repo", entries: [], isRepo: true, branch: "main" };
+			},
+			workspaceFile: async () => { calls.push("file"); return { path: "a.ts", content: "" }; },
+		} as never;
+		const bind = (sid: string) => store.bind(api, sid, "/repo", undefined, { refreshRepo: path => calls.push(path) });
+		bind("s1");
+		store.expandedDirs = { src: true, test: true };
+		await store.followTree(false, true);
+		bind("s2");
+		await store.followTree(false, true);
+		expect(calls).toEqual([]);
+		const finish = () => store.onEvent({ id: 0, ts: 1, type: "run_finished", sessionId: "s2", data: {} });
+		finish(); finish();
+		await Bun.sleep(300);
+		expect(calls).toEqual(["/repo"]);
+		await store.followTree(true, false);
+		await store.followTree(true, true);
+		expect(calls).toEqual(["/repo", "s2:root", "s2:src", "s2:test"]);
+		calls.length = 0;
+		store.openFiles = ["a.ts"];
+		store.selectedPath = store.activeFile = "a.ts";
+		await store.followTree(false, true);
+		finish();
+		await Bun.sleep(300);
+		expect(calls).toEqual(["s2:root", "file"]);
+		expect(store.mediaRefreshTick).toBe(1);
+	});
+
+	it("clearing search, closing the drawer or rebinding cancels even a response already in flight", async () => {
+		for (const stop of ["clear", "close", "rebind"]) {
+			const store = new WorkspaceViewerStore();
+			const pending = Promise.withResolvers<unknown>();
+			let signal!: AbortSignal;
+			const api = { baseUrl: "http://example.test", scoped: (s: AbortSignal) => {
+				signal = s;
+				return { workspaceTree: () => pending.promise };
+			} } as never;
+			store.bind(api, "s", "/repo");
+			const search = store.runSearch("a");
+			if (stop === "clear") store.setSearch("");
+			if (stop === "close") await store.followTree(false, true);
+			if (stop === "rebind") store.bind(api, "other", "/other");
+			expect(signal.aborted).toBe(true);
+			pending.resolve({ entries: [{ name: "a", path: "a", dir: false }], isRepo: true, branch: "old" });
+			await search;
+			expect(store.searchEntries).toEqual([]);
+			expect(store.branch).toBeNull();
+		}
+	});
+
 	it("does not poll Git for read-only messages and refreshes metadata once for an edit burst", async () => {
 		const store = new WorkspaceViewerStore();
 		const calls: unknown[] = [];

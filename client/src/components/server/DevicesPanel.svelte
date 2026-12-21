@@ -185,6 +185,7 @@
 		</ul>
 	{/if}
 
+	<p class="hint">{t("연결한 기기에서 서버의 파일을 읽고 명령을 실행할 수 있습니다. 신뢰하는 기기만 연결하세요.")}</p>
 	<!-- the dashed "add" slots every list ends with; the QR panel opens in their place, in a card with its own close -->
 	{#if adding}
 		<section class="addbody" aria-label={t("폰 추가")}>

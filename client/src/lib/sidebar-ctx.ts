@@ -6,7 +6,7 @@ import type { DragMarks } from "./drag-marks.svelte";
 import type { InlineRename } from "./inline-rename.svelte";
 import type { DirBlock, Tab } from "./nav";
 import type { RepoInfo, SidebarBlock } from "./projects";
-import type { indexFolderLabels } from "./sidebar-labels";
+import type { indexFolderLabels, indexProjectLabels } from "./sidebar-labels";
 import type { RowTarget } from "./sidebar-model";
 import type { Activity } from "./activity";
 import type { Group, Session } from "./types";
@@ -27,6 +27,7 @@ export interface SidebarNode {
 	dirs: DirBlock[];
 	paths: string[];
 	folderLabels: ReturnType<typeof indexFolderLabels>;
+	projectLabels: ReturnType<typeof indexProjectLabels>;
 	/** Dedicated scheduled-task sessions of this server, kept outside regular folders (null when none) */
 	scheduled: DirBlock | null;
 	/** The same folders as listed: plain folders, and projects holding a repository's folders together */
@@ -57,8 +58,6 @@ export interface SidebarCtx {
 	commitProjectRename(n: SidebarNode, root: string): void;
 	/** Context menu of a project header; returns how to close it */
 	projectMenuAt(pt: Point, n: SidebarNode, root: string, key: string, workdir: string, home: string): () => void;
-	/** A project's label (a hand-made one's name, else the repository folder's) */
-	projectName(n: SidebarNode, root: string): string;
 	/** Id the "more" / "+" menu is open for (its button stays highlighted) */
 	readonly menuId: string | null;
 	/** Folded state of a server, project or split tab */

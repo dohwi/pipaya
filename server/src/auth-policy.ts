@@ -21,6 +21,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	path === "/devices/tokens" ||
 	path.startsWith("/devices/tokens/") ||
 	((path === "/server-extensions/reload" || path === "/server-extensions/install") && method === "POST") ||
+	(path === "/server-extensions/:extension/execution" && method === "PUT") ||
 	(path.startsWith("/server-extensions/") && method === "DELETE") ||
 	(path === "/mcp" && (method === "PUT" || method === "POST")) ||
 	(path === "/mcp/:name" && (method === "PATCH" || method === "DELETE")) ||

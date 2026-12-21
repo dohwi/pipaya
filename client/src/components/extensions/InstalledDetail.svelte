@@ -1,11 +1,15 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import Segmented from "../ui/Segmented.svelte";
+	import { isDeviceOnlyField } from "../../lib/extensions/settings-store";
 	import Switch from "../ui/Switch.svelte";
 	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
 	import type { ExtensionRow, ExtensionSource } from "../../lib/extensions/source";
 	import type { ExtensionTasks } from "../../lib/extension-tasks.svelte";
 	import { t } from "../../lib/i18n";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Select from "../ui/Select.svelte";
 	import ExtensionPage from "./ExtensionPage.svelte";
 	import ExtensionMount from "./ExtensionMount.svelte";
 	import ExtensionPart from "./ExtensionPart.svelte";
@@ -78,7 +82,12 @@
 	const description = $derived(manifestDescription(entry.package.manifest));
 	const shownFields = $derived(fields ? localizeFields(fields, entry.package.manifest.translations) : undefined);
 	const gated = $derived(!!fields && src.configRequired(id));
-	const on = $derived(src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled);
+	const paused = $derived(src.devicePaused(entry.package.manifest.id));
+	const shared = $derived(src.serverEnabled(entry.package.manifest.id));
+	const awaitingApproval = $derived(src.needsApproval(entry.package.manifest.id));
+	const on = $derived(!paused && (src.runs ? entry.state === "active" || entry.state === "starting" : shared && !awaitingApproval));
+	const deviceFields = $derived(shownFields?.filter(isDeviceOnlyField) ?? []);
+	const localOnly = $derived(entry.package.manifest.settingsScope === "local" || (deviceFields.length > 0 && deviceFields.length === fields?.length));
 	const problem = $derived(on ? "" : gated ? t(CONFIG_REQUIRED) : src.settingsProblem(id));
 	const saveLabel = $derived(src.runs && entry.state === "active" ? t("설정 저장 및 다시 불러오기") : t("설정 저장"));
 	/** Only this extension may draw its own page (a section or a field) with Svelte, and only when viewing the open server (`src.runs`). */
@@ -96,18 +105,30 @@
 	{#snippet meta()}<span class="facts">v{entry.package.manifest.version}{#if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{/snippet}
 	{#snippet control()}
 		<Switch
-			checked={on}
-			label={t("{name} 사용", { name: displayName })}
-			disabled={tasks.busy[id] || entry.state === "starting" || (!on && (extensions.safeMode || !!problem))}
+			checked={shared}
+			label={t("이 서버에서 {name} 사용", { name: displayName })}
+			disabled={tasks.busy[id] || entry.state === "starting" || (!shared && (extensions.safeMode || !!problem))}
 			describedby={problem ? `extension-blocked-${id}` : undefined}
 			onchange={(next) => (next ? onenable() : ondisable())}
 		/>
 	{/snippet}
 
 	{#if description}<p class="description">{description}</p>{/if}
+	<section class="block set-group">
+		<h3 class="section-label">{t("이 기기에서 실행")}</h3>
+		<Segmented
+			size="sm"
+			label={t("이 기기에서 실행")}
+			value={paused ? "paused" : "follow"}
+			options={[{ id: "follow", label: t("서버 따르기") }, { id: "paused", label: t("이 기기에서 중지") }]}
+			disabled={tasks.busy[id]}
+			onchange={(next) => void tasks.run(id, () => src.setDevicePaused(id, next === "paused"))}
+		/>
+		<p class="hint">{t("위 스위치는 같은 서버를 쓰는 모든 기기에 적용됩니다. 여기서 중지해도 다른 기기에는 영향이 없습니다.")}</p>
+	</section>
 	<div class="notices">
-		{#if !src.runs}<Notice tone="info" animated role="status">{on ? t("이 서버를 열면 시작됩니다. 지금은 실행 중이 아닙니다.") : t("이 서버가 열려 있지 않아 지금은 실행되지 않습니다. 켜 두면 서버를 열 때 시작됩니다.")}</Notice>{/if}
-		{#if pairedServer && !bundledBy}
+		{#if !src.runs && !paused}<Notice tone="info" animated role="status">{t("이 서버를 열면 실행할 수 있습니다.")}</Notice>{/if}
+		{#if pairedServer && !bundledBy && !paused && (on || !shared)}
 			<Notice tone={on ? "info" : "warn"} icon="clip" animated role="status">
 				{on ? t("‘{name}’ 확장과 함께 작동합니다.", { name: pairedServer }) : t("‘{name}’ 확장과 함께 쓰려면 이 확장을 켜야 합니다.", { name: pairedServer })}
 				{#snippet action()}
@@ -120,17 +141,36 @@
 		{#if needsServer}<Notice tone="warn" icon="clip" animated role="status">{t("‘{name}’ 확장도 설치해야 동작합니다.", { name: needsServer.name })}{#snippet action()}{#if oninstallserver}<button type="button" onclick={oninstallserver}>{t("설치")}</button>{/if}{/snippet}</Notice>{/if}
 		{#if entry.error}<Notice tone="danger" animated role="status">{entry.error}</Notice>{/if}
 		{#if problem}<Notice tone="warn" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
-		{:else if !on && src.needsApproval(id)}<Notice tone="warn" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
+		{:else if awaitingApproval}<Notice tone="warn" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
 	</div>
+	{#if src.runs}
+		{#each extensions.partChoices(id) as choice (choice.part)}
+			{@const label = t("화면 제공자 · {part}", { part: choice.part })}
+			<SettingRow {label} hint={t("이 기기에만 적용됩니다. 선택한 확장을 중지하면 기본 화면이 표시됩니다.")}>
+				<Select size="sm" width="160px" {label} value={choice.selected} disabled={tasks.busy[id]}
+					options={[{ value: "", label: t("기본 화면") }, ...choice.candidates.map(value => ({ value, label: value }))]}
+					onchange={(owner) => extensions.choosePart(choice.part, owner)} />
+			</SettingRow>
+		{/each}
+	{/if}
 	{@render top()}
 
 	<section class="block set-group">
 		<h3 class="section-label">{t("권한과 실행 안내")}</h3>
 		<PermissionList pkg={entry.package} raised />
+		{#if shared && !paused && !on && !problem}
+			<div class="btn-row"><Button size="sm" disabled={tasks.busy[id] || extensions.safeMode} onclick={onenable}>{awaitingApproval ? t("이 기기에서 승인") : t("이 기기에서 실행")}</Button></div>
+		{/if}
 	</section>
 
 	<section class="block set-group">
 		<h3 class="section-label">{t("확장 설정")}</h3>
+		{#if localOnly}
+			<p class="hint">{t("설정은 이 기기에만 저장됩니다.")}</p>
+		{:else}
+			<p class="hint">{t("설정은 서버에 저장되어 같은 서버를 쓰는 기기와 공유됩니다.")}{#if fields?.some((f) => f.secret)} {t("비밀 값도 서버에 저장됩니다.")}{/if}</p>
+			{#if deviceFields.length}<p class="hint">{t("이 기기에만 저장: {fields}", { fields: deviceFields.map((f) => f.label).join(", ") })}</p>{/if}
+		{/if}
 		{#if fields}
 			{#if gated}<p class="hint">{t("새로 설치한 확장입니다. 기본값을 확인하고 설정을 저장하면 켤 수 있습니다.")}</p>{/if}
 			<ExtensionPart part="extension.settings" {owners} props={pageProps}>

@@ -1,4 +1,5 @@
 import { describe, expect, test, beforeEach } from "bun:test";
+import { saveTransferBackup } from "../src/lib/client-transfer";
 import {
 	getAllDurableSettings,
 	rehydrateSettingsFromDurable,
@@ -118,6 +119,8 @@ describe("durable settings persistence", () => {
 
 		const durable = await getAllDurableSettings();
 		expect(durable["pipaya.servers"]).toContain("Main");
+		expect(JSON.parse(durable["pipaya.servers"]!)[0].token).toBe("");
+		expect(JSON.parse(mockLs.get("pipaya.servers")!)[0].token).toBe("tok");
 		expect(durable["pipaya.theme"]).toBe("dark");
 		expect(durable["pipaya.keys"]).toContain("Mod+O");
 		expect(durable["unrelated_key"]).toBeUndefined();
@@ -138,9 +141,39 @@ describe("durable settings persistence", () => {
 
 		// Verified restored keys in localStorage
 		expect(mockLs.get("pipaya.servers")).toContain("Main");
+		expect(JSON.parse(mockLs.get("pipaya.servers")!)[0].token).toBe("");
+		expect(JSON.parse(mockStore.get("pipaya.servers")!)[0].token).toBe("");
 		expect(mockLs.get("pipaya.theme")).toBe("dark");
 		expect(mockLs.get("pipaya.sound")).toBe("true");
 		expect(mockLs.get("pipaya.volume2")).toBe("120");
+	});
+
+	test("active credentials stay local; writes, transfer rollback and old scoped copies omit them", async () => {
+		const servers = [{ id: "s1", name: "Test", baseUrl: "https://host.test", token: "old-fixture" }];
+		const active = JSON.stringify(servers);
+		mockLs.set("pipaya.servers", active);
+		await setDurableSetting("pipaya.servers", active);
+		expect(mockStore.get("pipaya.servers")).not.toContain("old-fixture");
+		saveTransferBackup({ servers, preferences: {}, bindings: {} });
+		expect(JSON.parse(mockLs.get("pipaya.transfer.backup")!).servers[0].token).toBe("");
+		const key = "pipaya.extensions.configuration-backup.s1";
+		const legacy = JSON.stringify({ app: { servers }, entries: [{ settings: { token: "unrelated" } }] });
+		mockLs.set(key, legacy);
+		mockLs.set("pipaya.transfer.backup", JSON.stringify({ servers }));
+		mockStore.set(`${key}-orphan`, legacy);
+		expect(await rehydrateSettingsFromDurable()).toBe(false);
+		expect(mockLs.get("pipaya.servers")).toBe(active);
+		expect(mockLs.get("pipaya.transfer.backup")).not.toContain("old-fixture");
+		expect(mockLs.get(key)).not.toContain("old-fixture");
+		expect(mockLs.get(key)).toContain("unrelated");
+		expect(mockStore.get(`${key}-orphan`)).not.toContain("old-fixture");
+	});
+
+	test("an intentionally empty list isn't restored from stale data", async () => {
+		mockStore.set("pipaya.servers", JSON.stringify([{ id: "old", token: "old-fixture" }]));
+		mockLs.set("pipaya.servers", "[]");
+		expect(await rehydrateSettingsFromDurable()).toBe(false);
+		expect(mockLs.get("pipaya.servers")).toBe("[]");
 	});
 
 	test("does not overwrite healthy localStorage", async () => {

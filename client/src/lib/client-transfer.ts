@@ -3,6 +3,7 @@
  * devices or from stable to canary (both via desktop file mirroring and via manual JSON / clipboard).
  * Conversations and bundled local-server entries are never included.
  */
+import { TRANSFER_BACKUP as BACKUP_KEY, backupServers } from "./server-backup";
 import { normalizeUrl } from "./api";
 import { parseKeybindings } from "./extensions/configuration";
 import { uid } from "./format";
@@ -38,7 +39,6 @@ export interface ClientTransferBackup {
 	bindings: Record<string, string>;
 }
 
-const BACKUP_KEY = "pipaya.transfer.backup";
 const BACKUP_AT_KEY = "pipaya.transfer.backupAt";
 
 export function buildClientTransfer(opts: {
@@ -147,16 +147,23 @@ export function parseClientTransfer(input: string | unknown): ClientTransferBund
 	};
 }
 
+/** The automatic desktop bridge is never an opt-in credential export, even for older mirrors. */
+export function withoutTransferTokens(bundle: ClientTransferBundle): ClientTransferBundle {
+	return { ...bundle, includesTokens: false, servers: bundle.servers.map(({ name, baseUrl }) => ({ name, baseUrl })) };
+}
+
 const sameUrl = (a: Server, b: ClientTransferServer) => normalizeUrl(a.baseUrl) === normalizeUrl(b.baseUrl);
 
 /** Merge in place: add new servers, update names, and fill missing tokens without dropping existing ones. */
 export function mergeTransferServers(held: Server[], incoming: readonly ClientTransferServer[]): number {
 	let added = 0;
 	for (const s of incoming) {
-		const existing = held.find((x) => sameUrl(x, s));
+		const i = held.findIndex((x) => sameUrl(x, s));
+		const existing = held[i];
 		if (existing) {
 			if (s.name) existing.name = s.name;
-			if (!existing.token && s.token) existing.token = s.token;
+			// Do not mutate the server object retained by an existing link: it must reconnect.
+			if (!existing.token && s.token) held[i] = { ...existing, token: s.token };
 		} else {
 			held.push({ id: uid(), name: s.name, baseUrl: s.baseUrl, token: s.token ?? "" });
 			added++;
@@ -180,7 +187,7 @@ export function replaceTransferServers(held: readonly Server[], incoming: readon
 
 export function saveTransferBackup(backup: ClientTransferBackup, now = Date.now()): void {
 	try {
-		localStorage.setItem(BACKUP_KEY, JSON.stringify(backup));
+		localStorage.setItem(BACKUP_KEY, JSON.stringify({ ...backup, servers: backupServers(backup.servers) }));
 		localStorage.setItem(BACKUP_AT_KEY, String(now));
 	} catch { /* ignore storage errors */ }
 }

@@ -28,7 +28,7 @@ export interface LimitAccount extends AccountLimits {
 	name: string;
 	/** Tile it belongs to: an agent id or the provider an extension named. */
 	tile: string;
-	/** Who reported it: "acp" (agent CLIs), "pi" (pi SDK subscriptions) or the extension id. */
+	/** Who reported it: "acp" (agent CLIs), "pi" (pi SDK subscriptions) or `ext:<extension id>`. */
 	source: string;
 	/** The tile's name an extension gave (its provider); CLI tiles take the server's name instead. */
 	provider?: string;
@@ -152,7 +152,7 @@ export function familyLabel(source: string, labels: readonly string[], extName?:
 	const heads = labels.map((l) => (l.includes(" · ") ? l.slice(0, l.indexOf(" · ")).trim() : ""));
 	const head = heads[0];
 	if (head && heads.every((h) => h === head)) return head;
-	return extName?.trim() || source;
+	return extName?.trim() || source.replace(/^ext:/, "");
 }
 
 /**
@@ -300,7 +300,7 @@ export function parseExtensionLimits(owner: string, raw: unknown): LimitAccount[
 			// its own tile, never a CLI's: an extension naming its provider "codex" must not add to the app's own reading
 			tile: `ext:${owner}\0${provider}`,
 			provider,
-			source: owner,
+			source: `ext:${owner}`,
 			agent: provider,
 			profileId: id,
 			status,

@@ -118,9 +118,7 @@ write in `settings.at`); `localStorage` is a cache. The server is the source of 
   its own echo by `origin`, and a change older than what the device holds is ignored.
 - **Device fields stay here**: only `device: true` fields are split out before the `PUT` and merged back on top of what the
   server returns. Secrets go to the server.
-- **On/off follows the server**: `client-settings` `extensionStates` is the user's choice for the server; every device runs
-  exactly what it says, with the server's settings and without asking again. Only settings that are really missing keep an
-  extension off on a device (the reason shows on it).
+- **Execution is a separate choice**: `client-settings` `extensionStates` is shared, but a device may pause a package on one server. Resuming still requires approval on that device and valid settings. Pausing does not change the shared switch, stop a server package or make shared settings private.
 - **Migration**: no server value but a non-empty local one → `PUT` once. A secret only this device held (versions before
   secrets went to the server) is kept and uploaded once; the old per-device switch (`pipaya.extensions.local-ids`) is dropped.
 - **Delete** asks: keep settings / delete settings / cancel. Both remove the package and `pipaya.extension.storage.<id>`. "Delete settings" sends `DELETE`; "keep" stores a copy in `pipaya.extensions.kept` (≤50) restored on reinstall (server value first).

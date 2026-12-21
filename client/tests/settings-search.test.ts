@@ -51,6 +51,7 @@ describe("settings search", () => {
 		const cases: [string, string[]][] = [
 			["@멘션 클릭", ["멘션", "mention modal", "태그 클릭"]],
 			["그래프에서 대화 클릭", ["그래프", "graph modal", "세션 카드", "대화 카드"]],
+			["알림 미리보기", ["알림 내용", "잠금 화면", "notification previews"]],
 			["완료 알림 클릭", ["완료 알림", "toast notice", "토스트"]],
 			["멘션 미리 보기 카드", ["호버", "hover preview", "미리보기 카드"]],
 			["보내기 키", ["보내기 키", "ctrl+enter", "send key"]],

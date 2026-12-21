@@ -6,6 +6,7 @@ import {
 	parseClientTransfer,
 	replaceTransferServers,
 } from "../src/lib/client-transfer";
+import { backupServers, restoreServers } from "../src/lib/server-backup";
 import type { Server } from "../src/lib/store-model";
 
 const sampleServers: Server[] = [
@@ -84,6 +85,7 @@ describe("client-transfer", () => {
 			{ id: "s1", name: "Old Name", baseUrl: "http://100.85.51.107:8788", token: "keep-existing" },
 			{ id: "s2", name: "Empty Token", baseUrl: "https://home.example.com", token: "" },
 		];
+		const previous = held[1]!;
 		const added = mergeTransferServers(held, [
 			{ name: "Dev PC", baseUrl: "http://100.85.51.107:8788", token: "new-token" },
 			{ name: "Home", baseUrl: "https://home.example.com", token: "filled-token" },
@@ -94,6 +96,7 @@ describe("client-transfer", () => {
 		expect(held[0]?.name).toBe("Dev PC");
 		expect(held[0]?.token).toBe("keep-existing");
 		expect(held[1]?.token).toBe("filled-token");
+		expect(previous.token).toBe("");
 		expect(held[2]?.baseUrl).toBe("https://new.example.com");
 		expect(held[2]?.token).toBe("tok-new");
 	});
@@ -114,6 +117,16 @@ describe("client-transfer", () => {
 			token: "existing-tok",
 		});
 		expect(next[1]?.token).toBe("tok-2");
+	});
+
+	test("rollback keeps only live credentials bound to the same server and address", () => {
+		const saved = sampleServers[1]!;
+		const held = { ...saved, baseUrl: saved.baseUrl.slice(0, -1), token: "rotated" };
+		expect(backupServers(sampleServers).every((s) => !s.token)).toBe(true);
+		expect(restoreServers(sampleServers, [held]).map((s) => s.token)).toEqual(["", "rotated", ""]);
+		expect(restoreServers([saved], [{ ...held, baseUrl: "https://other.test" }])[0]?.token).toBe("");
+		expect(restoreServers([saved], [{ ...held, id: "replacement" }])[0]?.token).toBe("");
+		expect(saved.token).toBe("tok-dev");
 	});
 
 	test("/server/import-stable is blocked for sandboxed client extensions", () => {
