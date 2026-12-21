@@ -435,8 +435,9 @@ export class Api {
 	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, extraHeaders?: Record<string, string>): Promise<T> {
 		const res = await this.sendFetch(path, {
 			method,
-			// User actions should jump ahead of background reads queued on busy WebView sockets.
-			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages")) ? { priority: "high" as const } : {}),
+			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
+			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
+				? { priority: "high" as const } : {}),
 			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extraHeaders }),
 			body: body !== undefined ? JSON.stringify(body) : undefined,

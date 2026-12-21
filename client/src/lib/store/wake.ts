@@ -12,7 +12,7 @@ const WAKE_DEBOUNCE_MS = 2_000;
  * visibilitychange, so focus/pageshow wake too while `wake` merges bursts.
  */
 export function watchWake(
-  onResync: (longAway: boolean, networkRestored: boolean) => void,
+  onResync: (longAway: boolean, networkRestored: boolean, returning: boolean) => void,
   now: () => number = () => Date.now(),
 ): () => void {
   let wokeAt = -Infinity;
@@ -22,13 +22,16 @@ export function watchWake(
     leftAt ??= now();
   };
   const wake = () => {
+    // Focus can precede visibilitychange. Don't consume the return while still hidden.
+    if (document.hidden) return;
     const t = now();
     // Merge several signals for one return, never two actual trips to the background.
     if (leftAt === undefined && t - wokeAt < WAKE_DEBOUNCE_MS) return;
+    const returning = leftAt !== undefined;
     const away = leftAt === undefined ? Number.POSITIVE_INFINITY : t - leftAt;
     leftAt = undefined;
     wokeAt = t;
-    onResync(away >= LONG_AWAY_MS, false);
+    onResync(away >= LONG_AWAY_MS, false, returning);
   };
   const onVisibility = () => {
     if (document.hidden) left();
@@ -38,16 +41,20 @@ export function watchWake(
     const t = now();
     if (t - onlineAt < WAKE_DEBOUNCE_MS) return;
     onlineAt = wokeAt = t;
-    leftAt = undefined;
-    onResync(true, true);
+    // An online event in the background must not swallow the next foreground wake.
+    if (document.hidden) left();
+    else leftAt = undefined;
+    onResync(true, true, false);
   };
   window.addEventListener("blur", left);
+  window.addEventListener("pagehide", left);
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("focus", wake);
   window.addEventListener("pageshow", wake);
   window.addEventListener("online", onOnline);
   return () => {
     window.removeEventListener("blur", left);
+    window.removeEventListener("pagehide", left);
     document.removeEventListener("visibilitychange", onVisibility);
     window.removeEventListener("focus", wake);
     window.removeEventListener("pageshow", wake);
