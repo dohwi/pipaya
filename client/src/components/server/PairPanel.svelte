@@ -2,9 +2,9 @@
 	import Button from "../ui/Button.svelte";
 	import { onDestroy } from "svelte";
 	import { t } from "../../lib/i18n";
-	import { Api, errorText } from "../../lib/api";
+	import { Api, errorText, normalizeUrl, serverAddress } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
-	import { buildPairingLink, isLoopbackUrl } from "../../lib/pairing";
+	import { buildPairingLink, isLoopbackUrl, isPlainHttpOnOpenNetwork } from "../../lib/pairing";
 	import { copyText } from "../../lib/clipboard";
 	import QrCode from "./QrCode.svelte";
 	import FormField from "../ui/FormField.svelte";
@@ -31,19 +31,24 @@
 
 	const left = $derived(Math.max(0, Math.ceil((expiresAt - now) / 1000)));
 	const expired = $derived(!!link && left === 0);
-	const loopback = $derived(isLoopbackUrl(address));
+	const loopback = $derived(isLoopbackUrl(normalizeUrl(address)));
 	const clock = setInterval(() => (now = Date.now()), 500);
 	let issued = 0;
 
 	async function create() {
 		if (!server || busy) return;
+		if (!serverAddress(address)) {
+			error = t("잘못된 서버 주소");
+			return;
+		}
+		const destination = normalizeUrl(address);
 		busy = true;
 		error = "";
 		const mine = ++issued;
 		try {
 			const made = await new Api({ baseUrl: server.baseUrl, token: server.token }).createPairing();
 			if (mine !== issued) return;
-			link = buildPairingLink(address.trim().replace(/\/+$/, ""), made.code, app.serverLabel(server));
+			link = buildPairingLink(destination, made.code, app.serverLabel(server));
 			handedOut = false;
 			expiresAt = made.expiresAt;
 			now = Date.now();
@@ -70,8 +75,8 @@
 
 	/** A code was made for one address: editing the address drops it, so the QR on screen never points somewhere else. */
 	function addressChanged() {
-		if (!link) return;
-		revoke();
+		error = "";
+		if (link || busy) revoke();
 	}
 
 	// refresh by itself so the QR on screen is always one that still works
@@ -95,6 +100,8 @@
 	</FormField>
 	{#if loopback}
 		<Notice tone="warn">{t("localhost 주소는 폰에서 이 PC가 아니라 폰 자신을 가리킵니다. Tailscale 주소나 PC의 LAN 주소로 바꿔 주세요.")}</Notice>
+	{:else if isPlainHttpOnOpenNetwork(address)}
+		<Notice tone="warn">{t("암호화되지 않은 http 주소입니다. Tailscale 주소나 https를 권장합니다.")}</Notice>
 	{/if}
 
 	{#if link && !expired}

@@ -1,4 +1,5 @@
 /** The server bundled with the desktop app, reached through the Tauri commands that start and configure it. */
+import { withoutTransferTokens, type ClientTransferBundle } from "./client-transfer";
 import { isTauri } from "./tauri";
 
 export interface LocalServerInfo { baseUrl: string; token: string }
@@ -40,10 +41,10 @@ export function restartBundledServer(): Promise<LocalServerInfo> {
 }
 
 /** Mirror client connections and preferences to this desktop app's local data dir for a sibling canary install. */
-export async function saveClientStateMirror(json: string): Promise<void> {
+export async function saveClientStateMirror(bundle: ClientTransferBundle): Promise<void> {
   if (!isTauri()) return;
   try {
-    await call<void>("save_client_state", { json });
+    await call<void>("save_client_state", { json: JSON.stringify(withoutTransferTokens(bundle)) });
   } catch {
     /* non-fatal: mobile builds or read-only dirs simply skip mirroring */
   }

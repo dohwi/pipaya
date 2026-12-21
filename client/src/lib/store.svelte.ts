@@ -7,6 +7,7 @@ import {
   errorText,
   isUnsupportedRoute,
   normalizeUrl,
+  sameServerOrigin,
 } from "./api";
 import { promptInputText } from "./composer-text";
 import { normalizeWorkdir, relPath, workdirAbs } from "./workdir-model";
@@ -24,6 +25,7 @@ import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
 import { ChatState, type Outgoing } from "./chat.svelte";
 import { ExtensionRequests } from "./extension-requests.svelte";
+import { backupServers, restoreServers } from "./server-backup";
 import { mergeServers, replaceServers } from "./configuration-servers";
 
 /** How many off-screen transcripts stay loaded so switching back to them is instant. */
@@ -1504,7 +1506,7 @@ class AppStore {
     if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
     this.mirrorTimer = setTimeout(() => {
       this.mirrorTimer = null;
-      void saveClientStateMirror(JSON.stringify(this.exportClientTransfer(true)));
+      void saveClientStateMirror(this.exportClientTransfer(false));
     }, 800);
   }
 
@@ -1561,12 +1563,12 @@ class AppStore {
     const i = this.servers.findIndex((s) => s.id === id);
     if (i < 0) return;
     const cur = this.servers[i]!;
+    const baseUrl = patch.baseUrl !== undefined ? normalizeUrl(patch.baseUrl) : cur.baseUrl;
     const next: Server = {
       ...cur,
       name: patch.name !== undefined ? patch.name.trim() : cur.name,
-      baseUrl:
-        patch.baseUrl !== undefined ? normalizeUrl(patch.baseUrl) : cur.baseUrl,
-      token: patch.token !== undefined ? patch.token.trim() : cur.token,
+      baseUrl,
+      token: patch.token?.trim() ?? (sameServerOrigin(cur.baseUrl, baseUrl) ? cur.token : ""),
     };
     this.servers[i] = next;
     this.saveServers();
@@ -4604,7 +4606,7 @@ class AppStore {
     };
   }
   backupConfiguration() {
-    return { servers: JSON.parse(JSON.stringify(this.servers)), preferences: this.captureConfiguration().preferences, bindings: { ...this.prefs.bindings } };
+    return { servers: backupServers(this.servers), preferences: this.captureConfiguration().preferences, bindings: { ...this.prefs.bindings } };
   }
   applyConfiguration(document: ConfigurationDocument) {
     const checked = parseConfiguration(document);
@@ -4629,7 +4631,7 @@ class AppStore {
   }
   restoreConfiguration(value: unknown) {
     const parsed = parseAppBackup(value);
-    this.replaceServerList(parsed.servers);
+    this.replaceServerList(restoreServers(parsed.servers, this.servers));
     this.prefs.apply(parsed.preferences);
     // A backup taken before shortcuts were part of it has none: leave the current ones.
     if (parsed.bindings) this.prefs.replaceBindings(parsed.bindings);
@@ -4649,7 +4651,7 @@ class AppStore {
 
   applyClientTransfer(bundle: ClientTransferBundle, mode: "merge" | "overwrite"): { serversAdded: number; serversTotal: number } {
     saveTransferBackup({
-      servers: JSON.parse(JSON.stringify(this.servers)),
+      servers: this.servers,
       preferences: this.prefs.captureFull(),
       language: getLangPref(),
       bindings: { ...this.prefs.bindings },
@@ -4675,7 +4677,7 @@ class AppStore {
   restoreClientTransferBackup(): boolean {
     const backup = readTransferBackup();
     if (!backup) return false;
-    this.replaceServerList(backup.servers);
+    this.replaceServerList(restoreServers(backup.servers, this.servers));
     this.prefs.applyFull(backup.preferences);
     if (backup.language) setLangPref(backup.language);
     if (backup.bindings) this.prefs.replaceBindings(backup.bindings);

@@ -225,6 +225,25 @@ export const normalizeUrl = (url: string): string => {
 	return u;
 };
 
+/** Forms accept a bare host:port. Reject credentials, query strings and fragments before any request. */
+export function serverAddress(input: string): URL | null {
+	const value = input.trim();
+	if (!value || value.length > 2048 || /[?#\\\s]/.test(value) || value.startsWith("/") || /^https?:\/\/(?:$|\/)/i.test(value)) return null;
+	if (/^[a-z][a-z0-9+.-]*:(\/\/|[^0-9])/i.test(value) && !/^https?:\/\//i.test(value)) return null;
+	try {
+		const url = new URL(normalizeUrl(value));
+		return url.username || url.password || !/^https?:$/.test(url.protocol) ? null : url;
+	} catch {
+		return null;
+	}
+}
+
+/** A token may follow a path edit, but not a host, port or scheme change, even through an invalid intermediate URL. */
+export function sameServerOrigin(previous: string, next: string): boolean {
+	const origin = serverAddress(previous)?.origin;
+	return !!origin && serverAddress(next)?.origin === origin;
+}
+
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;

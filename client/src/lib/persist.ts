@@ -2,10 +2,11 @@
  * Local persistence for the app's own state: every key it keeps in localStorage, and the read/write pair that also
  * mirrors writes to durable storage (so a WebView that clears localStorage gets them back; see durable-storage.ts).
  */
+import { SERVER_LIST } from "./server-backup";
 import { removeDurableSetting, setDurableSetting } from "./durable-storage";
 
 export const K = {
-  servers: "pipaya.servers",
+  servers: SERVER_LIST,
   currentServer: "pipaya.server",
   theme: "pipaya.theme",
   active: "pipaya.active", // per server: pipaya.active.<serverId>

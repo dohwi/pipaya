@@ -205,7 +205,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("서버가 아직 없나요?")).to_be_visible()  # the "how to get a server" help
             page.get_by_role("button", name="주소와 토큰으로 연결").click()
             dialog = page.get_by_role("dialog", name="서버 추가")
-            dialog.get_by_label("서버 주소").fill(api_base)
+            # No real credential is entered until the final, local address is in place.
+            address = dialog.get_by_label("서버 주소")
+            credential = dialog.get_by_label("액세스 토큰")
+            address.fill("https://example.test")
+            credential.fill("fixture")
+            address.fill("https://EXAMPLE.test:443/path")
+            expect(credential).to_have_value("fixture")
+            address.fill("http://192.168.0.1:8787")
+            expect(credential).to_have_value("")
+            expect(dialog.get_by_text("암호화되지 않은 http 주소입니다.", exact=False)).to_be_visible()
+            address.fill(api_base)
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()

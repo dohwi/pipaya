@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from "svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import AcpPermissionSetting from "../settings/AcpPermissionSetting.svelte";
 	import SessionLaunchSetting from "../settings/SessionLaunchSetting.svelte";
@@ -28,7 +29,7 @@
 	import ServerUpdate from "./ServerUpdate.svelte";
 	import LocalServerSettings from "./LocalServerSettings.svelte";
 	import { app, defaultServerUrl } from "../../lib/store.svelte";
-	import { Api, ApiError, describeConnectError, errorText, normalizeUrl, verifyServer } from "../../lib/api";
+	import { Api, ApiError, describeConnectError, errorText, normalizeUrl, sameServerOrigin, serverAddress, verifyServer } from "../../lib/api";
 	import type { WorkdirInfo } from "../../lib/types";
 	import { isPlainHttpOnOpenNetwork } from "../../lib/pairing";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
@@ -73,6 +74,7 @@
 	let error = $state("");
 
 	const close = () => {
+		cancelled = true;
 		if (onclose) return onclose();
 		if (section) {
 			// pinned inside settings: nothing to go back to; "cancel" just restores the saved values
@@ -85,7 +87,18 @@
 		}
 		app.serverForm = null;
 	};
-	const openHttp = $derived(isPlainHttpOnOpenNetwork(normalizeUrl(url)));
+	const openHttp = $derived(isPlainHttpOnOpenNetwork(url));
+	let cancelled = false;
+	onDestroy(() => { cancelled = true; });
+
+	function changeAddress(next: string) {
+		if (token && !sameServerOrigin(url, next)) {
+			token = "";
+			showToken = false;
+		}
+		url = next;
+		error = "";
+	}
 
 	/* ---------- default working directory (saved on the server itself) ---------- */
 	let pickDir = $state(false);
@@ -193,28 +206,34 @@
 
 	async function submit(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		error = "";
 		const baseUrl = normalizeUrl(url);
 		if (!baseUrl) return void ((error = t("서버 주소를 입력하세요.")), refocus(urlEl));
+		if (!serverAddress(url)) return void ((error = t("잘못된 서버 주소")), refocus(urlEl));
 		if (!token.trim()) return void ((error = t("액세스 토큰을 입력하세요.")), refocus(tokenEl));
+		const input = { name, baseUrl, token: token.trim() };
+		cancelled = false;
 		busy = true;
 		try {
-			await verifyServer(baseUrl, token.trim());
+			await verifyServer(baseUrl, input.token);
 		} catch (err) {
+			if (cancelled) return;
 			error = describeConnectError(err, baseUrl);
-			busy = false;
 			const status = err instanceof ApiError ? err.status : 0;
 			refocus(status === 401 || status === 403 || (err instanceof ApiError && err.code === "auth_throttled") ? tokenEl : urlEl);
 			return;
+		} finally {
+			busy = false;
 		}
-		busy = false;
+		if (cancelled) return;
 		if (editing) {
-			app.updateServer(editing.id, { name, baseUrl, token });
+			app.updateServer(editing.id, input);
 			app.toast(t("서버 정보를 저장했습니다"), "ok");
 			if (section) return; // stays on its page; the saved values are what the fields show now
 		} else {
 			const before = app.servers.length;
-			app.addServer({ name, baseUrl, token });
+			app.addServer(input);
 			app.toast(app.servers.length > before ? t("서버를 추가했습니다") : t("이미 등록된 주소라 정보를 갱신했습니다"), "ok");
 		}
 		close();
@@ -292,13 +311,14 @@
 			<div class="body">
 				<div class="set-group fields">
 				<FormField label={`${t("이름")} (${tc("optional", "선택")})`}>
-					<input class="field" bind:value={name} placeholder={t("예: 집 서버")} autocomplete="off" maxlength="40" />
+					<input class="field" bind:value={name} readonly={busy} placeholder={t("예: 집 서버")} autocomplete="off" maxlength="40" />
 				</FormField>
 				<FormField label={t("서버 주소")}>
 					<input
 						class="field mono"
 						bind:this={urlEl}
-						bind:value={url}
+						bind:value={() => url, changeAddress}
+						readonly={busy}
 						placeholder="http://100.x.x.x:8787"
 						inputmode="url"
 						autocapitalize="off"
@@ -313,6 +333,7 @@
 							bind:this={tokenEl}
 							type={showToken ? "text" : "password"}
 							bind:value={token}
+							readonly={busy}
 							placeholder={t("server/data/token 의 내용")}
 							autocapitalize="off"
 							autocomplete="off"
@@ -326,7 +347,7 @@
 
 				{#if openHttp}<Notice tone="warn" raised>{t("암호화되지 않은 http 주소입니다. Tailscale 주소나 https를 권장합니다.")}</Notice>{/if}
 				{#if error}<Notice tone="danger" raised>{error}</Notice>{/if}
-				<p class="hint">{t("토큰은 이 기기에만 저장됩니다.")}</p>
+				<p class="hint">{editing && !sameServerOrigin(saved()?.baseUrl ?? "", url) ? t("서버 주소가 바뀌었습니다. 토큰을 다시 입력하세요.") : t("토큰은 이 기기에만 저장됩니다.")}</p>
 				</div>
 				{#if editing && isOpen}<section class="set-group"><ServerUpdate /></section>{/if}
 				{#if editing?.local}<section class="set-group"><LocalServerSettings /></section>{/if}
