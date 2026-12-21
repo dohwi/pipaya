@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { ExtensionPolicies } from "../src/extensions/policy.ts";
 import { ConnectionKeys } from "../src/connection-keys.ts";
 import { SqliteCredentialStore } from "../src/credential-store.ts";
 import { importFromStable, inspectSeedSource, pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
@@ -97,15 +98,25 @@ describe("seedFromStable", () => {
 
 	test("copying extensions preserves exclusions but never grants replacement rights", () => {
 		const src = openDb(join(stable, "pipaya.db"));
-		setting(src, "extension_execution", { disabled: ["single"], providers: [["tool:read", "single"]] });
+		new ExtensionPolicies(src).write({ disabled: new Set(["single"]), providers: new Map([["tool:read", "single"]]) });
 		src.close();
 		const dst = openDb(join(canary, "pipaya.db"));
 		try {
-			setting(dst, "extension_execution", { disabled: ["existing"], providers: [] });
+			new ExtensionPolicies(dst).write({ disabled: new Set(["existing"]), providers: new Map() });
 			importFromStable({ dataDir: canary, db: dst, sources: stable, mode: "overwrite" });
-			const row = dst.query("SELECT data FROM settings WHERE key = 'extension_execution'").get() as { data: string };
+			const row = dst.query("SELECT data FROM extension_execution WHERE id = 1").get() as { data: string };
 			expect(JSON.parse(row.data)).toEqual({ disabled: ["existing", "single"], providers: [] });
 		} finally { dst.close(); }
+	});
+
+	test("invalid execution data skips extension files, not the rest of an import", () => {
+		const src = openDb(join(stable, "pipaya.db"));
+		src.exec("INSERT INTO extension_execution(id,data) VALUES (1, 'broken')");
+		src.close();
+		const result = run(stable);
+		expect(result?.settings).toBeGreaterThan(0);
+		expect(result?.errors).toContain("Skipped extensions: invalid local execution policy");
+		expect(result?.extensions).toEqual([]);
 	});
 
 	test("extensions come with their settings, minus dependencies, symlinks and their per-server data", () => {

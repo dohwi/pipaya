@@ -446,6 +446,12 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		replacement TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
 	);`,
 	(db) => addColumn(db, "sessions", "token_budget", "INTEGER"),
+	// Local execution grants must never enter the portable settings or extension-owned data stores.
+	`CREATE TABLE IF NOT EXISTS extension_execution (
+		id INTEGER PRIMARY KEY CHECK (id = 1),
+		data TEXT NOT NULL,
+		quarantined TEXT
+	);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

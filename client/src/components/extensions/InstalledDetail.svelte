@@ -127,7 +127,7 @@
 	{#if src.runs}
 		{#each extensions.partChoices(id) as choice (choice.part)}
 			{@const label = t("화면 제공자 · {part}", { part: choice.part })}
-			<SettingRow {label} hint={t("이 기기에서만 적용됩니다. 화면을 제공할 확장을 중지하면 기본 화면이 표시됩니다.")}>
+			<SettingRow {label} hint={t("이 기기에만 적용됩니다. 선택한 확장을 중지하면 기본 화면이 표시됩니다.")}>
 				<Select size="sm" width="160px" {label} value={choice.selected} disabled={tasks.busy[id]}
 					options={[{ value: "", label: t("기본 화면") }, ...choice.candidates.map(value => ({ value, label: value }))]}
 					onchange={(owner) => extensions.choosePart(choice.part, owner)} />
