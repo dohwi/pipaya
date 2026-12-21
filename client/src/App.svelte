@@ -2,7 +2,7 @@
 	import ExtensionMount from "./components/extensions/ExtensionMount.svelte";
 	import { onMount, untrack } from "svelte";
 	import { manageSession } from "./lib/session-window-menu";
-	import { listenForGraph, restoreLayout } from "./lib/graph-window";
+	import { listenForGraph } from "./lib/graph-window";
 	import { observeDraftServers } from "./lib/composer/saved-drafts";
 	import { installFocusRescue } from "./lib/focus-rescue";
 	import { isTouch } from "./lib/format";
@@ -116,7 +116,9 @@
 		const sync = () => {
 			const w = el.clientWidth;
 			const next = w > 0 && w <= 720;
-			if (next !== narrowMain) narrowMain = next;
+			// Reading narrowMain here would subscribe the effect to its own measurement and
+			// recreate the observer during delivery at every breakpoint crossing.
+			narrowMain = next;
 		};
 		sync();
 		if (typeof ResizeObserver !== "function") return;
@@ -137,12 +139,6 @@
 	});
 
 	$effect(() => { observeDraftServers(app.servers); });
-	const restoreWindows = restoreLayout((server, session) => !!app.links[server]?.loaded && app.links[server]?.sessionById.has(session) === true);
-	$effect(() => { if (app.servers.length) restoreWindows(); });
-	onMount(() => {
-		document.addEventListener("visibilitychange", restoreWindows);
-		return () => document.removeEventListener("visibilitychange", restoreWindows);
-	});
 	onMount(() => listenForGraph((server, session, action) => {
 		if (!server || !session || !app.links[server]?.loaded) return false;
 		if (action === "settings" || action === "close") return manageSession(server, session, action);

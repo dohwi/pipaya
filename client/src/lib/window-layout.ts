@@ -1,5 +1,3 @@
-import { isDesktopTauri } from "./tauri";
-
 type Bounds = { x: number; y: number; width: number; height: number };
 const storageKey = (id: string) => `pipaya.window.bounds.${id}`;
 export function bounds(id: string): Bounds | null {
@@ -26,24 +24,4 @@ export function rememberBounds(id: string) {
 	const interval = setInterval(save, 1200);
 	window.addEventListener("pagehide", save);
 	return () => { clearInterval(interval); window.removeEventListener("pagehide", save); };
-}
-
-// Only native windows can be reopened without a fresh user gesture. The main window
-// retains the last open set on quit; explicit child closes remove their entry.
-const layoutKey = "pipaya.window.layout";
-export function changeLayout(id: string, open: boolean) {
-	if (!isDesktopTauri()) return;
-	try {
-		const current = new Set(previousLayout());
-		if (open) current.add(id); else current.delete(id);
-		localStorage.setItem(layoutKey, JSON.stringify([...current].slice(-16)));
-	} catch { /* Best effort. */ }
-}
-export function previousLayout(): string[] {
-	if (!isDesktopTauri()) return [];
-	try {
-		const value = JSON.parse(localStorage.getItem(layoutKey) ?? "[]");
-		if (Array.isArray(value)) return value.filter(id => typeof id === "string").slice(-16);
-	} catch { /* Ignore invalid settings. */ }
-	return [];
 }

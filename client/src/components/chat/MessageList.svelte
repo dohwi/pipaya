@@ -472,6 +472,7 @@
 							{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
 								<FollowUpSuggestions
 									suggestions={chat.suggestions}
+									active={pane.focused && !held && pane.id === chat.id && !app.graphOpen && !app.prefs.recordingKey}
 									disabled={app.isSending(pane.id)}
 									onpick={(text, fillOnly) => {
 										if (fillOnly) {

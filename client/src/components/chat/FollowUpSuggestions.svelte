@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { followUpKey } from "../../lib/composer/input-keys";
+	import { hasBackLayer, topLayer } from "../../lib/dialog";
+	import { OVERLAY_SELECTOR } from "../../lib/keys";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import { t } from "../../lib/i18n";
@@ -9,23 +12,41 @@
 	 */
 	let {
 		suggestions,
+		active,
 		disabled = false,
 		onpick,
 	}: {
 		suggestions: string[];
+		active: boolean;
 		disabled?: boolean;
 		onpick: (text: string, fillOnly: boolean) => void;
 	} = $props();
+
+	function onKeyDown(e: KeyboardEvent) {
+		if (!active || disabled) return;
+		const pick = followUpKey(e, suggestions.length);
+		// The command and mention pickers are listboxes, not dialogs or context menus.
+		if (!pick || hasBackLayer() || topLayer() || document.querySelector(`${OVERLAY_SELECTOR}, [role=listbox]`)) return;
+		const target = e.target;
+		if (target instanceof HTMLElement && !target.closest("[data-composer]")) {
+			if (target.isContentEditable || target.closest("input, textarea, select, [role=textbox], [data-terminal]")) return;
+		}
+		e.preventDefault();
+		onpick(suggestions[pick.index]!, pick.fillOnly);
+	}
 </script>
+
+<svelte:window onkeydown={onKeyDown} />
 
 {#if suggestions.length > 0}
 	<div class="followups" role="group" aria-label={t("추천 후속 질문")}>
-		{#each suggestions as text (text)}
+		{#each suggestions as text, i (text)}
 			<Button
 				size="sm"
 				class="followup-btn tap"
 				{disabled}
-				title={t("클릭해 바로 보내기 · Shift+클릭으로 입력창에 채우기")}
+				aria-keyshortcuts={active ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
+				title={`${t("클릭해 바로 보내기 · Shift+클릭으로 입력창에 채우기")}${active ? ` (Ctrl+${i + 1} / Ctrl+Shift+${i + 1})` : ""}`}
 				onclick={(e) => onpick(text, e.shiftKey)}
 			>
 				<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>

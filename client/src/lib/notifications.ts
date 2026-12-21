@@ -128,6 +128,7 @@ export class NotificationClient {
   private visible: () => string[] = () => [];
   private active: () => string | null = () => null;
   private timer?: ReturnType<typeof setTimeout>;
+  private pageHidden = false;
   private registration?: PushRegistration | null;
   private seen = new Set<string>();
 
@@ -152,12 +153,40 @@ export class NotificationClient {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => { void this.heartbeat(); schedule(); }, attended() ? 10_000 : 30_000);
     };
-    const update = () => { void this.heartbeat(); schedule(); };
+    // WebKit fires pagehide before visibilitychange, while the old page may still have focus.
+    // Finish one unfocused report on navigation, then restart the timer on a back/forward restore.
+    this.pageHidden = false;
+    const update = () => {
+      if (this.pageHidden) return;
+      void this.heartbeat();
+      schedule();
+    };
+    const hide = () => {
+      if (this.pageHidden) return;
+      this.pageHidden = true;
+      clearTimeout(this.timer);
+      void this.heartbeat();
+    };
+    const show = () => {
+      if (!this.pageHidden) return;
+      this.pageHidden = false;
+      update();
+    };
     const previewChanged = (e: StorageEvent) => { if (e.key === PREVIEWS || e.key === null) update(); };
     window.addEventListener("storage", previewChanged);
     this.cleanup.push(() => window.removeEventListener("storage", previewChanged));
-    window.addEventListener("focus", update); window.addEventListener("blur", update); window.addEventListener("pagehide", update); document.addEventListener("visibilitychange", update);
-    this.cleanup.push(() => { window.removeEventListener("focus", update); window.removeEventListener("blur", update); window.removeEventListener("pagehide", update); document.removeEventListener("visibilitychange", update); });
+    window.addEventListener("focus", update);
+    window.addEventListener("blur", update);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", show);
+    document.addEventListener("visibilitychange", update);
+    this.cleanup.push(() => {
+      window.removeEventListener("focus", update);
+      window.removeEventListener("blur", update);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", show);
+      document.removeEventListener("visibilitychange", update);
+    });
     schedule();
     if (isTauri() && isWindows()) void import("@tauri-apps/api/event").then(async ev => {
       const off = await ev.listen<string>("pipaya://open-session", e => { if (e.payload) this.openSession(e.payload); });
@@ -244,23 +273,26 @@ export class NotificationClient {
   }
   private previewSupport = new WeakMap<Api, boolean>();
   private async reportTo(api: Api, presence: Parameters<Api["notificationPresence"]>[1], previews: boolean | undefined) {
+    // An ordinary fetch can be cancelled as the document is unloaded. Keep the same authenticated
+    // request and preview negotiation; only these small final reports need to outlive the page.
+    const send = (body: typeof presence) => api.notificationPresence(this.id, body, this.pageHidden);
     // The original endpoint rejects unknown fields. Leave untouched defaults wire-compatible.
-    if (previews === undefined) { await api.notificationPresence(this.id, presence); return; }
+    if (previews === undefined) { await send(presence); return; }
     try {
       // Do not offer a token to a server that might silently ignore the privacy setting.
       const probe = !previews && presence.push && !this.previewSupport.get(api);
-      const ack = await api.notificationPresence(this.id, { ...presence, previews, ...(probe ? { push: null } : {}) });
+      const ack = await send({ ...presence, previews, ...(probe ? { push: null } : {}) });
       if (ack?.previews === previews || previews) {
         this.previewSupport.set(api, ack?.previews === previews);
         if (!probe) return;
-        const registered = await api.notificationPresence(this.id, { ...presence, previews });
+        const registered = await send({ ...presence, previews });
         if (registered?.previews === false) return;
       }
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 400)) throw e;
     }
     // A legacy server cannot redact a background push. Unregister instead, but keep local delivery.
-    await api.notificationPresence(this.id, previews ? presence : { ...presence, push: null });
+    await send(previews ? presence : { ...presence, push: null });
     this.previewSupport.set(api, false);
   }
   private async report() {
@@ -271,7 +303,7 @@ export class NotificationClient {
       // Everything that has to wait comes first: what is reported is what is true at the moment of sending.
       const enabled = this.enabled && await this.permission() === "granted";
       const identity = await this.identity();
-      const focused = attended(), visible = this.visible().slice(0, 20), active = this.active();
+      const focused = !this.pageHidden && attended(), visible = this.visible().slice(0, 20), active = this.active();
       // Looking at a session reads it: its notification in this phone's shade goes away (other devices are told by the server).
       if (focused && open) void this.native?.clear?.(visible).catch(() => {});
       const base = { platform: notificationPlatform(), enabled, lang: getLang(), ...identity, ...(this.registration === undefined ? {} : { push: this.registration }) };

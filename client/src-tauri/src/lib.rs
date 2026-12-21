@@ -98,7 +98,7 @@ mod local_server {
     #[derive(Default)]
     pub struct State {
         // A login launch can race the webview's normal local_server request.
-        lifecycle: Mutex<()>,
+        lifecycle: Mutex<Lifecycle>,
         child: Mutex<Option<Child>>,
         info: Mutex<Option<Info>>,
     }
@@ -211,9 +211,52 @@ mod local_server {
         Err(format!("cannot bind local address: {host}"))
     }
 
+    #[derive(Default)]
+    struct Lifecycle {
+        exiting: bool,
+    }
+
+    impl State {
+        fn begin_start(&self) -> Result<MutexGuard<'_, Lifecycle>, String> {
+            let guard = lock(&self.lifecycle);
+            if guard.exiting {
+                return Err("app is exiting".into());
+            }
+            Ok(guard)
+        }
+    }
+
+    // The Windows updater calls cleanup_before_exit (drops app resources) then
+    // process::exit, bypassing RunEvent::Exit. Release the exe before NSIS starts.
+    #[cfg(windows)]
+    pub struct StopOnExit(pub Arc<State>);
+
+    #[cfg(windows)]
+    impl tauri::Resource for StopOnExit {}
+
+    #[cfg(windows)]
+    impl Drop for StopOnExit {
+        fn drop(&mut self) {
+            stop(&self.0);
+        }
+    }
+
     pub fn stop(state: &State) {
-        let _guard = lock(&state.lifecycle);
+        let mut guard = lock(&state.lifecycle);
+        guard.exiting = true;
         stop_child(state);
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn updater_cleanup_blocks_late_server_requests() {
+        let state = Arc::new(State::default());
+        let mut resources = tauri::ResourceTable::default();
+        resources.add(StopOnExit(state.clone()));
+        assert!(state.begin_start().is_ok());
+        drop(resources);
+        assert!(state.begin_start().is_err());
+        stop(&state); // Normal exit may run the same cleanup again.
     }
 
     fn stop_child(state: &State) {
@@ -335,12 +378,12 @@ mod local_server {
             return Err(format!("invalid address: {host}"));
         }
         let file = bind_file(&app)?;
-        let previous = std::fs::read_to_string(&file).ok();
         let next = serde_json::to_string(&Bind { host, port }).map_err(|e| e.to_string())?;
-        write_bind(&file, Some(&next))?;
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _guard = lock(&st.lifecycle);
+            let _guard = st.begin_start()?;
+            let previous = std::fs::read_to_string(&file).ok();
+            write_bind(&file, Some(&next))?;
             stop_child(&st);
             match start(&app, &st) {
                 Ok(i) => Ok(i),
@@ -361,7 +404,7 @@ mod local_server {
     pub async fn local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _guard = lock(&st.lifecycle);
+            let _guard = st.begin_start()?;
             start(&app, &st)
         })
         .await
@@ -373,7 +416,7 @@ mod local_server {
     pub async fn restart_local_server(app: tauri::AppHandle, state: tauri::State<'_, Arc<State>>) -> Result<Info, String> {
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
-            let _guard = lock(&st.lifecycle);
+            let _guard = st.begin_start()?;
             stop_child(&st);
             start(&app, &st)
         })
@@ -830,7 +873,10 @@ pub fn run() {
             #[cfg(desktop)]
             {
                 use tauri::Manager;
-                app.manage(std::sync::Arc::new(local_server::State::default()));
+                let server = std::sync::Arc::new(local_server::State::default());
+                #[cfg(windows)]
+                app.resources_table().add(local_server::StopOnExit(server.clone()));
+                app.manage(server);
                 app.manage(std::sync::Arc::new(file_clipboard::State::default()));
                 app.manage(std::sync::Arc::new(media_duck::State::default()));
                 file_clipboard::sweep_cache(app.handle());

@@ -38,7 +38,7 @@
 			</div>
 			{#if when || row.amount}
 				<div class="sub">
-					<span class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>
+					{#if when}<span class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>{/if}
 					{#if row.amount}<span class="amount" title={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
 				</div>
 			{/if}
@@ -49,6 +49,7 @@
 <style>
 	/* Share label and percentage columns across all windows and pools in an account. */
 	.lrows {
+		container-type: inline-size;
 		display: grid;
 		grid-template-columns: fit-content(50%) minmax(0, 1fr) 40px;
 		column-gap: 12px;
@@ -130,11 +131,12 @@
 	[data-tone="danger"] {
 		color: var(--danger);
 	}
-	/* under the bar: when it resets on the left, a budget's spend on the right, ending on the percent's right edge */
+	/* Keep spend beside the reset when it fits, flush left when it wraps or stands alone. */
 	.sub {
 		grid-column: 2 / -1;
 		display: flex;
-		gap: 8px;
+		flex-wrap: wrap;
+		column-gap: 8px;
 		min-width: 0;
 		font-size: var(--fs-2xs);
 		line-height: 16px;
@@ -143,13 +145,12 @@
 	.reset {
 		flex: 1 1 auto;
 		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
 	}
 	.amount {
 		flex: none;
-		white-space: nowrap;
+		max-width: 100%;
+		overflow-wrap: anywhere;
 		font-variant-numeric: tabular-nums;
 	}
 	/* switched off: the text in the faint grey and the bars a pale wash of what they were, lighter than any live bar, so
@@ -184,24 +185,46 @@
 		grid-column: 2;
 		margin-right: 4px;
 		align-items: center;
-		flex-wrap: wrap;
-		row-gap: 0;
-	}
-	.wide .reset {
-		white-space: normal;
-	}
-	.wide .amount {
-		max-width: 100%;
-		white-space: normal;
-		overflow-wrap: anywhere;
-		margin-left: auto;
 	}
 	.wide .value {
-		grid-area: 1 / 3;
+		grid-area: 1 / -3;
 	}
 	.ring {
-		grid-area: 1 / 4;
+		grid-area: 1 / -2;
 		width: 20px;
 		height: 20px;
+	}
+	/* In paired cards, stack both budget rows alike even if the shorter amount would fit beside its reset. */
+	@container (max-width: 360px) {
+		.wide .sub {
+			display: grid;
+		}
+	}
+	/* Below 260px the popover can no longer fit both monthly budgets inline. Give details the full row. */
+	@container (width < 260px) {
+		.row {
+			grid-template-columns: minmax(48px, 1fr) minmax(24px, 1fr) 36px;
+			column-gap: 4px;
+		}
+		.wide .row {
+			grid-template-columns: minmax(0, 1fr) auto 16px;
+		}
+		.ring {
+			width: 16px;
+			height: 16px;
+		}
+		.lrows .label {
+			min-width: 0;
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
+		.wide .sub {
+			grid-row: 2;
+			margin-right: 0;
+		}
+		.lrows .sub {
+			display: grid;
+			grid-column: 1 / -1;
+		}
 	}
 </style>

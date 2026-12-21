@@ -207,7 +207,6 @@ async function windows() {
 	define("$state", (value: unknown) => value);
 	define("matchMedia", (q: string) => ({ matches: phone && q.includes("600px"), addEventListener() {} }));
 	const { routeWindow, graphFragment, inWindow, watchWindows } = await import("../src/lib/session-windows.svelte");
-	const { previousLayout } = await import("../src/lib/window-layout");
 	const { registerDraftWriter } = await import("../src/lib/composer/draft-flush");
 	let canFlush = false;
 	registerDraftWriter(() => JSON.stringify(["a", "s"]), async () => { flushes++; await tick(); return canFlush; });
@@ -229,7 +228,6 @@ async function windows() {
 	assert(!await routeWindow("open", route));
 	assert.equal(opened.length + ipc.length, 0);
 	assert(!inWindow("a", "s"));
-	assert.equal(previousLayout().length, 0);
 	canFlush = true;
 	assert(await routeWindow("open", route));
 	assert.equal(flushes, 2);
@@ -250,12 +248,12 @@ async function windows() {
 		fail = true;
 		assert(!await routeWindow("dock", route));
 		assert(inWindow("a", "s"));
-		assert.equal(previousLayout().length, 1);
+		// A failed dock leaves the window live, but must not schedule it for the next launch.
+		assert.equal(storage.getItem("pipaya.window.layout"), null);
 		fail = false;
 		assert(await routeWindow("dock", route));
 		assert.deepEqual(ipc, ["open", "dock", "dock"]);
 		assert(!inWindow("a", "s")); // no pagehide / gone was sent
-		assert.equal(previousLayout().length, 0);
 		remote.postMessage({ owner, action: "ready", route: other });
 		remote.postMessage({ owner, action: "dock", route: other, requestId: "child" });
 		for (let i = 0; !ack && i < 50; i++) await tick();

@@ -1,11 +1,24 @@
 import { createAssistantMessageEventStream, type Api, type AssistantMessage, type AssistantMessageEvent, type AssistantMessageEventStream, type Context, type Model, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { accumulateUsage } from "./compaction.ts";
-import { currentMedia, mediaBytes, mediaCapabilities, type MediaRef, usesResponsesForMedia } from "./media-input.ts";
+import { currentMedia, isCliProxy, mediaBytes, mediaCapabilities, type MediaRef, usesResponsesForMedia } from "./media-input.ts";
 import { videoMetadata, videoSegment } from "./video-decoder.ts";
 
 type Item = Record<string, unknown>;
 const object = (value: unknown): value is Item => !!value && typeof value === "object" && !Array.isArray(value);
-const isCall = (item: Item) => item.type === "video_read_call" || item.type === "video_metadata_call";
+// CLIProxy's Codex upstream rejects the native video_read tool (CLIProxyAPI#9161).
+// Keep the same local decoder and per-run limits, but negotiate intervals via a private function.
+const readTool = {
+	type: "function", name: "pipaya_read_video", strict: false,
+	description: "Inspect an attached video. Request up to 120 seconds, at most 180 frames. Samples follow the function result. Use audio only if has_audio is true.",
+	parameters: {
+		type: "object", additionalProperties: false, required: ["video_id", "start_seconds", "end_seconds", "modalities"],
+		properties: {
+			video_id: { type: "string" }, start_seconds: { type: "number" }, end_seconds: { type: "number" },
+			modalities: { type: "array", items: { type: "string", enum: ["frames", "audio"] } },
+			fps: { type: "number", description: "Frames per second, default 1" },
+		},
+	},
+};
 const MAX_CALLS = 16;
 const MAX_REPLAY_BYTES = 32 * 1024 * 1024;
 
@@ -49,9 +62,10 @@ class MediaRequest {
 	private seen = new Set<string>();
 	private readonly videos = new Map<string, MediaRef>();
 	private output: Item[] = [];
+	private readonly videoParts = new Map<string, Item>();
 	private readonly audio = new Map<string, string>();
 
-	constructor(private budget: VideoBudget, private groups: MediaRef[][], private cwd: string, private signal?: AbortSignal) {
+	constructor(private budget: VideoBudget, private groups: MediaRef[][], private cwd: string, private bridge: boolean, private signal?: AbortSignal) {
 		for (const ref of groups.flat()) if (ref.kind === "video") this.videos.set(ref.id, ref);
 	}
 
@@ -75,15 +89,22 @@ class MediaRequest {
 					}
 					content.push({ type: "input_audio", audio_url: this.audio.get(ref.id) });
 				} else {
-					if (!this.replay.length) await this.budget.inspect(ref, await mediaBytes(this.cwd, ref, this.signal), this.signal);
-					content.push({ type: "input_video_reference", execution: "client", video_id: ref.id });
+					if (!this.videoParts.has(ref.id)) {
+						const meta = await this.budget.inspect(ref, await mediaBytes(this.cwd, ref, this.signal), this.signal);
+						this.videoParts.set(ref.id, this.bridge
+							? { type: "input_text", text: `Use ${readTool.name} to inspect ${JSON.stringify({ video_id: ref.id, ...meta })}` }
+							: { type: "input_video_reference", execution: "client", video_id: ref.id });
+					}
+					content.push(this.videoParts.get(ref.id));
 				}
 			}
 			input[input.indexOf(user)] = { ...user, content };
 		}
 		const body = { ...payload, input: input.concat(this.replay), store: false };
 		if (!this.videos.size) return body;
-		return { ...body, parallel_tool_calls: false, tools: [...(Array.isArray(payload.tools) ? payload.tools : []), { type: "video_read", execution: "client" }] };
+		const tools = Array.isArray(payload.tools) ? payload.tools : [];
+		if (this.bridge && tools.some(t => t.name === readTool.name)) throw new Error("Video tool name conflict");
+		return { ...body, parallel_tool_calls: false, tools: [...tools, this.bridge ? readTool : { type: "video_read", execution: "client" }] };
 	}
 
 	observe(event: unknown) {
@@ -94,36 +115,62 @@ class MediaRequest {
 			this.output = event.response.output.filter(object);
 		}
 	}
-	get needsRead() { return this.output.some(isCall); }
+	private isRead = (item: Item) => this.bridge ? item.type === "function_call" && item.name === readTool.name
+		: item.type === "video_read_call" || item.type === "video_metadata_call";
+	get needsRead() { return this.output.some(this.isRead); }
 
 	async answer() {
-		if (this.output.some(item => item.type === "function_call" || item.type === "custom_tool_call")) throw new Error("Unsupported mixed video and function calls");
+		if (this.output.some(item => (item.type === "function_call" && !this.isRead(item)) || item.type === "custom_tool_call")) throw new Error("Unsupported mixed video and function calls");
 		this.replay.push(...this.output);
-		for (const item of this.output.filter(isCall)) {
+		const samples: Item[] = [];
+		for (const item of this.output.filter(this.isRead)) {
 			this.signal?.throwIfAborted();
-			const { call_id, video_id } = item;
-			if (typeof call_id !== "string" || !call_id || this.seen.has(call_id) || item.execution !== "client" || item.file_id != null) {
+			const { call_id } = item;
+			if (typeof call_id !== "string" || !call_id || this.seen.has(call_id) || (!this.bridge && item.execution !== "client") || item.file_id != null) {
 				throw new Error("Invalid or excessive video calls. Try a shorter clip.");
 			}
 			this.budget.reserve();
 			this.seen.add(call_id);
+			let args: unknown = item;
+			if (this.bridge) {
+				try { args = JSON.parse(String(item.arguments)); }
+				catch { throw new Error("Invalid video arguments"); }
+			}
+			if (!object(args)) throw new Error("Invalid video arguments");
+			const { video_id } = args;
 			const ref = typeof video_id === "string" ? this.videos.get(video_id) : undefined;
-			const read = item.type === "video_read_call";
-			let output: unknown = "Unknown video_id. Use an attached video reference.";
+			const read = this.bridge || item.type === "video_read_call";
+			let output: string | Awaited<ReturnType<typeof videoMetadata | typeof videoSegment>> = "Unknown video_id. Use an attached video reference.";
 			if (ref) {
 				const bytes = await mediaBytes(this.cwd, ref, this.signal);
 				try {
-					output = read ? await videoSegment(bytes, item, this.signal, this.budget.dataDir) : await this.budget.inspect(ref, bytes, this.signal);
+					if (this.bridge) {
+						const meta = await this.budget.inspect(ref, bytes, this.signal);
+						const scale = Math.min(1, 1024 / Math.max(meta.width, meta.height));
+						const size = { width: Math.max(1, Math.round(meta.width * scale)), height: Math.max(1, Math.round(meta.height * scale)) };
+						const segment = await videoSegment(bytes, { ...args, frames: { fps: args.fps ?? 1, size } }, this.signal, this.budget.dataDir);
+						samples.push({ type: "input_text", text: `Video #file${ref.n} samples:` });
+						for (const frame of segment.frames ?? []) {
+							samples.push({ type: "input_text", text: `${frame.timestamp_seconds}s:` }, { type: "input_image", image_url: frame.image_url });
+						}
+						if (segment.audio) samples.push({ type: "input_text", text: `Audio from ${segment.audio.start_seconds}s:` }, { type: "input_audio", audio_url: segment.audio.audio_url });
+						output = segment;
+					} else output = read ? await videoSegment(bytes, item, this.signal, this.budget.dataDir) : await this.budget.inspect(ref, bytes, this.signal);
 				} catch (error) {
 					this.signal?.throwIfAborted();
 					output = error instanceof Error ? error.message : "Unable to read video.";
 				}
 				this.budget.charge(Buffer.byteLength(JSON.stringify(output)));
 			}
+			if (this.bridge) {
+				this.replay.push({ type: "function_call_output", call_id, output: typeof output === "string" ? output : "Requested video samples follow." });
+				continue;
+			}
 			// Unlike video_read_call_output, client metadata replies cannot carry a diagnostic string.
 			if (!read && typeof output === "string") throw new Error(`Invalid video metadata: ${output}`);
 			this.replay.push({ type: `${item.type}_output`, call_id, execution: "client", ...(read ? { status: "completed" } : {}), output });
 		}
+		if (samples.length) this.replay.push({ role: "user", content: samples });
 	}
 }
 
@@ -135,7 +182,7 @@ export async function streamWithMedia(budget: VideoBudget | undefined, model: Mo
 	const groups = mediaCapabilities(model).audioInput ? currentMedia(ctx, model, cwd) : [];
 	if (!groups.length) return dispatch(model, opts, false);
 	const target = usesResponsesForMedia(model) ? { ...model, api: "openai-responses", compat: undefined } : model;
-	const request = new MediaRequest(budget ?? new VideoBudget(), groups, cwd, opts.signal);
+	const request = new MediaRequest(budget ?? new VideoBudget(), groups, cwd, isCliProxy(model.provider), opts.signal);
 	const options: SimpleStreamOptions = {
 		...opts, transport: "sse",
 		onPayload: async (payload, m) => request.inject((await opts.onPayload?.(payload, m)) ?? payload),

@@ -146,3 +146,15 @@ export function menuAria(open: boolean, listId: string, optionId: (i: number) =>
 	if (!open) return {};
 	return { role: "combobox", "aria-autocomplete": "list", "aria-controls": listId, "aria-expanded": "true", ...(count ? { "aria-activedescendant": optionId(index) } : {}) };
 }
+
+/** Ctrl+number sends a follow-up; Shift mirrors Shift+click (fill only). */
+export function followUpKey(
+	e: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "defaultPrevented" | "repeat" | "isComposing" | "key" | "keyCode">,
+	count: number,
+) {
+	if (!e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return null;
+	// Shift changes the top-row character, but with Num Lock off a keypad key is navigation (e.g. Ctrl+End).
+	const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
+	if (!digit || Number(digit) > count || (e.code.startsWith("Numpad") && e.key !== digit)) return null;
+	return { index: Number(digit) - 1, fillOnly: e.shiftKey };
+}

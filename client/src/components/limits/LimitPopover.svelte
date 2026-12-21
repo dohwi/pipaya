@@ -55,20 +55,23 @@
 	const subText = $derived([account && !mark ? name : "", source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(" · "));
 
 	let el = $state<HTMLElement | null>(null);
-	let pos = $state<{ left: number; top: number; max: number; above: boolean }>({ left: -9999, top: 0, max: 400, above: false });
+	let pos = $state({ left: -9999, offset: 0, max: 400, above: false });
 	$effect(() => {
 		if (!el) return;
 		void tile; // re-place when the content changes
-		const vw = window.innerWidth;
-		const vh = window.innerHeight;
-		const below = vh - anchor.bottom - GAP - MARGIN;
-		const above = anchor.top - GAP - MARGIN;
-		const h = el.scrollHeight;
-		const up = below < h && above > below;
-		const max = Math.max(120, Math.floor(up ? above : below));
-		const left = Math.max(MARGIN, Math.min(anchor.left + anchor.width / 2 - WIDTH / 2, vw - WIDTH - MARGIN));
-		const top = up ? Math.max(MARGIN, anchor.top - GAP - Math.min(h, max)) : anchor.bottom + GAP;
-		pos = { left: Math.round(left), top: Math.round(top), max, above: up };
+		// The meter's DOMRect and viewport include CSS zoom, unlike fixed offsets and scrollHeight.
+		const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+		const vw = window.innerWidth / zoom;
+		const vh = window.innerHeight / zoom;
+		const below = (window.innerHeight - anchor.bottom) / zoom - GAP - MARGIN;
+		const above = anchor.top / zoom - GAP - MARGIN;
+		const up = below < el.scrollHeight && above > below;
+		const space = up ? above : below;
+		const max = Math.max(120, Math.floor(space));
+		const left = Math.max(MARGIN, Math.min((anchor.left + anchor.width / 2) / zoom - WIDTH / 2, vw - WIDTH - MARGIN));
+		// Pin the near edge so wrapping or loading a font cannot move it away from the meter.
+		const offset = vh - MARGIN - Math.max(space, max);
+		pos = { left: Math.round(left), offset: Math.round(offset), max, above: up };
 	});
 	const status = (s: string) => (s === "auth" ? t("로그인 필요") : s === "error" ? t("잔량 조회 실패") : t("잔량 정보 없음"));
 </script>
@@ -82,7 +85,8 @@
 	tabindex="-1"
 	aria-label={[t("{name} 잔량", { name: tile.label }), account?.name, source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(", ")}
 	style:left="{pos.left}px"
-	style:top="{pos.top}px"
+	style:top={pos.above ? undefined : `${pos.offset}px`}
+	style:bottom={pos.above ? `${pos.offset}px` : undefined}
 	style:max-height="{pos.max}px"
 	in:surfaceIn={{ y: pos.above ? 4 : -4 }}
 	out:surfaceOut={{ y: pos.above ? 4 : -4 }}

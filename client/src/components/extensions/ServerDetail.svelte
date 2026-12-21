@@ -27,6 +27,7 @@
 	 */
 	let {
 		ext,
+		draftKey,
 		onconfigure,
 		settings,
 		configuredSecrets,
@@ -54,6 +55,7 @@
 		oncancelremove: () => void;
 		onremove: (keepSettings: boolean) => void;
 		ext: ServerExt;
+		draftKey: string;
 		onconfigure?: (change: ExtensionExecutionChange) => void;
 		/** The server this extension runs on (the one picked in settings); the open one when unset */
 		serverId?: string | null;
@@ -152,7 +154,7 @@
 {#snippet settingsSection()}
 	<ExtensionPart part="extension.settings" {owners} props={pageProps}>
 		{#if form.fields}
-			<SettingsForm id={ext.settingsId} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
+			<SettingsForm id={ext.settingsId} {draftKey} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
 		{:else if form.problem}
 			<Notice tone="warn" size="sm" raised role="status">{form.problem}</Notice>
 		{:else}

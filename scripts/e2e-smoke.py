@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Screen smoke test: opens the built client in a real browser and walks the main flows once.
 
-Usage: python3 scripts/e2e-smoke.py [--build] [--headed] [--out DIR]
+Usage: python3 scripts/e2e-smoke.py [--build] [--headed] [--out DIR] [--webkit-lifecycle]
+For the focused WebKit checks, run `playwright install webkit` first.
 Needs: bun, client/node_modules + server/node_modules (bun install), `pip install playwright` + `playwright install chromium`.
 Needs client/dist (cd client && bun run build), or pass --build.
 
@@ -90,6 +91,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", action="store_true", help="build client/dist first")
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--webkit-lifecycle", action="store_true", help="only connect, reload and resize in WebKit")
     ap.add_argument("--out", default=os.environ.get("E2E_OUT") or str(ROOT / "tmp/e2e"), help="failure screenshots and console log")
     a = ap.parse_args()
     out = pathlib.Path(a.out).resolve()
@@ -173,7 +175,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         return s.replace(token, "***")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"])
+        browser = (p.webkit.launch(headless=not a.headed) if a.webkit_lifecycle else
+                   p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"]))
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
@@ -223,6 +226,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
+
+        def reload_and_resize():
+            # WebKit can fire pagehide before visibilitychange. The last presence PUT must survive navigation.
+            def presence(response):
+                request = response.request
+                return (request.method == "PUT" and "/notifications/devices/" in response.url
+                        and request.post_data_json.get("focused") is False)
+
+            with page.expect_response(presence) as report:
+                page.reload()
+            assert report.value.ok, report.value.status
+            expect(composer()).to_be_visible()
+            # Cross the <main> width threshold both ways. Re-subscribing the observer during delivery
+            # can leave a ResizeObserver loop error even when the final layout looks right.
+            for width, height in [(820, 1180), (390, 844), (820, 1180), (1280, 800)]:
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_function("""w => {
+                    const main = document.querySelector('main');
+                    return innerWidth === w && main?.clientWidth > 0 &&
+                        main.classList.contains('narrow-main') === (main.clientWidth <= 720);
+                }""", arg=width)
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            check_centered_input()
 
         def check_centered_input():
             pane = page.locator('.pane.centered')
@@ -1453,8 +1480,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             quota_calls = []
             def quota_fixture(route):
                 quota_calls.append(1)
-                route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
-                    {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}]}]})
+                now = int(time.time() * 1000)
+                reset = now + 15000 * 60_000
+                route.fulfill(json={"quotas": [
+                    {"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
+                        {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":now+37*60_000}]},
+                    {"agent":"mistral", "profileId":"budget", "status":"ok", "windows":[
+                        {"label":"Monthly", "usedPercent":5, "windowMinutes":43200, "resetsAt":reset, "amount":{"used":7.19,"limit":150,"currency":"USD"}},
+                        {"label":"Monthly · API", "usedPercent":4, "windowMinutes":43200, "resetsAt":reset, "amount":{"used":0.56,"limit":14.99,"currency":"USD"}}]},
+                ]})
             page.route("**/acp/usage*", quota_fixture)
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
@@ -1465,6 +1499,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # used up: the card is switched off (greyed), and says so to a screen reader
             expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
             expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
+            # Paired cards: both spend lines start directly under their reset, regardless of amount length.
+            budget = limits_sheet.locator('[data-tile="mistral"] .sub')
+            expect(budget.locator('.amount')).to_have_count(2)
+            assert budget.evaluate_all('''rows => rows.every(row => {
+                const reset = row.querySelector('.reset').getBoundingClientRect();
+                const amount = row.querySelector('.amount').getBoundingClientRect();
+                return amount.top >= reset.bottom - 0.5 && Math.abs(amount.left - reset.left) < 0.5;
+            })'''), "budget amounts did not align under their resets"
             assert quota_calls, "the sheet never read the limits"
             limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
             expect(limits_sheet).to_have_count(0)
@@ -1596,12 +1638,51 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
             page.unroute_all(behavior="wait")
 
+        def follow_up_shortcuts():
+            # Echo the embedded JSON through the helper too, so these are real, session-scoped suggestions.
+            api.call("PUT", "/system-model", {"model": {"provider": "echo", "model": "echo-model"},
+                "tasks": {"followUpSuggestions": True, "sessionTitle": False, "sessionPurpose": False, "sessionName": False}})
+            choices = ["Run tests", "Show changes", "Explain next steps"]
+            def seed(title):
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": title})["id"]
+                api.call("POST", f"/sessions/{sid}/messages", {"text": json.dumps({"suggestions": choices}), "mode": "prompt"})
+                return sid
+            left, right = seed("First replies"), seed("Second replies")
+            api.call("POST", "/groups", {"name": "Replies", "layout": {"type": "split", "dir": "row", "ratio": 0.5,
+                "a": {"type": "pane", "sessionId": left}, "b": {"type": "pane", "sessionId": right}}})
+            page.get_by_role("navigation", name="Replies 그룹의 대화").get_by_role("button", name=re.compile("First replies$")).click()
+            first, second = [page.locator(f'[data-pane="{sid}"]') for sid in (left, right)]
+            for pane in (first, second):
+                expect(pane.locator(".followup-btn")).to_have_text(choices)
+            editor = first.locator("[data-composer]")
+            editor.fill("/")
+            expect(first.get_by_role("listbox")).to_be_visible()
+            page.keyboard.press("Control+1")
+            editor.fill("draft")
+            expect(first.get_by_role("listbox")).to_have_count(0)
+            page.keyboard.press("Control+Shift+3")
+            expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            second.locator("[data-composer]").click()
+            expect(second.locator(".followup-btn").nth(1)).to_have_attribute("aria-keyshortcuts", "Control+2 Control+Shift+2")
+            page.keyboard.press("Control+2")
+            expect(second.get_by_text("Echo: Show changes", exact=True)).to_be_visible()
+            expect(second.locator(".followup-btn")).to_have_count(0)
+            expect(first.locator(".followup-btn")).to_have_count(3)
+            expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            for sid, count in [(left, 1), (right, 2)]:
+                messages = api.call("GET", f"/sessions/{sid}/messages")["messages"]
+                assert sum(m.get("role") == "user" for m in messages) == count
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            step("a0. presence survives reload and the layout crosses phone widths", reload_and_resize)
+            if a.webkit_lifecycle:
+                step("f. no page or console errors", f_no_errors)
+                return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
@@ -1623,6 +1704,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
+            step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:
