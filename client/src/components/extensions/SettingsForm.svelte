@@ -1,7 +1,7 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
-	import { untrack, type Component } from "svelte";
+	import type { Component } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
@@ -9,12 +9,11 @@
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { displayValue } from "../../lib/extensions/translations";
 	import { extensions } from "../../lib/extensions/host.svelte";
-	import { followsSaved } from "../../lib/extensions/form-draft";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
-	import { app } from "../../lib/store.svelte";
+	import { extensionDrafts } from "../../lib/extensions/form-draft";
 
 	interface Props {
 		id: string;
+		draftKey: string;
 		fields: SettingField[];
 		/** Saved settings of the extension (defaults are applied for display). */
 		value: Record<string, unknown>;
@@ -32,9 +31,8 @@
 		/** Secret keys already stored on the server (masked as `""` in `value`); leaving them blank preserves the stored secret. */
 		configuredSecrets?: readonly string[];
 	}
-	let { id, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents, configuredSecrets = [] }: Props = $props();
+	let { id, draftKey, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents, configuredSecrets = [] }: Props = $props();
 
-	const clone = (input: Record<string, unknown>): Record<string, unknown> => JSON.parse(JSON.stringify(input));
 	/** What the extension holds now, with defaults: a `readonly` field shows this, so a value it just wrote appears at once. */
 	const saved = $derived(fillSettingDefaults(fields, value));
 	/** The fields a person edits. A `readonly` one is the extension's own value: never part of the draft, never saved. */
@@ -49,21 +47,12 @@
 		return out;
 	};
 	const savedForm = $derived(formOf(saved));
-	const signature = $derived(JSON.stringify(savedForm));
-	let draft = $state<Record<string, unknown>>(untrack(() => clone(savedForm)));
-	/** The saved value the draft was taken from: see `followsSaved`. */
-	let base = untrack(() => signature);
-	let jsonDraft = $state<string | null>(null);
-	// what was typed and not saved survives leaving this page or Settings; once it matches the saved value it is dropped
-	keepDraft(
-		() => `ext:${app.serverId ?? ""}:${id}`,
-		() => ({ draft, jsonDraft }),
-		(d) => {
-			draft = d.draft;
-			jsonDraft = d.jsonDraft;
-		},
-		(d) => d.jsonDraft !== null || JSON.stringify(formOf(d.draft)) !== untrack(() => signature),
-	);
+	const kept = $derived(extensionDrafts.get(draftKey));
+	const draft = $derived(kept?.fields ?? savedForm);
+	const jsonDraft = $derived(kept?.json ?? null);
+	function edit(key: string, next: unknown) {
+		extensionDrafts.edit(draftKey, { fields: { ...draft, [key]: next } });
+	}
 
 	const configuredSecretSet = $derived(new Set(configuredSecrets));
 	const effectiveFields = $derived(
@@ -74,15 +63,7 @@
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
 
-	// Follow saves and server syncs, but never overwrite what the user is typing.
-	$effect(() => {
-		const next = signature;
-		untrack(() => {
-			if (!followsSaved(JSON.stringify(clean), base, next)) return;
-			draft = clone(savedForm);
-			base = next;
-		});
-	});
+	$effect(() => extensionDrafts.followSaved(draftKey, clean, savedForm));
 
 	const jsonText = $derived(jsonDraft ?? JSON.stringify(value, null, 2));
 	const jsonProblem = $derived.by(() => {
@@ -102,14 +83,12 @@
 
 	function saveForm(event: SubmitEvent) {
 		event.preventDefault();
-		if (!resolved.ok) return;
+		if (disabled || !resolved.ok) return;
 		onsave({ ...clean });
-		jsonDraft = null;
 	}
 	function saveJson() {
-		if (jsonDraft === null || jsonProblem) return;
+		if (disabled || jsonDraft === null || jsonProblem) return;
 		onsave(JSON.parse(jsonDraft) as Record<string, unknown>);
-		jsonDraft = null;
 	}
 </script>
 
@@ -127,7 +106,7 @@
 					<span class="name">{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</span>
 					{#if field.description}<span class="hint" id={hintId(field.key)}>{field.description}</span>{/if}
 				</span>
-				<Switch checked={draft[field.key] === true} {disabled} label={field.label} describedby={describedBy(field)} onchange={(on) => { draft[field.key] = on; }} />
+				<Switch checked={draft[field.key] === true} {disabled} label={field.label} describedby={describedBy(field)} onchange={(on) => { edit(field.key, on); }} />
 			</div>
 		{:else}
 			<label class="name" for={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</label>
@@ -139,16 +118,16 @@
 					invalid={!!error}
 					describedby={describedBy(field)}
 					value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""}
-					onchange={(value) => { draft[field.key] = value; }}
+					onchange={(value) => { edit(field.key, value); }}
 					options={[
 						...(!field.required && field.default === undefined ? [{ value: "", label: t("선택 안 함") }] : typeof draft[field.key] !== "string" || draft[field.key] === "" ? [{ value: "", label: t("선택하세요"), disabled: true }] : []),
 						...(field.options ?? []),
 					]}
 				/>
 			{:else if field.type === "number"}
-				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; draft[field.key] = el.value === "" ? null : el.valueAsNumber; }} />
+				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
 			{:else}
-				<input id={fieldId(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? "••••••••" : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { draft[field.key] = event.currentTarget.value; }} />
+				<input id={fieldId(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? "••••••••" : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
 			{/if}
 		{/if}
 		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
@@ -172,7 +151,7 @@
 						{disabled}
 						settings={saved}
 						{error}
-						onchange={(next: unknown) => { if (!field.readonly) draft[field.key] = next; }}
+						onchange={(next: unknown) => { if (!field.readonly) edit(field.key, next); }}
 						fallback={original}
 					/>
 					{#snippet failed()}{@render original()}{/snippet}
@@ -193,7 +172,7 @@
 	{#snippet head()}{t("고급: JSON 직접 편집")}{/snippet}
 	<div class="body">
 		<label class="name" for={fieldId("$json")}>{t("설정 JSON 객체")}</label>
-		<textarea id={fieldId("$json")} rows="6" spellcheck="false" value={jsonText} {disabled} aria-invalid={jsonProblem ? "true" : undefined} aria-describedby={jsonProblem ? `${fieldId("$json")}-error` : undefined} oninput={(event) => { jsonDraft = event.currentTarget.value; }}></textarea>
+		<textarea id={fieldId("$json")} rows="6" spellcheck="false" value={jsonText} {disabled} aria-invalid={jsonProblem ? "true" : undefined} aria-describedby={jsonProblem ? `${fieldId("$json")}-error` : undefined} oninput={(event) => { extensionDrafts.edit(draftKey, { json: event.currentTarget.value }); }}></textarea>
 		{#if jsonProblem}<p class="hint danger" id="{fieldId("$json")}-error">{jsonProblem}</p>{/if}
 		<p class="hint">{t("같은 스키마로 검증하며, 선언되지 않은 키는 저장되지 않습니다 (최대 16KB).")}</p>
 		<div class="btn-row">

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { listDetail } from "../../lib/dialog";
-	import { errorText, type Api, type ExtensionExecutionChange } from "../../lib/api";
+	import { errorText, type ExtensionExecutionChange } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
 	import { LocalizedError, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -10,12 +10,12 @@
 	import VersionBump from "./VersionBump.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { download } from "../../lib/download";
-	import { tick, untrack } from "svelte";
+	import { onDestroy, tick, untrack } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
 	import { hostSource, storeSource, type ExtensionRow as Installed } from "../../lib/extensions/source";
 	import { parsePackage, PackageError, MAX_PACKAGE_BYTES, type ExtensionPackage } from "../../lib/extensions/schema";
-	import type { StoredExtensionSettings } from "../../lib/extensions/settings-store";
+	import { PageSettings } from "../../lib/extensions/page-settings";
 	import { serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { planPartialSave } from "../../lib/extensions/settings-save";
 	import { formKeys } from "../../lib/extensions/settings-store";
@@ -32,7 +32,7 @@
 	import { manifestDescription, manifestName } from "../../lib/extensions/translations";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow } from "../../lib/motion";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { clientDraftKey, extensionDrafts, serverDraftKey } from "../../lib/extensions/form-draft";
 
 	/** Every extension of one server, whichever kind it is underneath (a package this app runs, or code inside the server): one list, one "확장". */
 	let { selected = $bindable(null), marketFor = $bindable(null), installFor = $bindable(null), serverId = null }: { /** The server whose extensions this lists (the one picked in the settings window); the open server when unset */ serverId?: string | null; /** The extension whose detail is open (chosen in the settings sidebar or from a row); null shows the list */ selected?: string | null; /** A server extension to look up in the marketplace as soon as the tab opens */ marketFor?: string | null; /** A client extension to fetch and preview for install as soon as the tab opens */ installFor?: string | null } = $props();
@@ -64,9 +64,6 @@
 	let market = $state(false);
 	/** Extensions that run on the listed server. */
 	let serverSide = $state<ServerExt[]>([]);
-	/** Saved settings of the server extensions, by settings id (`GET /extensions/settings`). */
-	let serverSettings = $state<Record<string, StoredExtensionSettings>>({});
-	const openServer = $derived(selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
 	/** A server extension whose client half is not installed on this server runs only half: say so. */
 	const missingClient = (companion?: string) => !!companion && !app.clientExtensionsOf(serverId ?? app.serverId).some((e) => e.id === companion);
 	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => ext.enabled !== false && !ext.error && !missingClient(ext.companion)));
@@ -74,35 +71,39 @@
 	const listed = $derived(serverId ?? app.serverId);
 	let canManage = $state(false);
 	let fetchRevision = 0;
-	let ownerApi: Api | null = null;
+	const serverSettings = $derived(new PageSettings(listed, srvApi));
+	let owner = $state.raw<PageSettings | null>(null);
+	const openServer = $derived(owner === serverSettings && selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
+	let alive = true;
+	onDestroy(() => { alive = false; });
 	async function loadServerSide() {
+		const here = serverSettings;
 		const api = srvApi;
 		const revision = ++fetchRevision;
-		if (ownerApi !== api) { ownerApi = api; serverSide = []; serverSettings = {}; canManage = false; }
+		if (owner !== here) { owner = here; serverSide = []; canManage = false; }
 		if (!api) return;
-		const res = await api.serverExtensions().catch(() => null);
-		if (srvApi !== api || revision !== fetchRevision) return;
+		// Do not expose a new form with defaults while its saved settings are still on the way.
+		const [res] = await Promise.all([api.serverExtensions().catch(() => null), here.load().catch(() => {})]);
+		if (!alive || serverSettings !== here || revision !== fetchRevision) return;
 		canManage = !!res?.canManage;
 		if (res) serverSide = res.extensions;
-		await loadServerSettings();
 	}
 
 	function configure(ext: ServerExt, change: ExtensionExecutionChange) {
 		const api = srvApi;
-		if (!api || api !== ownerApi || !canManage || !serverSide.includes(ext)) return;
+		if (!api || owner !== serverSettings || !canManage || !serverSide.includes(ext)) return;
 		void run(srvKey(ext.name), async () => {
 			await api.setExtensionExecution(ext.name, change);
 			if (srvApi === api) await reloadServer();
 		});
 	}
-	/** Only the saved settings: an extension wrote its own, or another device saved. */
-	async function loadServerSettings() {
-		const api = srvApi;
-		if (!api) return;
-		try { const next = (await api.extensionSettings()).settings; if (api === srvApi) serverSettings = next; } catch { /* the forms start from their defaults */ }
-	}
 	// Follow the server live: a settings change re-reads the values, a reload re-reads the list (and with it every page).
-	$effect(() => { const id = listed; if (id && app.serverExtensionFeed.settingsTick(id) > 0) untrack(() => { void loadServerSettings(); }); });
+	$effect(() => {
+		const id = listed;
+		if (id && app.serverExtensionFeed.settingsTick(id) > 0) untrack(() => {
+			if (owner === serverSettings) void serverSettings.load().catch(() => {});
+		});
+	});
 	/** The page of a server extension as the server holds it now: a pushed change wins over the list read before it. */
 	const pageOf = (ext: ServerExt): unknown => {
 		const pushed = listed ? app.serverExtensionFeed.panelFor(listed, ext.name) : undefined;
@@ -112,22 +113,17 @@
 	const reloadServer = () => Promise.all([loadServerSide(), app.refreshServerExtensions(serverId ?? undefined)]);
 	/** Write the form's fields; the server replaces only these keys and keeps what the extension keeps for itself. */
 	async function putServerSettings(ext: ServerExt, settings: Record<string, unknown>, keys: readonly string[]) {
-		const api = srvApi;
-		if (!api) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
-		const saved = await api.saveExtensionSettings(ext.settingsId, settings, undefined, undefined, undefined, keys);
-		serverSettings[ext.settingsId] = {
-			value: saved.value,
-			updatedAt: saved.updatedAt,
-			...(saved.configuredSecrets ? { configuredSecrets: saved.configuredSecrets } : {}),
-		};
+		if (!alive || !srvApi || ext !== openServer) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
+		return serverSettings.save(ext.settingsId, settings, keys);
 	}
 	function saveServerSettings(ext: ServerExt, next: Record<string, unknown>) {
+		if (!alive || ext !== openServer) return;
 		void run(srvKey(ext.name), async () => {
 			const fields = serverFields(ext).fields;
-			const raw = serverSettings[ext.settingsId]?.value ?? {};
+			const raw = serverSettings.get(ext.settingsId)?.value ?? {};
 			let keys = formKeys(fields) ?? Object.keys(next);
 			if (fields) {
-				const configured = serverSettings[ext.settingsId]?.configuredSecrets;
+				const configured = serverSettings.get(ext.settingsId)?.configuredSecrets;
 				const untouchedSecrets = new Set(
 					fields
 						.filter((f) => f.secret && (!Object.hasOwn(next, f.key) || next[f.key] === "") && (configured?.includes(f.key) || (typeof raw[f.key] === "string" && raw[f.key] !== "")))
@@ -136,13 +132,15 @@
 				if (untouchedSecrets.size) keys = keys.filter((k) => !untouchedSecrets.has(k));
 			}
 			// The JSON editor may carry keys of the form's read-only fields; only the form's own keys are written.
-			await putServerSettings(ext, next, keys);
-			app.toast(t("설정을 저장했습니다."), "ok");
+			const clearSubmitted = extensionDrafts.onSaved(serverDraftKey(listed, ext));
+			if (!(await putServerSettings(ext, next, keys))) return;
+			clearSubmitted();
+			if (alive && ext === openServer) app.toast(t("설정을 저장했습니다."), "ok");
 		});
 	}
 	/** `save(partial)` of an extension's own settings section: same rules as the form, no busy state or notice of its own. */
 	async function saveServerPartial(ext: ServerExt, partial: unknown) {
-		const entry = serverSettings[ext.settingsId];
+		const entry = serverSettings.get(ext.settingsId);
 		const raw = entry?.value ?? {};
 		const fields = serverFields(ext).fields;
 		const configured = entry?.configuredSecrets ?? (fields ?? []).filter((f) => f.secret && typeof raw[f.key] === "string" && raw[f.key] !== "").map((f) => f.key);
@@ -275,9 +273,6 @@
 		return fetchCompanion(id, extensionUpdates.catalog);
 	}
 	const tasks = new ExtensionTasks();
-	// the raw-JSON settings typed for each extension survive leaving this page or Settings until saved
-	let drafts = $state<Record<string, string>>({});
-	keepDraft(() => `ext-json:${serverId ?? ""}`, () => (Object.keys(drafts).length ? drafts : null), (d) => (drafts = d));
 	/** The server extension that carries the open client extension as its client half. */
 	const bundleOwner = $derived(selected ? serverSide.find((e) => e.companion === selected && e.clientPackage) : undefined);
 	/** The server extension on the open server that pairs with the open client extension */
@@ -327,7 +322,7 @@
 			// Same id, was running, and no new permission: swap in place and start it again without a second consent.
 			const resume = src.canResume(pkg);
 			src.install(pkg, { keepState: resume });
-			delete drafts[id];
+			extensionDrafts.clear(clientDraftKey(listed, id));
 			if (tasks.removing === id) tasks.closeRemove();
 			preview = null;
 			filename = "";
@@ -392,21 +387,26 @@
 		});
 	}
 
-	function saveSettings(id: string, given?: Record<string, unknown>) {
+	function saveSettings(entry: Installed, given?: Record<string, unknown>) {
+		if (!alive || entry !== openEntry) return;
+		const id = entry.package.manifest.id;
 		void run(id, async () => {
-			const entry = src.find(id);
-			if (!entry) throw new LocalizedError(t("확장을 찾을 수 없습니다"));
-			const settings: unknown = given ?? JSON.parse(drafts[id] ?? JSON.stringify(entry.settings));
-			if (src.runs) {
+			const key = clientDraftKey(listed, id);
+			const clearSubmitted = extensionDrafts.onSaved(key);
+			const settings: unknown = given ?? JSON.parse(extensionDrafts.get(key)?.json ?? JSON.stringify(entry.settings));
+			const source = src;
+			if (source.runs) {
 				// Local state and the cache update at once; the server copy follows in the background (see syncNotice).
-				void src.setSettings(id, settings as Record<string, unknown>);
+				void source.setSettings(id, settings as Record<string, unknown>);
 			} else {
 				// Another server: it must take them first, or the next read from it would silently undo the edit.
-				await src.setSettings(id, settings as Record<string, unknown>);
+				await source.setSettings(id, settings as Record<string, unknown>);
 			}
-			drafts[id] = JSON.stringify(src.find(id)?.settings ?? entry.settings, null, 2);
+			clearSubmitted();
+			if (!alive || key !== clientDraftKey(listed, id) || openEntry?.package !== entry.package) return;
 			if (entry.state === "active" && !extensions.safeMode) {
-				await src.enable(id);
+				await source.enable(id);
+				if (!alive || entry !== openEntry) return;
 				app.toast(t("설정을 저장하고 확장을 다시 불러왔습니다."), "ok");
 			} else {
 				app.toast(t("설정을 저장했습니다. 다음에 켤 때 적용됩니다."), "ok");
@@ -415,10 +415,9 @@
 	}
 
 	/** `save(partial)` of an extension's own settings section: same rules as the form, the extension is not restarted. */
-	async function saveClientPartial(id: string, partial: unknown) {
-		const entry = src.find(id);
-		if (!entry) throw new LocalizedError(t("확장을 찾을 수 없습니다"));
-		await src.setSettings(id, planPartialSave(entry.package.manifest.settings, entry.settings, partial).whole);
+	async function saveClientPartial(entry: Installed, partial: unknown) {
+		if (!alive || entry !== openEntry) throw new LocalizedError(t("확장을 찾을 수 없습니다"));
+		await src.setSettings(entry.package.manifest.id, planPartialSave(entry.package.manifest.settings, entry.settings, partial).whole);
 	}
 
 	function exportPackage(id: string) {
@@ -443,8 +442,9 @@
 
 	function remove(id: string, keepSettings: boolean) {
 		void run(id, async () => {
+			const key = clientDraftKey(listed, id);
 			await src.remove(id, { keepSettings });
-			delete drafts[id];
+			extensionDrafts.clear(key);
 			tasks.closeRemove();
 			app.toast(keepSettings ? t("확장을 삭제했습니다. 설정값은 유지했습니다.") : t("확장과 설정값을 삭제했습니다."), "ok");
 		});
@@ -454,7 +454,9 @@
 		void run(srvKey(ext.name), async () => {
 			const api = srvApi;
 			if (!api) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
+			const key = serverDraftKey(listed, ext);
 			await api.removeServerExtension(ext.name, keepSettings);
+			extensionDrafts.clear(key);
 			tasks.closeRemove();
 			selected = null;
 			await reloadServer();
@@ -544,11 +546,13 @@
 
 	{#if openEntry}
 		{@const id = openEntry.package.manifest.id}
+		{@const draftKey = clientDraftKey(listed, id)}
+		{#key draftKey}
 		<InstalledDetail
 			entry={openEntry}
 			{src}
 			{tasks}
-			{drafts}
+			{draftKey}
 			upgrade={(() => { const u = clientUpdate(openEntry); return u ? { version: u.version, busy: !!updating[id], disabled: !!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
 			pairedServer={pairedServer ? serverTitle(pairedServer) : undefined}
 			bundledBy={bundleOwner ? serverTitle(bundleOwner) : undefined}
@@ -557,30 +561,34 @@
 			onback={closeDetail}
 			onenable={() => enable(id)}
 			ondisable={() => disable(id)}
-			onsave={(settings) => saveSettings(id, settings)}
+			onsave={saveSettings.bind(null, openEntry)}
 			onreload={() => reload(id)}
 			onexport={() => exportPackage(id)}
 			onaskremove={(event) => askRemove(id, event)}
 			oncancelremove={cancelRemove}
 			onremove={(keepSettings) => remove(id, keepSettings)}
-			onsavepartial={(partial) => saveClientPartial(id, partial)}
+			onsavepartial={saveClientPartial.bind(null, openEntry)}
 		/>
+		{/key}
 	{:else if openServer}
+		{@const draftKey = serverDraftKey(listed, openServer)}
+		{#key draftKey}
 		<ServerDetail
 			ext={openServer}
+			{draftKey}
 			{serverId}
-			settings={serverSettings[openServer.settingsId]?.value}
-			configuredSecrets={serverSettings[openServer.settingsId]?.configuredSecrets}
+			settings={serverSettings.get(openServer.settingsId)?.value}
+			configuredSecrets={serverSettings.get(openServer.settingsId)?.configuredSecrets}
 			page={pageOf(openServer)}
 			api={srvApi}
 			onconfigure={canManage ? (change) => configure(openServer, change) : undefined}
-			onsavepartial={(partial) => saveServerPartial(openServer, partial)}
+			onsavepartial={saveServerPartial.bind(null, openServer)}
 			oncall={(method, params) => callServerMethod(openServer, method, params)}
 			onpageevent={(event) => sendPageEvent(openServer, event)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
 			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
 			onback={closeDetail}
-			onsave={(settings) => saveServerSettings(openServer, settings)}
+			onsave={saveServerSettings.bind(null, openServer)}
 			oninstallclient={installCompanion}
 			onopenclient={(id) => (selected = id)}
 			onenableclient={(id) => src.devicePaused(id) || src.needsApproval(id) ? (selected = id) : enable(id)}
@@ -589,6 +597,7 @@
 			oncancelremove={cancelRemove}
 			onremove={(keepSettings) => removeServer(openServer, keepSettings)}
 		/>
+		{/key}
 	{:else}
 	<button type="button" class="market-btn wide" disabled={tasks.busy.$import || tasks.busy.$all} onclick={() => (market = true)}>
 		<span class="market-ico" aria-hidden="true"><Icon name="store" /></span>
