@@ -2003,6 +2003,8 @@ export const en: Record<string, string> = {
 	"다시 열 대화가 없습니다": "No closed chats to reopen",
 	"(첨부한 이미지를 봐 주세요)": "(Please look at the attached image)",
 	"파일을 놓아서 첨부": "Drop files to attach",
+	"첨부": "Attach",
+	"사진 찍기": "Take photo",
 	"파일 첨부": "Attach file",
 	"파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)": "Attach file (this model can't see images, so they are sent as files)",
 	"이 모델은 이미지를 직접 보지 못해 파일로 첨부했습니다": "This model can't see images, so they were attached as files",
