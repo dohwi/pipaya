@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "secondary-theme",
+  "description": "Match graph and detached conversation title bars to the app theme",
+  "windows": ["graph", "conversation-*"],
+  "platforms": ["linux", "macOS", "windows"],
+  "permissions": ["core:window:allow-set-theme"]
+}
