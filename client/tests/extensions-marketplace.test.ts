@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { DEFAULT_MARKETPLACE_URL, marketIconUrl, compareVersions, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
+import { DEFAULT_MARKETPLACE_URL, marketIconUrl, compareVersions, fetchCatalog, hasMarketUpdate, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
 
 const pkg = { manifest: { id: "demo", name: "Demo", version: "1.0.0", sdkVersion: 1, permissions: [] }, code: "// demo" };
 const body = JSON.stringify(pkg);
@@ -16,6 +16,33 @@ const gitEntry = (id: string, source: unknown) => ({ id, kind: "server", name: i
 test("the app's build channel picks the public catalog, not the connected server", () => {
   const file = process.env.VITE_PIPAYA_CHANNEL === "canary" ? "canary-index.json" : "index.json";
   expect(DEFAULT_MARKETPLACE_URL).toBe(`https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${file}`);
+});
+
+test("only manual refreshes give each catalog request a fresh CDN key", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    urls.push(String(input));
+    return Response.json({ name: "Catalog", extensions: [] });
+  }) as typeof fetch;
+  const url = `${DEFAULT_MARKETPLACE_URL}?channel=test`;
+  for (const manual of [undefined, true, true, undefined]) await fetchCatalog(url, undefined, manual);
+  expect(urls[0]).toBe(url);
+  expect(urls[3]).toBe(url);
+  expect(urls[1]).not.toBe(urls[2]);
+  for (const refreshed of urls.slice(1, 3)) {
+    const target = new URL(refreshed);
+    expect(target.searchParams.get("refresh")).toBeTruthy();
+    target.searchParams.delete("refresh");
+    expect(target.href).toBe(url);
+  }
+});
+
+test("only installed, strictly newer git server releases are actionable, even with a missing companion", () => {
+  const server = entry({ kind: "server", companion: "app", source: { type: "git", repo: "me/demo", ref: "v1.0.0", commit: C40 } });
+  expect(hasMarketUpdate(server, "0.9.9")).toBe(true);
+  for (const have of [undefined, "", "1.0.0", "1.0.1"]) expect(hasMarketUpdate(server, have)).toBe(false);
+  expect(hasMarketUpdate({ ...server, source: { type: "path", path: "demo" } }, "0.9.9")).toBe(false);
+  expect(hasMarketUpdate(entry(), "0.9.9")).toBe(true);
 });
 
 describe("parseCatalog", () => {
