@@ -289,7 +289,7 @@
 	{#each visible as id (id)}
 		{#if id === "elapsed"}
 			{#if elapsed}
-				<StatusItem icon="clock" label={t("작업 경과 시간 {v}", { v: elapsed })} title={t("작업 경과 시간")}>{elapsed}</StatusItem>
+				<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
 			{/if}
 		{:else if id === "agents"}
 			{#if ctxFiles}

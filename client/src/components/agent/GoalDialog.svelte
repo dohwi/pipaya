@@ -11,7 +11,7 @@
 	import { errorText } from "../../lib/api";
 	import { compact } from "../../lib/format";
 	import { localeTag, t } from "../../lib/i18n";
-	import { goalLabel, goalLevel, goalTime, goalTone, readGoal, resumable, sameGoal } from "../../lib/goals";
+	import { goalLabel, goalLevel, goalTone, goalTotalTime, readGoal, resumable, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
 
 	/**
@@ -102,7 +102,7 @@
 				<p class="now">
 					<Badge size="sm" tone={goalTone(g.status)}>{goalLabel(g.status)}</Badge>
 					<span class="mono {goalLevel(g)}">{tokens}</span>
-					<span class="mono">{goalTime(g.timeUsedSeconds)}</span>
+					<span class="mono">{goalTotalTime(g)}</span>
 				</p>
 			{/if}
 			<FormField label={t("무엇을 끝낼까요")} hint={t("끝났다고 판단하거나, 같은 문제로 세 번 막히거나, 멈출 때까지 이어서 작업합니다. 컨텍스트가 차면 압축하고 계속합니다.")}>

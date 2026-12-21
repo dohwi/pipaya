@@ -40,9 +40,11 @@ export function goalTime(sec: number): string {
 	return t("{s}초", { s });
 }
 
-/** What it has used, short: "142k / 500k" against its budget, else "142k · 2분 18초". */
+export const goalTotalTime = (g: Goal) => t("누적 {time}", { time: goalTime(g.timeUsedSeconds) });
+
+/** What it has used, short: "142k / 500k" against its budget, else "142k · 누적 2분 18초". */
 export const goalUsage = (g: Goal) =>
-	g.tokenBudget ? `${compact(g.tokensUsed)} / ${compact(g.tokenBudget)}` : `${compact(g.tokensUsed)} · ${goalTime(g.timeUsedSeconds)}`;
+	g.tokenBudget ? `${compact(g.tokensUsed)} / ${compact(g.tokenBudget)}` : `${compact(g.tokensUsed)} · ${goalTotalTime(g)}`;
 
 /** "" | warn (80% of its budget) | danger (the budget stopped it). */
 export const goalLevel = (g: Goal): "" | "warn" | "danger" =>
