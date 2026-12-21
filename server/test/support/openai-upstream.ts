@@ -7,6 +7,7 @@
  *   "!bash <command>"  -> streams a bash tool call, then summarises the tool result
  *   "!<tool> {json}"   -> streams a call to any other tool with JSON args
  *   "!overflow ..."    -> 400 "maximum context length" until the request carries a compaction summary
+ *   "!thought"         -> a long synthetic reasoning block for scroll checks
  *   "!cut ..."         -> streams "Echo: ..." and ends it with finish_reason "length" (the output limit cut it off)
  *   "!drop ..."        -> streams the first frames of the reply, then the body ends without a finish reason
  *                         (the first time only, so the retry of the same request succeeds)
@@ -52,7 +53,7 @@ const textOf = (content: unknown): string => {
 };
 
 /** `tools`: several calls in one assistant message (sibling calls); `tool` is the single-call shorthand. */
-export type Plan = { text: string; tool?: { name: string; args: string }; tools?: { name: string; args: string }[]; cut?: boolean };
+export type Plan = { text: string; thought?: string; tool?: { name: string; args: string }; tools?: { name: string; args: string }[]; cut?: boolean };
 
 function plan(messages: any[]): Plan {
 	const last = messages[messages.length - 1];
@@ -65,6 +66,7 @@ function plan(messages: any[]): Plan {
 		const name = call?.function?.name ?? last.name ?? "tool";
 		return { text: `Tool ${name} finished:\n${input.slice(0, 500)}` };
 	}
+	if (input === "!thought") return { text: "Thought complete", thought: Array.from({ length: 80 }, (_, i) => `Step ${i + 1}`).join("\n\n") };
 	if (input === "!long") return { text: Array.from({ length: 100 }, (_, i) => `Paragraph ${i + 1}`).join("\n\n") };
 	// "!drop ..." only asks the fixture to cut the stream; the reply itself is a plain echo.
 	if (input.startsWith("!drop")) return { text: `Echo: ${input.replace(/^!drop\s*/, "")}` };
@@ -85,8 +87,9 @@ function plan(messages: any[]): Plan {
 function chunks(p: Plan, callId: string): object[] {
 	const base = { id: "chatcmpl-echo", object: "chat.completion.chunk", created: 1, model: ECHO_MODEL.id };
 	const out: object[] = [];
+	if (p.thought) out.push({ ...base, choices: [{ index: 0, delta: { role: "assistant", reasoning_content: p.thought }, finish_reason: null }] });
 	const pieces = p.text.match(/[\s\S]{1,8}/g) ?? [""];
-	pieces.forEach((text, i) => out.push({ ...base, choices: [{ index: 0, delta: i === 0 ? { role: "assistant", content: text } : { content: text }, finish_reason: null }] }));
+	pieces.forEach((text, i) => out.push({ ...base, choices: [{ index: 0, delta: i === 0 && !p.thought ? { role: "assistant", content: text } : { content: text }, finish_reason: null }] }));
 	const tools = p.tools ?? (p.tool ? [p.tool] : []);
 	tools.forEach((t, index) => {
 		const id = tools.length > 1 ? `${callId}_${index}` : callId;

@@ -445,6 +445,8 @@ export class ChatState {
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
 	private streamRev = 0;
+	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
+	private streamStartedAt?: number;
 	private suggestionsRev = 0;
 	/** Rewind IDs already applied at their true SSE stream barrier (`session_rewound`). */
 	private sseAppliedRewindIds = new Set<string>();
@@ -541,6 +543,7 @@ export class ChatState {
 			}
 			const partial = st.streamingMessage as AssistantMessage | null;
 			if (st.running && partial && partial.role === "assistant") {
+				this.streamStartedAt = partial.timestamp;
 				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
 			}
 
@@ -703,6 +706,7 @@ export class ChatState {
 
 	/** Put the server's partial reply in place of the one on screen, keeping the item (and its place) when there is one. */
 	private catchUpStream(partial: AssistantMessage): void {
+		this.streamStartedAt = partial.timestamp;
 		const blocks = blocksOf(partial);
 		const item = this.streamItem();
 		if (!item) {
@@ -1011,9 +1015,10 @@ export class ChatState {
 		return true;
 	}
 
-	private ensureStream(): AssistantItem {
+	private ensureStream(startedAt?: number): AssistantItem {
 		let item = this.streamItem();
 		if (!item) {
+			this.streamStartedAt = startedAt;
 			this.items.push({
 				kind: "assistant",
 				key: `s${uid()}`,
@@ -1224,7 +1229,7 @@ export class ChatState {
 				this.streamRev++;
 				this.retrying = null;
 				this.waitingSlot = null;
-				if (d.message?.role === "assistant") this.ensureStream();
+				if (d.message?.role === "assistant") this.ensureStream(d.message.timestamp);
 				break;
 
 			case "message_update":
@@ -1257,11 +1262,12 @@ export class ChatState {
 				const seq = d.seq as number;
 				const m = d.message as AgentMessage;
 				if (seq <= this.lastSeq) {
-					// A replayed `message_start` for a message already loaded by `load()` leaves an empty ghost bubble;
-					// clean it up when its matching `message_end` is skipped as a duplicate.
+					// Ordered start/delta events may have replayed before an end already in
+					// history. Discard their bubble even when populated. A status snapshot
+					// may instead have installed a different, newer stream: keep that one.
 					if (m.role === "assistant") {
 						const ghost = this.streamItem();
-						if (ghost && ghost.seq === null && ghost.blocks.length === 0) this.items.pop();
+						if (ghost && ghost.seq === null && (this.streamStartedAt === undefined || this.streamStartedAt === m.timestamp)) this.items.pop();
 					}
 					break;
 				}
