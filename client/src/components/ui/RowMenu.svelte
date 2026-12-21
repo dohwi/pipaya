@@ -26,7 +26,7 @@
 	 * press) where the pointer is. Lives on <body> because the list scrolls and clips.
 	 * `open`: the id the menu is open for, so the row can highlight its button.
 	 */
-	let { open = $bindable(null) }: { open?: string | null } = $props();
+	let { open = $bindable(null), above = false }: { open?: string | null; above?: boolean } = $props();
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
 	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
@@ -34,6 +34,15 @@
 	const position = $derived.by(() => {
 		if (!shown) return null;
 		const r = shown.rect;
+		if (above) {
+			// Row stride includes the final gap, so the spare 4px clears the toolbar button.
+			const height = items.length * (shown.touch ? 44 : ROW) + 10;
+			return {
+				width: WIDTH,
+				left: Math.max(8, Math.min(Math.round(r.left), window.innerWidth - WIDTH - 8)),
+				top: Math.max(8, Math.floor(r.top) - height),
+			};
+		}
 		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10, window.innerHeight - 16);
 		return {
 			width: WIDTH,

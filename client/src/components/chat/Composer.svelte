@@ -26,6 +26,7 @@
 	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
+	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
@@ -1243,14 +1244,25 @@
 	);
 	const captureAllowed = $derived(!attachLoading && !!model?.audioInput && pane.focused && !pane.readonly && !composerDisabled && !paneSending && !voice.busy && !voice.transcribing);
 
+	let attachmentMenu = $state<RowMenu>();
+	let attachmentOpen = $state<string | null>(null);
+	const fileTitle = $derived(vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)"));
+	function attachmentItems(): RowMenuItem[] {
+		return [
+			{ icon: "attach", label: t("파일 첨부"), title: fileTitle, run: () => fileInput?.click() },
+			{
+				icon: "waveform", label: t("오디오 녹음 첨부"),
+				title: captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다."),
+				run: () => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture(),
+			},
+		];
+	}
+
 	function stopCapture(refocus = false) {
 		capture?.cancel();
 		capture = undefined;
 		capturePhase = null;
-		if (refocus) void tick().then(() => captureButton()?.focus());
-	}
-	function captureButton() {
-		return document.getElementById(`${domId}-audio`);
+		if (refocus) void tick().then(() => document.getElementById(`${domId}-attach`)?.focus());
 	}
 	function beginCapture() {
 		if (capture || !captureAllowed || !captureFormat || captureUnavailable) return;
@@ -1504,15 +1516,18 @@
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
-			<IconButton icon="attach" label={t("파일 첨부")} title={vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)")} onclick={() => fileInput?.click()} />
+			{#if model?.audioInput && !attachLoading && !paneSending && !voice.busy && !voice.transcribing}
+				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
+					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
+				<RowMenu above bind:this={attachmentMenu} bind:open={attachmentOpen} />
+			{:else}
+				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
+			{/if}
 			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; addPicked(picked); }} />
 
 			<ModelPicker />
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
-			{#if model?.audioInput}
-				<IconButton id={`${domId}-audio`} icon="waveform" class="capture-button" data-part="composer.audio-attach" label={t("오디오 녹음 첨부")} title={captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다.")} aria-disabled={!!captureUnavailable || undefined} disabled={paneSending || voice.busy || voice.transcribing} onclick={() => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture()} />
-			{/if}
 			<VoiceInput paneId={pane.id ?? ""} />
 
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
@@ -1668,11 +1683,6 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		color: var(--text-dim);
-	}
-	:global(.capture-button[aria-disabled="true"]) { color: var(--disabled-fg); }
-	@container (max-width: 340px) {
-		:global(.capture-button.iconbtn) { width: 32px; height: 32px; }
-		:global(.capture-button.iconbtn svg) { width: 16px; height: 16px; }
 	}
 	.grow {
 		flex: 1;
