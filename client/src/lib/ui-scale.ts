@@ -16,14 +16,16 @@ export function stepScale(cur: number, dir: 1 | -1): number {
 
 const desktop = (): boolean => isTauri() && !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 
-const VIEWPORT_TAIL = "viewport-fit=cover, interactive-widget=resizes-content";
-
 /** Meta viewport for the scale. Below 100% a mobile browser lays the page out wider (device-width / initial-scale), so
  *  media queries and vw/dvh follow the zoom out like a real browser zoom. It never lays out narrower than the screen,
  *  so above 100% the meta stays plain and the page is zoomed with CSS (a phone is already under every breakpoint). */
-export function viewportContent(percent: number): string {
+export function viewportContent(percent: number, ua = navigator.userAgent): string {
   const scale = percent < 100 ? (percent / 100).toFixed(2) : "1";
-  return `width=device-width, initial-scale=${scale}, ${VIEWPORT_TAIL}`;
+  // WebKit reports an error for this unsupported directive. Chromium (including Android WebView)
+  // also says AppleWebKit in its UA, but needs the viewport to shrink above the on-screen keyboard.
+  const webkit = /AppleWebKit\//.test(ua) && !/(?:Chrome|Chromium)\//.test(ua);
+  const keyboard = webkit ? "" : ", interactive-widget=resizes-content";
+  return `width=device-width, initial-scale=${scale}, viewport-fit=cover${keyboard}`;
 }
 
 /** Width of the screen in CSS px at 100%, for the current orientation. */

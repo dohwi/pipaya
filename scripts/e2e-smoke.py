@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Screen smoke test: opens the built client in a real browser and walks the main flows once.
 
-Usage: python3 scripts/e2e-smoke.py [--build] [--headed] [--out DIR]
+Usage: python3 scripts/e2e-smoke.py [--build] [--headed] [--out DIR] [--webkit-lifecycle]
+For the focused WebKit checks, run `playwright install webkit` first.
 Needs: bun, client/node_modules + server/node_modules (bun install), `pip install playwright` + `playwright install chromium`.
 Needs client/dist (cd client && bun run build), or pass --build.
 
@@ -90,6 +91,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--build", action="store_true", help="build client/dist first")
     ap.add_argument("--headed", action="store_true")
+    ap.add_argument("--webkit-lifecycle", action="store_true", help="only connect, reload and resize in WebKit")
     ap.add_argument("--out", default=os.environ.get("E2E_OUT") or str(ROOT / "tmp/e2e"), help="failure screenshots and console log")
     a = ap.parse_args()
     out = pathlib.Path(a.out).resolve()
@@ -173,7 +175,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         return s.replace(token, "***")
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"])
+        browser = (p.webkit.launch(headless=not a.headed) if a.webkit_lifecycle else
+                   p.chromium.launch(headless=not a.headed, ignore_default_args=["--hide-scrollbars"]))
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
@@ -223,6 +226,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
+
+        def reload_and_resize():
+            # WebKit can fire pagehide before visibilitychange. The last presence PUT must survive navigation.
+            def presence(response):
+                request = response.request
+                return (request.method == "PUT" and "/notifications/devices/" in response.url
+                        and request.post_data_json.get("focused") is False)
+
+            with page.expect_response(presence) as report:
+                page.reload()
+            assert report.value.ok, report.value.status
+            expect(composer()).to_be_visible()
+            # Cross the <main> width threshold both ways. Re-subscribing the observer during delivery
+            # can leave a ResizeObserver loop error even when the final layout looks right.
+            for width, height in [(820, 1180), (390, 844), (820, 1180), (1280, 800)]:
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_function("""w => {
+                    const main = document.querySelector('main');
+                    return innerWidth === w && main?.clientWidth > 0 &&
+                        main.classList.contains('narrow-main') === (main.clientWidth <= 720);
+                }""", arg=width)
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+                assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+            check_centered_input()
 
         def check_centered_input():
             pane = page.locator('.pane.centered')
@@ -1652,6 +1679,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            step("a0. presence survives reload and the layout crosses phone widths", reload_and_resize)
+            if a.webkit_lifecycle:
+                step("f. no page or console errors", f_no_errors)
+                return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
