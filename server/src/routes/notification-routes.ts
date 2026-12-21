@@ -18,7 +18,7 @@ export function registerNotificationRoutes(
   app.get("/notifications/devices", async () => ({ devices: service.devices() }));
   app.put("/notifications/devices/:id", {
     schema: { params: Type.Object({ id }), body: Type.Object({
-      platform: Type.Union((["desktop", "android", "ios", "web"] as const).map(value => Type.Literal(value))), focused: Type.Boolean(), enabled: Type.Boolean(), visibleSessionIds: Type.Array(id, { maxItems: 20 }), activeSessionId: Type.Optional(id), lang: Type.Optional(text(16)), name: Type.Optional(text(60)), os: Type.Optional(text(60)), app: Type.Optional(text(60)),
+      platform: Type.Union((["desktop", "android", "ios", "web"] as const).map(value => Type.Literal(value))), focused: Type.Boolean(), enabled: Type.Boolean(), previews: Type.Optional(Type.Boolean()), visibleSessionIds: Type.Array(id, { maxItems: 20 }), activeSessionId: Type.Optional(id), lang: Type.Optional(text(16)), name: Type.Optional(text(60)), os: Type.Optional(text(60)), app: Type.Optional(text(60)),
       push: Type.Optional(Type.Union([Type.Null(), Type.Object({ provider: Type.Union([Type.Literal("fcm"), Type.Literal("apns")]), token: text(4096) }, { additionalProperties: false })])),
     }, { additionalProperties: false }) },
     handler: async req => {
@@ -26,7 +26,7 @@ export function registerNotificationRoutes(
       if (!service.canManageDevice(req.params.id, caller)) throw new HttpError(403, "forbidden", "device belongs to another paired token");
       if (req.body.push && !["android", "ios"].includes(req.body.platform)) throw badRequest("push registration requires a mobile platform");
       if (req.body.push?.provider === "apns" && req.body.platform !== "ios") throw badRequest("APNs requires iOS");
-      service.heartbeat(req.params.id, req.body, req.body.push, caller); return { ok: true };
+      service.heartbeat(req.params.id, req.body, req.body.push, caller); return { ok: true, previews: req.body.previews };
     },
   });
   app.post("/notifications/devices/:id/test", {

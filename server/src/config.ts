@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -55,9 +55,25 @@ function resolveToken(env: Record<string, string | undefined>, dataDir: string):
 	}
 	const file = join(dataDir, "token");
 	if (existsSync(file)) {
-		const token = readFileSync(file, "utf8").trim();
-		if (!token) throw new Error(`Empty auth token file: ${file}`);
-		return token;
+		const fd = openSync(file, "r");
+		try {
+			// Tighten only our own regular file, not a linked or externally managed secret.
+			if (process.platform !== "win32" && process.getuid) {
+				try {
+					const stat = fstatSync(fd);
+					const entry = lstatSync(file);
+					const owned = stat.uid === process.getuid() && stat.nlink === 1;
+					if (owned && entry.isFile() && stat.dev === entry.dev && stat.ino === entry.ino && (stat.mode & 0o077)) {
+						fchmodSync(fd, 0o600);
+					}
+				} catch { /* read-only mount or unsupported FS */ }
+			}
+			const token = readFileSync(fd, "utf8").trim();
+			if (!token) throw new Error(`Empty auth token file: ${file}`);
+			return token;
+		} finally {
+			closeSync(fd);
+		}
 	}
 	const token = randomBytes(24).toString("base64url");
 	writeFileSync(file, `${token}\n`, { mode: 0o600 });

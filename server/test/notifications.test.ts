@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { openDb } from "../src/db.ts";
 import { EventBus, type PipayaEvent } from "../src/events.ts";
 import { NotificationService, type DevicePresence, type NotificationPayload, type PushTransports } from "../src/notifications.ts";
+import { fcmMessage } from "../src/push.ts";
 import { buildApp } from "../src/app.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,6 +53,63 @@ describe("notification policy", () => {
     expect((events[0]!.data as any).notification.body).toBe("quota exceeded");
     expect((events[1]!.data as any).notification.kind).toBe("user_request");
     expect((events[1]!.data as any).notification.body).toBe("Which file?");
+  });
+  test("private local delivery allowlists routing fields and localized titles, even on older reports", () => {
+    const { service, events, bus } = setup();
+    service.heartbeat("pc", { ...presence("desktop"), lang: "ko-KR", previews: false });
+    service.heartbeat("pc", presence("desktop"));
+    bus.publish("s1", "run_finished", { status: "error", error: "private error" });
+    bus.publish("s1", "question_requested", { question: "private question", permission: true });
+    service.send("private.ext", { title: "private title", body: "private body", key: "private key", sessionId: "s1" });
+    service.test("pc");
+    const notices = events.map(e => (e.data as { notification: NotificationPayload }).notification);
+    expect(notices.map(n => n.title)).toEqual(["작업 실패", "답변 필요", "새 알림", "🔔 시험 알림"]);
+    expect(notices.slice(0, 3).every(n => n.sessionId === "s1")).toBe(true);
+    expect(JSON.stringify(notices)).not.toContain("private");
+    for (const n of notices) {
+      expect(n).not.toHaveProperty("body"); expect(n).not.toHaveProperty("facts"); expect(n).not.toHaveProperty("key");
+    }
+  });
+  test("pending pushes use each device's latest setting, including changes during a previous send", async () => {
+    const sent: NotificationPayload[] = [];
+    const { service } = setup({ fcm: { send: async (token, payload) => {
+      sent.push(payload);
+      if (sent.length === 1) service.heartbeat(token === "a" ? "b" : "a", { ...presence("android"), previews: false });
+      return "sent";
+    } } });
+    for (const id of ["a", "b"]) service.heartbeat(id, presence("android"), { provider: "fcm", token: id });
+    service.send("pipaya", { title: "private title", body: "private body", key: "private key", sessionId: "s1", kind: "task_completed",
+      facts: { type: "run", title: "private chat", status: "ok", answer: "private answer" } });
+    await pause();
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatchObject({ title: "✅ Done · private chat", body: "private answer" });
+    expect(sent[1]).toMatchObject({ title: "Done", sessionId: "s1" });
+    expect(JSON.stringify(sent[1])).not.toContain("private");
+    const message = fcmMessage("test", sent[1]!, "android");
+    expect(message.notification).toEqual({ title: "Done" });
+    expect(message.data.sessionId).toBe("s1");
+  });
+  test("a queued extension alert stays private after restart, token refresh and a legacy heartbeat", async () => {
+    const sent: NotificationPayload[] = [];
+    const transports: PushTransports = { fcm: { send: async (_token, payload) => { sent.push(payload); return "sent"; } } };
+    const { db, bus, service } = setup(transports, 5000);
+    service.heartbeat("phone", presence("android"), { provider: "fcm", token: "a" });
+    service.heartbeat("pc", presence("web"));
+    service.acknowledge(service.send("private.ext", { title: "private title", body: "private body", key: "private key", sessionId: "s1" }).id);
+    await pause();
+    service.heartbeat("phone", { ...presence("android"), previews: false, lang: "ko" });
+    await service.close();
+    const restarted = new NotificationService(db, bus, transports, () => 6000, 5);
+    try {
+      restarted.heartbeat("phone", presence("android"), { provider: "fcm", token: "b" });
+      await pause();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ title: "새 알림", sessionId: "s1" });
+      expect(JSON.stringify(sent)).not.toContain("private");
+      restarted.heartbeat("phone", { ...presence("android"), previews: true });
+      restarted.send("ext", { title: "restored", body: "visible" }); await pause();
+      expect(sent[1]).toMatchObject({ title: "restored", body: "visible" });
+    } finally { await restarted.close(); }
   });
   test("quietPeers: a peer-started run ends silently, a user run notifies; questions always notify", () => {
     const db = openDb(":memory:"); seedSessions(db, ["s1"]); const bus = new EventBus(db); let quiet = true;
@@ -260,6 +318,8 @@ test("notification API requires bearer auth and strictly validates registration/
   expect((await app.server.inject({ method: "GET", url: "/notifications/status", headers })).json()).toEqual({ pushConfigured: false, providers: [] });
   const jsonHeaders = { ...headers, "content-type": "application/json" };
   expect((await app.server.inject({ method: "PUT", url: "/notifications/devices/phone", headers: jsonHeaders, payload: { ...presence("ios"), push: { provider: "apns", token: "token" } } })).statusCode).toBe(200);
+  expect((await app.server.inject({ method: "PUT", url: "/notifications/devices/phone", headers: jsonHeaders, payload: { ...presence("ios"), previews: false } })).json()).toEqual({ ok: true, previews: false });
+  expect((await app.server.inject({ method: "PUT", url: "/notifications/devices/phone", headers: jsonHeaders, payload: { ...presence("ios"), previews: "false" } })).statusCode).toBe(400);
   expect((await app.server.inject({ method: "PUT", url: "/notifications/devices/pc", headers: jsonHeaders, payload: { ...presence("desktop"), push: { provider: "fcm", token: "token" } } })).statusCode).toBe(400);
   expect((await app.server.inject({ method: "PUT", url: "/notifications/rules/ext/done", headers: jsonHeaders, payload: { event: "message_end", title: "no" } })).statusCode).toBe(400);
   expect((await app.server.inject({ method: "POST", url: "/notifications", headers: jsonHeaders, payload: { source: "ext", notification: { title: "request", kind: "user_request" } } })).statusCode).toBe(200);

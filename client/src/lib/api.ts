@@ -225,6 +225,25 @@ export const normalizeUrl = (url: string): string => {
 	return u;
 };
 
+/** Forms accept a bare host:port. Reject credentials, query strings and fragments before any request. */
+export function serverAddress(input: string): URL | null {
+	const value = input.trim();
+	if (!value || value.length > 2048 || /[?#\\\s]/.test(value) || value.startsWith("/") || /^https?:\/\/(?:$|\/)/i.test(value)) return null;
+	if (/^[a-z][a-z0-9+.-]*:(\/\/|[^0-9])/i.test(value) && !/^https?:\/\//i.test(value)) return null;
+	try {
+		const url = new URL(normalizeUrl(value));
+		return url.username || url.password || !/^https?:$/.test(url.protocol) ? null : url;
+	} catch {
+		return null;
+	}
+}
+
+/** A token may follow a path edit, but not a host, port or scheme change, even through an invalid intermediate URL. */
+export function sameServerOrigin(previous: string, next: string): boolean {
+	const origin = serverAddress(previous)?.origin;
+	return !!origin && serverAddress(next)?.origin === origin;
+}
+
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
@@ -531,7 +550,7 @@ export class Api {
 	deviceTokens() { return this.req<{ tokens: { id: string; name: string; createdAt: number; lastUsedAt: number | null }[]; idleDays?: number }>("GET", "/devices/tokens", undefined, AbortSignal.timeout(5000)); }
 	revokeDeviceToken(id: string) { return this.req("DELETE", `/devices/tokens/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	notificationStatus() { return this.req<{ pushConfigured: boolean; providers: ("fcm" | "apns")[] }>("GET", "/notifications/status"); }
-	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }) { return this.req("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500)); }
+	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; previews?: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }) { return this.req<{ ok: true; previews?: boolean }>("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500)); }
 	notificationDevices() { return this.req<{ devices: import("./notification-contract").NotificationDevice[] }>("GET", "/notifications/devices", undefined, AbortSignal.timeout(5000)); }
 	removeNotificationDevice(id: string) { return this.req("DELETE", `/notifications/devices/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	testNotification(deviceId: string) { return this.req<import("./notification-contract").NotificationTestResult>("POST", `/notifications/devices/${encodeURIComponent(deviceId)}/test`, {}, AbortSignal.timeout(5000)); }

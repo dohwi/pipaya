@@ -9,16 +9,34 @@
   import Switch from "../ui/Switch.svelte";
   import SettingRow from "../ui/SettingRow.svelte";
   let enabled = $state(notifications.enabled);
+  let previews = $state(notifications.previews);
+  const previewSync = notifications.previewSync;
+  let savingPreviews = $state(false);
   let busy = $state(false);
   let error = $state("");
   let background = $state(false);
-  onMount(() => { void notifications.status().then(s => { background = s.pushConfigured; }); });
+  onMount(() => {
+    void notifications.status().then(s => { background = s.pushConfigured; });
+    const refresh = () => { previews = notifications.previews; };
+    window.addEventListener("storage", refresh);
+    return () => window.removeEventListener("storage", refresh);
+  });
   async function toggle(on: boolean) {
     if (busy) return;
     busy = true; error = "";
     try { await notifications.setEnabled(on); enabled = notifications.enabled; background = (await notifications.status()).pushConfigured; }
     catch (e) { error = e instanceof Error ? e.message : t("알림 설정을 변경하지 못했습니다"); }
     finally { busy = false; }
+  }
+  async function togglePreviews(on: boolean) {
+    savingPreviews = true; error = "";
+    try {
+      const report = notifications.setPreviews(on);
+      previews = notifications.previews;
+      await report;
+      background = (await notifications.status()).pushConfigured;
+    } catch { error = t("알림 설정을 변경하지 못했습니다"); }
+    finally { savingPreviews = false; }
   }
   let testing = $state(false);
   let outcome = $state<TestOutcome | null>(null);
@@ -46,6 +64,16 @@
 {#if busy}<p class="hint" in:collapseIn out:collapseOut>{t("알림 권한을 확인하는 중…")}</p>{/if}
 {#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
 
+<SettingRow label={t("알림 미리보기")} hint={t("끄면 이 기기에서 대화 이름과 내용을 숨기고 알림 종류만 표시합니다")}>
+  <Switch checked={previews} disabled={savingPreviews} label={t("알림 미리보기")} onchange={togglePreviews} />
+</SettingRow>
+{#if !previews && savingPreviews && $previewSync === "pending"}
+  <p class="hint" role="status">{t("저장 중…")}</p>
+{:else if !previews && $previewSync === "pending"}
+  <Notice tone="warn" size="sm" raised>{t("일부 서버에 설정을 적용하지 못했습니다. 설정이 적용될 때까지 푸시 알림에 내용이 표시될 수 있습니다")}</Notice>
+{:else if !previews && $previewSync === "legacy"}
+  <Notice tone="warn" size="sm" raised>{t("이전 버전 서버의 푸시를 중지했습니다. 서버를 업데이트하면 다시 받을 수 있습니다")}</Notice>
+{/if}
 <SettingRow label={t("시험 알림")}>
   <Button size="sm" onclick={runTest} disabled={testing || !app.api}>{testing ? t("보내는 중…") : t("시험")}</Button>
 </SettingRow>

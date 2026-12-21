@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { moveBundledServer, readBundledBind, startBundledServer } from "../src/lib/local-server";
+import { buildClientTransfer } from "../src/lib/client-transfer";
+import { saveClientStateMirror, moveBundledServer, readBundledBind, startBundledServer } from "../src/lib/local-server";
 
 const g = globalThis as any;
 const calls: { cmd: string; args: unknown }[] = [];
@@ -18,6 +19,20 @@ describe("bundled server", () => {
 		expect(await startBundledServer()).toBeNull();
 		expect(await readBundledBind()).toBeNull();
 		expect(calls).toEqual([]);
+	});
+
+	test("automatic desktop mirrors cannot include manual transfer credentials", async () => {
+		inTauri(() => undefined);
+		const manual = buildClientTransfer({
+			servers: [{ id: "s", name: "Test", baseUrl: "https://example.test", token: "fixture-only" }],
+			includeTokens: true, keybindings: {}, preferences: {},
+		});
+		await saveClientStateMirror(manual);
+		expect(calls[0]?.cmd).toBe("save_client_state");
+		const saved = JSON.parse((calls[0]!.args as { json: string }).json);
+		expect(saved.includesTokens).toBe(false);
+		expect(saved.servers).toEqual([{ name: "Test", baseUrl: "https://example.test" }]);
+		expect(manual.includesTokens).toBe(true);
 	});
 
 	test("the desktop app starts it and learns its address and token", async () => {

@@ -5,6 +5,7 @@
 	import {
 		hasTransferBackup,
 		parseClientTransfer,
+		withoutTransferTokens,
 		transferBackupAt,
 		type ClientTransferBundle,
 	} from "../../lib/client-transfer";
@@ -79,7 +80,7 @@
 			serverPreview = srv;
 			if (rawClient) {
 				try {
-					stableClientBundle = parseClientTransfer(rawClient);
+					stableClientBundle = withoutTransferTokens(parseClientTransfer(rawClient));
 				} catch {
 					stableClientBundle = null;
 				}
@@ -347,7 +348,7 @@
 				{#if hasClientSource && stableClientBundle}
 					<SettingRow
 						label={t("서버 연결 목록 · 화면 · 단축키")}
-						hint={t("원격 서버 {n}개 · 단축키 {k}개", {
+						hint={t("원격 서버 {n}개(토큰 제외) · 단축키 {k}개", {
 							n: stableClientBundle.servers.length,
 							k: Object.keys(stableClientBundle.keybindings).length,
 						})}
@@ -446,7 +447,7 @@
 				<Segmented size="sm" full={false} label={t("가져오기 방식")} value={pendingMode} onchange={(v) => (pendingMode = v)} options={modeOptions} />
 			</SettingRow>
 
-			<p class="hint mnote">{t("적용 전 현재 설정이 자동으로 백업되어 언제든 되돌릴 수 있습니다.")}</p>
+			<p class="hint mnote">{t("현재 설정은 토큰 없이 백업됩니다. 복원한 뒤 일부 서버는 다시 연결해야 할 수 있습니다.")}</p>
 
 			<div class="mfoot">
 				<Button size="sm" onclick={() => (pendingBundle = null)}>{t("취소")}</Button>
