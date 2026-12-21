@@ -9,9 +9,9 @@
   StrCpy $1 0
   pipaya_check_server:
     IfFileExists "$INSTDIR\pipaya-server.exe" 0 pipaya_server_done
-    ; GENERIC_WRITE, exclusive like extraction, OPEN_EXISTING (never truncate).
+    ; GENERIC_WRITE, FILE_SHARE_READ like extraction, OPEN_EXISTING (never truncate).
     StrCpy $0 "$INSTDIR\pipaya-server.exe"
-    System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 0, p 0, i 3, i 0, p 0) p .r0'
+    System::Call 'kernel32::CreateFileW(w r0, i 0x40000000, i 1, p 0, i 3, i 0, p 0) p .r0'
     StrCmp $0 -1 pipaya_server_busy
     System::Call 'kernel32::CloseHandle(p r0)'
     Goto pipaya_server_done

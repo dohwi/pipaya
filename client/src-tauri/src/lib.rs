@@ -378,12 +378,12 @@ mod local_server {
             return Err(format!("invalid address: {host}"));
         }
         let file = bind_file(&app)?;
-        let previous = std::fs::read_to_string(&file).ok();
         let next = serde_json::to_string(&Bind { host, port }).map_err(|e| e.to_string())?;
-        write_bind(&file, Some(&next))?;
         let st = state.inner().clone();
         tauri::async_runtime::spawn_blocking(move || {
             let _guard = st.begin_start()?;
+            let previous = std::fs::read_to_string(&file).ok();
+            write_bind(&file, Some(&next))?;
             stop_child(&st);
             match start(&app, &st) {
                 Ok(i) => Ok(i),
