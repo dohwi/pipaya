@@ -19,6 +19,8 @@ const FETCH_MS = 3000;
 export interface StoredExtension {
 	package: ExtensionPackage;
 	/** The user's choice: start it when this server is opened */
+	/** Pre-sharing local state. Never serialize this flag into extensionStates. */
+	localResume?: boolean;
 	enabled: boolean;
 	settings: Record<string, unknown>;
 	configured: boolean;
@@ -102,8 +104,8 @@ export class ServerExtensionStore {
 				const id = pkg.manifest.id;
 				const paused = this.devicePaused(id);
 				if (typeof entry.serverEnabled === "boolean") this.wanted[id] = entry.serverEnabled;
-				else if (paused && entry.enabled === true) this.wanted[id] = true;
-				this.installed.push({ package: pkg, enabled: !paused && entry.serverEnabled !== false && entry.enabled === true, configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
+				const localResume = typeof entry.serverEnabled !== "boolean" && (entry.localResume === true || (paused && entry.enabled === true));
+				this.installed.push({ package: pkg, localResume: localResume || undefined, enabled: !paused && entry.serverEnabled !== false && entry.enabled === true, configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
 			} catch (e) { this.unreadable.push({ raw: item, ...identify(item), reason: e instanceof Error ? e.message : String(e) }); }
 		}
 	}
@@ -111,7 +113,7 @@ export class ServerExtensionStore {
 	/** Write the list back; entries this version cannot read are written unchanged. */
 	private save() {
 		this.o.storage.setItem(this.key, JSON.stringify([
-			...this.installed.map((e) => ({ package: e.package, enabled: e.enabled, serverEnabled: this.wanted[e.package.manifest.id], settings: e.settings, configured: e.configured })),
+			...this.installed.map((e) => ({ package: e.package, enabled: e.enabled, serverEnabled: this.wanted[e.package.manifest.id], localResume: e.localResume, settings: e.settings, configured: e.configured })),
 			...this.unreadable.map((u) => u.raw),
 		]));
 		this.o.updated?.();
@@ -150,12 +152,14 @@ export class ServerExtensionStore {
 	}
 	private choose(id: string, on: boolean) {
 		if (this.wanted[id] === on) return;
+		this.find(id).localResume = undefined;
 		this.wanted[id] = on;
 		this.o.changed("extensionStates");
 	}
 
 	serverEnabled(id: string): boolean {
-		return this.wanted[id] ?? this.find(id).enabled;
+		const e = this.find(id);
+		return this.wanted[id] ?? (!!e.localResume || e.enabled);
 	}
 	devicePaused(id: string): boolean {
 		return devicePaused(this.o.storage, this.serverId, id);
@@ -164,7 +168,7 @@ export class ServerExtensionStore {
 		const entry = this.find(id);
 		const on = this.serverEnabled(id);
 		setDevicePaused(this.o.storage, this.serverId, id, paused);
-		if (on && !Object.hasOwn(this.wanted, id)) this.wanted[id] = true;
+		if (on && !Object.hasOwn(this.wanted, id)) entry.localResume = true;
 		entry.enabled = on && !paused;
 		this.save();
 	}
@@ -310,7 +314,7 @@ export class ServerExtensionStore {
 		if (!states) return;
 		this.wanted = {};
 		for (const [id, on] of Object.entries(states)) if (typeof on === "boolean" && /^[a-z][a-z0-9.-]*$/.test(id)) this.wanted[id] = on;
-		for (const e of this.installed) { const id = e.package.manifest.id; if (Object.hasOwn(this.wanted, id)) e.enabled = this.wanted[id]! && !this.devicePaused(id); }
+		for (const e of this.installed) { const id = e.package.manifest.id; if (Object.hasOwn(this.wanted, id)) { e.localResume = undefined; e.enabled = this.wanted[id]! && !this.devicePaused(id); } }
 		this.save();
 	}
 }

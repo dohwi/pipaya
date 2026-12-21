@@ -76,6 +76,23 @@ describe("server extension store", () => {
 		expect(changes).toEqual([]);
 	});
 
+	test("pausing a legacy local entry never shares it when a sibling switch changes", () => {
+		storage.setItem("pipaya.extensions.v1.a", JSON.stringify([{ package: pkg("x"), enabled: true }]));
+		const a = make("a", null);
+		a.setDevicePaused("x", true);
+		expect(a.serverEnabled("x")).toBe(true);
+		expect(a.states()).toBeUndefined();
+		const next = make("a", null);
+		next.install(pkg("y")); next.setEnabled("y", true);
+		expect(next.states()).toEqual({ y: true });
+		next.setDevicePaused("x", false);
+		expect(next.states()).toEqual({ y: true });
+		next.applyStates({ x: false });
+		expect(next.serverEnabled("x")).toBe(false);
+		storage.getItem = () => { throw new Error("unavailable"); };
+		expect(next.devicePaused("y")).toBe(true);
+	});
+
 	test("a change is reported for its own server only", () => {
 		const b = make("b", fakeApi("B", log));
 		b.install(pkg("x"));
