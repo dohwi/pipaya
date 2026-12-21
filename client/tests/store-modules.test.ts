@@ -180,7 +180,10 @@ describe("store/wake", () => {
       let t = 10_000;
       const calls: boolean[] = [];
       const networks: boolean[] = [];
-      const stop = watchWake((force, network) => { calls.push(force); networks.push(network); }, () => t);
+      const returns: boolean[] = [];
+      const stop = watchWake((force, network, returning) => {
+        calls.push(force); networks.push(network); returns.push(returning);
+      }, () => t);
 
       // Short absence: visibility hidden -> visible after 5s
       hidden = true;
@@ -213,8 +216,27 @@ describe("store/wake", () => {
       for (const fn of winListeners.get("focus") ?? []) fn();
       for (const fn of winListeners.get("pageshow") ?? []) fn();
       expect(calls).toEqual([false, true, true, false]);
+      expect(returns).toEqual([true, true, false, true]);
+
+      // Focus and a route change while still hidden cannot consume the actual return.
+      t += 3_000;
+      hidden = true;
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+      for (const fn of winListeners.get("online") ?? []) fn();
+      for (const fn of winListeners.get("focus") ?? []) fn();
+      hidden = false;
+      for (const fn of docListeners.get("visibilitychange") ?? []) fn();
+      for (const fn of winListeners.get("focus") ?? []) fn();
+      expect(returns.slice(4)).toEqual([false, true]);
+      // Restoring a cached page vs an ordinary pageshow without a preceding departure.
+      for (const fn of winListeners.get("pagehide") ?? []) fn();
+      for (const fn of winListeners.get("pageshow") ?? []) fn();
+      t += 3_000;
+      for (const fn of winListeners.get("pageshow") ?? []) fn();
+      expect(returns.slice(6)).toEqual([true, false]);
 
       stop();
+      expect(winListeners.get("pagehide")?.size).toBe(0);
       expect(winListeners.get("focus")?.size).toBe(0);
       expect(docListeners.get("visibilitychange")?.size).toBe(0);
     } finally {

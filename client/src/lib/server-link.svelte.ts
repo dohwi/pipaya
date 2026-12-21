@@ -18,6 +18,10 @@ import type {
 export type NetState = "idle" | "connecting" | "online" | "offline" | "unauthorized" | "incompatible";
 
 export interface LinkHooks {
+	/** Mobile WebViews can freeze both sockets and their deadlines while hidden. */
+	mobile?: boolean;
+	/** Fetch live-only state for visible chats before filling the connection pool with background reads. */
+	catchUpChats?(link: ServerLink): void;
 	/** An event arrived on this server's stream. */
 	event(link: ServerLink, e: PipayaEvent): void;
 	/**
@@ -48,6 +52,11 @@ const HEALTH_PROBE_TIMEOUT_MS = 6_000;
 
 /** Allow a CORS preflight and a slow relay. This check never gates user actions. */
 const STREAM_PROBE_TIMEOUT_MS = 2_500;
+
+/** On a phone, give a live stream a quick round trip before replacing it on wake. */
+const WAKE_PROBE_MS = 400;
+const OPEN_GRACE_MS = 1_500;
+const WAKE_RETRY_MS = 200;
 
 /**
  * Longest wait between two tries at a server that does not answer. A tailnet that comes back (VPN reconnected, phone off
@@ -210,7 +219,7 @@ export class ServerLink {
 	private token = 0;
 	private stopped = false;
 	private probing = false;
-	private verifying?: EventSubscription;
+	private verifying?: { stream: EventSubscription; signal: AbortSignal };
 	/** A transport handshake in progress, or a dropped stream waiting for a warm retry. */
 	private openingAt?: number;
 	private warmRetry = false;
@@ -443,37 +452,78 @@ export class ServerLink {
 	 * lists are loaded a retry reopens the stream instead of reading everything again and rebuilding the open transcript.
 	 * If reopening fails repeatedly or dies right after opening, fall back to a full sync so the cursor moves past the gap.
 	 */
-	private scheduleRetry(): void {
+	private scheduleRetry(quick = false): void {
 		clearTimeout(this.retryTimer);
 		if (this.stopped) return;
 		const useSync = !this.loaded || this.reopenFails >= MAX_REOPEN_FAILS;
 		this.warmRetry = !useSync;
 		if (useSync) this.reopenFails = 0;
+		// Don't exhaust warm retries on a suspended radio and turn a simple return into a full catalog reload.
+		// watchWake restarts the pending retry immediately when the WebView becomes visible.
+		if (this.mobileHidden()) return;
+		const delay = quick && !useSync ? WAKE_RETRY_MS : this.retryDelay;
 		// Spread concurrent retries across saved servers / clients with ±20% jitter (keep short test delays exact).
-		const wait = this.retryDelay >= 500 ? Math.round(this.retryDelay * (0.8 + Math.random() * 0.4)) : this.retryDelay;
-		this.retryTimer = setTimeout(() => void (useSync ? this.sync(true) : this.reopen()), wait);
+		const wait = delay >= 500 ? Math.round(delay * (0.8 + Math.random() * 0.4)) : delay;
+		this.retryTimer = setTimeout(() => {
+			if (!this.mobileHidden()) void (useSync ? this.sync(true) : this.reopen());
+		}, wait);
 		this.retryDelay = Math.min(this.retryDelay * 2, MAX_RETRY_MS);
+	}
+
+	private mobileHidden(): boolean {
+		return !!this.hooks.mobile && typeof document !== "undefined" && document.hidden;
+	}
+
+	private streamDropped(stable: boolean, reopening?: { opened: boolean; fastRetry: boolean }): void {
+		this.disarmStable();
+		clearTimeout(this.offlineTimer);
+		this.openingAt = undefined;
+		// A WebView can deliver a suspended socket's error just after the wake probe started,
+		// before even the five-second stability timer has been allowed to fire.
+		const droppedOnWake = this.hooks.mobile && this.verifying?.stream === this.unsubscribe;
+		this.unsubscribe = null; // Api already closed the failed transport
+		if (!this.mobileHidden()) {
+			if (stable || droppedOnWake) {
+				this.reopen(this.hooks.mobile);
+				return;
+			}
+			// An immediate replay cutoff needs a new snapshot, but a background socket loss isn't a bad replay.
+			if (reopening?.opened) this.reopenFails = MAX_REOPEN_FAILS;
+			else if (reopening) this.reopenFails++;
+		}
+		this.net = "offline";
+		this.scheduleRetry(reopening?.fastRetry && !reopening.opened);
 	}
 
 	/** Verify the existing SSE path without closing it. A socket that survived backgrounding
 	 * has already delivered live-only changes; no ticket, replay, or secondary reads are needed. */
-	async resume(longAway: boolean, networkRestored = false): Promise<void> {
-		if (this.stopped) return;
-		// Focus, pageshow and a retry timer can all run while a new ticket is still on its way.
-		if (!networkRestored && this.openingAt !== undefined && Date.now() - this.openingAt < LONG_AWAY_MS) return;
+	async resume(longAway: boolean, networkRestored = false, returning = false): Promise<void> {
+		if (this.stopped || this.mobileHidden()) return;
+		const mobile = !!this.hooks.mobile;
+		const foreground = mobile && returning;
+		// Share a new ticket across focus/pageshow, but never wait for a request frozen on a previous trip.
+		if (!networkRestored && !foreground && this.openingAt !== undefined &&
+			Date.now() - this.openingAt < (mobile ? OPEN_GRACE_MS : LONG_AWAY_MS)) return;
+		// The snapshot may already be complete, with just its first EventSource still pending.
+		if (mobile && (returning || networkRestored) && this.needsFullReady && this.unsubscribe && this.openingAt === undefined) {
+			this.reopen(true);
+			return;
+		}
 		if (!this.online && !this.warmRetry && this.openingAt === undefined) {
-			return networkRestored ? this.sync() : this.ensureConnected();
+			return networkRestored || foreground ? this.sync() : this.ensureConnected();
 		}
 		if (this.online && !networkRestored && this.openingAt === undefined) {
 			const stream = this.unsubscribe;
-			if (!stream) return; // a manual snapshot is in progress
+			if (!stream) return foreground ? this.sync() : undefined; // manual snapshot in progress
 			if (stream.verify) {
-				if (this.verifying === stream) return;
-				this.verifying = stream;
-				const live = await stream.verify(AbortSignal.timeout(STREAM_PROBE_TIMEOUT_MS)).catch(() => false);
-				if (this.verifying === stream) this.verifying = undefined;
-				if (live || this.stopped || !this.online || this.unsubscribe !== stream) return;
-			} else if (!longAway && this.stableTimer !== undefined) {
+				if (!foreground && this.verifying?.stream === stream) return;
+				const probe = { stream, signal: AbortSignal.timeout(mobile ? WAKE_PROBE_MS : STREAM_PROBE_TIMEOUT_MS) };
+				this.verifying = probe;
+				const live = await stream.verify(probe.signal).catch(() => false);
+				if (this.verifying !== probe) return;
+				this.verifying = undefined;
+				if (live || this.stopped || this.mobileHidden() || !this.online || this.unsubscribe !== stream) return;
+			} else if (!foreground && !longAway && this.stableTimer !== undefined) {
 				// The initial stream_id can land just after onopen, including on the first pageshow.
 				return;
 			}
@@ -481,7 +531,7 @@ export class ServerLink {
 		// Changed network, failed probe, or a server too old to verify the socket: replay from the last delivered id.
 		this.retryDelay = 1000;
 		this.reopenFails = 0;
-		this.reopen();
+		this.reopen(mobile);
 	}
 
 	private applyActivity(activity: { sessions: { sessionId: string; running: boolean; pendingQuestions: number }[]; unread: { sessionId: string; kind: "done" | "failed" }[] }): void {
@@ -590,7 +640,7 @@ export class ServerLink {
 	 * and a retry after a dropped stream catch up live-only state (activity, failed/unread marks, terminals, open chats)
 	 * without rebuilding the lists or transcripts when nothing changed.
 	 */
-	private reopen(): void {
+	private reopen(fastRetry = false): void {
 		if (this.stopped || !this.loaded) {
 			void this.sync();
 			return;
@@ -600,11 +650,13 @@ export class ServerLink {
 		clearTimeout(this.offlineTimer);
 		this.warmRetry = false;
 		this.openingAt = Date.now();
-		// One immediate retry for a stable connection. Don't flicker offline or disable REST
-		// actions for a brief handover, but don't hide a stalled handshake for its full timeout.
-		if (this.online) this.offlineTimer = setTimeout(() => {
-			if (token === this.token && this.openingAt !== undefined) this.net = "offline";
-		}, 1_500);
+		// A phone may still route the first request over a dead connection. Give it one fresh
+		// try at the end of the grace period, then allow the normal timeout for a slow relay.
+		if (this.online || fastRetry) this.offlineTimer = setTimeout(() => {
+			if (token !== this.token || this.openingAt === undefined) return;
+			this.net = "offline";
+			if (fastRetry && !this.mobileHidden()) this.reopen();
+		}, OPEN_GRACE_MS);
 		clearTimeout(this.retryTimer);
 		this.unsubscribe?.();
 		this.unsubscribe = null;
@@ -620,6 +672,7 @@ export class ServerLink {
 					if (token !== this.token) return;
 					clearTimeout(this.offlineTimer);
 					this.openingAt = undefined;
+					this.initialSync = undefined;
 					opened = true;
 					stable = false;
 					this.net = "online";
@@ -640,23 +693,14 @@ export class ServerLink {
 						this.hooks.ready(this, false);
 						return;
 					}
+					this.hooks.catchUpChats?.(this);
 					void this.catchUp();
 					// A warm reconnect can skip the offline state and miss ephemeral sync events.
 					this.itemIconsTick++;
 					this.hooks.ready(this, true);
 				},
 				onError: () => {
-					if (token !== this.token) return;
-					this.disarmStable();
-					clearTimeout(this.offlineTimer);
-					this.openingAt = undefined;
-					if (stable) return this.reopen();
-					this.net = "offline";
-					// A stream that opened and died before stabilizing (e.g. replay backpressure cutoff) will fail the same way on
-					// the same cursor: advance straight to a full sync on the next retry instead of looping on reopen().
-					if (opened) this.reopenFails = MAX_REOPEN_FAILS;
-					else this.reopenFails++;
-					this.scheduleRetry();
+					if (token === this.token) this.streamDropped(stable, { opened, fastRetry });
 				},
 			},
 			this.cursor,
@@ -828,11 +872,7 @@ export class ServerLink {
 						}
 					},
 					onError: () => {
-						if (token !== this.token) return;
-						this.disarmStable();
-						if (stable) return this.reopen();
-						this.net = "offline";
-						this.scheduleRetry();
+						if (token === this.token) this.streamDropped(stable);
 					},
 				},
 				cursor,
