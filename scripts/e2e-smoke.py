@@ -1638,6 +1638,46 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
             page.unroute_all(behavior="wait")
 
+        def thought_scroll():
+            pane = page.locator('[data-part="pane"]').last
+            editor = pane.locator("[data-composer]")
+            editor.fill("!thought")
+            editor.press("Enter")
+            expect(pane.get_by_text("Thought complete", exact=True)).to_be_visible()
+            toggle = pane.locator(".work button.sumrow").last
+            toggle.click()
+            box = pane.locator(".work .thought .tbody").last
+            expect(box).to_contain_text("Step 80")
+
+            def at_bottom():
+                page.wait_for_function("""e => e.scrollTop > 0 && e.scrollHeight - e.clientHeight - e.scrollTop < 2""",
+                                       arg=box.element_handle())
+
+            # Grow the same Markdown root, as when a stream continues or an image loads late.
+            def grow():
+                box.evaluate("""e => {
+                    const line = document.createElement('p');
+                    line.style.height = '120px';
+                    e.firstElementChild.append(line);
+                }""")
+                page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+
+            at_bottom()
+            grow()
+            at_bottom()
+            box.evaluate("e => e.scrollTop = 100")
+            grow()
+            assert abs(box.evaluate("e => e.scrollTop") - 100) < 2
+            box.evaluate("e => e.scrollTop = e.scrollHeight")
+            page.wait_for_function("e => e.scrollTop > 100", arg=box.element_handle())
+            page.evaluate("new Promise(r => requestAnimationFrame(() => r(true)))")
+            grow()
+            at_bottom()
+            toggle.click()
+            expect(box).to_have_count(0)
+            toggle.click()
+            at_bottom()
+
         def follow_up_shortcuts():
             # Echo the embedded JSON through the helper too, so these are real, session-scoped suggestions.
             api.call("PUT", "/system-model", {"model": {"provider": "echo", "model": "echo-model"},
@@ -1681,6 +1721,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("a. first screen -> connect", a_first_screen)
             step("a0. presence survives reload and the layout crosses phone widths", reload_and_resize)
             if a.webkit_lifecycle:
+                step("a2. thought scroll follows growth unless reading above", thought_scroll)
                 step("f. no page or console errors", f_no_errors)
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
@@ -1705,6 +1746,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
+            step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:
