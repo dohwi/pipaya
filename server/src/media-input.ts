@@ -15,9 +15,11 @@ const hash = (value: Buffer | string) => createHash("sha256").update(value).dige
 type Target = Pick<Model<Api>, "id" | "provider" | "api" | "baseUrl">;
 export type Upload = { name: string; data: string; media?: "audio" | "video"; mediaTarget?: string };
 
+export const isCliProxy = (provider: string) => /^cli-?proxy(?:-?api)?$/i.test(provider);
+
 /** Only known dual-protocol connections may switch a Chat request to /responses. */
 export function usesResponsesForMedia(m: Omit<Target, "id">): boolean {
-	return m.api === "openai-completions" && (/^cli-?proxy(?:-?api)?$/i.test(m.provider) || /^https:\/\/api\.openai\.com\/v1\/?$/i.test(m.baseUrl));
+	return m.api === "openai-completions" && (isCliProxy(m.provider) || /^https:\/\/api\.openai\.com\/v1\/?$/i.test(m.baseUrl));
 }
 
 export function mediaCapabilities(m: Target) {

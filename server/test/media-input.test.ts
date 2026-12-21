@@ -53,6 +53,13 @@ const upstream = Bun.serve({
 		calls.push(body);
 		if (body.messages) return new Response('data: {"id":"c","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
 		const video = parts(body).find((x: any) => x.type === "input_video_reference");
+		if (body.tools?.some((t: any) => t.name === "pipaya_read_video")) {
+			const n = body.input.filter((x: any) => x.type === "function_call_output").length;
+			if (n >= 2) return reply();
+			const id = parts(body).find((x: any) => x.text?.startsWith("Use pipaya_read_video"))?.text.match(/"video_id":"([^"]+)"/)?.[1];
+			return reply({ type: "function_call", name: "pipaya_read_video", id: `fc_${n}`, call_id: `call${n}`, status: "completed",
+				arguments: JSON.stringify({ video_id: n ? "../../not-an-upload" : id, start_seconds: 0, end_seconds: 1, fps: 2, modalities: ["frames", "audio"] }) });
+		}
 		if (!video) return reply();
 		const answered = body.input.filter((i: any) => i.execution === "client" && i.output).length;
 		const base = { id: `v${answered}`, call_id: `call${answered}`, execution: "client", video_id: video.video_id };
@@ -168,7 +175,7 @@ integration("MOV wide and XAVC reach Responses with usable metadata and frames",
 		const bytes = fixture();
 		bytes.write(marker, offset);
 		const data = bytes.toString("base64");
-		const { messages } = await send("cliproxy", [{ name, data, media: "video" }]);
+		const { messages } = await send("direct", [{ name, data, media: "video" }]);
 		expect(messages.at(-1)?.stopReason).toBe("stop");
 		expect(calls).toHaveLength(4);
 		const outputs = calls[3].input.filter((p: any) => p.execution === "client" && p.output);
@@ -187,11 +194,32 @@ integration("a recognized but undecodable container fails before any model reque
 	expect(messages.at(-1)?.errorMessage).toContain("cannot read video #file1");
 });
 
+integration("CLIProxy: private function reads only attached video, replays samples without publishing them", async () => {
+	const video = fixture(true).toString("base64");
+	const { messages } = await send("cliproxy", [{ name: "clip.mp4", data: video, media: "video" }, wav]);
+	expect(messages.at(-1)?.stopReason).toBe("stop");
+	expect(calls).toHaveLength(3);
+	for (const body of calls) {
+		expect(body.tools).not.toContainEqual({ type: "video_read", execution: "client" });
+		expect(parts(body).some((p: any) => p.type === "input_video_reference")).toBe(false);
+		expect(body.parallel_tool_calls).toBe(false);
+		expect(JSON.stringify(body)).not.toContain(video);
+	}
+	expect(parts(calls[0]).filter((p: any) => p.type === "input_image")).toHaveLength(0);
+	expect(parts(calls[0]).filter((p: any) => p.type === "input_audio")).toHaveLength(1);
+	expect(parts(calls[2]).filter((p: any) => p.type === "input_image")).toHaveLength(2);
+	expect(parts(calls[2]).filter((p: any) => p.type === "input_audio")).toHaveLength(2);
+	expect(calls[2].input.at(-1)).toMatchObject({ type: "function_call_output", call_id: "call1", output: expect.stringContaining("Unknown video_id") });
+	expect(JSON.stringify(messages)).not.toContain("base64,");
+	expect(JSON.stringify(messages)).not.toContain("pipaya_read_video");
+	expect(messages.filter((m: any) => m.role === "assistant")).toHaveLength(1);
+});
+
 integration("video_read: replay metadata, AV samples, unknown ID diagnostic, then just one billed assistant message", async () => {
 	const video = fixture(true).toString("base64");
 	const deltas: unknown[] = [];
 	const off = app.bus.subscribe(e => { if (e.type === "message_update") deltas.push(e.data); });
-	const { messages } = await send("cliproxy", [{ name: "clip.mp4", data: video, media: "video" }, wav]).finally(off);
+	const { messages } = await send("direct", [{ name: "clip.mp4", data: video, media: "video" }, wav]).finally(off);
 	expect(JSON.stringify(deltas)).not.toContain("not the final reply");
 	expect(JSON.stringify(messages)).not.toContain("not the final reply");
 	expect(messages.at(-1)?.stopReason).toBe("stop");
