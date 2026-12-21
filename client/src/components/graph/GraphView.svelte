@@ -34,7 +34,7 @@
 	import { manageSession } from "../../lib/session-window-menu";
 	import { inWindow, routeWindow, sessionActions, watchWindows } from "../../lib/session-windows.svelte";
 	import { closeGraphWindow, detached, detachGraph, requestChat } from "../../lib/graph-window";
-	import { isDesktopTauri, isTauri } from "../../lib/tauri";
+	import { isDesktopTauri, isTauri, osDrawsClose } from "../../lib/tauri";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
 
@@ -1073,7 +1073,9 @@
 				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} onclick={popOut} />
 			{/if}
 		{/if}
-		<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} class="gclose" onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
+		{#if !detached || !osDrawsClose()}
+			<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} class="gclose" onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
+		{/if}
 	</header>
 
 	<div class="body">
@@ -1422,6 +1424,7 @@
 	}
 	.separate { display: inline-flex; color: var(--text); }
 	.hint { color: var(--text-dim); font-size: var(--fs-sm); margin-right: 8px; }
+	.hint:last-child { margin-right: 0; } /* no close button after it: ends on the 16px gutter */
 	@media (max-width: 640px) { .hint { display: none; } }
 	.ttl .sub {
 		font-size: var(--fs-2xs);
