@@ -84,6 +84,7 @@
 	let caret = $state(0);
 	let editor: ComposerEditor | undefined = $state();
 	let fileInput: HTMLInputElement | undefined = $state();
+	let cameraInput: HTMLInputElement | undefined = $state();
 	let capturePhase = $state<"opening" | "recording" | "finishing" | null>(null);
 	const attached = new Attachments({
 		vision: () => vision,
@@ -1247,15 +1248,24 @@
 	let attachmentMenu = $state<RowMenu>();
 	let attachmentOpen = $state<string | null>(null);
 	const fileTitle = $derived(vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)"));
+	const canTakePhoto = isTouch();
+	const showAudio = $derived(!!model?.audioInput && !attachLoading && !paneSending && !voice.busy && !voice.transcribing);
 	function attachmentItems(): RowMenuItem[] {
-		return [
+		const items: RowMenuItem[] = [
 			{ icon: "attach", label: t("파일 첨부"), title: fileTitle, run: () => fileInput?.click() },
-			{
-				icon: "waveform", label: t("오디오 녹음 첨부"),
-				title: captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다."),
-				run: () => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture(),
-			},
 		];
+		if (canTakePhoto) items.push({ icon: "camera", label: t("사진 찍기"), title: "", run: () => cameraInput?.click() });
+		if (showAudio) items.push({
+			icon: "waveform", label: t("오디오 녹음 첨부"),
+			title: captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다."),
+			run: () => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture(),
+		});
+		return items;
+	}
+	function pickFiles(input: HTMLInputElement) {
+		const picked = [...(input.files ?? [])];
+		input.value = "";
+		if (picked.length) addPicked(picked);
 	}
 
 	function stopCapture(refocus = false) {
@@ -1516,14 +1526,19 @@
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
-			{#if model?.audioInput && !attachLoading && !paneSending && !voice.busy && !voice.transcribing}
+			{#if canTakePhoto || showAudio}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
 				<RowMenu above bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
-			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => { const picked = [...(e.currentTarget.files ?? [])]; e.currentTarget.value = ""; addPicked(picked); }} />
+			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => pickFiles(e.currentTarget)} />
+			{#if canTakePhoto}
+				{#key pane.id}
+					<input bind:this={cameraInput} type="file" accept="image/*" capture="environment" hidden onchange={(e) => pickFiles(e.currentTarget)} />
+				{/key}
+			{/if}
 
 			<ModelPicker />
 			<ExtensionMount slot="composer.toolbar" />
