@@ -189,3 +189,29 @@ test("streams send first output immediately, coalesce tiny bursts and flush befo
 	expect(bus.subscriberCount).toBe(0);
 	db.close();
 });
+
+test("SSE shares encoding across matching listeners, not across ephemeral frames or filters", () => {
+	const db = openDb(":memory:");
+	const bus = new EventBus(db);
+	const sockets = ["update", "update", "other"].map(type => {
+		const raw = new EventEmitter(), res = stalledResponse(), chunks: string[] = [];
+		res.write = (chunk: string) => { if (chunk.startsWith("event:")) chunks.push(chunk); return true; };
+		streamEvents({ query: {}, headers: {}, raw } as any, { hijack() {}, raw: res } as any, bus, {
+			types: new Set([type]), corsPolicy: { allows: () => false } as any,
+		});
+		return { raw, chunks };
+	});
+	try {
+		let encoded = 0;
+		const data = { toJSON() { return ++encoded; } };
+		for (let i = 0; i < 2; i++) bus.publish(null, "update", data, { ephemeral: true });
+		bus.publish(null, "ignored", data, { ephemeral: true });
+		expect(encoded).toBe(2);
+		expect(sockets[0]!.chunks).toEqual(sockets[1]!.chunks);
+		expect(sockets[0]!.chunks.map(s => JSON.parse(s.split("data: ")[1]!).data)).toEqual([1, 2]);
+		expect(sockets[2]!.chunks).toEqual([]);
+	} finally {
+		for (const { raw } of sockets) raw.emit("close");
+		db.close();
+	}
+});

@@ -207,7 +207,10 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 	for (const d of dirs) {
 		const m = manualFor(d)?.project ?? null;
 		const root = m ? manualRoot(m.id) : gitRoot(d);
-		if (root) byRoot.set(root, [...(byRoot.get(root) ?? []), d]);
+		if (!root) continue;
+		const members = byRoot.get(root);
+		if (members) members.push(d);
+		else byRoot.set(root, [d]);
 	}
 	const blocks: SidebarBlock[] = [];
 	const placed = new Set<string>();

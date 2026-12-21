@@ -13,6 +13,7 @@ import type {
 	CheckpointTurnSummary,
 	CompactionResult,
 	ContextUsage,
+	EntryItem,
 	PipayaEvent,
 	FileRef,
 	MessageNote,
@@ -41,6 +42,29 @@ export type Outgoing = {
 	reply?: { text: string; who?: string } | null;
 	replyBody?: string;
 };
+
+type StoredEntry = Awaited<ReturnType<Api["serverExtensionEntries"]>>[number];
+const entryItem = (en: StoredEntry): EntryItem => ({ kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt });
+const beforeEntry = (prev: ChatItem, en: EntryItem) =>
+	prev.ts < en.ts || (prev.ts === en.ts && (prev.kind !== "entry" || prev.id < en.id));
+
+/** Merge into a plain array once, not a reactive splice per record. Walk backwards as for live
+ * inserts: message times can be out of order and the streaming item must stay last. */
+function mergeEntries(items: ChatItem[], entries: EntryItem[]): ChatItem[] {
+	if (!entries.length) return items;
+	entries.sort((a, b) => a.ts - b.ts || a.id - b.id);
+	let at = items.length;
+	const merged: ChatItem[] = [];
+	const tail = items.at(-1);
+	if (tail?.kind === "assistant" && tail.streaming) merged.push(items[--at]!);
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const en = entries[i]!;
+		while (at && !beforeEntry(items[at - 1]!, en)) merged.push(items[--at]!);
+		merged.push(en);
+	}
+	while (at) merged.push(items[--at]!);
+	return merged.reverse();
+}
 
 /** Concatenate the text parts of a content array (or pass a string through). */
 export function textOf(content: unknown): string {
@@ -469,6 +493,7 @@ export class ChatState {
 	}
 
 	async load(options?: { firstPrompt?: boolean; readingDepth?: number }): Promise<void> {
+		const checkpointRevision = this.checkpointsToken;
 		this.awaitingFirstPrompt = !!options?.firstPrompt && !this.ready;
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
@@ -493,15 +518,11 @@ export class ChatState {
 		const deadline = setTimeout(() => ctl.abort(), LOAD_TIMEOUT_MS);
 		const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api; // test doubles have no scope
 		try {
-			const [msgs, detail, initialQuestions, entries] = await Promise.all([
-				api.tailMessages(this.id, want),
-				api.getSession(this.id),
-				options?.firstPrompt ? null : api.questions(this.id),
-				options?.firstPrompt ? [] : Promise.resolve().then(() => api.serverExtensionEntries(this.id)).catch(() => []), // a server without extensions has none
-			]);
+			const [msgs, detail] = await Promise.all([api.tailMessages(this.id, want), api.getSession(this.id, "chat")]);
 			if (token !== this.token) return;
-			// A new session normally has no questions. The detail confirms it; newer question events are buffered.
-			const questions = initialQuestions ?? (detail.status.pendingQuestions === 0 ? [] : await api.questions(this.id));
+			// The count and questions share a snapshot. On older servers fetch only if needed;
+			// newer live requests and answers are already buffered for replay below.
+			const questions = detail.chat?.questions ?? (detail.status.pendingQuestions === 0 ? [] : await api.questions(this.id));
 			if (token !== this.token) return;
 
 			const items: ChatItem[] = [];
@@ -518,14 +539,16 @@ export class ChatState {
 			for (const q of questions) {
 				if (q.sessionId === this.id) tools[q.toolCallId] = { state: "awaiting_input", output: "", question: q };
 			}
-			// Extension records sit among the messages by the time they were made (they are not messages themselves).
-			for (const en of entries) this.insertEntry(items, en);
 			const partial = st.streamingMessage as AssistantMessage | null;
 			if (st.running && partial && partial.role === "assistant") {
 				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
 			}
 
-			this.items = items;
+			// These records are append-only. Keep visible ones in place while a reload fetches
+			// additions, unless the server explicitly reports that the list is now empty.
+			this.items = this.ready && detail.chat?.hasEntries !== false
+				? mergeEntries(items, this.items.filter(item => item.kind === "entry"))
+				: items;
 			this.optimistic = [];
 			this.toolPositions.clear();
 			this.tools = tools;
@@ -566,8 +589,15 @@ export class ChatState {
 			this.ahead = null;
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
-			void this.loadCheckpoints();
-			if (options?.firstPrompt) void this.loadEntries(token);
+			// A run ending during this load already started a newer checkpoint read.
+			if (checkpointRevision === this.checkpointsToken) {
+				if (detail.chat?.hasCheckpoints !== false) void this.loadCheckpoints();
+				else {
+					this.checkpointsToken++;
+					this.checkpoints = {};
+				}
+			}
+			if (detail.chat?.hasEntries !== false) void this.loadEntries(token);
 		} catch (e) {
 			if (token !== this.token) return;
 			this.notFound = e instanceof ApiError && e.status === 404;
@@ -748,36 +778,39 @@ export class ChatState {
 		}
 	}
 
-	/** Display-only records: a first prompt can leave while these load. Live entries merge by id. */
+	/** Display-only records never block the transcript or sending. Live entries win by id. */
 	private async loadEntries(token: number): Promise<void> {
 		const ctl = (this.entriesLoad = new AbortController());
 		try {
 			const api = typeof this.api.scoped === "function" ? this.api.scoped(ctl.signal) : this.api;
 			const entries = await api.serverExtensionEntries(this.id);
-			if (token !== this.token) return;
-			for (const en of entries) this.insertEntry(this.items, en);
+			if (token !== this.token || !entries.length) return;
+			const seen = new Set<number>();
+			for (const item of this.items) if (item.kind === "entry") seen.add(item.id);
+			const fresh: EntryItem[] = [];
+			for (const en of entries) {
+				if (seen.has(en.id)) continue;
+				seen.add(en.id);
+				fresh.push(entryItem(en));
+			}
+			if (!fresh.length) return;
+			this.items = mergeEntries(this.items, fresh);
+			this.toolPositions.clear();
 		} catch { /* optional on older servers */ }
 		finally { if (this.entriesLoad === ctl) this.entriesLoad = null; }
 	}
 
-	private insertEntry(items: ChatItem[], en: { id: number; extension: string; type: string; data: unknown; createdAt: number }) {
+	/** A record a server extension just stored on this conversation. */
+	addEntry(data: Omit<StoredEntry, "createdAt"> & { createdAt?: number }): void {
+		const items = this.items;
+		const en = entryItem({ ...data, createdAt: data.createdAt ?? Date.now() });
 		if (items.some((x) => x.kind === "entry" && x.id === en.id)) return;
-		const item: ChatItem = { kind: "entry", key: `e${en.id}`, id: en.id, extension: en.extension, entryType: en.type, data: en.data, ts: en.createdAt };
 		// The stream reducer updates the trailing assistant in place, even across a late or clock-skewed entry.
 		const tail = items.at(-1);
 		let at = tail?.kind === "assistant" && tail.streaming ? items.length - 1 : items.length;
-		while (at > 0) {
-			const prev = items[at - 1]!;
-			if (prev.ts < en.createdAt || (prev.ts === en.createdAt && (prev.kind !== "entry" || prev.id < en.id))) break;
-			at--;
-		}
-		items.splice(at, 0, item);
+		while (at && !beforeEntry(items[at - 1]!, en)) at--;
+		items.splice(at, 0, en);
 		this.toolPositions.clear();
-	}
-
-	/** A record a server extension just stored on this conversation. */
-	addEntry(en: { id: number; extension: string; type: string; data: unknown; createdAt?: number }): void {
-		this.insertEntry(this.items, { ...en, createdAt: en.createdAt ?? Date.now() });
 	}
 
 	private toolBlock(id: string) {

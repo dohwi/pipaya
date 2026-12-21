@@ -595,6 +595,8 @@ export interface AcpState {
 }
 
 export interface SessionDetail extends Session {
+	/** Only for view=chat. Older servers omit this, so callers fall back to individual reads. */
+	chat?: { questions: Question[]; hasEntries: boolean; hasCheckpoints: boolean };
 	/** Absent when the session's model is no longer registered. */
 	context?: ContextUsage;
 	compaction?: { supported: boolean; autoEnabled: boolean };

@@ -16,6 +16,20 @@ export interface PipayaEvent {
 	data: unknown;
 }
 
+/** Each live publish has its own envelope (even if id is zero). A stream's private mutable
+ * delta batch is delivered only after flushing, with a distinct identity per subscriber. */
+export function sharedEventEncoder(encode: (event: PipayaEvent) => string) {
+	const frames = new WeakMap<PipayaEvent, string>();
+	return (event: PipayaEvent) => {
+		let frame = frames.get(event);
+		if (frame === undefined) {
+			frame = encode(event);
+			frames.set(event, frame);
+		}
+		return frame;
+	};
+}
+
 type Listener = (event: PipayaEvent) => void;
 
 interface EventRow {

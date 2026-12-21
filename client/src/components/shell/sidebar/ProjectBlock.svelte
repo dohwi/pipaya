@@ -25,12 +25,13 @@
 	const key = $derived(projectKey(n.server.id, root));
 	const folded = $derived(sb.isFolded(key));
 	const manual = $derived(isManualRoot(root));
-	const manualProject = $derived(manual ? app.sidebar.overrides(n.server.id).projects?.find((p) => `manual:${p.id}` === root) : undefined);
+	const label = $derived(n.projectLabels.get(root));
+	const manualProject = $derived(label?.manual);
 	const manualDirs = $derived(manualProject?.dirs ?? []);
 	const manualWorkdir = $derived(manualProject?.workdir);
 	/** Keep a symlinked main checkout's user-facing path when available, falling back to canonical `root`. */
 	const displayRoot = $derived(manual ? root : gitDisplayRoot(root, dirs, n.repos));
-	const name = $derived(sb.projectName(n, root));
+	const name = $derived(label?.name ?? "");
 	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the git repo's main checkout. */
 	const home = $derived(
 		projectHomeDir({
@@ -44,16 +45,7 @@
 	);
 	const above = $derived(manual ? (manualWorkdir ? sb.pretty(n, manualWorkdir) : "") : parentPath(displayRoot, n.home, name));
 	/** Another git project on this server shares the same header name (`shortName`): keep a distinguishing parent visible */
-	const peerAboves = $derived.by(() => {
-		if (manual) return [];
-		const out: string[] = [];
-		for (const b of n.blocks) {
-			if (b.kind === "project" && !b.manual && b.root !== root && sb.projectName(n, b.root) === name) {
-				out.push(parentPath(b.root, n.home, name));
-			}
-		}
-		return out;
-	});
+	const peerAboves = $derived(label?.parents.filter(p => p.path !== root).map(p => p.above) ?? []);
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	const workdir = $derived(asWorkdir(home, n.root));

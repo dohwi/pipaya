@@ -1,11 +1,34 @@
-import { branchLabel, type RepoMap, type SidebarBlock } from "./projects";
-import { leafName, parentPath } from "./sidebar-model";
+import { branchLabel, manualRoot, type ManualProject, type RepoMap, type SidebarBlock } from "./projects";
+import { leafName, parentPath, shortName } from "./sidebar-model";
 
 type Parent = { path: string; above: string };
 type Label = {
 	parents: Parent[];
 	branchNames: string[];
 };
+
+function addParent(groups: Map<string, Parent[]>, path: string, home: string | undefined, name: string) {
+	const group = groups.get(name) ?? [];
+	if (!group.length) groups.set(name, group);
+	group.push({ path, above: parentPath(path, home, name) });
+	return group;
+}
+
+/** Git headers collide only with other Git headers on the same server. Manual names are explicit. */
+export function indexProjectLabels(blocks: readonly SidebarBlock[], projects: readonly ManualProject[], home: string | undefined, rename: (root: string) => string | undefined) {
+	const byRoot = new Map<string, { name: string; parents: Parent[]; manual?: ManualProject }>();
+	for (const manual of projects) {
+		const root = manualRoot(manual.id);
+		if (!byRoot.has(root)) byRoot.set(root, { name: manual.name, parents: [], manual });
+	}
+	const groups = new Map<string, Parent[]>();
+	for (const block of blocks) {
+		if (block.kind !== "project" || block.manual) continue;
+		const name = rename(block.root) ?? shortName(block.root, home);
+		byRoot.set(block.root, { name, parents: addParent(groups, block.root, home, name) });
+	}
+	return byRoot;
+}
 
 /** Build the collision groups once per server, not once per row. Plain names (including manual
  * projects and renamed worktrees) share a scope. Branch names only collide within one Git project. */
@@ -28,9 +51,7 @@ export function indexFolderLabels(blocks: readonly SidebarBlock[], repos: RepoMa
 			}
 			const label = branch?.name ?? alias ?? leafName(path, home);
 			const scope = branch ? branches : plain;
-			const parents = scope.get(label) ?? [];
-			if (!parents.length) scope.set(label, parents);
-			parents.push({ path, above: parentPath(path, home, label) });
+			const parents = addParent(scope, path, home, label);
 			byPath.set(path, { parents, branchNames: branch ? branchNames : [] });
 		}
 	}

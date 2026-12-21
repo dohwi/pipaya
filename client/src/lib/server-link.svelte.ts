@@ -12,7 +12,7 @@ import type { Server } from "./store-model";
 import { accountNamedModels, launchChoices, launchProfileOf, type LaunchProfile } from "./session-launch";
 import type { TerminalInfo, TerminalSupport } from "./terminal";
 import type {
-	CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
+	ActivityInfo, CompactionSettings, CustomProvider, EndpointDefault, DefaultModelSelection, FallbackModelSettings, SystemModelSettings, Group, ModelInfo, PipayaEvent, ProviderInfo, Session, ToolInfo, ToolsInfo, WorkdirInfo, WorkspaceInfo,
 } from "./types";
 
 export type NetState = "idle" | "connecting" | "online" | "offline" | "unauthorized" | "incompatible";
@@ -254,6 +254,8 @@ export class ServerLink {
 				this.saveLists();
 			});
 			$effect(() => {
+				// A full sync refreshes every path on stream open; don't compete with the handshake.
+				if (!this.online) return;
 				const paths = this.listedPaths();
 				untrack(() => void this.lookUpRepos(paths));
 			});
@@ -484,16 +486,8 @@ export class ServerLink {
 		this.reopen();
 	}
 
-	private applyActivity(activity: { sessions: { sessionId: string; running: boolean; pendingQuestions: number }[]; unread: { sessionId: string; kind: "done" | "failed" }[] }): void {
-		const running: Record<string, boolean> = {};
-		const awaiting: Record<string, number> = {};
-		const unread: Record<string, boolean> = {};
-		const failed: Record<string, boolean> = {};
-		for (const a of activity.sessions) {
-			if (a.running) running[a.sessionId] = true;
-			if (a.pendingQuestions) awaiting[a.sessionId] = a.pendingQuestions;
-		}
-		for (const u of activity.unread) (u.kind === "failed" ? failed : unread)[u.sessionId] = true;
+	private applyActivity(activity: ActivityInfo): void {
+		const { running, awaiting, unread, failed } = activityMaps(activity);
 		const d = this.data;
 		// Written one field at a time: a whole new object re-renders every badge that reads the lists.
 		if (!sameMap(d.running, running)) d.running = running;
@@ -548,21 +542,27 @@ export class ServerLink {
 	 */
 	private async catchUp(): Promise<void> {
 		const token = this.token;
-		// A new chat can advance the live cursor while the other three reads are queued.
+		// A new chat can advance the live cursor while the snapshot is in flight.
 		// Only a rewind relative to the cursor at request time indicates a reset database.
 		const cursor = this.cursor;
 		const api = this.boundedApi(8_000);
 		try {
-			const [, , support, latestId] = await Promise.all([
-				this.refreshActivity(),
+			let latestId: number | undefined;
+			const [, , support] = await Promise.all([
+				this.readLive(async () => {
+					// The revision guard retries only activity, not the independent cursor check.
+					if (latestId !== undefined) return api.activity();
+					const head = await api.eventHead().catch(() => null);
+					latestId = head?.latestId;
+					return head?.activity ?? api.activity();
+				}, () => this.activityRevision, a => this.applyActivity(a)),
 				this.readLive(() => api.terminals(), () => this.terminalRevision, (rows) => {
 					if (!sameTerminals(this.data.terminals, rows)) this.data.terminals = rows;
 				}),
 				api.terminalSupport().catch(() => null),
-				api.latestEventId().catch(() => null),
 			]);
 			if (token !== this.token || this.net !== "online") return;
-			if (latestId !== null && latestId < cursor) {
+			if (latestId !== undefined && latestId < cursor) {
 				void this.sync();
 				return;
 			}
@@ -628,16 +628,7 @@ export class ServerLink {
 					if (this.needsFullReady) {
 						// A prior full `sync()` advanced `this.cursor` past missed events but its initial stream open failed;
 						// refresh non-persisted live state (`catchUp`) AND deliver a full `ready(this, false)` so settings/repos pull completely.
-						this.needsFullReady = false;
-						this.reposGen++;
-						this.reposUnsupported = false;
-						this.reposAsked.clear();
-						this.reposPendingRefresh.clear();
-						void this.catchUp();
-						void this.lookUpRepos(this.listedPaths(), true);
-						void this.refreshModelSettings();
-						void this.refreshClosedSessions();
-						this.hooks.ready(this, false);
+						this.fullReady(true);
 						return;
 					}
 					void this.catchUp();
@@ -671,6 +662,21 @@ export class ServerLink {
 		return ready;
 	}
 
+	/** Opened a new snapshot, possibly after a failed handshake. Give the restored transcript the first sockets. */
+	private fullReady(recovered: boolean) {
+		this.needsFullReady = false;
+		this.reposGen++;
+		this.reposUnsupported = false;
+		this.reposAsked.clear();
+		this.reposPendingRefresh.clear();
+		this.hooks.ready(this, false);
+		if (this.stopped) return;
+		if (recovered) void this.catchUp(); // also refreshes repos
+		else void this.lookUpRepos(this.listedPaths(), true);
+		void this.refreshModelSettings();
+		void this.refreshClosedSessions();
+	}
+
 	private async loadSnapshot(fromRetry: boolean): Promise<void> {
 		const token = ++this.token;
 		this.disarmStable();
@@ -693,10 +699,10 @@ export class ServerLink {
 		const api = this.api.scoped(attempt.signal);
 		try {
 			const startListed = () => {
-				// Capture the replay cursor before reading /activity, so any run_started/run_finished between them is replayed
-				// once the stream opens instead of falling into a gap between the snapshot and the cursor.
-				const latestIdReq = api.latestEventId();
-				latestIdReq.catch(() => {});
+				// Older servers return only a cursor. Read activity *after* it, never before the replay boundary.
+				const head = api.eventHead().then(async ({ latestId, activity }) => ({
+					cursor: latestId, activity: activity ?? await api.activity().catch(() => null),
+				}));
 				// Sidebar batch stays within HTTP/1.1's 6-connection-per-host budget; the heavier model/provider catalog waits
 				// for Wave 2 so it never blocks the conversation list or `/health` on slow or relayed links.
 				const req = Promise.all([
@@ -705,11 +711,7 @@ export class ServerLink {
 					api.groups().catch(() => [] as Group[]), // servers from before session groups existed
 					api.terminals().catch(() => [] as TerminalInfo[]), // servers from before terminals existed
 					api.terminalSupport().catch(() => null),
-					latestIdReq.then(
-						() => api.activity().catch(() => null),
-						() => api.activity().catch(() => null),
-					),
-					latestIdReq,
+					head,
 				]);
 				req.catch(() => {});
 				const bounded = withDeadline(req, LISTS_TIMEOUT_MS, () => new ApiError(0, "network", t("서버에 연결할 수 없습니다")));
@@ -732,27 +734,15 @@ export class ServerLink {
 				this.netError = t("이 서버는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요");
 				return;
 			}
-			const [list, workspace, groups, terminals, terminalSupport, activity, cursor] = await (listed ?? startListed());
+			const [list, workspace, groups, terminals, terminalSupport, { activity, cursor }] = await (listed ?? startListed());
 			if (token !== this.token) return;
-			const running: Record<string, boolean> = {};
-			const awaiting: Record<string, number> = {};
-			const unread: Record<string, boolean> = {};
-			const failed: Record<string, boolean> = {};
-			for (const a of activity?.sessions ?? []) {
-				if (a.running) running[a.sessionId] = true;
-				if (a.pendingQuestions) awaiting[a.sessionId] = a.pendingQuestions;
-			}
-			for (const u of activity?.unread ?? []) (u.kind === "failed" ? failed : unread)[u.sessionId] = true;
 			this.data = {
 				sessions: list.sessions.filter((s: Session) => !s.closed),
 				closedSessions: this.data.closedSessions,
 				groups,
 				terminals,
-				running,
+				...activityMaps(activity),
 				compacting: {},
-				awaiting,
-				unread,
-				failed,
 				queued: {},
 				tool: {},
 			};
@@ -812,20 +802,7 @@ export class ServerLink {
 							this.reopenFails = 0;
 						}
 						this.armStable(token, () => { stable = true; });
-						if (first) {
-							this.needsFullReady = false;
-							// Re-probe `/fs/repos` after a full reconnect so an upgraded server recovers automatically.
-							this.reposGen++;
-							this.reposUnsupported = false;
-							this.reposAsked.clear();
-							this.reposPendingRefresh.clear();
-							// Background metadata waits until the stream is open so it does not compete for HTTP/1.1 sockets
-							// with `/stream-tickets` or `/events`.
-							void this.lookUpRepos(this.listedPaths(), true);
-							void this.refreshModelSettings();
-							void this.refreshClosedSessions();
-							this.hooks.ready(this, false);
-						}
+						if (first) this.fullReady(false);
 					},
 					onError: () => {
 						if (token !== this.token) return;
@@ -895,6 +872,19 @@ export class ServerLink {
 			/* offline: keep what we have */
 		}
 	}
+}
+
+function activityMaps(activity: ActivityInfo | null) {
+	const running: Record<string, boolean> = {};
+	const awaiting: Record<string, number> = {};
+	const unread: Record<string, boolean> = {};
+	const failed: Record<string, boolean> = {};
+	for (const a of activity?.sessions ?? []) {
+		if (a.running) running[a.sessionId] = true;
+		if (a.pendingQuestions) awaiting[a.sessionId] = a.pendingQuestions;
+	}
+	for (const u of activity?.unread ?? []) (u.kind === "failed" ? failed : unread)[u.sessionId] = true;
+	return { running, awaiting, unread, failed };
 }
 
 /** Two of these maps say the same thing (so writing one over the other would only re-render what reads it). */
