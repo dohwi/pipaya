@@ -8,7 +8,7 @@ const schema = (db: ReturnType<typeof openDb>) => JSON.stringify((db.query("SELE
 describe("migrations", () => {
 	test("both intermediate schemas preserve local opt-outs when reconciled", () => {
 		const db = openDb(":memory:");
-		const step = MIGRATIONS.find(s => typeof s === "function" && s.toString().includes("CREATE TABLE IF NOT EXISTS extension_execution"));
+		const step = MIGRATIONS[62]; // v63 reconciles the two v62 layouts.
 		if (typeof step !== "function") throw new Error("Missing extension and notification migration");
 		db.exec(`INSERT INTO extension_execution(id, data) VALUES(1, '{"disabled":["sample"]}');
 			ALTER TABLE notification_devices DROP COLUMN previews;`);
