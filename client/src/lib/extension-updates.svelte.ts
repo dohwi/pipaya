@@ -1,13 +1,41 @@
 import type { Api } from "./api";
 import { compareVersions, fetchCatalog, DEFAULT_MARKETPLACE_URL, type MarketCatalog } from "./extensions/marketplace";
+import { read, write } from "./persist";
 
+export const OFFICIAL_MARKET_AUTO_CHECK_KEY = "pipaya.extensions.official-market-auto-check";
 const RECHECK_MS = 30 * 60 * 1000;
 
 /**
  * Which installed extensions have a newer marketplace version. Read quietly in the background so the sidebar and the
  * settings window can point at "서버 확장" / "확장" without the extension pane being open.
  */
-class ExtensionUpdates {
+export class ExtensionUpdates {
+	private auto = $state(read<boolean>(OFFICIAL_MARKET_AUTO_CHECK_KEY, true) !== false);
+	private preferenceRevision = 0;
+	private request: AbortController | null = null;
+
+	get autoCheck(): boolean { return this.auto; }
+
+	setAutoCheck = (enabled: boolean): void => {
+		write(OFFICIAL_MARKET_AUTO_CHECK_KEY, enabled);
+		this.applyAutoCheck(enabled);
+	};
+
+	applyStoredAutoCheck(): void {
+		this.applyAutoCheck(read<boolean>(OFFICIAL_MARKET_AUTO_CHECK_KEY, true) !== false);
+	}
+
+	private applyAutoCheck(enabled: boolean): void {
+		if (this.auto === enabled) return;
+		this.auto = enabled;
+		this.preferenceRevision++;
+		if (enabled) return;
+		this.request?.abort();
+		this.request = null;
+		this.catalog = null;
+		this.checkedAt = 0;
+	}
+
 	private catalog = $state<MarketCatalog | null>(null);
 	/** Each saved server's extensions, by server id; a server that did not answer is absent. */
 	private servers = $state<Record<string, { name: string; version?: string }[]>>({});
@@ -55,18 +83,28 @@ class ExtensionUpdates {
 
 	/** Reads every saved server's extensions each time (`apis`: server id to its connection); the catalog at most every 30 minutes. */
 	async refresh(apis: Record<string, Api | null | undefined>, force = false): Promise<void> {
+		if (!this.autoCheck) return;
+		const revision = this.preferenceRevision;
 		const next: Record<string, { name: string; version?: string }[]> = {};
 		await Promise.all(Object.entries(apis).map(async ([id, api]) => {
 			if (!api) return;
 			try { next[id] = (await api.serverExtensions()).extensions.map((e) => ({ name: e.name, version: e.version })); } catch { /* unreachable: nothing known */ }
 		}));
+		if (this.preferenceRevision !== revision) return;
 		this.servers = next;
-		if (!force && this.catalog && Date.now() - this.checkedAt < RECHECK_MS) return;
+		if (this.request || (!force && this.catalog && Date.now() - this.checkedAt < RECHECK_MS)) return;
+		const request = this.request = new AbortController();
 		try {
-			this.catalog = await fetchCatalog(DEFAULT_MARKETPLACE_URL);
+			const catalog = await fetchCatalog(DEFAULT_MARKETPLACE_URL, request.signal);
+			if (request.signal.aborted) return;
+			this.catalog = catalog;
 			this.checkedAt = Date.now();
 		} catch { /* offline: no update hints */ }
+		finally { if (this.request === request) this.request = null; }
 	}
 }
 
 export const extensionUpdates = new ExtensionUpdates();
+if (typeof window !== "undefined") window.addEventListener("storage", (event) => {
+	if (event.key === OFFICIAL_MARKET_AUTO_CHECK_KEY || event.key === null) extensionUpdates.applyStoredAutoCheck();
+});

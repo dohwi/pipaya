@@ -148,8 +148,11 @@
 	/** The catalog, read quietly in the background so updates can be offered without opening the marketplace. */
 	let catalog = $state<MarketCatalog | null>(null);
 	$effect(() => {
+		if (!extensionUpdates.autoCheck) return;
 		const ctrl = new AbortController();
-		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog ??= c; }).catch(() => { /* offline: no update hints */ });
+		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => {
+			if (!ctrl.signal.aborted && extensionUpdates.autoCheck) catalog ??= c;
+		}).catch(() => { /* offline: no update hints */ });
 		return () => ctrl.abort();
 	});
 	/** Newer catalog entry of an installed extension of this tab, by id. */

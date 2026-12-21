@@ -1,9 +1,15 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import type { ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import { errorText, type Api } from "../../lib/api";
 	import SearchField from "../ui/SearchField.svelte";
+	import Segmented from "../ui/Segmented.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Switch from "../ui/Switch.svelte";
+	import CustomCatalogBrowser from "./CustomCatalogBrowser.svelte";
+	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import Button from "../ui/Button.svelte";
 	import { getLang, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -31,6 +37,8 @@
 
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
+	let source = $state<"official" | "custom">("official");
+	const autoCheckLabel = $derived(t("공식 마켓 자동 조회"));
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
@@ -51,6 +59,7 @@
 	let stars = $state<Record<string, number>>({});
 
 	$effect(() => {
+		if (source !== "official") return;
 		const list = catalog?.extensions ?? [];
 		let live = true;
 		for (const e of list) {
@@ -198,13 +207,22 @@
 		}
 	}
 
-	$effect(() => { if (!catalog) void load(); return () => ctrl?.abort(); });
-	$effect(() => { serverHave = new Map(); void refreshServer(); });
+	$effect(() => {
+		if (source !== "official") return;
+		untrack(() => { if (!catalog) void load(); });
+		return () => ctrl?.abort();
+	});
+	$effect(() => { if (source === "official") { serverHave = new Map(); void refreshServer(); } });
 </script>
 
 <Modal {onclose} title={t("마켓플레이스")} width="3xl" maxHeight="var(--dvh)" layer={3} portal safeArea>
-	{#snippet headerActions()}<IconButton icon="retry" label={t("새로고침")} tip onclick={refresh} disabled={busy} />{/snippet}
+	{#snippet headerActions()}{#if source === "official"}<IconButton icon="retry" label={t("새로고침")} tip onclick={refresh} disabled={busy} />{/if}{/snippet}
 	<DialogBody gap>
+		<SettingRow label={autoCheckLabel} hint={t("이 기기에서 백그라운드 및 확장 목록 자동 조회를 설정합니다. 꺼도 마켓을 직접 열거나 새로고침할 수 있습니다.")}>
+			<Switch label={autoCheckLabel} checked={extensionUpdates.autoCheck} onchange={extensionUpdates.setAutoCheck} />
+		</SettingRow>
+		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working} />
+		{#if source === "official"}
 		<div class="hints">
 			<p class="hint">{catalog?.description || t("공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.")}</p>
 			<p class="hint">{t("일부 확장은 서버의 모든 권한으로 실행됩니다. 코드를 읽어 본 뒤 설치하세요.")}</p>
@@ -299,6 +317,9 @@
 				{#if catalog && !loading}<li class="none"><EmptyState tone="plain" compact>{t("일치하는 확장이 없습니다")}</EmptyState></li>{/if}
 			{/each}
 		</ul>
+		{:else}
+			<CustomCatalogBrowser />
+		{/if}
 	</DialogBody>
 </Modal>
 
