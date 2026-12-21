@@ -1,5 +1,6 @@
 import { describeSettingErrors, parsePackage, resolveSettings, type ExtensionPackage } from "./schema";
 import { canonical } from "./fingerprint";
+import { devicePaused, setDevicePaused } from "./device-choice";
 import { revokeApproval } from "./approvals";
 import { adoptServerValue, PendingWrites, splitSettings, WriteClock, keepUnowned, writableKeys } from "./settings-store";
 import { clone, identify, plain, within } from "./host-values";
@@ -87,7 +88,7 @@ export class ServerExtensionStore {
 
 	/** Read the stored list again (another store instance or the open host may have written it). */
 	load() {
-		this.installed = []; this.unreadable = []; this.loadError = "";
+		this.installed = []; this.unreadable = []; this.loadError = ""; this.wanted = {};
 		const text = this.o.storage.getItem(this.key);
 		let raw: unknown;
 		try { raw = JSON.parse(text ?? "[]"); } catch (e) { this.loadError = e instanceof Error ? e.message : String(e); return; }
@@ -98,7 +99,11 @@ export class ServerExtensionStore {
 				if (!entry) throw new LocalizedError(t("객체가 필요합니다"));
 				const pkg = parsePackage(entry.package);
 				if (this.installed.some((e) => e.package.manifest.id === pkg.manifest.id)) throw new LocalizedError(t("중복 확장 ID"));
-				this.installed.push({ package: pkg, enabled: entry.enabled === true, configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
+				const id = pkg.manifest.id;
+				const paused = this.devicePaused(id);
+				if (typeof entry.serverEnabled === "boolean") this.wanted[id] = entry.serverEnabled;
+				else if (paused && entry.enabled === true) this.wanted[id] = true;
+				this.installed.push({ package: pkg, enabled: !paused && entry.serverEnabled !== false && entry.enabled === true, configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
 			} catch (e) { this.unreadable.push({ raw: item, ...identify(item), reason: e instanceof Error ? e.message : String(e) }); }
 		}
 	}
@@ -106,7 +111,7 @@ export class ServerExtensionStore {
 	/** Write the list back; entries this version cannot read are written unchanged. */
 	private save() {
 		this.o.storage.setItem(this.key, JSON.stringify([
-			...this.installed.map((e) => ({ package: e.package, enabled: e.enabled, settings: e.settings, configured: e.configured })),
+			...this.installed.map((e) => ({ package: e.package, enabled: e.enabled, serverEnabled: this.wanted[e.package.manifest.id], settings: e.settings, configured: e.configured })),
 			...this.unreadable.map((u) => u.raw),
 		]));
 		this.o.updated?.();
@@ -149,9 +154,24 @@ export class ServerExtensionStore {
 		this.o.changed("extensionStates");
 	}
 
+	serverEnabled(id: string): boolean {
+		return this.wanted[id] ?? this.find(id).enabled;
+	}
+	devicePaused(id: string): boolean {
+		return devicePaused(this.o.storage, this.serverId, id);
+	}
+	setDevicePaused(id: string, paused: boolean) {
+		const entry = this.find(id);
+		const on = this.serverEnabled(id);
+		setDevicePaused(this.o.storage, this.serverId, id, paused);
+		if (on && !Object.hasOwn(this.wanted, id)) this.wanted[id] = true;
+		entry.enabled = on && !paused;
+		this.save();
+	}
+
 	canResume(next: ExtensionPackage): boolean {
 		const old = this.installed.find((e) => e.package.manifest.id === next.manifest.id);
-		if (!old || !old.enabled) return false;
+		if (!old || !old.enabled || this.devicePaused(next.manifest.id)) return false;
 		return next.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p));
 	}
 
@@ -163,7 +183,7 @@ export class ServerExtensionStore {
 		if (old) {
 			const was = old.enabled;
 			old.package = pkg; old.enabled = false;
-			if (was && !opts?.keepState) this.choose(id, false);
+			if (was && !opts?.keepState && !this.devicePaused(id)) this.choose(id, false);
 		} else {
 			if (this.installed.length + this.unreadable.length >= MAX_ENTRIES) throw new LocalizedError(t("확장은 최대 50개까지 설치할 수 있습니다"));
 			const remote = pkg.manifest.settingsScope !== "local" ? plain(this.remote[id]) : undefined;
@@ -178,9 +198,9 @@ export class ServerExtensionStore {
 	/** Remember that the extension should start the next time this server is opened (or stay off). */
 	setEnabled(id: string, on: boolean) {
 		const e = this.find(id);
-		e.enabled = on;
-		this.save();
+		e.enabled = on && !this.devicePaused(id);
 		this.choose(id, on);
+		this.save();
 	}
 
 	/** Remove the package; `keepSettings` false also deletes its settings on THIS server. */
@@ -281,7 +301,7 @@ export class ServerExtensionStore {
 			if (old && canonical(old.package) === canonical(pkg)) continue;
 			if (old) { old.package = pkg; old.enabled = false; continue; }
 			if (this.installed.length + this.unreadable.length >= MAX_ENTRIES) continue;
-			this.installed.push({ package: pkg, enabled: false, configured: !pkg.manifest.settings, settings: {} });
+			this.installed.push({ package: pkg, enabled: this.wanted[id] === true && !this.devicePaused(id), configured: !pkg.manifest.settings, settings: {} });
 		}
 		this.save();
 	}
@@ -290,7 +310,7 @@ export class ServerExtensionStore {
 		if (!states) return;
 		this.wanted = {};
 		for (const [id, on] of Object.entries(states)) if (typeof on === "boolean" && /^[a-z][a-z0-9.-]*$/.test(id)) this.wanted[id] = on;
-		for (const e of this.installed) { const id = e.package.manifest.id; if (Object.hasOwn(this.wanted, id)) e.enabled = this.wanted[id]!; }
+		for (const e of this.installed) { const id = e.package.manifest.id; if (Object.hasOwn(this.wanted, id)) e.enabled = this.wanted[id]! && !this.devicePaused(id); }
 		this.save();
 	}
 }

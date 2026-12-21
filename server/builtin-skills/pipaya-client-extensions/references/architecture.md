@@ -72,6 +72,7 @@ Global limits: 50 extensions, 1 MiB package, 512 KiB code, 16,000-char settings 
 | `sdk.ts` | public types for extension authors (`ExtensionSDK`, ...) |
 | `runtime.ts` | sandbox iframe + Worker source, heartbeat, message and time limits |
 | `host.svelte.ts` | `ExtensionHost`: install, enable, cleanup, settings sync, `request()` dispatcher, panel/navbar/status state |
+| `device-choice.ts` / `source.ts` | Device-local pause and the shared controls for the open host and idle server editors (`server-store.ts`) |
 | `labels.ts` | `permissionLabels` (consent text per permission; the type forces one for each) |
 | `http.ts` / `transport.ts` / `net.ts` | `http` (GET JSON) / `http-write` / `network` (`NetClient`, public URLs; `network-local` for this machine/LAN/tailnet, see `local-address.ts`) |
 | `configuration.ts` / `fingerprint.ts` | config export/import/backup/approval; canonical JSON + SHA-256 |
@@ -91,18 +92,20 @@ Tests: `client/tests/extensions-*.test.ts`, `server/test/extension-settings.test
 ## Lifecycle
 
 1. `install(pkg)`: `parsePackage`, add **disabled** to the open server's list (synced to every device of that server). With a settings schema, defaults are filled and a fresh install has `configured=false` until its first save, unless the server already holds settings for the id.
-   A device that gets the package from the server starts it when `extensionStates` says it is on (`followStates`): the server's "on" is the consent, so the first-save gate does not apply there.
-2. `enable(id)`: check safe mode, `configRequired`, `settingsProblem` → `markBooting` → `start`.
+   `extensionStates` records the shared switch, **not** consent to execute. `followStates` can skip first save on a synced install, but never validation, safe mode, a local pause or device approval.
+2. `enable(id)` checks safe mode and settings. When following the server, an explicit enable starts the package and approves it here on success. When paused, it changes only the server switch. `resume` requires existing approval or an eligible update: no new permissions, and for in-app UI a device opt-in to trust updates (`approvals.ts`).
 3. `start(id)`: `cleanup` → bump generation → register template commands → `ExtensionRuntime.start` (5 s) → `state:'active'` → apply themes. Async steps check the generation (`current()`) so stale replies cannot reach a new instance.
 4. On failure `failure()`: `enabled=false`, `state:'error'`, `cleanup`, toast.
 5. `cleanup(id)` removes everything the owner registered: commands, actions, statuses, panels, navbar, subscriptions, HTTP, approvals. **A new contribution kind must be added here.** `disable`, `remove`, `setSafeMode` all go through it and never touch other extensions.
-6. Durable notification rules are not removed by `cleanup` (they must outlive the app). They are revoked on disable, failure, safe mode, replace and delete; `notification-rules.ts` retries offline.
+6. Durable notification rules are not removed by `cleanup` (they must outlive the app). They are revoked on shared disable, failure, safe mode, replacement of a non-paused package and delete; `notification-rules.ts` retries offline.
+7. **Pause here** in `InstalledDetail` stops this owner locally, not its server-side rules or settings sync. It survives reconnects, same-id updates and reinstalls. **Follow server** removes only the local veto and rechecks the current switch and approval; it never approves code. The background configuration API sees the shared switch, not a pause, and restarts only active packages after changes. A storage write failure leaves the previous choice in place.
 
 ### localStorage keys
 
 | Key | Holds |
 |---|---|
-| `pipaya.extensions.v1.<serverId>` | server-scope list (package, enabled, settings, configured) + raw unreadable entries |
+| `pipaya.extensions.v1.<serverId>` | cached list (package, local `enabled`, optional shared `serverEnabled`, settings, configured) + raw unreadable entries |
+| `pipaya.extensions.paused.` + `JSON.stringify([serverId, id])` | present = paused on this device; absent = follow server. Not part of a package, settings sync or configuration export |
 | `pipaya.extensions.device.v1` (`.corrupt`) | old device-only list: folded into the open server's list once at start, then removed |
 | `pipaya.extensions.safe`, `.booting`, `.kept`, `.v1.corrupt` | safe mode, IDs mid-start, settings kept on delete, corrupt backup |
 | `pipaya.extension.storage.<id>` | `sdk.storage` |
@@ -130,7 +133,10 @@ Stored at `<dataDir>/extensions/<id>/settings.json`, with the write time in `set
 keeps its mtime). Last write wins by that time, so a stale offline edit cannot overwrite a newer value. Saving emits SSE
 `extension_settings_updated` (`{id, action, updatedAt, origin}`), which every device uses to fetch just that one id; the
 writing device skips its own echo by `origin`. The client reads with a 3 s timeout at start and falls back to its
-localStorage cache. Only `device: true` fields are never uploaded; secrets live on the server too (`settings-store.ts`).
+localStorage cache. `InstalledDetail` shows the storage scope before saving: `settingsScope: "local"` keeps the entire
+object here. Otherwise values (including `secret: true`) are stored on the server except for fields marked `device: true`.
+`secret` masks input and excludes it from configuration exports; combining it with `device: true` is unsupported.
+Pausing execution does not change storage scope, migrate secrets or erase settings.
 
 ## Change checklists
 

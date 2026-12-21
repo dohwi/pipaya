@@ -48,13 +48,14 @@
 	 * editor: its list, its connection, its sync, so nothing here can touch the open server.
 	 */
 	const store = $derived(app.extensionStoreOf(serverId));
-	const src = $derived(store ? storeSource(store) : hostSource(extensions));
+	// Idle editors are plain objects. Refresh detail and row controls even when the selected id did not change.
+	const src = $derived(store ? (void app.extensionStoreTick, storeSource(store)) : hostSource(extensions));
 	/** A server other than the open one whose editor is not ready yet (its list is still being read) */
 	const pendingStore = $derived(!!serverId && serverId !== app.serverId && !store);
 	// Re-run when the open server changes: the one just left now needs its own editor, the one just opened has the host.
 	// Also when the connection arrives: without one attach does nothing, and the pane would wait for its list forever.
 	$effect(() => { void app.serverId; if (serverId && app.links[serverId]?.api) void app.attachExtensionStore(serverId); });
-	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled);
+	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled && !src.needsApproval(entry.package.manifest.id));
 	// While another server's list is still being read, show nothing rather than the open server's list.
 	const rows = $derived((void app.extensionStoreTick, pendingStore ? [] : src.list()));
 	const list = $derived(sortActiveFirst(rows, isEntryOn));
@@ -229,7 +230,7 @@
 						const wasEnabled = old.enabled;
 						src.install(pkg, { keepState: resume });
 						if (resume) {
-							try { await src.enable(entry.id); } catch (cause) { src.disable(entry.id); throw cause; }
+							await src.enable(entry.id);
 						} else if (wasEnabled) {
 							needsConsent++;
 							continue;
@@ -351,7 +352,7 @@
 				await src.enable(id);
 				tasks.result = { tone: "ok", title: t("확장을 교체하고 다시 실행했습니다"), detail: t("새 권한이 없어 다시 동의를 받지 않고 바로 실행했습니다."), pkg, running: true, replaced };
 			} catch (cause) {
-				src.disable(id);
+				// A failed restart stops this runtime, not the other devices on this server.
 				const why = errorText(cause);
 				tasks.result = { tone: "warn", title: t("교체했지만 실행하지 못했습니다"), detail: `${t("꺼진 상태로 남아 있습니다.")} ${why}`, pkg, running: false, replaced };
 			}
@@ -507,17 +508,19 @@
 	{@const fields = entry.package.manifest.settings}
 	{@const gated = !!fields && src.configRequired(id)}
 	{@const on = isEntryOn(entry)}
+	{@const shared = src.serverEnabled(id)}
+	{@const paused = src.devicePaused(id)}
 	{@const problem = on ? "" : gated ? t(CONFIG_REQUIRED) : src.settingsProblem(id)}
 	{@const upd = clientUpdate(entry)}
 	{@const needServer = extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
 	<ExtensionRow logo={{ serverId: listed, kind: "client", id, off: !on }} id="extension-{id}" name={manifestName(entry.package.manifest)} brief={manifestDescription(entry.package.manifest)} busy={tasks.busy[id] || entry.state === "starting"} dim={!!needServer} onopen={() => (selected = id)}>
-		{#snippet meta()}{#if upd}{@render updateMeta(entry.package.manifest.version, upd)}{/if}<span class="facts">{#if !upd}v{entry.package.manifest.version}{/if}{#if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{#if needServer}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}{/snippet}
+		{#snippet meta()}{#if upd}{@render updateMeta(entry.package.manifest.version, upd)}{/if}<span class="facts">{#if !upd}v{entry.package.manifest.version}{/if}{#if paused} · {t("이 기기에서 중지됨")}{:else if entry.state === "starting"} · {t("시작 중")}{:else if entry.state === "error"} · {t("오류")}{/if}</span>{#if needServer}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}{/snippet}
 		{#snippet control()}
 			{#if upd}{@render updateButton(upd, !!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all)}{/if}
 			<Switch
-				checked={on}
-				label={t("{name} 사용", { name: manifestName(entry.package.manifest) })}
-				disabled={tasks.busy[id] || entry.state === "starting" || (!on && (extensions.safeMode || !!problem))}
+				checked={shared}
+				label={t("이 서버에서 {name} 사용", { name: manifestName(entry.package.manifest) })}
+				disabled={tasks.busy[id] || entry.state === "starting" || (!shared && (extensions.safeMode || !!problem))}
 				describedby={problem ? `extension-blocked-${id}` : undefined}
 				onchange={(next) => (next ? enable(id) : disable(id))}
 			/>
@@ -525,7 +528,12 @@
 		{#snippet notices()}
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
-			{:else if !on && src.needsApproval(id)}<Notice tone="warn" size="sm" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
+			{:else if !on && src.needsApproval(id)}
+				<Notice tone="warn" size="sm" animated role="status">
+					{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}
+					{#snippet action()}<button type="button" onclick={() => (selected = id)}>{t("권한과 실행 안내")}</button>{/snippet}
+				</Notice>
+			{/if}
 		{/snippet}
 	</ExtensionRow>
 {/snippet}
@@ -580,7 +588,7 @@
 			onsave={(settings) => saveServerSettings(openServer, settings)}
 			oninstallclient={installCompanion}
 			onopenclient={(id) => (selected = id)}
-			onenableclient={enable}
+			onenableclient={(id) => src.devicePaused(id) || src.needsApproval(id) ? (selected = id) : enable(id)}
 			removing={tasks.removing === srvKey(openServer.name)}
 			onaskremove={(event) => askRemove(srvKey(openServer.name), event)}
 			oncancelremove={cancelRemove}
