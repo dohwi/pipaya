@@ -1453,8 +1453,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             quota_calls = []
             def quota_fixture(route):
                 quota_calls.append(1)
-                route.fulfill(json={"quotas": [{"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
-                    {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":int(time.time()*1000)+37*60_000}]}]})
+                now = int(time.time() * 1000)
+                reset = now + 15000 * 60_000
+                route.fulfill(json={"quotas": [
+                    {"agent":"claude", "profileId":"demo", "status":"ok", "windows":[
+                        {"label":"Weekly","usedPercent":100,"windowMinutes":10080}, {"label":"5-hour","usedPercent":27,"windowMinutes":300,"resetsAt":now+37*60_000}]},
+                    {"agent":"mistral", "profileId":"budget", "status":"ok", "windows":[
+                        {"label":"Monthly", "usedPercent":5, "windowMinutes":43200, "resetsAt":reset, "amount":{"used":7.19,"limit":150,"currency":"USD"}},
+                        {"label":"Monthly · API", "usedPercent":4, "windowMinutes":43200, "resetsAt":reset, "amount":{"used":0.56,"limit":14.99,"currency":"USD"}}]},
+                ]})
             page.route("**/acp/usage*", quota_fixture)
             limits_sheet.get_by_role("button", name="잔량 다시 조회").first.click()
             expect(limits_sheet.get_by_text("서버 업데이트 필요", exact=True)).to_have_count(0, timeout=20000)
@@ -1465,6 +1472,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # used up: the card is switched off (greyed), and says so to a screen reader
             expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
             expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
+            # Paired cards: both spend lines start directly under their reset, regardless of amount length.
+            budget = limits_sheet.locator('[data-tile="mistral"] .sub')
+            expect(budget.locator('.amount')).to_have_count(2)
+            assert budget.evaluate_all('''rows => rows.every(row => {
+                const reset = row.querySelector('.reset').getBoundingClientRect();
+                const amount = row.querySelector('.amount').getBoundingClientRect();
+                return amount.top >= reset.bottom - 0.5 && Math.abs(amount.left - reset.left) < 0.5;
+            })'''), "budget amounts did not align under their resets"
             assert quota_calls, "the sheet never read the limits"
             limits_sheet.get_by_role("button", name="닫기", exact=True).last.click()
             expect(limits_sheet).to_have_count(0)

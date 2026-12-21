@@ -1,5 +1,5 @@
 import { flushDrafts } from "./composer/draft-flush";
-import { bounds, changeLayout, features, rememberBounds } from "./window-layout";
+import { bounds, features, rememberBounds } from "./window-layout";
 import { SvelteSet } from "svelte/reactivity";
 import { isDesktopTauri, isTauri } from "./tauri";
 import { viewport } from "./viewport.svelte";
@@ -91,7 +91,6 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 	const update = () => publish({action:"list", ids:[...separate]});
 	const track = (id: string, visible: boolean) => {
 		if (visible) separate.add(id); else separate.delete(id);
-		changeLayout(id, visible);
 		update();
 	};
 	const prepare = async () => !!(await prepareDock?.());
@@ -155,7 +154,6 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 			separate.clear();
 			for (const id of data.ids) separate.add(id);
 		}
-		if (open && data.action === "graph") changeLayout("graph", !!data.open);
 		if (data.action === "query") {
 			if (open) update();
 			if (conversation) publish({action:"ready", route:conversation});
@@ -175,13 +173,11 @@ export function watchWindows(open?: OpenInMain, prepareDock?: () => Promise<bool
 	};
 	channel?.addEventListener("message", receive);
 	const leave = () => {
-		if (!open && !conversation) publish({action:"graph",open:false});
 		if (conversation) publish({action:"gone",route:conversation});
 		for (const w of windows.values()) w.close();
 		windows.clear();
 	};
 	window.addEventListener("pagehide", leave);
-	if (!open && !conversation) publish({action:"graph",open:true});
 	if (conversation) publish({action:"ready",route:conversation});
 	else publish({action:"query"});
 	return () => {

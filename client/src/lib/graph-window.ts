@@ -1,5 +1,5 @@
-import { bounds, features, previousLayout } from "./window-layout";
-import { routeWindow, graphFragment, watchWindows, type MainAction } from "./session-windows.svelte";
+import { bounds, features } from "./window-layout";
+import { graphFragment, watchWindows, type MainAction } from "./session-windows.svelte";
 import { isDesktopTauri, isTauri } from "./tauri";
 
 // Browser popups belong to one tab. Desktop has a single main webview and one graph webview.
@@ -24,26 +24,6 @@ export async function detachGraph() {
 	}
 	if (!popup) throw new Error("Popup blocked");
 	popup.focus();
-}
-
-export function restoreLayout(available: (server: string, session: string) => boolean) {
-	const remaining = new Set(previousLayout());
-	return () => {
-		if (document.hidden) return;
-		for (const id of remaining) {
-			if (id === "graph") {
-				remaining.delete(id);
-				void detachGraph().catch(() => {});
-				continue;
-			}
-			try {
-				const [server, session] = JSON.parse(id);
-				if (typeof server !== "string" || typeof session !== "string" || !available(server, session)) continue;
-				remaining.delete(id);
-				void routeWindow("open", {server, session});
-			} catch { remaining.delete(id); }
-		}
-	};
 }
 
 export function closeGraphWindow() {
