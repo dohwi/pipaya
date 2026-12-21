@@ -154,6 +154,12 @@
 		text-align: center;
 		color: var(--text-dim);
 	}
+	/* Manrope's ink sits below the center of the fixed line box next to the provider mark. */
+	.head .label,
+	.head .count {
+		position: relative;
+		bottom: 1px;
+	}
 	.label {
 		min-width: 0;
 		margin: 0;
