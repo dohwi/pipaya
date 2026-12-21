@@ -47,6 +47,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/check-windows-sidecar.py src-tauri/binaries/pipaya-server-x86_64-pc-windows-msvc.exe
 
+      - name: Check Windows installer lock recovery
+        working-directory: client
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          python scripts/check-windows-installer.py
+
   server:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
