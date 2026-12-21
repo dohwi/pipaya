@@ -205,7 +205,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_text("서버가 아직 없나요?")).to_be_visible()  # the "how to get a server" help
             page.get_by_role("button", name="주소와 토큰으로 연결").click()
             dialog = page.get_by_role("dialog", name="서버 추가")
-            dialog.get_by_label("서버 주소").fill(api_base)
+            # No real credential is entered until the final, local address is in place.
+            address = dialog.get_by_label("서버 주소")
+            credential = dialog.get_by_label("액세스 토큰")
+            address.fill("https://example.test")
+            credential.fill("fixture")
+            address.fill("https://EXAMPLE.test:443/path")
+            expect(credential).to_have_value("fixture")
+            address.fill("http://192.168.0.1:8787")
+            expect(credential).to_have_value("")
+            expect(dialog.get_by_text("암호화되지 않은 http 주소입니다.", exact=False)).to_be_visible()
+            address.fill(api_base)
             dialog.get_by_label("액세스 토큰").fill(token)
             dialog.get_by_role("button", name="추가", exact=True).click()
             expect(composer()).to_be_visible()
@@ -993,12 +1003,27 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
             original = active.get_attribute("data-tab")
             page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            def check_menu(view):
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Menu target"})["id"]
+                target = view.locator(f'.card.session[data-card$="/{sid}"]')
+                target.click(button="right")
+                view.get_by_role("menuitem", name="세션 설정").click()
+                settings = page.get_by_role("dialog", name="세션 설정")
+                expect(settings.get_by_text(sid, exact=True)).to_be_visible()
+                settings.get_by_role("button", name="취소").click()
+                target.click(button="right")
+                view.get_by_role("menuitem", name="닫기", exact=True).click()
+                expect(target).to_have_count(0)
+                expect(view.locator(f'.card.session[data-card$="/{original}"]')).to_be_visible()
+
+            check_menu(page)
             with page.expect_popup() as opened:
                 page.get_by_role("button", name="그래프 뷰를 새 창에서 열기").click()
             graph = opened.value
             try:
                 expect(page.locator(".graph")).to_have_count(0)
                 expect(graph.locator(".graph .card.session").first).to_be_visible()
+                check_menu(graph)
                 # A session created after detaching must arrive over the graph's own stream.
                 sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Graph test"})["id"]
                 card = graph.locator(f'.card.session[data-card$="/{sid}"]')
@@ -1097,6 +1122,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             finally:
                 if not child.is_closed():
                     child.close()
+            # Keep the pointer away from tab overflow while switching menu owners.
+            page.mouse.move(0, 0)
+            expect(page.get_by_role("menu")).to_have_count(0)
             page.locator('[data-part="header.title"]').click(button="right")
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             page.keyboard.press("Escape")
@@ -1156,11 +1184,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
                    "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
-            other = {**ext, "name": "other", "title": "Other", "settingsId": "other"}
+            other = {**ext, "name": "other", "title": "Other", "settingsId": "other", "version": "1.0.0"}
             update = {"id": "sample", "name": "Sample", "kind": "server", "version": "1.0.1-canary.121",
                       "source": {"type": "git", "repo": "example/sample", "ref": "main", "commit": "a" * 40}}
             pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json={"extensions": [ext, other], "commands": []}))
-            pp.route("**/pipaya-marketplace/main/*index.json", lambda r: r.fulfill(json={"name": "Demo", "extensions": [update]}))
+            stable = {**update, "version": "1.0.0"}
+            second = {**stable, "id": "other", "name": "Other"}
+            catalog = {"name": "Demo", "extensions": [stable, second],
+                       "previews": [update, {**second, "version": "1.1.0-canary.2"}]}
+            pp.route("**/pipaya-marketplace/main/index.json*", lambda r: r.fulfill(json=catalog))
+            pp.route("https://api.github.com/repos/example/sample", lambda r: r.fulfill(json={"stargazers_count": 1}))
+            pp.route("https://raw.githubusercontent.com/example/sample/**", lambda r: r.fulfill(content_type="image/png", body=base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")))
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
@@ -1192,6 +1227,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(other_tab.get_by_role("img", name="업데이트 있음")).to_have_count(0)
             extensions.tap()
             card = settings.get_by_role("article", name="Sample")
+            opt = card.get_by_role("switch", name="Sample 프리뷰 버전 사용")
+            expect(opt).not_to_be_checked()
+            expect(card.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_visible()
+            opt.tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
             assert card.evaluate("""el => {
                 const name = el.querySelector('.who');
@@ -1199,6 +1238,33 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 const update = el.querySelector('.btn.update').getBoundingClientRect();
                 return name.scrollWidth <= name.clientWidth && (open.right <= update.left || open.bottom <= update.top);
             }"""), "extension version overlaps the update button"
+            settings.get_by_role("button", name=re.compile("확장 마켓플레이스")).tap()
+            market = pp.get_by_role("dialog", name="마켓플레이스", exact=True)
+            market_opt = market.get_by_role("switch", name="Sample 프리뷰 버전 사용")
+            expect(market_opt).to_be_checked()
+            auto = market.get_by_role("switch", name="공식 마켓 자동 조회")
+            expect(auto).to_be_checked()
+            auto.tap()
+            expect(auto).not_to_be_checked()
+            expect(market_opt).to_be_checked()
+            market.get_by_role("button", name="새로고침").tap()
+            expect(market_opt).to_be_checked()
+            auto.tap()
+            expect(auto).to_be_checked()
+            other_opt = market.get_by_role("switch", name="Other 프리뷰 버전 사용")
+            expect(other_opt).not_to_be_checked()
+            other_opt.tap()
+            market.get_by_role("button", name="닫기").tap()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_be_visible()
+            settings.get_by_role("button", name=re.compile("확장 마켓플레이스")).tap()
+            catalog["previews"] = []
+            market.get_by_role("button", name="새로고침").tap()
+            expect(market.get_by_text("프리뷰 버전 사용 · 현재 없음")).to_have_count(2)
+            market_opt.tap()
+            expect(market_opt).to_have_count(0)
+            market.get_by_role("button", name="닫기").tap()
+            expect(card.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_visible()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)
             settings.get_by_role("button", name="뒤로", exact=True).tap()
             # Routine metadata should fit beside a short name without pushing the switch below the title.
             # Use a local response only; this never sets up or contacts a real MCP server.

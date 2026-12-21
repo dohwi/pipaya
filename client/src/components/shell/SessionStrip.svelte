@@ -44,7 +44,7 @@
 	/** The `@name` handle of a conversation (a terminal has none), as the sidebar row and the tab bar show it. */
 	const whoOf = (id: string) => {
 		const s = app.session(id);
-		return s ? (peerLabel(s) ?? extensions.labelOf(id)) : undefined;
+		return s ? (peerLabel(s, extensions.labelOf(id))) : undefined;
 	};
 
 </script>

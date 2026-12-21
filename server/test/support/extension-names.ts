@@ -25,8 +25,9 @@ const KNOWN: Known[] = [
 		id: "server-sync",
 		title: "Server Sync",
 		keys: ["remoteUrl", "shareCode", "followerName", "syncApp", "syncMcpServers", "syncExtensions", "syncLocalExtensions", "syncAgent", "syncProviders", "syncSecrets", "shareSecrets", "peerEnabled"],
-		words: ["follower", "followers", "팔로워", "기준 서버"],
+		words: ["follower", "followers", "팔로워", "기준 서버", "server_sync", "server_sync_rules"],
 	},
+	{ id: "cliproxy-quota", words: ["CLIProxy · "] },
 	{ id: "quota-monitor", title: "Quota Monitor", keys: ["pollSeconds"] },
 	// no longer in the repository: their job is the app's own now (server/src/extensions/retired.ts) or they were dropped
 	{ id: "peer-tools", title: "Peer Tools" },

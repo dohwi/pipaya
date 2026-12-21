@@ -105,6 +105,10 @@ export class WorkspaceViewerStore {
 	fileError = $state<string | null>(null);
 
 	private api: Api | null = null;
+	private treeVisible = false;
+	private dirLoads = new Map<string, symbol>();
+	private refreshRepo?: (path: string) => void;
+	private searchRequest?: AbortController;
 	private getChat: ((id: string) => ChatState | null | undefined) | null = null;
 	private getSessionDir: ((id: string) => string | null) | null = null;
 	private onMeta: ((meta: { workDir: string; isRepo: boolean; branch: string | null }) => void) | null = null;
@@ -171,6 +175,7 @@ export class WorkspaceViewerStore {
 				clearTimeout(this.refreshTimer);
 				this.refreshTimer = null;
 			}
+			this.searchRequest?.abort();
 			this.api = null;
 			this.sessionId = null;
 			this.workDir = "";
@@ -189,6 +194,7 @@ export class WorkspaceViewerStore {
 		getChat?: (id: string) => ChatState | null | undefined,
 		opts?: {
 			initialRepo?: { branch: string | null } | null;
+			refreshRepo?: (path: string) => void;
 			getSessionDir?: (id: string) => string | null;
 			onMeta?: (meta: { workDir: string; isRepo: boolean; branch: string | null }) => void;
 		},
@@ -199,7 +205,15 @@ export class WorkspaceViewerStore {
 		if ((serverChanged || dirChanged) && this.workDir) {
 			this.persistCurrentDirState();
 		}
+		if (sessionChanged || dirChanged || serverChanged) {
+			this.searchRequest?.abort();
+			this.dirLoads.clear();
+			this.seq.search++;
+			this.seq.tree++;
+			this.treeLoading = false;
+		}
 		this.api = api;
+		this.refreshRepo = opts?.refreshRepo;
 		this.getChat = getChat ?? this.getChat;
 		if (opts?.getSessionDir !== undefined) this.getSessionDir = opts.getSessionDir;
 		if (opts?.onMeta !== undefined) this.onMeta = opts.onMeta;
@@ -238,8 +252,6 @@ export class WorkspaceViewerStore {
 			this.liveTurnPaths.clear();
 			this.latestTurnKey = null;
 			this.dismissedTurnKey = null;
-			this.seq.tree++;
-			this.seq.search++;
 			this.seq.file++;
 			this.seq.diff++;
 		} else if (sessionChanged) {
@@ -388,6 +400,21 @@ export class WorkspaceViewerStore {
 		return true;
 	}
 
+	private get hasFileView() {
+		return !!(this.openFiles.length || this.activeFile || this.selectedPath);
+	}
+
+	/** One owner for initial load, drawer opens and reconnects. A collapsed rail only needs
+	 * transcript changes and saved tabs. With tabs, still probe viewer support and Git state. */
+	async followTree(visible: boolean, online: boolean) {
+		const closed = this.treeVisible && !visible;
+		this.treeVisible = visible;
+		if (!visible) this.searchRequest?.abort();
+		if (!online || (!visible && !this.hasFileView)) return;
+		if (closed && (this.metaLoaded || this.treeLoading)) return;
+		await this.refreshTree({ preserveOpenDirs: true });
+	}
+
 	async refreshTree(opts: { preserveOpenDirs?: boolean } = {}) {
 		const api = this.api;
 		const sid = this.sessionId;
@@ -405,8 +432,11 @@ export class WorkspaceViewerStore {
 				this.rootEntries = res.entries;
 				this.syncRecentChanges();
 				if (opts.preserveOpenDirs) {
-					const openDirs = Object.keys(this.expandedDirs).filter((k) => this.expandedDirs[k]);
-					await Promise.all(openDirs.map((d) => this.loadDir(d)));
+					if (this.treeVisible) {
+						const openDirs = Object.keys(this.expandedDirs).filter((k) => this.expandedDirs[k]);
+						await Promise.all(openDirs.map((d) => this.loadDir(d)));
+						if (this.seq.tree !== ticket) return;
+					}
 					if (this.selectedPath || this.activeFile) this.bumpMediaRefresh();
 				}
 				return;
@@ -466,15 +496,19 @@ export class WorkspaceViewerStore {
 		const sid = this.sessionId;
 		const root = this.workDir;
 		if (!api || !sid || !root) return;
+		// Another root refresh may fail or use a legacy fallback. Only a newer request for
+		// *this folder* or a rebind supersedes an outstanding expansion.
+		const ticket = Symbol();
+		this.dirLoads.set(relDir, ticket);
 		try {
 			if (this.supported) {
 				const res = await api.workspaceTree(sid, { dir: relDir });
-				if (this.api !== api || this.sessionId !== sid || this.workDir !== root) return;
+				if (this.dirLoads.get(relDir) !== ticket || this.api !== api || this.sessionId !== sid || this.workDir !== root) return;
 				if (!this.applyTreeMeta(res)) return;
 				this.dirEntries = { ...this.dirEntries, [relDir]: res.entries };
 			} else {
 				const res = await api.listFiles(root, `${relDir}/`);
-				if (this.api !== api || this.sessionId !== sid || this.workDir !== root) return;
+				if (this.dirLoads.get(relDir) !== ticket || this.api !== api || this.sessionId !== sid || this.workDir !== root) return;
 				const prefix = `${relDir}/`;
 				const childMap = new Map<string, WorkspaceEntry>();
 				for (const e of res.entries) {
@@ -492,6 +526,7 @@ export class WorkspaceViewerStore {
 				this.dirEntries = { ...this.dirEntries, [relDir]: list };
 			}
 		} catch { /* ignore unreadable subdirs */ }
+		finally { if (this.dirLoads.get(relDir) === ticket) this.dirLoads.delete(relDir); }
 	}
 
 	async toggleDir(relDir: string) {
@@ -503,33 +538,40 @@ export class WorkspaceViewerStore {
 		}
 	}
 
-	async runSearch(query: string) {
+	setSearch(query: string) {
+		this.searchRequest?.abort();
+		this.seq.search++;
 		this.search = query;
+		if (!query.trim()) this.searchEntries = [];
+	}
+
+	async runSearch(query: string) {
+		this.setSearch(query);
 		const q = query.trim();
-		if (!q) {
-			this.searchEntries = [];
-			return;
-		}
+		if (!q) return;
 		const api = this.api;
 		const sid = this.sessionId;
 		const root = this.workDir;
 		if (!api || !sid || !root) return;
-		const ticket = ++this.seq.search;
+		const ticket = this.seq.search;
+		const ctl = (this.searchRequest = new AbortController());
+		const scoped = api.scoped(ctl.signal); // keep the request's normal timeout too
 		try {
 			if (this.supported) {
-				const res = await api.workspaceTree(sid, { q });
-				if (this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
+				const res = await scoped.workspaceTree(sid, { q });
+				if (ctl.signal.aborted || this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
 				if (!this.applyTreeMeta(res)) return;
 				this.searchEntries = res.entries;
 			} else {
-				const res = await api.listFiles(root, q);
-				if (this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
+				const res = await scoped.listFiles(root, q);
+				if (ctl.signal.aborted || this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
 				this.searchEntries = res.entries.map((e) => {
 					const clean = e.path.replace(/\/$/, "");
 					return { name: clean.split("/").pop() ?? clean, path: clean, dir: e.dir };
 				});
 			}
 		} catch { /* ignore */ }
+		finally { if (this.searchRequest === ctl) this.searchRequest = undefined; }
 	}
 
 	async selectFile(path: string, preferredMode?: "file" | "diff") {
@@ -814,7 +856,14 @@ export class WorkspaceViewerStore {
 		if (this.refreshTimer) clearTimeout(this.refreshTimer);
 		this.refreshTimer = setTimeout(() => {
 			this.refreshTimer = null;
+			if (!this.treeVisible && !this.hasFileView && this.refreshRepo && this.workDir) {
+				// /fs/repos reads branch metadata without spawning Git or listing hidden files.
+				this.refreshRepo(this.workDir);
+				return;
+			}
+			const api = this.api, sid = this.sessionId, dir = this.workDir;
 			void this.refreshTree({ preserveOpenDirs: true }).then(() => {
+				if (this.api !== api || this.sessionId !== sid || this.workDir !== dir) return;
 				const cur = this.selectedPath;
 				if (!cur) return;
 				void this.loadFile(cur);

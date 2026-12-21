@@ -219,11 +219,32 @@ export interface PatchSessionInput {
 	workDir?: string | null;
 }
 
+export type ExtensionExecutionChange = { enabled: boolean } | { kind: "tool" | "command"; name: string; provider: string | null };
+
 export const normalizeUrl = (url: string): string => {
 	let u = url.trim().replace(/\/+$/, "");
 	if (u && !/^https?:\/\//i.test(u)) u = `http://${u}`;
 	return u;
 };
+
+/** Forms accept a bare host:port. Reject credentials, query strings and fragments before any request. */
+export function serverAddress(input: string): URL | null {
+	const value = input.trim();
+	if (!value || value.length > 2048 || /[?#\\\s]/.test(value) || value.startsWith("/") || /^https?:\/\/(?:$|\/)/i.test(value)) return null;
+	if (/^[a-z][a-z0-9+.-]*:(\/\/|[^0-9])/i.test(value) && !/^https?:\/\//i.test(value)) return null;
+	try {
+		const url = new URL(normalizeUrl(value));
+		return url.username || url.password || !/^https?:$/.test(url.protocol) ? null : url;
+	} catch {
+		return null;
+	}
+}
+
+/** A token may follow a path edit, but not a host, port or scheme change, even through an invalid intermediate URL. */
+export function sameServerOrigin(previous: string, next: string): boolean {
+	const origin = serverAddress(previous)?.origin;
+	return !!origin && serverAddress(next)?.origin === origin;
+}
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
@@ -532,7 +553,7 @@ export class Api {
 	deviceTokens() { return this.req<{ tokens: { id: string; name: string; createdAt: number; lastUsedAt: number | null }[]; idleDays?: number }>("GET", "/devices/tokens", undefined, AbortSignal.timeout(5000)); }
 	revokeDeviceToken(id: string) { return this.req("DELETE", `/devices/tokens/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	notificationStatus() { return this.req<{ pushConfigured: boolean; providers: ("fcm" | "apns")[] }>("GET", "/notifications/status"); }
-	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }) { return this.req("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500)); }
+	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; previews?: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }) { return this.req<{ ok: true; previews?: boolean }>("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500)); }
 	notificationDevices() { return this.req<{ devices: import("./notification-contract").NotificationDevice[] }>("GET", "/notifications/devices", undefined, AbortSignal.timeout(5000)); }
 	removeNotificationDevice(id: string) { return this.req("DELETE", `/notifications/devices/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	testNotification(deviceId: string) { return this.req<import("./notification-contract").NotificationTestResult>("POST", `/notifications/devices/${encodeURIComponent(deviceId)}/test`, {}, AbortSignal.timeout(5000)); }
@@ -577,9 +598,8 @@ export class Api {
 	importFromStable = (body: StableSeedImportOptions = {}) =>
 		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
 
-	/** Newest persisted event id; used as the starting cursor so we do not replay all history. */
-	latestEventId = () =>
-		this.req<{ latestId: number }>("GET", "/events/history?after=0&limit=1").then((r) => r.latestId);
+	/** Older servers ignore the view: bound their history response and read activity separately. */
+	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
 
 	tools = (signal?: AbortSignal) => this.req<{ tools: ToolInfo[]; defaults: string[] }>("GET", "/tools", undefined, signal);
 	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models);
@@ -607,8 +627,12 @@ export class Api {
 		this.req<{ ok: boolean }>("DELETE", `/extensions/${encodeURIComponent(id)}`, undefined, signal);
 
 	/* ---------- extensions that run inside the server (server/src/extensions) ---------- */
+	setExtensionExecution = (name: string, change: ExtensionExecutionChange) => this.req<{ extensions: unknown[] }>("PUT", `/server-extensions/${encodeURIComponent(name)}/execution`, change);
 	private serverExtensionsRaw = (signal?: AbortSignal) =>
-		this.req<{ extensions: { name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
+		this.req<{ canManage?: boolean; extensions: {
+			enabled?: boolean;
+			conflicts?: { kind: "tool" | "command"; name: string; candidates: string[]; builtin: boolean; selected: string | null }[];
+			name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
 	/** One entry per name: an older server lists an extension kept in both of its folders twice, which broke keyed lists. */
 	serverExtensions = (signal?: AbortSignal) =>
 		this.serverExtensionsRaw(signal).then((r) => ({ ...r, extensions: uniqueBy(r.extensions, (e) => e.name) }));
@@ -875,7 +899,7 @@ export class Api {
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
-	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
+	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
 			"GET",

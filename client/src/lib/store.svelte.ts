@@ -7,6 +7,7 @@ import {
   errorText,
   isUnsupportedRoute,
   normalizeUrl,
+  sameServerOrigin,
 } from "./api";
 import { promptInputText } from "./composer-text";
 import { normalizeWorkdir, relPath, workdirAbs } from "./workdir-model";
@@ -24,6 +25,7 @@ import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
 import { ChatState, type Outgoing } from "./chat.svelte";
 import { ExtensionRequests } from "./extension-requests.svelte";
+import { backupServers, restoreServers } from "./server-backup";
 import { mergeServers, replaceServers } from "./configuration-servers";
 
 /** How many off-screen transcripts stay loaded so switching back to them is instant. */
@@ -1504,7 +1506,7 @@ class AppStore {
     if (this.mirrorTimer) clearTimeout(this.mirrorTimer);
     this.mirrorTimer = setTimeout(() => {
       this.mirrorTimer = null;
-      void saveClientStateMirror(JSON.stringify(this.exportClientTransfer(true)));
+      void saveClientStateMirror(this.exportClientTransfer(false));
     }, 800);
   }
 
@@ -1561,12 +1563,12 @@ class AppStore {
     const i = this.servers.findIndex((s) => s.id === id);
     if (i < 0) return;
     const cur = this.servers[i]!;
+    const baseUrl = patch.baseUrl !== undefined ? normalizeUrl(patch.baseUrl) : cur.baseUrl;
     const next: Server = {
       ...cur,
       name: patch.name !== undefined ? patch.name.trim() : cur.name,
-      baseUrl:
-        patch.baseUrl !== undefined ? normalizeUrl(patch.baseUrl) : cur.baseUrl,
-      token: patch.token !== undefined ? patch.token.trim() : cur.token,
+      baseUrl,
+      token: patch.token?.trim() ?? (sameServerOrigin(cur.baseUrl, baseUrl) ? cur.token : ""),
     };
     this.servers[i] = next;
     this.saveServers();
@@ -1948,29 +1950,23 @@ class AppStore {
       this.pendingChat = null;
       void this.startChat(undefined, launch);
     }
-    void this.refreshServerExtensions(undefined, { skipTools: !warm });
-    void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
-    this.ensureDraftModel();
-    // The editor of this server (if settings had it open) sends what it still holds before the host pulls the server's copy.
-    // Bounded: an unreachable server must not hold up opening it.
-    await Promise.race([this.idleExtensions.settled, new Promise<void>((resolve) => setTimeout(resolve, 3000))]);
-    if (link.id !== this.serverId || token !== this.attachToken) return;
-    // A warm reconnect already has its settings sync running: flush any offline dirty edits (or retry initial pull if
-    // it failed); if the initial stream failed before `startSettingsSync` ever ran, start it now.
-    if (!warm || !this.settingsSync) this.startSettingsSync(api, link.id);
-    else void this.settingsSync.reconnect().catch(() => {});
     // Restore (or refresh) the open conversation. A warm reconnect keeps what is on screen: the replayed events already
     // brought it up to date, and a reload would rebuild the whole transcript under the reader.
     const want = this.activeId ?? read<string | null>(this.activeKey, null);
     const had = Object.keys(this.chats);
     // Restoring what was open is not the user opening something: the tree stays as they folded it.
+    let restoring: Promise<void> | undefined;
     if (!launch) {
       if (warm) {
-        if (want && !this.chats[want] && this.shows(want)) await this.openSession(want, false, false);
-      } else if (want && this.shows(want)) await this.openSession(want, true, false);
+        if (want && !this.chats[want] && this.shows(want)) restoring = this.openSession(want, false, false);
+      } else if (want && this.shows(want)) restoring = this.openSession(want, true, false);
       else if (this.activeId) this.newChat();
     }
-    if (token !== this.attachToken) return;
+    void this.refreshServerExtensions(undefined, { skipTools: !warm });
+    void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
+    this.ensureDraftModel();
+    await Promise.all([restoring, this.attachSettings(link, token, warm)]);
+    if (link.id !== this.serverId || token !== this.attachToken) return;
     if (this.pendingTerminal !== null) {
       const dir = this.pendingTerminal;
       this.pendingTerminal = null;
@@ -2291,6 +2287,20 @@ class AppStore {
   }
   statesChanged() {
     this.settingsSync?.changed("extensionStates");
+  }
+
+  private async attachSettings(link: ServerLink, token: number, warm: boolean) {
+    // The editor of this server (if settings had it open) sends what it still holds before the host pulls the server's copy.
+    // Bounded: an unreachable server must not hold up opening it.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([this.idleExtensions.settled, new Promise<void>((resolve) => { timer = setTimeout(resolve, 3000); })]);
+    } finally { clearTimeout(timer); }
+    if (link.id !== this.serverId || token !== this.attachToken) return;
+    // A warm reconnect already has its settings sync running: flush any offline dirty edits (or retry initial pull if
+    // it failed); if the initial stream failed before `startSettingsSync` ever ran, start it now.
+    if (!warm || !this.settingsSync) this.startSettingsSync(link.api, link.id);
+    else void this.settingsSync.reconnect().catch(() => {});
   }
 
   /** (Re)start syncing the open server's shared settings. Never throws: an unreachable server just keeps the local copy. */
@@ -4608,7 +4618,7 @@ class AppStore {
     };
   }
   backupConfiguration() {
-    return { servers: JSON.parse(JSON.stringify(this.servers)), preferences: this.captureConfiguration().preferences, bindings: { ...this.prefs.bindings } };
+    return { servers: backupServers(this.servers), preferences: this.captureConfiguration().preferences, bindings: { ...this.prefs.bindings } };
   }
   applyConfiguration(document: ConfigurationDocument) {
     const checked = parseConfiguration(document);
@@ -4633,7 +4643,7 @@ class AppStore {
   }
   restoreConfiguration(value: unknown) {
     const parsed = parseAppBackup(value);
-    this.replaceServerList(parsed.servers);
+    this.replaceServerList(restoreServers(parsed.servers, this.servers));
     this.prefs.apply(parsed.preferences);
     // A backup taken before shortcuts were part of it has none: leave the current ones.
     if (parsed.bindings) this.prefs.replaceBindings(parsed.bindings);
@@ -4653,7 +4663,7 @@ class AppStore {
 
   applyClientTransfer(bundle: ClientTransferBundle, mode: "merge" | "overwrite"): { serversAdded: number; serversTotal: number } {
     saveTransferBackup({
-      servers: JSON.parse(JSON.stringify(this.servers)),
+      servers: this.servers,
       preferences: this.prefs.captureFull(),
       language: getLangPref(),
       bindings: { ...this.prefs.bindings },
@@ -4679,7 +4689,7 @@ class AppStore {
   restoreClientTransferBackup(): boolean {
     const backup = readTransferBackup();
     if (!backup) return false;
-    this.replaceServerList(backup.servers);
+    this.replaceServerList(restoreServers(backup.servers, this.servers));
     this.prefs.applyFull(backup.preferences);
     if (backup.language) setLangPref(backup.language);
     if (backup.bindings) this.prefs.replaceBindings(backup.bindings);

@@ -8,6 +8,8 @@ import type { EventBus } from "../events.ts";
 import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH, validateServerSettingsFields } from "../extension-settings.ts";
 import type { ModelRegistry } from "../models.ts";
 import { DEFAULT_TOOLS, TOOL_DEFS, type ToolContext, type ToolDef } from "../tools.ts";
+import { badRequest, notFound } from "../errors.ts";
+import { emptyPolicy, InvalidExecutionPolicy, type ExtensionPolicies, type ExtensionSelection, type ExtensionChange } from "./policy.ts";
 import { RETIRED_EXTENSIONS } from "./retired.ts";
 import { markExtensionImports } from "./loader.ts";
 import { ExtensionStore } from "./store.ts";
@@ -17,6 +19,7 @@ import type {
 
 /** What the host needs from the session layer (set after both exist, to avoid a construction cycle). */
 export interface SessionBridge {
+	toolsChanged?(): void;
 	localPeer?: LocalPeer;
 	cwd(sessionId: string): string | undefined;
 	send(sessionId: string, text: string, mode: PromptMode): Promise<unknown>;
@@ -55,6 +58,7 @@ export interface ServerBridge {
 }
 
 export interface ExtensionHostOptions {
+	policies?: ExtensionPolicies;
 	db: Database;
 	bus: EventBus;
 	registry: ModelRegistry;
@@ -81,6 +85,8 @@ export interface ExtensionHostOptions {
 }
 
 export interface ExtensionInfo {
+	enabled?: boolean;
+	conflicts?: ExtensionSelection[];
 	name: string;
 	path: string;
 	tools: string[];
@@ -447,6 +453,12 @@ export class ExtensionHost {
 	private serverBridge?: ServerBridge;
 	private channels = new Map<string, Set<(data: unknown) => void>>();
 	private version = 0;
+	private policy = emptyPolicy();
+	private policyProblem?: InvalidExecutionPolicy;
+	private reloading = false;
+	private closed = false;
+	get generation(): number { return this.version; }
+	get changing(): boolean { return this.reloading || this.closed; }
 	readonly errors: { at: number; extension: string; where: string; message: string }[] = [];
 	private log: (msg: string) => void;
 	private store: ExtensionStore;
@@ -573,8 +585,46 @@ export class ExtensionHost {
 		});
 	}
 
-	async load(): Promise<ExtensionInfo[]> {
-		const next = (this.loadChain ?? Promise.resolve([] as ExtensionInfo[])).catch(() => []).then(() => this.loadOnce());
+	load(): Promise<ExtensionInfo[]> {
+		return this.enqueue(() => this.loadOnce());
+	}
+
+	/** A mutation reads, validates and writes in the same queue as discovery, including concurrent reloads. */
+	configure(extension: string, change: ExtensionChange): Promise<ExtensionInfo[]> {
+		return this.enqueue(async () => {
+			const ext = this.loaded.find(e => e.name === extension);
+			if (!ext) throw notFound("extension");
+			if (!this.opts.policies) throw badRequest("execution settings are not available");
+			let policy;
+			try { policy = this.opts.policies.read(); }
+			catch (cause) {
+				if (!(cause instanceof InvalidExecutionPolicy) || !this.policyProblem || !("enabled" in change) || !change.enabled) throw cause;
+				policy = emptyPolicy();
+				for (const item of this.discover()) policy.disabled.add(item.name.split("/")[0]!);
+				policy.disabled.delete(ext.name.split("/")[0]!);
+				this.opts.policies.recover(policy);
+				return this.loadOnce();
+			}
+			if ("enabled" in change) {
+				if (change.enabled) policy.disabled.delete(ext.name.split("/")[0]!);
+				else policy.disabled.add(ext.name.split("/")[0]!);
+			} else {
+				const { kind, name, provider } = change;
+				const choice = this.selections().get(`${kind}:${name}`);
+				if (!choice?.candidates.includes(extension) || (provider !== null && !choice.candidates.includes(provider))) throw badRequest("unknown extension provider");
+				if (provider === null) policy.providers.delete(`${kind}:${name}`);
+				else policy.providers.set(`${kind}:${name}`, provider);
+			}
+			this.opts.policies.write(policy);
+			return this.loadOnce();
+		});
+	}
+
+	private enqueue(work: () => Promise<ExtensionInfo[]>): Promise<ExtensionInfo[]> {
+		const next = (this.loadChain ?? Promise.resolve([] as ExtensionInfo[])).catch(() => []).then(() => {
+			if (this.closed) throw new Error("extension host is closed");
+			return work();
+		});
 		this.loadChain = next;
 		void next.then(() => {}, () => {}).then(() => {
 			if (this.loadChain === next) this.loadChain = null;
@@ -583,7 +633,28 @@ export class ExtensionHost {
 	}
 
 	private async loadOnce(): Promise<ExtensionInfo[]> {
-		await this.unloadAll();
+		this.reloading = true;
+		try {
+			await this.unloadAll();
+			this.policyProblem = undefined;
+			try { this.policy = this.opts.policies?.read() ?? emptyPolicy(); }
+			catch (cause) {
+				if (!(cause instanceof InvalidExecutionPolicy)) throw cause;
+				this.policy = emptyPolicy();
+				this.policyProblem = cause;
+				this.log(cause.message);
+			}
+			await this.loadEntries();
+		} finally {
+			this.reloading = false;
+			this.bridge?.toolsChanged?.();
+			this.opts.bus.publish(null, "extensions_updated", { names: this.loaded.map(l => l.name) });
+		}
+		await this.emit("extensions_loaded", { names: this.running.map(l => l.name) }, null);
+		return this.list();
+	}
+
+	private async loadEntries(): Promise<void> {
 		const v = ++this.version;
 		const entries = this.discover();
 		// A reload must pick up the whole folder, not just the entry file (see loader.ts).
@@ -592,6 +663,8 @@ export class ExtensionHost {
 			if (RETIRED_EXTENSIONS.has(name.split("/")[0]!)) { this.log(`extension ${name} is built into the server now; not loading it (you can delete it)`); continue; }
 			const ext = this.blank(name, entry);
 			Object.assign(ext, meta);
+			ext.enabled = !this.policyProblem && !this.policy.disabled.has(name.split("/")[0]!);
+			if (this.policyProblem) ext.error = this.policyProblem.message;
 			this.loaded.push(ext);
 			try {
 				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
@@ -602,6 +675,8 @@ export class ExtensionHost {
 						this.opts.settings.writeServerMeta(ext.settingsId);
 					}
 				}
+				// Retain the settings owner and masking schema even when no code may run.
+				if (!ext.enabled) continue;
 				const mod = await import(`${entry}?v=${v}`);
 				const factory: ExtensionFactory | undefined = typeof mod.default === "function" ? mod.default : undefined;
 				if (!factory) throw new Error("the file must `export default` a function (pi) => { ... }");
@@ -612,10 +687,7 @@ export class ExtensionHost {
 				this.cleanup(ext); // a half-registered extension must not stay active
 			}
 		}
-		this.running = this.loaded.filter((l) => !l.error);
-		this.opts.bus.publish(null, "extensions_updated", { names: this.loaded.map((l) => l.name) });
-		await this.emit("extensions_loaded", { names: this.loaded.filter((l) => !l.error).map((l) => l.name) }, null);
-		return this.list();
+		this.running = this.loaded.filter((l) => l.enabled && !l.error);
 	}
 
 	async reload(): Promise<ExtensionInfo[]> {
@@ -641,6 +713,9 @@ export class ExtensionHost {
 	}
 
 	private async unloadAll(): Promise<void> {
+		// Revoke the entire generation before awaiting even the first shutdown hook.
+		this.running = [];
+		for (const ext of this.loaded) ext.life.abort(new Error(`extension ${ext.name} was unloaded`));
 		for (const ext of this.loaded) {
 			// Let the extension release what it opened before its handlers are dropped.
 			for (const h of ext.error ? [] : ext.handlers.get("extension_unload") ?? []) {
@@ -652,34 +727,43 @@ export class ExtensionHost {
 			this.cleanup(ext);
 		}
 		this.loaded = [];
-		this.running = [];
 		this.channels.clear();
 	}
 
 	async shutdown(): Promise<void> {
+		this.closed = true;
+		await this.loadChain?.catch(() => {});
 		await this.unloadAll();
 	}
 
 	/** Fixed image beside a single script, or at the root of a folder package. */
 	iconSources() {
-		return this.loaded.map(({ rootDir, path, settingsId, companion, tools }) => ({
+		const selected = this.selections();
+		return this.loaded.map(({ rootDir, path, settingsId, companion, tools, name }) => ({
 			file: rootDir ? join(rootDir, "icon.png") : `${path.slice(0, -extname(path).length)}.png`,
-			settingsId, companion, tools,
+			settingsId, companion, tools: tools.filter(t => selected.get(`tool:${t}`)?.selected === name),
 		}));
 	}
 
 	list(): ExtensionInfo[] {
-		return this.loaded.map(({ name, path, tools, commands, commandFamilies, methods, routes, providers, flags, events, companion, title, version, description, descriptions, translations, settings, settingsId, clientFile, panel, ui, error }) => ({
-			name, path, tools, commands, commandFamilies, methods, routes, providers, settingsId, ...(companion ? { companion } : {}), ...(clientFile && existsSync(clientFile) ? { clientPackage: true } : {}),
+		const choices = [...this.selections().values()].filter(c => c.builtin || c.candidates.length > 1 || !c.selected || this.policy.providers.has(`${c.kind}:${c.name}`));
+		return this.loaded.map(({ enabled, name, path, tools, commands, commandFamilies, methods, routes, providers, flags, events, companion, title, version, description, descriptions, translations, settings, settingsId, clientFile, panel, ui, error }) => ({
+			enabled, conflicts: choices.filter(c => c.candidates.includes(name)),
+			name, path, tools, commands, commandFamilies, methods, routes, providers, settingsId, ...(companion ? { companion } : {}), ...(enabled && clientFile && existsSync(clientFile) ? { clientPackage: true } : {}),
 			...(title ? { title } : {}), ...(version ? { version } : {}), ...(description ? { description } : {}), ...(descriptions ? { descriptions } : {}), ...(translations ? { translations } : {}), ...(settings ? { settings } : {}),
-			flags: flags.map((f) => ({ ...f, value: this.flagValue(f.name) })), events, ...(panel ? { panel } : {}), ...(ui ? { ui } : {}), ...(error ? { error } : {}),
+			flags: flags.map((f) => ({ ...f, value: this.flagValue(f.name) })), events, ...(panel ? { panel } : {}), ...(enabled && ui ? { ui } : {}), ...(error ? { error } : {}),
 		}));
 	}
 
-	async networkPeer(request: PeerNetworkRequest): Promise<string> {
-		const ext = this.active().find((e) => e.peerNetwork);
-		if (!ext?.peerNetwork || !ext.localPeer) throw new Error("Peer network is unavailable");
-		return ext.peerNetwork(request, ext.localPeer);
+	/** Bind a peer tool to one registration. An old request must never reach a replacement network. */
+	peerBridge(): ((request: PeerNetworkRequest) => Promise<string>) | undefined {
+		const ext = this.active().find(e => e.peerNetwork);
+		const handler = ext?.peerNetwork;
+		if (!ext || !handler) return;
+		return async request => {
+			if (!this.active().includes(ext) || handler !== ext.peerNetwork || !ext.localPeer) throw new Error("Peer network is unavailable");
+			return handler(request, ext.localPeer);
+		};
 	}
 
 	private active(): Loaded[] {
@@ -750,7 +834,11 @@ export class ExtensionHost {
 			})(),
 			ui: {
 				features: PANEL_FEATURES,
+				invalidateIcons: () => {
+					if (!ext.life.signal.aborted) this.opts.bus.publish(null, "tool_icons_updated", {}, { ephemeral: true });
+				},
 				setPanel: (node) => {
+					if (ext.life.signal.aborted) return;
 					const next = node === null ? undefined : checkPanel(node);
 					if (JSON.stringify(next ?? null) === JSON.stringify(ext.panel ?? null)) return;
 					ext.panel = next;
@@ -773,9 +861,10 @@ export class ExtensionHost {
 				return bridged("terminals").terminals;
 			},
 			subscribe: (handler, o) => {
+				ext.life.signal.throwIfAborted();
 				const types = o?.types?.length ? new Set(o.types) : null;
 				const off = this.opts.bus.subscribe((e) => {
-					if (types && !types.has(e.type)) return;
+					if (ext.life.signal.aborted || (types && !types.has(e.type))) return;
 					try { void Promise.resolve(handler(e as ServerEvent)).catch((err) => this.recordError(ext.name, "subscribe", err)); } catch (err) { this.recordError(ext.name, "subscribe", err); }
 				}, o?.sessionId);
 				ext.busOff.push(off);
@@ -792,10 +881,12 @@ export class ExtensionHost {
 				if (!ext.events.includes(event)) ext.events.push(event);
 			},
 			registerTool: (tool) => {
-				if (!/^[A-Za-z0-9_-]{1,64}$/.test(tool.name)) throw new Error(`invalid tool name "${tool.name}"`);
+				ext.life.signal.throwIfAborted();
+				if (typeof tool.name !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(tool.name) || Object.hasOwn(Object.prototype, tool.name) || tool.name.startsWith("mcp_") || tool.name === "generate_image") throw new Error(`invalid tool name "${tool.name}"`);
 				own("tool", tool.name, ext.toolDefs.has(tool.name));
-				ext.toolDefs.set(tool.name, tool);
+				ext.toolDefs.set(tool.name, { ...tool, name: tool.name, parameters: tool.parameters, description: tool.description, execute: tool.execute.bind(tool) });
 				ext.tools.push(tool.name);
+				if (this.running.includes(ext)) this.bridge?.toolsChanged?.();
 			},
 			registerCommand: (name, command) => {
 				if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) throw new Error(`invalid command name "${name}"`);
@@ -814,7 +905,7 @@ export class ExtensionHost {
 			},
 			get localPeer() { return ext.localPeer ?? inactivePeer; },
 			registerPeerNetwork: (handler: PeerNetwork) => {
-				if (typeof handler !== "function" || !this.loaded.includes(ext) || ext.error || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
+				if (ext.life.signal.aborted || typeof handler !== "function" || !this.loaded.includes(ext) || ext.error || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
 				// A stale release must not revoke a later registration of the same handler.
 				const registration: PeerNetwork = (request, local) => handler(request, local);
 				ext.peerNetwork = registration;
@@ -822,10 +913,12 @@ export class ExtensionHost {
 					if (ext.peerNetwork !== registration || !this.active().includes(ext) || !this.bridge?.localPeer) return inactivePeer();
 					return this.bridge.localPeer(request);
 				};
+				if (this.running.includes(ext)) this.bridge?.toolsChanged?.();
 				return () => {
 					if (ext.peerNetwork !== registration) return;
 					delete ext.peerNetwork;
 					delete ext.localPeer;
+					if (this.running.includes(ext)) this.bridge?.toolsChanged?.();
 				};
 			},
 			registerMethod: (name, handler) => {
@@ -852,6 +945,7 @@ export class ExtensionHost {
 				ext.routes.push({ methods, path, public: route.public === true });
 			},
 			registerProvider: (provider) => {
+				ext.life.signal.throwIfAborted();
 				this.opts.registry.models.setProvider(provider);
 				ext.providerIds.add(provider.id);
 				if (!ext.providers.includes(provider.id)) ext.providers.push(provider.id);
@@ -869,10 +963,12 @@ export class ExtensionHost {
 			},
 			getFlag: (name) => this.flagValue(name),
 			emit: (sessionId, type, data, o) => {
+				if (ext.life.signal.aborted) return;
 				this.opts.bus.publish(sessionId, "extension_event", { extension: ext.name, type, data: data ?? null }, { ephemeral: o?.ephemeral });
 			},
 			events: {
 				on: (channel, handler) => {
+					ext.life.signal.throwIfAborted();
 					const set = this.channels.get(channel) ?? new Set();
 					set.add(handler);
 					this.channels.set(channel, set);
@@ -930,6 +1026,7 @@ export class ExtensionHost {
 	async emit(event: EventName, payload: any, sessionId: string | null, step?: (result: any) => boolean | void): Promise<void> {
 		for (const ext of this.active()) {
 			for (const handler of ext.handlers.get(event) ?? []) {
+				if (ext.life.signal.aborted) break;
 				try {
 					const ctx = sessionId ? this.context(sessionId, ext.name) : (null as unknown as ExtensionContext);
 					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name) : await handler(payload, ctx);
@@ -978,31 +1075,57 @@ export class ExtensionHost {
 
 	// ── tools ───────────────────────────────────────────────────────────────
 
+	/** No implicit takeover: keep built-ins, and withhold ambiguous extension names until the owner chooses. */
+	private selections(): Map<string, ExtensionSelection> {
+		const out = new Map<string, ExtensionSelection>();
+		const add = (owner: string, kind: ExtensionSelection["kind"], name: string) => {
+			const key = `${kind}:${name}`;
+			const builtin = kind === "tool" && Object.hasOwn(TOOL_DEFS, name);
+			const entry = out.get(key) ?? { kind, name, candidates: [], builtin, selected: null };
+			entry.candidates.push(owner);
+			out.set(key, entry);
+		};
+		for (const e of this.active()) {
+			for (const name of e.toolDefs.keys()) add(e.name, "tool", name);
+			for (const name of e.commandDefs.keys()) add(e.name, "command", name);
+		}
+		for (const [key, entry] of out) {
+			const choice = this.policy.providers.get(key);
+			entry.selected = choice !== undefined ? (entry.candidates.includes(choice) ? choice : null)
+				: entry.builtin || entry.candidates.length > 1 ? null : entry.candidates[0]!;
+		}
+		return out;
+	}
+
+	private *selectedTools() {
+		const selected = this.selections();
+		for (const ext of this.active()) for (const tool of ext.toolDefs.values()) {
+			if (selected.get(`tool:${tool.name}`)?.selected === ext.name) yield { ext, tool };
+		}
+	}
+
 	toolDefs(): Record<string, ToolDef> {
 		const defs: Record<string, ToolDef> = { ...TOOL_DEFS };
-		for (const ext of this.active()) {
-			for (const t of ext.toolDefs.values()) defs[t.name] = this.wrapTool(ext.name, t);
-		}
+		for (const { ext, tool } of this.selectedTools()) defs[tool.name] = this.wrapTool(ext, tool);
 		return defs;
 	}
 
-	/** Tools every session gets, whatever list it was created with. */
 	alwaysTools(): string[] {
-		return this.active().flatMap((e) => [...e.toolDefs.values()].filter((t) => t.alwaysActive).map((t) => t.name));
+		return [...this.selectedTools()].filter(({ tool }) => tool.alwaysActive).map(({ tool }) => tool.name);
 	}
 
-	/** Extension tools the user may switch off in the settings. */
+	/** All added tools are optional. Replacements retain the original tool's switch/lock. */
 	switchableTools(): string[] {
-		return this.active().flatMap((e) => [...e.toolDefs.values()].filter((t) => t.switchable).map((t) => t.name));
+		return [...this.selectedTools()].map(({ tool }) => tool.name).filter(name => !Object.hasOwn(TOOL_DEFS, name));
 	}
 
 	defaultTools(): string[] {
 		const names = new Set(DEFAULT_TOOLS);
-		for (const ext of this.active()) for (const t of ext.toolDefs.values()) if (t.defaultActive === false) names.delete(t.name); else names.add(t.name);
+		for (const { tool } of this.selectedTools()) if (tool.defaultActive !== false) names.add(tool.name);
 		return [...names];
 	}
 
-	private wrapTool(extension: string, t: ExtensionTool): ToolDef {
+	private wrapTool(ext: Loaded, t: ExtensionTool): ToolDef {
 		const executionMode: ToolExecutionMode | undefined =
 			t.executionMode === "parallel" || t.executionMode === "sequential" ? t.executionMode : undefined;
 		return {
@@ -1015,8 +1138,15 @@ export class ExtensionHost {
 				parameters: t.parameters,
 				...(executionMode ? { executionMode } : {}),
 				execute: async (toolCallId, params, signal, onUpdate) => {
-					const ectx = this.context(ctx?.sessionId ?? "", extension, cwd);
-					const out: ToolResult = await t.execute(toolCallId, params, ectx, signal, onUpdate ? (p) => onUpdate({ content: p.content as any, details: p.details ?? {} }) : undefined);
+					if (ext.life.signal.aborted || !this.running.includes(ext)) throw new Error(`extension ${ext.name} was unloaded`);
+					const active = signal ? AbortSignal.any([signal, ext.life.signal]) : ext.life.signal;
+					active.throwIfAborted();
+					if (this.changing || this.selections().get(`tool:${t.name}`)?.selected !== ext.name) throw new Error(`tool ${t.name} is no longer available`);
+					const ectx = this.context(ctx?.sessionId ?? "", ext.name, cwd);
+					const out: ToolResult = await t.execute(toolCallId, params, ectx, active, onUpdate ? (p) => {
+						if (!active.aborted) onUpdate({ content: p.content as any, details: p.details ?? {} });
+					} : undefined);
+					active.throwIfAborted();
 					return { content: out.content as any, details: out.details ?? {} };
 				},
 			}),
@@ -1026,7 +1156,8 @@ export class ExtensionHost {
 	// ── commands & methods ──────────────────────────────────────────────────
 
 	commands(): { name: string; description?: string; args?: string; extension: string }[] {
-		return this.active().flatMap((e) => e.commands.map((c) => ({ ...c, extension: e.name })));
+		const selected = this.selections();
+		return this.active().flatMap((e) => e.commands.filter(c => selected.get(`command:${c.name}`)?.selected === e.name).map((c) => ({ ...c, extension: e.name })));
 	}
 
 	/** Every command family's entries for `cwd`, e.g. `{ prefix: "prompt", entries: [{ name: "review" }] }`. A failing family lists nothing. */
@@ -1075,6 +1206,7 @@ export class ExtensionHost {
 		if (!m) return undefined;
 		for (const ext of this.active()) {
 			const cmd = ext.commandDefs.get(m[1]!);
+			if (cmd && this.selections().get(`command:${m[1]}`)?.selected !== ext.name) continue;
 			if (!cmd) continue;
 			try {
 				return this.commandOutcome(await cmd.handler((m[2] ?? "").trim(), this.context(sessionId, ext.name)));
@@ -1083,6 +1215,7 @@ export class ExtensionHost {
 				throw e;
 			}
 		}
+		if (this.ownsCommand(m[1]!)) throw new Error(`Choose a provider for /${m[1]} in extension settings`);
 		return undefined;
 	}
 
@@ -1254,7 +1387,7 @@ export class ExtensionHost {
 
 	/** The client package a server extension carries (`pipaya.client`), as parsed JSON; undefined when it has none. */
 	clientPackage(extension: string): unknown {
-		const ext = this.loaded.find((e) => e.name === extension || e.name.split("/")[0] === extension);
+		const ext = this.loaded.find((e) => e.enabled && (e.name === extension || e.name.split("/")[0] === extension));
 		const file = ext?.clientFile;
 		if (!file) return undefined;
 		let text: string;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { DEFAULT_MARKETPLACE_URL, marketIconUrl, compareVersions, fetchCatalog, hasMarketUpdate, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
+import { fetchCompanion, previewKey, selectCatalog, DEFAULT_MARKETPLACE_URL, marketIconUrl, compareVersions, fetchCatalog, hasMarketUpdate, fetchPackage, parseCatalog, safeUrl, sha256Hex, type MarketEntry } from "../src/lib/extensions/marketplace";
 
 const pkg = { manifest: { id: "demo", name: "Demo", version: "1.0.0", sdkVersion: 1, permissions: [] }, code: "// demo" };
 const body = JSON.stringify(pkg);
@@ -13,9 +13,47 @@ const serve = (text: string, status = 200) => { globalThis.fetch = (async () => 
 const C40 = "a".repeat(40);
 const gitEntry = (id: string, source: unknown) => ({ id, kind: "server", name: id, version: "0.1.0", description: "d", source });
 
-test("the app's build channel picks the public catalog, not the connected server", () => {
-  const file = process.env.VITE_PIPAYA_CHANNEL === "canary" ? "canary-index.json" : "index.json";
-  expect(DEFAULT_MARKETPLACE_URL).toBe(`https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${file}`);
+test("all client channels read the same public catalog", () => {
+  expect(DEFAULT_MARKETPLACE_URL).toBe("https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json");
+});
+
+const candidate = entry({ version: "1.1.0-canary.2", source: { type: "url", url: "https://example.com/preview.json", sha256: "a".repeat(64) } });
+test("unusable previews never hide or replace the stable listing", () => {
+  const stable = entry();
+  const catalog = (previews: unknown, base = stable) => parseCatalog({ name: "Catalog", extensions: [base], previews });
+  for (const version of ["1.0.0-canary.2", "0.9.9-canary.2", "1.1.0", "1.1.0-beta.1", "1.1.0-canary.01", "01.1.0-canary.1", "1.1.0-canary.9007199254740992", "1.1.0-canary.2 "]) {
+    expect(catalog([{ ...candidate, version }])).toEqual(catalog([]));
+  }
+  for (const previews of [null, {}, [false], [{ ...candidate, id: "unknown" }], [{ ...candidate, kind: "server" }],
+    [{ ...candidate, source: stable.source }], [{ ...candidate, source: { ...candidate.source, sha256: "bad" } }],
+    [{ ...candidate, source: { type: "path", path: "demo" } }], [gitEntry("demo", {})]]) {
+    expect(catalog(previews)).toEqual(catalog([]));
+  }
+  expect(catalog([candidate], entry({ version: "1.0.0-canary.1" })).previews).toBeUndefined();
+});
+
+test("selection is per extension, keeps pins and falls back without downgrading", () => {
+  const server = entry({ id: "other", kind: "server", source: { type: "git", repo: "me/demo", ref: "v1", commit: C40 } });
+  const newer = { ...server, version: "1.1.0-canary.3", source: { ...server.source, ref: "preview", commit: "b".repeat(40) } };
+  const extensions = [server, entry()];
+  const catalog = parseCatalog({ name: "Catalog", extensions, previews: [candidate, newer] });
+  const opted = new Set([previewKey("server", "other"), previewKey("server", "demo")]);
+  expect(selectCatalog(catalog, new Set()).extensions).toEqual(extensions);
+  expect(selectCatalog(catalog, opted).extensions).toEqual([newer, entry()]);
+  expect(catalog.extensions).toEqual(extensions);
+  expect(selectCatalog({ name: "Catalog", extensions }, opted).extensions).toEqual(extensions);
+  expect(hasMarketUpdate(server, newer.version)).toBe(false);
+  expect(hasMarketUpdate({ ...server, version: "1.1.0" }, newer.version)).toBe(true);
+});
+
+test("companion downloads the selected pinned package", async () => {
+  const payload = JSON.stringify({ ...pkg, manifest: { ...pkg.manifest, version: candidate.version } });
+  const sha256 = await sha256Hex(new TextEncoder().encode(payload).buffer);
+  const catalog = parseCatalog({ name: "Catalog", extensions: [entry()], previews: [{ ...candidate, source: { ...candidate.source, sha256 } }] });
+  serve(payload);
+  const selected = selectCatalog(catalog, new Set([previewKey("client", "demo")]));
+  expect((await fetchCompanion("demo", selected)).manifest.version).toBe(candidate.version);
+  await expect(fetchCompanion("demo", catalog)).rejects.toThrow();
 });
 
 test("only manual refreshes give each catalog request a fresh CDN key", async () => {
@@ -134,6 +172,13 @@ describe("fetchPackage", () => {
   test("refuses a package whose hash differs", async () => {
     serve(body);
     await expect(fetchPackage(entry({ source: { type: "url", url: "https://example.com/demo.json", sha256: "0".repeat(64) } }))).rejects.toThrow();
+  });
+  test("a malformed catalog hash refuses installation without contacting the package host", async () => {
+    const { extensions } = parseCatalog({ name: "Catalog", extensions: [entry({ source: { type: "url", url: "https://example.com/demo.json", sha256: "broken" } })] });
+    const fetched: string[] = [];
+    globalThis.fetch = (async (url: RequestInfo | URL) => { fetched.push(String(url)); return new Response(body); }) as typeof fetch;
+    await expect(fetchPackage(extensions[0]!)).rejects.toThrow();
+    expect(fetched).toEqual([]);
   });
   test("refuses a package whose id differs from the catalog", async () => {
     serve(body);

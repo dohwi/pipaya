@@ -156,6 +156,19 @@ describe("API contracts", () => {
 		expect(catalog.find((e: any) => e.type === "message_update").persisted).toBe(false);
 	});
 
+	test("chat hints only report this session's optional records; defaults stay compatible", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const other = (await api("POST", "/sessions", {})).json.id;
+		const db = app.sessions["store"].database;
+		const hints = async (sid: string) => (await api("GET", `/sessions/${sid}?view=chat`)).json.chat;
+		db.query("INSERT INTO extension_entries(session_id, extension, type, data, created_at) VALUES (?, 'test', 'note', '{}', 1)").run(id);
+		expect(await hints(id)).toEqual({ questions: [], hasEntries: true, hasCheckpoints: false });
+		db.query("INSERT INTO file_checkpoints(session_id, turn_seq, path, rel_path, existed, created_at) VALUES (?, 0, 'item', 'item', 0, 1)").run(id);
+		expect(await hints(id)).toEqual({ questions: [], hasEntries: true, hasCheckpoints: true });
+		expect(await hints(other)).toEqual({ questions: [], hasEntries: false, hasCheckpoints: false });
+		expect((await api("GET", "/sessions/missing?view=chat")).status).toBe(404);
+	});
+
 	test("ask_user waits for an answer, validates it, and hands it to the model", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		const args = JSON.stringify({ question: "Which one?", options: ["red", "blue"], allowFreeText: false });
@@ -167,7 +180,17 @@ describe("API contracts", () => {
 		}
 		expect(q).toMatchObject({ sessionId: id, question: "Which one?", options: ["red", "blue"], allowFreeText: false });
 		expect((await api("GET", `/sessions/${id}/status`)).json.pendingQuestions).toBe(1);
-		expect((await api("GET", "/activity")).json.sessions.find((s: any) => s.sessionId === id)).toMatchObject({ running: true, pendingQuestions: 1 });
+		const detail = (await api("GET", `/sessions/${id}?view=chat`)).json;
+		expect(detail.chat).toEqual({ questions: [q], hasEntries: false, hasCheckpoints: false });
+		expect(detail.status.pendingQuestions).toBe(1);
+		expect((await api("GET", `/sessions/${id}`)).json.chat).toBeUndefined();
+		const activity = (await api("GET", "/activity")).json;
+		expect(activity.sessions.find((s: any) => s.sessionId === id)).toMatchObject({ running: true, pendingQuestions: 1 });
+		const head = (await api("GET", "/events/history?after=0&limit=1&view=activity")).json;
+		expect(head).toEqual({ latestId: app.bus.latestId(), events: [], activity });
+		const history = (await api("GET", "/events/history?after=0&limit=1")).json;
+		expect(history.activity).toBeUndefined();
+		expect(history.events).toHaveLength(1);
 
 		// an answer outside the options is refused and the question stays open
 		expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "green" })).status).toBe(400);

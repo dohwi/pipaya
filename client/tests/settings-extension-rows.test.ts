@@ -10,6 +10,10 @@ const none: UpdateLookup = {
 const client = (id: string) => ({ id, name: `Client ${id}`, live: true });
 
 describe("extensionRows", () => {
+	test("stopped and failed server extensions stay visible but not live", () => {
+		const rows = extensionRows([], [{ name: "off", enabled: false }, { name: "failed", error: "failed" }, { name: "legacy" }], none);
+		expect(rows.map(r => [r.id, r.live])).toEqual([["srv:off", false], ["srv:failed", false], ["srv:legacy", true]]);
+	});
 	test("the list ends at its last row", () => {
 		const rows = extensionRows([client("a"), client("b")], null, none);
 		expect(rows.map((r) => r.id)).toEqual(["a", "b"]);

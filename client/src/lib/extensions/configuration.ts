@@ -1,8 +1,9 @@
 import { parsePackage, type ExtensionPackage, type SettingField } from "./schema";
 import { LocalizedError, msg, t } from "../i18n";
+import { CONFIG_BACKUP } from "../server-backup";
 import { ACTIONS, isActionId } from "../keys";
 
-export const CONFIGURATION_BACKUP = "pipaya.extensions.configuration-backup";
+export const CONFIGURATION_BACKUP = CONFIG_BACKUP;
 export const CONFIGURATION_MAX_BYTES = 4 * 1024 * 1024;
 /** When the last pre-import backup was taken (ms since epoch), kept next to the backup itself. */
 export const CONFIGURATION_BACKUP_AT = "pipaya.extensions.configuration-backup-at";

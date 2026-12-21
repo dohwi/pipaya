@@ -65,6 +65,75 @@ function setup() {
 	return { ctx: ctx as typeof store, entries, snapshot, loading, calls, api, loadingChat: () => draftLoads.get(link), emit: (e: PipayaEvent) => ctx.handle(e) };
 }
 
+test("ordinary chat opens from two reads, without waiting on optional records or dropping buffered questions", async () => {
+	const { ctx, api, snapshot, loading, entries } = setup();
+	const reads: string[] = [];
+	const detail = api.getSession;
+	Object.assign(api, {
+		tailMessages: async () => { reads.push("tail"); return []; },
+		getSession: async (_id: string, view: string) => {
+			reads.push(view);
+			await detail();
+			return { status: { running: true, pendingToolCalls: [], pendingQuestions: 1 }, chat: {
+				questions: [{ sessionId: "s", toolCallId: "old", question: "old?" }], hasEntries: false, hasCheckpoints: false,
+			} };
+		},
+		questions: async () => { reads.push("questions"); return []; },
+		sessionCheckpoints: async () => { reads.push("checkpoints"); return { turns: [] }; },
+		serverExtensionEntries: () => { reads.push("entries"); return entries.promise; },
+	});
+	const opened = ctx.ensureChat("s");
+	await loading.promise;
+	const chat = ctx.chats.s!;
+	chat.apply(event("question_requested", { toolCallId: "new", question: "new?" }));
+	chat.apply(event("extension_entry", entry(2)));
+	snapshot.resolve();
+	await opened;
+	expect(chat.ready).toBe(true);
+	expect(reads).toEqual(["tail", "chat"]);
+	expect(chat.tools.old?.question?.question).toBe("old?");
+	expect(chat.tools.new?.question?.question).toBe("new?");
+	expect(chat.items.map(i => i.key)).toEqual(["e2"]);
+});
+
+test("existing chat on a legacy server is usable before entries arrive; ties, live ids and pending sends survive the merge", async () => {
+	const { ctx, api, snapshot, entries } = setup();
+	api.questions = async () => { throw Error("zero pending questions"); };
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	expect(chat.ready).toBe(true);
+	chat.addEntry({ ...entry(2), data: "live" });
+	chat.addOptimisticUser("queued", [], []);
+	entries.resolve([entry(3), entry(2), { ...entry(1), createdAt: 2 }, entry(1)]);
+	await Promise.resolve();
+	expect(chat.items.map(i => i.kind === "entry" ? i.data : i.kind)).toEqual(["user", 1, "live", 3, "user"]);
+	chat.apply(event("message_end", { seq: 1, message: { role: "user", content: "queued", timestamp: 10 } }));
+	expect(chat.items.filter(i => i.kind === "user")).toHaveLength(2);
+});
+
+test("reload keeps append-only entries visible until deferred additions arrive, but respects a confirmed empty list", async () => {
+	const { ctx, api, snapshot, entries } = setup();
+	snapshot.resolve();
+	entries.resolve([entry(1)]);
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	const next = gate<ReturnType<typeof entry>[]>();
+	api.serverExtensionEntries = () => next.promise;
+	const loaded = () => chat.items.filter(i => i.kind === "entry").map(i => i.id);
+	expect(loaded()).toEqual([1]);
+	await chat.load();
+	expect(loaded()).toEqual([1]);
+	chat.addEntry(entry(3));
+	next.resolve([entry(1), entry(2), entry(3)]);
+	await Promise.resolve();
+	expect(loaded()).toEqual([1, 2, 3]);
+	const detail = api.getSession;
+	api.getSession = async () => ({ ...await detail(), chat: { questions: [], hasEntries: false, hasCheckpoints: false } });
+	await chat.load();
+	expect(loaded()).toEqual([]);
+});
+
 test("a first POST waits for the transcript, not display-only records; late entries merge with bootstrap SSE", async () => {
 	const { ctx, entries, snapshot, loading, calls, loadingChat, emit, api } = setup();
 	api.questions = async () => { throw new Error("no pending questions: unnecessary read"); };
@@ -320,6 +389,27 @@ test("slow create replies keep the new row without stealing focus from later nav
 		await first;
 		expect(ctx.activeId).toBe("other");
 		expect(ctx.sessions.filter(s => s.id === row.id)).toHaveLength(1);
+	}
+});
+
+test("restoration starts before the editor handoff, but a stale handoff never starts settings sync", async () => {
+	for (const switchServer of [false, true]) {
+		const { ctx } = setup();
+		const state = ctx as any;
+		const handoff = gate<void>();
+		const calls: string[] = [];
+		Object.assign(state, {
+			attachToken: 0, idleExtensions: { settled: handoff.promise }, activeId: "old",
+			refreshServerExtensions: () => {}, syncLocales: () => {}, ensureDraftModel: () => {},
+			shows: () => true, openSession: async (id: string) => { calls.push(id); },
+			startSettingsSync: () => { calls.push("settings"); state.attachToken++; },
+		});
+		const attaching = state.attach(ctx.link);
+		expect(calls).toEqual(["old"]);
+		if (switchServer) state.serverId = "elsewhere";
+		handoff.resolve();
+		await attaching;
+		expect(calls).toEqual(switchServer ? ["old"] : ["old", "settings"]);
 	}
 });
 

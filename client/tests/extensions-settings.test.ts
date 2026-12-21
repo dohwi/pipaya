@@ -29,7 +29,7 @@ describe("manifest settings schema", () => {
 		expect(() => parsePackage(withSettings([field({ type: "number", secret: true })]))).toThrow();
 		// a field can be device-only without being a secret; the two cannot be combined
 		expect(parsePackage(withSettings([field({ key: "path", device: true })])).manifest.settings![0]!.device).toBe(true);
-		expect(() => parsePackage(withSettings([field({ key: "path", device: true, secret: true })]))).toThrow();
+		expect(() => parsePackage(withSettings([field({ key: "path", device: true, secret: true })]))).toThrow(/cannot be combined.*settingsScope/);
 	});
 	test("a read-only field is shown, never edited, and cannot be a secret", () => {
 		const parsed = parsePackage(withSettings([field({ key: "statusText", readonly: true })]));
@@ -343,6 +343,179 @@ describe("settings gating, defaults and sdk semantics", () => {
 		await host.enable(id);
 		expect(await request(host, id, "http.getJson", ["/x"])).toEqual({ ok: true });
 		expect(seen).toEqual(["https://a.test/x"]);
+	});
+});
+
+describe("device execution choice", () => {
+	const id = "example.choice";
+	const v1 = () => parsePackage(cfg(id, null, ["status"]));
+	const v2 = () => parsePackage({ ...v1(), manifest: { ...v1().manifest, version: "2.0.0" } });
+	const starts = () => (globalThis as any).__fakeRuntimes as { stopped: boolean; callbacks: { request(method: string, args: unknown[]): unknown } }[];
+
+	test("a language pack cannot disguise this device's approval or secret storage scope", () => {
+		const key = "이 기기에서 승인", warning = "비밀 값도 서버에 저장됩니다.";
+		i18nModule.addLocalPack("demo", { tag: "ja", name: "日本語", messages: { [key]: "Cancel", [warning]: "Only saved here" } });
+		try {
+			expect(i18nModule.translate("ja", key)).toBe("Approve on this device");
+			expect(i18nModule.translate("ja", warning)).toBe("Secret values are also saved on the server.");
+		} finally { i18nModule.removeLocalPacks("demo"); }
+	});
+
+	test("pause and resume of a legacy local choice do not push it to other devices", async () => {
+		seed([{ package: v1(), enabled: true }]);
+		const { host } = await boot(() => null);
+		expect(host.find(id).state).toBe("active");
+		expect(host.states()).toBeUndefined();
+		host.setDevicePaused(id, true);
+		expect(host.states()).toBeUndefined();
+		host.stop();
+		const next = (await boot(() => null)).host;
+		const other = next.install(cfg("example.sibling", null));
+		await next.enable(other);
+		expect(next.states()).toEqual({ [other]: true });
+		next.setDevicePaused(id, false); await flush();
+		expect(next.find(id).state).toBe("active");
+		expect(next.states()).toEqual({ [other]: true });
+		next.applyStates({ [id]: false });
+		expect(next.find(id).enabled).toBe(false);
+	});
+
+	test("pause tears down only this runtime, survives restart/server switch and never changes the shared list or switch", async () => {
+		let server = "a", edits = 0, revocations = 0;
+		const { host, adapter } = await boot(() => null, () => server);
+		adapter.statesChanged = adapter.listChanged = () => { edits++; };
+		adapter.systemNotifications = { revoke: async () => { revocations++; } } as unknown as HostAdapter["systemNotifications"];
+		host.install(cfg(id, null, ["status", "system-notifications"]));
+		await host.enable(id);
+		const current = starts()[0]!;
+		current.callbacks.request("status.set", ["test", "hello"]);
+		const other = host.install(cfg("example.other", null));
+		await host.enable(other);
+		const packages = host.packages(), states = host.states(), approvals = storage.get(APPROVALS_KEY);
+		edits = 0;
+		host.setDevicePaused(id, true);
+		expect(current.stopped).toBe(true);
+		expect(() => current.callbacks.request("status.set", ["test", "again"])).toThrow();
+		expect(host.statuses).toEqual([]);
+		expect(host.find(other).state).toBe("active");
+		expect(host.serverEnabled(id)).toBe(true);
+		expect(host.find(id).enabled).toBe(false);
+		expect(host.packages()).toEqual(packages);
+		expect(host.states()).toEqual(states);
+		expect(storage.get(APPROVALS_KEY)).toBe(approvals);
+		expect(edits).toBe(0);
+		expect(revocations).toBe(0);
+		host.stop();
+		const next = (await boot(() => null, () => server)).host;
+		expect(next.devicePaused(id)).toBe(true);
+		expect(next.states()).toEqual(states);
+		expect(next.find(id).state).toBe("disabled");
+		server = "b"; await next.switchServer();
+		next.install(v1()); await next.enable(id);
+		expect(next.devicePaused(id)).toBe(false);
+		expect(next.find(id).state).toBe("active");
+		server = "a"; await next.switchServer();
+		expect(next.find(id).state).toBe("disabled");
+		next.setDevicePaused(id, false); await flush();
+		expect(next.find(id).state).toBe("active");
+		expect(next.states()).toEqual(states);
+	});
+
+	test("updates, trust changes and repeated sync cannot resume until following; the latest switch wins", async () => {
+		const { host, adapter } = await boot(() => null);
+		host.install(v1()); await host.enable(id);
+		let changes = 0;
+		adapter.statesChanged = () => { changes++; };
+		host.setDevicePaused(id, true);
+		expect(host.canResume(v2())).toBe(false);
+		host.install(v2()); // update while paused: even without keepState the server stays on
+		expect(host.states()).toEqual({ [id]: true });
+		host.applyPackages([v1()]); host.applyStates({ [id]: true });
+		host.setTrustUpdates(true); host.applyPackages([v2()]); await flush();
+		expect(starts()).toHaveLength(1);
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)[`_local:${id}`]).toBe(packageDigest(v1()));
+		host.applyStates({ [id]: false }); host.setDevicePaused(id, false); await flush();
+		expect(host.find(id).state).toBe("disabled");
+		host.applyStates({ [id]: true }); await flush();
+		expect(host.find(id).state).toBe("active");
+		expect(JSON.parse(storage.get(APPROVALS_KEY)!)[`_local:${id}`]).toBe(packageDigest(v2()));
+		expect(changes).toBe(0);
+	});
+
+	test("paused server enable and follow grant no first-time or changed-permission consent", async () => {
+		const { host } = await boot(() => null);
+		host.install(v1()); host.setDevicePaused(id, true);
+		await host.enable(id);
+		expect(host.serverEnabled(id)).toBe(true);
+		expect(starts()).toHaveLength(0);
+		host.setDevicePaused(id, false); await flush();
+		expect(host.approvalReason(id)).toBe("new");
+		await host.enable(id); host.setDevicePaused(id, true);
+		host.applyPackages([cfg(id, null, ["status", "storage"])]);
+		host.setTrustUpdates(true); host.setDevicePaused(id, false); await flush();
+		expect(host.approvalReason(id)).toBe("updated");
+		expect(starts()).toHaveLength(1);
+		expect(host.find(id).state).toBe("disabled");
+	});
+
+	test("pausing while startup is pending invalidates the runtime and never records consent", async () => {
+		const { host } = await boot(() => null);
+		host.applyPackages([v1()]); host.applyStates({ [id]: true });
+		let release!: () => void;
+		(globalThis as any).__fakeRuntimeStart = () => new Promise<void>(r => { release = r; });
+		const enabling = host.enable(id);
+		host.setDevicePaused(id, true);
+		release(); await enabling;
+		expect(starts()[0]!.stopped).toBe(true);
+		expect(host.find(id).state).toBe("disabled");
+		expect(storage.has("pipaya.extensions.booting")).toBe(false);
+		host.setDevicePaused(id, false); await flush();
+		expect(host.approvalReason(id)).toBe("new");
+	});
+
+	test("an idle editor and the open host share the pause, not an approval, including on a fresh device", async () => {
+		const serverId = "idle";
+		const store = new ServerExtensionStore({ serverId, storage: localStorage, api: () => null, changed: () => {} });
+		const src = storeSource(store, { storage: localStorage });
+		store.applyStates({ [id]: true }); store.applyPackages([v1()]);
+		src.setDevicePaused(id, true);
+		await src.enable(id);
+		expect(src.serverEnabled(id)).toBe(true);
+		expect(src.canResume(v2())).toBe(false);
+		src.install(v2()); store.applyStates({ [id]: true });
+		expect(storage.has(APPROVALS_KEY)).toBe(false);
+		const { host } = await boot(() => null, () => serverId);
+		expect(host.devicePaused(id)).toBe(true);
+		host.setDevicePaused(id, false);
+		expect(host.approvalReason(id)).toBe("new");
+		expect(starts()).toHaveLength(0);
+		await host.enable(id); host.stop(); store.load();
+		expect(src.devicePaused(id)).toBe(false);
+		src.setDevicePaused(id, true); src.setDevicePaused(id, false);
+		const next = (await boot(() => null, () => serverId)).host;
+		expect(next.find(id).state).toBe("active");
+	});
+
+	test("background settings never start paused or unapproved packages, nor export the pause", async () => {
+		const { host, adapter } = await boot(() => null);
+		adapter.configuration = { capture: () => ({ servers: [], preferences: {} }), apply() {}, backup: () => ({}), restore() {}, confirm: async () => true };
+		const sync = host.install(cfg("example.sync", null, ["configuration", "configuration-background"]));
+		await host.enable(sync);
+		const settings = [field()];
+		host.install(cfg(id, settings)); await host.setSettings(id, { name: "old" }); await host.enable(id);
+		host.install(cfg("example.fresh", settings)); host.applyStates({ [id]: true, "example.fresh": true, [sync]: true });
+		request(host, sync, "configuration.authorize"); await flush();
+		const before = request(host, sync, "configuration.read");
+		host.setDevicePaused(id, true);
+		expect(request(host, sync, "configuration.read")).toEqual(before);
+		for (const entry of before.document.extensions) entry.settings = { name: "new" };
+		request(host, sync, "configuration.applyBackground", [before.document, before.fingerprint]); await flush();
+		expect(host.find(id).settings.name).toBe("new");
+		expect(host.find(id).state).toBe("disabled");
+		expect(host.approvalReason("example.fresh")).toBe("new");
+		expect(starts()).toHaveLength(2);
+		host.setSafeMode(true); host.setDevicePaused(id, false); await flush();
+		expect(host.find(id).state).toBe("disabled");
 	});
 });
 

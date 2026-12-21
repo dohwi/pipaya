@@ -1,6 +1,23 @@
+import { sameServerOrigin, serverAddress } from "../src/lib/api";
 import { PAIRING_SCHEME } from "../src/lib/pairing";
 import { describe, expect, test } from "bun:test";
 import { buildPairingLink, isLoopbackUrl, isPlainHttpOnOpenNetwork, parsePairingLink } from "../src/lib/pairing";
+
+describe("server addresses", () => {
+	test("credentials stay with a parsed origin, not a hostname string", () => {
+		expect(sameServerOrigin("https://BOX.test:443", "https://box.test/api/")).toBe(true);
+		expect(sameServerOrigin("box:8787", "http://box:8787/")).toBe(true);
+		for (const next of ["https://box.test:8888", "http://box.test", "https://other.test", "", "https://"]) {
+			expect(sameServerOrigin("https://box.test", next)).toBe(false);
+		}
+	});
+	test("invalid inputs cannot bind a token or a pairing code", () => {
+		for (const value of ["https://", "  ", "https://user@server", "https://example.com?", "http://box#here", "ftp://host", "//host", "bad address"]) {
+			expect(serverAddress(value)).toBeNull();
+			expect(parsePairingLink(buildPairingLink(value, "test-code"))).toBeNull();
+		}
+	});
+});
 
 describe("connection link", () => {
 	test("round-trips address, code and name", () => {
@@ -38,12 +55,18 @@ describe("connection link", () => {
 });
 
 describe("plain http on an open network", () => {
-	test("this machine, the LAN and Tailscale are not flagged", () => {
+	test("loopback and Tailscale are not flagged", () => {
 		for (const u of [
-			"http://localhost:8787", "http://127.0.0.1:8787", "http://192.168.0.5:8787", "http://10.1.2.3:8787", "http://172.16.0.9:8787",
-			"http://172.31.255.1:8787", "http://100.101.102.103:8787", "http://100.64.0.1:8787", "http://100.127.255.255:8787",
-			"http://my-mac.local:8787", "http://box.tail1234.ts.net:8787", "http://nas:8787", "http://[::1]:8787", "http://[fd7a:115c::1]:8787",
+			"http://localhost:8787", "http://127.0.0.1:8787",
+			"http://100.101.102.103:8787", "http://100.64.0.1:8787", "http://100.127.255.255:8787",
+			"http://box.tail1234.ts.net:8787", "http://[::1]:8787", "http://[fd7a:115c:a1e0::1]:8787",
 		]) expect(isPlainHttpOnOpenNetwork(u), u).toBe(false);
+	});
+	test("private LAN addresses still need an HTTP warning", () => {
+		for (const u of ["192.168.0.5:8787", "10.1.2.3:8787", "172.16.0.9:8787", "172.31.255.1:8787", "my-mac.local", "nas", "[fd00::1]", "127.example.test"]) {
+			expect(isPlainHttpOnOpenNetwork(u)).toBe(true);
+			expect(isPlainHttpOnOpenNetwork(`https://${u}`)).toBe(false);
+		}
 	});
 	test("a public address over http is flagged, over https it is not", () => {
 		for (const u of ["http://203.0.113.9:8787", "http://example.com:8787", "http://172.32.0.1:8787", "http://100.128.0.1:8787", "http://11.0.0.1"]) {

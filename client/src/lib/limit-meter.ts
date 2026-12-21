@@ -12,6 +12,12 @@ import type { LimitTile } from "./limit-strip";
 export const tileMark = (tile: Pick<LimitTile, "label" | "accounts">): LimitMark | null =>
 	limitMarkOf(tile.accounts[0]?.agent, tile.label.split(" · ").at(-1), tile.label);
 
+/** Match the same provider segment used for a logo. Keep the full first Unicode character. */
+export function tileInitial(label: string): string {
+	const provider = label.split(" · ").at(-1)?.trim() || label.trim();
+	return [...provider][0] ?? "";
+}
+
 /** A pool's bar colour: its own maker when its name says one (a tool that meters model families apart), else the tile's. */
 export const poolColor = (tile: LimitMark | null, pool: string | undefined): string =>
 	(pool ? limitMarkOf(pool)?.bar : undefined) ?? tile?.bar ?? "var(--accent)";

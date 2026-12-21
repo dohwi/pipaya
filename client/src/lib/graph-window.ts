@@ -1,5 +1,5 @@
 import { bounds, features, previousLayout } from "./window-layout";
-import { routeWindow, graphFragment, watchWindows, type OpenInMain } from "./session-windows.svelte";
+import { routeWindow, graphFragment, watchWindows, type MainAction } from "./session-windows.svelte";
 import { isDesktopTauri, isTauri } from "./tauri";
 
 // Browser popups belong to one tab. Desktop has a single main webview and one graph webview.
@@ -51,8 +51,10 @@ export function closeGraphWindow() {
 	else window.close();
 }
 
-export function requestChat(server: string, session: string) {
-	const message = { type: "graph:open", server, session };
+export type GraphAction = "show" | "settings" | "close";
+
+export function requestChat(server: string, session: string, action: GraphAction = "show") {
+	const message = { type: "graph:open", server, session, action };
 	if (channel) channel.postMessage(message);
 	else {
 		if (!window.opener || window.opener.closed) return false;
@@ -62,13 +64,14 @@ export function requestChat(server: string, session: string) {
 	return true;
 }
 
-export function listenForGraph(open: OpenInMain) {
+export function listenForGraph(open: (server: string, session: string, action: MainAction | GraphAction) => boolean) {
 	const stop = watchWindows(open);
 	const receive = (e: MessageEvent) => {
 		if (!channel && (!popup || e.source !== popup || e.origin !== location.origin)) return;
 		const m = e.data;
 		if (m?.type !== "graph:open" || typeof m.server !== "string" || typeof m.session !== "string") return;
-		if (open(m.server, m.session, "show") && desktop) void native("focus");
+		if (m.action !== "show" && m.action !== "settings" && m.action !== "close") return;
+		if (open(m.server, m.session, m.action) && desktop) void native("focus");
 	};
 	const closePopup = () => { popup?.close(); popup = null; };
 	const target: EventTarget = channel ?? window;

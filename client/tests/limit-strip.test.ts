@@ -235,3 +235,16 @@ test("plan names are optional, bounded for extensions and preserve branding", ()
 	expect(planLabel("unknown")).toBe("");
 	expect(planLabel("max")).toBe("Max");
 });
+
+test("valid short extension ids never inherit built-in families, labels or alerts", () => {
+	for (const id of ["pi", "acp"]) {
+		const seen = new Map<string, number | null>();
+		const sample = (usedPercent: number) => parseExtensionLimits(id, [{ id: "one", provider: "Third party", windows: [{ label: "5-hour", usedPercent }] }]);
+		const account = sample(25)[0]!;
+		expect(account.source).toBe(`ext:${id}`);
+		expect(familyLabel(account.source, ["Third party"], "App")).toBe("App");
+		expect(familyLabel(account.source, [])).toBe(id);
+		limitAlerts(sample(25), 10, seen);
+		expect(limitAlerts(sample(99), 10, seen)).toEqual([]);
+	}
+});

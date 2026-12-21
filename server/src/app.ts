@@ -94,6 +94,7 @@ import { StreamTickets } from "./stream-tickets.ts";
 import { AuthThrottle } from "./auth-throttle.ts";
 import { createPushTransports } from "./push.ts";
 import { reachableUrls } from "./server-address.ts";
+import { ExtensionPolicies } from "./extensions/policy.ts";
 import { ExtensionHost } from "./extensions/host.ts";
 import { registerExtensionHttpRoutes, registerServerExtensionRoutes } from "./extensions/routes.ts";
 import { REPO_ROOT } from "./version.ts";
@@ -243,7 +244,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	const extensionSettings = new ExtensionSettings(cfg.dataDir);
 	const extensions = new ExtensionHost({
-		db, bus, registry, dataDir: cfg.dataDir, settings: extensionSettings,
+		db, bus, registry, dataDir: cfg.dataDir, settings: extensionSettings, policies: new ExtensionPolicies(db),
 		dirs: opts.extensionDirs ?? ExtensionHost.defaultDirs(cfg.dataDir, opts.home),
 		paths: opts.extensionPaths,
 		home: opts.home,
@@ -382,6 +383,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const info = (r: NonNullable<ReturnType<typeof store.get>>) => sessionInfo(r, { running: sessions.isRunning(r.id), busy: busy(r.id) });
 	const llm = new Llm(registry, modelRoles);
 	extensions.attach({
+		toolsChanged: () => sessions.notifyExtensionToolsChanged(),
 		localPeer: (request) => sessions.peers.localPeer(request),
 		cwd: (id) => { const r = store.get(id); return r ? workDirOf(r) : undefined; },
 		defaultCwd: () => configuration.defaultWorkdir(),
@@ -593,6 +595,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		updater,
 		sessions,
 		bus,
+		unread,
 		extensions,
 		configuration,
 		registry,
@@ -627,6 +630,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			const extId = extensionCallerOf.get(raw);
 			return { role: dev !== null ? "device" : "admin", device: dev, ...(extId ? { extension: extId } : {}) };
 		},
+		(raw) => internalCalls.has(raw),
 	);
 	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
 	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins);
@@ -844,7 +848,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	await extensions.load();
 	mcp.start();
 	// Skills, AGENTS.md and whatever extensions read from those folders live in plain files: tell open clients when they change on disk.
-	const agentsWatch = new AgentsWatcher(bus, { home: opts.home, workdirs: () => [configuration.defaultWorkdir(), ...store.workdirs().filter((w) => w.active > 0).map((w) => w.cwd)] });
+	const agentsWatch = new AgentsWatcher(bus, { home: opts.home, iconDir: join(cfg.dataDir, "icons"), workdirs: () => [configuration.defaultWorkdir(), ...store.workdirs().filter((w) => w.active > 0).map((w) => w.cwd)] });
 	agentsWatch.start();
 	teardown.onClose(() => agentsWatch.stop());
 	// The events table holds replay payloads, and closed sessions accumulate bulky inline toolResult images; prune both

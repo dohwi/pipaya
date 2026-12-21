@@ -295,7 +295,7 @@ function settingField(value: unknown, path: string, keys: Map<string, SettingFie
 		if (Object.hasOwn(source, "device") && source.device === true) fail(`${path}.device`, "httpOrigin cannot be device-only");
 	}
 	const device = optionalFlag(source, "device", path);
-	if (device !== undefined) { if (secret && device) fail(`${path}.device`, "a secret field is already device-only"); field.device = device; }
+	if (device !== undefined) { if (secret && device) fail(`${path}.device`, 'secret: true and device: true cannot be combined; use settingsScope: "local" to keep all settings on this device'); field.device = device; }
 	const readonly = optionalFlag(source, "readonly", path);
 	if (readonly !== undefined) { if (readonly && secret) fail(`${path}.readonly`, "a secret field cannot be read-only"); field.readonly = readonly; }
 	if (Object.hasOwn(source, "component")) {

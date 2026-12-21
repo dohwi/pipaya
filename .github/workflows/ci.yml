@@ -98,6 +98,23 @@ jobs:
       - name: No high or critical advisory in the dependencies
         run: bun audit --audit-level=high --ignore=GHSA-fc5q-39xc-vjpf
 
+  rust-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Audit the Tauri lockfile against RustSec
+        run: |
+          cd "$RUNNER_TEMP"
+          release=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
+          curl --fail --silent --show-error --location --retry 3 -o "$release.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$release.tgz"
+          echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $release.tgz" | sha256sum --check
+          tar -xzf "$release.tgz" "$release/cargo-audit"
+          "$release/cargo-audit" audit --file "$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock"
+
   # The main flows in a real browser (first screen, send, retry notice, phone settings). See scripts/e2e-smoke.py.
   e2e:
     runs-on: ubuntu-24.04

@@ -12,6 +12,7 @@ import type { SelfUpdater } from "../self-update.ts";
 import type { SessionManager } from "../sessions.ts";
 import { streamEvents, StreamProbes } from "../sse.ts";
 import type { StreamTickets } from "../stream-tickets.ts";
+import type { UnreadTracker } from "../unread.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "../version.ts";
 
@@ -23,6 +24,7 @@ export interface MetaRoutesDeps {
 	updater: SelfUpdater;
 	sessions: SessionManager;
 	bus: EventBus;
+	unread: UnreadTracker;
 	extensions: ExtensionHost;
 	configuration: Configuration;
 	registry: ModelRegistry;
@@ -114,10 +116,15 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 	});
 	app.get("/events/history", {
 		schema: { querystring: S.HistoryQuery, response: { 200: S.HistoryResult, ...S.errors(400, 401) } },
-		handler: async (req) => ({
-			events: bus.history({ sessionId: req.query.sessionId, after: req.query.after ?? 0, limit: req.query.limit ?? 200 }),
-			latestId: bus.latestId(),
-		}),
+		handler: async (req) => {
+			// Capture the cursor first. A client can now subscribe after it without a second round-trip
+			// to /activity, or reading and decoding an arbitrary (possibly large) first history row.
+			const latestId = bus.latestId();
+			if (req.query.view === "activity") {
+				return { latestId, events: [], activity: { sessions: sessions.activity(), unread: deps.unread.list() } };
+			}
+			return { latestId, events: bus.history({ sessionId: req.query.sessionId, after: req.query.after ?? 0, limit: req.query.limit ?? 200 }) };
+		},
 	});
 	app.get("/events/types", {
 		schema: { response: { 200: S.EventTypeList, ...S.errors(401) } },

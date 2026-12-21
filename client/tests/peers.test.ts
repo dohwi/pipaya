@@ -8,6 +8,9 @@ const group = (name: string, ...ids: string[]) => ({ id: name, name, layout: ids
 
 describe("peers", () => {
 	test("a session label is its @name, with the role in the tooltip", () => {
+		expect(peerLabel(s("a", ""), { text: "Test" })?.text).toBe("Test");
+		expect(peerLabel(s("a", "KX1"), { text: "Build" })?.text).toBe("@KX1 · Build");
+		expect(peerLabel(s("a", "KX1"), { text: "@KX1" })?.text).toBe("@KX1");
 		expect(peerLabel(s("a", "A1"))).toEqual({ text: "@A1", title: "@A1" });
 		expect(peerLabel(s("a", "A1", { purpose: "docs" }))?.title).toBe("@A1 · docs");
 		expect(peerLabel(s("a", ""))).toBeUndefined();

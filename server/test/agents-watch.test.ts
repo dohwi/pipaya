@@ -20,10 +20,13 @@ function setup(opts: { workdir?: boolean } = {}) {
 	const bus = new EventBus(openDb(":memory:"));
 	const events: string[] = [];
 	bus.subscribe((e) => { if (e.type === "skills_updated") events.push(e.type); });
-	const w = new AgentsWatcher(bus, { home, workdirs: () => (opts.workdir === false ? [] : [cwd]), debounceMs: 50, rescanMs: 100 });
+	const icons = join(root, "icons");
+	const changed: number[] = [];
+	bus.subscribe(e => { if (e.type === "tool_icons_updated") changed.push(e.id); });
+	const w = new AgentsWatcher(bus, { home, iconDir: icons, workdirs: () => (opts.workdir === false ? [] : [cwd]), debounceMs: 50, rescanMs: 100 });
 	watchers.push(w);
 	w.start();
-	return { home, cwd, events, w };
+	return { home, cwd, events, w, icons, changed };
 }
 
 afterEach(() => {
@@ -75,6 +78,17 @@ describe("AgentsWatcher", () => {
 		for (let i = 0; i < 10; i++) writeFileSync(join(f.home, ".agents", `f${i}.md`), String(i));
 		await sleep(300);
 		expect(f.events.length).toBe(1);
+	});
+
+	test("a new icon folder and batched edits invalidate the catalog without a skills reload", async () => {
+		const f = setup();
+		mkdirSync(f.icons);
+		await sleep(350);
+		expect(f.changed).toEqual([0]);
+		for (let i = 0; i < 4; i++) writeFileSync(join(f.icons, `file${i}.png`), "x");
+		await sleep(300);
+		expect(f.changed).toEqual([0, 0]);
+		expect(f.events).toHaveLength(0);
 	});
 
 	test("stop() silences the watcher", async () => {

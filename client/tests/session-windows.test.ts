@@ -25,3 +25,19 @@ test("the secondary shell exposes transcript errors, retry, legacy CLI notice an
 		expect(compile(text, { filename: file, generate: "client" }).warnings).toEqual([]);
 	}
 });
+
+test("secondary desktop windows can sync the title bar without main-window permissions", async () => {
+	const dir = `${import.meta.dir}/../src-tauri/capabilities`;
+	const capabilities = await Promise.all(Array.from(new Bun.Glob("*.json").scanSync(dir), async file => {
+		return await Bun.file(`${dir}/${file}`).json() as { windows: string[]; platforms?: string[]; permissions: string[] };
+	}));
+	for (const label of ["graph", "conversation-0123456789abcdef"]) {
+		for (const platform of ["windows", "macOS", "linux"]) {
+			const permissions = capabilities.filter(c => (!c.platforms || c.platforms.includes(platform)) &&
+				c.windows.some(pattern => new Bun.Glob(pattern).match(label))).flatMap(c => c.permissions);
+			expect(permissions).toContain("core:window:allow-set-theme");
+			expect(permissions).not.toContain("core:window:allow-destroy");
+			expect(permissions).not.toContain("updater:default");
+		}
+	}
+});

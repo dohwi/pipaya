@@ -7,7 +7,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import LimitRows from "./LimitRows.svelte";
 	import { limitBoard } from "../../lib/limit-board.svelte";
-	import { lastChecked, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
+	import { lastChecked, summaryRows, tileInitial, tileMark, usedUp } from "../../lib/limit-meter";
 	import { accountTiles, planLabel, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
 	import { scrollMemory } from "../../lib/scroll-memory";
 
@@ -76,7 +76,7 @@
 							</svg>
 							{/if}
 						{:else}
-							<span class="glyph letter" aria-hidden="true">{g.tile.label.replace(/^CLIProxy · /, "").slice(0, 1)}</span>
+							<span class="glyph letter" aria-hidden="true">{tileInitial(g.tile.label)}</span>
 						{/if}
 						<h3 class="label" title={g.tile.label}>{g.tile.label}</h3>
 						{#if g.accounts.length > 1 && groups.length > 1}<span class="count">{t("계정 {n}개", { n: g.accounts.length })}</span>{/if}

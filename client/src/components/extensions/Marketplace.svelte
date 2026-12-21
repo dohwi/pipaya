@@ -1,9 +1,14 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import type { ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import { errorText, type Api } from "../../lib/api";
 	import SearchField from "../ui/SearchField.svelte";
+	import Segmented from "../ui/Segmented.svelte";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Switch from "../ui/Switch.svelte";
+	import CustomCatalogBrowser from "./CustomCatalogBrowser.svelte";
 	import Button from "../ui/Button.svelte";
 	import { getLang, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -15,9 +20,11 @@
 	import PairInstallConfirm from "./PairInstallConfirm.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import { DEFAULT_MARKETPLACE_URL, hasMarketUpdate, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { hasMarketUpdate, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketEntry } from "../../lib/extensions/marketplace";
 	import type { ExtensionPackage } from "../../lib/extensions/schema";
 	import type { ExtensionSource } from "../../lib/extensions/source";
+	import { extensionUpdates } from "../../lib/extension-updates.svelte";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
 
@@ -27,10 +34,13 @@
 		void openExternal(url);
 	}
 
-	let { catalog = $bindable(), onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { catalog: MarketCatalog | null; onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
+	const catalog = $derived(extensionUpdates.catalog);
+	let { onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
 
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
+	let source = $state<"official" | "custom">("official");
+	const autoCheckLabel = $derived(t("공식 마켓 자동 조회"));
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
@@ -39,7 +49,6 @@
 	let readingServer = $state(false);
 	const busy = $derived(!!working || loading || readingServer);
 	const serverReady = $derived(!!api && !serverError);
-	let ctrl: AbortController | null = null;
 
 	/** Whether a client extension is installed on the listed server */
 	const installed = (id: string) => (void app.extensionStoreTick, app.clientExtensionsOf(serverId ?? app.serverId)).find((e) => e.id === id);
@@ -51,6 +60,7 @@
 	let stars = $state<Record<string, number>>({});
 
 	$effect(() => {
+		if (source !== "official") return;
 		const list = catalog?.extensions ?? [];
 		let live = true;
 		for (const e of list) {
@@ -61,18 +71,14 @@
 	});
 
 	async function load(manual = false) {
-		ctrl?.abort();
-		const request = ctrl = new AbortController();
 		loading = true;
 		error = "";
 		try {
-			const next = await fetchCatalog(DEFAULT_MARKETPLACE_URL, request.signal, manual);
-			if (!request.signal.aborted) catalog = next;
+			await extensionUpdates.loadCatalog(manual);
 		} catch (cause) {
-			if (request.signal.aborted) return;
 			error = errorText(cause);
 		} finally {
-			if (ctrl === request) loading = false;
+			loading = false;
 		}
 	}
 
@@ -198,13 +204,23 @@
 		}
 	}
 
-	$effect(() => { if (!catalog) void load(); return () => ctrl?.abort(); });
-	$effect(() => { serverHave = new Map(); void refreshServer(); });
+	$effect(() => {
+		if (source !== "official") return;
+		const leave = extensionUpdates.viewCatalog();
+		untrack(() => { if (!catalog) void load(); });
+		return leave;
+	});
+	$effect(() => { if (source === "official") { serverHave = new Map(); void refreshServer(); } });
 </script>
 
 <Modal {onclose} title={t("마켓플레이스")} width="3xl" maxHeight="var(--dvh)" layer={3} portal safeArea>
-	{#snippet headerActions()}<IconButton icon="retry" label={t("새로고침")} tip onclick={refresh} disabled={busy} />{/snippet}
+	{#snippet headerActions()}{#if source === "official"}<IconButton icon="retry" label={t("새로고침")} tip onclick={refresh} disabled={busy} />{/if}{/snippet}
 	<DialogBody gap>
+		<SettingRow label={autoCheckLabel} hint={t("이 기기에서 백그라운드 및 확장 목록 자동 조회를 설정합니다. 꺼도 마켓을 직접 열거나 새로고침할 수 있습니다.")}>
+			<Switch label={autoCheckLabel} checked={extensionUpdates.autoCheck} onchange={extensionUpdates.setAutoCheck} />
+		</SettingRow>
+		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working} />
+		{#if source === "official"}
 		<div class="hints">
 			<p class="hint">{catalog?.description || t("공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.")}</p>
 			<p class="hint">{t("일부 확장은 서버의 모든 권한으로 실행됩니다. 코드를 읽어 본 뒤 설치하세요.")}</p>
@@ -235,6 +251,7 @@
 					</div>
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
+					<PreviewSwitch kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
@@ -299,6 +316,9 @@
 				{#if catalog && !loading}<li class="none"><EmptyState tone="plain" compact>{t("일치하는 확장이 없습니다")}</EmptyState></li>{/if}
 			{/each}
 		</ul>
+		{:else}
+			<CustomCatalogBrowser />
+		{/if}
 	</DialogBody>
 </Modal>
 
@@ -331,6 +351,9 @@
 	.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 	.name { font-size: var(--fs-md); line-height: 20px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 	.ver { margin-left: auto; flex: none; max-width: 100%; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	/* Keep the preview choice together with its actions when a neighbouring title wraps. */
+	.item > :global(.preview) { margin-top: auto; }
+	.item:has(> :global(.preview)) > .foot { margin-top: 0; }
 	.foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }

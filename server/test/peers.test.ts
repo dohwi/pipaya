@@ -44,7 +44,7 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 
 	test("the peer tools and ask_user are built in and can be switched off", async () => {
 		const description = TOOL_DEFS.peer!.create(dir).description;
-		expect(description).toContain("Remote list returns names and status only");
+		expect(description).not.toContain("Remote list");
 		expect(description).toContain("Local list: other open sessions with status, title, branch and directory");
 		const info = (await api("GET", "/configuration")).json.tools;
 		for (const n of ["ask_user", "peer", "peer"]) expect(info.toggleable).toContain(n);

@@ -31,6 +31,7 @@
 	import { bareModelId, modelRefHint, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
 	import { panesOf } from "../../lib/layout";
 	import RowMenu from "../ui/RowMenu.svelte";
+	import { manageSession } from "../../lib/session-window-menu";
 	import { inWindow, routeWindow, sessionActions, watchWindows } from "../../lib/session-windows.svelte";
 	import { closeGraphWindow, detached, detachGraph, requestChat } from "../../lib/graph-window";
 	import { isDesktopTauri, isTauri } from "../../lib/tauri";
@@ -752,11 +753,20 @@
 	function sessionMenu(e: MouseEvent) {
 		const card = graph.cards.get(cardAt(e.target) ?? "");
 		if (!card?.session) return;
-		const items = sessionActions(card.server, card.session.id, popupError);
-		if (!items.length) return;
+		const { server, session } = card;
+		const items = sessionActions(server, session.id, popupError);
+		// The detached graph only observes lists. The main window owns dialogs and close safeguards.
+		function manage(action: "settings" | "close") {
+			if (!detached) manageSession(server, session.id, action);
+			else if (!requestChat(server, session.id, action)) app.toast(t("메인 창이 닫혀 있습니다"), "error");
+		}
+		items.push(
+			{ icon: "settings", label: t("세션 설정"), title: "", run: () => manage("settings") },
+			{ icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => manage("close") },
+		);
 		e.preventDefault();
 		selected = card.id;
-		windowMenu?.openAt({x: e.clientX, y: e.clientY}, card.id, items);
+		windowMenu?.openAt({ x: e.clientX, y: e.clientY }, card.id, items);
 	}
 	function openSessionFromGraph(server: string, sessionId: string, mod: boolean) {
 		if (inWindow(server, sessionId)) {
