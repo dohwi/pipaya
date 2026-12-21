@@ -993,12 +993,27 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
             original = active.get_attribute("data-tab")
             page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            def check_menu(view):
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Menu target"})["id"]
+                target = view.locator(f'.card.session[data-card$="/{sid}"]')
+                target.click(button="right")
+                view.get_by_role("menuitem", name="세션 설정").click()
+                settings = page.get_by_role("dialog", name="세션 설정")
+                expect(settings.get_by_text(sid, exact=True)).to_be_visible()
+                settings.get_by_role("button", name="취소").click()
+                target.click(button="right")
+                view.get_by_role("menuitem", name="닫기", exact=True).click()
+                expect(target).to_have_count(0)
+                expect(view.locator(f'.card.session[data-card$="/{original}"]')).to_be_visible()
+
+            check_menu(page)
             with page.expect_popup() as opened:
                 page.get_by_role("button", name="그래프 뷰를 새 창에서 열기").click()
             graph = opened.value
             try:
                 expect(page.locator(".graph")).to_have_count(0)
                 expect(graph.locator(".graph .card.session").first).to_be_visible()
+                check_menu(graph)
                 # A session created after detaching must arrive over the graph's own stream.
                 sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Graph test"})["id"]
                 card = graph.locator(f'.card.session[data-card$="/{sid}"]')
