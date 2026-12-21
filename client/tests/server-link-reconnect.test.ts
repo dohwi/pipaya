@@ -185,12 +185,16 @@ describe("foreground recovery", () => {
 			expect(cursors).toEqual([40]);
 			expect(state.warmRetry).toBe(true);
 			state.hooks.catchUpChats = () => order.push("chat");
+			// Cursor and activity share one request; a cursor-only response uses the legacy fallback.
+			api.eventHead = async () => { order.push("head"); return { latestId: 41 }; };
 			api.activity = async () => { order.push("activity"); return { sessions: [], unread: [] }; };
 			doc.hidden = false;
 			await link.resume(false, false, true);
 			expect(cursors).toEqual([40, 41]);
 			streams[1]!.onOpen!();
-			expect(order).toEqual(["chat", "activity"]);
+			expect(order).toEqual(["chat", "head"]);
+			await Bun.sleep(0);
+			expect(order).toEqual(["chat", "head", "activity"]);
 			expect(ready).toEqual([true, true]);
 		} finally {
 			link.stop();
