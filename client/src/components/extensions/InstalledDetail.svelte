@@ -3,6 +3,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import { isDeviceOnlyField } from "../../lib/extensions/settings-store";
+	import { extensionDrafts } from "../../lib/extensions/form-draft";
 	import Switch from "../ui/Switch.svelte";
 	import { APPROVAL_HINT, APPROVAL_UPDATE_HINT, CONFIG_REQUIRED, extensions } from "../../lib/extensions/host.svelte";
 	import type { ExtensionRow, ExtensionSource } from "../../lib/extensions/source";
@@ -27,7 +28,7 @@
 		entry,
 		src,
 		tasks,
-		drafts,
+		draftKey,
 		bundledBy,
 		pairedServer,
 		onopenserver,
@@ -49,8 +50,7 @@
 		/** Where the extension lives: the host (runs here) or another server's idle list (only remembers the choice) */
 		src: ExtensionSource;
 		tasks: ExtensionTasks;
-		/** Unsaved text of the raw JSON editor, by extension id */
-		drafts: Record<string, string>;
+		draftKey: string;
 		/** Name of the server extension that carries this one as its client half, if any */
 		bundledBy?: string;
 		/** The server extension on the open server that names this one as its client half */
@@ -174,11 +174,11 @@
 		{#if fields}
 			{#if gated}<p class="hint">{t("새로 설치한 확장입니다. 기본값을 확인하고 설정을 저장하면 켤 수 있습니다.")}</p>{/if}
 			<ExtensionPart part="extension.settings" {owners} props={pageProps}>
-				<SettingsForm {id} fields={shownFields!} value={entry.settings} disabled={tasks.busy[id] || entry.state === "starting"} {saveLabel} {onsave} componentOwners={owners} />
+				<SettingsForm {id} {draftKey} fields={shownFields!} value={entry.settings} disabled={tasks.busy[id] || entry.state === "starting"} {saveLabel} {onsave} componentOwners={owners} />
 			</ExtensionPart>
 		{:else}
 			<label class="settings-label" for="extension-settings-{id}">{t("설정 JSON 객체")}</label>
-			<textarea id="extension-settings-{id}" rows="6" spellcheck="false" value={drafts[id] ?? JSON.stringify(entry.settings, null, 2)} disabled={tasks.busy[id]} oninput={(event) => { drafts[id] = event.currentTarget.value; }}></textarea>
+			<textarea id="extension-settings-{id}" rows="6" spellcheck="false" value={extensionDrafts.get(draftKey)?.json ?? JSON.stringify(entry.settings, null, 2)} disabled={tasks.busy[id]} oninput={(event) => extensionDrafts.edit(draftKey, { json: event.currentTarget.value })}></textarea>
 			<p class="hint">{t("JSON 객체만 저장할 수 있습니다 (최대 16KB). 켜져 있는 확장은 다시 불러와 적용하고, 꺼져 있으면 다음에 켤 때 적용합니다.")}</p>
 			<div class="btn-row">
 				<Button size="sm" disabled={tasks.busy[id] || entry.state === "starting"} onclick={() => onsave()}>{saveLabel}</Button>
