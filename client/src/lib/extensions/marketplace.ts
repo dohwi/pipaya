@@ -1,13 +1,11 @@
 import { CATALOG_ID_MAX, isCatalogId } from "@shared/catalog-id";
-import { compareVersions as compareReleaseVersions } from "@shared/version";
+import { compareVersions as compareReleaseVersions, parseVersion } from "@shared/version";
 import { uid } from "../format";
 import { LocalizedError, t } from "../i18n";
-import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
-/** Canary can offer packages that need an unreleased SDK. Browse, updates and companion installs share this URL. */
-export const DEFAULT_MARKETPLACE_URL = `https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/${RELEASE_TAG === "canary" ? "canary-index.json" : "index.json"}`;
+export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json";
 export const MAX_CATALOG_BYTES = 512 * 1024;
 
 export type MarketSource =
@@ -34,7 +32,7 @@ export type MarketEntry = {
   replacedBy?: string;
   source: MarketSource;
 };
-export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[] };
+export type MarketCatalog = { name: string; description?: string; extensions: MarketEntry[]; previews?: MarketEntry[] };
 
 const str = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
 
@@ -53,9 +51,28 @@ export function parseCatalog(input: unknown): MarketCatalog {
   const raw = input as Record<string, unknown>;
   const name = str(raw.name, 80);
   if (!name || !Array.isArray(raw.extensions)) throw new LocalizedError(t("마켓플레이스 형식이 올바르지 않습니다."));
+  const extensions = parseEntries(raw.extensions);
+  const stable = new Map(extensions.map(e => [e.id, e]));
+  const previews = Array.isArray(raw.previews) ? parseEntries(raw.previews).filter(e => {
+    const base = stable.get(e.id);
+    if (!base || base.kind !== e.kind || !canonicalVersion(base.version, false) || !canonicalVersion(e.version, true)) return false;
+    const pinned = e.kind === "server" ? e.source.type === "git" : e.source.type === "url" && !!e.source.sha256;
+    return pinned && compareReleaseVersions(e.version, base.version) === 1;
+  }) : [];
+  for (const x of [...extensions, ...previews]) if (x.replacedBy && !stable.has(x.replacedBy)) delete x.replacedBy;
+  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions, ...(previews.length ? { previews } : {}) };
+}
+
+function canonicalVersion(version: string, preview: boolean): boolean {
+  const parts = parseVersion(version);
+  if (!parts || parts.length !== (preview ? 4 : 3)) return false;
+  return version === parts.slice(0, 3).join(".") + (preview ? `-canary.${parts[3]}` : "");
+}
+
+function parseEntries(items: unknown[]): MarketEntry[] {
   const seen = new Set<string>();
   const extensions: MarketEntry[] = [];
-  for (const item of raw.extensions.slice(0, 500)) {
+  for (const item of items.slice(0, 500)) {
     if (!item || typeof item !== "object") continue;
     const e = item as Record<string, unknown>;
     const id = str(e.id, CATALOG_ID_MAX.extension), ename = str(e.name, 80), version = str(e.version, 80);
@@ -87,11 +104,16 @@ export function parseCatalog(input: unknown): MarketCatalog {
       ...(typeof e.deprecated === "string" && e.deprecated.trim() && typeof e.replacedBy === "string" && e.replacedBy !== id && isCatalogId("extension", e.replacedBy) ? { replacedBy: e.replacedBy } : {}),
     });
   }
-  // a replacement must be in this catalog; the live entries come first, each group in catalog order
-  const ids = new Set(extensions.map(x => x.id));
-  for (const x of extensions) if (x.replacedBy && !ids.has(x.replacedBy)) delete x.replacedBy;
-  const ordered = [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
-  return { name, ...(str(raw.description, 300) ? { description: str(raw.description, 300) } : {}), extensions: ordered };
+  return [...extensions.filter(x => !x.deprecated), ...extensions.filter(x => x.deprecated)];
+}
+
+export const previewKey = (kind: MarketEntry["kind"], id: string) => `${kind}:${id}`;
+
+/** Select whole pinned entries, never splice a preview version onto a stable source. */
+export function selectCatalog(catalog: MarketCatalog, opted: ReadonlySet<string>): MarketCatalog {
+  const selected = new Map(catalog.previews?.filter(e => opted.has(previewKey(e.kind, e.id))).map(e => [e.id, e]));
+  if (!selected.size) return catalog;
+  return { ...catalog, extensions: catalog.extensions.map(e => selected.get(e.id) ?? e) };
 }
 
 export async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
@@ -274,8 +296,8 @@ export function clearStarCache(): void {
 export const formatStars = (n: number): string => n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1).replace(/\.0$/, "")}k` : String(n);
 
 /** Finds the client extension `id` in the marketplace catalog and downloads it, so a server extension can offer "install the client half". */
-export async function fetchCompanion(id: string, signal?: AbortSignal): Promise<ExtensionPackage> {
-  const entry = (await fetchCatalog(DEFAULT_MARKETPLACE_URL, signal)).extensions.find((e) => e.id === id && e.kind === "client");
+export async function fetchCompanion(id: string, catalog: MarketCatalog | null, signal?: AbortSignal): Promise<ExtensionPackage> {
+  const entry = catalog?.extensions.find((e) => e.id === id && e.kind === "client");
   if (!entry) throw new LocalizedError(t("마켓플레이스에서 ‘{id}’ 확장을 찾을 수 없습니다.", { id }));
   return fetchPackage(entry, signal);
 }
