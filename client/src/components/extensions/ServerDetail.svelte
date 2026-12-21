@@ -15,15 +15,19 @@
 	import SettingsForm from "./SettingsForm.svelte";
 	import { serverPanelView } from "../../lib/server-panel";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
-	import type { Api } from "../../lib/api";
+	import SettingRow from "../ui/SettingRow.svelte";
+	import Switch from "../ui/Switch.svelte";
+	import Select from "../ui/Select.svelte";
+	import type { Api, ExtensionExecutionChange } from "../../lib/api";
 	import type { UIEvent } from "../../lib/extensions/ui";
 
 	/**
-	 * The page of one extension that runs inside the server: read-only except its settings, which every device shares.
+	 * The page of one extension that runs inside the server: execution and settings apply to all devices.
 	 * It says so when the client half it needs is not installed on the server.
 	 */
 	let {
 		ext,
+		onconfigure,
 		settings,
 		configuredSecrets,
 		page,
@@ -50,6 +54,7 @@
 		oncancelremove: () => void;
 		onremove: (keepSettings: boolean) => void;
 		ext: ServerExt;
+		onconfigure?: (change: ExtensionExecutionChange) => void;
 		/** The server this extension runs on (the one picked in settings); the open one when unset */
 		serverId?: string | null;
 		/** Saved settings of this extension (`GET /extensions/settings`, by `settingsId`) */
@@ -158,6 +163,7 @@
 
 <ExtensionPage id="extension-{srvKey(ext.name)}" name={serverTitle(ext)} sub={ext.name} {busy} {upgrade} {onback}>
 	{#snippet meta()}
+		{#if ext.enabled === false}<span class="facts">{t("실행 중지됨")}</span>{/if}
 		{#if ext.version}<span class="facts">v{ext.version}</span>{/if}
 	{/snippet}
 	{#snippet control()}
@@ -168,6 +174,20 @@
 		<RemoveExtensionConfirm name={ext.name} busy={busy} onkeep={() => onremove(true)} onwipe={() => onremove(false)} oncancel={oncancelremove} />
 	{/if}
 	{#if serverText(ext)}<p class="description">{serverText(ext)}</p>{/if}
+	{#if onconfigure && ext.enabled !== undefined}
+		<SettingRow label={t("서버에서 실행")} hint={t("이 서버의 모든 기기에 적용됩니다. 실행을 중지해도 파일과 설정은 유지됩니다.")}>
+			<Switch checked={ext.enabled} label={t("서버에서 {name} 실행", { name: serverTitle(ext) })} disabled={busy} onchange={(enabled) => onconfigure?.({ enabled })} />
+		</SettingRow>
+	{/if}
+	{#each ext.conflicts ?? [] as choice (`${choice.kind}:${choice.name}`)}
+		{@const label = choice.kind === "tool" ? t("도구 제공자 · {name}", { name: choice.name }) : t("명령 제공자 · /{name}", { name: choice.name })}
+		<SettingRow {label} hint={choice.builtin ? t("확장을 선택하면 내장 도구를 대체합니다.") : t("하나의 확장만 이 이름을 사용할 수 있습니다.")}>
+			<Select size="sm" width="160px" {label} disabled={busy || !onconfigure}
+				value={choice.selected ?? ""} options={[{ value: "", label: choice.builtin ? t("내장 도구") : choice.candidates.length > 1 || !choice.selected ? t("사용 안 함") : t("자동 선택") }, ...choice.candidates.map(value => ({ value, label: value }))]}
+				onchange={(value) => onconfigure?.({ kind: choice.kind, name: choice.name, provider: value || null })} />
+		</SettingRow>
+	{/each}
+	{#if ext.enabled !== false}
 	<div class="notices">
 		{#if ext.error}<Notice tone="danger" animated role="status">{ext.error}</Notice>{/if}
 		{#if missingClient}
@@ -242,6 +262,7 @@
 			{@render settingsSection()}
 		{/if}
 	</section>
+	{/if}
 </ExtensionPage>
 
 <style>

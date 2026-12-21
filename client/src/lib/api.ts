@@ -219,6 +219,8 @@ export interface PatchSessionInput {
 	workDir?: string | null;
 }
 
+export type ExtensionExecutionChange = { enabled: boolean } | { kind: "tool" | "command"; name: string; provider: string | null };
+
 export const normalizeUrl = (url: string): string => {
 	let u = url.trim().replace(/\/+$/, "");
 	if (u && !/^https?:\/\//i.test(u)) u = `http://${u}`;
@@ -625,8 +627,12 @@ export class Api {
 		this.req<{ ok: boolean }>("DELETE", `/extensions/${encodeURIComponent(id)}`, undefined, signal);
 
 	/* ---------- extensions that run inside the server (server/src/extensions) ---------- */
+	setExtensionExecution = (name: string, change: ExtensionExecutionChange) => this.req<{ extensions: unknown[] }>("PUT", `/server-extensions/${encodeURIComponent(name)}/execution`, change);
 	private serverExtensionsRaw = (signal?: AbortSignal) =>
-		this.req<{ extensions: { name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
+		this.req<{ canManage?: boolean; extensions: {
+			enabled?: boolean;
+			conflicts?: { kind: "tool" | "command"; name: string; candidates: string[]; builtin: boolean; selected: string | null }[];
+			name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
 	/** One entry per name: an older server lists an extension kept in both of its folders twice, which broke keyed lists. */
 	serverExtensions = (signal?: AbortSignal) =>
 		this.serverExtensionsRaw(signal).then((r) => ({ ...r, extensions: uniqueBy(r.extensions, (e) => e.name) }));

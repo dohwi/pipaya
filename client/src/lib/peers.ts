@@ -148,10 +148,13 @@ export function buildMentionIndex(
 }
 
 /** The label shown before a session's title in the sidebar and the pane header. */
-export function peerLabel(s: Pick<Session, "name" | "purpose"> | undefined): { text: string; title: string } | undefined {
-	if (!s?.name) return undefined;
+export function peerLabel(s: Pick<Session, "name" | "purpose"> | undefined, extra?: { text: string; title?: string }): { text: string; title: string } | undefined {
+	const label = extra?.text.trim();
+	if (!s?.name) return label ? { text: label, title: extra?.title || label } : undefined;
 	const shown = `@${s.name}`;
-	return { text: shown, title: s.purpose ? `${shown} · ${s.purpose}` : shown };
+	const title = s.purpose ? `${shown} · ${s.purpose}` : shown;
+	if (!label || label === shown) return { text: shown, title };
+	return { text: `${shown} · ${label}`, title: `${title} · ${extra?.title || label}` };
 }
 
 /**

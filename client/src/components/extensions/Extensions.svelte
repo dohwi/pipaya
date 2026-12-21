@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { listDetail } from "../../lib/dialog";
-	import { errorText } from "../../lib/api";
+	import { errorText, type Api, type ExtensionExecutionChange } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
 	import { LocalizedError, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -41,7 +41,7 @@
 	$effect(() => { if (marketFor) { marketQuery = marketFor; market = true; marketFor = null; } });
 	let preview = $state<ExtensionPackage | null>(null);
 	/** The connection of the server being listed: the one picked in the settings window, else the open one. */
-	const srvApi = $derived((serverId ? app.links[serverId]?.api : null) ?? app.api);
+	const srvApi = $derived(serverId ? app.links[serverId]?.api ?? null : app.api);
 	const serverName = $derived(app.servers.find((s) => s.id === (serverId ?? app.serverId))?.name ?? "");
 	/**
 	 * Where this pane reads and writes. The open server is the extension host. Any other saved server is its own idle
@@ -61,21 +61,38 @@
 	const unreadable = $derived((void app.extensionStoreTick, pendingStore ? [] : src.unreadable()).map((item) => ({ item, index: item.index })));
 	let filename = $state("");
 	let market = $state(false);
-	/** Extensions that run inside the server (installed from the marketplace); read-only here. */
+	/** Extensions that run on the listed server. */
 	let serverSide = $state<ServerExt[]>([]);
 	/** Saved settings of the server extensions, by settings id (`GET /extensions/settings`). */
 	let serverSettings = $state<Record<string, StoredExtensionSettings>>({});
 	const openServer = $derived(selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
 	/** A server extension whose client half is not installed on this server runs only half: say so. */
 	const missingClient = (companion?: string) => !!companion && !app.clientExtensionsOf(serverId ?? app.serverId).some((e) => e.id === companion);
-	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => !missingClient(ext.companion)));
+	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => ext.enabled !== false && !ext.error && !missingClient(ext.companion)));
 	/** The server being listed, whether or not it is the open one: its events (settings saved, page changed, reloaded) keep the pages current. */
 	const listed = $derived(serverId ?? app.serverId);
+	let canManage = $state(false);
+	let fetchRevision = 0;
+	let ownerApi: Api | null = null;
 	async function loadServerSide() {
 		const api = srvApi;
-		if (!api) { serverSide = []; return; }
-		try { const next = (await api.serverExtensions()).extensions; if (api === srvApi) serverSide = next; } catch { if (api === srvApi) serverSide = []; }
+		const revision = ++fetchRevision;
+		if (ownerApi !== api) { ownerApi = api; serverSide = []; serverSettings = {}; canManage = false; }
+		if (!api) return;
+		const res = await api.serverExtensions().catch(() => null);
+		if (srvApi !== api || revision !== fetchRevision) return;
+		canManage = !!res?.canManage;
+		if (res) serverSide = res.extensions;
 		await loadServerSettings();
+	}
+
+	function configure(ext: ServerExt, change: ExtensionExecutionChange) {
+		const api = srvApi;
+		if (!api || api !== ownerApi || !canManage || !serverSide.includes(ext)) return;
+		void run(srvKey(ext.name), async () => {
+			await api.setExtensionExecution(ext.name, change);
+			if (srvApi === api) await reloadServer();
+		});
 	}
 	/** Only the saved settings: an extension wrote its own, or another device saved. */
 	async function loadServerSettings() {
@@ -548,6 +565,7 @@
 			configuredSecrets={serverSettings[openServer.settingsId]?.configuredSecrets}
 			page={pageOf(openServer)}
 			api={srvApi}
+			onconfigure={canManage ? (change) => configure(openServer, change) : undefined}
 			onsavepartial={(partial) => saveServerPartial(openServer, partial)}
 			oncall={(method, params) => callServerMethod(openServer, method, params)}
 			onpageevent={(event) => sendPageEvent(openServer, event)}
@@ -610,9 +628,9 @@
 		{/each}
 		{#each orderedServerSide as ext (ext.name)}
 			{@const upd = serverUpdate(ext)}
-			{@const half = missingClient(ext.companion)}
+			{@const half = ext.enabled !== false && missingClient(ext.companion)}
 			<div class="ext-slot" animate:reflow>
-				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half} onopen={() => (selected = srvKey(ext.name))}>
+				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name, off: ext.enabled === false }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half || ext.enabled === false} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
 						<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={!!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all} />
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
@@ -620,7 +638,7 @@
 					{#snippet control()}{#if upd}{@render updateButton(upd, !!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all)}{/if}{/snippet}
 					{#snippet meta()}
 						{#if upd && ext.version}{@render updateMeta(ext.version, upd)}{:else if ext.version}<span class="facts">v{ext.version}</span>{/if}
-						{#if half}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}
+						{#if ext.enabled === false}<Badge>{t("실행 중지됨")}</Badge>{:else if half}<Badge tone="warn">{t("동작 안 함")}</Badge>{/if}
 					{/snippet}
 				</ExtensionRow>
 			</div>

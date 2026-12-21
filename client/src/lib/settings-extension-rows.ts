@@ -26,7 +26,7 @@ export type ExtensionRow = {
 /** A client extension of the listed server, reduced to what the list needs. */
 export type InstalledInfo = { id: string; name: string; live: boolean };
 /** An extension running inside the open server. */
-export type ServerSideInfo = { name: string; title?: string; companion?: string; translations?: unknown };
+export type ServerSideInfo = { enabled?: boolean; error?: string; name: string; title?: string; companion?: string; translations?: unknown };
 
 /** What the rows need to know about updates and missing halves (lib/extension-updates). */
 export interface UpdateLookup {
@@ -64,7 +64,7 @@ export function extensionRows(
 		id: `srv:${n.name}`,
 		companion: n.companion,
 		name: serverTitle(n),
-		live: true,
+		live: n.enabled !== false && !n.error,
 		builtin: false,
 		update: updates.serverNames.has(n.name),
 		halfLabel: t("함께 쓰는 확장 필요"),

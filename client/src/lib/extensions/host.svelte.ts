@@ -30,7 +30,7 @@ import type { WorkspaceAdapter } from "./workspace";
 import { SETTINGS_TABS, WORKSPACE_DIALOGS } from "./workspace-spec";
 import type { Edge } from "../layout";
 import { clone, identify, localId, object, plain, string, within, withoutKeybindings } from "./host-values";
-import { write as writeStore } from "../persist";
+import { read as readStore, write as writeStore } from "../persist";
 import { MAX_EXT_ACCOUNTS, parseExtensionLimits, type LimitAccount } from "../limit-strip";
 import {
   EXT_STORAGE_KEYS,
@@ -197,6 +197,7 @@ export class ExtensionHost {
   slots = $state.raw<SlotItem[]>([]);
   /** Trusted components (`ui-components`) of the active extensions, and the parts they replace. */
   mounted = $state.raw<MountedComponent[]>([]);
+  private partOwners = $state.raw<Partial<Record<UIPart, string>>>({});
   private replacements = $state.raw<{ owner: string; part: UIPart; component: Component<any> }[]>([]);
   /** Every component of an active `ui-components` package by extension id and name (a settings field names one: `component`). */
   private componentSets = $state.raw<Record<string, Record<string, Component<any>>>>({});
@@ -352,7 +353,12 @@ export class ExtensionHost {
   }
 
   /** Read the installed list and the recovery state. Called at launch and whenever the open server changes. */
+  private partKey() {
+    return `pipaya.uiProviders.${JSON.stringify(this.currentServerId())}`;
+  }
   private loadList() {
+    const saved = readStore<unknown>(this.partKey(), null);
+    this.partOwners = saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
     let booting: string[] = [];
     try {
       this.safeMode = readSafeModeFlag();
@@ -908,13 +914,31 @@ export class ExtensionHost {
     for (const list of out.values()) list.sort((a, b) => a.order - b.order);
     return out;
   });
-  /** The component an active extension substitutes for a built-in part (the first installed wins). */
+  /** Device-local choices never grant permission or enable an extension. A stopped provider falls back to the app. */
+  partChoices(owner: string) {
+    const parts = this.replacements.filter(r => r.owner === owner && this.activeOwner(owner) && !LOGO_PARTS.has(r.part) && !OWNED_PAGE_NAMES.has(r.part));
+    return parts.map(({ part }) => ({
+      part,
+      candidates: this.replacements.filter(r => r.part === part && this.activeOwner(r.owner)).map(r => r.owner),
+      selected: this.replacementFor(part)?.owner ?? "",
+    }));
+  }
+  choosePart(part: UIPart, provider: string) {
+    if (LOGO_PARTS.has(part) || OWNED_PAGE_NAMES.has(part) || !this.replacements.some(r => r.part === part && (!provider || r.owner === provider) && this.activeOwner(r.owner))) return;
+    this.partOwners = { ...this.partOwners, [part]: provider };
+    writeStore(this.partKey(), this.partOwners);
+  }
+  /** An unambiguous extension can replace a part; conflicts stay with the app until the user chooses. */
   replacementFor(part: UIPart, owners?: readonly string[]): { owner: string; component: Component<any> } | undefined {
     // The part that draws an extension's own settings is only for the extension whose page it is; nobody else can replace it.
     if (OWNED_PAGE_NAMES.has(part) && !owners) return undefined;
     // The logo is the app's own: nobody replaces it.
     if (LOGO_PARTS.has(part)) return undefined;
-    return this.replacements.find(r => r.part === part && (!owners || owners.includes(r.owner)) && this.activeOwner(r.owner));
+    const available = this.replacements.filter(r => r.part === part && (!owners || owners.includes(r.owner)) && this.activeOwner(r.owner));
+    if (OWNED_PAGE_NAMES.has(part)) return available[0];
+    const selected = this.partOwners[part];
+    if (selected !== undefined) return available.find(r => r.owner === selected);
+    return available.length === 1 ? available[0] : undefined;
   }
   private failure(id: string, error: string) {
     this.revokeNotifications(id);
