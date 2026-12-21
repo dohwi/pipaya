@@ -1122,6 +1122,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             finally:
                 if not child.is_closed():
                     child.close()
+            # Keep the pointer away from tab overflow while switching menu owners.
+            page.mouse.move(0, 0)
+            expect(page.get_by_role("menu")).to_have_count(0)
             page.locator('[data-part="header.title"]').click(button="right")
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             page.keyboard.press("Escape")
