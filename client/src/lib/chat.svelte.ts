@@ -1,6 +1,7 @@
 import { parseQueued, parseRetrying, type QueuedState, type RetryState } from "./retry-state";
 import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
+import { learnTokens, SpeedMeter } from "./output-speed";
 import { applyQueueEvent, deliveredIndex } from "./queue";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
@@ -125,6 +126,8 @@ function assistantFields(m: AssistantMessage) {
 		requestedTier: m.requestedTier,
 		servedTier: m.servedTier,
 		durationMs: m.durationMs,
+		outputMs: m.outputMs,
+		visibleMs: m.visibleMs,
 		tokens: m.usage?.totalTokens,
 		usage: m.usage,
 		ts: m.timestamp,
@@ -447,6 +450,11 @@ export class ChatState {
 	private streamRev = 0;
 	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
 	private streamStartedAt?: number;
+	/** Estimated output speed (tokens/s) of the reply being written; null until there is enough of it. */
+	liveSpeed = $state<number | null>(null);
+	private meter = new SpeedMeter();
+	private meterModel: { provider?: string; model?: string } = {};
+	private speedAt = 0;
 	private suggestionsRev = 0;
 	/** Rewind IDs already applied at their true SSE stream barrier (`session_rewound`). */
 	private sseAppliedRewindIds = new Set<string>();
@@ -544,6 +552,7 @@ export class ChatState {
 			const partial = st.streamingMessage as AssistantMessage | null;
 			if (st.running && partial && partial.role === "assistant") {
 				this.streamStartedAt = partial.timestamp;
+				this.startMeter(partial);
 				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
 			}
 
@@ -565,6 +574,8 @@ export class ChatState {
 					}
 				}
 			}
+			// Calibrate the live speed with what this model wrote before.
+			for (const { message } of msgs.slice(-40)) if (message.role === "assistant") learnTokens(assistantFields(message));
 			this.lastSeq = msgs.length ? msgs[msgs.length - 1]!.seq : -1;
 			this.firstSeq = msgs.length ? msgs[0]!.seq : 0;
 			// A page can be longer than asked: it reaches back to the prompt of the reply it starts in. A server from before
@@ -706,6 +717,7 @@ export class ChatState {
 
 	/** Put the server's partial reply in place of the one on screen, keeping the item (and its place) when there is one. */
 	private catchUpStream(partial: AssistantMessage): void {
+		this.startMeter(partial);
 		this.streamStartedAt = partial.timestamp;
 		const blocks = blocksOf(partial);
 		const item = this.streamItem();
@@ -1015,6 +1027,22 @@ export class ChatState {
 		return true;
 	}
 
+	private startMeter(m?: { provider?: string; model?: string }): void {
+		this.meter.reset();
+		this.liveSpeed = null;
+		this.speedAt = 0;
+		if (m?.model) this.meterModel = { provider: m.provider, model: m.model };
+	}
+
+	private measure(ts: number, ev: StreamDelta): void {
+		if (!ev.delta || !ts || (ev.type !== "text_delta" && ev.type !== "thinking_delta" && ev.type !== "toolcall_delta")) return;
+		this.meter.add(ts, ev.type === "thinking_delta" ? "thinking" : "visible", ev.delta);
+		// Four times a second: quick enough to follow, slow enough to read.
+		if (ts - this.speedAt < 250) return;
+		this.speedAt = ts;
+		this.liveSpeed = this.meter.rate(this.meterModel);
+	}
+
 	private ensureStream(startedAt?: number): AssistantItem {
 		let item = this.streamItem();
 		if (!item) {
@@ -1174,6 +1202,7 @@ export class ChatState {
 				this.settled = true;
 				this.stopped = d.status === "aborted";
 				this.runStartedAt = null;
+				this.startMeter();
 				const s = this.streamItem();
 				if (s) s.streaming = false;
 				for (const run of Object.values(this.tools)) {
@@ -1229,12 +1258,16 @@ export class ChatState {
 				this.streamRev++;
 				this.retrying = null;
 				this.waitingSlot = null;
-				if (d.message?.role === "assistant") this.ensureStream(d.message.timestamp);
+				if (d.message?.role === "assistant") {
+					this.startMeter(d.message);
+					this.ensureStream(d.message.timestamp);
+				}
 				break;
 
 			case "message_update":
 				this.streamRev++;
 				this.applyDelta(this.ensureStream(), d.event as StreamDelta);
+				this.measure(e.ts, d.event as StreamDelta);
 				break;
 
 			case "message_queued":
@@ -1272,6 +1305,10 @@ export class ChatState {
 					break;
 				}
 				this.lastSeq = seq;
+				if (d.usage) {
+					this.usageRevision++;
+					this.usage = d.usage;
+				}
 				if (this.suggestions.length > 0) this.clearSuggestions();
 				this.contextRevision++;
 				// Newly appended inputs/tool results are not reflected in the previous measurement, but blanking it
@@ -1311,6 +1348,8 @@ export class ChatState {
 					const tail = this.items[index];
 					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
 					const fields = assistantFields(m);
+					learnTokens(fields);
+					this.startMeter();
 					const item = s ? index : this.items.length;
 					if (s) Object.assign(s, fields, { seq, streaming: false });
 					else this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...fields });

@@ -115,6 +115,8 @@ export interface Live {
 	nextSeq: number;
 	/** UTF-16 positions within the current assistant message, before transport batching. */
 	streamOffsets?: Map<number, number>;
+	/** When the current assistant message's output began, its answer or tool call began, and its last piece came (monotonic ms). */
+	streamTiming?: { first: number; visible?: number; last: number };
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
 	running: boolean;

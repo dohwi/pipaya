@@ -1026,10 +1026,15 @@ export interface AssistantMessage {
 	 *  had already tried tools (then it was not re-run automatically). */
 	pipayaLimit?: { resetsAt?: number; ranTools?: true };
 	durationMs?: number;
+	/** First to last piece of output, and the same from the first piece of answer or tool call (absent from older servers). */
+	outputMs?: number;
+	visibleMs?: number;
 	timestamp: number;
 	usage?: {
 		input: number;
 		output: number;
+		/** Part of `output` spent on thinking, when the provider says. */
+		reasoning?: number;
 		totalTokens: number;
 		cacheRead?: number;
 		cacheWrite?: number;
@@ -1164,6 +1169,8 @@ export interface AssistantItem {
 	requestedTier?: ServiceTier;
 	servedTier?: ServiceTier;
 	durationMs?: number;
+	outputMs?: number;
+	visibleMs?: number;
 	tokens?: number;
 	usage?: AssistantMessage["usage"];
 	ts: number;
