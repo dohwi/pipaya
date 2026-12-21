@@ -116,7 +116,9 @@
 		const sync = () => {
 			const w = el.clientWidth;
 			const next = w > 0 && w <= 720;
-			if (next !== narrowMain) narrowMain = next;
+			// Reading narrowMain here would subscribe the effect to its own measurement and
+			// recreate the observer during delivery at every breakpoint crossing.
+			narrowMain = next;
 		};
 		sync();
 		if (typeof ResizeObserver !== "function") return;

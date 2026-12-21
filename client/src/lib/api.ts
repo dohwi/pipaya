@@ -434,14 +434,15 @@ export class Api {
 		return ms > 0 ? AbortSignal.timeout(ms) : undefined;
 	}
 
-	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, extraHeaders?: Record<string, string>): Promise<T> {
+	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, options?: { headers?: Record<string, string>; keepalive?: boolean }): Promise<T> {
 		const res = await this.sendFetch(path, {
 			method,
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
 			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
 			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
-			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...extraHeaders }),
+			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),
+			...(options?.keepalive ? { keepalive: true } : {}),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
 		if (res.status === 204) return undefined as T;
@@ -553,7 +554,7 @@ export class Api {
 	deviceTokens() { return this.req<{ tokens: { id: string; name: string; createdAt: number; lastUsedAt: number | null }[]; idleDays?: number }>("GET", "/devices/tokens", undefined, AbortSignal.timeout(5000)); }
 	revokeDeviceToken(id: string) { return this.req("DELETE", `/devices/tokens/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	notificationStatus() { return this.req<{ pushConfigured: boolean; providers: ("fcm" | "apns")[] }>("GET", "/notifications/status"); }
-	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; previews?: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }) { return this.req<{ ok: true; previews?: boolean }>("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500)); }
+	notificationPresence(id: string, presence: { platform: "desktop" | "android" | "ios" | "web"; focused: boolean; enabled: boolean; previews?: boolean; visibleSessionIds: string[]; activeSessionId?: string; lang?: string; name?: string; os?: string; app?: string; push?: { provider: "fcm" | "apns"; token: string } | null }, keepalive = false) { return this.req<{ ok: true; previews?: boolean }>("PUT", `/notifications/devices/${encodeURIComponent(id)}`, presence, AbortSignal.timeout(3500), undefined, { keepalive }); }
 	notificationDevices() { return this.req<{ devices: import("./notification-contract").NotificationDevice[] }>("GET", "/notifications/devices", undefined, AbortSignal.timeout(5000)); }
 	removeNotificationDevice(id: string) { return this.req("DELETE", `/notifications/devices/${encodeURIComponent(id)}`, undefined, AbortSignal.timeout(5000)); }
 	testNotification(deviceId: string) { return this.req<import("./notification-contract").NotificationTestResult>("POST", `/notifications/devices/${encodeURIComponent(deviceId)}/test`, {}, AbortSignal.timeout(5000)); }
@@ -643,7 +644,7 @@ export class Api {
 			params ?? {},
 			signal,
 			undefined,
-			callerExtensionId ? { [EXTENSION_RPC_HEADER]: callerExtensionId } : undefined,
+			callerExtensionId ? { headers: { [EXTENSION_RPC_HEADER]: callerExtensionId } } : undefined,
 		).then((r) => r.result);
 	/** The Svelte sources a server extension carries for its own settings page (`pipaya.components`); unvalidated, run only after the user agreed. */
 	serverExtensionUi = (extension: string, signal?: AbortSignal) =>

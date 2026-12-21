@@ -9,7 +9,7 @@ Object.assign(globalThis, {
   localStorage: store(), sessionStorage: store(),
   navigator: { userAgent: "Linux x86_64", platform: "Linux", maxTouchPoints: 0 },
   document: { documentElement: {}, get visibilityState() { return state.visible; }, hasFocus: () => state.focus, addEventListener: (n: string, f: () => void) => { (listeners.get(n) ?? listeners.set(n, new Set()).get(n)!).add(f); }, removeEventListener: (n: string, f: () => void) => void listeners.get(n)?.delete(f) },
-  window: { addEventListener: (n: string, f: () => void) => { (listeners.get(`w:${n}`) ?? listeners.set(`w:${n}`, new Set()).get(`w:${n}`)!).add(f); }, removeEventListener: () => {}, focus: () => {} },
+  window: { addEventListener: (n: string, f: () => void) => { (listeners.get(`w:${n}`) ?? listeners.set(`w:${n}`, new Set()).get(`w:${n}`)!).add(f); }, removeEventListener: (n: string, f: () => void) => void listeners.get(`w:${n}`)?.delete(f), focus: () => {} },
   Notification: class { static get permission() { return state.permission; } static requestPermission = async () => state.permission; onclick: (() => void) | null = null; constructor(public title: string, o?: { body?: string; tag?: string; icon?: string }) { const rec: { title: string; body?: string; tag?: string; icon?: string; click?: () => void } = { title, body: o?.body, tag: o?.tag, icon: o?.icon }; shown.push(rec); Object.defineProperty(this, "onclick", { set: (f: () => void) => { rec.click = f; } }); } close() {} },
 });
 const { NotificationClient } = await import("../src/lib/notifications");
@@ -152,6 +152,60 @@ describe("notification client", () => {
     expect(calls.presence.length).toBeGreaterThan(before);
     expect(calls.presence.at(-1)!.focused).toBe(true);
     c.stop();
+  });
+
+  test("pagehide sends one unfocused keepalive before visibility changes, and pageshow resumes normal reports", async () => {
+    const reports: [boolean, boolean][] = [];
+    const api = { ...fakeApi().api, notificationPresence: async (_: string, p: { focused: boolean }, keepalive: boolean) => {
+      reports.push([p.focused, keepalive]); return { ok: true };
+    } };
+    const fire = async (event: string) => {
+      for (const f of listeners.get(event) ?? []) f();
+      await new Promise(r => setTimeout(r, 0));
+    };
+    const c = new NotificationClient();
+    state.visible = "visible"; state.focus = true;
+    c.init(() => [], () => {});
+    try {
+      c.connect(api);
+      await c.heartbeat();
+      reports.length = 0;
+      await fire("w:pagehide"); // WebKit still reports a visible and focused document here
+      state.visible = "hidden";
+      await fire("visibilitychange"); await fire("w:blur");
+      expect(reports).toEqual([[false, true]]);
+      state.visible = "visible";
+      await fire("w:pageshow");
+      state.focus = false;
+      await fire("w:blur");
+      expect(reports).toEqual([[false, true], [true, false], [false, false]]);
+    } finally { c.stop(); }
+    expect(listeners.get("w:pageshow")?.size).toBe(0);
+    expect(listeners.get("w:pagehide")?.size).toBe(0);
+  });
+
+  test("pagehide queues behind a slow report without letting the old focus state win", async () => {
+    let release!: () => void;
+    const slow = new Promise<void>(resolve => { release = resolve; });
+    const reports: [boolean, boolean][] = [];
+    const api = { ...fakeApi().api, notificationPresence: async (_: string, p: { focused: boolean }, keepalive: boolean) => {
+      reports.push([p.focused, keepalive]);
+      if (reports.length === 1) await slow;
+      return { ok: true };
+    } };
+    const c = new NotificationClient();
+    state.visible = "visible"; state.focus = true;
+    c.init(() => [], () => {});
+    try {
+      c.connect(api);
+      await new Promise(r => setTimeout(r, 0));
+      for (const f of listeners.get("w:pagehide") ?? []) f();
+      await new Promise(r => setTimeout(r, 0));
+      expect(reports).toEqual([[true, false]]);
+      release();
+      await new Promise(r => setTimeout(r, 0));
+      expect(reports).toEqual([[true, false], [false, true]]);
+    } finally { release(); c.stop(); }
   });
 
   test("presence is re-sent every 10 s while looked at and every 30 s while hidden (inside the server's 45 s lease)", async () => {
