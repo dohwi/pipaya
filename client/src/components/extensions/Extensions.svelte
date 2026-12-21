@@ -150,14 +150,14 @@
 	/** `call(method, params)` of an extension's own settings section: its method on the server this page belongs to. */
 	function callServerMethod(ext: ServerExt, method: unknown, params: unknown): Promise<unknown> {
 		const api = srvApi;
-		if (!api) return Promise.reject(new LocalizedError(t("서버에 연결되어 있지 않습니다.")));
+		if (!alive || !api || ext !== openServer) return Promise.reject(new LocalizedError(t("서버에 연결되어 있지 않습니다.")));
 		if (typeof method !== "string" || !ext.methods.includes(method)) return Promise.reject(new LocalizedError(t("이 확장에 없는 메서드입니다")));
 		return api.callServerExtension(ext.name, method, params ?? null, null);
 	}
 	/** What the user did on an extension's page (a button, a form), sent to the server that holds it. */
 	function sendPageEvent(ext: ServerExt, event: unknown): Promise<unknown> {
 		const api = srvApi;
-		if (!api) return Promise.reject(new LocalizedError(t("서버에 연결되어 있지 않습니다.")));
+		if (!alive || !api || ext !== openServer) return Promise.reject(new LocalizedError(t("서버에 연결되어 있지 않습니다.")));
 		return api.serverExtensionPanelEvent(ext.name, event);
 	}
 	$effect(() => { void srvApi; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
@@ -583,8 +583,8 @@
 			api={srvApi}
 			onconfigure={canManage ? (change) => configure(openServer, change) : undefined}
 			onsavepartial={saveServerPartial.bind(null, openServer)}
-			oncall={(method, params) => callServerMethod(openServer, method, params)}
-			onpageevent={(event) => sendPageEvent(openServer, event)}
+			oncall={callServerMethod.bind(null, openServer)}
+			onpageevent={sendPageEvent.bind(null, openServer)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
 			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
 			onback={closeDetail}
