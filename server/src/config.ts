@@ -58,11 +58,12 @@ function resolveToken(env: Record<string, string | undefined>, dataDir: string):
 		const fd = openSync(file, "r");
 		try {
 			// Tighten only our own regular file, not a linked or externally managed secret.
-			if (process.platform !== "win32") {
+			if (process.platform !== "win32" && process.getuid) {
 				try {
 					const stat = fstatSync(fd);
 					const entry = lstatSync(file);
-					if (entry.isFile() && stat.dev === entry.dev && stat.ino === entry.ino && stat.nlink === 1 && (stat.mode & 0o077)) {
+					const owned = stat.uid === process.getuid() && stat.nlink === 1;
+					if (owned && entry.isFile() && stat.dev === entry.dev && stat.ino === entry.ino && (stat.mode & 0o077)) {
 						fchmodSync(fd, 0o600);
 					}
 				} catch { /* read-only mount or unsupported FS */ }

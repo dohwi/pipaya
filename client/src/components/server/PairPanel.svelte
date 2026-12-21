@@ -96,7 +96,7 @@
 	<p class="lead">{t("폰에서 앱을 열고 이 QR을 카메라로 스캔하면 서버가 바로 등록됩니다.")}</p>
 
 	<FormField label={t("폰이 접속할 주소")}>
-		<input class="field mono" bind:value={address} oninput={addressChanged} inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://100.x.x.x:8787" />
+		<input class="field mono" bind:value={address} readonly={busy} oninput={addressChanged} inputmode="url" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="http://100.x.x.x:8787" />
 	</FormField>
 	{#if loopback}
 		<Notice tone="warn">{t("localhost 주소는 폰에서 이 PC가 아니라 폰 자신을 가리킵니다. Tailscale 주소나 PC의 LAN 주소로 바꿔 주세요.")}</Notice>
