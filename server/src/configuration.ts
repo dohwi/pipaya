@@ -19,7 +19,7 @@ import { OptionalTier, Thinking, Tier } from "./schemas.ts";
 import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
 import { ModelIcons } from "./model-icons.ts";
-import { DEFAULT_TOOLS, isInside } from "./tools.ts";
+import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
 import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
@@ -311,7 +311,7 @@ async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], 
 
 /** Persisted user model configuration. Secrets live only in the separate CredentialStore. */
 export class Configuration {
-	/** Tools the user may switch off: whatever the loaded extensions mark `switchable`. */
+	/** Includes all currently available extension tools, never locked built-ins. */
 	private switchable: () => string[] = () => [];
 
 	setSwitchableSource(fn: () => string[]): void {
@@ -380,7 +380,7 @@ export class Configuration {
 		const row = this.db.query("SELECT data FROM settings WHERE key = 'disabled_tools'").get() as { data: string } | null;
 		if (row) {
 			const parsed: unknown = JSON.parse(row.data);
-			return Array.isArray(parsed) ? parsed.filter((n): n is string => typeof n === "string") : [];
+			return Array.isArray(parsed) ? parsed.filter((n): n is string => typeof n === "string" && (!DEFAULT_TOOLS.includes(n) || TOGGLEABLE_TOOLS.includes(n))) : [];
 		}
 		return [];
 	}
@@ -389,7 +389,9 @@ export class Configuration {
 		const can = this.toggleable();
 		const bad = disabled.find((n) => !can.includes(n));
 		if (bad) throw badRequest(`${bad} cannot be switched off`);
-		const data = JSON.stringify(can.filter((n) => disabled.includes(n)));
+		// Saving unrelated switches must not undo a preference for an extension that is temporarily stopped.
+		const absent = this.disabledTools().filter(n => !can.includes(n) && !DEFAULT_TOOLS.includes(n));
+		const data = JSON.stringify([...absent, ...can.filter((n) => disabled.includes(n))]);
 		this.db.query("INSERT INTO settings (key, data) VALUES ('disabled_tools', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data });
 		return this.toolsInfo();
 	}

@@ -1,4 +1,4 @@
-import { existsSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, lstatSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { EventBus } from "./events.ts";
@@ -15,10 +15,13 @@ export class AgentsWatcher {
 	private timer: ReturnType<typeof setTimeout> | null = null;
 	private rescan: ReturnType<typeof setInterval> | null = null;
 	private stopped = false;
+	private icons?: FSWatcher;
+	private iconTimer?: ReturnType<typeof setTimeout>;
+	private scannedIcons = false;
 
 	constructor(
 		private bus: EventBus,
-		private opts: { home?: string; workdirs: () => string[]; debounceMs?: number; rescanMs?: number },
+		private opts: { home?: string; iconDir?: string; workdirs: () => string[]; debounceMs?: number; rescanMs?: number },
 	) {}
 
 	start(): void {
@@ -31,6 +34,8 @@ export class AgentsWatcher {
 		this.stopped = true;
 		if (this.timer) clearTimeout(this.timer);
 		if (this.rescan) clearInterval(this.rescan);
+		if (this.iconTimer) clearTimeout(this.iconTimer);
+		this.icons?.close();
 		for (const w of this.watchers.values()) w.close();
 		this.watchers.clear();
 	}
@@ -48,8 +53,30 @@ export class AgentsWatcher {
 		return [...out].filter((d) => existsSync(d));
 	}
 
+	/** The same refresh works for a manual file copy, a restore, or any extension's writes. */
+	private watchIcons(dir: string): void {
+		const changed = () => {
+			if (this.stopped) return;
+			if (this.iconTimer) clearTimeout(this.iconTimer);
+			this.iconTimer = setTimeout(() => this.bus.publish(null, "tool_icons_updated", {}, { ephemeral: true }), this.opts.debounceMs ?? 300);
+			this.iconTimer.unref?.();
+		};
+		try {
+			if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+				if (this.icons) { this.icons.close(); this.icons = undefined; changed(); }
+			} else if (!this.icons) {
+				const watcher = watch(dir, { recursive: true }, changed);
+				watcher.on("error", () => { watcher.close(); if (this.icons === watcher) this.icons = undefined; });
+				this.icons = watcher;
+				if (this.scannedIcons) changed();
+			}
+		} catch { /* a missing or unreadable icon folder is retried on the next rescan */ }
+		this.scannedIcons = true;
+	}
+
 	private sync(): void {
 		if (this.stopped) return;
+		if (this.opts.iconDir) this.watchIcons(this.opts.iconDir);
 		let wanted: string[];
 		try { wanted = this.targets(); } catch { return; }
 		const set = new Set(wanted);

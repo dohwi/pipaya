@@ -724,7 +724,7 @@ export class PeerService {
 		const out: string[] = [];
 		const handles = groups.map((g) => groupTag(g.name)).filter(Boolean);
 		const ambiguous = mentioned(text, groups.map(g => groupHandle(g.name)).filter(h => h.includes("/") && !isLocalGroupTag(h))).slice(0, MAX_LISTED);
-		if (ambiguous.length) out.push(`${HINT_OPEN}Ambiguous peer address: ${ambiguous.map(h => `@${h}`).join(", ")}. Confirm the destination. Use ${ambiguous.map(h => `@${groupTag(h)}`).join(", ")} for local groups, or set server explicitly for a remote session.</pipaya-hint>`);
+		if (ambiguous.length) out.push(`${HINT_OPEN}Ambiguous peer address: ${ambiguous.map(h => `@${h}`).join(", ")}. Confirm the destination. Use ${ambiguous.map(h => `@${groupTag(h)}`).join(", ")} for local groups. Never redirect a qualified address to a local session.</pipaya-hint>`);
 		// A token that is both a session name and a group handle belongs to the session.
 		const asked = mentioned(text, names);
 		const tagged = mentioned(text, handles).filter((h) => !asked.some((n) => sameName(n, h)));

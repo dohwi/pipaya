@@ -683,6 +683,7 @@ export const EVENTS: EventDef[] = [
 		description: "Emitted on the new session after copying history",
 		data: Type.Object({ from: Type.String(), atSeq: Nullable(Type.Integer()), messages: Type.Integer() }),
 	},
+	{ type: "tool_icons_updated", persisted: false, description: "The icon catalog changed; refetch GET /tool-icons", data: Type.Object({}) },
 	{ type: "extensions_updated", persisted: false, description: "Server extensions were (re)loaded; refetch GET /server-extensions (sessionId is null)", data: Type.Object({ names: Type.Array(Type.String()) }) },
 	{ type: "extension_panel_updated", persisted: false, description: "A server extension changed the page it shows above its settings form (`pi.ui.setPanel`); `panel` is the new tree or null (sessionId is null). Live only: GET /server-extensions has the current one", data: Type.Object({ extension: Type.String(), panel: Type.Unknown() }) },
 	{ type: "extension_error", persisted: false, description: "A server extension threw in a hook, command or method (sessionId is null)", data: Type.Object({ extension: Type.String(), where: Type.String(), message: Type.String() }) },

@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { delimiter, join, resolve } from "node:path";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
+import { ExtensionPolicies } from "./extensions/policy.ts";
 import { openDb } from "./db.ts";
 
 /**
@@ -24,7 +25,7 @@ import { openDb } from "./db.ts";
 export const SEED_MARKER = "seeded-from.json";
 
 /** Rows that belong to one installation, or are run state rather than configuration. */
-const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
+const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test", "extension_execution"]);
 /** Configuration tables copied row by row. */
 const TABLES = ["custom_providers", "client_settings", "model_icons", "connection_keys", "connection_proxies"] as const;
 const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);
@@ -290,6 +291,16 @@ export function importFromStable(opts: {
 		try {
 			dst.transaction(() => {
 				// a canary that already has accounts keeps them in merge mode (and the import does not touch its conversations)
+				// Import exclusions with extension files, not a grant to replace a built-in or a new local provider choice.
+				if (include.extensions && hasTable(src, "settings")) {
+					const disabled = new ExtensionPolicies(src).read().disabled;
+					if (disabled.size) {
+						const store = new ExtensionPolicies(dst);
+						const policy = store.read();
+						for (const id of disabled) policy.disabled.add(id);
+						store.write(policy);
+					}
+				}
 				const ownProfiles = dst.query("SELECT 1 FROM settings WHERE key = 'acp_profiles'").get() !== null;
 				if ((include.settings || include.sharedLogins) && hasTable(src, "settings") && hasTable(dst, "settings")) {
 					result.settings = copyTable(src, dst, "settings", replace, (row) => {

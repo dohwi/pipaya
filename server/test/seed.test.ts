@@ -95,6 +95,19 @@ describe("seedFromStable", () => {
 		expect(list[2]?.configDir).toBeUndefined(); // no login folder yet: the canary signs in on its own
 	});
 
+	test("copying extensions preserves exclusions but never grants replacement rights", () => {
+		const src = openDb(join(stable, "pipaya.db"));
+		setting(src, "extension_execution", { disabled: ["single"], providers: [["tool:read", "single"]] });
+		src.close();
+		const dst = openDb(join(canary, "pipaya.db"));
+		try {
+			setting(dst, "extension_execution", { disabled: ["existing"], providers: [] });
+			importFromStable({ dataDir: canary, db: dst, sources: stable, mode: "overwrite" });
+			const row = dst.query("SELECT data FROM settings WHERE key = 'extension_execution'").get() as { data: string };
+			expect(JSON.parse(row.data)).toEqual({ disabled: ["existing", "single"], providers: [] });
+		} finally { dst.close(); }
+	});
+
 	test("extensions come with their settings, minus dependencies, symlinks and their per-server data", () => {
 		const r = run(stable);
 		expect(r?.extensions.sort()).toEqual(["guard", "single.ts"]);
