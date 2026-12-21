@@ -48,6 +48,12 @@ describe("goals helpers", () => {
 		expect(resumable("complete")).toBe(false);
 	});
 
+	test("labels cumulative goal time in both languages", () => {
+		expect(goalUsage(baseGoal({ timeUsedSeconds: 0 }))).toBe("142k · 누적 0초");
+		setLang("en");
+		expect(goalUsage(baseGoal())).toBe("142k · 2m 18s total");
+	});
+
 	test("formats usage, duration, and warning levels", () => {
 		expect(goalTime(45)).toBe("45초");
 		expect(goalTime(120)).toBe("2분");
@@ -55,7 +61,7 @@ describe("goals helpers", () => {
 		expect(goalTime(3600)).toBe("1시간");
 		expect(goalTime(3720)).toBe("1시간 2분");
 
-		expect(goalUsage(baseGoal({ tokenBudget: null }))).toBe("142k · 2분 18초");
+		expect(goalUsage(baseGoal({ tokenBudget: null }))).toBe("142k · 누적 2분 18초");
 		expect(goalUsage(baseGoal({ tokenBudget: 500_000 }))).toBe("142k / 500k");
 
 		expect(goalLevel(baseGoal({ tokenBudget: 500_000, tokensUsed: 100_000 }))).toBe("");
