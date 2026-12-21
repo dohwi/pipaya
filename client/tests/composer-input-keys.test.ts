@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { typedAfter } from "../src/lib/composer/draft-base";
 import { Ime } from "../src/lib/composer/ime";
-import { edgeNavKey, enterPlan, hangulCommit, historyKey, lastPromptOf, menuAria, sentPrompts, shouldDeferEnter } from "../src/lib/composer/input-keys";
+import { edgeNavKey, enterPlan, followUpKey, hangulCommit, historyKey, lastPromptOf, menuAria, sentPrompts, shouldDeferEnter } from "../src/lib/composer/input-keys";
 
 const plan = (o: Partial<Parameters<typeof enterPlan>[0]> = {}) => enterPlan({ running: false, combo: "Enter", queueCombo: "Alt+Enter", shift: false, isCommand: false, ...o });
 
@@ -223,5 +223,22 @@ describe("typedAfter", () => {
 		expect(typedAfter("anything", "")).toBe("anything");
 		expect(typedAfter("sent textX", "sent text")).toBe("X");
 		expect(typedAfter("sent text", "sent text")).toBe("");
+	});
+});
+
+describe("followUpKey", () => {
+	const key = { code: "Digit1", key: "1", keyCode: 49, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false, repeat: false, isComposing: false };
+	test("picks by display order and mirrors Shift+click", () => {
+		expect(followUpKey(key, 3)).toEqual({ index: 0, fillOnly: false });
+		expect(followUpKey({ ...key, code: "Digit3", key: "#", shiftKey: true }, 3)).toEqual({ index: 2, fillOnly: true });
+		expect(followUpKey({ ...key, code: "Numpad2", key: "2" }, 2)?.index).toBe(1);
+	});
+	test("ignores unavailable, conflicting and repeated shortcuts", () => {
+		expect(followUpKey(key, 0)).toBeNull();
+		expect(followUpKey({ ...key, code: "Numpad1", key: "End" }, 3)).toBeNull();
+		expect(followUpKey({ ...key, code: "Numpad2", key: "ArrowDown", shiftKey: true }, 3)).toBeNull();
+		for (const change of [{ code: "Digit0" }, { code: "Digit4" }, { code: "KeyA" }, { ctrlKey: false }, { metaKey: true }, { altKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
+			expect(followUpKey({ ...key, ...change }, 3)).toBeNull();
+		}
 	});
 });

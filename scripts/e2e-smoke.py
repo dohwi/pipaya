@@ -1611,6 +1611,41 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert not any("/tty/ws" in u or "/tty/inbox" in u for u in requests)
             page.unroute_all(behavior="wait")
 
+        def follow_up_shortcuts():
+            # Echo the embedded JSON through the helper too, so these are real, session-scoped suggestions.
+            api.call("PUT", "/system-model", {"model": {"provider": "echo", "model": "echo-model"},
+                "tasks": {"followUpSuggestions": True, "sessionTitle": False, "sessionPurpose": False, "sessionName": False}})
+            choices = ["Run tests", "Show changes", "Explain next steps"]
+            def seed(title):
+                sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": title})["id"]
+                api.call("POST", f"/sessions/{sid}/messages", {"text": json.dumps({"suggestions": choices}), "mode": "prompt"})
+                return sid
+            left, right = seed("First replies"), seed("Second replies")
+            api.call("POST", "/groups", {"name": "Replies", "layout": {"type": "split", "dir": "row", "ratio": 0.5,
+                "a": {"type": "pane", "sessionId": left}, "b": {"type": "pane", "sessionId": right}}})
+            page.get_by_role("navigation", name="Replies 그룹의 대화").get_by_role("button", name=re.compile("First replies$")).click()
+            first, second = [page.locator(f'[data-pane="{sid}"]') for sid in (left, right)]
+            for pane in (first, second):
+                expect(pane.locator(".followup-btn")).to_have_text(choices)
+            editor = first.locator("[data-composer]")
+            editor.fill("/")
+            expect(first.get_by_role("listbox")).to_be_visible()
+            page.keyboard.press("Control+1")
+            editor.fill("draft")
+            expect(first.get_by_role("listbox")).to_have_count(0)
+            page.keyboard.press("Control+Shift+3")
+            expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            second.locator("[data-composer]").click()
+            expect(second.locator(".followup-btn").nth(1)).to_have_attribute("aria-keyshortcuts", "Control+2 Control+Shift+2")
+            page.keyboard.press("Control+2")
+            expect(second.get_by_text("Echo: Show changes", exact=True)).to_be_visible()
+            expect(second.locator(".followup-btn")).to_have_count(0)
+            expect(first.locator(".followup-btn")).to_have_count(3)
+            expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            for sid, count in [(left, 1), (right, 2)]:
+                messages = api.call("GET", f"/sessions/{sid}/messages")["messages"]
+                assert sum(m.get("role") == "user" for m in messages) == count
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -1638,6 +1673,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("d2. goal starts the transcript once, including after reload", goal_history)
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
+            step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:
