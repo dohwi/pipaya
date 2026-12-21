@@ -42,10 +42,10 @@ afterAll(async () => {
 });
 
 describe("foreground recovery", () => {
-	function setup() {
+	function setup(mobile = false) {
 		const ready: boolean[] = [];
 		const link = new ServerLink({ id: "wake", name: "Phone", baseUrl: "http://srv", token: "tok" }, {
-			event: () => {}, ready: (_, warm) => { ready.push(warm); },
+			mobile, event: () => {}, ready: (_, warm) => { ready.push(warm); },
 		});
 		const streams: { onOpen?: () => void; onError?: () => void; onEvent: (event: { id: number; type: string }) => void }[] = [];
 		const cursors: number[] = [];
@@ -144,6 +144,133 @@ describe("foreground recovery", () => {
 			expect(link.data.running.live).toBe(true);
 			expect(link.data.terminals.map(t => t.id)).toEqual(["new-terminal"]);
 			expect([activityReads, terminalReads]).toEqual([2, 2]);
+		} finally { link.stop(); }
+	});
+
+	test("returning to a phone replaces a frozen ticket immediately, without accepting late callbacks or duplicating focus", async () => {
+		const { link, state, streams, cursors, ready } = setup(true);
+		try {
+			await link.resume(true, true);
+			state.net = "offline";
+			await link.resume(false, false, true); // real app switch, well below 30s
+			await link.resume(false); // pageshow/focus burst
+			expect(cursors).toEqual([40, 40]);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ id: 99, type: "session_created" });
+			streams[0]!.onError!();
+			expect(link.online).toBe(false);
+			expect(state.cursor).toBe(40);
+			streams[1]!.onOpen!();
+			expect(link.online).toBe(true);
+			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("a background drop waits for visibility, preserves the cursor and queues the visible reply before metadata", async () => {
+		const { link, state, streams, cursors, ready, api } = setup(true);
+		const previous = Object.getOwnPropertyDescriptor(globalThis, "document");
+		const doc = { hidden: false };
+		Object.defineProperty(globalThis, "document", { configurable: true, value: doc });
+		const order: string[] = [];
+		try {
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ id: 41, type: "session_created" });
+			doc.hidden = true;
+			state.retryDelay = 10;
+			streams[0]!.onError!(); // interrupted before its stability timer fired
+			await link.resume(true, true); // background route change
+			await Bun.sleep(40);
+			expect(cursors).toEqual([40]);
+			expect(state.warmRetry).toBe(true);
+			state.hooks.catchUpChats = () => order.push("chat");
+			api.activity = async () => { order.push("activity"); return { sessions: [], unread: [] }; };
+			doc.hidden = false;
+			await link.resume(false, false, true);
+			expect(cursors).toEqual([40, 41]);
+			streams[1]!.onOpen!();
+			expect(order).toEqual(["chat", "activity"]);
+			expect(ready).toEqual([true, true]);
+		} finally {
+			link.stop();
+			if (previous) Object.defineProperty(globalThis, "document", previous);
+			else Reflect.deleteProperty(globalThis, "document");
+		}
+	});
+
+	test("a second trip supersedes an unfinished probe; a delayed failure cannot replace a verified stream", async () => {
+		const { link, state, cursors } = setup(true);
+		const probes: ((live: boolean) => void)[] = [];
+		state.unsubscribe.verify = () => new Promise<boolean>(resolve => probes.push(resolve));
+		try {
+			const first = link.resume(false, false, true);
+			const second = link.resume(false, false, true);
+			await link.resume(true); // duplicate focus shares the second check
+			expect(probes).toHaveLength(2);
+			probes[1]!(true);
+			await second;
+			probes[0]!(false);
+			await first;
+			expect(cursors).toEqual([]);
+		} finally { link.stop(); }
+	});
+
+	test("a suspended socket error racing the phone probe replays once, even before stability", async () => {
+		const { link, state, streams, cursors, finish } = setup(true);
+		try {
+			const verify = state.unsubscribe.verify;
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			state.unsubscribe.verify = verify;
+			const wake = link.resume(false, false, true);
+			streams[0]!.onError!();
+			expect(cursors).toEqual([40, 40]);
+			// Simulate Api.stop() completing the outstanding verification.
+			finish(false);
+			await wake;
+			expect(cursors).toEqual([40, 40]);
+		} finally { link.stop(); }
+	});
+
+	test("a phone keeps a responsive stream but does not spend seconds probing a silent one", async () => {
+		const { link, state, finish, counts, cursors } = setup(true);
+		try {
+			const live = link.resume(false, false, true);
+			finish(true);
+			await live;
+			expect(counts()).toEqual({ probes: 1, closed: 0, activityReads: 0 });
+			state.unsubscribe.verify = (signal: AbortSignal) => new Promise(resolve => signal.addEventListener("abort", () => resolve(false)));
+			const wake = link.resume(true, false, true);
+			await Promise.race([wake, Bun.sleep(800)]);
+			expect(cursors).toEqual([40]);
+			expect(link.online).toBe(true);
+		} finally { link.stop(); }
+	});
+
+	test("a stalled foreground handshake gets exactly one fresh attempt, then the normal slow-link budget", async () => {
+		const { link, streams, cursors, ready } = setup(true);
+		try {
+			await link.resume(true, true);
+			await Bun.sleep(1600);
+			expect(link.net).toBe("offline");
+			expect(cursors).toEqual([40, 40]);
+			streams[0]!.onOpen!();
+			expect(ready).toEqual([]);
+			streams[1]!.onOpen!();
+			expect(ready).toEqual([true]);
+		} finally { link.stop(); }
+	});
+
+	test("a fast foreground error retries once without waiting for the normal backoff", async () => {
+		const { link, streams, cursors, state } = setup(true);
+		try {
+			await link.resume(true, true);
+			streams[0]!.onError!();
+			await Bun.sleep(350);
+			expect(cursors).toEqual([40, 40]);
+			streams[1]!.onError!();
+			expect(state.warmRetry).toBe(false); // repeated failure still falls back to the full snapshot
+			expect(state.retryDelay).toBe(4000);
 		} finally { link.stop(); }
 	});
 

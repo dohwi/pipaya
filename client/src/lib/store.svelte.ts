@@ -39,7 +39,7 @@ import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as la
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
 import { extensionUpdates } from "./extension-updates.svelte";
-import { notifications } from "./notifications";
+import { notificationPlatform, notifications } from "./notifications";
 import { markSyncDirty, seedSyncKey, ServerSettingsSync } from "./server-settings";
 import { ServerExtensionStore } from "./extensions/server-store";
 import { IdleExtensionStores } from "./idle-extension-stores.svelte";
@@ -978,7 +978,7 @@ class AppStore {
   /** Reconnect every server that is currently not online (the banner's "reconnect" button). */
   async syncAll(): Promise<void> {
     const targets = Object.values(this.links).filter((l) => !l.online);
-    if (targets.length) await Promise.all(targets.map((l) => l.sync()));
+    if (targets.length) await Promise.all(targets.map((l) => l.resume(true, true)));
     else await this.link?.sync();
   }
 
@@ -1420,7 +1420,7 @@ class AppStore {
       extensions.emit({ type: "language_changed", sessionId: null, at: Date.now() });
     });
     const stopChoices = this.watchChoices();
-    const stopWake = watchWake((longAway, networkRestored) => this.resyncLinks(longAway, networkRestored));
+    const stopWake = watchWake((longAway, networkRestored, returning) => this.resyncLinks(longAway, networkRestored, returning));
     const saved = read<string | null>(K.currentServer, null);
     const first = this.servers.find((s) => s.id === saved) ?? this.servers[0];
     this.syncLinks(); // every saved server goes live at once; `first` is only the one in view
@@ -1651,6 +1651,10 @@ class AppStore {
       }
       this.dropParkedChats(s.id); // they read through the old connection
       const link = new ServerLink(s, {
+        mobile: ["android", "ios"].includes(notificationPlatform()),
+        catchUpChats: (l) => {
+          if (l === this.link) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
+        },
         event: (l, e) => this.onLinkEvent(l, e),
         // Pushed pages, scheduled tasks and goals use ephemeral events (never replayed by SSE): refresh them on every
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
@@ -1846,8 +1850,10 @@ class AppStore {
   }
 
   /** Verify each existing stream independently. A route change needs a fresh connection. */
-  private resyncLinks(longAway: boolean, networkRestored: boolean) {
-    for (const l of Object.values(this.links)) void l.resume(longAway, networkRestored);
+  private resyncLinks(longAway: boolean, networkRestored: boolean, returning: boolean) {
+    const active = this.link;
+    void active?.resume(longAway, networkRestored, returning);
+    for (const l of Object.values(this.links)) if (l !== active) void l.resume(longAway, networkRestored, returning);
   }
 
   /** Keep a server's scheduled tasks and goals live (all saved servers, not only the open one). */
@@ -1970,10 +1976,8 @@ class AppStore {
       this.pendingTerminal = null;
       void this.openTerminal(dir);
     }
-    // Panes of the open group missed events while we were away. A warm reconnect replayed them, so only the two things a
-    // replay cannot carry are read (a run that started or ended, a reply that streamed); a cold one reloads them.
-    if (warm) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
-    else for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
+    // Warm panes already started catching up in catchUpChats(); a cold reconnect reloads them.
+    if (!warm) for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
     const retry = () => this.links[link.id] === link && link.online;
     this.schedules.ensure(link.id, api, { retry });
     this.goals.ensure(link.id, api, { retry });
