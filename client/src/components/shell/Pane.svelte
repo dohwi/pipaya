@@ -81,7 +81,7 @@
 	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
-	const tag = $derived(id ? (peerLabel(session) ?? extensions.labelOf(id)) : undefined);
+	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
 
 	/** The title being renamed in place (double click on it, or "이름 바꾸기" in the menu). */
 	const rename = new InlineRename();

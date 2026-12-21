@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { meterColumns, tileMark, usedUp } from "../../lib/limit-meter";
+	import { meterColumns, tileInitial, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
 
 	/**
@@ -68,7 +68,7 @@
 		</svg>
 		{/if}
 	{:else}
-		<span class="glyph letter" aria-hidden="true">{tile.label.replace(/^CLIProxy · /, "").slice(0, 1)}</span>
+		<span class="glyph letter" aria-hidden="true">{tileInitial(tile.label)}</span>
 	{/if}
 	<span class="bars" class:multi={columns.length > 1} aria-hidden="true">
 		{#each columns as col}

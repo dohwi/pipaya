@@ -27,7 +27,7 @@
 
 	const sb = getSidebarCtx();
 	const st = $derived(sb.stateOf(n, x));
-	const label = $derived(peerLabel(x) ?? extensions.labelOf(x.id));
+	const label = $derived(peerLabel(x, extensions.labelOf(x.id)));
 	/** the parent mark ("made by @parent") when another open session made this one (an agent's peer create, or a fork) */
 	const parent = $derived(parentLabel(x, (id) => app.links[n.server.id]?.sessionById.get(id)));
 	/** The conversation's goal: its mark is in the agent badge's corner (AgentBadge), which the pin gives up meanwhile. */

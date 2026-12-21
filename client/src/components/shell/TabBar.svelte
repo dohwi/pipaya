@@ -73,7 +73,7 @@
 	/** The `@name` other sessions call this conversation by, as the sidebar row and the split tab's title bar show it. */
 	/** the parent mark ("made by @parent") on a tab whose session another open session made: who started it, beside it */
 	const parentOf = (x: Tab) => (x.kind === "session" ? parentLabel(x.session, (id) => app.session(id)) : undefined);
-	const handleOf = (x: Tab) => (x.kind === "session" ? (peerLabel(x.session) ?? extensions.labelOf(x.id)) : undefined);
+	const handleOf = (x: Tab) => (x.kind === "session" ? (peerLabel(x.session, extensions.labelOf(x.id))) : undefined);
 	/** The most pressing state among a tab's conversations. */
 	function stateOf(x: Tab): Activity {
 		const states = tabPanes(x)

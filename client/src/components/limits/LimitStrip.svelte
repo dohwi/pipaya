@@ -31,7 +31,7 @@
 			if (fam) fam.tiles.push(tile);
 			else out.push({ source, tiles: [tile] });
 		}
-		return out.map((f) => ({ ...f, label: familyLabel(f.source, f.tiles.map((x) => x.label), extName(f.source)) }));
+		return out.map((f) => ({ ...f, label: familyLabel(f.source, f.tiles.map((x) => x.label), f.source.startsWith("ext:") ? extName(f.source.slice(4)) : undefined) }));
 	});
 	const extName = (id: string): string | undefined => {
 		const e = extensions.installed.find((x) => x.package.manifest.id === id);
