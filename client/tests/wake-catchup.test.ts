@@ -296,6 +296,50 @@ describe("catching up after the window was in the background", () => {
 		expect(chat.running).toBe(false);
 	});
 
+	for (const source of ["live", "replay", "delta only", "snapshot"] as const) test(`overlapping history and ${source} keep a single reply with suggestions`, async () => {
+		const reply = { ...assistant("done", "stop"), timestamp: 10 };
+		const api = {
+			tailMessages: async () => [{ seq: 5, role: "assistant", createdAt: 10, message: reply }],
+			serverExtensionEntries: async () => [],
+			getSession: async () => ({ status: source === "snapshot" ? {
+				...base, running: true, streamingMessage: { ...assistant("do"), timestamp: reply.timestamp },
+			} : base }),
+		} as unknown as Api;
+		const chat = new ChatState("session", api);
+		const loading = chat.load();
+		// The tail request includes the answer before the buffered live events reach the reducer.
+		if (source === "live" || source === "replay") {
+			const message = source === "live" ? { ...reply, content: [] } : { role: "assistant" };
+			chat.apply({ id: 10, sessionId: "session", type: "message_start", ts: 10, data: { message } });
+		}
+		chat.apply({ id: 0, sessionId: "session", type: "message_update", ts: 11, data: { event: { type: "text_delta", contentIndex: 0, delta: "done", offset: 0 } } });
+		chat.apply({ id: 11, sessionId: "session", type: "message_end", ts: 12, data: { seq: 5, message: reply } });
+		chat.apply({ id: 12, sessionId: "session", type: "run_finished", ts: 13, data: { status: "done" } });
+		chat.apply({ id: 13, sessionId: "session", type: "follow_up_suggestions", ts: 14, data: { afterSeq: 5, suggestions: ["Continue"] } });
+		await loading;
+		expect(chat.items).toHaveLength(1);
+		expect(chat.items[0]).toMatchObject({ seq: 5, stopReason: "stop", streaming: false });
+		expect(chat.suggestions).toEqual(["Continue"]);
+	});
+
+	test("an older message_end cannot discard an identically worded newer partial", async () => {
+		const old = { ...assistant("same", "stop"), timestamp: 10 };
+		const partial = { ...assistant("same"), timestamp: 20 };
+		const api = {
+			tailMessages: async () => [{ seq: 0, role: "assistant", createdAt: 10, message: old }],
+			serverExtensionEntries: async () => [],
+			getSession: async () => ({ status: { ...base, running: true, streamingMessage: partial } }),
+		} as unknown as Api;
+		const chat = new ChatState("session", api);
+		await chat.load();
+		chat.apply({ id: 1, sessionId: "session", type: "message_start", ts: 10, data: { message: { role: "assistant" } } });
+		chat.apply({ id: 2, sessionId: "session", type: "message_end", ts: 11, data: { seq: 0, message: old } });
+		expect(chat.lastAssistant).toMatchObject({ seq: null, ts: 20, streaming: true });
+		chat.apply({ id: 3, sessionId: "session", type: "message_end", ts: 21, data: { seq: 1, message: { ...partial, stopReason: "stop" } } });
+		expect(chat.items).toHaveLength(2);
+		expect(chat.lastAssistant).toMatchObject({ seq: 1, ts: 20, streaming: false });
+	});
+
 	test("replayed message_start followed by already-loaded message_end removes the empty ghost bubble", async () => {
 		const api = {
 			tailMessages: async () => [

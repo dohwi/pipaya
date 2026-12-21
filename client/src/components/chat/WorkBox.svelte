@@ -21,6 +21,35 @@
 	let { steps, live = false }: { steps: Step[]; live?: boolean } = $props();
 	const uid = $props.id();
 
+	function followThought(node: HTMLElement) {
+		let following = true;
+		let lastTop = 0;
+		function onScroll() {
+			// A queued scroll from our own write can arrive after the next chunk has grown.
+			if (node.scrollTop === lastTop) return;
+			lastTop = node.scrollTop;
+			following = node.scrollHeight - node.clientHeight - lastTop < 2;
+		}
+		const resize = new ResizeObserver(() => {
+			if (!following) return;
+			// A reader can scroll before the browser dispatches the corresponding event.
+			if (node.scrollTop < lastTop && node.scrollHeight - node.clientHeight - node.scrollTop >= 2) {
+				onScroll();
+				return;
+			}
+			node.scrollTop = node.scrollHeight;
+			lastTop = node.scrollTop;
+		});
+		// The viewport stops growing at its cap, but the Markdown root keeps growing.
+		resize.observe(node);
+		if (node.firstElementChild) resize.observe(node.firstElementChild);
+		node.addEventListener("scroll", onScroll);
+		return { destroy() {
+			resize.disconnect();
+			node.removeEventListener("scroll", onScroll);
+		} };
+	}
+
 	/** The "now" line's words change by fading in place: no vertical shift, so a new call that looks like the old one (bash after bash) does not wobble. */
 	const rollIn = (_: Element) => ({ duration: ms("normal"), easing: easeEnter, css: (t: number) => `opacity:${t.toFixed(3)}` });
 	const rollOut = (_: Element) => ({ duration: ms("fast"), easing: easeExit, css: (t: number) => `opacity:${t.toFixed(3)}` });
@@ -185,7 +214,7 @@
 					{@const thoughtText = s.text.trim()}
 					<div class="thought">
 						<div class="thead"><Icon name="brain" /><span>{s.done ? t("생각 과정") : t("생각 중")}</span></div>
-						{#if thoughtText}<div class="tbody"><Markdown text={thoughtText} streaming={!s.done} /></div>{/if}
+						{#if thoughtText}<div class="tbody" use:followThought><Markdown text={thoughtText} streaming={!s.done} /></div>{/if}
 					</div>
 				{:else if s.id}
 					<ToolCard id={s.id} name={s.name} args={s.args} />
