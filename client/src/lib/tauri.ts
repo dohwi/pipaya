@@ -3,10 +3,22 @@ export const isTauri = (): boolean => typeof window !== "undefined" && "__TAURI_
 /** True only inside the desktop Tauri shell (Windows, macOS, Linux), never in browsers or mobile apps. */
 export function isDesktopTauri(): boolean {
 	if (!isTauri() || typeof navigator === "undefined") return false;
-	const ua = navigator.userAgent ?? "";
-	if (/Android|iPhone|iPad|iPod/i.test(ua)) return false;
-	if (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1 && !/Chrome\//.test(ua)) return false;
-	return true;
+	return !isMobileAgent(navigator);
+}
+
+type Agent = Pick<Navigator, "userAgent" | "platform" | "maxTouchPoints">;
+
+/** Phones and tablets, including an iPad that calls itself a Mac. */
+function isMobileAgent({ userAgent: ua = "", platform, maxTouchPoints }: Agent): boolean {
+	return /Android|iPhone|iPad|iPod/i.test(ua) || (platform === "MacIntel" && maxTouchPoints > 1 && !/Chrome\//.test(ua));
+}
+
+/**
+ * Whether the OS always draws a close button on a separate window (app window or browser popup), so ours would repeat it.
+ * Windows and macOS do. A Linux window manager may draw no title bar at all, and a tablet opens a tab: those keep ours.
+ */
+export function osDrawsClose(agent: Agent = navigator): boolean {
+	return !isMobileAgent(agent) && /Windows|Macintosh/i.test(agent.userAgent ?? "");
 }
 
 const SAFE_EXTERNAL_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);

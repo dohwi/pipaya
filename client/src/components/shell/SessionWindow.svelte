@@ -6,6 +6,7 @@
 	import { routeWindow, watchWindows } from "../../lib/session-windows.svelte";
 	import { flushDrafts } from "../../lib/composer/draft-flush";
 	import { K } from "../../lib/persist";
+	import { osDrawsClose } from "../../lib/tauri";
 	import { loadServers } from "../../lib/store-model";
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import Notice from "../ui/Notice.svelte";
@@ -59,7 +60,7 @@
 		{#if session?.name}<span class="mono">@{session.name}</span>{/if}
 		<strong>{title}</strong>
 		<IconButton icon="arrow-left" label={t("메인 창으로 가져오기")} disabled={app.sending} onclick={dock} />
-		<IconButton icon="x" label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />
+		{#if !osDrawsClose()}<IconButton icon="x" label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />{/if}
 	</header>
 	{#if app.continuedIn}
 		{@const destination = app.continuedIn}
