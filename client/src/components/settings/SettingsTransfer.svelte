@@ -447,7 +447,7 @@
 				<Segmented size="sm" full={false} label={t("가져오기 방식")} value={pendingMode} onchange={(v) => (pendingMode = v)} options={modeOptions} />
 			</SettingRow>
 
-			<p class="hint mnote">{t("현재 설정은 토큰 없이 백업됩니다. 되돌릴 때 일부 서버는 다시 연결해야 합니다.")}</p>
+			<p class="hint mnote">{t("현재 설정은 토큰 없이 백업됩니다. 복원한 뒤 일부 서버는 다시 연결해야 할 수 있습니다.")}</p>
 
 			<div class="mfoot">
 				<Button size="sm" onclick={() => (pendingBundle = null)}>{t("취소")}</Button>

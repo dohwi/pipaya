@@ -70,7 +70,7 @@
 {#if !previews && savingPreviews && $previewSync === "pending"}
   <p class="hint" role="status">{t("저장 중…")}</p>
 {:else if !previews && $previewSync === "pending"}
-  <Notice tone="warn" size="sm" raised>{t("일부 서버에 설정을 적용하지 못했습니다. 다시 연결될 때까지 푸시에 내용이 표시될 수 있습니다")}</Notice>
+  <Notice tone="warn" size="sm" raised>{t("일부 서버에 설정을 적용하지 못했습니다. 설정이 적용될 때까지 푸시 알림에 내용이 표시될 수 있습니다")}</Notice>
 {:else if !previews && $previewSync === "legacy"}
   <Notice tone="warn" size="sm" raised>{t("이전 버전 서버의 푸시를 중지했습니다. 서버를 업데이트하면 다시 받을 수 있습니다")}</Notice>
 {/if}
