@@ -109,3 +109,26 @@ test("a server-list read that started before opt-out cannot trigger an official 
 	await pending;
 	expect(lookups).toBe(0);
 });
+
+test("manual catalog refresh still honors the device preview opt-in with automatic checks off", async () => {
+	installStorage();
+	const current = new updates.ExtensionUpdates();
+	current.setAutoCheck(false);
+	current.setPreview("client", "demo", true);
+	const stable = { id: "demo", name: "Demo", version: "2.0.0", kind: "client", source: { type: "url", url: "https://example.com/demo.json" } };
+	const preview = { ...stable, version: "2.1.0-canary.1", source: { ...stable.source, url: "https://example.com/preview.json", sha256: "a".repeat(64) } };
+	const urls: string[] = [];
+	globalThis.fetch = (async (url: RequestInfo | URL) => {
+		urls.push(String(url));
+		return Response.json({ name: "Official", extensions: [stable], previews: [preview] });
+	}) as typeof fetch;
+	await current.refresh({}, true);
+	expect(urls).toEqual([]);
+	await current.loadCatalog(true);
+	expect(current.catalog?.extensions[0]?.source).toMatchObject(preview.source);
+	current.setPreview("client", "demo", false);
+	expect(current.catalog?.extensions[0]?.source).toMatchObject(stable.source);
+	await current.refresh({}, true);
+	expect(urls.length).toBe(1);
+	expect(urls[0]).toStartWith(`${DEFAULT_MARKETPLACE_URL}?refresh=`);
+});
