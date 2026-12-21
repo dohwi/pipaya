@@ -9,6 +9,7 @@
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
 	import { visibleFooter } from "../../lib/footer-prefs";
+	import { measuredSpeed } from "../../lib/output-speed";
 	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
 
 	const pane = getPane();
@@ -219,7 +220,21 @@
 	const sessionCost = $derived(totals.cost ?? 0);
 	const costLabel = $derived(formatCost(sessionCost));
 
-	const tps = $derived(last?.durationMs && last.usage && last.usage.output > 0 ? last.usage.output / (last.durationMs / 1000) : null);
+	// While a reply is written: an estimate. Then the measured speed of the latest reply long enough to tell. Agent CLIs
+	// report no token counts, so there is nothing to check an estimate against and none is shown.
+	const live = $derived(chat?.running && !chat.acp ? chat.liveSpeed : null);
+	const measured = $derived.by(() => {
+		for (let i = calls.length - 1; i >= 0; i--) {
+			const n = measuredSpeed(calls[i]!);
+			if (n !== null) return n;
+		}
+		return null;
+	});
+	// Replies stored by an older server only have their total time, wait included.
+	const overall = $derived(last?.durationMs && last.outputMs === undefined && last.usage?.output ? last.usage.output / (last.durationMs / 1000) : null);
+	const tps = $derived(live ?? measured ?? overall);
+	const lastPrompt = $derived(last?.usage ? last.usage.input + (last.usage.cacheRead ?? 0) + (last.usage.cacheWrite ?? 0) : 0);
+	const lastHit = $derived(lastPrompt > 0 ? ((last!.usage!.cacheRead ?? 0) / lastPrompt) * 100 : null);
 
 	// Elapsed time of the current run, ticking once a second while the agent works.
 	let now = $state(Date.now());
@@ -241,7 +256,7 @@
 
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
-	const hitLevel = $derived(cacheLevel(hit, calls.length));
+	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
 	const tpsLevel = $derived(speedLevel(tps));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
@@ -262,7 +277,7 @@
 	const hitTip = $derived(
 		hit === null
 			? t("캐시 적중률 · 응답 후 표시됩니다")
-			: [t("캐시 적중률 {n}%", { n: pct(hit) }), t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) })].join("\n"),
+			: [t("캐시 적중률 {n}%", { n: pct(hit) }), t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) }), lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) })].filter(Boolean).join("\n"),
 	);
 	const costTip = $derived(
 		costLabel
@@ -277,7 +292,15 @@
 				].join("\n")
 			: "",
 	);
-	const tpsTip = $derived(tps === null ? t("출력 속도 · 응답 후 표시됩니다") : t("출력 속도 {n} 토큰/초 (마지막 응답)", { n: tps.toFixed(1) }));
+	const tpsTip = $derived(
+		tps === null
+			? t("출력 속도 · 응답 후 표시됩니다")
+			: live !== null
+				? t("출력 속도 약 {n} 토큰/초 (작성 중 추정, 생각 포함)", { n: tps.toFixed(1) })
+				: measured !== null
+					? t("출력 속도 {n} 토큰/초 (최근 응답, 첫 토큰 대기 제외)", { n: tps.toFixed(1) })
+					: t("출력 속도 {n} 토큰/초 (마지막 응답, 대기 시간 포함)", { n: tps.toFixed(1) }),
+	);
 	const speed = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
 </script>
 
