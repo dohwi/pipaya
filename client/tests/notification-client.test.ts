@@ -4,23 +4,26 @@ import { beforeEach, describe, expect, test } from "bun:test";
 const listeners = new Map<string, Set<() => void>>();
 const store = (): Storage => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, String(v)), removeItem: (k: string) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage; };
 const state = { visible: "hidden" as "hidden" | "visible", focus: false, permission: "granted" };
-const shown: { title: string; tag?: string; icon?: string; click?: () => void }[] = [];
+const shown: { title: string; body?: string; tag?: string; icon?: string; click?: () => void }[] = [];
 Object.assign(globalThis, {
   localStorage: store(), sessionStorage: store(),
   navigator: { userAgent: "Linux x86_64", platform: "Linux", maxTouchPoints: 0 },
   document: { documentElement: {}, get visibilityState() { return state.visible; }, hasFocus: () => state.focus, addEventListener: (n: string, f: () => void) => { (listeners.get(n) ?? listeners.set(n, new Set()).get(n)!).add(f); }, removeEventListener: (n: string, f: () => void) => void listeners.get(n)?.delete(f) },
   window: { addEventListener: (n: string, f: () => void) => { (listeners.get(`w:${n}`) ?? listeners.set(`w:${n}`, new Set()).get(`w:${n}`)!).add(f); }, removeEventListener: () => {}, focus: () => {} },
-  Notification: class { static get permission() { return state.permission; } static requestPermission = async () => state.permission; onclick: (() => void) | null = null; constructor(public title: string, o?: { tag?: string; icon?: string }) { const rec: { title: string; tag?: string; icon?: string; click?: () => void } = { title, tag: o?.tag, icon: o?.icon }; shown.push(rec); Object.defineProperty(this, "onclick", { set: (f: () => void) => { rec.click = f; } }); } close() {} },
+  Notification: class { static get permission() { return state.permission; } static requestPermission = async () => state.permission; onclick: (() => void) | null = null; constructor(public title: string, o?: { body?: string; tag?: string; icon?: string }) { const rec: { title: string; body?: string; tag?: string; icon?: string; click?: () => void } = { title, body: o?.body, tag: o?.tag, icon: o?.icon }; shown.push(rec); Object.defineProperty(this, "onclick", { set: (f: () => void) => { rec.click = f; } }); } close() {} },
 });
 const { NotificationClient } = await import("../src/lib/notifications");
+const { ApiError } = await import("../src/lib/api");
+const { t } = await import("../src/lib/i18n");
+const { get } = await import("svelte/store");
 const { BRAND_ASSETS } = await import("../src/lib/release-channel");
 
 function fakeApi() {
-  const calls = { presence: [] as { focused: boolean; enabled: boolean }[], received: [] as string[] };
+  const calls = { presence: [] as { focused: boolean; enabled: boolean; previews?: boolean }[], received: [] as string[] };
   return {
     calls,
     api: {
-      notificationPresence: async (_id: string, p: { focused: boolean; enabled: boolean }) => void calls.presence.push(p),
+      notificationPresence: async (_id: string, p: { focused: boolean; enabled: boolean; previews?: boolean }) => { calls.presence.push(p); return { ok: true, previews: p.previews }; },
       notificationReceived: async (id: string) => void calls.received.push(id),
       testNotification: async () => ({ status: "sent", pushConfigured: false, providers: [], hasToken: false }),
       notificationStatus: async () => ({ pushConfigured: true, providers: ["fcm"] }),
@@ -36,6 +39,68 @@ describe("notification client", () => {
     await c.receive(c.id, payload("n1"));
     expect(shown).toHaveLength(1); expect(calls.received).toEqual(["n1"]);
     expect(shown[0]?.icon).toBe(`${BRAND_ASSETS}/notification.png`);
+  });
+
+  test("private previews apply across tabs, reloads and servers, including unredacted legacy notices", async () => {
+    const c = new NotificationClient(), tab = new NotificationClient(), view = fakeApi(), back = fakeApi();
+    const opened: string[] = [];
+    c.init(() => [], sid => opened.push(sid)); c.connect(view.api); c.track([view.api, back.api]);
+    await c.heartbeat();
+    expect(c.previews).toBe(true);
+    expect(view.calls.presence.at(-1)).not.toHaveProperty("previews");
+    await c.setPreviews(false);
+    expect(view.calls.presence.at(-1)?.previews).toBe(false);
+    expect(back.calls.presence.at(-1)?.previews).toBe(false);
+    expect(new NotificationClient().previews).toBe(false);
+    await c.receive(c.id, payload("private1", { title: "private chat", body: "private answer" }), back.api);
+    await tab.receive(tab.id, payload("private2", { kind: "task_failed", body: "private error" }));
+    await c.receive(c.id, payload("private3", { kind: "user_request", body: "private question" }));
+    await c.receive(c.id, payload("private4", { kind: "info", source: "ext", title: "private extension", body: "private body" }));
+    await c.receive(c.id, payload("test-5", { body: "private body" }));
+    expect(shown.map(n => n.title)).toEqual([t("작업 완료"), t("작업 실패"), t("답변 필요"), t("새 알림"), t("시험 알림")]);
+    expect(shown.every(n => n.body === undefined)).toBe(true);
+    shown[0]!.click!(); expect(opened).toEqual(["s1"]);
+    expect(back.calls.received).toEqual(["private1"]);
+    await c.setPreviews(true);
+    expect(back.calls.presence.at(-1)?.previews).toBe(true);
+    await tab.receive(tab.id, payload("restored", { title: "chat", body: "answer" }));
+    expect(shown.at(-1)).toMatchObject({ title: "chat", body: "answer" });
+    c.stop();
+  });
+
+  test("legacy servers lose push registration, while local delivery and upgraded servers keep working", async () => {
+    const c = new NotificationClient(), { api } = fakeApi();
+    const calls: { previews?: boolean; push?: unknown }[] = [];
+    let mode = "offline";
+    api.notificationPresence = async (_id: string, p: { previews?: boolean; push?: unknown }) => {
+      calls.push(p);
+      if (mode === "offline") throw new Error("offline");
+      if (mode === "strict" && p.previews !== undefined) throw new ApiError(400, "invalid_request", "legacy");
+      return mode === "new" ? { ok: true, previews: p.previews } : { ok: true };
+    };
+    const push = { provider: "fcm" as const, token: "test" };
+    let rotate!: (reg: typeof push) => void;
+    c.init(() => [], () => {}, { register: async () => push, onTokenChanged: async fn => { rotate = fn; return () => {}; }, onTap: async () => () => {} });
+    try {
+      c.connect(api); await c.setPreviews(false);
+      expect(c.previews).toBe(false); expect(get(c.previewSync)).toBe("pending");
+      for (mode of ["strict", "no-ack"]) {
+        calls.length = 0;
+        rotate(push); await c.heartbeat();
+        expect(calls.some(call => !!call.push)).toBe(false);
+        expect(calls.at(-1)).toMatchObject({ push: null, enabled: true });
+        expect(calls.at(-1)).not.toHaveProperty("previews");
+        expect(get(c.previewSync)).toBe("legacy");
+        expect((await c.status()).pushConfigured).toBe(false);
+      }
+      mode = "new"; await c.heartbeat();
+      expect(calls.at(-1)).toMatchObject({ push, previews: false });
+      expect(get(c.previewSync)).toBe("ok");
+      expect((await c.status()).pushConfigured).toBe(true);
+      mode = "strict"; await c.setPreviews(true);
+      expect(calls.at(-1)).toMatchObject({ push });
+      expect(calls.at(-1)).not.toHaveProperty("previews");
+    } finally { c.stop(); }
   });
 
   test("a notice addressed to another device is ignored", async () => {

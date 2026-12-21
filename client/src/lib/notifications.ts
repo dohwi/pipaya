@@ -1,5 +1,6 @@
 import { usefulHostname } from "./device-name";
-import { Api } from "./api";
+import { ApiError, type Api } from "./api";
+import { writable } from "svelte/store";
 import { uid } from "./format";
 import { isTauri } from "./tauri";
 import { BRAND_ASSETS } from "./release-channel";
@@ -74,6 +75,22 @@ export type TestStep = "no_server" | "not_enabled" | "no_permission" | "server_u
 export interface TestOutcome { step: TestStep; detail?: string; server?: NotificationTestResult }
 export const attended = () => document.visibilityState === "visible" && document.hasFocus();
 const ENABLED = "pipaya.notifications";
+const PREVIEWS = "pipaya.notification.previews";
+function previewPreference() {
+  try {
+    const value = localStorage.getItem(PREVIEWS);
+    return value === null ? undefined : value === "1";
+  } catch { return false; }
+}
+function privateTitle(kind: NotificationSpec["kind"], test: boolean) {
+  if (test) return t("시험 알림");
+  switch (kind) {
+    case "task_completed": return t("작업 완료");
+    case "task_failed": return t("작업 실패");
+    case "user_request": return t("답변 필요");
+    default: return t("새 알림");
+  }
+}
 const DEVICE = "pipaya.notification.device";
 const newDeviceId = () => typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : uid();
 function deviceId() {
@@ -85,6 +102,14 @@ function deviceId() {
 export class NotificationClient {
   // On by default; only an explicit opt-out ("0") turns it off. OS permission is still requested/checked separately.
   enabled = localStorage.getItem(ENABLED) !== "0";
+  // Shared across windows on this device, never synced to other devices. Read again at delivery time.
+  get previews() { return previewPreference() !== false; }
+  readonly previewSync = writable<"ok" | "pending" | "legacy">("ok");
+  async setPreviews(on: boolean) {
+    localStorage.setItem(PREVIEWS, on ? "1" : "0");
+    if (!on && this.native) this.previewSync.set("pending");
+    await this.heartbeat();
+  }
   readonly id = isTauri() && ["android", "ios"].includes(notificationPlatform()) ? (() => {
     let id = localStorage.getItem(DEVICE);
     if (!id) { id = newDeviceId(); localStorage.setItem(DEVICE, id); }
@@ -128,6 +153,9 @@ export class NotificationClient {
       this.timer = setTimeout(() => { void this.heartbeat(); schedule(); }, attended() ? 10_000 : 30_000);
     };
     const update = () => { void this.heartbeat(); schedule(); };
+    const previewChanged = (e: StorageEvent) => { if (e.key === PREVIEWS || e.key === null) update(); };
+    window.addEventListener("storage", previewChanged);
+    this.cleanup.push(() => window.removeEventListener("storage", previewChanged));
     window.addEventListener("focus", update); window.addEventListener("blur", update); window.addEventListener("pagehide", update); document.addEventListener("visibilitychange", update);
     this.cleanup.push(() => { window.removeEventListener("focus", update); window.removeEventListener("blur", update); window.removeEventListener("pagehide", update); document.removeEventListener("visibilitychange", update); });
     schedule();
@@ -172,7 +200,7 @@ export class NotificationClient {
     return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
   }
   async status(): Promise<NotificationStatus> {
-    return { enabled: this.enabled, permission: await this.permission(), pushConfigured: !!this.native && !!this.registration && this.providers.includes(this.registration.provider) };
+    return { enabled: this.enabled, permission: await this.permission(), pushConfigured: !!this.native && !!this.registration && this.providers.includes(this.registration.provider) && (this.previews || !this.api || this.previewSupport.get(this.api) === true) };
   }
   /** Called only from a user gesture in settings, never from an extension/agent. */
   async setEnabled(enabled: boolean) {
@@ -214,10 +242,31 @@ export class NotificationClient {
     this.beating = run;
     return run;
   }
+  private previewSupport = new WeakMap<Api, boolean>();
+  private async reportTo(api: Api, presence: Parameters<Api["notificationPresence"]>[1], previews: boolean | undefined) {
+    // The original endpoint rejects unknown fields. Leave untouched defaults wire-compatible.
+    if (previews === undefined) { await api.notificationPresence(this.id, presence); return; }
+    try {
+      // Do not offer a token to a server that might silently ignore the privacy setting.
+      const probe = !previews && presence.push && !this.previewSupport.get(api);
+      const ack = await api.notificationPresence(this.id, { ...presence, previews, ...(probe ? { push: null } : {}) });
+      if (ack?.previews === previews || previews) {
+        this.previewSupport.set(api, ack?.previews === previews);
+        if (!probe) return;
+        const registered = await api.notificationPresence(this.id, { ...presence, previews });
+        if (registered?.previews === false) return;
+      }
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 400)) throw e;
+    }
+    // A legacy server cannot redact a background push. Unregister instead, but keep local delivery.
+    await api.notificationPresence(this.id, previews ? presence : { ...presence, push: null });
+    this.previewSupport.set(api, false);
+  }
   private async report() {
     const open = this.api;
     const targets = [...new Set([...(open ? [open] : []), ...this.others])].filter(a => !this.revokedOn.has(a));
-    if (!targets.length) return;
+    if (!targets.length) { this.previewSync.set("ok"); return; }
     try {
       // Everything that has to wait comes first: what is reported is what is true at the moment of sending.
       const enabled = this.enabled && await this.permission() === "granted";
@@ -226,13 +275,19 @@ export class NotificationClient {
       // Looking at a session reads it: its notification in this phone's shade goes away (other devices are told by the server).
       if (focused && open) void this.native?.clear?.(visible).catch(() => {});
       const base = { platform: notificationPlatform(), enabled, lang: getLang(), ...identity, ...(this.registration === undefined ? {} : { push: this.registration }) };
-      await Promise.all(targets.map(api => {
+      const previews = previewPreference();
+      const reports = await Promise.allSettled(targets.map(api => {
         if (api !== open && !this.others.has(api) || this.revokedOn.has(api)) return;
         // Only the server in view is looked at; the others must still notify.
         const here = api === open && api === this.api;
-        return api.notificationPresence(this.id, { ...base, focused: here && focused, visibleSessionIds: here ? visible : [], ...(here && active ? { activeSessionId: active } : {}) }).catch(() => {});
+        return this.reportTo(api, { ...base, focused: here && focused, visibleSessionIds: here ? visible : [], ...(here && active ? { activeSessionId: active } : {}) }, previews);
       }));
-    } catch { /* offline: notifications do not break the app */ }
+      if (this.native && previews === previewPreference()) {
+        const failed = reports.some(r => r.status === "rejected");
+        const legacy = targets.some(api => this.previewSupport.get(api) === false);
+        this.previewSync.set(previews !== false ? "ok" : failed ? "pending" : legacy ? "legacy" : "ok");
+      }
+    } catch { if (this.native && !this.previews) this.previewSync.set("pending"); }
   }
   /**
    * Asks the server to send this device a notification, then reports the step where it stopped.
@@ -269,21 +324,23 @@ export class NotificationClient {
     if (!inView && from && payload.sessionId) this.home.set(payload.sessionId, from);
     else if (payload.sessionId) this.home.delete(payload.sessionId);
     if (await this.permission() !== "granted") { this.pendingTest?.({ ok: false, detail: "permission" }); return; }
-    // The server writes built-in notices in this device's language (it is told in every presence report), so what arrives is shown as is.
-    const title = payload.title;
+    // Also guard against older servers, other tabs changing the setting and messages already in flight.
+    const text = () => this.previews ? { title: payload.title, body: payload.body } : { title: privateTitle(payload.kind, isTest), body: undefined };
     try {
       if (isTauri() && isWindows()) {
         // Our own toast: clicking it raises the window and opens the session (the plugin's toast has no click handler).
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("show_toast", { title, body: payload.body ?? null, sessionId: payload.sessionId ?? null });
+        const { title, body } = text();
+        await invoke("show_toast", { title, body: body ?? null, sessionId: payload.sessionId ?? null });
       } else if (isTauri()) {
         const plugin = await import("@tauri-apps/plugin-notification");
         // "ic_stat_pipaya" is the status-bar glyph made by scripts/make-icons.py; Android's own default is a generic "i" bubble
         // macOS/Linux report no click, so tapping the notification only raises the app. Guessing the click from a later
         // window focus also hijacked plain app switches (Cmd+Tab, Dock) and moved away from the session being worked on.
-        plugin.sendNotification({ title, body: payload.body, icon: "ic_stat_pipaya", extra: { sessionId: payload.sessionId ?? "", notificationId: payload.id }, autoCancel: true });
+        plugin.sendNotification({ ...text(), icon: "ic_stat_pipaya", extra: { sessionId: payload.sessionId ?? "", notificationId: payload.id }, autoCancel: true });
       } else {
-        const notification = new Notification(title, { body: payload.body, tag: payload.sessionId ?? payload.id, icon: `${BRAND_ASSETS}/notification.png` });
+        const { title, body } = text();
+        const notification = new Notification(title, { body, tag: payload.sessionId ?? payload.id, icon: `${BRAND_ASSETS}/notification.png` });
         notification.onclick = () => { window.focus(); if (payload.sessionId) this.openSession(payload.sessionId); notification.close(); };
       }
     } catch (e) { this.pendingTest?.({ ok: false, detail: e instanceof Error ? e.message : String(e) }); return; }

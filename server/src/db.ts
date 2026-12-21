@@ -446,6 +446,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		replacement TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
 	);`,
 	(db) => addColumn(db, "sessions", "token_budget", "INTEGER"),
+	// Phones can receive pushes while offline, including after a server restart.
+	(db) => addColumn(db, "notification_devices", "previews", "INTEGER NOT NULL DEFAULT 1"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
