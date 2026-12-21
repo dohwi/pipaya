@@ -118,6 +118,8 @@ describe("per-device tokens over HTTP", () => {
 	test("a device token cannot reload or install server extensions or reconfigure MCP servers", async () => {
 		const token = await pair();
 		expect((await as(token, "POST", "/server-extensions/reload")).status).toBe(403);
+		expect((await as(token, "GET", "/server-extensions")).json.canManage).toBe(false);
+		expect((await as(token, "PUT", "/server-extensions/x/execution", { enabled: true })).status).toBe(403);
 		expect((await as(token, "DELETE", "/server-extensions/x")).status).toBe(403);
 		expect((await as(token, "POST", "/server-extensions/install", { id: "x", repo: "a/b", ref: "v1", commit: "a".repeat(40) })).status).toBe(403);
 		expect((await as(token, "PUT", "/mcp", { servers: [] })).status).toBe(403);
@@ -134,7 +136,7 @@ describe("per-device tokens over HTTP", () => {
 		const cases: [string, string, unknown?][] = [
 			["GET", "/devices/token%73"], ["GET", "/%64evices/tokens"], ["DELETE", "/devices/tokens/%61ny"], ["DELETE", "/devices/token%73/any"],
 			["POST", "/pairin%67"], ["DELETE", "/pairin%67"],
-			["POST", "/server-extensions/reloa%64"], ["POST", "/server-extensions/instal%6c", install], ["DELETE", "/server-extension%73/x"],
+			["PUT", "/server-extensions/x/executio%6e", { enabled: false }], ["POST", "/server-extensions/reloa%64"], ["POST", "/server-extensions/instal%6c", install], ["DELETE", "/server-extension%73/x"],
 			["PUT", "/mc%70", { servers: [] }], ["POST", "/mc%70", { name: "x", enabled: false, transport: "stdio", command: "echo" }],
 			["PATCH", "/mc%70/x", { enabled: false }], ["DELETE", "/mc%70/x"], ["POST", "/mcp/reloa%64", {}],
 			["POST", "/server/updat%65", {}], ["GET", "/server/updat%65"],

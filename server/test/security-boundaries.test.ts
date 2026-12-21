@@ -234,6 +234,7 @@ describe("extension & device security boundaries", () => {
 			["POST", "/events/probe", { stream: "stream", nonce: "probe" }],
 			["POST", "/terminals", {}],
 			["POST", "/server-extensions/reload", {}],
+			["PUT", "/server-extensions/sec-pkg/execution", { enabled: false }],
 			["GET", "/server-extensions/sec-pkg/ui"],
 			["POST", "/server-extensions/sec-pkg/methods/whoami", {}],
 			["POST", "/server-extensions/sec-pkg/panel/event", { event: { type: "action", id: "inside-disabled" } }],

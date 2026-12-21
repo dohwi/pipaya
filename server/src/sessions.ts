@@ -169,6 +169,7 @@ export class SessionManager {
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
+	private extensionToolsChanged = new WeakSet<Live>();
 	/** At most one in-flight /btw stream per session; a newer /btw aborts the previous one. */
 	private activeBtw = new Map<string, AbortController>();
 	/** Pending background-bash shutdown promise awaited by idle(). */
@@ -520,6 +521,14 @@ export class SessionManager {
 		live.toolsDirty = true;
 		// Some CLIs cache tools/list at startup. Keep the active lease until the run ends.
 		if (live.acp) live.retireAcp = true;
+	}
+
+	/** A reload replaces even identically named handlers. ACP lists are cached for the lease. */
+	notifyExtensionToolsChanged(): void {
+		for (const live of this.live.values()) {
+			this.extensionToolsChanged.add(live);
+			this.refreshTools(live);
+		}
 	}
 
 	notifyToolDefaultsChanged(): void {
@@ -3271,6 +3280,7 @@ export class SessionManager {
 				if (snap) {
 					existing.toolsDir = workDirOf(record);
 					existing.toolsDirty = false;
+					this.extensionToolsChanged.delete(existing);
 					existing.agent.state.tools = this.sessionTools(record.id, snap.tools, existing.toolsDir, existing.readTracker);
 					this.mcpCatalogRevisions.set(existing, this.mcp?.catalogRevision ?? 0);
 				}
@@ -3824,6 +3834,7 @@ export class SessionManager {
 
 	/** What tools may ask of the running session. */
 	private toolContext(sessionId: string, readTracker?: Map<string, ReadTrackEntry>, fallbackCwd?: string): ToolContext {
+		const peerBridge = this.ext?.peerBridge();
 		const q = this.questions;
 		const isPreview = sessionId === "preview";
 		const ctx: ToolContext = {
@@ -3853,10 +3864,7 @@ export class SessionManager {
 			peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
 				hasGroup: (handle) => !!this.peers.localGroup(handle),
-				network: (request) => {
-					if (!this.ext) throw new Error("Peer network is unavailable");
-					return this.ext.networkPeer(this.peers.outbound(sessionId, request));
-				},
+				network: peerBridge ? request => peerBridge(this.peers.outbound(sessionId, request)) : undefined,
 				send: (to, message, opts) => this.peers.send(sessionId, to, message, opts),
 				read: (from, count, detail) => this.peers.read(sessionId, from, count, detail),
 				list: () => this.peers.list(sessionId),
@@ -4206,12 +4214,17 @@ export class SessionManager {
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
 	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState } = {}): Promise<{ block: true; reason: string } | undefined> {
+		// Never let an unloaded policy hook turn an in-flight decision into an implicit approval.
+		const revision = this.ext?.generation;
+		const changing = { block: true as const, reason: "Server extensions are changing; retry the tool call" };
+		if (this.ext?.changing) return changing;
 		if (this.ext?.has("tool_call")) {
 			let blocked: { block: true; reason: string } | undefined;
 			await this.ext.emit("tool_call", { sessionId, toolCallId: toolCall.id, toolName: toolCall.name, args }, sessionId, (r) => {
 				if (r.block) { blocked = { block: true, reason: r.reason ?? `"${toolCall.name}" was blocked by an extension` }; return true; }
 			});
 			if (blocked) return blocked;
+			if (this.ext.changing || revision !== this.ext.generation) return changing;
 		}
 		// A prior model request can still contain a tool just switched off here or on the server.
 		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: `Tool ${toolCall.name} is disabled` };
@@ -4563,7 +4576,7 @@ export class SessionManager {
 
 	/**
 	 * Sends a session home if its active worktree disappeared, tracks `live.toolsDir`, and rebuilds
-	 * `live.agent.state.tools` mid-run only when `live.toolsDirty` was set and the effective tool names changed.
+	 * `live.agent.state.tools` mid-run when names, schemas or the extension generation changed.
 	 */
 	private retargetTools(sessionId: string): AgentTool<any>[] | undefined {
 		const live = this.live.get(sessionId);
@@ -4588,7 +4601,7 @@ export class SessionManager {
 			}
 		}
 		const currentRev = this.mcp?.catalogRevision ?? 0;
-		const schemaChanged = currentRev !== (this.mcpCatalogRevisions.get(live) ?? 0);
+		const schemaChanged = this.extensionToolsChanged.delete(live) || currentRev !== (this.mcpCatalogRevisions.get(live) ?? 0);
 		const nextNames = enabledTools(this.toolPlan(snap.tools, sessionId)).filter((n) => Boolean(defs[n]));
 		if (!schemaChanged && prevNames.length === nextNames.length && prevNames.every((n, i) => n === nextNames[i])) return undefined;
 		const tools = this.sessionTools(sessionId, snap.tools, live.toolsDir, live.readTracker);

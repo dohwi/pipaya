@@ -557,12 +557,7 @@ export class ServerLink {
 		if (e.type === "run_started" || e.type === "run_finished" || e.type.startsWith("question_") ||
 			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
 			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;
-		// Extensions can report changed assets without reloading their definitions.
-		if (e.type === "extension_event" && e.sessionId === null && e.data?.type === "synced") {
-			const keys: unknown = e.data.data?.keys;
-			if (Array.isArray(keys) && keys.some((key) => typeof key === "string" &&
-				/^(?:restore:)?asset:(?:icons|skills|subagents)\/.+\.png$/.test(key))) this.itemIconsTick++;
-		}
+		if (e.sessionId === null && e.type === "tool_icons_updated") this.itemIconsTick++;
 		this.hooks.event(this, e);
 	}
 

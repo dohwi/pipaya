@@ -237,7 +237,7 @@ export interface ToolResult {
 }
 
 export interface ExtensionTool {
-	/** Same name as a built-in tool (`read`, `bash`, …) replaces it. */
+	/** An existing built-in wins unless the server owner explicitly selects a replacement. */
 	name: string;
 	label?: string;
 	description: string;
@@ -247,7 +247,7 @@ export interface ExtensionTool {
 	defaultActive?: boolean;
 	/** Given to every session, also ones created before the extension was installed. Default false. */
 	alwaysActive?: boolean;
-	/** The user may switch it off in the settings (for every session). Default false. */
+	/** @deprecated All added tools are switchable. This flag no longer restricts user choice. */
 	switchable?: boolean;
 	/** How calls to this tool execute alongside other tool calls in the same turn (`"parallel"` or `"sequential"`). Omit to use the default. */
 	executionMode?: "parallel" | "sequential";
@@ -549,6 +549,8 @@ export interface ExtensionUi {
 	 * `tone` (`warning`, `danger`, ...) and is drawn as a band of that tone with its badge in the same colour.
 	 */
 	readonly features: readonly string[];
+	/** Refresh the icon catalog on all connected clients after changing local icons. */
+	invalidateIcons?(): void;
 	/** Show this tree on the extension's page, or `null` to remove it. Replaces the previous one and is pushed to open clients at once; an identical tree is not pushed again. Throws on a tree over the limits. */
 	setPanel(node: ExtensionPanelNode | null): void;
 	/** The handler for what the user does on the page (a button, a form). One handler; a later call replaces it. A throwing handler is reported to the user as an error on the page. */
