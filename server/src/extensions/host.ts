@@ -9,7 +9,7 @@ import { CATALOG_ID_PATTERN, isValidExtensionId, MAX_EXTENSION_ID_LENGTH, valida
 import type { ModelRegistry } from "../models.ts";
 import { DEFAULT_TOOLS, TOOL_DEFS, type ToolContext, type ToolDef } from "../tools.ts";
 import { badRequest, notFound } from "../errors.ts";
-import { emptyPolicy, type ExtensionPolicies, type ExtensionSelection, type ExtensionChange } from "./policy.ts";
+import { emptyPolicy, InvalidExecutionPolicy, type ExtensionPolicies, type ExtensionSelection, type ExtensionChange } from "./policy.ts";
 import { RETIRED_EXTENSIONS } from "./retired.ts";
 import { markExtensionImports } from "./loader.ts";
 import { ExtensionStore } from "./store.ts";
@@ -454,6 +454,7 @@ export class ExtensionHost {
 	private channels = new Map<string, Set<(data: unknown) => void>>();
 	private version = 0;
 	private policy = emptyPolicy();
+	private policyProblem?: InvalidExecutionPolicy;
 	private reloading = false;
 	private closed = false;
 	get generation(): number { return this.version; }
@@ -594,10 +595,19 @@ export class ExtensionHost {
 			const ext = this.loaded.find(e => e.name === extension);
 			if (!ext) throw notFound("extension");
 			if (!this.opts.policies) throw badRequest("execution settings are not available");
-			const policy = this.opts.policies.read();
+			let policy;
+			try { policy = this.opts.policies.read(); }
+			catch (cause) {
+				if (!(cause instanceof InvalidExecutionPolicy) || !this.policyProblem || !("enabled" in change) || !change.enabled) throw cause;
+				policy = emptyPolicy();
+				for (const item of this.discover()) policy.disabled.add(item.name.split("/")[0]!);
+				policy.disabled.delete(ext.name.split("/")[0]!);
+				this.opts.policies.recover(policy);
+				return this.loadOnce();
+			}
 			if ("enabled" in change) {
-				if (change.enabled) policy.disabled.delete(ext.settingsId);
-				else policy.disabled.add(ext.settingsId);
+				if (change.enabled) policy.disabled.delete(ext.name.split("/")[0]!);
+				else policy.disabled.add(ext.name.split("/")[0]!);
 			} else {
 				const { kind, name, provider } = change;
 				const choice = this.selections().get(`${kind}:${name}`);
@@ -626,7 +636,14 @@ export class ExtensionHost {
 		this.reloading = true;
 		try {
 			await this.unloadAll();
-			this.policy = this.opts.policies?.read() ?? emptyPolicy();
+			this.policyProblem = undefined;
+			try { this.policy = this.opts.policies?.read() ?? emptyPolicy(); }
+			catch (cause) {
+				if (!(cause instanceof InvalidExecutionPolicy)) throw cause;
+				this.policy = emptyPolicy();
+				this.policyProblem = cause;
+				this.log(cause.message);
+			}
 			await this.loadEntries();
 		} finally {
 			this.reloading = false;
@@ -646,7 +663,8 @@ export class ExtensionHost {
 			if (RETIRED_EXTENSIONS.has(name.split("/")[0]!)) { this.log(`extension ${name} is built into the server now; not loading it (you can delete it)`); continue; }
 			const ext = this.blank(name, entry);
 			Object.assign(ext, meta);
-			ext.enabled = !this.policy.disabled.has(ext.settingsId);
+			ext.enabled = !this.policyProblem && !this.policy.disabled.has(name.split("/")[0]!);
+			if (this.policyProblem) ext.error = this.policyProblem.message;
 			this.loaded.push(ext);
 			try {
 				if (isValidExtensionId(ext.settingsId) && this.opts.settings?.writeServerMeta && !this.opts.settings.readServerMeta?.(ext.settingsId)?.corrupt) {
@@ -731,7 +749,7 @@ export class ExtensionHost {
 		const choices = [...this.selections().values()].filter(c => c.builtin || c.candidates.length > 1 || !c.selected || this.policy.providers.has(`${c.kind}:${c.name}`));
 		return this.loaded.map(({ enabled, name, path, tools, commands, commandFamilies, methods, routes, providers, flags, events, companion, title, version, description, descriptions, translations, settings, settingsId, clientFile, panel, ui, error }) => ({
 			enabled, conflicts: choices.filter(c => c.candidates.includes(name)),
-			name, path, tools, commands, commandFamilies, methods, routes, providers, settingsId, ...(companion ? { companion } : {}), ...(clientFile && existsSync(clientFile) ? { clientPackage: true } : {}),
+			name, path, tools, commands, commandFamilies, methods, routes, providers, settingsId, ...(companion ? { companion } : {}), ...(enabled && clientFile && existsSync(clientFile) ? { clientPackage: true } : {}),
 			...(title ? { title } : {}), ...(version ? { version } : {}), ...(description ? { description } : {}), ...(descriptions ? { descriptions } : {}), ...(translations ? { translations } : {}), ...(settings ? { settings } : {}),
 			flags: flags.map((f) => ({ ...f, value: this.flagValue(f.name) })), events, ...(panel ? { panel } : {}), ...(enabled && ui ? { ui } : {}), ...(error ? { error } : {}),
 		}));
@@ -1369,7 +1387,7 @@ export class ExtensionHost {
 
 	/** The client package a server extension carries (`pipaya.client`), as parsed JSON; undefined when it has none. */
 	clientPackage(extension: string): unknown {
-		const ext = this.loaded.find((e) => e.name === extension || e.name.split("/")[0] === extension);
+		const ext = this.loaded.find((e) => e.enabled && (e.name === extension || e.name.split("/")[0] === extension));
 		const file = ext?.clientFile;
 		if (!file) return undefined;
 		let text: string;

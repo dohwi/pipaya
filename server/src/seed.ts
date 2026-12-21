@@ -3,7 +3,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSy
 import { delimiter, join, resolve } from "node:path";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
-import { ExtensionPolicies } from "./extensions/policy.ts";
+import { ExtensionPolicies, InvalidExecutionPolicy } from "./extensions/policy.ts";
 import { openDb } from "./db.ts";
 
 /**
@@ -25,7 +25,7 @@ import { openDb } from "./db.ts";
 export const SEED_MARKER = "seeded-from.json";
 
 /** Rows that belong to one installation, or are run state rather than configuration. */
-const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test", "extension_execution"]);
+const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
 /** Configuration tables copied row by row. */
 const TABLES = ["custom_providers", "client_settings", "model_icons", "connection_keys", "connection_proxies"] as const;
 const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);
@@ -285,22 +285,29 @@ export function importFromStable(opts: {
 
 	const src = openSource(join(source, "pipaya.db"));
 	const dst = opts.db;
+	let copyExtensions = include.extensions;
 	try {
 		new ConnectionKeys(dst, new SqliteCredentialStore(dst)); // creates its tables, which no migration does
 		src.exec("BEGIN"); // one consistent snapshot of a server that may be running
 		try {
 			dst.transaction(() => {
-				// a canary that already has accounts keeps them in merge mode (and the import does not touch its conversations)
-				// Import exclusions with extension files, not a grant to replace a built-in or a new local provider choice.
-				if (include.extensions && hasTable(src, "settings")) {
-					const disabled = new ExtensionPolicies(src).read().disabled;
-					if (disabled.size) {
-						const store = new ExtensionPolicies(dst);
-						const policy = store.read();
-						for (const id of disabled) policy.disabled.add(id);
-						store.write(policy);
+				// Carry stops with files, never grants. A broken policy must not start unchecked code or block unrelated imports.
+				if (include.extensions && hasTable(src, "extension_execution")) {
+					try {
+						const disabled = new ExtensionPolicies(src).read().disabled;
+						if (disabled.size) {
+							const store = new ExtensionPolicies(dst);
+							const policy = store.read();
+							for (const id of disabled) policy.disabled.add(id);
+							store.write(policy);
+						}
+					} catch (e) {
+						if (!(e instanceof InvalidExecutionPolicy)) throw e;
+						copyExtensions = false;
+						result.errors.push("Skipped extensions: invalid local execution policy");
 					}
 				}
+				// A canary that already has accounts keeps them in merge mode.
 				const ownProfiles = dst.query("SELECT 1 FROM settings WHERE key = 'acp_profiles'").get() !== null;
 				if ((include.settings || include.sharedLogins) && hasTable(src, "settings") && hasTable(dst, "settings")) {
 					result.settings = copyTable(src, dst, "settings", replace, (row) => {
@@ -344,13 +351,13 @@ export function importFromStable(opts: {
 		src.close();
 	}
 
-	if (include.extensions) {
+	if (copyExtensions) {
 		copyDirEntries(join(source, "extensions"), join(opts.dataDir, "extensions"), result, "extension", {
 			overwrite: replace,
 			each: (name) => result.extensions.push(name),
 		});
-		copyDirEntries(join(source, "locales"), join(opts.dataDir, "locales"), result, "locale", { overwrite: replace });
 	}
+	if (include.extensions) copyDirEntries(join(source, "locales"), join(opts.dataDir, "locales"), result, "locale", { overwrite: replace });
 
 	writeFileSync(
 		join(opts.dataDir, SEED_MARKER),

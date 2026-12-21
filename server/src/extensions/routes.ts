@@ -142,8 +142,13 @@ export function registerServerExtensionRoutes(
 	installDir: string,
 	resolveCwd: (cwd?: string) => string,
 	callerOf: (raw: object) => ExtensionCaller = () => ({ role: "admin", device: null }),
+	internalCall: (raw: object) => boolean = () => false,
 ): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
+	const canManage = (raw: object) => {
+		const caller = callerOf(raw);
+		return caller.role === "admin" && !caller.extension && !internalCall(raw);
+	};
 	app.post("/server-extensions/install", {
 		schema: {
 			body: Type.Object({ id: NewCatalogId("extension"), repo: Type.String(), host: Type.Optional(Type.String({ description: "Git host; default github.com. Others must be listed in PIPAYA_EXTENSION_HOSTS" })), dir: Type.Optional(Type.String()), ref: Type.String(), commit: Type.String() }),
@@ -184,11 +189,14 @@ export function registerServerExtensionRoutes(
 			]),
 			response: { 200: Type.Object({ extensions: Type.Array(Info) }), ...errors(400, 401, 403, 404) },
 		},
-		handler: async req => ({ extensions: await host.configure(req.params.extension, req.body) }),
+		handler: async req => {
+			if (!canManage(req.raw)) throw new HttpError(403, "forbidden", "only the server owner can change execution policy");
+			return { extensions: await host.configure(req.params.extension, req.body) };
+		},
 	});
 	app.get("/server-extensions", {
 		schema: { response: { 200: Type.Object({ canManage: Type.Boolean(), extensions: Type.Array(Info), commands: Type.Array(Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), args: Type.Optional(Type.String()), extension: Type.String() })) }), ...errors(401) } },
-		handler: async req => ({ canManage: callerOf(req.raw).role === "admin", extensions: host.list(), commands: host.commands() }),
+		handler: async req => ({ canManage: canManage(req.raw), extensions: host.list(), commands: host.commands() }),
 	});
 	const Entry = Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), args: Type.Optional(Type.String()) });
 	app.get("/server-extensions/commands", {

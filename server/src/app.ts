@@ -630,6 +630,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			const extId = extensionCallerOf.get(raw);
 			return { role: dev !== null ? "device" : "admin", device: dev, ...(extId ? { extension: extId } : {}) };
 		},
+		(raw) => internalCalls.has(raw),
 	);
 	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
 	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins);

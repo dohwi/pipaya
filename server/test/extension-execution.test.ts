@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
+import { openDb } from "../src/db.ts";
 import { TOOL_DEFS } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -154,4 +155,37 @@ test("any server extension can request a live, data-free icon refresh", async ()
 		await send("POST", "/server-extensions/first/methods/refresh");
 		expect(seen).toEqual([[null, 0, {}]]);
 	} finally { stop(); }
+});
+
+test("portable settings cannot authorize replacements or start a stopped package", async () => {
+	await change("first", { enabled: false });
+	const db = openDb(join(root, "test.db"));
+	try {
+		expect(db.query("SELECT data FROM settings WHERE key = 'extension_execution'").get()).toBeNull();
+		db.query("INSERT INTO settings (key,data) VALUES ('extension_execution', ?)").run(JSON.stringify({ disabled: [], providers: [["tool:read", "first"]] }));
+		writeFileSync(join(dir, "first.js"), sample("custom").replace('name: "sample"', 'name: "read"'));
+		await send("POST", "/server-extensions/reload");
+		expect((await send("GET", "/server-extensions")).extensions[0].enabled).toBe(false);
+		await change("first", { enabled: true });
+		expect(app.sessions.toolDefs().read).toBe(TOOL_DEFS.read!);
+	} finally { db.close(); }
+});
+
+test("a corrupt local execution policy blocks imports but not startup or explicit recovery", async () => {
+	await app.close();
+	const db = openDb(join(root, "test.db"));
+	const marker = join(root, "unexpected");
+	writeFileSync(join(dir, "second.js"), `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(marker)}, "ran");${sample("second")}`);
+	try {
+		db.exec("INSERT INTO extension_execution (id,data) VALUES (1,'bad-json')");
+		app = await boot();
+		const { extensions } = await send("GET", "/server-extensions");
+		expect(extensions.map((e: any) => [e.enabled, !!e.error])).toEqual([[false, true], [false, true]]);
+		expect(app.sessions.toolDefs().sample).toBeUndefined();
+		await change("first", { enabled: true });
+		expect(db.query("SELECT quarantined FROM extension_execution").get()).toEqual({ quarantined: "bad-json" });
+		await send("POST", "/server-extensions/reload");
+		expect(app.sessions.toolDefs().sample!.description).toBe("first");
+		expect(existsSync(marker)).toBe(false);
+	} finally { db.close(); }
 });

@@ -796,6 +796,11 @@ export default (pi) => {
 		rmSync(exDir, { recursive: true, force: true });
 	});
 
+	test("a server extension cannot use the in-process API to grant itself execution rights", async () => {
+		expect((await request("GET", "/server-extensions")).json.result.body.canManage).toBe(false);
+		expect((await request("PUT", "/server-extensions/caller/execution", { enabled: false })).json.result.status).toBe(403);
+	});
+
 	test("a GET returns the status and the parsed body; the query is appended", async () => {
 		await request("POST", "/sessions", { cwd: ws, title: "one" });
 		await request("POST", "/sessions", { cwd: ws, title: "two" });

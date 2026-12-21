@@ -181,15 +181,15 @@
 	{/if}
 	{#each ext.conflicts ?? [] as choice (`${choice.kind}:${choice.name}`)}
 		{@const label = choice.kind === "tool" ? t("도구 제공자 · {name}", { name: choice.name }) : t("명령 제공자 · /{name}", { name: choice.name })}
-		<SettingRow {label} hint={choice.builtin ? t("확장을 선택하면 내장 도구를 대체합니다.") : t("하나의 확장만 이 이름을 사용할 수 있습니다.")}>
+		<SettingRow {label} hint={choice.builtin ? t("확장을 선택하면 내장 도구를 대체합니다.") : t("이 이름은 확장 하나만 사용할 수 있습니다.")}>
 			<Select size="sm" width="160px" {label} disabled={busy || !onconfigure}
 				value={choice.selected ?? ""} options={[{ value: "", label: choice.builtin ? t("내장 도구") : choice.candidates.length > 1 || !choice.selected ? t("사용 안 함") : t("자동 선택") }, ...choice.candidates.map(value => ({ value, label: value }))]}
 				onchange={(value) => onconfigure?.({ kind: choice.kind, name: choice.name, provider: value || null })} />
 		</SettingRow>
 	{/each}
+	{#if ext.error}<Notice tone="danger" animated role="status">{ext.error}</Notice>{/if}
 	{#if ext.enabled !== false}
 	<div class="notices">
-		{#if ext.error}<Notice tone="danger" animated role="status">{ext.error}</Notice>{/if}
 		{#if missingClient}
 			<Notice tone="warn" icon="clip" animated role="status">
 				{t("‘{name}’ 확장도 설치해야 동작합니다.", { name: (ext.companion && extensionUpdates.clientName(ext.companion)) || ext.companion || "" })}
