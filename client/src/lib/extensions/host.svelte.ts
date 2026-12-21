@@ -96,6 +96,8 @@ export interface HostAdapter {
 }
 export interface InstalledExtension {
   package: ExtensionPackage;
+  /** Pre-sharing local state. Never serialize this flag into extensionStates. */
+  localResume?: boolean;
   enabled: boolean;
   state: "disabled" | "starting" | "active" | "error";
   error?: string;
@@ -341,8 +343,8 @@ export class ExtensionHost {
           const id = pkg.manifest.id;
           const paused = this.devicePaused(id);
           if (typeof entry.serverEnabled === "boolean") this.wanted[id] = entry.serverEnabled;
-          else if (paused && entry.enabled === true) this.wanted[id] = true;
-          this.installed.push({ package: pkg, enabled: !paused && entry.serverEnabled !== false && entry.enabled === true, state: "disabled", configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
+          const localResume = typeof entry.serverEnabled !== "boolean" && (entry.localResume === true || (paused && entry.enabled === true));
+          this.installed.push({ package: pkg, localResume: localResume || undefined, enabled: !paused && entry.serverEnabled !== false && entry.enabled === true, state: "disabled", configured: entry.configured !== false, settings: plain(entry.settings) ?? {} });
         } catch (e) { this.unreadable.push({ raw: item, ...identify(item), reason: e instanceof Error ? e.message : String(e) }); }
       }
     } catch (e) {
@@ -385,7 +387,7 @@ export class ExtensionHost {
     const serverId = this.currentServerId();
     const running = this.installed.filter(e => e.enabled).map(e => e.package);
     // Only legacy lists predate approval. A synced idle list records server intent, never first-run consent.
-    seedApprovals(running.filter(pkg => !Object.hasOwn(this.wanted, pkg.manifest.id)), { serverId });
+    seedApprovals(running.filter(pkg => !Object.hasOwn(this.wanted, pkg.manifest.id) && !this.find(pkg.manifest.id).localResume), { serverId });
     syncApprovedPerms(running, { serverId });
     this.pending = new PendingWrites(localStorage, this.pendingKey());
     this.dropLocalSwitches();
@@ -466,7 +468,7 @@ export class ExtensionHost {
   needsApproval(id: string): boolean {
     const entry = this.find(id);
     const serverId = this.currentServerId();
-    return !this.devicePaused(id) && !entry.enabled && this.wanted[id] === true && !isApproved(entry.package, { serverId }) && !canAutoApproveUpdate(entry.package, { serverId, trustInApp: this.trustUpdates });
+    return !this.devicePaused(id) && !entry.enabled && this.serverEnabled(id) && !isApproved(entry.package, { serverId }) && !canAutoApproveUpdate(entry.package, { serverId, trustInApp: this.trustUpdates });
   }
   approvalReason(id: string): "new" | "updated" | null {
     if (!this.needsApproval(id)) return null;
@@ -631,7 +633,7 @@ export class ExtensionHost {
       this.corruptRaw = null;
     }
     localStorage.setItem(this.listKey(), JSON.stringify([
-      ...this.installed.map(e => ({ package: e.package, enabled: e.enabled, serverEnabled: this.wanted[e.package.manifest.id], settings: e.settings, configured: e.configured })),
+      ...this.installed.map(e => ({ package: e.package, enabled: e.enabled, serverEnabled: this.wanted[e.package.manifest.id], localResume: e.localResume, settings: e.settings, configured: e.configured })),
       ...this.unreadable.map(u => u.raw),
     ]));
     // Only a change to the list itself is worth telling the server about.
@@ -650,7 +652,8 @@ export class ExtensionHost {
   private choiceRevision = $state(0);
 
   serverEnabled(id: string): boolean {
-    return this.wanted[id] ?? this.find(id).enabled;
+    const e = this.find(id);
+    return this.wanted[id] ?? (!!e.localResume || e.enabled);
   }
   devicePaused(id: string): boolean {
     void this.choiceRevision;
@@ -670,8 +673,11 @@ export class ExtensionHost {
     const e = this.find(id);
     if (this.devicePaused(id)) {
       // Local teardown only: shared notification rules, packages, settings and approval survive.
-      if (e.state === "active" && !Object.hasOwn(this.wanted, id)) this.wanted[id] = true;
+      if (e.state === "active" && !Object.hasOwn(this.wanted, id)) e.localResume = true;
       if (e.enabled) this.stopLocal(id);
+    } else if (e.localResume && !this.safeMode && !Object.hasOwn(this.wanted, id)) {
+      // An old local switch is neither permission nor a new choice for other devices.
+      void this.resume(id).catch(() => {});
     } else this.followStates(id);
   }
 
@@ -684,6 +690,7 @@ export class ExtensionHost {
   private choose(id: string, on: boolean) {
     const e = this.installed.find(x => x.package.manifest.id === id);
     if (!e || this.wanted[id] === on) return;
+    e.localResume = undefined;
     this.wanted[id] = on;
     try { this.save(); } catch { /* server intent cache only */ }
     if (!this.applyingRemote) this.adapter?.statesChanged?.();
@@ -694,6 +701,7 @@ export class ExtensionHost {
     this.receivedStates = true;
     this.wanted = {};
     for (const [id, on] of Object.entries(value)) if (typeof on === "boolean" && /^[a-z][a-z0-9.-]*$/.test(id)) this.wanted[id] = on;
+    for (const e of this.installed) if (Object.hasOwn(this.wanted, e.package.manifest.id)) e.localResume = undefined;
     this.followStates();
     if (this.installed.length) { try { this.save(); } catch { /* server intent cache only */ } }
   }
@@ -850,6 +858,7 @@ export class ExtensionHost {
     if (this.serverEpoch !== epoch || this.currentServerId() !== serverId) return;
     const current = this.installed.find(e => e.package.manifest.id === id);
     if (!current || current.state !== "active" || this.devicePaused(id) || canonical(current.package) !== expectedDigest) return;
+    this.choose(id, true);
     approve(pkg, { serverId });
   }
   /** Start what was switched on before, when this device approved these exact contents or allows this update. */
@@ -875,13 +884,10 @@ export class ExtensionHost {
     if (!this.adapter) throw new LocalizedError(t("확장 호스트가 준비되지 않았습니다"));
     if (this.safeMode) throw new LocalizedError(t("안전 모드를 먼저 해제하세요"));
     const epoch = this.serverEpoch;
-    const expectedDigest = canonical(this.find(id).package);
     this.checkSettings(id);
     // Only this id is marked while it starts; a page reload in the middle disables just this extension.
     this.markBooting(id);
     try { await this.start(id); } finally { if (this.serverEpoch === epoch) this.unmarkBooting(id); }
-    const after = this.installed.find(e => e.package.manifest.id === id);
-    if (this.serverEpoch === epoch && after?.state === "active" && !this.devicePaused(id) && canonical(after.package) === expectedDigest) this.choose(id, true);
   }
   private async start(id: string) {
     if (this.safeMode || this.devicePaused(id)) throw new LocalizedError(t("꺼진 확장입니다"));
@@ -1130,7 +1136,7 @@ export class ExtensionHost {
     writeSafeModeFlag(on); this.safeMode = on;
     for (const e of this.installed) {
       this.revokeNotifications(e.package.manifest.id);
-      this.cleanup(e.package.manifest.id); e.state = "disabled"; e.enabled = false;
+      this.cleanup(e.package.manifest.id); e.state = "disabled"; e.enabled = false; e.localResume = undefined;
     }
     this.applyThemes(); this.save();
     // Leaving safe mode intentionally requires explicit reactivation, even after restart.

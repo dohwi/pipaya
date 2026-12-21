@@ -55,7 +55,7 @@
 	// Re-run when the open server changes: the one just left now needs its own editor, the one just opened has the host.
 	// Also when the connection arrives: without one attach does nothing, and the pane would wait for its list forever.
 	$effect(() => { void app.serverId; if (serverId && app.links[serverId]?.api) void app.attachExtensionStore(serverId); });
-	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : entry.enabled && !src.needsApproval(entry.package.manifest.id));
+	const isEntryOn = (entry: Installed) => (src.runs ? entry.state === "active" || entry.state === "starting" : src.serverEnabled(entry.package.manifest.id) && !src.devicePaused(entry.package.manifest.id) && !src.needsApproval(entry.package.manifest.id));
 	// While another server's list is still being read, show nothing rather than the open server's list.
 	const rows = $derived((void app.extensionStoreTick, pendingStore ? [] : src.list()));
 	const list = $derived(sortActiveFirst(rows, isEntryOn));

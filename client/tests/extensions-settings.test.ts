@@ -361,6 +361,25 @@ describe("device execution choice", () => {
 		} finally { i18nModule.removeLocalPacks("demo"); }
 	});
 
+	test("pause and resume of a legacy local choice do not push it to other devices", async () => {
+		seed([{ package: v1(), enabled: true }]);
+		const { host } = await boot(() => null);
+		expect(host.find(id).state).toBe("active");
+		expect(host.states()).toBeUndefined();
+		host.setDevicePaused(id, true);
+		expect(host.states()).toBeUndefined();
+		host.stop();
+		const next = (await boot(() => null)).host;
+		const other = next.install(cfg("example.sibling", null));
+		await next.enable(other);
+		expect(next.states()).toEqual({ [other]: true });
+		next.setDevicePaused(id, false); await flush();
+		expect(next.find(id).state).toBe("active");
+		expect(next.states()).toEqual({ [other]: true });
+		next.applyStates({ [id]: false });
+		expect(next.find(id).enabled).toBe(false);
+	});
+
 	test("pause tears down only this runtime, survives restart/server switch and never changes the shared list or switch", async () => {
 		let server = "a", edits = 0, revocations = 0;
 		const { host, adapter } = await boot(() => null, () => server);
