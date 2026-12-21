@@ -3,6 +3,7 @@ import { compareVersions as compareReleaseVersions, parseVersion } from "@shared
 import { uid } from "../format";
 import { LocalizedError, t } from "../i18n";
 import { sha256Bytes } from "./fingerprint";
+import { isLocalUrl } from "./local-address";
 import { MAX_PACKAGE_BYTES, parsePackage, type ExtensionPackage } from "./schema";
 
 export const DEFAULT_MARKETPLACE_URL = "https://raw.githubusercontent.com/dohwi/pipaya-marketplace/main/index.json";
@@ -162,6 +163,51 @@ export async function fetchCatalog(url: string, signal?: AbortSignal, manual = f
   return parseCatalog(JSON.parse(new TextDecoder().decode(buf)));
 }
 
+export const MAX_CUSTOM_CATALOG_URL = 2048;
+
+/** Check the literal host. DNS resolution is browser-managed; never follow redirects or fetch catalog-provided resources. */
+function publicHttpsUrl(value: string): URL | undefined {
+  if (value.length > MAX_CUSTOM_CATALOG_URL || !/^https:\/\/[^/?#@\\\s]+(?:\/[^?#\\\s]*)?$/i.test(value)) return;
+  if ([...value].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) return;
+  const url = safeUrl(value);
+  if (url?.protocol === "https:" && !url.username && !url.password && !isLocalUrl(url)) return url;
+}
+
+/** A separate, display-only projection: no package locators or companion/replacement actions cross this boundary. */
+export type CustomCatalog = {
+  origin: string;
+  name: string;
+  description?: string;
+  entries: Pick<MarketEntry, "id" | "kind" | "name" | "version" | "description" | "descriptions" | "homepage">[];
+};
+
+export async function fetchCustomCatalog(input: string, signal: AbortSignal): Promise<CustomCatalog> {
+  const url = publicHttpsUrl(input.trim());
+  if (!url) throw new LocalizedError(t("인증 정보, 쿼리, 프래그먼트가 없는 공개 HTTPS 주소를 입력해 주세요."));
+  let res: Response;
+  try {
+    res = await fetch(url.href, { signal, mode: "cors", cache: "no-store", redirect: "error", credentials: "omit", referrerPolicy: "no-referrer" });
+  } catch {
+    throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  }
+  if (res.redirected || (res.url && res.url !== url.href)) throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  let buf: ArrayBuffer;
+  try { buf = await readLimited(res, MAX_CATALOG_BYTES); } catch (cause) {
+    if (cause instanceof LocalizedError) throw cause;
+    throw new LocalizedError(t("카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요."));
+  }
+  let raw: unknown;
+  try { raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf)); } catch {
+    throw new LocalizedError(t("마켓플레이스 형식이 올바르지 않습니다."));
+  }
+  const { name, description, extensions } = parseCatalog(raw);
+  const entries = extensions.map(({ id, kind, name, version, description, descriptions, homepage }) => ({
+    id, kind, name, version, description, descriptions,
+    homepage: homepage ? publicHttpsUrl(homepage)?.href : undefined,
+  }));
+  return { origin: url.origin, name, description, entries };
+}
+
 /** Download a client extension, check its hash when the catalog gives one, and validate it as a package. */
 export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Promise<ExtensionPackage> {
   if (entry.kind !== "client" || entry.source.type !== "url") throw new LocalizedError(t("이 확장은 앱에서 설치할 수 없습니다."));
@@ -219,7 +265,7 @@ export function entryPageUrl(entry: MarketEntry): string | undefined {
 }
 
 /** The description in the user's language: exact tag, then base language, then the default `description`. */
-export function localizedDescription(entry: MarketEntry, lang: string): string {
+export function localizedDescription(entry: Pick<MarketEntry, "description" | "descriptions">, lang: string): string {
   const d = entry.descriptions;
   const l = lang.toLowerCase();
   if (d) for (const k of [l, l.split("-")[0]!]) { const hit = Object.entries(d).find(([tag]) => tag.toLowerCase() === k); if (hit) return hit[1]; }

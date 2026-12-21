@@ -147,7 +147,7 @@
 	$effect(() => { void srvApi; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
 	/** The catalog, read quietly in the background so updates can be offered without opening the marketplace. */
 	const catalog = $derived(extensionUpdates.catalog);
-	$effect(() => { void extensionUpdates.loadCatalog().catch(() => { /* offline: no update hints */ }); });
+	$effect(() => { if (extensionUpdates.autoCheck) void extensionUpdates.loadCatalog().catch(() => { /* offline: no update hints */ }); });
 	/** Newer catalog entry of an installed extension of this tab, by id. */
 	const newerEntry = (id: string, kind: "client" | "server", have?: string): MarketEntry | undefined => {
 		const e = catalog?.extensions.find((x) => x.id === id && x.kind === kind);

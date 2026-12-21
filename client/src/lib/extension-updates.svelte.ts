@@ -1,6 +1,9 @@
 import type { Api } from "./api";
 import { hasMarketUpdate, previewKey, selectCatalog, type MarketEntry, fetchCatalog, DEFAULT_MARKETPLACE_URL, type MarketCatalog } from "./extensions/marketplace";
 
+import { read, write } from "./persist";
+
+export const OFFICIAL_MARKET_AUTO_CHECK_KEY = "pipaya.extensions.official-market-auto-check";
 const PREVIEW_KEY = "pipaya.marketplace.previews";
 function readOptIns(): Set<string> {
 	try {
@@ -16,7 +19,33 @@ const RECHECK_MS = 30 * 60 * 1000;
  * Which installed extensions have a newer marketplace version. Read quietly in the background so the sidebar and the
  * settings window can point at "서버 확장" / "확장" without the extension pane being open.
  */
-class ExtensionUpdates {
+export class ExtensionUpdates {
+	private auto = $state(read<boolean>(OFFICIAL_MARKET_AUTO_CHECK_KEY, true) !== false);
+	private controller?: AbortController;
+
+	get autoCheck(): boolean { return this.auto; }
+
+	setAutoCheck = (enabled: boolean): void => {
+		write(OFFICIAL_MARKET_AUTO_CHECK_KEY, enabled);
+		this.applyAutoCheck(enabled);
+	};
+
+	applyStoredAutoCheck(): void {
+		this.applyAutoCheck(read<boolean>(OFFICIAL_MARKET_AUTO_CHECK_KEY, true) !== false);
+	}
+
+	private applyAutoCheck(enabled: boolean): void {
+		if (this.auto === enabled) return;
+		this.auto = enabled;
+		this.serverRead++;
+		if (enabled) return;
+		this.controller?.abort();
+		this.controller = undefined;
+		this.request = undefined;
+		this.raw = null;
+		this.checkedAt = 0;
+	}
+
 	private raw = $state.raw<MarketCatalog | null>(null);
 	private opted = $state.raw(readOptIns());
 	catalog = $derived(this.raw && selectCatalog(this.raw, this.opted));
@@ -26,6 +55,7 @@ class ExtensionUpdates {
 	constructor() {
 		// Other windows on this device share the choice, not a server-side setting.
 		if (typeof window !== "undefined") window.addEventListener("storage", event => {
+			if (event.key === OFFICIAL_MARKET_AUTO_CHECK_KEY || event.key === null) this.applyStoredAutoCheck();
 			if (event.key === PREVIEW_KEY || event.key === null) this.opted = readOptIns();
 		});
 	}
@@ -45,7 +75,9 @@ class ExtensionUpdates {
 	/** Share background reads. A manual refresh supersedes even a still-running CDN request. */
 	loadCatalog(manual = false): Promise<void> {
 		if (!manual && this.request) return this.request;
-		const request: Promise<void> = fetchCatalog(DEFAULT_MARKETPLACE_URL, undefined, manual).then(catalog => {
+		this.controller?.abort();
+		const controller = this.controller = new AbortController();
+		const request: Promise<void> = fetchCatalog(DEFAULT_MARKETPLACE_URL, controller.signal, manual).then(catalog => {
 			if (request !== this.request) return this.request;
 			this.raw = catalog;
 			this.checkedAt = Date.now();
@@ -53,7 +85,7 @@ class ExtensionUpdates {
 			if (request !== this.request) return this.request;
 			throw error;
 		}).finally(() => {
-			if (request === this.request) this.request = undefined;
+			if (request === this.request) { this.request = undefined; this.controller = undefined; }
 		});
 		this.request = request;
 		return request;
@@ -104,6 +136,7 @@ class ExtensionUpdates {
 
 	/** Reads every saved server's extensions each time (`apis`: server id to its connection); the catalog at most every 30 minutes. */
 	async refresh(apis: Record<string, Api | null | undefined>, force = false): Promise<void> {
+		if (!this.autoCheck) return;
 		const read = ++this.serverRead;
 		const next: Record<string, { name: string; version?: string }[]> = {};
 		await Promise.all(Object.entries(apis).map(async ([id, api]) => {

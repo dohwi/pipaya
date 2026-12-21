@@ -173,6 +173,13 @@ describe("fetchPackage", () => {
     serve(body);
     await expect(fetchPackage(entry({ source: { type: "url", url: "https://example.com/demo.json", sha256: "0".repeat(64) } }))).rejects.toThrow();
   });
+  test("a malformed catalog hash refuses installation without contacting the package host", async () => {
+    const { extensions } = parseCatalog({ name: "Catalog", extensions: [entry({ source: { type: "url", url: "https://example.com/demo.json", sha256: "broken" } })] });
+    const fetched: string[] = [];
+    globalThis.fetch = (async (url: RequestInfo | URL) => { fetched.push(String(url)); return new Response(body); }) as typeof fetch;
+    await expect(fetchPackage(extensions[0]!)).rejects.toThrow();
+    expect(fetched).toEqual([]);
+  });
   test("refuses a package whose id differs from the catalog", async () => {
     serve(body);
     await expect(fetchPackage(entry({ id: "other" }))).rejects.toThrow();
