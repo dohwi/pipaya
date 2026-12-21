@@ -142,12 +142,6 @@ export const ActivityInfo = Type.Object({
 	),
 });
 
-export const SessionDetail = Type.Object({
-	...sessionFields, status: SessionStatus, usage: Usage,
-	context: Type.Optional(ContextUsage),
-	compaction: Type.Optional(Type.Object({ supported: Type.Boolean(), autoEnabled: Type.Boolean() })),
-});
-
 export const SessionContext = Type.Object({
 	cwd: Type.String(),
 	state: Type.Union([Type.Literal("preview"), Type.Literal("applied")]),
@@ -446,6 +440,13 @@ export const QuestionRequest = Type.Object({
 	requestedAt: Type.Integer(),
 });
 export const QuestionList = Type.Object({ questions: Type.Array(QuestionRequest) });
+export const SessionDetail = Type.Object({
+	...sessionFields, status: SessionStatus, usage: Usage,
+	chat: Type.Optional(Type.Object({ questions: Type.Array(QuestionRequest), hasEntries: Type.Boolean(), hasCheckpoints: Type.Boolean() })),
+	context: Type.Optional(ContextUsage),
+	compaction: Type.Optional(Type.Object({ supported: Type.Boolean(), autoEnabled: Type.Boolean() })),
+});
+
 export const QuestionAnswerBody = Type.Object({
 	answer: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()], { description: "For a single question. A multiple-choice answer holds its picks one per line. null: the user leaves it to the agent" })),
 	answers: Type.Optional(Type.Array(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()]), { description: "For several questions: one per item, in order (null: left to the agent)" })),
@@ -582,11 +583,12 @@ export const StreamQuery = Type.Object({
 	probe: Type.Optional(Type.String({ description: "With ping=1 on /events, set to '1' to request stream_id and enable POST /events/probe" })),
 });
 export const HistoryQuery = Type.Object({
+	view: Type.Optional(Type.Literal("activity", { description: "Return the cursor and live activity instead of historical events" })),
 	sessionId: Type.Optional(Type.String()),
 	after: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, default: 200 })),
 });
-export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer() });
+export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer(), activity: Type.Optional(ActivityInfo) });
 
 const Message = Type.Unknown({ description: "pi-agent-core AgentMessage" });
 const ToolRef = { toolCallId: Type.String(), toolName: Type.String() };

@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import type { QuestionManager } from "./questions.ts";
 import { HttpError, parse } from "./errors.ts";
-import type { EventBus, PipayaEvent } from "./events.ts";
+import { sharedEventEncoder, type EventBus, type PipayaEvent } from "./events.ts";
 import { MAX_IMAGES } from "./schemas.ts";
 import type { SessionManager } from "./sessions.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "./version.ts";
@@ -69,16 +69,7 @@ export async function registerWebSocket(
 	const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
 	const maxBuffered = opts.maxBuffered ?? MAX_BUFFERED;
 	const maxReplayBuffer = opts.maxReplayBuffer ?? MAX_REPLAY_BUFFER;
-	// Reuse serialized JSON payloads when broadcasting one live event across multiple connected sockets.
-	const serializedEvents = new WeakMap<PipayaEvent, string>();
-	const serializeEvent = (e: PipayaEvent): string => {
-		let raw = serializedEvents.get(e);
-		if (raw === undefined) {
-			raw = JSON.stringify({ type: "event", event: e });
-			serializedEvents.set(e, raw);
-		}
-		return raw;
-	};
+	const serializeEvent = sharedEventEncoder(event => JSON.stringify({ type: "event", event }));
 	await server.register(websocket, { options: { maxPayload: 25 * 1024 * 1024 } });
 
 	server.get("/ws", { websocket: true }, (socket, req) => {

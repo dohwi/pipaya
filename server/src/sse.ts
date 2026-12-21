@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import type { EventBus, PipayaEvent } from "./events.ts";
+import { sharedEventEncoder, type EventBus, type PipayaEvent } from "./events.ts";
 import type { CorsPolicy } from "./security.ts";
 
 const HEARTBEAT_MS = 15_000;
@@ -27,6 +27,9 @@ export class StreamProbes {
 
 export const encodeSse = (e: PipayaEvent): string =>
 	`${e.id ? `id: ${e.id}\n` : ""}event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`;
+
+// History rows belong to just one replay. Only live broadcasts share a frame.
+const encodeLive = sharedEventEncoder(encodeSse);
 
 /**
  * Stream events as Server-Sent Events.
@@ -96,7 +99,7 @@ export function streamEvents(
 			lastSent = e.id;
 		}
 		const before = res.writableLength;
-		res.write(encodeSse(e));
+		res.write(encodeLive(e));
 		// Allow a single large event written into an empty socket to drain; cut off once more piles onto an un-drained queue.
 		if (before > 0 && res.writableLength > limit) close(true);
 	};

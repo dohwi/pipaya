@@ -306,9 +306,11 @@
 		const sid = workspaceSessionId;
 		const dir = targetDir;
 		const online = app.net === "online";
+		const visible = app.filesOpen && !app.graphOpen;
 		untrack(() => {
 			workspaceViewer.bind(api, sid, dir, (id) => app.chatOf(id), {
 				initialRepo: dir ? app.link?.repos[dir] ?? null : null,
+				refreshRepo: path => app.link?.refreshRepos([path]),
 				getSessionDir: (id) => {
 					const found = app.session(id);
 					return found ? workDir(found) : null;
@@ -330,9 +332,7 @@
 					}
 				},
 			});
-			if (api && online && sid) {
-				void workspaceViewer.refreshTree({ preserveOpenDirs: true });
-			}
+			void workspaceViewer.followTree(visible, online);
 		});
 	});
 

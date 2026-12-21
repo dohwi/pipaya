@@ -316,6 +316,14 @@ export class SessionStore {
 		return row ? toRecord(row) : undefined;
 	}
 
+	/** Indexed existence probes: a chat with no display records need not request two empty lists. */
+	chatExtras(id: string) {
+		const row = this.db.query(`SELECT
+			EXISTS(SELECT 1 FROM extension_entries WHERE session_id = $id) AS entries,
+			EXISTS(SELECT 1 FROM file_checkpoints WHERE session_id = $id) AS checkpoints`).get({ id }) as { entries: number; checkpoints: number };
+		return { hasEntries: !!row.entries, hasCheckpoints: !!row.checkpoints };
+	}
+
 	/** `closed`: true = only closed, false = only active, undefined = both. */
 	list(opts: { limit: number; before?: number; beforeId?: string; closed?: boolean }): SessionRecord[] {
 		const rows = this.db

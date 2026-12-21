@@ -595,9 +595,8 @@ export class Api {
 	importFromStable = (body: StableSeedImportOptions = {}) =>
 		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
 
-	/** Newest persisted event id; used as the starting cursor so we do not replay all history. */
-	latestEventId = () =>
-		this.req<{ latestId: number }>("GET", "/events/history?after=0&limit=1").then((r) => r.latestId);
+	/** Older servers ignore the view: bound their history response and read activity separately. */
+	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
 
 	tools = (signal?: AbortSignal) => this.req<{ tools: ToolInfo[]; defaults: string[] }>("GET", "/tools", undefined, signal);
 	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models);
@@ -893,7 +892,7 @@ export class Api {
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
-	getSession = (id: string) => this.req<SessionDetail>("GET", `/sessions/${id}`);
+	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
 		this.req<SessionContext>(
 			"GET",

@@ -1020,9 +1020,13 @@ export class SessionManager {
 	}
 
 	status(id: string): SessionStatus {
-		const record = this.get(id);
+		return this.statusFor(this.get(id), this.questions?.list(id).length ?? 0);
+	}
+
+	/** The detail route already has both the session and its question snapshot. */
+	statusFor(record: SessionRecord, pendingQuestions: number): SessionStatus {
+		const { id } = record;
 		const live = this.live.get(id);
-		const pendingQuestions = this.questions?.list(id).length ?? 0;
 		const followUpSuggestions =
 			!live?.running && !live?.compacting && pendingQuestions === 0
 				? this.suggester.get(id, this.store.nextSeq(id) - 1)

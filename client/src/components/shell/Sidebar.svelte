@@ -42,10 +42,10 @@
 	import { DragMarks } from "../../lib/drag-marks.svelte";
 	import { dirPaneCount, isScheduledDir, orderWithHomes, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
-	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, shortName, targetId, type RowActions } from "../../lib/sidebar-model";
+	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
-	import { indexFolderLabels } from "../../lib/sidebar-labels";
+	import { indexFolderLabels, indexProjectLabels } from "../../lib/sidebar-labels";
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
@@ -105,10 +105,11 @@
 			const dirs = flattenBlocks(blocks);
 			const paths = dirs.map(d => d.path);
 			const repos = link?.repos ?? {};
+			const projectLabels = indexProjectLabels(blocks, app.sidebar.projects[server.id] ?? [], ws?.home, root => app.sidebar.projectName(server.id, root));
 			const folderLabels = indexFolderLabels(blocks, repos, ws?.home, path => app.sidebar.dirName(server.id, path));
 			const scheduled = app.scheduledDirByServer[server.id] ?? null;
 			const total = dirs.reduce((sum, x) => sum + dirPaneCount(x), 0) + (scheduled ? dirPaneCount(scheduled) : 0);
-			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos, root: ws?.root, total, dirs, paths, folderLabels, scheduled, blocks };
+			return { server, local: server.local, current, state, loaded: Boolean(link?.listed || link?.cached), stale: Boolean(link?.cached), home: ws?.home, platform: link?.terminalSupport?.platform, repos, root: ws?.root, total, dirs, paths, folderLabels, projectLabels, scheduled, blocks };
 		});
 		// A server that is up rises above the ones still being checked, and both above the unreachable (shown only; the saved order is untouched).
 		return orderServers(list);
@@ -607,7 +608,7 @@
 		const inProject = !!proj;
 		const manualProj = proj && isManualRoot(proj.root) ? proj : null;
 		const manualId = manualProj ? manualProj.root.slice("manual:".length) : null;
-		const manualEntry = manualId ? app.sidebar.overrides(n.server.id).projects?.find((p) => p.id === manualId) : undefined;
+		const manualEntry = manualProj ? n.projectLabels.get(manualProj.root)?.manual : undefined;
 		const manualHome =
 			manualProj && manualEntry
 				? projectHomeDir({
@@ -649,8 +650,7 @@
 		return b?.kind === "project" ? b : null;
 	};
 	/** A project's label: the name the user gave it, else the repository folder's short name. */
-	const projectName = (n: Node, root: string) =>
-		isManualRoot(root) ? (app.sidebar.overrides(n.server.id).projects?.find((p) => `manual:${p.id}` === root)?.name ?? "") : (app.sidebar.projectName(n.server.id, root) ?? shortName(root, n.home));
+	const projectName = (n: Node, root: string) => n.projectLabels.get(root)?.name ?? "";
 	/**
 	 * "프로젝트로 묶기…": pick a project (or another folder, which starts a new project with this one) to list folder `path`
 	 * under. A picker rather than dragging, so it works the same on touch.
@@ -665,7 +665,7 @@
 		if (own) visibleRoots.add(own.root);
 		const stored = cleanManualProjects(app.sidebar.overrides(sid).projects ?? []);
 		const hiddenProjects = stored.filter((m) => !visibleRoots.has(manualRoot(m.id)) && !m.dirs.includes(path));
-		const folders = n.dirs.filter((d) => d.path !== path && !projectOf(n, d.path));
+		const folders = n.blocks.flatMap(b => b.kind === "dir" && b.dir.path !== path ? [b.dir] : []);
 		app.palette = {
 			title: t("'{name}'를 묶을 곳", { name: shortLabel(n, path) }),
 			empty: msg("묶을 다른 폴더가 없습니다"),
@@ -744,7 +744,6 @@
 		projectRename,
 		commitProjectRename,
 		projectMenuAt,
-		projectName,
 		get menuId() {
 			return menuId;
 		},

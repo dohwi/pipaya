@@ -593,6 +593,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		updater,
 		sessions,
 		bus,
+		unread,
 		extensions,
 		configuration,
 		registry,
