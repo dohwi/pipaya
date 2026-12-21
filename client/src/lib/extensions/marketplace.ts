@@ -1,5 +1,6 @@
 import { CATALOG_ID_MAX, isCatalogId } from "@shared/catalog-id";
 import { compareVersions as compareReleaseVersions } from "@shared/version";
+import { uid } from "../format";
 import { LocalizedError, t } from "../i18n";
 import { RELEASE_TAG } from "../release-channel";
 import { sha256Bytes } from "./fingerprint";
@@ -129,9 +130,12 @@ async function readLimited(res: Response, limit: number): Promise<ArrayBuffer> {
   return out.buffer as ArrayBuffer;
 }
 
-export async function fetchCatalog(url: string, signal?: AbortSignal): Promise<MarketCatalog> {
-  if (!safeUrl(url)) throw new LocalizedError(t("https 주소만 사용할 수 있습니다."));
-  const res = await fetch(url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
+/** Only explicit refreshes need a new CDN cache key. */
+export async function fetchCatalog(url: string, signal?: AbortSignal, manual = false): Promise<MarketCatalog> {
+  const target = safeUrl(url);
+  if (!target) throw new LocalizedError(t("https 주소만 사용할 수 있습니다."));
+  if (manual) target.searchParams.set("refresh", uid());
+  const res = await fetch(manual ? target.href : url, { signal, cache: "no-cache", credentials: "omit", referrerPolicy: "no-referrer" });
   const buf = await readLimited(res, MAX_CATALOG_BYTES);
   return parseCatalog(JSON.parse(new TextDecoder().decode(buf)));
 }
@@ -147,6 +151,11 @@ export async function fetchPackage(entry: MarketEntry, signal?: AbortSignal): Pr
   if (pkg.manifest.id !== entry.id) throw new LocalizedError(t("패키지 ID가 카탈로그와 다릅니다. 설치하지 않았습니다."));
   if (pkg.manifest.version !== entry.version) throw new LocalizedError(t("패키지 버전이 카탈로그와 다릅니다. 설치하지 않았습니다."));
   return pkg;
+}
+
+/** Both the installed list and the marketplace must offer the same upgrades. */
+export function hasMarketUpdate(entry: MarketEntry, installed?: string): boolean {
+  return !!installed && (entry.kind === "client" || entry.source.type === "git") && compareVersions(entry.version, installed) > 0;
 }
 
 /** A stable release supersedes canaries of the same version. Keep core-only comparison for other version formats. */

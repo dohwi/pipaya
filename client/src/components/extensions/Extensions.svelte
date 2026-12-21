@@ -21,7 +21,7 @@
 	import { formKeys } from "../../lib/extensions/settings-store";
 	import Marketplace from "./Marketplace.svelte";
 	import { fetchCompanion } from "../../lib/extensions/marketplace";
-	import { compareVersions, fetchCatalog, fetchPackage, DEFAULT_MARKETPLACE_URL, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { hasMarketUpdate, fetchCatalog, fetchPackage, DEFAULT_MARKETPLACE_URL, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import ImportDialogs from "./ImportDialogs.svelte";
 	import InstalledDetail from "./InstalledDetail.svelte";
@@ -149,16 +149,16 @@
 	let catalog = $state<MarketCatalog | null>(null);
 	$effect(() => {
 		const ctrl = new AbortController();
-		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog = c; }).catch(() => { /* offline: no update hints */ });
+		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog ??= c; }).catch(() => { /* offline: no update hints */ });
 		return () => ctrl.abort();
 	});
 	/** Newer catalog entry of an installed extension of this tab, by id. */
 	const newerEntry = (id: string, kind: "client" | "server", have?: string): MarketEntry | undefined => {
 		const e = catalog?.extensions.find((x) => x.id === id && x.kind === kind);
-		return e && have && compareVersions(e.version, have) > 0 ? e : undefined;
+		return e && hasMarketUpdate(e, have) ? e : undefined;
 	};
 	const clientUpdate = (entry: Installed) => newerEntry(entry.package.manifest.id, "client", entry.package.manifest.version);
-	const serverUpdate = (ext: ServerExt) => { const e = newerEntry(ext.name, "server", ext.version); return e?.source.type === "git" ? e : undefined; };
+	const serverUpdate = (ext: ServerExt) => newerEntry(ext.name, "server", ext.version);
 	let updating = $state<Record<string, boolean>>({});
 	/** Client: download, then the usual preview (permissions) before replacing. Server: reinstall at the catalog's commit. */
 	function update(entry: MarketEntry) {
@@ -641,7 +641,7 @@
 </div>
 
 {#if market}
-	<Marketplace api={srvApi} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
+	<Marketplace bind:catalog api={srvApi} onservers={(entries) => (serverSide = entries)} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
 {/if}
 
 <ImportDialogs {preview} result={tasks.result} {replacement} {willResume} {filename} {serverName} busy={tasks.busy} oncancel={cancelPreview} onimport={importPackage} onclose={closeResult} onshow={showInstalled} />

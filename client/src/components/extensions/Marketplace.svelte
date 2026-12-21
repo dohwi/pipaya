@@ -1,4 +1,6 @@
 <script lang="ts">
+	import type { ServerExt } from "../../lib/server-extension";
+	import IconButton from "../ui/IconButton.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import { errorText, type Api } from "../../lib/api";
 	import SearchField from "../ui/SearchField.svelte";
@@ -13,7 +15,7 @@
 	import PairInstallConfirm from "./PairInstallConfirm.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import { DEFAULT_MARKETPLACE_URL, compareVersions, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { DEFAULT_MARKETPLACE_URL, hasMarketUpdate, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
 	import type { ExtensionPackage } from "../../lib/extensions/schema";
 	import type { ExtensionSource } from "../../lib/extensions/source";
 	import { app } from "../../lib/store.svelte";
@@ -25,15 +27,18 @@
 		void openExternal(url);
 	}
 
-	let { api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
+	let { catalog = $bindable(), onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { catalog: MarketCatalog | null; onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
 
-	let catalog = $state<MarketCatalog | null>(null);
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
-	let serverHave = $state<Record<string, true>>({});
+	let serverHave = $state.raw(new Map<string, ServerExt>());
+	let serverError = $state("");
+	let readingServer = $state(false);
+	const busy = $derived(!!working || loading || readingServer);
+	const serverReady = $derived(!!api && !serverError);
 	let ctrl: AbortController | null = null;
 
 	/** Whether a client extension is installed on the listed server */
@@ -55,19 +60,19 @@
 		return () => { live = false; };
 	});
 
-	async function load() {
+	async function load(manual = false) {
 		ctrl?.abort();
-		ctrl = new AbortController();
+		const request = ctrl = new AbortController();
 		loading = true;
 		error = "";
 		try {
-			catalog = await fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal);
+			const next = await fetchCatalog(DEFAULT_MARKETPLACE_URL, request.signal, manual);
+			if (!request.signal.aborted) catalog = next;
 		} catch (cause) {
-			if ((cause as Error)?.name === "AbortError") return;
-			catalog = null;
+			if (request.signal.aborted) return;
 			error = errorText(cause);
 		} finally {
-			loading = false;
+			if (ctrl === request) loading = false;
 		}
 	}
 
@@ -78,7 +83,7 @@
 
 	function startClient(entry: MarketEntry) {
 		const s = serverOf(entry);
-		if (s && !serverHave[s.id] && api) askingServer = entry.id;
+		if (s && !serverHave.has(s.id) && serverReady) askingServer = entry.id;
 		else void pick(entry);
 	}
 
@@ -116,8 +121,26 @@
 	}
 
 	async function refreshServer() {
-		if (!api) { serverHave = {}; return; }
-		try { serverHave = Object.fromEntries((await api.serverExtensions()).extensions.map((e) => [e.name, true as const])); } catch { /* unreachable: nothing marked as installed */ }
+		const target = api;
+		serverError = "";
+		readingServer = !!target;
+		if (!target) return;
+		try {
+			const { extensions } = await target.serverExtensions();
+			if (target !== api) return;
+			serverHave = new Map(extensions.map((e) => [e.name, e]));
+			onservers(extensions);
+		} catch (cause) {
+			if (target === api) serverError = errorText(cause);
+		} finally {
+			if (target === api) readingServer = false;
+		}
+	}
+
+	function refresh() {
+		if (busy) return;
+		void load(true);
+		void refreshServer();
 	}
 
 	/** The server entry that asked "install the client one too?" (only when its client half is not installed yet). */
@@ -127,11 +150,6 @@
 	/** The other half of a pair, whichever side this entry is. */
 	const pairOf = (entry: MarketEntry) => (entry.kind === "server" ? companionOf(entry) : serverOf(entry));
 	const confirming = $derived(catalog?.extensions.find((e) => e.id === (asking || askingServer)));
-
-	async function installClient(c: MarketEntry) {
-		error = "";
-		try { onpick(await fetchPackage(c), c); } catch (cause) { error = errorText(cause); }
-	}
 
 	function startServer(entry: MarketEntry) {
 		const c = companionOf(entry);
@@ -180,11 +198,12 @@
 		}
 	}
 
-	$effect(() => { void load(); return () => ctrl?.abort(); });
-	$effect(() => { void api; void refreshServer(); });
+	$effect(() => { if (!catalog) void load(); return () => ctrl?.abort(); });
+	$effect(() => { serverHave = new Map(); void refreshServer(); });
 </script>
 
 <Modal {onclose} title={t("마켓플레이스")} width="3xl" maxHeight="var(--dvh)" layer={3} portal safeArea>
+	{#snippet headerActions()}<IconButton icon="retry" label={t("새로고침")} tip onclick={refresh} disabled={busy} />{/snippet}
 	<DialogBody gap>
 		<div class="hints">
 			<p class="hint">{catalog?.description || t("공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.")}</p>
@@ -192,16 +211,17 @@
 		</div>
 		<SearchField label={t("확장 검색")} bind:value={query} />
 		{#if error}<Notice tone="danger" animated role="alert">{error}</Notice>{/if}
-		{#if loading && !catalog}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
+		{#if serverError}<Notice tone="danger" animated role="alert">{serverError}</Notice>{/if}
+		{#if loading}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 		<ul class="list">
 			{#each shown as entry (entry.id)}
-				{@const have = installed(entry.id)}
+				{@const have = entry.kind === "server" ? serverHave.get(entry.id) : installed(entry.id)}
 				{@const repo = repoLoc(entry)?.repo}
 				{@const star = repo ? stars[repo] : undefined}
 				{@const page = entryPageUrl(entry)}
 				{@const onGithub = !!page?.startsWith("https://github.com/")}
 				{@const desc = localizedDescription(entry, getLang())}
-				{@const newer = have ? compareVersions(entry.version, have.version) > 0 : false}
+				{@const newer = hasMarketUpdate(entry, have?.version)}
 				<li class="item">
 					<div class="top">
 						<ItemIcon serverId={serverId ?? app.serverId} kind={entry.kind} id={entry.id} catalogIcon={marketIconUrl(entry)} large />
@@ -210,8 +230,8 @@
 							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 						{/if}
 						{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
-						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have || (entry.kind === "server" && serverHave[entry.id])}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
-						{#if newer && have}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
+						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
+						{#if newer && have?.version}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
@@ -226,48 +246,52 @@
 							<div class="acts">
 								<!-- a retired extension is not offered to new users; one already installed keeps its update -->
 								{#if (!have && !entry.deprecated) || newer}
-									<Button variant={newer ? "update" : "primary"} size="sm" disabled={!!working} onclick={() => startClient(entry)}>
+									<Button variant={newer ? "update" : "primary"} size="sm" disabled={busy} onclick={() => startClient(entry)}>
 										{working === entry.id ? t("받는 중…") : newer ? t("업데이트") : t("설치")}
 									</Button>
 								{/if}
-								{#if have}<Button size="sm" variant="danger" disabled={!!working} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>{/if}
+								{#if have}<Button size="sm" variant="danger" disabled={busy} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>{/if}
 							</div>
 						{:else}
-							{@const sHave = !!serverHave[entry.id]}
 							<div class="acts">
-								{#if !sHave}
-									<Button variant="primary" size="sm" disabled={!!working || entry.source.type !== "git"} onclick={() => startServer(entry)}>
+								{#if !have}
+									<Button variant="primary" size="sm" disabled={busy || !serverReady || entry.source.type !== "git"} onclick={() => startServer(entry)}>
 										{working === entry.id ? t("설치하는 중…") : t("설치")}
 									</Button>
 								{:else}
-									<Button size="sm" variant="danger" disabled={!!working} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>
+									{#if newer}
+										<Button variant="update" size="sm" disabled={busy || !serverReady} onclick={() => installServer(entry, false)}>
+											{working === entry.id ? t("업데이트하는 중…") : t("업데이트")}
+										</Button>
+									{/if}
+									<Button size="sm" variant="danger" disabled={busy || !serverReady} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>
 								{/if}
 							</div>
 						{/if}
 					</div>
-					{#if entry.deprecated && entry.replacedBy && (have || serverHave[entry.id])}
+					{#if entry.deprecated && entry.replacedBy && have}
 						{@const next = catalog?.extensions.find((e) => e.id === entry.replacedBy)}
-						{#if next && !installed(next.id) && !serverHave[next.id]}
+						{#if next && !installed(next.id) && !serverHave.has(next.id)}
 							<Notice tone="warn" size="sm" role="status">
 								{t("‘{name}’ 확장으로 바꾸세요", { name: next.name })}
-								{#snippet action()}<button type="button" disabled={!!working} onclick={() => (next.kind === "client" ? startClient(next) : startServer(next))}>{t("설치")}</button>{/snippet}
+								{#snippet action()}<button type="button" disabled={busy || (next.kind === "server" && !serverReady)} onclick={() => (next.kind === "client" ? startClient(next) : startServer(next))}>{t("설치")}</button>{/snippet}
 							</Notice>
 						{/if}
 					{/if}
 					{#if entry.kind === "client" && have && askingServer !== entry.id}
 						{@const s = serverOf(entry)}
-						{#if s && !serverHave[s.id] && api}
+						{#if s && !serverHave.has(s.id) && serverReady}
 							<Notice tone="warn" size="sm" role="status">
 								{t("‘{name}’ 확장 필요", { name: s.name })}
-								{#snippet action()}<button type="button" disabled={!!working} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
+								{#snippet action()}<button type="button" disabled={busy} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
 							</Notice>
 						{/if}
 					{/if}
-					{#if entry.kind === "server" && serverHave[entry.id] && entry.companion && !installed(entry.companion) && asking !== entry.id}
+					{#if entry.kind === "server" && have && entry.companion && !installed(entry.companion) && asking !== entry.id}
 						{@const c = companionOf(entry)}
 						<Notice tone="warn" size="sm" role="status">
 							{t("‘{name}’ 확장 필요", { name: c?.name ?? entry.companion })}
-							{#snippet action()}{#if c}<button type="button" disabled={!!working} onclick={() => installClient(c)}>{t("설치")}</button>{/if}{/snippet}
+							{#snippet action()}{#if c}<button type="button" disabled={busy} onclick={() => pick(c)}>{t("설치")}</button>{/if}{/snippet}
 						</Notice>
 					{/if}
 				</li>
