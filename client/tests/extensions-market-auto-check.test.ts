@@ -132,3 +132,27 @@ test("manual catalog refresh still honors the device preview opt-in with automat
 	expect(urls.length).toBe(1);
 	expect(urls[0]).toStartWith(`${DEFAULT_MARKETPLACE_URL}?refresh=`);
 });
+
+
+test("turning off background checks keeps the visible official catalog until the last viewer leaves", async () => {
+	installStorage();
+	const current = new updates.ExtensionUpdates();
+	const leave = current.viewCatalog();
+	const second = current.viewCatalog();
+	let finish!: (res: Response) => void;
+	let calls = 0;
+	globalThis.fetch = (async () => { calls++; return new Promise<Response>(resolve => { finish = resolve; }); }) as typeof fetch;
+	const pending = current.loadCatalog(true);
+	current.setAutoCheck(false);
+	finish(catalog());
+	await pending;
+	expect(current.clientName("demo")).toBe("Official Demo");
+	current.setAutoCheck(true);
+	current.setAutoCheck(false);
+	leave();
+	expect(current.clientName("demo")).toBe("Official Demo");
+	await current.refresh({}, true);
+	expect(calls).toBe(1);
+	second();
+	expect(current.clientName("demo")).toBeUndefined();
+});

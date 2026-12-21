@@ -22,6 +22,16 @@ const RECHECK_MS = 30 * 60 * 1000;
 export class ExtensionUpdates {
 	private auto = $state(read<boolean>(OFFICIAL_MARKET_AUTO_CHECK_KEY, true) !== false);
 	private controller?: AbortController;
+	private viewers = 0;
+
+	/** An open official catalog is an explicit read, not a background update check. */
+	viewCatalog(): () => void {
+		this.viewers++;
+		return () => {
+			this.viewers--;
+			if (!this.viewers && !this.autoCheck) this.clearCatalog();
+		};
+	}
 
 	get autoCheck(): boolean { return this.auto; }
 
@@ -39,6 +49,11 @@ export class ExtensionUpdates {
 		this.auto = enabled;
 		this.serverRead++;
 		if (enabled) return;
+		this.servers = {};
+		if (!this.viewers) this.clearCatalog();
+	}
+
+	private clearCatalog(): void {
 		this.controller?.abort();
 		this.controller = undefined;
 		this.request = undefined;

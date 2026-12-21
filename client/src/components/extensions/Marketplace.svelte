@@ -206,7 +206,9 @@
 
 	$effect(() => {
 		if (source !== "official") return;
+		const leave = extensionUpdates.viewCatalog();
 		untrack(() => { if (!catalog) void load(); });
+		return leave;
 	});
 	$effect(() => { if (source === "official") { serverHave = new Map(); void refreshServer(); } });
 </script>
