@@ -15,9 +15,11 @@
 	import PairInstallConfirm from "./PairInstallConfirm.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import VersionBump from "./VersionBump.svelte";
-	import { DEFAULT_MARKETPLACE_URL, hasMarketUpdate, fetchCatalog, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { hasMarketUpdate, fetchPackage, fetchStars, entryPageUrl, formatStars, localizedDescription, marketIconUrl, repoLoc, type MarketEntry } from "../../lib/extensions/marketplace";
 	import type { ExtensionPackage } from "../../lib/extensions/schema";
 	import type { ExtensionSource } from "../../lib/extensions/source";
+	import { extensionUpdates } from "../../lib/extension-updates.svelte";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
 
@@ -27,7 +29,8 @@
 		void openExternal(url);
 	}
 
-	let { catalog = $bindable(), onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { catalog: MarketCatalog | null; onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
+	const catalog = $derived(extensionUpdates.catalog);
+	let { onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
 
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
@@ -39,7 +42,6 @@
 	let readingServer = $state(false);
 	const busy = $derived(!!working || loading || readingServer);
 	const serverReady = $derived(!!api && !serverError);
-	let ctrl: AbortController | null = null;
 
 	/** Whether a client extension is installed on the listed server */
 	const installed = (id: string) => (void app.extensionStoreTick, app.clientExtensionsOf(serverId ?? app.serverId)).find((e) => e.id === id);
@@ -61,18 +63,14 @@
 	});
 
 	async function load(manual = false) {
-		ctrl?.abort();
-		const request = ctrl = new AbortController();
 		loading = true;
 		error = "";
 		try {
-			const next = await fetchCatalog(DEFAULT_MARKETPLACE_URL, request.signal, manual);
-			if (!request.signal.aborted) catalog = next;
+			await extensionUpdates.loadCatalog(manual);
 		} catch (cause) {
-			if (request.signal.aborted) return;
 			error = errorText(cause);
 		} finally {
-			if (ctrl === request) loading = false;
+			loading = false;
 		}
 	}
 
@@ -198,7 +196,7 @@
 		}
 	}
 
-	$effect(() => { if (!catalog) void load(); return () => ctrl?.abort(); });
+	$effect(() => { if (!catalog) void load(); });
 	$effect(() => { serverHave = new Map(); void refreshServer(); });
 </script>
 
@@ -235,6 +233,7 @@
 					</div>
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
+					<PreviewSwitch kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
@@ -331,6 +330,9 @@
 	.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 	.name { font-size: var(--fs-md); line-height: 20px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 	.ver { margin-left: auto; flex: none; max-width: 100%; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	/* Keep the preview choice together with its actions when a neighbouring title wraps. */
+	.item > :global(.preview) { margin-top: auto; }
+	.item:has(> :global(.preview)) > .foot { margin-top: 0; }
 	.foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }

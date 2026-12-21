@@ -19,9 +19,9 @@
 	import { serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { planPartialSave } from "../../lib/extensions/settings-save";
 	import { formKeys } from "../../lib/extensions/settings-store";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import Marketplace from "./Marketplace.svelte";
-	import { fetchCompanion } from "../../lib/extensions/marketplace";
-	import { hasMarketUpdate, fetchCatalog, fetchPackage, DEFAULT_MARKETPLACE_URL, type MarketCatalog, type MarketEntry } from "../../lib/extensions/marketplace";
+	import { fetchCompanion, hasMarketUpdate, fetchPackage, type MarketEntry } from "../../lib/extensions/marketplace";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
 	import ImportDialogs from "./ImportDialogs.svelte";
 	import InstalledDetail from "./InstalledDetail.svelte";
@@ -146,12 +146,8 @@
 	}
 	$effect(() => { void srvApi; if (listed) void app.serverExtensionFeed.reloadTick(listed); untrack(() => { void loadServerSide(); }); });
 	/** The catalog, read quietly in the background so updates can be offered without opening the marketplace. */
-	let catalog = $state<MarketCatalog | null>(null);
-	$effect(() => {
-		const ctrl = new AbortController();
-		fetchCatalog(DEFAULT_MARKETPLACE_URL, ctrl.signal).then((c) => { catalog ??= c; }).catch(() => { /* offline: no update hints */ });
-		return () => ctrl.abort();
-	});
+	const catalog = $derived(extensionUpdates.catalog);
+	$effect(() => { void extensionUpdates.loadCatalog().catch(() => { /* offline: no update hints */ }); });
 	/** Newer catalog entry of an installed extension of this tab, by id. */
 	const newerEntry = (id: string, kind: "client" | "server", have?: string): MarketEntry | undefined => {
 		const e = catalog?.extensions.find((x) => x.id === id && x.kind === kind);
@@ -245,11 +241,11 @@
 	}
 	/**
 	 * The client half: the copy the server extension carries in its own folder when it has one (same version as the
-	 * server half, works without the marketplace), else the catalog's.
+	 * server half, works offline), unless the user opted into marketplace previews for this client.
 	 */
 	async function companionPackage(id: string): Promise<ExtensionPackage> {
 		const owner = serverSide.find((e) => e.companion === id && e.clientPackage);
-		if (owner && srvApi) {
+		if (owner && srvApi && !extensionUpdates.isOpted("client", id)) {
 			const raw = await srvApi.serverExtensionClient(owner.name).catch(() => null);
 			if (raw !== null) {
 				const pkg = parsePackage(raw);
@@ -257,7 +253,8 @@
 				return pkg;
 			}
 		}
-		return fetchCompanion(id);
+		if (!catalog) await extensionUpdates.loadCatalog();
+		return fetchCompanion(id, extensionUpdates.catalog);
 	}
 	const tasks = new ExtensionTasks();
 	// the raw-JSON settings typed for each extension survive leaving this page or Settings until saved
@@ -503,6 +500,7 @@
 			/>
 		{/snippet}
 		{#snippet notices()}
+			<PreviewSwitch kind="client" {id} name={manifestName(entry.package.manifest)} disabled={!!tasks.busy[id] || !!tasks.busy.$all || !!tasks.busy.$import} />
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
 			{:else if !on && src.needsApproval(id)}<Notice tone="warn" size="sm" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
@@ -566,7 +564,7 @@
 			onremove={(keepSettings) => removeServer(openServer, keepSettings)}
 		/>
 	{:else}
-	<button type="button" class="market-btn wide" disabled={tasks.busy.$import} onclick={() => (market = true)}>
+	<button type="button" class="market-btn wide" disabled={tasks.busy.$import || tasks.busy.$all} onclick={() => (market = true)}>
 		<span class="market-ico" aria-hidden="true"><Icon name="store" /></span>
 		<span class="market-copy">
 			<span class="market-head">
@@ -616,6 +614,7 @@
 			<div class="ext-slot" animate:reflow>
 				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
+						<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={!!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all} />
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
 					{/snippet}
 					{#snippet control()}{#if upd}{@render updateButton(upd, !!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all)}{/if}{/snippet}
@@ -641,7 +640,7 @@
 </div>
 
 {#if market}
-	<Marketplace bind:catalog api={srvApi} onservers={(entries) => (serverSide = entries)} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
+	<Marketplace api={srvApi} onservers={(entries) => (serverSide = entries)} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
 {/if}
 
 <ImportDialogs {preview} result={tasks.result} {replacement} {willResume} {filename} {serverName} busy={tasks.busy} oncancel={cancelPreview} onimport={importPackage} onclose={closeResult} onshow={showInstalled} />
