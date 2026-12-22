@@ -357,11 +357,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     settings.get_by_role("tab", name="모델", exact=True).click()
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
                     # The agent CLIs share one tab between API and PI SDK.
-                    defaults_tab = row.get_by_role("tab", name="일반", exact=True)
+                    defaults_tab = row.get_by_role("tab", name="기본 모델", exact=True)
                     cli_tab = row.get_by_role("tab", name="CLI", exact=True)
                     api_tab = row.get_by_role("tab", name="API", exact=True)
                     expect(cli_tab).to_be_visible()
-                    expect(row.get_by_role("tab")).to_have_text(["일반", "API", "CLI", "PI SDK"])
+                    expect(row.get_by_role("tab")).to_have_text(["기본 모델", "API", "CLI", "PI SDK"])
                     # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
                     expect(settings.get_by_role("tablist", name="CLI 선택")).to_have_count(0)
@@ -506,8 +506,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(last).to_be_focused()
             many.get_by_role("button", name="1").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            page.get_by_role("tab", name="1. 강도").click()
+            page.get_by_role("tab", name="2. 포함 범위").click()
+            expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            page.get_by_role("button", name="2개 선택 완료").click()
             with page.expect_request(lambda r: r.method == "POST" and "/questions/" in r.url) as req:
-                page.get_by_role("button", name="2개 선택 완료").click()
+                page.get_by_role("button", name="답변 2개 보내기").click()
             assert req.value.post_data_json["answers"] == ["medium", "1\n3"]
             expect(composer()).to_be_visible()
 
@@ -539,6 +543,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.down("Enter")
             expect(queue.get_by_role("option")).to_have_count(3)
             page.keyboard.up("Enter")
+            expect(page.get_by_role("dialog", name="대기열 2")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(queue).to_be_focused()
+            page.keyboard.press("Delete")
             expect(dialog).to_have_count(0)
             expect(running_input).to_have_attribute("data-value", "queue second")
             expect(running_input).to_be_focused()
@@ -1729,7 +1737,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
-            step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
+            step("b1b. choose a queued message with arrows and preview with Enter and remove with Delete", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
             step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
             step("b0a. replacement survives an early ACK and undo does not revive deleted text", b0_edit_before_ack)

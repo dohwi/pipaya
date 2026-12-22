@@ -60,6 +60,34 @@
 		if (!keep) reveal();
 	}
 
+	const chat = $derived(app.chatOf(paneId));
+	let scanning = $state(false);
+	let generation = 0;
+	$effect(() => {
+		paneId;
+		query;
+		open;
+		return () => { generation++; scanning = false; };
+	});
+	async function earlier() {
+		if (!chat || scanning) return;
+		const target = chat;
+		const run = ++generation;
+		scanning = true;
+		try {
+			while (target.hasEarlier && run === generation && target === chat && open) {
+				const before = target.earlierRevision;
+				await target.loadEarlier();
+				await tick();
+				if (before === target.earlierRevision || target.earlierFailed) break;
+				await new Promise(resolve => setTimeout(resolve, 32));
+			}
+			if (run === generation && open && target === chat) search();
+		} finally {
+			if (run === generation) scanning = false;
+		}
+	}
+
 	function step(d: 1 | -1) {
 		if (!ranges.length) return;
 		index = (index + d + ranges.length) % ranges.length;
@@ -160,7 +188,10 @@
 				spellcheck="false"
 				autocomplete="off"
 			/>
-			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : "0") : ""}</span>
+			{#if chat?.hasEarlier && query.trim()}
+				<button class="b tap" disabled={chat.loadingEarlier && !scanning} aria-label={scanning ? t("중지") : t("이전 메시지까지 검색")} title={scanning ? t("중지") : t("이전 메시지까지 검색")} onclick={() => { if (scanning) { generation++; scanning = false; } else void earlier(); }}><Icon name={scanning ? "stop" : "clock"} /></button>
+			{/if}
+			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : chat?.hasEarlier ? "0+" : "0") : ""}</span>
 			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} title={t("이전 결과 (Shift+Enter)")}>
 				<Icon name="chevron-left" />
 			</button>
@@ -177,6 +208,7 @@
 		position: absolute;
 		top: 8px;
 		right: 16px;
+		max-width: calc(100% - 32px);
 		z-index: 6;
 	}
 	.find {
@@ -201,7 +233,8 @@
 		color: var(--text-dim);
 	}
 	input {
-		width: min(220px, 40vw);
+		width: min(220px, 36vw);
+		min-width: 0;
 		border: 0;
 		outline: 0;
 		background: transparent;

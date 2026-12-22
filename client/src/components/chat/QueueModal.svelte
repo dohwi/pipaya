@@ -15,8 +15,7 @@
 	import Modal from "../ui/Modal.svelte";
 
 	/**
-	 * The messages that were queued (follow_up) or steered but not delivered yet. ↑/↓ selects a row; Enter, Delete,
-	 * Backspace or its ✕ takes it back to the input and closes the dialog. Clicking a row still opens its full text.
+	 * The messages that were queued (follow_up) or steered but not delivered yet. Enter opens details; Delete returns a message to the composer.
 	 */
 	const chat = $derived(app.chatOf(app.queueDialog));
 	const items = $derived(orderQueued(chat?.waiting ?? []));
@@ -25,6 +24,22 @@
 	let listEl = $state<HTMLElement | null>(null);
 	let index = $state(0);
 	let removing = $state(false);
+	let editing = $state<string | null>(null);
+	const available = $derived(items.filter(q => !q.deferred && q.mode === shown?.mode));
+	const pos = $derived(shown ? available.indexOf(shown) : -1);
+	const editable = $derived(pos >= 0 && !!shown && available.filter(q => q.text === shown?.text).length === 1 && !!chat?.mine.some(m => m.text === shown?.text && !m.pending && !m.files.length && !m.images.length && !m.reply));
+	async function change(patch: { replacement: string } | { swap: string }) {
+		const id = app.queueDialog;
+		if (!id || !app.api || !shown || removing || !editable) return;
+		removing = true;
+		try {
+			const result = await app.api.changeQueued(id, shown.mode, shown.text, patch);
+			if (!result.changed) throw new Error();
+			if (app.queueDialog === id) close();
+		} catch {
+			app.toast(t("대기 중인 메시지를 변경하지 못했습니다"), "error", id);
+		} finally { removing = false; }
+	}
 	let pendingKey: { key: string; item: QueuedItem } | null = null;
 	// The message shown in full (null = the list). Taken once from the composer row that opened the dialog.
 	let detail = $state<QueuedItem | null>(untrack(() => app.queueItem));
@@ -52,6 +67,7 @@
 
 	const close = () => (app.queueDialog = null);
 	function back() {
+		if (editing !== null) { editing = null; return; }
 		const i = shown ? items.indexOf(shown) : -1;
 		detail = null;
 		last = null;
@@ -97,7 +113,7 @@
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
 			if (n && !removing && !pendingKey) index = (index + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
-		} else if (e.key === "Enter" || e.key === "Delete" || e.key === "Backspace") {
+		} else if (e.key === "Enter" || e.key === "Delete") {
 			e.preventDefault();
 			const item = items[index];
 			if (!e.repeat && !removing && !pendingKey && item) pendingKey = { key: e.key, item };
@@ -109,9 +125,11 @@
 		if (e.key !== pending?.key) return;
 		pendingKey = null;
 		if (e.isComposing || e.target !== listEl) return;
-		// Wait for release so a held Enter or Backspace cannot act on the returned draft after focus moves back.
+		// Wait for release so a held key cannot act on the returned draft after focus moves back.
 		const item = items[index];
-		if (item && same(item, pending.item)) void remove(item);
+		if (!item || !same(item, pending.item)) return;
+		if (pending.key === "Enter") open(index);
+		else void remove(item);
 	}
 
 	// Focus the list itself (not a button) so the highlighted row, not an x, is what shows.
@@ -125,17 +143,29 @@
 <!-- The detail takes the full header (its back arrow and the copy button sit on the body's 24px gutter); the list keeps the compact one.
      Both views are as wide and tall as the other reading dialogs (SessionContext) so a long message is not a narrow
      column, and opening a row does not resize the dialog. -->
-<Modal closeShortcut="cancelQueue" dismissible={!removing} onclose={close} onescape={detail ? back : undefined} onback={detail ? back : undefined} title={view && detail ? `${view.mode === "steer" ? t("끼워 넣기") : t("대기열")} ${view.n}` : t("대기열 관리")} sub={detail ? undefined : t("↑↓ 선택 · Enter로 빼기")} compact={!detail} headerActions={view && detail ? copyAction : undefined} width="xl" maxHeight="760px" layer={4} elevated portal safeArea>
+<Modal closeShortcut="cancelQueue" dismissible={!removing} onclose={close} onescape={detail ? back : undefined} onback={detail ? back : undefined} title={view && detail ? `${view.mode === "steer" ? t("끼워 넣기") : t("대기열")} ${view.n}` : t("대기열 관리")} sub={detail ? undefined : t("Enter 상세 보기 · Delete로 빼기")} compact={!detail} headerActions={view && detail ? copyAction : undefined} width="xl" maxHeight="760px" layer={4} elevated portal safeArea>
 	{#if view && detail}
 		<DialogBody>
 			<p class="when">
 				<QueueBadge q={view} />
 				<span>{view.mode === "steer" ? t("지금 답변 중에 전달") : t("현재 작업이 모두 끝난 뒤 실행")}</span>
 			</p>
-			<QueueText text={view.text} full />
+			{#if editing !== null}
+				<textarea class="field" rows="5" aria-label={t("수정")} bind:value={editing} disabled={removing}></textarea>
+			{:else}<QueueText text={view.text} full />{/if}
 		</DialogBody>
-		<DialogFooter rule>
-			{#if shown}
+		<DialogFooter rule wrap>
+			{#if shown && editing !== null}
+				<Button size="sm" disabled={removing} onclick={() => (editing = null)}>{t("취소")}</Button>
+				<Button size="sm" variant="primary" disabled={removing || !editing.trim() || editing.trim() === shown.text} onclick={() => void change({ replacement: editing!.trim() })}>{t("저장")}</Button>
+			{:else if shown}
+				{#if editable}
+					{#if available.length > 1}
+						<Button size="sm" disabled={removing || pos < 1} onclick={() => void change({ swap: available[pos - 1]!.text })}>{t("위로")}</Button>
+						<Button size="sm" disabled={removing || pos >= available.length - 1} onclick={() => void change({ swap: available[pos + 1]!.text })}>{t("아래로")}</Button>
+					{/if}
+					<Button size="sm" disabled={removing} onclick={() => (editing = shown!.text)}>{t("수정")}</Button>
+				{/if}
 				<Button size="sm" variant="danger" title={t("빼면 내용이 입력창으로 돌아옵니다")} disabled={removing} onclick={() => { if (shown) void remove(shown); }}>{t("대기열에서 빼기")}</Button>
 			{:else}
 				<span class="gone" role="status">{t("이미 전달되었습니다")}</span>
@@ -144,7 +174,7 @@
 	{:else}
 		<ul bind:this={listEl} use:focusList tabindex="0" role="listbox" aria-label={t("대기열 관리")} aria-activedescendant={items.length ? optionId(index) : undefined} onkeydown={onKey} onkeyup={onKeyUp} onblur={() => (pendingKey = null)}>
 			{#each items as q, i (q.mode + "\u0000" + q.text + "\u0000" + i)}
-				<!-- Enter removes the highlighted row; a pointer click opens its details. -->
+				<!-- Enter and clicking open the same detail view. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<li
 					class:on={i === index}

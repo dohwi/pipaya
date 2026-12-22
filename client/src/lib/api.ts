@@ -1104,6 +1104,8 @@ export class Api {
 		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag"), ...(localPath ? { localPath } : {}) };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
+	changeQueued = (id: string, mode: "steer" | "follow_up", text: string, patch: { replacement: string } | { swap: string }) =>
+		this.req<{ changed: boolean }>("POST", `/sessions/${id}/queue/change`, { mode, text, ...patch });
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */

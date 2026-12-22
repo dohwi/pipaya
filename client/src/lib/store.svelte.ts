@@ -3848,13 +3848,15 @@ class AppStore {
   async answerQuestion(toolCallId: string, answer: string | null | (string | null)[], id = this.activeId) {
     const link = this.link;
     const chat = this.chatOf(id);
-    if (!link || !chat) return;
+    if (!link || !chat) return false;
     try {
       await link.api.answer(chat.id, toolCallId, answer);
+      return true;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("답변을 보내지 못했습니다"), this.serverId === link.id ? chat.id : null);
       void chat.load();
+      return false;
     }
   }
 

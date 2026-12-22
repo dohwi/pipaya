@@ -787,6 +787,12 @@ export const EVENTS: EventDef[] = [
 		}),
 	},
 	{
+		type: "queue_changed",
+		persisted: true,
+		description: "An undelivered user message was edited or swapped with its neighbour",
+		data: Type.Object({ mode: Type.String(), text: Type.String(), replacement: Type.Optional(Type.String()), swap: Type.Optional(Type.String()) }),
+	},
+	{
 		type: "message_queued",
 		persisted: true,
 		description: "A steer or follow_up message was accepted during a run. `deferred`: the server holds it until the run ends (a command, or a message queued behind one)",

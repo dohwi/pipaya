@@ -1237,6 +1237,12 @@ export class ChatState {
 				this.applyDelta(this.ensureStream(), d.event as StreamDelta);
 				break;
 
+			case "queue_changed": {
+				const own = this.mine.find(m => m.text === d.text);
+				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }
+				this.queued = applyQueueEvent(this.queued, e.type, d);
+				break;
+			}
 			case "message_queued":
 				this.queued = applyQueueEvent(this.queued, e.type, d);
 				break;

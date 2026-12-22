@@ -36,7 +36,7 @@
 	 * more pick. Restored from the saved answer when the user comes back to a tab.
 	 */
 	let picks = $state<string[]>([]);
-	const toggle = (o: string) => (picks = picks.includes(o) ? picks.filter((x) => x !== o) : [...picks, o]);
+	const toggle = (o: string) => { invalidate(); picks = picks.includes(o) ? picks.filter((x) => x !== o) : [...picks, o]; };
 	/** The picks in the order of the options (the user's click order says nothing), a typed one last. */
 	const ordered = (list: string[]) => [...options.filter((o) => list.includes(o)), ...list.filter((x) => !options.includes(x))];
 
@@ -59,35 +59,36 @@
 	const scale = $derived(!!cur.scale && !described && options.length >= 2 && options.length <= 8 && options.every((o) => [...o].length <= 10));
 	const isLevel = (o: string) => (THINKING_LEVELS as readonly string[]).includes(o);
 
-	// Show the saved answer of the tab being opened in the text field.
+	let drafts = $state<Record<number, { typed: string; picks: string[] }>>({});
+	let submitting = $state(false);
+	const complete = $derived(items?.every((_, i) => answered(i)) ?? false);
+
 	function go(i: number) {
+		if (i === tab || submitting) return;
+		drafts[tab] = { typed, picks: [...picks] };
 		tab = i;
-		const saved = answers[i];
-		const q = items?.[i] ?? question;
-		const lines = typeof saved === "string" ? saved.split("\n") : [];
-		picks = q.multiple ? lines.filter((x) => q.options?.includes(x)) : [];
-		const free = lines.filter((x) => !q.options?.includes(x));
-		typed = q.multiple ? free.join(", ") : typeof saved === "string" && !q.options?.includes(saved) ? saved : "";
+		typed = drafts[i]?.typed ?? "";
+		picks = [...(drafts[i]?.picks ?? [])];
 	}
 
-	/** Records the current question's answer and moves on, or sends when nothing is missing. */
+	async function submit(value: string | string[]) {
+		if (submitting) return;
+		submitting = true;
+		if (!await app.answerQuestion(id, value, paneId ?? undefined)) submitting = false;
+	}
+
 	function settle(a: string) {
-		if (!items) {
-			void app.answerQuestion(id, a, paneId ?? undefined);
-			typed = "";
-			picks = [];
-			return;
-		}
+		if (submitting) return;
+		if (!items) return void submit(a);
 		answers[tab] = a;
-		// Next unanswered question after this one, else the first unanswered one before it (answers can be given in any order)
+		if (!cur.multiple && options.includes(a)) typed = "";
 		const next = items.findIndex((_, i) => i > tab && !answered(i));
 		const gap = next >= 0 ? next : items.findIndex((_, i) => !answered(i));
 		if (gap >= 0) go(gap);
-		else {
-			typed = "";
-			// The last missing answer sends everything at once.
-			void app.answerQuestion(id, items.map((_, i) => (answers[i] as string).trim()), paneId ?? undefined);
-		}
+	}
+
+	function invalidate() {
+		if (items) answers[tab] = undefined;
 	}
 
 	function reply(text: string) {
@@ -123,7 +124,7 @@
 	{/if}
 {/snippet}
 
-<div class="reply">
+<div class="reply" inert={submitting} aria-busy={submitting}>
 	{#if items}{@render stepper()}{/if}
 	<div class="q">{cur.question}</div>
 	{#if cur.multiple && options.length}<p class="how">{t("여러 개를 고를 수 있습니다")}</p>{/if}
@@ -163,6 +164,7 @@
 				class="field"
 				placeholder={cur.multiple ? t("직접 입력 (쉼표로 여러 개)") : cur.options?.length ? t("직접 입력") : t("답변을 입력하세요")}
 				bind:value={typed}
+				oninput={invalidate}
 				onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && (cur.multiple ? sendPicks() : reply(typed))}
 			/>
 			{#if !cur.multiple}
@@ -172,7 +174,11 @@
 			{/if}
 		</div>
 	{/if}
-	{#if cur.multiple}
+	{#if items && complete}
+		<div class="foot">
+			<Button variant="primary" size="sm" disabled={submitting} onclick={() => { if (items && complete) void submit(items.map((_, i) => answers[i]!.trim())); }}>{t("답변 {n}개 보내기", { n: items.length })}</Button>
+		</div>
+	{:else if cur.multiple}
 		<div class="foot">
 			<Button variant="primary" size="sm" disabled={!multiAnswer.length} onclick={sendPicks}>
 				{multiAnswer.length ? t("{n}개 선택 완료", { n: multiAnswer.length }) : t("선택 완료")}

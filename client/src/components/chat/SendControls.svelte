@@ -61,7 +61,7 @@
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
 	const fold = $derived(folded && mode === "idle");
 
-	// The primary circle follows the send key. Touch hides only the secondary action, never the chooser.
+	// The primary circle follows the send key. Both actions also work with a single tap.
 	const directQueue = $derived(holdToQueue && !queueFirst);
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
@@ -160,7 +160,7 @@
 		};
 	});
 	$effect(() => {
-		if (mode !== "running" || !hasInput || !online || sending) {
+		if (mode !== "running" || isCommand || !hasInput || !online || sending) {
 			hold.cancel();
 			menu = false;
 		} else if (directQueue) {
@@ -181,7 +181,9 @@
 				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} title={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
 			{:else if mode === "running"}
 				<div class="stack">
-					{#if hasInput}
+					{#if isCommand}
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={t("명령 실행")}><Icon name="send" /></button>
+					{:else if hasInput}
 					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
 						<Icon name={queueFirst ? "bolt" : "list"} />
@@ -484,12 +486,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	/* Touch: the secondary action folds into the long-press menu */
-	@media (pointer: coarse) {
-		.stack .mode.secondary {
-			display: none;
-		}
 	}
 	@container (max-width: 340px) {
 		.slot {

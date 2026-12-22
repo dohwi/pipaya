@@ -39,6 +39,7 @@ export const EVENT_TYPES = [
 	"tool_execution_end",
 	"question_requested",
 	"question_resolved",
+	"queue_changed",
 	"message_queued",
 	"message_dequeued",
 	"provider_updated",

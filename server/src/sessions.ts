@@ -166,6 +166,7 @@ export class SessionManager {
 	/** Dedup key associated with a RecallCandidate or deferred user message. */
 	private recallRequestKey = new WeakMap<RecallCandidate, string>();
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
+	private editableQueue = new WeakSet<AgentMessage>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
@@ -2125,6 +2126,7 @@ export class SessionManager {
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
 			sentText.set(message, input.text);
+			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && content.length === 1 && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/")) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -2296,6 +2298,32 @@ export class SessionManager {
 				dropQuestionNotice(item.message);
 			}
 		}
+	}
+
+	/** Atomic compare-and-swap. Never rebuild attachment, command, peer or deferred payloads from display text. */
+	changeQueued(id: string, mode: "steer" | "follow_up", text: string, replacement?: string, swap?: string): boolean {
+		this.get(id);
+		const live = this.live.get(id);
+		if (!live || live.stopCause || (replacement === undefined) === (swap === undefined)) return false;
+		const queue = agentQueue(live, mode);
+		if (!queue) return false;
+		const rows = queue.map(queuedText);
+		const i = rows.indexOf(text);
+		const message = queue[i];
+		if (!message || !this.editableQueue.has(message) || rows.lastIndexOf(text) !== i) return false;
+		if (replacement !== undefined) {
+			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|@|\/skill:/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
+			message.content = [{ type: "text", text: replacement }];
+			sentText.set(message, replacement);
+		} else {
+			const j = rows.indexOf(swap!);
+			const other = queue[j];
+			if (!other || !this.editableQueue.has(other) || rows.lastIndexOf(swap!) !== j || Math.abs(i - j) !== 1) return false;
+			queue[i] = other;
+			queue[j] = message;
+		}
+		this.bus.publish(id, "queue_changed", { mode, text, replacement, swap });
+		return true;
 	}
 
 	/** Removes one not-yet-delivered steer/follow_up message (the first one in that queue with this text). */
@@ -3455,7 +3483,7 @@ export class SessionManager {
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Only an explicit tool preference or an authorized schedule opts in, not a missing bridge.
-				autoAllowOnce: () => !!live.unattended || this.disabledTools(record.id).includes(ASK_USER_TOOL),
+				autoAllowOnce: () => !!live.unattended,
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,

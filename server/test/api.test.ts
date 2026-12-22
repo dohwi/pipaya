@@ -776,6 +776,23 @@ describe("tools", () => {
 		expect((await finished(c)).cause).toBeUndefined();
 	});
 
+	test("queue edits preserve order and reject stale swaps", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		await api("POST", `${path}/messages`, { text: "!bash sleep 30" });
+		try {
+			for (let i = 0; i < 100 && !(await api("GET", `${path}/status`)).json.pendingToolCalls.length; i++) await Bun.sleep(25);
+			const mode = "follow_up";
+			for (const text of ["one", "two"]) await api("POST", `${path}/messages`, { text, mode });
+			const change = async (text: string, patch: object) => (await api("POST", `${path}/queue/change`, { text, mode, ...patch })).json.changed;
+			expect(await change("one", { replacement: "three" })).toBe(true);
+			expect(await change("one", { swap: "two" })).toBe(false);
+			expect(await change("three", { swap: "two" })).toBe(true);
+			expect(await change("two", { replacement: "/compact" })).toBe(false);
+			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode, text: "two" }, { mode, text: "three" }]);
+		} finally { await api("POST", `${path}/abort`); await untilIdle(id); }
+	});
+
 	test("stopping a run drops what was queued for it; nothing rides along with the next message", async () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		await api("POST", `/sessions/${id}/messages`, { text: "!bash sleep 30" });

@@ -132,7 +132,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			if (allow) return Promise.resolve(allow.optionId);
-			// Never fall back to a persistent grant when questions are off.
+			// Unattended schedules must never fall back to a persistent grant.
 			if (input.autoAllowOnce?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
 			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
