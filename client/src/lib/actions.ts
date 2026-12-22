@@ -14,6 +14,7 @@ import { appTakesKey } from "./terminal";
 import {
   isAltNavImeBypass,
   isNavAction,
+  isStepAction,
   isNavShortcutEvent,
   navChain,
 } from "./nav-focus";
@@ -547,7 +548,9 @@ export function runAction(id: ActionId, fromKey = false) {
 
 /** Plain keys currently held, by physical code. Cleared on blur so a missed keyup cannot stick. */
 const held = new Set<string>();
-let fired = false;
+// Only repeat a single-key step that the app actually handled. A held arrow must
+// never start a different shortcut when a modifier changes or focus moves.
+let repeatStep: { combo: string; id: ActionId } | null = null;
 
 const MODIFIER_CODE = /^(Control|Shift|Alt|Meta|OS|AltGraph|CapsLock|Fn)/;
 
@@ -654,7 +657,6 @@ export function onShortcutCapture(e: KeyboardEvent) {
     navChain.clear();
     return;
   }
-  fired = true;
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
     if (id) runAction(id, true);
@@ -745,9 +747,9 @@ export function onShortcut(e: KeyboardEvent) {
     return;
   }
   // A shortcut the app took from a terminal is a fresh press: a keyup the terminal swallowed must not leave stale
-  // held keys / "fired" state that makes it silently do nothing now and then.
+  // held keys / repeat state that makes it silently do nothing now and then.
   if (fromTerminal && !e.repeat) clearHeldKeys();
-  if (!e.repeat) fired = false;
+  if (!e.repeat) repeatStep = null;
   const key = keyName(e.code);
   held.add(key);
   // A held key repeats: the extension hold that owns it also keeps the browser from typing a character (Alt+K on macOS) each time.
@@ -757,7 +759,15 @@ export function onShortcut(e: KeyboardEvent) {
   }
   // A held voice key repeats while it records: in a text field each repeat would type its character.
   if (e.repeat && voiceAnywhere) e.preventDefault();
-  if (e.repeat || fired) return;
+  if (e.repeat) {
+    if (!repeatStep || !navChain.active) return;
+    const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [key]);
+    if (combo === repeatStep.combo && app.prefs.bindings[repeatStep.id] === combo) {
+      e.preventDefault();
+      runAction(repeatStep.id, true);
+    }
+    return;
+  }
   const mods = { mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
   const target = e.target as HTMLElement | null;
   const yieldsToInput = (combo: string, id?: ActionId) =>
@@ -786,7 +796,6 @@ export function onShortcut(e: KeyboardEvent) {
       if (own && !composing(e)) {
         if (yieldsToInput(combo)) return;
         e.preventDefault();
-        fired = true;
         extensions.pressShortcut(own).catch(extensionShortcutFailed);
         return;
       }
@@ -799,7 +808,7 @@ export function onShortcut(e: KeyboardEvent) {
       chord.prefix = prefix;
       if (id) armPrefixAction(id);
     } else {
-      fired = true;
+      if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
         if (voice.ready || voice.busy) voiceKeyPress.down();
@@ -811,7 +820,6 @@ export function onShortcut(e: KeyboardEvent) {
   // history when unbound, without disturbing macOS Option+Arrow word navigation or terminal shells.
   if (!isMac && !fromTerminal && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
     e.preventDefault();
-    fired = true;
     navChain.mark();
     handleNavGesture(e.code === "ArrowLeft" ? "back" : "forward");
   }
@@ -847,16 +855,17 @@ export function onShortcutUp(e: KeyboardEvent) {
   if (MODIFIER_CODE.test(e.code)) {
     // macOS sends no keyup for other keys while ⌘ is down, so letting go of ⌘ is the only chance to forget them.
     if (e.key === "Meta") held.clear();
+    repeatStep = null;
     return;
   }
   held.delete(keyName(e.code));
-  if (!held.size) fired = false;
+  repeatStep = null;
 }
 
 /** The window lost focus: forget held keys and any half-typed shortcut. */
 export function clearHeldKeys() {
   held.clear();
-  fired = false;
+  repeatStep = null;
 }
 /** The window lost the keyboard: the keyup of whatever was down will never arrive. */
 export function resetKeyboard() {
