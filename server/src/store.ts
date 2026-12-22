@@ -16,6 +16,7 @@ import { replaceToolMessageImages } from "./tool-images.ts";
 export interface SessionRecord {
 	id: string;
 	title: string;
+	titlePinned?: boolean;
 	/** How other sessions address this one (`@name`); unique among all sessions, closed ones included (a closed one keeps its name for when it is reopened); "" for a closed one that never had one. */
 	name: string;
 	/** A handle set by the user or carried across /clear, even if it looks like a codename. */
@@ -56,6 +57,7 @@ export interface SessionRecord {
 interface SessionRow {
 	id: string;
 	title: string;
+	title_pinned: number;
 	name: string;
 	name_pinned: number;
 	purpose: string;
@@ -80,6 +82,7 @@ interface SessionRow {
 const toRecord = (r: SessionRow): SessionRecord => ({
 	id: r.id,
 	title: r.title,
+	...(r.title_pinned ? { titlePinned: true } : {}),
 	name: r.name ?? "",
 	...(r.name_pinned ? { namePinned: true } : {}),
 	purpose: r.purpose ?? "",
@@ -263,12 +266,13 @@ export class SessionStore {
 		this.historyCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, title_pinned, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
+				 VALUES ($id, $title, $titlePinned, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
 				title: r.title,
+				titlePinned: r.titlePinned ? 1 : 0,
 				name: r.name,
 				namePinned: r.namePinned ? 1 : 0,
 				purpose: r.purpose,
@@ -288,6 +292,10 @@ export class SessionStore {
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
+	}
+
+	clearPending(id: string): boolean {
+		return !!this.db.query("SELECT 1 FROM pending_clears WHERE source = ? OR replacement = ?").get(id, id);
 	}
 
 	clearReplacement(id: string): SessionRecord | undefined {
@@ -474,6 +482,17 @@ export class SessionStore {
 		return this.get(id);
 	}
 
+	/** Not a SessionPatch: neither extensions nor PATCH may retarget an existing chat. */
+	setHome(id: string, cwd: string, context?: ContextSnapshot): void {
+		this.db.query("UPDATE sessions SET cwd = ?, active_dir = NULL, updated_at = ? WHERE id = ?").run(cwd, Date.now(), id);
+		if (context) this.db.query("UPDATE session_contexts SET data = ? WHERE session_id = ?").run(JSON.stringify(context), id);
+	}
+
+	pinTitle(id: string): void {
+		this.db.query("UPDATE sessions SET title_pinned = 1 WHERE id = ?").run(id);
+		this.db.query("UPDATE session_describe_state SET title_auto = 0 WHERE session_id = ?").run(id);
+	}
+
 	/** Where the agent works now (see `SessionRecord.activeDir`); not a settings change, so the list order is left alone. */
 	setActiveDir(id: string, dir: string | null): SessionRecord | undefined {
 		this.db.query("UPDATE sessions SET active_dir = $dir WHERE id = $id").run({ id, dir });
@@ -497,7 +516,7 @@ export class SessionStore {
 		return row ? JSON.parse(row.data) : undefined;
 	}
 
-	/** First writer wins: the captured base prompt, tools and cwd cannot be changed by later runs or reloads (AGENTS.md and skills are re-read live). */
+	/** First writer wins: only an explicit home change can replace the snapshot; the base prompt and tools stay frozen (AGENTS.md and skills are re-read live). */
 	captureContext(id: string, snapshot: ContextSnapshot): ContextSnapshot {
 		this.db.query("INSERT OR IGNORE INTO session_contexts (session_id, data) VALUES ($id, $data)")
 			.run({ id, data: JSON.stringify(snapshot) });

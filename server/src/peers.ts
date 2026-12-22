@@ -254,6 +254,7 @@ export class PeerService {
 
 	/** A watched session asks its user something and waits: nobody would notice, so the watchers hear it now (and may answer with peer(action=answer)). */
 	private asked(id: string, q: QuestionRequest): void {
+		if (q.sessionChange) return; // no peer can approve this
 		// Prune any stale reported keys for this session that are no longer waiting.
 		const activeIds = new Set(this.host.questions(id).map((x) => `${id}:${x.toolCallId}`));
 		const prefix = `${id}:`;

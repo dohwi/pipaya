@@ -190,6 +190,7 @@ export function paneAdapter(app: typeof AppStore): PaneAdapter {
     },
     async configure(id, settings) {
       sessionOnly(id);
+      const link = app.link;
       const s = app.session(id)!;
       const { title, provider, model, thinkingLevel } = settings;
       if ((provider === undefined) !== (model === undefined)) fail(t("provider와 model은 함께 지정해야 합니다"));
@@ -200,6 +201,7 @@ export function paneAdapter(app: typeof AppStore): PaneAdapter {
       if (title !== undefined) await app.rename(id, title);
       const model_ = provider === undefined ? {} : { provider, model };
       if (provider !== undefined || thinkingLevel !== undefined) {
+        if (app.link !== link) fail(t("변경하지 못했습니다"));
         if (!(await app.configure({ ...model_, ...(thinkingLevel === undefined ? {} : { thinkingLevel: thinkingLevel as ThinkingLevel }) }, id))) fail(t("변경하지 못했습니다"));
       }
     },

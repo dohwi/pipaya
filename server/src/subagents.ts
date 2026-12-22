@@ -12,7 +12,7 @@ import { parseFrontmatter } from "./skills.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 /** Subagents running at the same time for one session. */
-export const MAX_CONCURRENT_SUBAGENTS = 4;
+export const MAX_CONCURRENT_SUBAGENTS = 6;
 /** `delegate` calls in one run of the parent (the counter is reset when a new run starts). */
 export const MAX_DELEGATES_PER_RUN = 12;
 /** Model calls a subagent may use when its definition says nothing, and the most a definition may ask for. */

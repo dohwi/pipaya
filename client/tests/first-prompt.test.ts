@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { composerWarmTimers } from "../src/lib/acp-warm";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
 import type { app as store } from "../src/lib/store.svelte";
@@ -367,6 +368,34 @@ test("a declined standby gets one early retry, not a hot loop on a full pool", a
 			expect(calls).toBe(expected);
 		}
 	} finally { clock.mockRestore(); }
+});
+
+test("a paused CLI draft recovers a refused start and renews before expiry without polling forever", async () => {
+	for (const provider of ["acp-agy", "acp-claude", "acp-codex"]) {
+		const { ctx } = setup();
+		Object.assign(ctx.draft, { provider, model: "one" });
+		let now = 0;
+		const calls: number[] = [];
+		const clock = spyOn(Date, "now").mockImplementation(() => now);
+		const api = { prepareAcp: async () => ({ warm: calls.push(now) > 1 }) };
+		Object.defineProperty(ctx, "links", { value: { test: { loaded: true, online: true, api } } });
+		const pending = new Set<number>();
+		const schedule = (ms: number) => { pending.add(ms); return () => { pending.delete(ms); }; };
+		const prepare = () => ctx.prepareChat("test", ".", "draft");
+		try {
+			const leave = composerWarmTimers(prepare, false, schedule);
+			expect(pending.size).toBe(1);
+			leave();
+			expect(pending.size).toBe(0);
+			prepare(); // paste, then no more input
+			await Promise.resolve();
+			const cancel = composerWarmTimers(prepare, true, schedule);
+			for (const ms of pending) { now = ms; prepare(); await Promise.resolve(); }
+			expect(calls).toEqual([0, 2100, 12500, 23000]);
+			cancel();
+			expect(pending.size).toBe(0);
+		} finally { clock.mockRestore(); }
+	}
 });
 
 test("slow create replies keep the new row without stealing focus from later navigation or a newer launch", async () => {

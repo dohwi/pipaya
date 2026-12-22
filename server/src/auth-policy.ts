@@ -61,6 +61,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	isAdminOnlyRoute(method, path) ||
 	path === PUBLIC_PAIRING_PATH ||
 	path === ACP_BRIDGE_PATH ||
+	path === "/ws" ||
 	path === "/x/*" ||
 	path.startsWith("/x/") ||
 	path === "/extensions/settings" ||

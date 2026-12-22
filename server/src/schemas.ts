@@ -55,10 +55,11 @@ const sessionFields = {
 	id: Type.String(),
 	title: Type.String(),
 	namePinned: Type.Optional(Type.Boolean()),
+	titlePinned: Type.Optional(Type.Boolean()),
 	name: Type.String({ description: "How other sessions address this one (@name): a language-neutral lineage codename (A1, B1, A2, ...), unique among all sessions (a closed one keeps its name)" }),
 	purpose: Type.String({ description: "What this session's agent works on, written by the system model (GET /system-model); empty until then" }),
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
-	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another git worktree of the cwd's repository the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
+	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another folder the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
 	provider: Type.String(),
 	runtime: Type.Optional(Type.Literal("acp", { description: "Set on agent CLI sessions; they always run as chats" })),
 	model: Type.String(),
@@ -248,7 +249,7 @@ export const PatchSessionBody = Type.Object({
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Only before the first message (else 409)" })),
 	closed: Type.Optional(Type.Boolean({ description: "true closes the session (aborting any run); false resumes it" })),
 	scheduled: Type.Optional(Type.Boolean({ description: "true moves the session to the dedicated scheduled-sessions list; false returns it to its working directory" })),
-	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to another working tree (main checkout or git worktree) of its repository; null or its own cwd moves it home. 400 for any other folder, 409 while it runs. Its agent is told with its next message" }))),
+	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to an existing folder (absolute, relative or ~/path); null or its own cwd moves it home. 400 for invalid or disallowed folders, 409 while it runs. Its agent is told with its next message" }))),
 	muted: Type.Optional(Type.Boolean({ description: "Ignored. Per-session mute was removed; older clients may still send it (the quietPeers notification policy replaced it)", deprecated: true })),
 }, { additionalProperties: false });
 

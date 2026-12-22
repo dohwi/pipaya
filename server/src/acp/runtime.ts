@@ -76,7 +76,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
-	return new AcpAgent({
+	const agent = new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
 		kind: profile.agent,
@@ -104,7 +104,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? binding?.id,
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId, input.cwd),
-		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId) || (!!binding && binding.cwd !== input.cwd),
+		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId) || (!!binding && (binding.cwd !== input.cwd || !!binding.homeModes)),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
 		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
 		onCatalog: (c, fresh) => {
@@ -139,6 +139,12 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		},
 		log: deps.log,
 	});
+	if (binding?.homeModes) {
+		const modes = JSON.parse(binding.homeModes);
+		if (modes.permission || modes.current) agent.restoreOnNextPrompt = modes;
+		agent.homeModeChecked = () => deps.ids.modeChecked(input.sessionId, profileId, input.cwd);
+	}
+	return agent;
 }
 
 /** The CLI's plain "allow this once" answer, if it offers one. */

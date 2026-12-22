@@ -16,6 +16,8 @@ export interface QuestionItem {
 }
 
 export interface QuestionRequest {
+	/** Server-generated session change confirmation, never answerable by automation. */
+	sessionChange?: boolean;
 	adminHandoff?: boolean;
 	sessionId: string;
 	toolCallId: string;
@@ -173,12 +175,13 @@ export class QuestionManager {
 	 * "not_found": nothing is waiting (already answered or the run was aborted).
 	 * "invalid": an answer is empty, is not one of the options when free text is not allowed, or the count does not match.
 	 */
-	answer(sessionId: string, toolCallId: string, a: QuestionAnswer, source: "client" | "automation" = "automation"): DecideResult {
+	answer(sessionId: string, toolCallId: string, a: QuestionAnswer, source: "owner" | "client" | "automation" = "automation"): DecideResult {
 		const entry = this.pending.get(this.key(sessionId, toolCallId));
 		if (!entry) return "not_found";
 		const { request } = entry;
 		if (a.requestedAt !== undefined && a.requestedAt !== request.requestedAt) return "not_found";
-		if (request.adminHandoff && source !== "client") return "invalid";
+		if ((request.adminHandoff || request.sessionChange) && source === "automation") return "invalid";
+		if (request.sessionChange && source !== "owner" && a.answer !== null && a.answer !== request.options?.[0]) return "invalid";
 
 		if (request.items?.length) {
 			if (!Array.isArray(a.answers) || a.answers.length !== request.items.length) return "invalid";

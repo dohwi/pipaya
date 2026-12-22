@@ -1573,11 +1573,10 @@ export class McpManager {
 			.join(", ");
 		const description = [
 			`Search and load deferred MCP tools into this session (${initialCatalog.length} active tools across ${initialServers.length} server(s): ${serverSummary}).`,
-			"Full JSON schemas for MCP tools are not loaded upfront to keep context small.",
-			"- Pass `query` (keyword) and/or `server` to find matching tools. Omit both to browse a compact summary of available MCP tools.",
-			"- Pass `load` (exact `mcp_<server>_<tool>` names) and/or `loadServer` (server name) to attach their full schemas to this session; loaded tools become callable starting on the next step.",
-			"- Servers marked `guide` have attached usage guide skill(s) that are automatically returned when you load their tools (call `loadServer` again anytime to re-read a guide).",
-			"You can search and load in one call or separately. Loaded tools stay available for the rest of this session.",
+			"Search by query and/or server, or omit both for an overview. Schemas load on demand.",
+			"Use load (exact mcp_<server>_<tool> names) or loadServer (server name), together or separately, with or without search.",
+			"Loaded tools are callable from the next step for the rest of this session.",
+			"Servers marked `guide` return usage guides on load; repeat loadServer to reread.",
 		].join("\n");
 
 		return {

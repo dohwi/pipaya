@@ -1173,9 +1173,10 @@ class AppStore {
     return "picker";
   }
 
-  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  private enqueueSessionConfig(queueKey: string, task: () => Promise<boolean>): Promise<boolean> {
+    const link = this.link;
     const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
-    const next = prev.then(task);
+    const next = prev.then(() => this.link === link ? task() : false);
     const settled = next.catch(() => {}).finally(() => {
       if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
     });
@@ -1192,7 +1193,7 @@ class AppStore {
 
   private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
     const source = this.session(id);
-    if (!source || !this.link) return this.configureNow(patch, id);
+    if (!source || !this.link) return false;
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
@@ -1938,6 +1939,7 @@ class AppStore {
       void notifications.receive(data.deviceId, data.notification, link.api).catch(() => {});
     } else if (e.type === "device_revoked") notifications.revoked((e.data as { deviceId: string }).deviceId, link.api);
     this.cueBackground(link, e);
+    if (e.type === "session_updated" && link.sessionById.get(e.data.id)?.cwd !== e.data.cwd) void link.refreshWorkspace();
     applyLinkEvent(link.data, e, () => { void link.refreshActivity(); });
     if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
       this.feedback.dismissSessionNotices(e.sessionId, link.id, ["asking"]);
@@ -3950,7 +3952,7 @@ class AppStore {
   }
 
   /**
-   * Move a conversation to another working tree of its repository (`dir`; its own folder brings it home): its agent
+   * Move a conversation to another folder (`dir`; its own folder brings it home): its agent
    * works there from its next message, and the sidebar lists it there. The toast offers to move it back.
    */
   async moveWorkdir(id: string, dir: string, undo = true, serverId?: string | null): Promise<boolean> {
@@ -4651,9 +4653,11 @@ class AppStore {
     const link = this.link;
     const cur = this.session(id);
     if (!cur || !link) {
+      // A missing or disconnected session is not a new-chat draft.
+      if (id !== null) return false;
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
-      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
+      if (this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues automatically on the next message.
@@ -4680,6 +4684,7 @@ class AppStore {
         };
       return true;
     } catch (e) {
+      if (this.link !== link || !this.session(id)) return false;
       if (to && isAgentLocked(e)) {
         this.queueNextConnection(cur.id, normalizedPatch);
         return true;

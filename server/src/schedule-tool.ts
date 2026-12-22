@@ -73,12 +73,11 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 };
 
 const DESCRIPTION = [
-	"Scheduled tasks: a prompt sent automatically to a session once at a set time, or every so often (the user sees the same list in the settings). Pick `action`; each uses only the parameters named here.",
-	"list (all?): this session's tasks with id, timing, next and last run, and the server's current time; all true lists every task on the server.",
-	"create (prompt, at | inMinutes | everyMinutes, title?, session?): one-time with `at` or `inMinutes`, repeating with `everyMinutes` (first run one interval from now). Sent to this session unless `session` names another one (@name). Write the prompt as an instruction to your future self: that run sees the conversation but not this moment, and nobody is there to clarify.",
-	"update (id, prompt?, title?, at? | inMinutes?, everyMinutes?, enabled?): change a task owned by this session (or created by this session); a one-time task takes a new time, a repeating one a new interval; enabled false pauses it.",
-	"delete (id): remove a task owned by this session (or created by this session). run (id): send a task now; refused while its target session is busy, so it cannot run a task of this session during your own run. A one-time task is used up by it.",
-	"Times are the server's local time unless `at` carries an offset. A due task finding its session busy or closed is skipped, not queued. Set tasks up only when the user asked for something recurring or for later.",
+	"Schedule prompts only when the user requests later or recurring work. Times are server-local unless `at` includes an offset. Busy or closed targets skip due runs; nothing queues.",
+	"list: this session's tasks, timing, next/last runs and server time; all:true includes every session.",
+	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session or specify session (@name). Write self-contained instructions for your future self: it sees the conversation but cannot ask for clarification.",
+	"update/delete: only tasks owned or created by this session. Keep the schedule type (one-time or repeating); enabled:false pauses.",
+	"run: send now, consuming a one-time task. Refused if the target is busy, including this session during your run.",
 ].join("\n");
 
 export const scheduleTool: ToolDef = {

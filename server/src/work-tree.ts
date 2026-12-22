@@ -1,6 +1,6 @@
 /**
  * Which working tree a session works in. A session is made in one folder (`cwd`); its agent (the `workdir` tool) or the
- * user (moving it in the sidebar) can move it into another working tree of the same git repository, usually a worktree
+ * user (moving it in the sidebar) can move it into another permitted folder, usually a worktree
  * made for one task. The session's `activeDir` then names it: its tools start there (bash runs there, relative paths
  * resolve against it) and the sidebar lists the session under it. AGENTS.md, skills and `cwd` itself stay as made.
  * Nothing moves on its own: a tool call that works in another worktree only earns a hint. The one exception is a
@@ -11,8 +11,8 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { repoOf, worktreesOf } from "./git-info.ts";
 
-const absolute = (p: string, base: string, home: string) => {
-	const path = p === "~" ? home : p.startsWith("~/") ? resolve(home, p.slice(2)) : p;
+export const absolute = (p: string, base: string, home: string) => {
+	const path = p === "~" ? home : p.startsWith("~/") ? resolve(home, `.${p.slice(1)}`) : p;
 	return isAbsolute(path) ? resolve(path) : resolve(base, path);
 };
 
@@ -157,28 +157,11 @@ export function workTargets(
 		.sort((a, b) => Number(b.home) - Number(a.home));
 }
 
-/**
- * Checks a move of a session made in `cwd` to `target` and says what `activeDir` becomes: null for its own working tree,
- * else the top of the other one. Throws a message fit for the agent or the user when the move is not allowed.
- */
-export function resolveMove(
-	cwd: string,
-	target: string,
-	allowed: (dir: string) => boolean = () => true,
-	metaAllowed?: (path: string) => boolean,
-): string | null {
-	const own = repoOf(cwd, undefined, metaAllowed);
-	if (!own) throw new Error(`this session's folder ${cwd} is not in a git repository, so it has no other working tree to move to`);
-	if (!isDir(target)) throw new Error(`${target} is not a folder`);
+/** Resolve a folder exactly, without rounding a subdirectory up to its repository root. */
+export function resolveMove(cwd: string, target: string, allowed: (dir: string) => boolean = () => true): string | null {
 	if (!allowed(target)) throw new Error(`${target} is outside the workspace this server may use`);
-	const there = repoOf(target, undefined, metaAllowed);
-	if (!there || real(there.root) !== real(own.root) || !workTargets(cwd, allowed, metaAllowed).some(w => real(w.path) === real(there.top))) {
-		const list = workTargets(cwd, allowed, metaAllowed).map((w) => `${w.path}${w.branch ? ` (${w.branch})` : ""}`).join(", ");
-		throw new Error(`${target} is not a working tree of this session's repository (${own.root}). Move to one of: ${list || "none"}. To work outside it, use absolute paths or a new session (peer create with cwd).`);
-	}
-	if (real(there.top) === real(own.top)) return null;
-	if (!allowed(there.top)) throw new Error(`${there.top} is outside the workspace this server may use`);
-	return there.top;
+	if (!isDir(target)) throw new Error(`${target} is not a folder`);
+	return real(target) === real(cwd) ? null : target;
 }
 
 /** "path (branch x)", for the notes below. */

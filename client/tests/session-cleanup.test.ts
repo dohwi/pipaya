@@ -272,6 +272,17 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		return { ctx, closed, deleted, groupsDeleted, fullDropped };
 	}
 
+	test("a new session home refreshes workspace folders without closing or replacing the tab", () => {
+		const { ctx, closed, deleted } = makeCtx();
+		let refreshes = 0;
+		ctx.refreshWorkspace = () => { refreshes++; };
+		for (const cwd of ["/p", "/new"]) handleOpenServerEvent(ctx, { type: "session_updated", sessionId: "a", ts: 1, data: { id: "a", title: "Changed", cwd, activeDir: null, closed: false } } as unknown as PipayaEvent);
+		expect(ctx.sessions).toHaveLength(1);
+		expect(ctx.sessions[0]).toMatchObject({ id: "a", title: "Changed", cwd: "/new", activeDir: null });
+		expect(refreshes).toBe(1);
+		expect([...closed, ...deleted]).toEqual([]);
+	});
+
 	test("fires onSessionClosed only when closed=true, plus onSessionDeleted and onGroupDeleted", () => {
 		const { ctx, closed, deleted, groupsDeleted, fullDropped } = makeCtx();
 		handleOpenServerEvent(ctx, { type: "session_updated", sessionId: "a", ts: 1, data: { id: "a", title: "Renamed", closed: false } } as unknown as PipayaEvent);

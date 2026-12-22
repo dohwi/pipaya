@@ -42,7 +42,7 @@ interface DoneFlags {
 }
 
 const isAutomaticTitle = (record: SessionRecord, firstText: string, shortTitle?: string): boolean =>
-	record.title === "New session" || record.title === autoTitle(firstText) || (shortTitle !== undefined && record.title === shortTitle);
+	!record.titlePinned && (record.title === "New session" || record.title === autoTitle(firstText) || (shortTitle !== undefined && record.title === shortTitle));
 
 function userMessageText(message: unknown): string | null {
 	if (!message || typeof message !== "object") return null;
@@ -90,7 +90,7 @@ export class SessionDescriber {
 
 	private refreshNeeded(record: SessionRecord, tasks: SystemModelTasks, state: SessionDescribeState): RefreshDescribeFields {
 		return {
-			title: tasks.sessionTitle && state.titleAuto && Boolean(record.title),
+			title: tasks.sessionTitle && !record.titlePinned && state.titleAuto && Boolean(record.title),
 			purpose: tasks.sessionPurpose && state.purposeAuto && Boolean(record.purpose),
 		};
 	}
@@ -304,7 +304,7 @@ export class SessionDescriber {
 				const liveState = this.deps.store.describeState(id);
 
 				const patch: SessionPatch = {};
-				if (want.title && liveTasks.sessionTitle && liveState.titleAuto && now.title === startTitle && found.title && found.title !== now.title) {
+				if (want.title && liveTasks.sessionTitle && !now.titlePinned && liveState.titleAuto && now.title === startTitle && found.title && found.title !== now.title) {
 					patch.title = found.title;
 				}
 				if (want.purpose && liveTasks.sessionPurpose && liveState.purposeAuto && now.purpose === startPurpose && found.purpose && found.purpose !== now.purpose) {

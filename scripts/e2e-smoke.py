@@ -310,11 +310,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 field = picker.get_by_label("경로", exact=True)
                 expect(field).not_to_have_value("")
                 field.fill(str(path))
+                # A verified exact path can now be confirmed without adding a trailing slash.
+                expect(picker.get_by_role("button", name="여기서 시작")).to_be_enabled()
                 field.press("Enter")
-                expect(field).to_have_value(str(path) + os.sep)
-                # Wait beyond the live search debounce: it must not restore the parent listing.
-                page.wait_for_timeout(250)
-                picker.get_by_role("button", name="여기서 시작").click()
+                expect(picker).to_have_count(0)
                 expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
 
             composer().fill("root only")

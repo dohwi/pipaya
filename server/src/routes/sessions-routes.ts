@@ -10,7 +10,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import { interactivePromptKey, type SessionManager } from "../sessions.ts";
+import { clientPromptKey, interactivePromptKey, type SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -28,6 +28,7 @@ export interface SessionRoutesDeps {
 	corsPolicy: CorsPolicy;
 	imageBodyLimit: number;
 	extensionCallerOf?: WeakMap<object, string>;
+	owner: (raw: object) => boolean;
 }
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
@@ -184,7 +185,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.get("/sessions/:id/workdirs", {
 		schema: {
-			description: "The working trees (main checkout, git worktrees) of the session's repository it may be moved to (PATCH workDir), its own first; empty outside a repository",
+			description: "Suggested working folders (original folder, git worktrees and current folder), original first",
 			params: S.IdParams,
 			response: {
 				200: Type.Object({
@@ -300,7 +301,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId, [interactivePromptKey]: req.body.interactive === true && !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"] }));
+			const client = !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"];
+			return reply.status(202).send(await sessions.send(req.params.id, {
+				text, mode, command, images, files, clientRequestId,
+				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+			}));
 		},
 	});
 	app.post("/sessions/:id/btw", {
@@ -440,7 +445,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req) => {
 			const { id, toolCallId } = req.params;
 			sessions.get(id);
-			const r = questions.answer(id, toolCallId, req.body, "client");
+			const automated = extensionCallerOf?.has(req.raw) || req.headers["x-pipaya-automated"];
+			const r = questions.answer(id, toolCallId, req.body, automated ? "automation" : deps.owner(req.raw) ? "owner" : "client");
 			if (r === "not_found") throw notFound("pending question");
 			if (r === "invalid") throw badRequest("the answer is empty or not one of the options");
 			return { ok: true };

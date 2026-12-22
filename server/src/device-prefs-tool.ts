@@ -28,11 +28,11 @@ const text = (t: string, details: Record<string, unknown> = {}): AgentToolResult
 const ago = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s ago` : `${Math.round(ms / 60_000)}m ago`);
 
 const DESCRIPTION = [
-	"Read or change the user's app settings that live on each device rather than on the server: theme, language, app zoom, notification sound and volume, keyboard shortcuts, terminal font/size/scrollback, footer items, send key, click behaviour, reduced motion, voice-input ducking, the account-limit strip, and the device's new-chat default connection. The device applies the change itself, exactly like the Settings screen. Pick `action`; each uses only the parameters named here.",
-	"devices: the devices with the app open now (id, name, when they last reported). show (device?): one device's current values and every shortcut action with its combo and default. set (device?, values?, keybindings?): change them; the answer says what the device applied.",
+	"Read or change per-device app settings (zoom, sounds, shortcuts, terminal, footer, voice ducking, account-limit strip, new-chat connection). Changes apply as in Settings.",
+	"devices: id, name, state and last report. show: current values and all shortcut combos/defaults. set: send values and/or keybindings; returns what the device applied.",
 	`values keys: ${DEVICE_PREF_KEYS.join(", ")}. theme system|dark|light · language "system" or a tag the device has (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30 · sendKey enter|mod-enter · runningEnter/cliRunningEnter steer|queue · mentionClick/graphClick/noticeClick peek|open · reducedMotion system|on · limitStrip auto|off · terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst } · footer { order, hidden, layout auto|wrap|scroll, align center|start } (both: only the fields to change) · launchDefault "server" | "recent" | { provider, profile? }.`,
-	"keybindings: { <action id>: combo } with combos like \"Mod+Shift+K\" or \"Mod+B+V\" (Mod = Ctrl/⌘, then Alt, Shift, then up to three keys named as KeyboardEvent.code without Key/Digit: K, 1, Comma, BracketLeft, ArrowUp, F6), \"\" to unbind, null back to the default. A combo another action holds is taken from it.",
-	"`device` defaults to the device where the app is in front (normally the one the user is typing on); when several are open and none is in front, call `devices` and name one. Server-wide settings (models, tools, MCP, skills, compaction, ...) are not here: see the pipaya-usage skill. Only change what the user asked for.",
+	"keybindings: { <action id>: combo }, e.g. \"Mod+Shift+K\" or \"Mod+B+V\" (order: Mod [Ctrl/⌘], Alt, Shift, then 1-3 KeyboardEvent.code keys without Key/Digit: K, 1, Comma, BracketLeft, ArrowUp, F6). \"\" unbinds, null restores default. Reusing a combo takes it from its current action.",
+	"If several are open and none is in front, call `devices` and specify one. For server settings (models, tools, MCP, skills, compaction) see pipaya-usage. Only change what the user asked for.",
 ].join("\n");
 
 function describe(e: DevicePrefsEntry, now: number, label?: string): string {
@@ -58,7 +58,7 @@ export const devicePrefsTool: ToolDef = {
 			description: DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
-				device: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "show, set: device id from `devices` (default: the most recent one)" })),
+				device: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "show, set: device id from `devices` (default: sole open or foreground device)" })),
 				values: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "set: preferences to change" })),
 				keybindings: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "set: action id -> combo, \"\" to unbind, null for the default" })),
 			}),

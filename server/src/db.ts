@@ -458,6 +458,11 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 			quarantined TEXT
 		);`);
 	},
+	// A manual title may equal the first message or even the placeholder.
+	(db) => {
+		addColumn(db, "sessions", "title_pinned", "INTEGER NOT NULL DEFAULT 0");
+		addColumn(db, "acp_sessions", "home_modes", "TEXT");
+	},
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

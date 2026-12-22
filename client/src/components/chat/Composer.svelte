@@ -30,7 +30,7 @@
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
-	import { isAcpChat } from "../../lib/agent-family";
+	import { isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
@@ -44,7 +44,7 @@
 	import SlashMenu from "./SlashMenu.svelte";
 	import { cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab } from "../../lib/workdir-path";
 	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, isUnavailableInAcpChat, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
-	import { needsEarlyPrepare } from "../../lib/acp-warm";
+	import { composerWarmTimers } from "../../lib/acp-warm";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -112,18 +112,19 @@
 		if (!pane.focused || app.net !== "online" || !app.sessionsLoaded) return;
 		const id = pane.id;
 		const choice = id ? app.session(id) : app.draft;
-		if (!choice?.model || !needsEarlyPrepare(choice.provider)) return;
+		if (!choice?.model || !isAcpProvider(choice.provider)) return;
 		const sid = app.serverId, cwd = app.workdir;
 		const prepare = () => {
 			if (document.visibilityState !== "visible" || app.isSending(id)) return;
 			if (id) app.warmChat(id);
 			else app.prepareChat(sid, cwd, "draft");
 		};
-		const timer = setTimeout(prepare, 100);
+		// A short draft may receive no more input after a folder switch or a paste.
+		const cancel = composerWarmTimers(prepare, !id && !!text.trim());
 		window.addEventListener("focus", prepare);
 		document.addEventListener("visibilitychange", prepare);
 		return () => {
-			clearTimeout(timer);
+			cancel();
 			window.removeEventListener("focus", prepare);
 			document.removeEventListener("visibilitychange", prepare);
 		};
@@ -1540,7 +1541,9 @@
 				{/key}
 			{/if}
 
-			<ModelPicker />
+			{#key app.link}
+				{#key pane.id}<ModelPicker />{/key}
+			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />

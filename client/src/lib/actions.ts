@@ -55,7 +55,17 @@ import { t } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
 
-const enqueueModelCycle = createSerialQueue();
+const modelCycles = createSerialQueue();
+// Capture the target at keydown, but read its latest choice only after previous saves finish.
+function enqueueModelCycle(task: (id: string | null) => Promise<void>) {
+  const id = app.focusedSessionId;
+  const link = app.link;
+  return modelCycles(async () => {
+    if (app.link !== link || (id ? !app.session(id) : app.focusedSessionId !== null)) return;
+    await task(id);
+  });
+}
+
 /** Step to the next entry (wrapping), or the first entry when `current` is not in the list. */
 function next<T>(
   list: readonly T[],
@@ -66,7 +76,7 @@ function next<T>(
 }
 
 function cycleModel() {
-  return enqueueModelCycle(async () => {
+  return enqueueModelCycle(async (id) => {
     // Only the starred models, in the order they were starred
     const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
     const openPicker = { label: t("모델 선택"), run: () => { app.modelPickerTick++; } };
@@ -77,7 +87,7 @@ function cycleModel() {
         undefined,
         openPicker,
       );
-    const e = app.effective;
+    const e = app.effectiveOf(id);
     // a chat on an account's model is on that model's "any account" star too
     const cur = starred.findIndex(
       (x) => x.provider === e.provider && (x.id === e.model || (!!x.acpAuto && !!e.model && cliValue(x.id) === cliValue(e.model))),
@@ -89,19 +99,20 @@ function cycleModel() {
     // A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
     // clamped to a strength the target actually supports.
     const lvl = startingThinkingLevel(m);
-    await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
+    await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id);
   });
 }
 
 function cycleThinking() {
-  return enqueueModelCycle(async () => {
-    const model = app.effectiveModel;
+  return enqueueModelCycle(async (id) => {
+    const model = app.effectiveModelOf(id);
     if (!model?.reasoning)
-      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", app.activeId);
+      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
     // Only the strengths this model accepts.
     const own = availableThinkingLevels(model);
-    const l = next(own, (x) => x === app.effective.thinkingLevel);
-    if (l) await app.chooseChatModel({ thinkingLevel: l });
+    const level = app.effectiveOf(id).thinkingLevel;
+    const l = next(own, (x) => x === level);
+    if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
   });
 }
 
@@ -352,6 +363,18 @@ function scroller(): HTMLElement | null {
 function scrollTo(where: "top" | "bottom") {
   const el = scroller();
   if (el) el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight, behavior: "smooth" });
+}
+
+/** Detached windows share fullscreen, not the main window's session shortcuts. */
+export function onWindowFullscreen(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.getModifierState?.("AltGraph")) return;
+  const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+  if (combo !== app.prefs.bindings.fullscreen || !combo) return;
+  const target = e.target as HTMLElement | null;
+  if (isBareCombo(combo) && typingTarget(e)) return;
+  if (yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })) return;
+  e.preventDefault();
+  if (!e.repeat) void toggleFullscreen();
 }
 
 /** The desktop app switches its window; a browser uses the Fullscreen API. */

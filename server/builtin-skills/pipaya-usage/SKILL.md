@@ -1,6 +1,6 @@
 ---
 name: pipaya-usage
-description: Read when inspecting or configuring pipaya — global/project AGENTS.md, skills, subagent roles, prompt templates, MCP servers, tool/list icons, models (default/helper/fallback/image/role), connection concurrency, agent CLI accounts (Claude Code, Codex, Antigravity), tool toggles, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal, footer, send key). Not for source edits or extension development.
+description: Read when inspecting or configuring pipaya — session titles, home folders and tab pins, AGENTS.md, skills, subagents, prompt templates, MCP servers, icons, models, connection concurrency, CLI accounts (Claude Code, Codex, Antigravity), tools, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal). Not for source edits or extension development.
 ---
 
 # Using and configuring pipaya
@@ -16,6 +16,14 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 | App settings kept on each device: theme, language, zoom, sounds, **keyboard shortcuts**, terminal, footer, send key, new-chat default | `references/app-settings.md` |
 | Agent CLI sessions (Claude Code, Codex, Antigravity): accounts, models, usage limits, what works on them | `references/agent-cli.md` |
 | Voice input (dictation): file and realtime modes, `/voice` API, microphone button and shortcut | `references/voice-input.md` |
+
+## Existing session settings
+
+Use the local built-ins, not a database edit or replacement chat. Read `pipaya-peer` for the full workflow. On an explicit user request, run `peer(action="get", name="reviewer")` from another session, check the ID and idle state, then `peer(action="set", name="reviewer", title="Release review", cwd="/work/release")` with only the requested fields. Repeat `get` and check the same ID, title and effective directory. `title` locks the display label against auto-titling; `peer rename` changes the @handle. Change model or purpose separately.
+
+An existing allowed absolute `cwd` becomes home even across repositories, clears `activeDir`, and changes where future runs and schedules read instructions. It moves **no files**. `workdir` temporarily switches the current session within one repository. `sidebar rename` labels folders/projects; `sidebar set_workdir` sets a project default. For a standalone session tab use `sidebar(action="show_tab", session="reviewer")`, then `pin_tab` or `unpin_tab` with the same `session`, then verify `pinned` with `show_tab`. Folder pins use `dirs` instead.
+
+Use a direct interactive user turn. A home change requires enabled questions and explicit server owner approval; a requested title or tab pin alone does not need another question. Never approve on the user's behalf or bypass a disabled/missing tool. Stop on refusal or cancellation. If a CLI cannot reopen its saved conversation in the new home, report it and do not silently replace it.
 
 ## Rules
 

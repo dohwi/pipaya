@@ -20,7 +20,7 @@ import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
 import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
-import { MAX_SUBAGENT_TURNS } from "./subagents.ts";
+import { MAX_CONCURRENT_SUBAGENTS, MAX_DELEGATES_PER_RUN, MAX_SUBAGENT_TURNS } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
@@ -197,7 +197,7 @@ export const DelegatePolicy = Type.Object({
 	maxTurns: Type.Integer({ minimum: 1, maximum: 50, description: "Upper bound on a subagent's model calls, whatever its role file asks for" }),
 }, { additionalProperties: false });
 export type DelegatePolicyValue = Static<typeof DelegatePolicy> & { roles: "defined" | "any" };
-export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: MAX_SUBAGENT_TURNS };
+export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", policy: "defined", models: [], maxConcurrent: MAX_CONCURRENT_SUBAGENTS, maxCalls: MAX_DELEGATES_PER_RUN, maxTurns: MAX_SUBAGENT_TURNS };
 export const ToolsInfo = Type.Object({
 	delegate: Type.Optional(DelegatePolicy),
 	toggleable: Type.Array(Type.String(), { description: "Tools that can be switched off" }),

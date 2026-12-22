@@ -1209,6 +1209,7 @@ export class Api {
 		return this.req<{
 			workDir: string;
 			dir: string;
+			dirExists?: boolean;
 			isRepo: boolean;
 			branch: string | null;
 			head?: string | null;

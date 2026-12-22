@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onWindowFullscreen } from "../../lib/actions";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
@@ -10,7 +11,7 @@
 	import GraphView from "./GraphView.svelte";
 	import Toasts from "../shell/Toasts.svelte";
 
-	// Observe lists and activity only. No chat restore, notifications, shortcuts or device registration.
+	// Observe lists and activity only. No chat restore, notifications, session shortcuts or device registration.
 	onMount(() => {
 		app.prefs.init();
 		function connect() {
@@ -30,7 +31,7 @@
 		connect();
 		const sync = (e: StorageEvent) => {
 			if (e.key === K.servers || e.key === null) connect();
-			if (e.key === K.theme) app.prefs.reload();
+			if (e.key === K.theme || e.key === K.keys) app.prefs.reload();
 		};
 		window.addEventListener("storage", sync);
 		return () => {
@@ -39,6 +40,8 @@
 		};
 	});
 </script>
+
+<svelte:window onkeydown={onWindowFullscreen} />
 
 <svelte:head><title>{t("그래프 뷰")} · pipaya</title></svelte:head>
 <main><GraphView /></main>

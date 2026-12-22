@@ -1,4 +1,4 @@
-import { isAbs, sepOf, splitTyped, tabComplete, typedMatches } from "./workdir-path";
+import { expandHome, isWinAbs, isAbs, sepOf, splitTyped, tabComplete, typedMatches } from "./workdir-path";
 import type { DirListing } from "./types";
 
 /** What the browser needs from the outside: the server's listing and folder creation, and how a failure reads. */
@@ -29,6 +29,7 @@ export class DirBrowser {
 	creating = $state(false);
 	newName = $state("");
 
+	private listedHidden = false;
 	private seq = 0;
 	private fallback = false;
 	private timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,21 +39,30 @@ export class DirBrowser {
 		private liveDelay = 140,
 	) {}
 
+	private get inputPath(): string {
+		const raw = this.typed.trim();
+		const path = expandHome(raw, this.listing?.home);
+		return isWinAbs(path) ? path.replaceAll("/", "\\") : path;
+	}
+
 	/** What is typed after the last slash: a filter on the folder's children */
 	get part(): string {
-		return splitTyped(this.typed.trim()).part;
+		return splitTyped(this.inputPath).part;
 	}
 
 	/** The listing's folders that match what is typed */
 	get shown() {
-		if (isAbs(this.typed.trim()) && splitTyped(this.typed.trim()).dir !== this.listing?.path) return [];
-		return typedMatches(this.listing?.entries ?? [], this.typed, this.listing?.path);
+		if (isAbs(this.inputPath) && splitTyped(this.inputPath).dir !== this.listing?.path) return [];
+		return typedMatches(this.listing?.entries ?? [], this.inputPath, this.listing?.path);
 	}
 
 	/** Never confirm an earlier listing while navigating or filtering a different path. */
 	get confirmedPath(): string | null {
 		const path = this.listing?.path;
-		return path && !this.loading && !this.error && !this.missing && asDir(path) === this.typed.trim() ? path : null;
+		if (!path || this.loading || this.error || this.missing) return null;
+		const value = this.inputPath;
+		if (value === path || value === asDir(path)) return path;
+		return this.shown.find(d => d.path === value)?.path ?? null;
 	}
 
 	/**
@@ -69,8 +79,10 @@ export class DirBrowser {
 		this.loading = true;
 		this.error = "";
 		try {
-			const res = await src.list(path, this.hidden);
+			const hidden = this.hidden || (live && this.part.startsWith("."));
+			const res = await src.list(path, hidden);
 			if (mine !== this.seq) return; // a newer request superseded this one
+			this.listedHidden = hidden;
 			this.listing = res;
 			this.active = -1;
 			// "/a/b/" rather than "/a/b": the text after the last slash is a filter, and a folder's own name must not be one
@@ -99,12 +111,13 @@ export class DirBrowser {
 		this.error = "";
 		this.loading = false;
 		clearTimeout(this.timer);
-		const v = this.typed.trim();
+		const v = this.inputPath;
 		if (!isAbs(v)) return;
+		if (v === this.listing?.path) { this.missing = false; return; }
 		const { dir } = splitTyped(v);
 		this.timer = setTimeout(() => {
 			this.missing = false;
-			if (dir !== this.listing?.path) void this.go(dir, true);
+			if (dir !== this.listing?.path || this.listedHidden !== (this.hidden || this.part.startsWith("."))) void this.go(dir, true);
 		}, this.liveDelay);
 	}
 
@@ -128,30 +141,30 @@ export class DirBrowser {
 	tab(): boolean {
 		const shown = this.shown;
 		if (!this.listing || !shown.length) return false;
-		const done = tabComplete(splitTyped(this.typed.trim()).dir, shown.map((d) => d.name), this.active >= 0 ? shown[this.active]?.name : undefined);
+		const done = tabComplete(splitTyped(this.inputPath).dir, shown.map((d) => d.name), this.active >= 0 ? shown[this.active]?.name : undefined);
 		this.typed = done.text;
 		if (done.whole) {
 			clearTimeout(this.timer);
 			this.missing = false;
-			void this.go(this.typed.trim(), true);
+			void this.go(this.inputPath, true);
 		} else this.typedChanged();
 		return true;
 	}
 
 	/**
-	 * Enter in the path box: open the highlighted folder, else the exact or only match; on an already-listed "/path/" it
-	 * asks to confirm (`"confirm"`, with the path); else go to the typed path.
+	 * Enter in the path box: open the highlighted row, confirm a verified exact path, or navigate to a partial match.
 	 */
 	submit(busy: boolean): { confirm: string } | void {
-		const v = this.typed.trim();
+		const v = this.inputPath;
 		const shown = this.shown;
 		if (this.active >= 0 && shown[this.active]) return void this.go(shown[this.active]!.path);
+		const exact = this.confirmedPath;
+		if (!busy && exact) return { confirm: exact };
 		const part = this.part;
 		if (part) {
 			const hit = shown.find((d) => d.name === part) ?? (shown.length === 1 ? shown[0] : undefined);
 			if (hit) return void this.go(hit.path);
 		}
-		if (!busy && this.confirmedPath) return { confirm: this.confirmedPath };
 		void this.go(v);
 	}
 

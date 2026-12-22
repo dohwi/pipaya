@@ -126,6 +126,12 @@ describe("workspace viewer routes", () => {
 			expect(sub.head).toBe(root.head);
 			expect(sub.entries.map((e: { path: string }) => e.path)).toEqual(["src/app.ts", "src/new.ts"]);
 
+			mkdirSync(join(repo, "src", "empty"));
+			for (const dir of ["src/empty/", "src/missing", "src/app.ts", "../outside"]) {
+				const listing = await app.inject({ url: `/sessions/s1/workspace/tree?dir=${encodeURIComponent(dir)}` });
+				expect(listing.json()).toMatchObject({ dirExists: dir === "src/empty/", entries: [] });
+			}
+
 			// Search
 			const qRes = await app.inject({ method: "GET", url: "/sessions/s1/workspace/tree?q=new.ts" });
 			expect(qRes.statusCode).toBe(200);

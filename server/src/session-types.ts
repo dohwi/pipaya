@@ -12,10 +12,10 @@ import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
 /** Plain types, limits and the default prompt used by SessionManager (kept apart so the manager file is only logic). */
-export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant in a sandboxed working directory. Paths are relative to it. Use tools to inspect and edit files and run commands. Be concise and work in small, verifiable steps.
-Before editing in another git worktree, move this session there with the workdir tool. Move back when done. For one-off checks, use absolute paths or cd instead.
-During long tasks, give occasional one-line updates between tool calls: progress, rough counts and next step. Use plain language; do not narrate every call.
-Attachments are listed in the message and saved in the working directory. Save deliverables there too. Link each file once by relative path, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; do not add a second link.`;
+export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant. Paths are relative to the sandboxed working directory. Use tools to inspect/edit files and run commands. Be concise; work in small, verifiable steps.
+Before editing another git worktree, move this session there with the workdir tool and move back when done. For one-off checks, use absolute paths or cd.
+During long tasks, give occasional plain one-line updates between tool calls (progress, rough counts, next step). Do not narrate every call.
+Attachments listed in the message are saved in the working directory. Save deliverables there too. Link each file once by relative path, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; no second link.`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
 /**
@@ -123,6 +123,8 @@ export interface Live {
 	runStartedAt: number;
 	/** Who the current run is for. */
 	origin: RunOrigin;
+	/** Only an interactive client prompt can initiate a session management confirmation. */
+	clientPrompt?: boolean;
 	/**
 	 * The run is the scheduler's prompt of an owner-made task and nothing has joined it yet: an agent CLI's tool approvals
 	 * are answered without a person (see `ownerScheduledKey`). Cleared when a run starts and when anything joins it.

@@ -234,6 +234,8 @@ export class AcpAgent {
 	/** Context for a new account, sent with its first non-expired prompt but not stored in the transcript. */
 	handoffOnNextPrompt?: (message: AgentMessage) => string;
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
+	/** After a permanent move: only a user mode selection or a successful safe resume clears the fence. */
+	homeModeChecked?: () => void;
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
 		if (!required) return;
@@ -407,11 +409,18 @@ export class AcpAgent {
 		return { modes, currentMode: shown };
 	}
 	private changingMode?: Promise<void>;
+	get preparing() { return !!this.connecting || !!this.choosing || !!this.changingMode; }
 	async setMode(modeId: string): Promise<void> {
 		// Don't issue a setup request behind a prompt that could be waiting for user input.
 		if (this.state.isStreaming || this.changingMode) throw conflict("wait for the current CLI operation to finish before changing mode");
 		this.changingMode = this.applyMode(modeId);
-		try { await this.changingMode; } finally { this.changingMode = undefined; }
+		try {
+			await this.changingMode;
+			if (this.homeModeChecked) {
+				this.homeModeChecked();
+				this.homeModeChecked = this.restoreOnNextPrompt = undefined;
+			}
+		} finally { this.changingMode = undefined; }
 	}
 	private async applyMode(modeId: string): Promise<void> {
 		const rpc = this.rpc;
@@ -966,6 +975,11 @@ export class AcpAgent {
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			await this.restoreModes(); this.controller!.signal.throwIfAborted();
+			if (this.homeModeChecked) {
+				if (isElevatedMode(this.permissionMode ?? "") || isElevatedMode(this.acpState?.currentMode ?? "")) throw new Error("review the elevated CLI mode after changing the working folder");
+				this.homeModeChecked();
+				this.homeModeChecked = undefined;
+			}
 			if (notice) {
 				if (skipQuestionNotice(message)) return;
 				start();

@@ -234,7 +234,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 				const members = Array.isArray(args.members) ? args.members.map(peerHandle).filter(Boolean).join(", ") : "";
 				return clip([action, peerHandle(args.group || args.groupName), members].filter(Boolean).join(" · "), 90);
 			}
-			return clip([action, peerHandle(args.name || args.to), firstLine(str(args.purpose || args.model || args.answer || args.text))].filter(Boolean).join(" · "), 90);
+			return clip([action, peerHandle(args.name || args.to), firstLine(str(args.title || args.cwd || args.purpose || args.model || args.answer || args.text))].filter(Boolean).join(" · "), 90);
 		}
 		case "schedule":
 			return clip([str(args.action), str(args.id), firstLine(str(args.title || args.prompt))].filter(Boolean).join(" · "), 90);
@@ -258,7 +258,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		case "sidebar": {
 			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
 			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
-			return clip([str(args.action), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
+			return clip([str(args.action), peerHandle(args.session), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
 		}
 		default:
 			return summarizeGenericArgs(args);

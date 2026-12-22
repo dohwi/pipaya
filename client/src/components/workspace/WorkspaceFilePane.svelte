@@ -1,4 +1,5 @@
 <script lang="ts">
+	import AssetPreview from "../AssetPreview.svelte";
 	import DOMPurify from "dompurify";
 	import { onDestroy, onMount, untrack } from "svelte";
 	import { ApiError, errorText } from "../../lib/api";
@@ -101,7 +102,7 @@
 	let copied = $state(false);
 
 	const kind = $derived<PreviewKind>(fileName ? previewKind(fileName, mediaMime) : "text");
-	const isMediaKind = $derived(kind === "image" || kind === "pdf" || kind === "audio" || kind === "video");
+	const isMediaKind = $derived(kind === "asset" || kind === "image" || kind === "pdf" || kind === "audio" || kind === "video");
 	const hasRichPreview = $derived(kind === "markdown" || kind === "html" || kind === "table");
 	const showRichPreview = $derived(
 		!editing &&
@@ -170,7 +171,7 @@
 		if (typeof window === "undefined" || typeof document === "undefined") return;
 		const path = selectedPath;
 		const k = path ? previewKind(baseName(path)) : "text";
-		if (k !== "image" && k !== "pdf" && k !== "audio" && k !== "video") return;
+		if (k !== "asset" && k !== "image" && k !== "pdf" && k !== "audio" && k !== "video") return;
 		let lastCheck = 0;
 		const trigger = () => {
 			if (document.visibilityState === "hidden") return;
@@ -223,7 +224,7 @@
 			mediaLoading = false;
 			return;
 		}
-		if (k !== "image" && k !== "pdf" && k !== "audio" && k !== "video") {
+		if (k !== "asset" && k !== "image" && k !== "pdf" && k !== "audio" && k !== "video") {
 			mediaLoading = false;
 			return;
 		}
@@ -1275,6 +1276,8 @@
 						<div class="stage"><EmptyState tone="plain" loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
 					{:else if mediaError}
 						<div class="stage"><Notice tone="danger" size="sm">{mediaError}</Notice></div>
+					{:else if kind === "asset" && mediaUrl}
+						{#key mediaUrl}<AssetPreview url={mediaUrl} name={fileName} />{/key}
 					{:else if kind === "image" && mediaUrl}
 						<div class="stage">
 							<div class="pic-stage" bind:this={picStage}>
