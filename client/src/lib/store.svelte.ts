@@ -3509,6 +3509,7 @@ class AppStore {
     onRecalled?: () => void,
     verbatim = false,
     onCreated?: (session: string) => void,
+    interactive = false,
   ): Promise<boolean> {
     const link = this.link;
     const api = link?.api;
@@ -3623,7 +3624,7 @@ class AppStore {
 
       // During a compaction the model context is being rewritten: wait in the queue and go out right after it.
       if (chat.compacting && !chat.running) {
-        chat.held.push({ text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
+        chat.held.push({ interactive, text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
         chat.requestBottom();
         return true;
       }
@@ -3638,7 +3639,7 @@ class AppStore {
       chat.requestBottom();
       try {
         await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-          ...(clientRequestId ? { clientRequestId } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
@@ -3695,8 +3696,8 @@ class AppStore {
     const list = chat.held.splice(0);
     for (const [i, h] of list.entries()) {
       const ok = i === 0
-        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody)
-        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody);
+        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
+        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
       if (!ok) return void chat.restored.push(...list.slice(i));
     }
   }
@@ -3718,9 +3719,10 @@ class AppStore {
     replyBody?: string,
     onRecalled?: () => void,
     verbatim = false,
+    interactive = false,
   ): Promise<boolean> {
     if (!this.canSendFromWindow(to)) return false;
-    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
     const chat = this.chatOf(to);
     const link = this.link;
     const api = link?.api;
@@ -3740,7 +3742,7 @@ class AppStore {
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-        ...(clientRequestId ? { clientRequestId } : {}),
+        ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
         signal: tx.abort.signal,
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
@@ -3765,7 +3767,7 @@ class AppStore {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
-        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
       this.fail(e, failMsg, chat.id);
@@ -3775,10 +3777,10 @@ class AppStore {
     }
   }
 
-  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
-  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
+  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
 
   /** Open a file preview (null = closed) */
   filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);

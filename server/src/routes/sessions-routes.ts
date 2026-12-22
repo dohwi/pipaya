@@ -300,7 +300,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId, [interactivePromptKey]: !extensionCallerOf?.has(req.raw) }));
+			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId, [interactivePromptKey]: req.body.interactive === true && !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"] }));
 		},
 	});
 	app.post("/sessions/:id/btw", {

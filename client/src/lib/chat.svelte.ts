@@ -33,6 +33,7 @@ import type {
  * user took it back out of the queue (the input takes it without the "stopped" notice).
  */
 export type Outgoing = {
+	interactive?: boolean;
 	text: string;
 	images: ImageBlock[];
 	files: UploadFile[];

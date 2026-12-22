@@ -904,7 +904,7 @@
 			const reqId = requestIdFor(out);
 			let recalled = false;
 			let created: string | undefined;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; })) {
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; }, true)) {
 				retryKey = null;
 				clearSent(out, created);
 			} else if (recalled) {
@@ -935,8 +935,8 @@
 			let recalled = false;
 			const onRecalled = () => { recalled = true; };
 			const ok = await (kind === "steer"
-				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim)
-				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
+				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim, true)
+				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim, true));
 			if (ok) {
 				retryKey = null;
 				clearSent(out);

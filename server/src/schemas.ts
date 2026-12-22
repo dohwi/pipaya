@@ -364,6 +364,7 @@ export const CancelQueuedBody = Type.Object({
 export const MAX_IMAGES = 16;
 
 export const SendBody = Type.Object({
+	interactive: Type.Optional(Type.Boolean({ description: "Explicit send from the composer; defaults to false. Never inherited by extension requests." })),
 	text: Type.String({ minLength: 1, maxLength: 1_000_000 }),
 	mode: Type.Optional(PromptMode),
 	command: Type.Optional(Type.Object({ name: Type.Literal("compact"), instructions: Type.Optional(Type.String({ maxLength: 2000 })) }, { description: "Queue a command instead of a message (mode follow_up only): it runs when the run has ended, in order with the other follow-ups. `text` is what the queue shows" })),

@@ -552,6 +552,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 					method, url, signal: signal ?? AbortSignal.timeout(30_000),
 					headers: {
 						authorization: `Bearer ${bearer}`,
+						"x-pipaya-automated": "1",
 						...(asDevice === undefined && asExtension === undefined ? { "x-pipaya-internal": internalToken } : {}),
 						...(asExtension !== undefined ? { [EXTENSION_CALLER_HEADER]: asExtension } : {}),
 						...(body !== undefined ? { "content-type": "application/json" } : {}),

@@ -13,6 +13,7 @@
 	let value = $state<Policy | null>(null);
 	let confirming = $state(false);
 	let busy = $state(false);
+	let seq = 0;
 	let error = $state("");
 	const api = $derived(app.serverId === serverId && app.activeId === id && app.net === "online" ? app.api : null);
 	$effect(() => {
@@ -20,7 +21,6 @@
 		let stale = false;
 		value = null;
 		confirming = false;
-		let seq = 0;
 		const refresh = () => {
 			if (!current || busy || document.hidden) return;
 			const mine = ++seq;
@@ -41,6 +41,7 @@
 		confirming = false;
 		const current = api;
 		if (!current || !value || busy) return;
+		seq++;
 		busy = true;
 		error = "";
 		try {

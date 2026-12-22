@@ -894,7 +894,7 @@ describe("agent CLI sessions", () => {
 			expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe("ask");
 			for (const [policy, text, result] of [["deny", "ask permission", "cancelled"], ["once", "ask permission", "yes"], ["once", "ask permanent", "cancelled"]]) {
 				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
-				await api("POST", `${path}/messages`, { text });
+				await api("POST", `${path}/messages`, { text, interactive: true });
 				await untilIdle(id);
 				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
 			}
@@ -908,8 +908,8 @@ describe("agent CLI sessions", () => {
 			await app.sessions.send(id, { text: "warm" });
 			await untilIdle(id);
 			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
-			for (const ext of [true, false]) {
-				if (ext) expect((await api("POST", `${path}/messages`, { text: "ask permission" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(202);
+			for (const headers of [{ [EXTENSION_CALLER_HEADER]: "test-extension" }, { "x-pipaya-automated": "1" }, {}, null] as (Record<string, string> | null)[]) {
+				if (headers) expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: !!Object.keys(headers).length }, "test-token", headers)).status).toBe(202);
 				else await app.sessions.send(id, { text: "ask permission" });
 				await asked(id);
 				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];

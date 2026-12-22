@@ -5,7 +5,7 @@ import type { QuestionManager } from "./questions.ts";
 import { HttpError, parse } from "./errors.ts";
 import { sharedEventEncoder, type EventBus, type PipayaEvent } from "./events.ts";
 import { MAX_IMAGES } from "./schemas.ts";
-import { interactivePromptKey, type SessionManager } from "./sessions.ts";
+import type { SessionManager } from "./sessions.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "./version.ts";
 
 /**
@@ -41,7 +41,7 @@ const Prompt = Type.Object({
 	images: Type.Optional(Type.Array(Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }), { maxItems: MAX_IMAGES })),
 });
 const Abort = Type.Object({ sessionId: Type.String() });
-const Answer = Type.Object({ sessionId: Type.String(), toolCallId: Type.String(), answer: Type.String({ minLength: 1, maxLength: 10_000 }) });
+const Answer = Type.Object({ requestedAt: Type.Optional(Type.Integer({ minimum: 0 })), sessionId: Type.String(), toolCallId: Type.String(), answer: Type.String({ minLength: 1, maxLength: 10_000 }) });
 
 const ALL = "*";
 
@@ -185,12 +185,12 @@ export async function registerWebSocket(
 			prompt: async (m) => {
 				const { sessionId, text, mode, images } = parse(Prompt, m);
 				// only the fields the schema names (see POST /sessions/:id/messages)
-				return deps.sessions.send(sessionId, { text, mode, images, [interactivePromptKey]: true });
+				return deps.sessions.send(sessionId, { text, mode, images });
 			},
 			abort: async (m) => ({ aborted: await deps.sessions.abortAndWait(parse(Abort, m).sessionId) }),
 			answer: (m) => {
 				const a = parse(Answer, m);
-				const r = deps.questions.answer(a.sessionId, a.toolCallId, { answer: a.answer }, "client");
+				const r = deps.questions.answer(a.sessionId, a.toolCallId, { answer: a.answer, requestedAt: a.requestedAt }, "client");
 				if (r === "not_found") throw new HttpError(404, "not_found", "pending question not found");
 				if (r === "invalid") throw new HttpError(400, "invalid_request", "the answer is empty or not one of the options");
 				return { ok: true };

@@ -267,6 +267,7 @@ export function sendTimeoutMs(
 }
 
 export interface SendOptions {
+	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
 	clientRequestId?: string;
 	/** Cancels the in-flight send/upload (rejects with `AbortError`). */
@@ -1042,6 +1043,7 @@ export class Api {
 			...(images?.length ? { images } : {}),
 			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media, mediaTarget: f.mediaTarget } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+			...(opts?.interactive ? { interactive: true } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);
 		if (opts?.onProgress && typeof XMLHttpRequest !== "undefined") {
