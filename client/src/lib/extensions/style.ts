@@ -1,4 +1,3 @@
-import { ASSET_REF } from "./schema";
 /**
  * An extension stylesheet has to beat the app's own: Svelte scopes every built-in rule (`header.svelte-x`,
  * `.a.svelte-x .b.svelte-x`), which outranks a plain `[data-part="header"]`. So each style rule's selector is placed
@@ -15,6 +14,9 @@ import { ASSET_REF } from "./schema";
  * are handled; `@keyframes` and `@font-face` stay as they are.
  */
 const BOOST = ":root:root:root:root:root:root";
+
+/** `asset("name")` / `asset('name')` / `asset(name)` in a stylesheet. */
+export const ASSET_REF = /asset\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))\s*\)/g;
 
 /** Selectors that already name the root are not raised (`:root { --x: 1 }`, `html`, `body`): they are not inside the app's scoped rules. */
 const ROOTISH = /^\s*(?::root|html|body)\b/;

@@ -7,6 +7,9 @@ import { badRequest, HttpError, notFound } from "./errors.ts";
 import type { EventBus } from "./events.ts";
 import { isInside } from "./tools.ts";
 
+/** Path of a terminal's I/O socket; the auth hook lets browsers pass the token as ?token= here. */
+export const TERMINAL_SOCKET = /^\/terminals\/[^/]+\/ws$/;
+
 /**
  * Interactive shells on the server's own OS, shown in the client as panes next to conversations.
  *

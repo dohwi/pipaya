@@ -12,7 +12,8 @@ import {
 	OutputRingBuffer,
 } from "../src/bg-bash.ts";
 import type { Config } from "../src/config.ts";
-import { buildChildEnv, buildTools, DEFAULT_TOOLS, TOOL_DEFS } from "../src/tools.ts";
+import { buildChildEnv } from "../src/child-env.ts";
+import { buildTools, DEFAULT_TOOLS, TOOL_DEFS } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 const alive = (pid: number) => {

@@ -2,7 +2,7 @@
  * The settings window on a phone is two steps, not a row of tabs: the list of every section, then one section with a back
  * arrow. Pure so the transitions can be tested; `Settings.svelte` holds the state.
  */
-import { SETTINGS_TABS } from "./settings-search";
+import type { SETTINGS_TABS } from "./settings-search";
 
 export type PhoneStep = "list" | "detail";
 export interface PhoneNav {
