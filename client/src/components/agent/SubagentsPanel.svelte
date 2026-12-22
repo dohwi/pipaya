@@ -14,6 +14,8 @@
 	import ExtrasIntro from "../ui/ExtrasIntro.svelte";
 	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
+	import RoleModelLogo from "./RoleModelLogo.svelte";
+	import { brandOf } from "../../lib/brand";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import ServerModelField from "../models/ServerModelField.svelte";
@@ -265,9 +267,13 @@
 					{#each g.items as r (`${r.scope}/${r.name}`)}
 						{@const model = r.model ? modelRefName(models, r.model) : t("대화 모델")}
 						{@const modelHint = r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || model) : t("호출한 대화의 모델")}
+						{@const ref = splitModelRef(r.model ?? "")}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
+							{#snippet placeholder()}<RoleModelLogo model={r.model ?? ""} size={28} />{/snippet}
 							<ListItem off={!r.enabled || r.overridden} listKey="edit:{r.name}" onopen={() => edit(r)}>
-								{#snippet lead()}<ItemIcon {serverId} kind="role" id={`${r.scope}/${r.name}`} {cwd} {refresh} off={!r.enabled || r.overridden} large />{/snippet}
+								{#snippet lead()}
+									<ItemIcon {serverId} kind="role" id={`${r.scope}/${r.name}`} {cwd} {refresh} off={!r.enabled || r.overridden} large placeholder={brandOf(ref.provider, ref.id) ? placeholder : undefined} />
+								{/snippet}
 								{#snippet title()}
 									<span class="role-heading">
 										<span class="name mono">{r.name}</span>

@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
+	import RoleModelLogo from "../agent/RoleModelLogo.svelte";
 	import ToolMark from "./ToolMark.svelte";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut } from "../../lib/motion";
@@ -545,8 +546,13 @@
 							<span class="codebar-title mono"><ToolMark {id} {name} {args} fallback="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
 						{/if}
 						{#if delegateModel || delegateTurns != null}
-							<span class="codebar-meta mono">
-								{#if delegateModel}<span class="stat-range">{delegateModel}</span>{/if}
+							<span class="codebar-meta delegate-meta mono">
+								{#if delegateModel}
+									<span class="delegate-model stat-range">
+										<RoleModelLogo model={delegateRef} />
+										<span class="jlabel" title={delegateModel}>{delegateModel}</span>
+									</span>
+								{/if}
 								{#if delegateTurns != null}<span class="stat-range">{t("{n}턴", { n: delegateTurns })}</span>{/if}
 							</span>
 						{/if}
@@ -1030,6 +1036,10 @@
 		gap: 8px;
 		font-variant-numeric: tabular-nums;
 	}
+	.delegate-meta { max-width: 65%; white-space: nowrap; }
+	.delegate-model { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+	/* ToolMark already supplies the model when the role image is unavailable. */
+	.codebar:not(:has(:global(.tool-mark))) .delegate-model :global([data-brand]) { display: none; }
 	.codescroll {
 		max-height: 320px;
 		overflow: auto;

@@ -3,7 +3,7 @@
 	import { itemIcons } from "../../lib/item-icon-source.svelte";
 	import Icon, { type IconName } from "./Icon.svelte";
 
-	let { serverId, kind, id, builtin = false, cwd, refresh, catalogIcon, off = false, large = false }: {
+	let { serverId, kind, id, builtin = false, cwd, refresh, catalogIcon, off = false, large = false, placeholder }: {
 		serverId: string | null;
 		kind: ItemKind;
 		id: string;
@@ -13,6 +13,7 @@
 		catalogIcon?: string;
 		off?: boolean;
 		large?: boolean;
+		placeholder?: import("svelte").Snippet;
 	} = $props();
 
 	const fallback: Record<ItemKind, IconName> = { role: "bot", skill: "skill", mcp: "plug", client: "widgets", server: "widgets" };
@@ -27,6 +28,8 @@
 		<img {src} alt="" onerror={() => (broken = src)} />
 	{:else if catalogIcon && catalogIcon !== failedCatalogIcon}
 		<img src={catalogIcon} alt="" loading="lazy" crossorigin="anonymous" referrerpolicy="no-referrer" onerror={() => (failedCatalogIcon = catalogIcon)} />
+	{:else if placeholder}
+		{@render placeholder()}
 	{:else}
 		<Icon name={fallback[kind]} />
 	{/if}
@@ -40,6 +43,6 @@
 	}
 	.large { width: 40px; height: 40px; }
 	img { width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
-	.item-icon :global(svg) { width: 20px; height: 20px; }
+	.item-icon :global(svg:not([data-brand])) { width: 20px; height: 20px; }
 	.off { filter: grayscale(1); opacity: 0.65; }
 </style>
