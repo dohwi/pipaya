@@ -59,7 +59,7 @@
 {/if}
 
 {#if app.queueDialog}
-	<Lazy load={load.queue} />
+	{#key app.chatOf(app.queueDialog)}<Lazy load={load.queue} />{/key}
 {/if}
 
 {#if app.ui.sessionSettings}

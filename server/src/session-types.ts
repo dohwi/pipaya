@@ -65,6 +65,8 @@ export interface SessionStatus {
 	/** Partial assistant message for late-joining clients. */
 	streamingMessage: AgentMessage | null;
 	queued: boolean;
+	/** Persisted events up through this id are already reflected in queuedMessages. */
+	queueCursor: number;
 	/** Texts still waiting in the steer / follow-up queues, so a client that reloads can show them again. */
 	queuedMessages: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 	lastError: string | null;

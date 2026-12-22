@@ -18,7 +18,7 @@ import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
 import type { EventBus } from "./events.ts";
-import { checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
+import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -1027,7 +1027,7 @@ export class SessionManager {
 			...(!independent && source?.name ? { namePinned: true } : {}),
 			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
 			cwd,
-			...(source?.activeDir ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
+			...(source?.activeDir && !isGone(source.activeDir) ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
 			model,
 			thinkingLevel: clampThinkingLevel(input.thinkingLevel ?? this.defaultThinkingLevel(provider, model), liveModel),
@@ -1213,6 +1213,7 @@ export class SessionManager {
 			pendingQuestions,
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
 			queued: (live?.agent.hasQueuedMessages() ?? false) || !!live?.deferred?.length,
+			queueCursor: this.bus.latestId(),
 			queuedMessages: this.queuedOf(id),
 			lastError: live?.agent.state.errorMessage ?? null,
 			compacting: !!live?.compacting,
@@ -4273,7 +4274,7 @@ export class SessionManager {
 		const agent = new Agent({
 			sessionId: delegateId,
 			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
-			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), tools: oneCall ? [] : tools, messages: [] },
+			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: callThinkingLevel(this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), model), tools: oneCall ? [] : tools, messages: [] },
 			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
@@ -4348,7 +4349,7 @@ export class SessionManager {
 							},
 							runWithFallback: async ({ fb, fbModel }) => {
 								agent.state.model = fbModel;
-								agent.state.thinkingLevel = fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model);
+								agent.state.thinkingLevel = callThinkingLevel(fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model), fbModel);
 								await agent.continue();
 							},
 						});

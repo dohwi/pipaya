@@ -338,7 +338,7 @@ export class SystemModelSettings {
 		}
 	}
 
-	set(input: SystemModelInput): SystemModelValue {
+	set(input: Partial<SystemModelInput>): SystemModelValue {
 		const prev = this.get();
 		const nextTasks = { ...prev.tasks, ...input.tasks };
 		const rawPrompts = input.prompts ? normalizeSystemModelPrompts(input.prompts, prev.prompts) : prev.prompts;
@@ -347,14 +347,15 @@ export class SystemModelSettings {
 			renderSystemModelPrompts(nextTasks, rawPrompts),
 		]);
 		const next: SystemModelValue = {
-			model: input.model,
+			model: input.model === undefined ? prev.model : input.model,
 			tasks: nextTasks,
 			refreshEvery: input.refreshEvery ?? prev.refreshEvery,
 			prompts,
 		};
 		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the system model");
-		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
-			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
+		// A patch that leaves the model untouched still works if its connection disappeared.
+		if (input.model && !this.registry.models.getModel(input.model.provider, input.model.model)) {
+			throw badRequest(`unknown model ${input.model.provider}/${input.model.model}`);
 		}
 		this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: KEY, data: JSON.stringify(next) });
 		return this.get();

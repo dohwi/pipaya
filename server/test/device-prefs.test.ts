@@ -9,6 +9,7 @@ import { devicePrefsTool } from "../src/device-prefs-tool.ts";
 import { devicePrefChangeProblem } from "../src/shared/device-prefs.ts";
 import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS } from "../src/tools.ts";
 import { ACP_BRIDGE_TOOLS } from "../src/acp/bridge.ts";
+import { ECHO_MODEL, echoProviderBody } from "./support/openai-upstream.ts";
 
 const report = (over: Record<string, unknown> = {}) => ({
 	values: { theme: "system", language: "system", uiScale: 100 },
@@ -220,6 +221,25 @@ describe("routes", () => {
 		const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: join(dir, "ws"), logLevel: "silent" };
 		app = await buildApp(cfg, { strictResponses: true });
 	});
+	for (const section of ["system", "compaction"] as const) {
+		test(`a ${section} patch can keep a missing model but cannot select one`, async () => {
+			const run = app.sessions.serverSettings!;
+			const provider = `patch-${section}`;
+			const path = `/configuration/providers/${provider}`;
+			const body = echoProviderBody("http://127.0.0.1:1/v1");
+			const model = { provider, model: ECHO_MODEL.id, thinkingLevel: "low" };
+			const before = await run(section) as { auto?: boolean };
+			const patch = section === "system" ? { refreshEvery: 7 } : { auto: !before.auto };
+			expect((await api("PUT", path, body)).status).toBe(200);
+			try {
+				await run(section, { model });
+				expect((await api("PUT", path, { ...body, models: [{ ...ECHO_MODEL, id: "replacement" }] })).status).toBe(200);
+				await expect(run(section, { model })).rejects.toThrow("unknown model");
+				expect(await run(section, patch)).toEqual({ ...before, model, ...patch });
+				expect(await run(section, { model: null })).toEqual({ ...before, ...patch });
+			} finally { await run(section, before); }
+		});
+	}
 	test("server settings are scoped, validated, live and independent of open devices", async () => {
 		const tool = (await import("../src/server-settings-tool.ts")).serverSettingsTool.create("/", [], { serverSettings: app.sessions.serverSettings });
 		const run = async (section: string, values?: object) => JSON.parse(((await tool.execute("t", { action: values ? "set" : "show", section, ...(values ? { values } : {}) })).content[0] as { text: string }).text);

@@ -12,7 +12,7 @@ export function registerSystemModelRoutes(
 	onChange: () => void = () => {},
 	onFollowUpChange: (enabled: boolean) => void = () => {},
 ) {
-	const apply = (input: SystemModelInput) => {
+	const apply = (input: Partial<SystemModelInput>) => {
 		const prev = settings.get();
 		const next = settings.set(input);
 		bus.publish(null, "configuration_updated", { scope: "system-model" });

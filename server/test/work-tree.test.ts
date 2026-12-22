@@ -215,6 +215,26 @@ describe("moving a session between working trees", () => {
 		expect((await api("PATCH", `/sessions/${s.id}`, { workDir: "~/.pipaya/" })).json.activeDir).toBe(dest);
 	});
 
+	test("copy settings and clear inherit only an existing worktree without moving the source", async () => {
+		const target = join(dir, "copy-target");
+		addWorktree(target, "feat/copy-target");
+		const { json: s } = await api("POST", "/sessions", { cwd: main });
+		const path = `/sessions/${s.id}`;
+		expect((await api("PATCH", path, { workDir: target })).json.activeDir).toBe(target);
+		expect((await api("POST", `${path}/copy-settings`)).json.activeDir).toBe(target);
+		rmSync(target, { recursive: true });
+		writeFileSync(target, "not a folder");
+		expect((await api("POST", `${path}/copy-settings`)).status).toBe(400);
+		rmSync(target);
+		for (const action of ["copy-settings", "clear"]) {
+			const result = await api("POST", `${path}/${action}`);
+			expect(result.status).toBe(201);
+			expect(result.json.cwd).toBe(main);
+			expect(await activeDir(result.json.id)).toBeNull();
+			expect(await activeDir(s.id)).toBe(target);
+		}
+	});
+
 	test("a cleared chat starts in its previous working tree before the first prompt", async () => {
 		const { json: s } = await api("POST", "/sessions", { cwd: main });
 		await api("PATCH", `/sessions/${s.id}`, { workDir: wt });

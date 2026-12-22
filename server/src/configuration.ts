@@ -15,7 +15,7 @@ import { openAIImages } from "./openai-images.ts";
 import { sniffImage } from "./image-file.ts";
 import { type Config } from "./config.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
-import { builtinProvider, checkAdvertisedTier, checkServiceTier, isOpenRouterChat, modelDefaultTier, PROXY_TIER_APIS, type ModelRegistry } from "./models.ts";
+import { builtinProvider, checkAdvertisedTier, checkServiceTier, isOpenRouterChat, modelDefaultTier, PROXY_TIER_APIS, reasoningOption, type ModelRegistry } from "./models.ts";
 import { OptionalTier, Thinking, Tier } from "./schemas.ts";
 import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
@@ -982,7 +982,7 @@ export class Configuration {
 				return { ok, durationMs: Date.now() - start, ...(ok ? {} : { error: "Invalid image response. Check the image API setting." }) };
 			}
 			const result = await Promise.race([
-				this.registry.models.completeSimple(model, { messages: [{ role: "user", content: "Reply with OK.", timestamp: Date.now() }] }, { signal: controller.signal, maxTokens: Math.min(32, model.maxTokens) }),
+				this.registry.models.completeSimple(model, { messages: [{ role: "user", content: "Reply with OK.", timestamp: Date.now() }] }, { signal: controller.signal, maxTokens: Math.min(32, model.maxTokens), ...reasoningOption("off", model) }),
 				timeout,
 			]);
 			if (result.stopReason === "error" || result.stopReason === "aborted") {

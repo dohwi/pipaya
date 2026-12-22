@@ -1,6 +1,6 @@
 import Type, { type Static } from "typebox";
 import { badRequest, HttpError } from "./errors.ts";
-import type { ModelRegistry } from "./models.ts";
+import { reasoningOption, type ModelRegistry } from "./models.ts";
 import { ModelRoles, ROLE_NAME } from "./model-roles.ts";
 import { COMPLETION_RETRY, completeWithUpstreamRetry, retryReason } from "./upstream-retry.ts";
 
@@ -65,7 +65,7 @@ export class Llm {
 		if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
 
 		const reply = await completeWithUpstreamRetry(
-			(ctx) => this.registry.models.completeSimple(model, ctx, { maxTokens: input.maxTokens ?? DEFAULT_MAX_TOKENS, signal }),
+			(ctx) => this.registry.models.completeSimple(model, ctx, { maxTokens: input.maxTokens ?? DEFAULT_MAX_TOKENS, signal, ...reasoningOption("off", model) }),
 			{ systemPrompt: input.system, messages: [{ role: "user", content: input.input, timestamp: Date.now() }] },
 			COMPLETION_RETRY,
 			signal,

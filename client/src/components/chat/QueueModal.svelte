@@ -18,28 +18,41 @@
 	/**
 	 * The messages that were queued (follow_up) or steered but not delivered yet. Enter opens details; Delete returns a message to the composer.
 	 */
-	const chat = $derived(app.chatOf(app.queueDialog));
+	// ConversationDialogs keys this instance by transcript, including when a server reuses a session id.
+	const chat = untrack(() => app.chatOf(app.queueDialog));
+	let disposed = false;
+	let closed = false;
 	const items = $derived(orderQueued(chat?.waiting ?? []));
 	const uid = $props.id();
 	const optionId = (i: number) => `${uid}-queue-${i}`;
 	let listEl = $state<HTMLElement | null>(null);
-	let index = $state(0);
+	let position = $state(0);
+	// Follow the moved row whether the HTTP response or the live queue update arrives first.
+	let moved = $state<QueuedItem | null>(null);
+	const movedIndex = $derived(moved ? items.findIndex(q => same(q, moved!)) : -1);
+	const index = $derived(movedIndex >= 0 ? movedIndex : Math.max(0, Math.min(position, items.length - 1)));
+	function select(i: number) {
+		moved = null;
+		position = i;
+	}
 	let removing = $state(false);
 	let editing = $state<string | null>(null);
 	async function change(patch: { replacement: string } | { swap: string } | { target: "steer" | "follow_up" }, item: QueuedItem | null = shown) {
 		const id = app.queueDialog;
 		if (!id || !app.api || !item || removing || !canChange(item)) return;
+		if (!detail) moved = item;
 		removing = true;
 		try {
 			const result = await app.api.changeQueued(id, item.mode, item.text, patch);
 			if (!result.changed) throw new Error();
-			if (app.queueDialog === id) {
-				if (detail) close();
-				else index = Math.max(0, items.findIndex(q => same(q, item)));
-			}
+			editing = null;
+			if (!disposed && app.queueDialog === id && detail) close();
 		} catch (e) {
 			app.toast(e instanceof ApiError && e.status === 409 ? t("입력 처리를 위해 대기열에서 빼고 다시 보내세요.") : t("대기 중인 메시지를 변경하지 못했습니다"), "error", id);
-		} finally { removing = false; }
+		} finally {
+			removing = false;
+			if (disposed) recoverEdit();
+		}
 	}
 	let pendingKey: { key: string; item: QueuedItem } | null = null;
 	// The message shown in full (null = the list). Taken once from the composer row that opened the dialog.
@@ -50,6 +63,8 @@
 		if (!it) return;
 		app.queueItem = null;
 		untrack(() => {
+			if (removing) return;
+			if (detail && !same(detail, it)) recoverEdit();
 			detail = it;
 			last = null;
 		});
@@ -68,15 +83,34 @@
 	});
 	const view = $derived(shown ?? last);
 	const copied = new CopyFlag();
-	onDestroy(() => copied.dispose());
+	onDestroy(() => {
+		disposed = true;
+		copied.dispose();
+		// A notification or server switch can dismiss the dialog without calling close().
+		if (!closed && !removing) recoverEdit();
+	});
 
-	const close = () => (app.queueDialog = null);
+	const recoverable = $derived(!shown && editing !== null && !!editing.trim() && editing !== detail?.text);
+	function recoverEdit() {
+		if (chat && editing?.trim() && editing !== detail?.text) chat.restored.push({ text: editing, images: [], files: [], byHand: true });
+		editing = null;
+	}
+	function close() {
+		// Svelte teardown may see pre-close rune values from this batch. Do not restore twice.
+		closed = true;
+		// The original left the queue while it was being edited. Keep the draft, never auto-send it.
+		if (recoverable) recoverEdit();
+		else editing = null;
+		app.queueDialog = null;
+	}
 	function back() {
+		if (removing) return;
+		if (recoverable) return close();
 		if (editing !== null) { editing = null; return; }
 		const i = shown ? items.indexOf(shown) : -1;
 		detail = null;
 		last = null;
-		if (i >= 0) index = i;
+		if (i >= 0) select(i);
 		if (!items.length) close();
 	}
 
@@ -85,9 +119,9 @@
 		if (!removing && app.queueDialog && (!chat || (!items.length && !detail))) close();
 	});
 
-	// Keep the highlight inside the list as rows disappear.
 	$effect(() => {
-		if (index > items.length - 1) index = Math.max(0, items.length - 1);
+		if (moved && movedIndex < 0) moved = null;
+		position = index;
 	});
 
 	$effect(() => {
@@ -100,7 +134,7 @@
 		if (!id || removing) return;
 		removing = true;
 		try {
-			if (await app.cancelQueued(item, id) && app.queueDialog === id) close();
+			if (await app.cancelQueued(item, id) && !disposed && app.queueDialog === id) close();
 		} finally {
 			removing = false;
 		}
@@ -108,7 +142,7 @@
 	function open(i: number) {
 		const item = items[i];
 		if (!item || removing) return;
-		index = i;
+		select(i);
 		detail = item;
 	}
 
@@ -125,7 +159,7 @@
 		const n = items.length;
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
-			if (n && !removing && !pendingKey) index = (index + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+			if (n && !removing && !pendingKey) select((index + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
 		} else if (e.key === "Enter" || e.key === "Delete") {
 			e.preventDefault();
 			const item = items[index];
@@ -191,6 +225,9 @@
 				{/if}
 			{:else}
 				<span class="gone" role="status">{t("이미 전달되었습니다")}</span>
+				{#if recoverable}
+					<Button size="sm" variant="primary" disabled={removing} onclick={close}>{t("입력창에 넣기")}</Button>
+				{/if}
 			{/if}
 		</DialogFooter>
 	{:else}
@@ -203,12 +240,12 @@
 					role="option"
 					aria-selected={i === index}
 					id={optionId(i)}
-					onmousemove={() => { if (!removing && !pendingKey) index = i; }}
+					onmousemove={() => { if (!removing && !pendingKey) select(i); }}
 					onclick={() => open(i)}
 				>
 					<QueueBadge {q} />
 					<QueueText text={q.text} />
-					<button type="button" class="rm tap" tabindex="-1" disabled={removing} aria-label={t("{name} 취소", { name: queuedShown(q.text) })} title={t("대기열에서 빼기")} onclick={(e) => { e.stopPropagation(); index = i; void remove(q); }}><Icon name="x" /></button>
+					<button type="button" class="rm tap" tabindex="-1" disabled={removing} aria-label={t("{name} 취소", { name: queuedShown(q.text) })} title={t("대기열에서 빼기")} onclick={(e) => { e.stopPropagation(); select(i); void remove(q); }}><Icon name="x" /></button>
 				</li>
 			{:else}
 				<EmptyState as="li" tone="plain" compact>{t("대기 중인 메시지가 없습니다")}</EmptyState>
@@ -218,7 +255,7 @@
 </Modal>
 
 {#snippet copyAction()}
-	<IconButton icon={copied.done ? "check" : "copy"} label={copied.done ? t("복사됨") : t("복사")} tip onclick={() => view && void copied.copy(queuedShown(view.text), chat?.ownImages(view.text) ?? [])} />
+	<IconButton icon={copied.done ? "check" : "copy"} label={copied.done ? t("복사됨") : t("복사")} tip onclick={() => view && void copied.copy(editing ?? queuedShown(view.text), chat?.ownImages(view.text) ?? [])} />
 {/snippet}
 
 <style>
@@ -300,6 +337,7 @@
 			height: 44px;
 		}
 	}
+	textarea.field { display: block; } /* no inline baseline gap above the footer */
 	.when {
 		display: flex;
 		align-items: center;

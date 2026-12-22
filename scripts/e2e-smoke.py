@@ -563,6 +563,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(queue).to_be_focused()
             selected = queue.get_by_role("option", selected=True)
             expect(selected).to_contain_text("queue first")
+            # Force HTTP before SSE: acknowledge a swap, then perform it through the disposable server.
+            swaps = []
+            def defer_swap(route):
+                swaps.append((route.request.url.split("/sessions/")[-1].split("/")[0], route.request.post_data_json))
+                route.fulfill(status=200, json={"changed": True}, headers={"Access-Control-Allow-Origin": "*"})
+            page.route("**/queue/change", defer_swap, times=1)
+            with page.expect_response("**/queue/change"):
+                page.keyboard.press("Control+ArrowDown")
+            sid, change = swaps[0]
+            assert api.call("POST", f"/sessions/{sid}/queue/change", change)["changed"]
+            expect(queue.get_by_role("option").first).to_contain_text("queue second")
+            expect(selected).to_contain_text("queue first")
+            page.keyboard.press("Control+ArrowUp")
+            expect(queue.get_by_role("option").first).to_contain_text("queue first")
+            expect(selected).to_contain_text("queue first")
             page.keyboard.press("ArrowDown")
             expect(selected).to_contain_text("queue second")
             page.keyboard.press("ArrowUp")
@@ -595,6 +610,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(waiting.get_by_role("listitem").first).to_contain_text("queue first")
             waiting.get_by_text("queue third").click()
             dialog.get_by_role("button", name="수정", exact=True).click()
+            dialog.get_by_role("textbox", name="수정").fill("discard me")
+            dialog.get_by_role("button", name="닫기", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(running_input).to_have_attribute("data-value", "queue second")
+            waiting.get_by_text("queue third").click()
+            dialog.get_by_role("button", name="수정", exact=True).click()
             dialog.get_by_role("textbox", name="수정").fill("queue edited")
             dialog.get_by_role("button", name="저장", exact=True).click()
             expect(dialog).to_have_count(0)
@@ -608,6 +629,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(running_input).to_have_attribute("data-value", "queue first\nqueue second")
             expect(waiting.get_by_role("listitem")).to_have_count(1)
             expect(waiting).to_contain_text("queue edited")
+            # An edit that loses its row goes back to the right input, never onto the wire.
+            waiting.get_by_text("queue edited").click()
+            dialog.get_by_role("button", name="수정", exact=True).click()
+            dialog.get_by_role("textbox", name="수정").fill("draft only")
+            assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "follow_up", "text": "queue edited"})["cancelled"]
+            dialog.get_by_role("button", name="입력창에 넣기", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(running_input).to_have_attribute("data-value", "draft only\nqueue first\nqueue second")
+            assert not api.call("GET", f"/sessions/{sid}/status")["queuedMessages"]
             page.get_by_role("button", name="중지", exact=True).click()
             expect(composer()).to_be_visible()
             composer().fill("")
