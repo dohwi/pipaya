@@ -92,6 +92,7 @@ import { ScheduleBook } from "./schedule-book.svelte";
 import { GoalBook } from "./goal-book.svelte";
 import { setGoalActivity } from "./activity";
 import { goalActivity } from "./goals";
+import { unowned } from "./unowned.svelte";
 import { isTerminalId, type TerminalInfo, type TerminalSupport } from "./terminal";
 import type {
   Group,
@@ -1236,7 +1237,9 @@ class AppStore {
     const raw: Draft = pending
       ? pending.choice
       : (() => {
-          const s = this.session(id);
+          if (!id || isTerminalId(id)) return this.draft;
+          // A chat can be open while the list does not hold it. Never show the new-chat draft as its model.
+          const s = this.sessionAny(id) ?? this.chatOf(id)?.selection;
           return s
             ? {
                 provider: s.provider,
@@ -1245,7 +1248,7 @@ class AppStore {
                 serviceTier: s.serviceTier,
                 ...(s.accountPinned ? { accountPinned: true } : {}),
               }
-            : this.draft;
+            : { provider: "", model: "", thinkingLevel: normalizeThinking(undefined) };
         })();
     const model = this.models.find((m) => m.provider === raw.provider && m.id === raw.model);
     const thinkingLevel = clampThinkingLevel(raw.thinkingLevel, model);
@@ -1379,7 +1382,7 @@ class AppStore {
     this.serverId = server;
     this.activeId = id;
     this.serverPrefs.load(server);
-    const link = new ServerLink(conn, {
+    const link = unowned(() => new ServerLink(conn, {
       ready: (l) => {
         this.syncServerBooks(l, true);
         this.schedulesTick++;
@@ -1407,7 +1410,7 @@ class AppStore {
         if (e.type === "run_finished") void chat.loadCheckpoints();
         if (e.type === "compaction_finished" || e.type === "compaction_failed") void this.flushHeld(chat);
       },
-    });
+    }));
     this.links = { [server]: link };
     link.start();
     const stopChoices = this.watchChoices();
@@ -1680,7 +1683,7 @@ class AppStore {
         this.sidebarSyncs.delete(s.id);
       }
       this.dropParkedChats(s.id); // they read through the old connection
-      const link = new ServerLink(s, {
+      const link = unowned(() => new ServerLink(s, {
         mobile: ["android", "ios"].includes(notificationPlatform()),
         catchUpChats: (l) => {
           if (l === this.link) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
@@ -1714,7 +1717,7 @@ class AppStore {
           const manual = (this.sidebar.projects[l.id] ?? []).flatMap((p) => p.dirs);
           return manual.length ? [...new Set([...pinned, ...manual])] : pinned;
         },
-      });
+      }));
       next[s.id] = link;
       changed = true;
       link.start();

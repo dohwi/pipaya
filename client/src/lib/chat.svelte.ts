@@ -5,6 +5,7 @@ import { learnTokens, SpeedMeter } from "./output-speed";
 import { applyQueueEvent, deliveredIndex } from "./queue";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
+	Session,
 	AcpState,
 	AgentMessage,
 	AssistantBlock,
@@ -307,6 +308,8 @@ export class ChatState {
 	usage = $state<Usage | null>(null);
 	context = $state<ContextUsage | undefined>(undefined);
 	acp = $state.raw<AcpState | undefined>(undefined);
+	/** This chat's own model and options as last read, for when the session list does not hold it. */
+	selection = $state.raw<Pick<Session, "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned"> | undefined>(undefined);
 	// Shared by all ACP status reads and events; a late snapshot cannot undo either.
 	private acpRevision = 0;
 	compaction = $state<{ supported: boolean; autoEnabled: boolean } | null>(null);
@@ -357,6 +360,7 @@ export class ChatState {
 		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
+			if (refreshToken === this.contextRefreshToken) this.selection = detail;
 			if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
@@ -609,6 +613,7 @@ export class ChatState {
 			this.settled = !st.running;
 			// Joined mid-run: the best guess for its start is the last prompt.
 			this.runStartedAt = st.running ? (this.runStartedAt ?? [...items].reverse().find((i) => i.kind === "user")?.ts ?? Date.now()) : null;
+			this.selection = detail;
 			this.usage = detail.usage;
 			this.usageRevision++;
 			this.context = detail.context;
@@ -692,6 +697,7 @@ export class ChatState {
 		}
 		if (token !== this.token || !this.ready) return;
 		const st = detail.status;
+		this.selection = detail;
 		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
