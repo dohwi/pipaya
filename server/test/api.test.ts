@@ -322,6 +322,37 @@ describe("API contracts", () => {
 		}
 	});
 
+	test("transcript search limits by session, cursor and role", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const path = `/sessions/${id}`;
+		await api("POST", `${path}/messages`, { text: "FindME 무지개" });
+		await untilIdle(id);
+		const results = await api("POST", `${path}/search`, { query: "findme", role: "user" });
+		expect(results.status).toBe(200);
+		expect(results.json.hits).toEqual([{ seq: 0, role: "user", snippet: "FindME 무지개" }]);
+		expect((await api("POST", `${path}/search`, { query: "무지개", before: 0 })).json.hits).toEqual([]);
+		expect((await api("POST", `${path}/search`, { query: "a".repeat(513) })).status).toBe(400);
+		await api("DELETE", path);
+	});
+
+	test("copy settings creates an independent empty chat without moving the handle", async () => {
+		const source = (await api("POST", "/sessions", { systemPrompt: "custom", tools: ["read"] })).json.id;
+		const path = `/sessions/${source}`;
+		const settings = { purpose: "Review", toolOverrides: { ask_user: false, peer: true } };
+		await api("PATCH", path, { name: "copy-source", ...settings });
+		await api("POST", `${path}/messages`, { text: "independent" });
+		await untilIdle(source);
+		const result = await api("POST", `${path}/copy-settings`);
+		expect(result.status).toBe(201);
+		expect(result.json).toMatchObject({ ...settings, systemPrompt: "custom", tools: ["read"], parentId: null, scheduled: false });
+		expect(result.json.name).not.toBe("copy-source");
+		expect((await api("GET", `/sessions/${result.json.id}/messages`)).json.messages).toHaveLength(0);
+		expect((await api("GET", path)).json).toMatchObject({ name: "copy-source", closed: false });
+		await api("PATCH", path, { closed: true });
+		expect((await api("POST", `${path}/copy-settings`)).status).toBe(409);
+		for (const id of [source, result.json.id]) await api("DELETE", `/sessions/${id}`);
+	});
+
 	test("clear moves the unique handle and preserves preferences without copying the transcript", async () => {
 		const a = (await api("POST", "/sessions", { tools: ["read", "ask_user"], systemPrompt: "custom" })).json.id as string;
 		const b = (await api("POST", "/sessions", {})).json.id as string;
@@ -790,6 +821,10 @@ describe("tools", () => {
 			expect(await change("three", { swap: "two" })).toBe(true);
 			expect(await change("two", { replacement: "/compact" })).toBe(false);
 			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode, text: "two" }, { mode, text: "three" }]);
+			expect(await change("two", { replacement: "test@example.com" })).toBe(true);
+			expect(await change("three", { target: "steer" })).toBe(true);
+			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode: "steer", text: "three" }, { mode, text: "test@example.com" }]);
+			expect(await change("three", { target: "steer" })).toBe(false);
 		} finally { await api("POST", `${path}/abort`); await untilIdle(id); }
 	});
 

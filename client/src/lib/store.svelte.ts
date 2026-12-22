@@ -1,3 +1,4 @@
+import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
 import { keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
@@ -645,6 +646,23 @@ class AppStore {
   /** Bumped by `goals_updated` and server reconnects (GoalBook itself follows every server directly). */
   get goalsTick(): number { return this.ui.goalsTick; }
   set goalsTick(v: number) { this.ui.goalsTick = v; }
+  async startWithSettings(id: string, serverId = this.serverId) {
+    const link = serverId && this.links[serverId];
+    if (!link || !link.sessionById.has(id)) return;
+    const key = `copy:${serverId}\0${id}`;
+    if (this.clearing.has(key)) return;
+    this.clearing.add(key);
+    try {
+      const made = await link.api.copySettings(id);
+      if (this.links[link.id] !== link) return;
+      if (!link.data.sessions.some(s => s.id === made.id)) link.data.sessions.unshift(made);
+      await this.openAnyOn(link.id, made.id, false);
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("새 대화를 만들지 못했습니다"));
+    } finally { this.clearing.delete(key); }
+  }
+
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
@@ -1594,6 +1612,7 @@ class AppStore {
     for (const key of Object.keys(this.nextConnections)) if (key.startsWith(`${id}\0`)) this.forgetNext(key);
     this.sessionClosing.cancelServer(id);
     this.closedHistory.forgetServer(id);
+    forgetServerNotes(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
     this.sidebarSyncs.get(id)?.dispose();
@@ -2634,6 +2653,7 @@ class AppStore {
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
   cleanupDeletedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
+    saveSessionNote(serverId, id, "");
     this.forgetNext(this.sendKey(serverId, id));
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);

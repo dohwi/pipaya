@@ -354,9 +354,9 @@
 				<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 			{/if}
 		{:else if id === "cache"}
-			<StatusItem icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
-			<StatusItem icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
 		{/if}
 	{/each}
 	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
@@ -364,7 +364,7 @@
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
-		<SessionContext sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
+		<SessionContext statistics={[hitTip, tpsTip]} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
 	{/key}
 {/if}
 

@@ -371,6 +371,7 @@ export class ChatState {
 	}
 	/** seq of the oldest message loaded; anything below it is still on the server. */
 	private firstSeq = 0;
+	get historyStart(): number { return this.firstSeq; }
 	/** Older messages exist on the server than the ones loaded (only the newest page is fetched on open). */
 	hasEarlier = $state(false);
 	loadingEarlier = $state(false);

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { hintOnce } from "../../lib/touch-hints";
 	import { createSendHoldController, isTouchHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -82,23 +81,7 @@
 			menu = false;
 			onqueue();
 		},
-		onPrimary: () => {
-			if (queueFirst) {
-				onqueue();
-				if (coarse()) hintOnce("queue-hold", t("대기열 버튼을 길게 누르면 끼워 넣기를 선택할 수 있습니다"));
-				return;
-			}
-			onsteer();
-			// touch: the queue choice hides behind a long press, which nothing on screen shows; say it once
-			if (coarse()) {
-				hintOnce(
-					"steer-hold",
-					holdToQueue
-						? t("끼워 넣기 버튼을 길게 누르면 바로 대기열에 넣습니다")
-						: t("끼워 넣기 버튼을 길게 누르면 대기열에 넣을 수도 있습니다"),
-				);
-			}
-		},
+		onPrimary: () => queueFirst ? onqueue() : onsteer(),
 	});
 
 	function pressStart(e: PointerEvent) {
@@ -217,6 +200,7 @@
 							title={queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
+							<span class="action-name">{queueFirst ? t("작업 후 보내기") : t("끼워 넣기")}</span>
 						</button>
 					</div>
 					{/if}
@@ -486,6 +470,11 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.action-name { display: none; }
+	@container (min-width: 640px) {
+		.stack .mode.primary { display: flex; align-items: center; gap: 4px; padding: 0 12px; width: auto; border-radius: var(--radius); }
+		.action-name { display: inline; font-size: var(--fs-sm); }
 	}
 	@container (max-width: 340px) {
 		.slot {

@@ -51,6 +51,11 @@ export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<str
 			const i = index(d.text);
 			if (i < 0) return items;
 			const next = items.slice();
+			if (d.target === "steer" || d.target === "follow_up") {
+				next.splice(i, 1);
+				next.push({ ...items[i]!, mode: d.target });
+				return next;
+			}
 			if (typeof d.replacement === "string") next[i] = { ...items[i]!, text: d.replacement };
 			else {
 				const j = index(d.swap);

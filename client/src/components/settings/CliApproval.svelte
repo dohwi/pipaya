@@ -1,0 +1,56 @@
+<script lang="ts">
+	import { app } from "../../lib/store.svelte";
+	import { errorText } from "../../lib/api";
+	import { t } from "../../lib/i18n";
+	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
+	import Select from "../ui/Select.svelte";
+	import FormField from "../ui/FormField.svelte";
+	import Notice from "../ui/Notice.svelte";
+
+	let { id, serverId }: { id: string; serverId: string } = $props();
+	type Policy = "ask" | "deny" | "once";
+	let value = $state<Policy | null>(null);
+	let confirming = $state(false);
+	let busy = $state(false);
+	let error = $state("");
+	const api = $derived(app.serverId === serverId && app.activeId === id && app.net === "online" ? app.api : null);
+	$effect(() => {
+		const current = api;
+		let stale = false;
+		value = null;
+		confirming = false;
+		if (current) void current.cliApproval(id).then(r => { if (!stale) value = r.policy; }).catch(() => { /* Older servers and paired devices have no owner control. */ });
+		return () => { stale = true; };
+	});
+	async function save(policy: Policy) {
+		confirming = false;
+		const current = api;
+		if (!current || !value || busy) return;
+		busy = true;
+		error = "";
+		try {
+			const r = await current.cliApproval(id, policy);
+			if (current === api) value = r.policy;
+		} catch (e) { error = errorText(e); }
+		finally { busy = false; }
+	}
+</script>
+
+{#if value}
+	<FormField group label={t("CLI 실행 요청")} hint={t("현재 CLI 연결에 즉시 적용되며 재연결 시 초기화됩니다.")}>
+		<Select label={t("CLI 실행 요청")} {value} disabled={busy} options={[
+			{ value: "ask" as const, label: t("매번 확인") },
+			{ value: "deny" as const, label: t("자동 거절") },
+			{ value: "once" as const, label: t("1회 승인만 자동 허용") },
+		]} onchange={(v) => { if (v === "once") confirming = true; else void save(v); }} />
+	</FormField>
+	{#if error}<Notice tone="danger">{error}</Notice>{/if}
+{/if}
+{#if confirming}
+	<ConfirmDialog id="cli-approval" tone="danger" icon="shield" title={t("CLI 요청을 자동 승인할까요?")}
+		description={t("이 대화에서 파일 변경과 명령 실행을 매번 묻지 않고 1회씩 허용합니다. 1회 승인 옵션이 없으면 거절합니다.")}
+		oncancel={() => (confirming = false)} actions={[
+			{ label: t("취소"), variant: "primary", onclick: () => (confirming = false) },
+			{ label: t("자동 승인"), variant: "danger", onclick: () => void save("once") },
+		]} />
+{/if}

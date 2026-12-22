@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { onDestroy } from "svelte";
 	import { isAcpChat } from "../../lib/agent-family";
-	import AcpPermissionSetting from "../settings/AcpPermissionSetting.svelte";
 	import SessionLaunchSetting from "../settings/SessionLaunchSetting.svelte";
 	import Button from "../ui/Button.svelte";
 	import FormField from "../ui/FormField.svelte";
@@ -274,7 +273,9 @@
 	{:else if editing && tab === "sessions"}
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
 			{#if focused && focusedAcp?.modes.length}
-				{#key focused.id}<AcpPermissionSetting serverId={editing.id} id={focused.id} title={focused.title || focused.name} acp={focusedAcp} />{/key}
+				<div class="set-group">
+					<Button size="sm" onclick={() => { if (focused && editing) { app.openSessionSettings(focused.id, editing.id); app.settingsOpen = false; } }}>{t("CLI 권한 모드")} · {focused.title || focused.name}</Button>
+				</div>
 			{/if}
 			{#key editing.id}<SessionLaunchSetting serverId={editing.id} />{/key}
 			<section class="set-group wd-group">

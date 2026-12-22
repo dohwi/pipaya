@@ -163,6 +163,7 @@ describe("agent profiles", () => {
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
 			await untilIdle(id);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" }, phone)).status).toBe(403);
 			expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" }, phone)).status).toBe(403);
 			expect((await api("GET", `/sessions/${id}/status`)).json.acp.currentMode).toBe("normal");
 		} finally { await api("DELETE", `/sessions/${id}`); }
@@ -879,6 +880,22 @@ describe("agent CLI sessions", () => {
 		await untilIdle(id);
 		const last = (await transcript(id)).at(-1);
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
+	});
+
+	test("CLI approval starts in ask mode and owner choices never grant persistent access", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		try {
+			await api("POST", `${path}/messages`, { text: "warm" });
+			await untilIdle(id);
+			expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe("ask");
+			for (const [policy, text, result] of [["deny", "ask permission", "cancelled"], ["once", "ask permission", "yes"], ["once", "ask permanent", "cancelled"]]) {
+				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				await api("POST", `${path}/messages`, { text });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
+			}
+		} finally { await api("DELETE", path); }
 	});
 
 	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {

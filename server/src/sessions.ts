@@ -848,7 +848,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -864,18 +864,20 @@ export class SessionManager {
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
 		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
-		const source = opts?.clearFrom ? this.get(opts.clearFrom) : undefined;
+		const source = opts?.clearFrom ? this.get(opts.clearFrom) : opts?.copyFrom ? this.get(opts.copyFrom) : undefined;
+		const independent = Boolean(opts?.copyFrom);
+		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model)) throw conflict("source changed; retry with the current settings");
 		if (source?.closed) throw conflict("cannot clear a closed session");
-		const pending = source && this.store.clearReplacement(source.id);
+		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
 		const freshName = this.peers.newName(parentId);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: source?.title ?? (input.title?.trim() || "New session"),
-			name: source?.name || freshName,
-			...(source?.name ? { namePinned: true } : {}),
-			purpose: source && !this.store.describeState(source.id).purposeAuto ? source.purpose : "",
+			title: independent ? "New session" : source?.title ?? (input.title?.trim() || "New session"),
+			name: independent ? freshName : source?.name || freshName,
+			...(!independent && source?.name ? { namePinned: true } : {}),
+			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
 			cwd,
 			...(source?.activeDir ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
@@ -893,11 +895,14 @@ export class SessionManager {
 			createdAt: now,
 			updatedAt: now,
 		};
-		if (source) {
+		if (source && !independent) {
 			const previous = this.store.createReplacement(source.id, record, freshName);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
-		} else this.store.create(record);
+		} else {
+			this.store.create(record);
+			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
+		}
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
@@ -1019,6 +1024,14 @@ export class SessionManager {
 				historyBytes: 0,
 			}),
 		};
+	}
+
+	cliApproval(id: string, change?: "ask" | "deny" | "once") {
+		const record = this.get(id);
+		const live = this.live.get(id);
+		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
+		if (change) live.cliApproval = change;
+		return { policy: live.cliApproval ?? "ask" };
 	}
 
 	async setAcpMode(id: string, modeId: string): Promise<void> {
@@ -1637,6 +1650,12 @@ export class SessionManager {
 		this.bus.publish(null, "session_deleted", { id });
 	}
 
+	/** Explicit user action only. Never copy the transcript, schedule, CLI process, handle or parent. */
+	async copySettings(id: string): Promise<SessionRecord> {
+		const { cwd, provider, model, thinkingLevel, serviceTier, accountPinned } = this.get(id);
+		return this.create({ cwd, provider, model, thinkingLevel, serviceTier, accountPinned }, null, { copyFrom: id, warm: true });
+	}
+
 	/** The client swaps this empty replacement into the old pane before closing the original. */
 	async clearedSession(id: string): Promise<SessionRecord> {
 		const src = this.get(id);
@@ -2126,7 +2145,7 @@ export class SessionManager {
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
 			sentText.set(message, input.text);
-			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && content.length === 1 && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/")) this.editableQueue.add(message);
+			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX)) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -2301,10 +2320,10 @@ export class SessionManager {
 	}
 
 	/** Atomic compare-and-swap. Never rebuild attachment, command, peer or deferred payloads from display text. */
-	changeQueued(id: string, mode: "steer" | "follow_up", text: string, replacement?: string, swap?: string): boolean {
+	changeQueued(id: string, mode: "steer" | "follow_up", text: string, replacement?: string, swap?: string, target?: "steer" | "follow_up"): boolean {
 		this.get(id);
 		const live = this.live.get(id);
-		if (!live || live.stopCause || (replacement === undefined) === (swap === undefined)) return false;
+		if (!live || live.stopCause || [replacement, swap, target].filter(x => x !== undefined).length !== 1) return false;
 		const queue = agentQueue(live, mode);
 		if (!queue) return false;
 		const rows = queue.map(queuedText);
@@ -2312,9 +2331,17 @@ export class SessionManager {
 		const message = queue[i];
 		if (!message || !this.editableQueue.has(message) || rows.lastIndexOf(text) !== i) return false;
 		if (replacement !== undefined) {
-			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|@|\/skill:/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
-			message.content = [{ type: "text", text: replacement }];
+			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/skill:/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
+			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
+			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
+		} else if (target !== undefined) {
+			if (live.acp || mode === target || live.deferred?.length) return false;
+			const destination = agentQueue(live, target);
+			if (!destination || destination.some(m => queuedText(m) === text)) return false;
+			queue.splice(i, 1);
+			destination.push(message);
+			this.queuedModes.set(message, target);
 		} else {
 			if (live.acp) return false;
 			const j = rows.indexOf(swap!);
@@ -2323,7 +2350,7 @@ export class SessionManager {
 			queue[i] = other;
 			queue[j] = message;
 		}
-		this.bus.publish(id, "queue_changed", { mode, text, replacement, swap });
+		this.bus.publish(id, "queue_changed", { mode, text, replacement, swap, target });
 		return true;
 	}
 
@@ -3483,8 +3510,9 @@ export class SessionManager {
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
-				// Only an explicit tool preference or an authorized schedule opts in, not a missing bridge.
-				autoAllowOnce: () => !!live.unattended,
+				// Disabling conversational questions must never grant execution rights.
+				denyRequests: () => live.cliApproval === "deny",
+				autoAllowOnce: () => !!live.unattended || (live.cliApproval === "once" && live.origin === "user"),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -3522,6 +3550,7 @@ export class SessionManager {
 		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
 		acp.serviceTier = record.serviceTier ?? null;
 		live.agent = acp as unknown as Agent;
+		live.cliApproval = "ask";
 		live.acp = acp;
 		live.revokeAcpBridge = bridge?.revoke;
 		live.retireAcp = false;

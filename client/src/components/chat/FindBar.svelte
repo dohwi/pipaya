@@ -3,6 +3,9 @@
 	import { t } from "../../lib/i18n";
 	import { findRanges, MAX_MATCHES } from "../../lib/find";
 	import { app } from "../../lib/store.svelte";
+	import { ApiError, errorText } from "../../lib/api";
+	import Segmented from "../ui/Segmented.svelte";
+	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 
 	/** Search inside one conversation (Ctrl+F). Highlights with the CSS Custom Highlight API, so the message DOM is never touched. */
@@ -61,31 +64,81 @@
 	}
 
 	const chat = $derived(app.chatOf(paneId));
+	type Role = "user" | "assistant" | "toolResult";
+	const roleLabel = $derived({ user: t("내 메시지"), assistant: t("답변"), toolResult: t("도구") });
+	let role = $state<Role | "all">("all");
+	let archive = $state(false);
 	let scanning = $state(false);
+	let loadingHits = $state(false);
+	let hits = $state.raw<{ seq: number; role: Role; snippet: string }[]>([]);
+	let cursor = $state<number | null>(null);
+	let error = $state("");
 	let generation = 0;
+	let request: AbortController | undefined;
+
+	async function fetchHits(before?: number) {
+		const api = app.api;
+		const id = paneId;
+		if (!api || !id || !query.trim()) return;
+		request?.abort();
+		const ctrl = request = new AbortController();
+		loadingHits = true;
+		error = "";
+		try {
+			let next = before;
+			do {
+				const page = await api.searchTranscript(id, query, role === "all" ? undefined : role, next, ctrl.signal);
+				if (ctrl.signal.aborted || paneId !== id || api !== app.api) return;
+				hits = [...hits, ...page.hits];
+				cursor = page.before;
+				if (page.hits.length || cursor === null || (next !== undefined && cursor >= next)) break;
+				next = cursor;
+			} while (!ctrl.signal.aborted);
+		} catch (e) {
+			if (!ctrl.signal.aborted) error = e instanceof ApiError && e.status === 404 ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : errorText(e);
+		} finally { if (request === ctrl) loadingHits = false; }
+	}
 	$effect(() => {
-		paneId;
-		query;
-		open;
-		return () => { generation++; scanning = false; };
+		paneId; role; query; open; archive; app.serverId;
+		const enabled = open && archive && query.trim();
+		hits = [];
+		cursor = null;
+		error = "";
+		loadingHits = Boolean(enabled);
+		const timer = enabled ? setTimeout(() => void fetchHits(), 220) : undefined;
+		return () => {
+			clearTimeout(timer);
+			request?.abort();
+			generation++;
+			scanning = false;
+		};
 	});
-	async function earlier() {
+	async function jump(seq: number) {
 		if (!chat || scanning) return;
 		const target = chat;
 		const run = ++generation;
 		scanning = true;
+		error = "";
 		try {
-			while (target.hasEarlier && run === generation && target === chat && open) {
+			while (target.hasEarlier && target.historyStart > seq && run === generation && target === chat && open) {
 				const before = target.earlierRevision;
 				await target.loadEarlier();
 				await tick();
 				if (before === target.earlierRevision || target.earlierFailed) break;
-				await new Promise(resolve => setTimeout(resolve, 32));
+				await new Promise(resolve => setTimeout(resolve, 16));
 			}
-			if (run === generation && open && target === chat) search();
-		} finally {
-			if (run === generation) scanning = false;
-		}
+			if (run !== generation || !open || target !== chat) return;
+			const root = scroller();
+			const row = Array.from(root?.querySelectorAll<HTMLElement>(".unit[data-seq]") ?? []).reverse().find(el => Number(el.dataset.seq) <= seq);
+			if (!row || !root || target.historyStart > seq) { error = t("메시지 위치를 찾지 못했습니다"); return; }
+			root.dispatchEvent(new CustomEvent("unpin"));
+			row.scrollIntoView({ block: "center" });
+			search(true);
+			const match = ranges.findIndex(r => row.contains(r.startContainer));
+			if (match >= 0) { index = match; paint(); reveal(); }
+			archive = false;
+			input?.focus({ preventScroll: true });
+		} finally { if (run === generation) scanning = false; }
 	}
 
 	function step(d: 1 | -1) {
@@ -97,6 +150,7 @@
 
 	function close() {
 		open = false;
+		archive = false;
 		ranges = [];
 		paint();
 		// give the keyboard back to the composer
@@ -112,16 +166,17 @@
 		if (!untrack(() => focused)) return;
 		if (untrack(() => open)) return close();
 		open = true;
+		archive = untrack(() => Boolean(chat?.hasEarlier));
 		void tick().then(() => {
 			input?.focus();
 			input?.select();
-			if (query) search();
+			if (query && !archive) search();
 		});
 	});
 
 	$effect(() => {
 		query;
-		if (open) untrack(() => search());
+		if (open) untrack(() => search(archive));
 	});
 
 	// New text arrives while the bar is open (streaming, expanded cards): refresh the matches, but do not move the view.
@@ -165,10 +220,10 @@
 		if (e.key === "Escape") {
 			e.preventDefault();
 			e.stopPropagation();
-			close();
+			if (archive) archive = false; else close();
 		} else if (e.key === "Enter") {
 			e.preventDefault();
-			step(e.shiftKey ? -1 : 1);
+			if (archive) { if (hits[0]) void jump(hits[0].seq); } else step(e.shiftKey ? -1 : 1);
 		}
 	}
 
@@ -188,18 +243,36 @@
 				spellcheck="false"
 				autocomplete="off"
 			/>
-			{#if chat?.hasEarlier && query.trim()}
-				<button class="b tap" disabled={chat.loadingEarlier && !scanning} aria-label={scanning ? t("중지") : t("이전 메시지까지 검색")} title={scanning ? t("중지") : t("이전 메시지까지 검색")} onclick={() => { if (scanning) { generation++; scanning = false; } else void earlier(); }}><Icon name={scanning ? "stop" : "clock"} /></button>
+			{#if chat}
+				<button class="b tap" aria-expanded={archive} aria-label={t("전체 기록 검색")} title={t("전체 기록 검색")} onclick={() => { archive = !archive; input?.focus(); }}><Icon name="clock" /></button>
 			{/if}
-			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : chat?.hasEarlier ? "0+" : "0") : ""}</span>
+			{#if !archive}
+			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : "0") : ""}</span>
 			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} title={t("이전 결과 (Shift+Enter)")}>
 				<Icon name="chevron-left" />
 			</button>
 			<button class="b tap" onclick={() => step(1)} disabled={!ranges.length} aria-label={t("다음 결과")} title={t("다음 결과 (Enter)")}>
 				<Icon name="chevron-right" />
 			</button>
+			{/if}
 			<button class="b tap" onclick={close} aria-label={t("닫기")} title={t("닫기 (Esc)")}><Icon name="x" /></button>
 		</div>
+		{#if archive}
+			<div class="results">
+				<Segmented size="sm" label={t("검색 범위")} value={role} onchange={(r) => (role = r)} options={[
+					{ id: "all" as const, label: t("전체") }, { id: "user" as const, label: roleLabel.user },
+					{ id: "assistant" as const, label: roleLabel.assistant }, { id: "toolResult" as const, label: roleLabel.toolResult },
+				]} />
+				{#if error}<p role="alert">{error}</p>{/if}
+				{#if scanning}<Button size="sm" onclick={() => { generation++; scanning = false; }}>{t("중지")}</Button>{/if}
+				{#each hits as hit (hit.seq)}
+					<button class="hit" disabled={scanning} onclick={() => void jump(hit.seq)}><small>{roleLabel[hit.role]}</small>{hit.snippet}</button>
+				{/each}
+				{#if loadingHits}<p role="status">{t("불러오는 중…")}</p>
+				{:else if cursor !== null}<Button size="sm" onclick={() => void fetchHits(cursor!)}>{t("더 보기")}</Button>
+				{:else if !hits.length && query.trim() && !error}<p>{t("일치하는 항목이 없습니다")}</p>{/if}
+			</div>
+		{/if}
 	{/if}
 </div>
 
@@ -211,6 +284,23 @@
 		max-width: calc(100% - 32px);
 		z-index: 6;
 	}
+	.results {
+		display: grid;
+		gap: 8px;
+		padding: 8px;
+		margin-top: 4px;
+		background: var(--bg-elev);
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		max-height: min(calc(var(--dvh) * 0.5), 420px);
+		overflow-y: auto;
+		font-size: var(--fs-sm);
+	}
+	.results p { margin: 4px; color: var(--text-dim); }
+	.hit { text-align: left; padding: 8px; overflow-wrap: anywhere; line-height: 20px; border-radius: var(--radius-sm); }
+	.hit small { display: block; color: var(--text-dim); font-size: var(--fs-xs); }
+	@media (hover: hover) { .hit:hover { background: var(--bg-hover); } }
+	.slot:has(.results) { width: 400px; }
 	.find {
 		display: flex;
 		align-items: center;
@@ -233,6 +323,7 @@
 		color: var(--text-dim);
 	}
 	input {
+		flex: 1;
 		width: min(220px, 36vw);
 		min-width: 0;
 		border: 0;

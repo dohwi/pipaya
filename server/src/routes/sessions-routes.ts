@@ -1,3 +1,4 @@
+import { searchTranscript } from "../transcript-search.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -208,6 +209,15 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(204).send();
 		},
 	});
+	const approval = Type.Object({ policy: Type.Union([Type.Literal("ask"), Type.Literal("deny"), Type.Literal("once")]) });
+	app.get("/sessions/:id/acp/approval", {
+		schema: { params: S.IdParams, response: { 200: approval, ...S.errors(401, 403, 404, 409) } },
+		handler: async req => sessions.cliApproval(req.params.id),
+	});
+	app.put("/sessions/:id/acp/approval", {
+		schema: { params: S.IdParams, body: approval, response: { 200: approval, ...S.errors(400, 401, 403, 404, 409) } },
+		handler: async req => sessions.cliApproval(req.params.id, req.body.policy),
+	});
 	app.post("/sessions/:id/acp/mode", {
 		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 403, 404, 409) } },
 		handler: async (req) => {
@@ -243,8 +253,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, body: Type.Object({
 			mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String({ maxLength: 1_000_000 }),
 			replacement: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000_000 })), swap: Type.Optional(Type.String({ maxLength: 1_000_000 })),
+			target: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("follow_up")])),
 		}), response: { 200: Type.Object({ changed: Type.Boolean() }), ...S.errors(400, 401, 404) } },
-		handler: async ({ params, body }) => ({ changed: sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap) }),
+		handler: async ({ params, body }) => ({ changed: sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
@@ -256,6 +267,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.retry(req.params.id);
 			return reply.status(202).send({ accepted: "retry" });
 		},
+	});
+	app.post("/sessions/:id/copy-settings", {
+		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.copySettings(req.params.id)),
 	});
 	app.post("/sessions/:id/clear", {
 		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
@@ -378,6 +393,19 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				detach();
 				if (!res.writableEnded && !res.destroyed) res.end();
 			}
+		},
+	});
+	const searchRole = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("toolResult")]);
+	app.post("/sessions/:id/search", {
+		schema: {
+			params: S.IdParams,
+			body: Type.Object({ query: Type.String({ minLength: 1, maxLength: 512 }), role: Type.Optional(searchRole), before: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			response: { 200: Type.Object({ hits: Type.Array(Type.Object({ seq: Type.Integer(), role: searchRole, snippet: Type.String() })), before: Type.Union([Type.Integer(), Type.Null()]) }), ...S.errors(400, 401, 404) },
+		},
+		handler: async (req, reply) => {
+			sessions.get(req.params.id);
+			const { query, role, before } = req.body;
+			return searchTranscript(store, req.params.id, query, role, before, () => reply.raw.destroyed);
 		},
 	});
 	app.get("/sessions/:id/messages", {

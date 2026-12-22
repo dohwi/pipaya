@@ -10,9 +10,9 @@
 	import { t } from "../../lib/i18n";
 	import { fullTime } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
-	import { Api, errorText } from "../../lib/api";
+	import { Api, ApiError, errorText } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
-	import type { RetentionInfo, RetentionSettings } from "../../lib/types";
+	import type { RetentionInfo, RetentionSettings, RetentionPreview } from "../../lib/types";
 
 	/**
 	 * Deleting chats not used for a while: the server checks once an hour. Running chats and chats waiting for an
@@ -25,7 +25,8 @@
 	let info = $state<RetentionInfo | null>(null);
 	let error = $state("");
 	let busy = $state(false);
-	let confirmation = $state<RetentionInfo | null>(null);
+	let confirmation = $state.raw<RetentionPreview | null>(null);
+	let visibleCount = $state(50);
 	let seq = 0;
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
@@ -66,6 +67,24 @@
 		}
 	}
 
+	async function preview() {
+		const a = api();
+		if (!a || busy || !info) return;
+		const mine = seq;
+		busy = true;
+		error = "";
+		try {
+			const result = await a.retentionPreview();
+			if (mine !== seq || !info) return;
+			info = { ...info, settings: result.settings, due: result.items.length };
+			visibleCount = 50;
+			if (result.items.length) confirmation = result;
+			else error = t("정리 대상이 바뀌었습니다. 확인한 뒤 다시 시도하세요.");
+		} catch (e) {
+			if (mine === seq) error = e instanceof ApiError && e.status === 404 ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : errorText(e);
+		} finally { busy = false; }
+	}
+
 	async function runNow() {
 		const a = api();
 		const reviewed = confirmation;
@@ -73,21 +92,19 @@
 		busy = true;
 		error = "";
 		try {
-			const latest = await a.retention();
+			const { deleted } = await a.runRetention(reviewed);
 			if (confirmation !== reviewed) return;
-			info = latest;
-			if (!latest.settings.enabled || latest.settings.days !== reviewed.settings.days || latest.settings.onlyClosed !== reviewed.settings.onlyClosed || latest.due !== reviewed.due) {
-				confirmation = null;
-				error = t("정리 대상이 바뀌었습니다. 확인한 뒤 다시 시도하세요.");
-				return;
-			}
 			confirmation = null;
-			const { deleted } = await a.runRetention();
 			await load();
 			if (deleted) onrun?.();
 			app.toast(t("{n}개를 지웠습니다.", { n: deleted }), "ok");
 		} catch (e) {
-			error = errorText(e);
+			if (confirmation !== reviewed) return;
+			if (e instanceof ApiError && e.status === 409) {
+				confirmation = null;
+				await load();
+				error = t("정리 대상이 바뀌었습니다. 확인한 뒤 다시 시도하세요.");
+			} else error = errorText(e);
 		} finally {
 			busy = false;
 		}
@@ -118,7 +135,7 @@
 				<span class="hint">
 					{s.onlyClosed ? t("닫힌 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
 				</span>
-				<Button size="sm" disabled={busy || info.due === 0} onclick={() => (confirmation = info)}>{t("지금 정리")}</Button>
+				<Button size="sm" disabled={busy || info.due === 0} onclick={preview}>{t("지금 정리")}</Button>
 			</div>
 		{/if}
 		{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
@@ -127,11 +144,17 @@
 
 {#if confirmation}
 	{@const { days, onlyClosed } = confirmation.settings}
-	<Modal title={t("오래된 대화 삭제")} width="s" sheet={false} portal dismissible={!busy} onclose={() => (confirmation = null)}>
+	<Modal title={t("오래된 대화 삭제")} width="m" maxHeight="680px" sheet={false} portal dismissible={!busy} onclose={() => (confirmation = null)}>
 		<DialogBody gap>
-			<p>{t("마지막 사용 후 {days} 이상 지난 대화 중 현재 {n}개가 대상입니다. 실행 중이거나 답을 기다리는 대화는 제외합니다.", { days: dayLabel(days), n: confirmation.due })}</p>
+			<p>{t("마지막 사용 후 {days} 이상 지난 대화 중 현재 {n}개가 대상입니다. 실행 중이거나 답을 기다리는 대화는 제외합니다.", { days: dayLabel(days), n: confirmation.items.length })}</p>
 			{#if onlyClosed}<p>{t("닫힌 대화만 삭제합니다. 삭제한 대화는 되돌릴 수 없습니다.")}</p>
 			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 삭제한 대화는 되돌릴 수 없습니다.")}</Notice>{/if}
+			<ul class="targets">
+				{#each confirmation.items.slice(0, visibleCount) as item (item.id)}
+					<li><span>{item.title || t("제목 없음")}</span><small>{item.closed ? t("닫힘") : t("열린 대화")} · {fullTime(item.updatedAt)}</small></li>
+				{/each}
+			</ul>
+			{#if visibleCount < confirmation.items.length}<Button size="sm" onclick={() => (visibleCount += 50)}>{t("더 보기")}</Button>{/if}
 			{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 		</DialogBody>
 		<DialogFooter rule>
@@ -142,6 +165,9 @@
 {/if}
 
 <style>
+	.targets { list-style: none; padding: 0; margin: 0; }
+	.targets li { display: grid; gap: 4px; padding: 8px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+	.targets small { color: var(--text-dim); font-size: var(--fs-xs); }
 	section {
 		display: flex;
 		flex-direction: column;

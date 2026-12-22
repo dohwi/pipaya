@@ -73,6 +73,10 @@ export interface RetentionSettings {
 	/** Only closed sessions; active ones are kept however old */
 	onlyClosed: boolean;
 }
+export interface RetentionPreview {
+	settings: RetentionSettings;
+	items: { id: string; title: string; closed: boolean; updatedAt: number }[];
+}
 export interface RetentionInfo {
 	settings: RetentionSettings;
 	defaults: RetentionSettings;

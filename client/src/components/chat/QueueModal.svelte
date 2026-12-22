@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, untrack } from "svelte";
+	import { ApiError } from "../../lib/api";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import QueueBadge from "./QueueBadge.svelte";
@@ -25,16 +26,19 @@
 	let index = $state(0);
 	let removing = $state(false);
 	let editing = $state<string | null>(null);
-	async function change(patch: { replacement: string } | { swap: string }) {
+	async function change(patch: { replacement: string } | { swap: string } | { target: "steer" | "follow_up" }, item: QueuedItem | null = shown) {
 		const id = app.queueDialog;
-		if (!id || !app.api || !shown || removing || !editable) return;
+		if (!id || !app.api || !item || removing || !canChange(item)) return;
 		removing = true;
 		try {
-			const result = await app.api.changeQueued(id, shown.mode, shown.text, patch);
+			const result = await app.api.changeQueued(id, item.mode, item.text, patch);
 			if (!result.changed) throw new Error();
-			if (app.queueDialog === id) close();
-		} catch {
-			app.toast(t("대기 중인 메시지를 변경하지 못했습니다"), "error", id);
+			if (app.queueDialog === id) {
+				if (detail) close();
+				else index = Math.max(0, items.findIndex(q => same(q, item)));
+			}
+		} catch (e) {
+			app.toast(e instanceof ApiError && e.status === 409 ? t("입력 처리를 위해 대기열에서 빼고 다시 보내세요.") : t("대기 중인 메시지를 변경하지 못했습니다"), "error", id);
 		} finally { removing = false; }
 	}
 	let pendingKey: { key: string; item: QueuedItem } | null = null;
@@ -55,7 +59,7 @@
 	const shown = $derived(detail ? (items.find((q) => same(q, detail!)) ?? null) : null);
 	const available = $derived(items.filter(q => !q.deferred && q.mode === shown?.mode));
 	const pos = $derived(shown ? available.indexOf(shown) : -1);
-	const canChange = (item?: QueuedItem) => !!item && !item.deferred && !item.text.trimStart().startsWith("/") && available.filter(q => q.text === item.text).length === 1 && !!chat?.mine.some(m => m.text === item.text && !m.pending && !m.files.length && !m.images.length && !m.reply);
+	const canChange = (item?: QueuedItem) => !!item && !item.deferred && !item.text.trimStart().startsWith("/") && items.filter(q => q.text === item.text).length === 1 && !!chat?.mine.some(m => m.text === item.text && !m.pending && !m.files.length && !m.images.length && !m.reply);
 	const editable = $derived(pos >= 0 && canChange(shown ?? undefined));
 	// What the detail keeps showing after its message left the queue, so the text does not vanish under the reader.
 	let last = $state<(QueuedItem & { n: number }) | null>(null);
@@ -109,6 +113,14 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (!e.defaultPrevented && !e.isComposing && e.keyCode !== 229 && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.target === listEl) {
+			e.preventDefault();
+			const item = items[index];
+			const other = items[index + (e.key === "ArrowUp" ? -1 : 1)];
+			if (!item || !other || item.mode !== other.mode || removing || e.repeat || app.session(app.queueDialog)?.runtime === "acp") return;
+			if (canChange(item) && canChange(other)) void change({ swap: other.text }, item);
+			return;
+		}
 		if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.target !== listEl) return;
 		const n = items.length;
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -164,6 +176,9 @@
 					{#if available.length > 1 && app.session(app.queueDialog)?.runtime !== "acp"}
 						<Button size="sm" disabled={removing || !canChange(available[pos - 1])} onclick={() => void change({ swap: available[pos - 1]!.text })}>{t("위로")}</Button>
 						<Button size="sm" disabled={removing || !canChange(available[pos + 1])} onclick={() => void change({ swap: available[pos + 1]!.text })}>{t("아래로")}</Button>
+					{/if}
+					{#if app.session(app.queueDialog)?.runtime !== "acp" && !items.some(q => q.deferred)}
+						<Button size="sm" disabled={removing} onclick={() => void change({ target: shown!.mode === "steer" ? "follow_up" : "steer" })}>{shown.mode === "steer" ? t("작업 후 보내기") : t("끼워 넣기")}</Button>
 					{/if}
 					<Button size="sm" disabled={removing} onclick={() => (editing = shown!.text)}>{t("수정")}</Button>
 				{/if}

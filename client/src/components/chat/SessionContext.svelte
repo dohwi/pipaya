@@ -17,7 +17,7 @@
 	import Segmented from "../ui/Segmented.svelte";
 	
 	/** sessionId null: preview of a new conversation in `cwd`. */
-	let { sessionId, cwd = "", api, onclose }: { sessionId: string | null; cwd?: string; api: Api; onclose: () => void } = $props();
+	let { sessionId, cwd = "", api, onclose, statistics = [] }: { statistics?: string[]; sessionId: string | null; cwd?: string; api: Api; onclose: () => void } = $props();
 	let data = $state<SessionContext | null>(null);
 	let loading = $state(true);
 	let error = $state("");
@@ -101,6 +101,11 @@
 	<DialogBody busy={loading}>
 			{#if error}
 				<div class="gap"><Notice tone="warn" onretry={() => refresh++}>{error}</Notice></div>
+			{/if}
+			{#if statistics.length}
+				<section class="metrics" aria-label={t("대화 통계")}>
+					{#each statistics as metric}<p>{metric}</p>{/each}
+				</section>
 			{/if}
 			{#if !data && loading}
 				<EmptyState loading />
@@ -251,6 +256,8 @@
 </Modal>
 
 <style>
+	.metrics { display: grid; gap: 8px; padding-bottom: 16px; }
+	.metrics p { color: var(--text-dim); line-height: 20px; font-size: var(--fs-sm); white-space: pre-line; margin: 0; }
 
 	.source { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 	.source + .source { margin-top: 8px; }

@@ -545,6 +545,7 @@
 		return {
 			renameTab: (id, title) => startRename(id, title, sid),
 			sessionSettings: (id) => app.openSessionSettings(id, sid),
+			copySettings: (id) => void app.startWithSettings(id, sid),
 			renameGroup: (g) => startGroupRename(g as Group, sid),
 			groupWith: n.current ? chooseGroup : undefined,
 			closeSession: (id) => void app.close(id, false, sid),

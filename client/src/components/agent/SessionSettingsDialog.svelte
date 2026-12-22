@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { sessionNote, saveSessionNote } from "../../lib/session-note";
+	import CliApproval from "../settings/CliApproval.svelte";
+	import AcpPermissionSetting from "../settings/AcpPermissionSetting.svelte";
 	import { untrack } from "svelte";
 	import { ApiError, errorText, type PatchSessionInput } from "../../lib/api";
 	import { copyText } from "../../lib/clipboard";
@@ -28,6 +31,9 @@
 	let purpose = $state(initial?.purpose ?? "");
 	const handle = $derived(name.trim().replace(/^@/, ""));
 	const supported = initial?.toolOverrides !== undefined;
+	const acp = $derived(serverId === app.serverId && id === app.activeId ? app.chat?.acp : undefined);
+	const originalNote = sessionNote(serverId, id);
+	let note = $state(originalNote);
 	const cli = $derived(session?.runtime === "acp");
 	const info = $derived(link?.toolsInfo);
 	const groups = $derived(info ? groupTools({ ...info, toggleable: cli && info.acp ? info.acp : info.toggleable }).filter((g) => g.rows.length) : []);
@@ -52,7 +58,8 @@
 		if (changes.length) result.toolOverrides = Object.fromEntries(changes);
 		return result;
 	});
-	const canSave = $derived(!busy && link?.online && session && title.trim() && handle && Object.keys(patch).length > 0);
+	const changed = $derived(Object.keys(patch).length > 0);
+	const canSave = $derived(!busy && session && (changed ? link?.online && title.trim() && handle : note !== originalNote));
 	function resetTools() {
 		edits = Object.fromEntries(Object.keys(session?.toolOverrides ?? {}).map((key) => [key, null]));
 	}
@@ -70,9 +77,16 @@
 		busy = true;
 		error = "";
 		try {
-			const saved = await current.api.patchSession(id, patch);
-			const i = current.data.sessions.findIndex((s) => s.id === id);
-			if (i >= 0 && !saved.closed && current === link) current.data.sessions[i] = saved;
+			if (changed) {
+				const saved = await current.api.patchSession(id, patch);
+				if (current !== link) return;
+				const i = current.data.sessions.findIndex((s) => s.id === id);
+				if (i >= 0 && !saved.closed) current.data.sessions[i] = saved;
+			}
+			if (note !== originalNote && !saveSessionNote(serverId, id, note)) {
+				error = t("이 기기에 개인 메모를 저장하지 못했습니다.");
+				return;
+			}
 			close();
 		} catch (e) {
 			const reason = e instanceof ApiError ? e.data?.reason : undefined;
@@ -99,6 +113,13 @@
 				<FormField label={t("대화 역할")}>
 					<input class="field" bind:value={purpose} maxlength="200" disabled={busy} />
 				</FormField>
+				<FormField label={t("개인 메모 · 이 기기에만 저장")}>
+					<textarea class="field" rows="3" maxlength="4000" bind:value={note} disabled={busy}></textarea>
+				</FormField>
+				{#if cli && acp}<CliApproval {id} {serverId} />{/if}
+				{#if cli && acp?.modes.length}
+					<AcpPermissionSetting {serverId} {id} title={session.title || session.name} {acp} />
+				{/if}
 				<div class="session-id hint">
 					<span>{t("세션 ID")}</span>
 					<span class="mono">{id}</span>
