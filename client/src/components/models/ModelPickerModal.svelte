@@ -66,7 +66,7 @@
 		allowUnset?: boolean;
 		unsetLabel?: string;
 		title?: string;
-		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => void;
+		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => unknown;
 		/** Star a model; omit to hide the stars */
 		onfav?: (provider: string, id: string) => void;
 		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
@@ -174,21 +174,20 @@
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
 	/**
-	 * The composer's saves go out one by one, in order: a choice made while the previous one is still saving (a strength
+	 * Saves go out one by one, in order: a choice made while the previous one is still saving (a strength
 	 * right after a model) waits its turn instead of being dropped. When the last one is done and any of them failed, the
-	 * options go back to what the chat really holds.
+	 * options go back to what is really saved.
 	 */
 	const queue = serialSaves((bad) => {
 		failed = bad;
-		if (bad) { sel = value; lvl = level; pin = pinned; spd = undefined; }
+		if (bad) { sel = value; lvl = level; pin = concreteOnly ? pinned : !!value && !isAutoModelId(value.model); spd = undefined; }
 	});
 	function apply(speed = selectedTier, inherit = false) {
 		opening = undefined;
-		if (!sel) return onpick(null);
+		failed = false;
+		if (!sel) return void queue(() => onpick(null));
 		// built now, from what is on screen at this click, not when its turn comes
 		const choice = { provider: sel.provider, model: sel.model, ...(!inherit && tierApi && (takesTier(info) || tier) ? { serviceTier: takesTier(info) ? speed : null } : {}), ...(shownLvl && reasoning ? { thinkingLevel: shownLvl } : {}), ...(auto && concreteOnly ? { accountPinned: pin && !isAutoModelId(sel.model) } : {}) };
-		if (!concreteOnly) return onpick(choice);
-		failed = false;
 		void queue(() => onpick(choice));
 	}
 	function choose(m: ModelInfo) {

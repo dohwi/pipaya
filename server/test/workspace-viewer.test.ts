@@ -174,6 +174,18 @@ describe("workspace viewer routes", () => {
 			const verifyRes = await app.inject({ method: "GET", url: "/sessions/s1/workspace/file?path=src/app.ts" });
 			expect(verifyRes.json().content).toBe("export const x = 42;\n");
 
+			// A save based on an older read is refused and leaves the newer file alone
+			const { version } = verifyRes.json();
+			expect(putRes.json().version).toBe(version);
+			writeFileSync(join(repo, "src/app.ts"), "export const x = 'elsewhere';\n");
+			const save = (payload: object) => app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "src/app.ts", content: "mine\n", ...payload } });
+			const stale = await save({ version });
+			expect(stale.statusCode).toBe(409);
+			expect(stale.json().message).toBe("the file changed on disk");
+			const now = (await app.inject({ method: "GET", url: "/sessions/s1/workspace/file?path=src/app.ts" })).json();
+			expect(now.content).toBe("export const x = 'elsewhere';\n");
+			expect((await save({ version: now.version })).statusCode).toBe(200);
+
 			// Traversal refused on save
 			const badPut = await app.inject({
 				method: "PUT",

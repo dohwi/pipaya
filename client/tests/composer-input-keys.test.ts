@@ -90,12 +90,12 @@ describe("Ime", () => {
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});
-	test("a commit that is already in the input acts on compositionend", () => {
+	test("an Enter that confirms a conversion is used up by it", () => {
 		const ime = new Ime();
 		ime.start();
 		ime.deferEnter("Enter");
-		// a cancelled / confirmed composition with no Hangul syllable: the text is in already
-		expect(ime.end("日本")).toBe("Enter");
+		expect(ime.end("日本")).toBeNull();
+		expect(ime.waiting).toBe(false);
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});

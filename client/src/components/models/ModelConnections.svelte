@@ -123,7 +123,7 @@
 
 	/** After any change: refresh this view, and the app's own model list when it is the open server. */
 	async function reload() {
-		await load(serverId);
+		await load(serverId, true);
 		if (serverId === app.serverId) await app.refreshProviders();
 	}
 
@@ -146,7 +146,7 @@
 	/** Save a new default. The reasoning strength only travels with a model that has reasoning. */
 	async function saveDefault(next: DefaultModelSelection | null) {
 		const a = api();
-		if (!a) return;
+		if (!a) return false;
 		busy = true;
 		try {
 			const r = await a.setDefaultModel(next);
@@ -154,8 +154,10 @@
 			// The open server's new chats follow the default at once (the same refresh a provider change does).
 			if (serverId === app.serverId) await app.refreshProviders();
 			else await link?.refreshCatalog();
+			return true;
 		} catch (e) {
 			app.toast(t("기본 모델을 바꾸지 못했습니다: {error}", { error: errorText(e) }), "error");
+			return false;
 		} finally {
 			busy = false;
 		}
@@ -165,8 +167,9 @@
 		if (c && shownModel?.provider === c.provider && shownModel.model === c.model && saved?.serviceTier === undefined && c.serviceTier === (shownInfo?.defaultServiceTier ?? null)) {
 			// Changing only thinking must not pin a previously inherited per-model speed.
 			const { serviceTier: _tier, ...inherited } = c;
-			void saveDefault(inherited);
-		} else void saveDefault(c);
+			return saveDefault(inherited);
+		}
+		return saveDefault(c);
 	}
 
 	/* ---------- provider actions ---------- */
@@ -388,7 +391,7 @@
 				locals={localPresets}
 				taken={new Set(cfg.providers.map((x) => x.id))}
 				onclose={() => (picking = false)}
-				onchange={() => { accountsTick++; void load(serverId); }}
+				onchange={() => { accountsTick++; void load(serverId, true); }}
 				onsaved={() => { picking = false; void reload(); }}
 			/>
 		{/if}

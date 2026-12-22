@@ -21,13 +21,15 @@
 	let busy = $state(false);
 	async function save(c: DefaultModelSelection | null) {
 		const target = link;
-		if (!target || busy) return;
+		if (!target || busy) return false;
 		busy = true;
 		try {
 			await target.api.setEndpointDefault(endpoint, c);
 			await target.refreshCatalog();
+			return true;
 		} catch (e) {
 			app.toast(t("기본 모델을 바꾸지 못했습니다: {error}", { error: errorText(e) }), "error");
+			return false;
 		} finally { busy = false; }
 	}
 </script>

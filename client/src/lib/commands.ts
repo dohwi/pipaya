@@ -42,7 +42,8 @@ export interface SlashCommand {
 	argumentEmpty?: string;
 	/** The argument may also be free text (`/goal <objective>`): no menu while nothing matches. */
 	argumentFree?: boolean;
-	run(arg: string): void | Promise<void>;
+	/** `false`: it did not do what was asked (and said so), so the input keeps the argument. */
+	run(arg: string): void | false | Promise<void | false>;
 }
 
 export const COMMAND_PREFIX = "/";
@@ -384,7 +385,7 @@ const DEFINITIONS: SlashCommand[] = [
 				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return;
 				// A newer server event may have populated the book while this request was pending.
 				const now = app.goals.of(serverId, id);
-				if (!sameGoal(now, seen) && !sameGoal(now, g)) return void app.openGoal(id);
+				if (!sameGoal(now, seen) && !sameGoal(now, g)) { app.openGoal(id); return false; }
 				app.goals.patch(serverId, id, g);
 				if (!arg || arg === "edit") return void app.openGoal(id);
 				if (arg === "pause" || arg === "resume" || arg === "clear") {
@@ -402,12 +403,13 @@ const DEFINITIONS: SlashCommand[] = [
 					return void app.toast(arg === "clear" ? t("목표를 지웠습니다") : arg === "pause" ? t("목표를 일시정지했습니다") : t("목표를 다시 이어 갑니다"), "ok", id);
 				}
 				// `/goal <text>`: a new goal starts at once; one that is still open is edited in the dialog so it is not overwritten silently.
-				if ((g && g.status !== "complete") || (seen && !sameGoal(seen, g))) return void app.openGoal(id);
+				if ((g && g.status !== "complete") || (seen && !sameGoal(seen, g))) { app.openGoal(id); return false; }
 				const saved = await api.putGoal(id, { objective: arg });
 				app.goals.patch(serverId, id, saved);
 				app.toast(t("목표를 정했습니다. 끝날 때까지 이어서 작업합니다"), "ok", id);
 			} catch (e) {
 				app.toast(errorText(e), "error", id);
+				return false;
 			}
 		},
 	},
@@ -506,7 +508,7 @@ export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => {
 });
 
 /** Run a built-in command by name, as a shortcut would: with its "needs an open chat" rule applied. */
-export function runCommand(name: string, arg = ""): void | Promise<void> {
+export function runCommand(name: string, arg = ""): void | false | Promise<void | false> {
 	const cmd = COMMANDS.find((c) => c.name === name);
 	if (!cmd) return;
 	if (cmd.needsChat && !focusedId()) return void app.toast(t("열려 있는 대화가 없습니다"), "error");

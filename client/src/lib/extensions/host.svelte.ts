@@ -69,6 +69,8 @@ export interface HostAdapter {
   workspace?: WorkspaceAdapter;
   /** Modal questions. Resolve to null when the user dismisses them. */
   dialog?(request: ExtensionDialogRequest): Promise<unknown>;
+  /** Close what a stopped extension still asks. */
+  cancelDialogs?(owner: string): void;
   dark(): boolean;
   reservedCommands(): string[];
   /** Authenticated connection of the open server; settings sync is skipped (local only) without one. */
@@ -918,7 +920,10 @@ export class ExtensionHost {
       if (openId && !this.panelOpen && this.panels.some(p => p.owner === id && p.id === openId)) {
         this.activePanel = `${id}:${openId}`; this.panelOpen = true;
       }
-      this.applyThemes(); this.save(); this.log(id, t("켜짐"));
+      this.applyThemes();
+      // Full storage must not stop an extension that is running; only its state is not remembered.
+      try { this.save(); } catch (e) { this.log(id, e instanceof Error ? e.message : String(e)); }
+      this.log(id, t("켜짐"));
     } catch (e) {
       if (current()) this.failure(id, e instanceof Error ? e.message : String(e));
       throw e;
@@ -1034,6 +1039,7 @@ export class ExtensionHost {
     this.net.cleanup(id);
     this.navbar = this.navbar.filter(item => item.owner !== id);
     this.pendingPanelOpens.delete(id);
+    this.adapter?.cancelDialogs?.(id);
     this.subscribed.delete(id); this.notificationTimes.delete(id);
     this.serverSubscribed.delete(id); this.sessionCalls.delete(id); this.paneCalls.delete(id); this.systemCalls.delete(id);
     if (this.holding?.owner === id) {

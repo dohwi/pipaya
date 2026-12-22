@@ -94,8 +94,10 @@ function privateTitle(kind: NotificationSpec["kind"], test: boolean) {
 const DEVICE = "pipaya.notification.device";
 const newDeviceId = () => typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : uid();
 function deviceId() {
-  let id = sessionStorage.getItem(DEVICE);
-  if (!id) { id = newDeviceId(); sessionStorage.setItem(DEVICE, id); }
+  const id = sessionStorage.getItem(DEVICE) || newDeviceId();
+  // "Duplicate tab" copies sessionStorage: the id is only kept there while the page is away (see init), so a copy of a live
+  // tab gets its own.
+  sessionStorage.removeItem(DEVICE);
   return id;
 }
 /** Presence is per window; durable push identity is supplied by a native adapter. */
@@ -164,12 +166,14 @@ export class NotificationClient {
     const hide = () => {
       if (this.pageHidden) return;
       this.pageHidden = true;
+      if (!native) sessionStorage.setItem(DEVICE, this.id);
       clearTimeout(this.timer);
       void this.heartbeat();
     };
     const show = () => {
       if (!this.pageHidden) return;
       this.pageHidden = false;
+      if (!native) sessionStorage.removeItem(DEVICE);
       update();
     };
     const previewChanged = (e: StorageEvent) => { if (e.key === PREVIEWS || e.key === null) update(); };

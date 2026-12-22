@@ -38,15 +38,44 @@
 		return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
 	};
 
+	let loadSeq = 0;
+	function load(id: string) {
+		const seq = ++loadSeq;
+		apiOf(id)
+			?.configuration()
+			// while a save is out, its own answer (or the read after it) is the newer one
+			.then((c) => { if (seq === loadSeq && !saving) cfg = { id, tools: c.tools }; })
+			.catch((e) => { if (seq === loadSeq) error = errorText(e); });
+	}
 	$effect(() => {
 		void app.configTick;
 		const id = serverId;
 		error = "";
-		apiOf(id)
-			?.configuration()
-			.then((c) => (cfg = { id, tools: c.tools }))
-			.catch((e) => (error = errorText(e)));
+		untrack(() => load(id));
 	});
+
+	/**
+	 * Each save sends the whole list, built from what is on screen, so they go out one by one in the order of the clicks.
+	 * Only the last answer is shown; after a failure the server is asked what really holds.
+	 */
+	let saving = 0;
+	let saves: Promise<unknown> = Promise.resolve();
+	function saveTools(next: ToolsInfo, put: (a: Api) => Promise<ToolsInfo>, fail: (message: string) => void) {
+		const id = serverId;
+		cfg = { id, tools: next };
+		saving++;
+		saves = saves.then(async () => {
+			let tools: ToolsInfo | null = null;
+			try {
+				tools = await put(apiOf(id)!);
+			} catch (e) {
+				if (id === serverId) fail(errorText(e));
+			}
+			if (--saving || id !== serverId) return;
+			if (tools) cfg = { id, tools };
+			else load(id);
+		});
+	}
 
 	/** A load that finished for another server is not this server's. */
 	const shown = $derived(cfg && cfg.id === serverId ? cfg : null);
@@ -122,41 +151,29 @@
 	};
 	const nums = (xs: number[]) => xs.map((n) => ({ value: n, label: String(n) }));
 
-	async function saveDelegate(patch: Partial<DelegatePolicy>) {
+	function saveDelegate(patch: Partial<DelegatePolicy>) {
 		const cur = shown?.tools?.delegate;
 		if (!cur) return;
-		const before = shown;
 		const next = { ...cur, ...patch };
 		// The server refuses this too (in English); say it in the UI language without the round trip.
 		if (next.policy === "allowlist" && !next.models.length) {
 			delegateError = t("허용 목록에는 모델이 하나 이상 필요합니다");
 			return;
 		}
-		cfg = { ...before!, tools: { ...before!.tools!, delegate: next } };
-		try {
-			cfg = { ...before!, tools: await apiOf(serverId)!.setDelegatePolicy(next) };
-			delegateError = "";
-		} catch (e) {
-			cfg = before;
-			delegateError = errorText(e);
-		}
+		delegateError = "";
+		saveTools({ ...shown!.tools!, delegate: next }, (a) => a.setDelegatePolicy(next), (m) => (delegateError = m));
 	}
 	const toggleModel = (key: string, on: boolean) => {
 		const cur = shown?.tools?.delegate;
 		if (cur) void saveDelegate({ models: on ? [...cur.models, key] : cur.models.filter((m) => m !== key) });
 	};
 
-	async function save(name: string, on: boolean) {
+	function save(name: string, on: boolean) {
 		if (!shown?.tools) return;
-		const before = shown;
-		const disabled = on ? before.tools!.disabled.filter((n) => n !== name) : [...new Set([...before.tools!.disabled, name])];
-		cfg = { ...before, tools: { ...before.tools!, disabled } };
-		try {
-			cfg = { ...before, tools: await apiOf(serverId)!.setDisabledTools(disabled) };
-		} catch (e) {
-			cfg = before;
-			error = errorText(e);
-		}
+		const before = shown.tools;
+		const disabled = on ? before.disabled.filter((n) => n !== name) : [...new Set([...before.disabled, name])];
+		error = "";
+		saveTools({ ...before, disabled }, (a) => a.setDisabledTools(disabled), (m) => (error = m));
 	}
 	const toolList = $derived(shown?.tools ? groupTools(shown.tools) : null);
 	type AllowlistRow = { key: string; label: string; switchLabel: string; hint: string; on: boolean; missing: boolean };

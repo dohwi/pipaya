@@ -64,6 +64,8 @@ export interface WorkspaceFileData {
 	truncated: boolean;
 	size: number;
 	lineCount: number;
+	/** Names this exact content, for a save to compare (servers that support it; never for a truncated file). */
+	version?: string;
 }
 
 export interface WorkspaceDiffData {
@@ -549,3 +551,26 @@ export function splitHighlightedHtml(html: string): string[] {
 }
 
 
+
+/**
+ * A textarea turns every line break into "\n". Give the lines of `draft` their breaks back from `base`: untouched lines
+ * at the start and end keep their own, the edited ones between them get the break `base` uses most.
+ */
+export function restoreEol(base: string, draft: string): string {
+	if (!base.includes("\r")) return draft;
+	const split = (s: string) => ({ lines: s.split(/\r\n|\n|\r/), eols: s.match(/\r\n|\n|\r/g) ?? [] });
+	const from = split(base), to = split(draft);
+	const count = (eol: string) => from.eols.filter((x) => x === eol).length;
+	const main = ["\r\n", "\n", "\r"].sort((a, b) => count(b) - count(a))[0]!;
+	const max = Math.min(from.lines.length, to.lines.length);
+	let head = 0;
+	while (head < max && from.lines[head] === to.lines[head]) head++;
+	let tail = 0;
+	while (tail < max - head && from.lines.at(-1 - tail) === to.lines.at(-1 - tail)) tail++;
+	const shift = from.lines.length - to.lines.length;
+	return to.lines.map((line, i) => {
+		if (i === to.lines.length - 1) return line;
+		const eol = i < head ? from.eols[i] : i >= to.lines.length - tail ? from.eols[i + shift] : undefined;
+		return line + (eol ?? main);
+	}).join("");
+}

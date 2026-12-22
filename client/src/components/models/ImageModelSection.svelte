@@ -35,7 +35,7 @@
 			placeholder={t("사용 안 함")}
 			disabled={setting.busy}
 			label={t("이미지 모델")}
-			onpick={(c) => void setting.save({ model: c ? { provider: c.provider, model: c.model } : null })}
+			onpick={(c) => setting.save({ model: c ? { provider: c.provider, model: c.model } : null })}
 		/>
 		<p class="hint note">
 			{#if !s.model}

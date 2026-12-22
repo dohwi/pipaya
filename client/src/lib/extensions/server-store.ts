@@ -6,6 +6,7 @@ import { adoptServerValue, PendingWrites, splitSettings, WriteClock, keepUnowned
 import { clone, identify, plain, within } from "./host-values";
 import { LocalizedError, t } from "../i18n";
 import type { Api } from "../api";
+import { notificationRules } from "../notification-rules";
 
 /** Same key the open server's list lives under (`ExtensionHost`), so both always read and write the one stored list. */
 export const SERVER_LIST_KEY = "pipaya.extensions.v1";
@@ -205,13 +206,22 @@ export class ServerExtensionStore {
 		e.enabled = on && !this.devicePaused(id);
 		this.choose(id, on);
 		this.save();
+		if (!on) this.revokeRules(e.package);
+	}
+
+	/** The server keeps sending an extension's notifications until told to stop. Offline, that is remembered and sent later. */
+	private revokeRules(pkg: ExtensionPackage) {
+		if (!pkg.manifest.permissions.includes("system-notifications")) return;
+		const api = this.o.api();
+		if (api) void notificationRules.revoke(api, pkg.manifest.id).catch(() => {});
 	}
 
 	/** Remove the package; `keepSettings` false also deletes its settings on THIS server. */
 	async remove(id: string, opts: { keepSettings: boolean }) {
-		this.find(id);
+		const gone = this.find(id);
 		this.installed = this.installed.filter((e) => e.package.manifest.id !== id);
 		this.save();
+		this.revokeRules(gone.package);
 		this.o.changed("extensions");
 		if (Object.hasOwn(this.wanted, id)) { delete this.wanted[id]; this.o.changed("extensionStates"); }
 		if (opts.keepSettings === false) await this.deleteRemote(id);

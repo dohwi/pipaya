@@ -611,6 +611,9 @@ export class ChatState {
 			this.earlierFailed = false;
 			this.running = st.running;
 			this.settled = !st.running;
+			// Whatever ended these while the stream was down is not replayed after a full read.
+			this.retrying = null;
+			this.waitingSlot = null;
 			// Joined mid-run: the best guess for its start is the last prompt.
 			this.runStartedAt = st.running ? (this.runStartedAt ?? [...items].reverse().find((i) => i.kind === "user")?.ts ?? Date.now()) : null;
 			this.selection = detail;

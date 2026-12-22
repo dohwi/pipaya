@@ -349,7 +349,22 @@
 						use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 						use:dropTarget={groupTarget(x)}
 					>
-						<SessionStrip tab={x} />
+						{#if rename.is(x.id)}
+							<InlineRenameField
+								variant="tab"
+								value={rename.draft}
+								maxlength={100}
+								ariaLabel={t("이름 바꾸기")}
+								oninput={(v) => (rename.draft = v)}
+								oncommit={commitRename}
+								oncancel={() => rename.cancel()}
+								stopClick
+								stopPointer
+								stopKeys
+							/>
+						{:else}
+							<SessionStrip tab={x} />
+						{/if}
 					</div>
 				{:else}
 					{@render tabItem(x, on, st)}

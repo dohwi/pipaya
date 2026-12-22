@@ -66,7 +66,7 @@ export function registerTerminalRoutes(server: FastifyInstance, terminals: Termi
 			socket.close(4404, "terminal not found");
 			return;
 		}
-		socket.send(JSON.stringify({ type: "hello", terminal: attached.info }));
+		socket.send(JSON.stringify({ type: "hello", terminal: attached.info, replay: attached.scrollback.length > 0 }));
 		if (attached.scrollback.length) sendBinary(attached.scrollback);
 
 		socket.on("message", (raw: Buffer, isBinary: boolean) => {

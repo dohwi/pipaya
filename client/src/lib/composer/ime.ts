@@ -48,8 +48,8 @@ export class Ime {
 	}
 
 	/**
-	 * The composition ended with `data`. Returns the combo to act on now (the committed text is already in the input), or
-	 * null when a Hangul syllable is still to be inserted: the caller then releases it from the `input` event, or after a
+	 * The composition ended with `data`. Returns the combo to act on now (nothing was committed), or null when a
+	 * conversion was confirmed (the Enter is used up) or when a Hangul syllable is still to be inserted: the caller then releases it from the `input` event, or after a
 	 * short delay when no such event comes.
 	 */
 	end(data: string | null | undefined): string | null {
@@ -57,6 +57,11 @@ export class Ime {
 		if (this.pending === null) return null;
 		if (hangulCommit(data)) {
 			this.awaitingInsert = true;
+			return null;
+		}
+		// Japanese / Chinese: this Enter confirmed the conversion. Sending takes a second one.
+		if (data) {
+			this.cancel();
 			return null;
 		}
 		return this.releaseNow();

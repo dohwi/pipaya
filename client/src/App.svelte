@@ -245,6 +245,12 @@
 		if (!(mobile || viewport.narrow) || !app.graphOpen) return;
 		return backLayer({ onclose: () => app.toggleGraph(false) });
 	});
+	// Back leaves a file that covers the chat, landing on the chat.
+	const fileCovers = $derived(!!workspaceViewer.activeFile);
+	$effect(() => {
+		if (!(mobile || viewport.narrow) || !fileCovers) return;
+		return backLayer({ onclose: () => workspaceViewer.deactivateFile() });
+	});
 	// Record visited conversations across all platforms (phone back button, mouse Back/Forward buttons, and shortcuts).
 	// The graph and its quick look are not pages: what they open while up is not remembered.
 	$effect(() => {
@@ -385,7 +391,7 @@
 		updater.connection = () => ({ api: app.api, serverId: app.serverId });
 		// A few seconds after launch, so the check never competes with connecting to the server.
 		const updateTimer = setTimeout(() => updater.autoCheck(), 5000);
-		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); const sv = api ? app.serverIdOfApi(api) : null; if (sv && sv !== app.serverId) app.openIn(sv, { session: sid }); else void app.openAny(sid); }, nativePushAdapter(), () => app.readableId);
+		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); const sv = api ? app.serverIdOfApi(api) : null; if (sv && sv !== app.serverId) app.openIn(sv, { session: sid }); else if (sv) void app.openAny(sid); else void app.openFromPush(sid); }, nativePushAdapter(), () => app.readableId);
 		// Voice input: the microphone's own availability (secure context, MediaRecorder) is fixed for this window.
 		voice.probe();
 		extensions.init(createExtensionHostAdapter());
