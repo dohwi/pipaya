@@ -476,7 +476,7 @@ describe("settings search", () => {
 				device: { coarse: false, hover: true, voiceDuck: "windows" },
 				shortcuts: [],
 			});
-			expect(hits.some((h) => h.target.tab === "general" && h.target.sub === undefined)).toBe(true);
+			expect(hits.some((h) => h.target.tab === "general" && h.target.sub === "input")).toBe(true);
 
 			const iosHits = searchSettings(queryWords(q), {
 				hasServer: true,

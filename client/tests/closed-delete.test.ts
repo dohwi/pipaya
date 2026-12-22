@@ -30,7 +30,7 @@ describe("closed chats permanent deletion", () => {
 		expect(panelSrc).not.toContain("api.allSessions()");
 		expect(panelSrc).not.toContain("대화 닫기");
 		expect(panelSrc).not.toContain('t("닫음")');
-		expect(panelSrc).toContain('t("복원")');
+		expect(panelSrc).toContain('t("다시 열기")');
 		expect(panelSrc).toContain('t("{n}개 영구 삭제"');
 		expect(panelSrc).toContain("<ConfirmButton");
 	});

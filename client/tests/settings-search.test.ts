@@ -132,11 +132,11 @@ describe("tabs and tool labels", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
 		expect(new Set(ids).size).toBe(ids.length);
 	});
-	test("the nav groups: 내 설정 is first and backup comes after per-server sections", () => {
+	test("the nav groups: 내 설정 is first and backup stays with device settings", () => {
 		const flags = SETTINGS_TABS.map((x) => x.server);
 		expect(SETTINGS_TABS[0]).toMatchObject({ id: "general", label: "내 설정", server: false });
-		expect(flags.indexOf(true)).toBe(2);
-		expect(SETTINGS_TABS.at(-1)?.id).toBe("backup");
+		expect(flags.indexOf(true)).toBe(3);
+		expect(SETTINGS_TABS.at(-1)?.id).toBe("info");
 		expect(SETTINGS_TABS.filter((x) => !x.server).map((x) => x.id)).toEqual(["general", "keys", "backup"]);
 	});
 	test("settings and shortcut hits land on common sections whatever server is chosen", () => {
@@ -154,7 +154,7 @@ describe("tabs and tool labels", () => {
 	});
 	test("the sections stay compact (3 common + 7 server) in grouped mental-model order", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
-		expect(ids).toEqual(["general", "keys", "info", "models", "tools", "mcp", "sessions", "schedules", "srvext", "backup"]);
+		expect(ids).toEqual(["general", "keys", "backup", "sessions", "schedules", "models", "tools", "mcp", "srvext", "info"]);
 	});
 });
 

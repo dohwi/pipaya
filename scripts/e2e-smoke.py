@@ -399,7 +399,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     api_tab.click()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     # The API tab keeps only the connections; the default model is on its own tab.
-                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="API 연결 추가", exact=True)).to_be_visible()
                     expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
                     cli_tab.click()
                     expect(cli_tab).to_have_attribute("aria-selected", "true")
