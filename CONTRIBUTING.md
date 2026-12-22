@@ -27,18 +27,17 @@ cd client && bun run check && bun run test && bun run build
 
 Screen smoke test (real browser, starts and removes its own server): `pip install playwright==1.63.0 && playwright install chromium`, then `python3 scripts/e2e-smoke.py --build`. On failure it leaves screenshots and a console log in `tmp/e2e/`.
 
-### Core stays generic, features live in extensions
+### Architecture: small core, open extensions
 
-The server and client never carry a feature made for one particular extension. When an extension needs something the app cannot do, widen the extension API instead:
+pipaya follows a **microkernel (plugin) architecture**: the server and client are a small, general core, and features for a particular purpose live in extensions. Do not add a feature to the core for one particular extension.
 
-1. **Try what exists first**: hooks, tools, commands, methods, routes, `pi.api`, `pi.ui` panels, client SDK nodes and slots. If they are enough, change only the extension.
-2. **If something is missing, add the smallest general primitive.** Describe it without mentioning the extension, and name at least two different extensions that could use it. If you cannot, it belongs in the extension.
-3. **Keep policy out of the core.** The core provides the capability (data, events, slots, permissions); the extension decides the meaning, wording, look and defaults.
-4. **No special cases**: no branch on an extension's id, no private route, setting, event or component for it, and no renamed version of the same thing. The app must work the same with the extension removed.
-5. **Freedom with consent**: prefer open, composable inputs over a fixed list of uses, but keep validation, limits, permissions and cleanup on unload in the host.
-6. Ship the primitive with a test that uses a made-up extension, and document it in the matching built-in skill (`server/builtin-skills/pipaya-*-extensions`).
+- **Use existing extension points first.** If hooks, tools, routes, `pi.api`, panels or the client SDK are enough, leave the core alone.
+- **Open for extension, closed for modification (OCP).** If an extension point is missing, add a small, general one that at least two different extensions could use.
+- **Separate mechanism from policy.** The core provides the mechanism: capabilities, validation, permissions and cleanup. The extension sets the policy: behavior, wording, look and defaults.
+- **Depend in one direction.** Extensions depend on the core's public API; the core knows no particular extension. Do not branch on an extension id or add routes, settings, events or components for one extension, even under a neutral name.
+- **Test and document the contract.** Test a new API with a made-up extension and describe it in `server/builtin-skills/pipaya-*-extensions`.
 
-`server/test/core-neutral.test.ts` and `client/tests/extensions-generic.test.ts` catch names only. Whether a feature is really general is checked in review.
+The automated tests mostly catch extension names. Reviewers decide whether an API is really general.
 
 ### Korean and English
 
@@ -81,18 +80,17 @@ cd client && bun run check && bun run test && bun run build
 
 화면 스모크 테스트(실제 브라우저, 서버를 스스로 띄우고 지움): `pip install playwright==1.63.0 && playwright install chromium` 후 `python3 scripts/e2e-smoke.py --build`. 실패하면 `tmp/e2e/`에 스크린샷과 콘솔 로그가 남습니다.
 
-### 코어는 범용으로, 기능은 확장으로
+### 아키텍처: 작은 코어, 자유로운 확장
 
-서버와 클라이언트에는 특정 확장 하나만을 위한 기능을 넣지 않습니다. 확장에 필요한 것이 앱에 없으면 확장 API를 넓힙니다.
+pipaya는 **마이크로커널(플러그인) 아키텍처**를 따릅니다. 서버와 클라이언트는 작고 범용적인 코어로 유지하고, 특정 목적의 기능은 확장에서 구현합니다. 특정 확장 하나를 위한 기능은 코어에 넣지 않습니다.
 
-1. **있는 것부터 씁니다**: 훅, 도구, 명령, 메서드, 라우트, `pi.api`, `pi.ui` 패널, 클라이언트 SDK의 노드와 슬롯. 이것으로 충분하면 확장만 고칩니다.
-2. **부족하면 가장 작은 범용 기능을 추가합니다.** 그 확장을 언급하지 않고 설명할 수 있어야 하고, 쓸 만한 서로 다른 확장을 둘 이상 들 수 있어야 합니다. 안 되면 확장에 둡니다.
-3. **정책은 코어에 넣지 않습니다.** 코어는 능력(데이터, 이벤트, 슬롯, 권한)을 제공하고, 의미·문구·모양·기본값은 확장이 정합니다.
-4. **예외 처리를 두지 않습니다**: 확장 id로 분기하거나 전용 라우트·설정·이벤트·컴포넌트를 만들지 않습니다. 이름만 바꾼 전용 기능도 안 됩니다. 그 확장을 지워도 앱은 똑같이 동작해야 합니다.
-5. **자유도는 넓게, 권한은 동의로**: 용도를 고정한 목록보다 조합할 수 있는 열린 입력을 택하되, 검증·한도·권한·언로드 정리는 호스트가 맡습니다.
-6. 가상의 확장을 쓰는 테스트를 함께 넣고, 해당 내장 스킬(`server/builtin-skills/pipaya-*-extensions`)에 문서화합니다.
+- **기존 확장 지점(extension point)을 먼저 씁니다.** 훅, 도구, 라우트, `pi.api`, 패널, 클라이언트 SDK로 충분하면 코어는 건드리지 않습니다.
+- **확장에는 열려 있고 수정에는 닫혀 있게 합니다(개방-폐쇄 원칙, OCP).** 확장 지점이 부족하면 서로 다른 확장 두 개 이상이 쓸 수 있는 작고 범용적인 것을 추가합니다.
+- **메커니즘과 정책을 분리합니다.** 코어는 메커니즘(기능 제공, 검증, 권한, 정리)을 맡고, 정책(동작 방식, 문구, 모양, 기본값)은 확장이 정합니다.
+- **의존성은 한 방향으로만 둡니다.** 확장은 코어의 공개 API에 의존하지만, 코어는 특정 확장을 알지 못합니다. 확장 ID로 분기하거나 전용 라우트, 설정, 이벤트, 컴포넌트를 만들지 않습니다. 이름만 바꾼 전용 기능도 마찬가지입니다.
+- **API 계약을 테스트하고 문서화합니다.** 새 API는 가상의 확장으로 테스트하고 `server/builtin-skills/pipaya-*-extensions`에 설명을 남깁니다.
 
-`server/test/core-neutral.test.ts`와 `client/tests/extensions-generic.test.ts`는 이름만 잡아냅니다. 정말 범용인지는 리뷰에서 확인합니다.
+자동 테스트는 주로 확장 이름을 잡아냅니다. 실제로 범용적인지는 리뷰에서 판단합니다.
 
 ### 한국어와 영어
 
