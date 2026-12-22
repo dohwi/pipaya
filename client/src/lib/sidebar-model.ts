@@ -192,6 +192,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 
 /** What the "+" of a server or folder does: start a conversation or a terminal, both in that place on that server. */
 export interface NewActions {
+	openWorktree?(): void;
 	prepareChat?(): void;
 	chat(): void;
 	terminal(): void;
@@ -207,6 +208,7 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 	];
 }
 

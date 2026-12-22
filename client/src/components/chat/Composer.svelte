@@ -23,7 +23,9 @@
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
-	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
+	import { workDir } from "../../lib/nav";
+	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
+	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
@@ -1387,16 +1389,7 @@
 		});
 	}
 
-	async function onDropWorkspaceFile(raw: string) {
-		let parsed: { path?: string; dir?: boolean };
-		try {
-			parsed = JSON.parse(raw) as { path?: string; dir?: boolean };
-		} catch {
-			return;
-		}
-		const path = typeof parsed.path === "string" ? parsed.path.trim() : "";
-		if (!path) return;
-		const dir = !!parsed.dir;
+	async function onDropWorkspaceFile(path: string, dir: boolean) {
 		const scope = draftScope, api = app.api, id = pane.id;
 		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
@@ -1416,54 +1409,53 @@
 		if (current()) attachWorkspacePath(path, dir);
 	}
 
+	let inputBox: HTMLDivElement;
+	function fileTarget(e: DragEvent) {
+		const types = e.dataTransfer?.types;
+		if (!types?.includes("Files") && !types?.includes(WORKSPACE_FILE_MIME)) return false;
+		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox.contains(e.target)) return false;
+		const session = app.session(pane.id);
+		if (types.includes(WORKSPACE_FILE_MIME) && session && workDir(session) !== workspaceViewer.workDir) return false;
+		// Suggestion menus live inside the box in the DOM but float outside its visible bounds.
+		const r = inputBox.getBoundingClientRect();
+		return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+	}
 	function onDrop(e: DragEvent) {
-		if (!pane.focused) return;
-		if (capturePhase) {
-			e.preventDefault();
-			dragging = false;
-			return;
-		}
-		const wsRaw = e.dataTransfer?.getData(WORKSPACE_FILE_MIME);
-		if (wsRaw) {
-			e.preventDefault();
-			dragging = false;
-			void onDropWorkspaceFile(wsRaw);
-			return;
-		}
-		e.preventDefault();
 		dragging = false;
-		if (e.dataTransfer?.files?.length) addPicked(e.dataTransfer.files);
+		if (!fileTarget(e)) return;
+		e.preventDefault();
+		const data = e.dataTransfer!;
+		if (data.types.includes(WORKSPACE_FILE_MIME)) {
+			const item = workspaceDrop(data.getData(WORKSPACE_FILE_MIME));
+			if (item) void onDropWorkspaceFile(item.path, item.dir);
+		} else if (data.files.length) addPicked(data.files);
 	}
 </script>
 
 <svelte:window
 	onkeydown={onWindowKey}
 	ondragover={(e) => {
-		if (
-			pane.focused &&
-			(e.dataTransfer?.types.includes("Files") || e.dataTransfer?.types.includes(WORKSPACE_FILE_MIME))
-		) {
+		dragging = !!fileTarget(e);
+		if (dragging) {
 			e.preventDefault();
-			dragging = !capturePhase;
+			e.dataTransfer!.dropEffect = "copy";
 		}
 	}}
 	ondragleave={(e) => {
-		if (!e.relatedTarget) dragging = false;
+		if (!(e.relatedTarget instanceof Node && inputBox.contains(e.relatedTarget))) dragging = false;
 	}}
-	ondragend={() => {
-		dragging = false;
-	}}
+	onblur={() => (dragging = false)}
+	ondragend={() => (dragging = false)}
 	ondrop={onDrop}
 />
-
-{#if dragging}<DropZone />{/if}
 
 <div class="wrap" class:centered data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
-	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+		{#if dragging}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
 				{#if sessionDropOver && draggedSessionName}

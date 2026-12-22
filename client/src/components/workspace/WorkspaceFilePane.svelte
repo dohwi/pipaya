@@ -84,6 +84,10 @@
 	let editSaving = $state(false);
 	let editArea = $state<HTMLTextAreaElement>();
 	let editGutter = $state<HTMLElement>();
+	$effect(() => {
+		workspaceViewer.editingPath = editing ? selectedPath : null;
+		return () => { workspaceViewer.editingPath = null; };
+	});
 	const editDirty = $derived(editing && currentFileData !== null && editDraft !== currentFileData.content);
 	const editLineCount = $derived(editing ? (editDraft ? editDraft.split(/\r?\n/).length : 1) : 0);
 
@@ -863,7 +867,7 @@
 		app.insertText = { paneId: sessionId, text: formatted };
 		clearSelection();
 		// Switch back from the file tab to the chat tab and focus its composer.
-		workspaceViewer.deactivateFile();
+		if (!workspaceViewer.splitEdge) workspaceViewer.deactivateFile();
 		app.toast(t("입력창에 추가했습니다"), "ok", sessionId);
 		requestAnimationFrame(() => {
 			requestAnimationFrame(() => {
@@ -1068,8 +1072,12 @@
 <section class="fpane" data-part="workspace-file-pane" aria-label={selectedPath ?? t("파일 뷰어")}>
 	{#if selectedPath}
 		<!-- Compact action strip shown on phones (<=640px) and narrow panes; omitted for standalone binary cards whose buttons already cover every action -->
-		{#if !hideMbarForBinary}
-		<div class="mbar">
+		{#if !hideMbarForBinary || workspaceViewer.splitEdge}
+		<div class="mbar" class:docked={!!workspaceViewer.splitEdge}>
+			{#if workspaceViewer.splitEdge}
+				<span class="split-name" title={selectedPath}>{baseName(selectedPath)}</span>
+				<IconButton icon="x" size="sm" label={t("닫기")} disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
+			{/if}
 			{#if editing}
 				<div class="mtools">
 					<Button size="sm" variant="primary" disabled={editSaving} onclick={() => void commitEdit()}>
@@ -1517,6 +1525,15 @@
 			display: flex;
 		}
 	}
+	.split-name {
+		flex: 1 1 80px;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-sm);
+	}
+	.mbar.docked,
 	:global(main.narrow-main) .mbar {
 		display: flex;
 	}

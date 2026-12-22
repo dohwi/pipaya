@@ -2,7 +2,7 @@
 	import { collapseIn, collapseOut } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { gitDisplayRoot, isManualRoot, projectHomeDir, projectKey } from "../../../lib/projects";
@@ -50,7 +50,7 @@
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));
-	const pstate = $derived(mostUrgent(dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))));
+	const pstate = $derived(activitySummary(dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))));
 	/** One of its folders is the open one: the header reads as current, like a folder's */
 	const cur = $derived(!app.graphOpen && n.current && dirs.some((d) => d.path === (app.activeTab?.dir.path ?? app.workdirAbs)));
 	/** The tab bar lists the whole project (its name was clicked) */
@@ -95,7 +95,7 @@
 						{/if}
 					{/if}
 				</span>
-				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate]}" title={t("{n}개", { n: total }) + (pstate !== "idle" ? ` · ${ACTIVITY_LABEL[pstate]}` : "")}>{total}</span>{/if}
+				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" title={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 			</button>
 		{/if}
 		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />

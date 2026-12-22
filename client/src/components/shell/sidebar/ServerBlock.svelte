@@ -2,7 +2,7 @@
 	import { collapseIn, collapseOut } from "../../../lib/motion";
 	import { msg, t } from "../../../lib/i18n";
 	import { app } from "../../../lib/store.svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { tabPanes } from "../../../lib/nav";
 	import { unreachable } from "../../../lib/sidebar-model";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
@@ -27,7 +27,7 @@
 	const off = $derived(unreachable(n.state));
 	const sfold = $derived(off || sb.isFolded(n.server.id));
 	/** The most urgent state among the server's conversations: tints the count while folded */
-	const sstate = $derived(sfold ? mostUrgent([...n.dirs, ...(n.scheduled ? [n.scheduled] : [])].flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))) : "idle");
+	const sstate = $derived(sfold ? activitySummary([...n.dirs, ...(n.scheduled ? [n.scheduled] : [])].flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))) : activitySummary([]));
 	const srvMark = $derived(sb.marks.blockMark(`server:${n.server.id}`));
 	/** The bones stay a moment once they were seen, so a list that lands just after they appeared does not flash them */
 	const sk = skeletonGate(() => !n.loaded);
@@ -46,7 +46,7 @@
 				<span class="sicon {n.state}"><Icon name="server" /></span>
 				<span class="sname">{app.serverLabel(n.server)}</span>
 				{#if off}<span class="sstat {n.state}">{t(statusText[n.state])}</span>{/if}
-				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate]}" title={t("{n}개", { n: n.total }) + (sstate !== "idle" ? ` · ${ACTIVITY_LABEL[sstate]}` : "")}>{n.total}</span>{/if}
+				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate.state]}" title={sstate.label || t("{n}개", { n: n.total })} aria-label={sstate.label || undefined}>{sstate.count}</span>{/if}
 			</button>
 			{#if !off}
 				<FoldAllButton serverId={n.server.id} />

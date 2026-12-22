@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { collapseIn, collapseOut } from "../../../lib/motion";
 	import { t } from "../../../lib/i18n";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { dropTarget } from "../../../lib/dnd.svelte";
 	import { app } from "../../../lib/store.svelte";
@@ -20,7 +20,7 @@
 	const key = $derived(dirKey(n.server.id, d.path));
 	const folded = $derived(sb.isDirFolded(key, false));
 	const cur = $derived(!app.graphOpen && n.current && app.activeTab?.dir.path === d.path);
-	const dstate = $derived(mostUrgent(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
+	const dstate = $derived(activitySummary(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
 	const dcount = $derived(dirPaneCount(d));
 	/** A standalone regular session dropped on this header moves into the scheduled list. */
 	const accepts = (id: string) => {
@@ -61,7 +61,7 @@
 				<span class="dname">{t("예약")}</span>
 			</span>
 			{#if folded && dcount}
-				<span class="cbadge tint {ACTIVITY_TONE[dstate]}" title={t("{n}개", { n: dcount }) + (dstate !== "idle" ? ` · ${ACTIVITY_LABEL[dstate]}` : "")}>{dcount}</span>
+				<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" title={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>
 			{/if}
 		</button>
 		<button

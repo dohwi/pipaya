@@ -6,7 +6,7 @@ export type IconName =
 	| "menu" | "plus" | "minus" | "cursor" | "square" | "pop-out" | "arrow-up-right" | "line" | "type" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "camera" | "image" | "terminal" | "file" | "attach" | "search"
 	| "folder" | "pencil" | "brain" | "fork" | "reply" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
-	| "undo" | "download" | "bolt" | "list" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
+	| "undo" | "download" | "bolt" | "list" | "inbox" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "scissors" | "link" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
 
 export const ICON_PATHS: Record<IconName, string> = {
 	menu: "M4 7h16M4 12h16M4 17h16",
@@ -86,6 +86,7 @@ export const ICON_PATHS: Record<IconName, string> = {
 	// horizontally centred: shifted 0.5 right onto cx 12
 	bolt: "M13.5 2L4.5 14h7l-1 8 9-12h-7z",
 	sparkles: "M9.5 4.5l1.6 4.4L15.5 10.5l-4.4 1.6L9.5 16.5l-1.6-4.4L3.5 10.5l4.4-1.6zM17.5 3.5l.8 2.2L20.5 6.5l-2.2.8L17.5 9.5l-.8-2.2L14.5 6.5l2.2-.8zM17.5 14.5l.8 2.2L20.5 17.5l-2.2.8L17.5 20.5l-.8-2.2L14.5 17.5l2.2-.8z",
+	inbox: "M3 13l3-9h12l3 9v7H3zM3 13h5l2 3h4l2-3h5",
 	list: "M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01",
 	more: "M5 12h.01M12 12h.01M19 12h.01",
 	sidebar: "M4 5h16v14H4zM9.5 5v14",
@@ -105,6 +106,8 @@ export const ICON_PATHS: Record<IconName, string> = {
 	"chevrons-down-up": "M7 4l5 5 5-5M7 20l5-5 5 5",
 	"chevrons-up-down": "M7 9l5-5 5 5M7 15l5 5 5-5",
 	clip: "M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8",
+	scissors: "M9 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm0 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM8.5 8.5 21 19M8.5 15.5 21 5",
+	link: "M9 15l6-6M10 6l1.5-1.5a5.66 5.66 0 0 1 8 8L18 14M14 18l-1.5 1.5a5.66 5.66 0 0 1-8-8L6 10",
 	unlink: "M9 7H7a4 4 0 0 0 0 8h2M15 7h2a4 4 0 0 1 0 8h-2M4 4l16 16",
 	// optical balance: head spans 8-17.5 (centre 12.75) with compact antenna to 4.25 (bbox mid 10.88) so the face aligns with text instead of hanging low
 	bot: "M5 8h14v9.5H5zM12 8V5.5M12 4.25h.01M9 12.75h.01M15 12.75h.01M2.5 11.25v3M21.5 11.25v3",

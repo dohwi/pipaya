@@ -26,6 +26,8 @@ export interface PaletteItem {
 }
 /** A searchable list shown over the chat; opened by commands such as /tree. */
 export interface PaletteSpec {
+  /** The sidebar opens work status with idle chats hidden. The shortcut keeps all open chats. */
+  activeOnly?: boolean;
   closeShortcut?: "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
   items: PaletteItem[];

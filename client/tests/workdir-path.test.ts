@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isAbs, isWinAbs, sepOf, trimSep, absoluteWorkdir, breadcrumbs, cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab, commonPrefix, expandHome, filterDirs, relativeToRoot, splitTyped, tabComplete, typedMatches } from "../src/lib/workdir-path";
+import { workdirKey, isAbs, isWinAbs, sepOf, trimSep, absoluteWorkdir, breadcrumbs, cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab, commonPrefix, expandHome, filterDirs, relativeToRoot, splitTyped, tabComplete, typedMatches } from "../src/lib/workdir-path";
 
 const ctx = { root: "/home/u/workspace", home: "/home/u" };
 
@@ -175,4 +175,9 @@ describe("relativeToRoot", () => {
 		expect(relativeToRoot("C:\\work", "C:\\work")).toBe(".");
 		expect(relativeToRoot("D:\\x", "C:\\work")).toBe("D:\\x");
 	});
+});
+
+test("worktree lookup recognizes Git-style Windows paths but preserves POSIX case", () => {
+	expect(workdirKey("D:/Code/topic/")).toBe(workdirKey("d:\\Code\\topic"));
+	expect(workdirKey("/code/topic")).not.toBe(workdirKey("/Code/topic"));
 });

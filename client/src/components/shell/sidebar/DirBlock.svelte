@@ -2,7 +2,7 @@
 	import { folderFold } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { dropTarget } from "../../../lib/dnd.svelte";
@@ -56,7 +56,7 @@
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	/** The most urgent state among the folder's tabs: tints the count while folded */
-	const dstate = $derived(mostUrgent(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
+	const dstate = $derived(activitySummary(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
 	const dcount = $derived(dirPaneCount(d));
 	/** No tabs inside: keep the chevron's column for alignment, but hide the arrow and never mount an empty fold block */
 	const empty = $derived(d.tabs.length === 0);
@@ -120,7 +120,7 @@
 						{/if}
 					{/if}
 				</span>
-				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate]}" title={t("{n}개", { n: dcount }) + (dstate !== "idle" ? ` · ${ACTIVITY_LABEL[dstate]}` : "")}>{dcount}</span>{/if}
+				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" title={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>{/if}
 			</button>
 		{/if}
 		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />

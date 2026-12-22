@@ -2,6 +2,56 @@ import { app } from "./store.svelte";
 import { msg, t } from "./i18n";
 import { tilde } from "./format";
 import { errorText } from "./api";
+import { dirSessions, workDir, type DirBlock } from "./nav";
+import { asWorkdir } from "./sidebar-model";
+import { workdirKey } from "./workdir-path";
+import type { PaletteSpec } from "./store-model";
+
+/** Opening an existing working tree is navigation, not a move of the current conversation. */
+export function worktreeOpener(serverId: string, dirs: readonly DirBlock[]) {
+	const link = app.links[serverId];
+	if (!link?.online) return;
+	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s)) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
+	if (!session) return;
+	const existing = (path: string) => app.dirsByServer[serverId]?.find(d => workdirKey(d.path) === workdirKey(path));
+	return () => {
+		const spec: PaletteSpec = {
+			title: t("워크트리 열기"), empty: msg("선택할 폴더가 없습니다"), loading: true, items: [],
+			onpick: async ({ id }) => {
+				if (app.links[serverId] !== link || !link.online) return;
+				const dir = existing(id);
+				if (dir?.tabs.length) return app.openDir(serverId, dir.path);
+				// An ordinary new chat may create its working folder. Do not recreate a vanished checkout.
+				const server = app.serverId, active = app.activeId;
+				try {
+					await link.api.listDirs(id);
+					if (app.links[serverId] !== link || !link.online || app.serverId !== server || app.activeId !== active || app.palette) return;
+					const opened = existing(id);
+					if (opened?.tabs.length) return app.openDir(serverId, opened.path);
+					app.openIn(serverId, { workdir: asWorkdir(id, link.workspace?.root) });
+				} catch (e) { app.toast(errorText(e), "error"); }
+			},
+		};
+		app.sidebar.open = false;
+		app.palette = spec;
+		void link.api.sessionWorkdirs(session.id).then(({ workdirs }) => {
+			if (app.palette !== spec || app.links[serverId] !== link) return;
+			const items = workdirs.map(w => {
+				const dir = existing(w.path);
+				return {
+					id: w.path, title: app.sidebar.dirName(serverId, dir?.path ?? w.path) ?? w.branch ?? w.path.split(/[\\/]/).pop() ?? w.path,
+					sub: tilde(w.path, link.workspace?.home), current: !!dir && app.serverId === serverId && app.tabDir?.path === dir.path,
+					tag: dir?.tabs.length ? undefined : t("새 대화"),
+				};
+			});
+			app.palette = { ...spec, loading: false, items };
+		}).catch(e => {
+			if (app.palette !== spec) return;
+			app.palette = null;
+			app.toast(`${t("작업 폴더 목록을 불러오지 못했습니다")}: ${errorText(e)}`, "error");
+		});
+	};
+}
 
 /** Worktree shortcuts plus a server-side folder browser for any other destination. */
 export async function chooseWorkdir(x: { id: string; title: string }, serverId?: string | null): Promise<void> {

@@ -9,6 +9,9 @@ export const isAbs = (p: string): boolean => p.startsWith("/") || isWinAbs(p);
 /** The separator the server's paths use: `\` for Windows paths, else `/` */
 export const sepOf = (p: string): string => (isWinAbs(p) ? "\\" : "/");
 
+/** Git can spell the same Windows drive path with slashes and a different drive-letter case. */
+export const workdirKey = (path: string) => isWinAbs(path) ? trimSep(path).replaceAll("/", "\\").toLowerCase() : path;
+
 /** Drop trailing separators, keeping a root (`/`, `C:\`) intact */
 export function trimSep(p: string): string {
 	const t = p.replace(/[\\/]+$/, "");

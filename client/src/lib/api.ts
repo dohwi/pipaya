@@ -367,6 +367,9 @@ export type CheckedFileResult =
 	| { status: "not_modified"; etag: string | null }
 	| { status: "ok"; blob: Blob; etag: string | null; localPath?: string };
 
+export interface TrashEntry { id: string; path: string; dir: boolean; time: number }
+export interface EntryInfo { version: string; dir: boolean; size: number; modified: number }
+
 export class Api {
 	constructor(
 		private conn: Connection,
@@ -1208,6 +1211,7 @@ export class Api {
 		const qs = params.toString();
 		return this.req<{
 			workDir: string;
+			entryActions?: boolean;
 			dir: string;
 			dirExists?: boolean;
 			isRepo: boolean;
@@ -1228,6 +1232,18 @@ export class Api {
 			size: number;
 			lineCount: number;
 		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
+	}
+
+	workspaceStat(sessionId: string, workDir: string, path: string) {
+		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path });
+	}
+
+	workspaceTrash(sessionId: string, workDir: string) {
+		return this.req<{ entries: TrashEntry[] }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "trash", path: "" });
+	}
+
+	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string } = {}) {
+		return this.req<{ item?: TrashEntry }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action, path, ...opts });
 	}
 
 	workspaceSaveFile(sessionId: string, path: string, content: string, signal?: AbortSignal) {

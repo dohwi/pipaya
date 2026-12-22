@@ -51,6 +51,9 @@
 	import ExtensionPanels from "./components/extensions/ExtensionPanels.svelte";
 	import ExtensionDock from "./components/extensions/ExtensionDock.svelte";
 	import WorkspaceFileTree from "./components/workspace/WorkspaceFileTree.svelte";
+	import SplitHint from "./components/shell/SplitHint.svelte";
+	import { zoneAt, type Zone } from "./lib/layout";
+	import { WORKSPACE_DIR_MIME, WORKSPACE_FILE_MIME, workspaceDrop } from "./lib/workspace-edits";
 	import { workspaceViewer } from "./lib/workspace-viewer.svelte";
 	import { isScheduledDir, workDir } from "./lib/nav";
 	import ExtensionFloating from "./components/extensions/ExtensionFloating.svelte";
@@ -278,6 +281,32 @@
 		if (serverId && (online || !untrack(() => voice.loaded))) void voice.load(api, serverId);
 	});
 
+	let panes: HTMLDivElement | undefined = $state();
+	let fileZone = $state<Zone | null>(null);
+	function fileDrag(e: DragEvent) {
+		fileZone = null;
+		const data = e.dataTransfer;
+		if (!data) return;
+		const workspace = data.types.includes(WORKSPACE_FILE_MIME);
+		if (!workspace && !data.types.includes("Files")) return;
+		// Never navigate to a local file or paste the tree's text/plain fallback on a missed drop.
+		e.preventDefault();
+		if (e.type === "dragover" && e.target instanceof Element && panes?.contains(e.target)) data.dropEffect = "none";
+		if (!workspace || data.types.includes(WORKSPACE_DIR_MIME) || !workspaceViewer.sessionId ||
+			app.net !== "online" || workspaceViewer.paneControl?.editing || app.graphOpen || !panes || !(e.target instanceof Element) ||
+			!panes.contains(e.target) || e.target.closest('[data-part="composer.box"]')) return;
+		const r = panes.getBoundingClientRect();
+		const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+		const edge = r.width < 600 ? (y < 0.5 ? "top" : "bottom") : zoneAt(x, y);
+		if (e.type === "dragover") {
+			data.dropEffect = "copy";
+			fileZone = edge;
+		} else {
+			const item = workspaceDrop(data.getData(WORKSPACE_FILE_MIME));
+			if (item && !item.dir) void workspaceViewer.openFile(item.path, undefined, edge);
+		}
+	}
+
 	// Keep the read-only workspace file viewer bound to the active working directory.
 	let lastActivePaneId: string | null = null;
 	$effect(() => {
@@ -453,6 +482,12 @@
 <svelte:document onvisibilitychange={settleOnHide} />
 
 <svelte:window
+	ondragovercapture={fileDrag}
+	ondropcapture={fileDrag}
+	ondragend={() => (fileZone = null)}
+	ondragleave={(e) => {
+		if (!(e.relatedTarget instanceof Node && panes?.contains(e.relatedTarget))) fileZone = null;
+	}}
 	ontouchstart={drawerSwipe.start}
 	ontouchmove={drawerSwipe.move}
 	ontouchend={drawerSwipe.end}
@@ -566,17 +601,21 @@
 				</div>
 				<!-- hidden, not unmounted, under the graph: a narrow screen's dock (--z-dock) would cover the graph; its panel keeps its state -->
 				<div class="work" class:hidden={app.graphOpen}>
-					<div class="panes">
-						<!-- under the graph view nothing is drawn: its quick look holds the one live pane (one input, one set of
-						     window listeners); the chat comes back as it was when the graph closes -->
+					<div class="panes" bind:this={panes} data-edge={workspaceViewer.splitEdge}>
 						{#if !app.graphOpen}
-							{#if workspaceViewer.activeFile}
-								<Lazy load={load.workspaceFile} />
-							{:else if group}
-								<GroupView {group} />
-							{:else}
-								<Pane id={app.activeId} />
+							{#if !workspaceViewer.activeFile}
+								<div class="conversation">
+									{#if group}
+										<GroupView {group} />
+									{:else}
+										<Pane id={app.activeId} />
+									{/if}
+								</div>
 							{/if}
+							{#if workspaceViewer.activeFile || workspaceViewer.splitEdge}
+								<Lazy load={load.workspaceFile} />
+							{/if}
+							{#if fileZone}<SplitHint zone={fileZone} />{/if}
 						{/if}
 					</div>
 					<ExtensionDock />
@@ -731,6 +770,21 @@
 		min-height: 0;
 		display: flex;
 		position: relative;
+	}
+	.panes[data-edge] {
+		gap: 1px; /* hairline divider */
+		background: var(--border);
+	}
+	.panes[data-edge="left"] { flex-direction: row-reverse; }
+	.panes[data-edge="right"] { flex-direction: row; }
+	.panes[data-edge="top"] { flex-direction: column-reverse; }
+	.conversation {
+		flex: 1;
+		min-height: 0;
+		min-width: 0;
+		display: flex;
+		flex-direction: column;
+		background: var(--bg);
 	}
 	.panes {
 		flex: 1;

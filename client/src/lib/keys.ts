@@ -128,7 +128,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "renameTab",
     label: msg("이름 바꾸기"),
-    hint: msg("사이드바 행, 탭, 창 제목, 위쪽 제목 중 마지막으로 클릭한 곳의 이름을 바꿉니다. 터미널 안에서는 셸이 F2를 받습니다"),
+    hint: msg("파일 탐색기의 파일, 사이드바 행, 탭, 창 제목, 위쪽 제목 중 마지막으로 클릭한 곳의 이름을 바꿉니다. 터미널 안에서는 셸이 F2를 받습니다"),
     default: RENAME_KEY,
     fixed: true,
   },
