@@ -1914,6 +1914,11 @@ class AppStore {
 
   /** A server's event arrived: the one in view reacts in full, the others just keep their lists and activity current. */
   private onLinkEvent(link: ServerLink, e: PipayaEvent) {
+    if (e.type === "group_created" || e.type === "group_updated" || e.type === "group_deleted") {
+      for (const pending of this.pendingPaneRestores) {
+        if (pending.link === link && pending.id === e.data.id) pending.changed = true;
+      }
+    }
     // Server extension pages, schedules and goals follow every server's events whether or not it is the open one.
     this.serverExtensionFeed.onEvent(link.id, e.type, e.data);
     applyLiveEvent(link.data, e);
@@ -2768,6 +2773,7 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
+      if (closed && placement?.group) placement.closedAt = closed.updatedAt;
       if (closed) this.closedHistory.push({ server: sid, session: closed.id, placement, ...(hadPin ? { pinned: true } : {}) });
       else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
@@ -2871,8 +2877,8 @@ class AppStore {
         },
         onReopened: async (entry, { link, session }) => {
           if (this.links[entry.server] !== link) return;
-          this.acceptRestored(link, session, entry);
-          this.focusRestored(link, session.id);
+          await this.acceptRestored(link, session, entry);
+          if (this.links[entry.server] === link) this.focusRestored(link, session.id);
         },
         onError: (entry, err) => {
           const link = this.links[entry.server];
@@ -2905,14 +2911,41 @@ class AppStore {
     if (order) this.sidebar.placeTabs(serverId, order);
   }
 
-  private acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
+  /** A create followed by a delete during the POST must not look like an unchanged missing group. */
+  private pendingPaneRestores = new Set<{ link: ServerLink; id: string; changed: boolean }>();
+
+  private async acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
     this.closedHistory.remove(link.id, session.id);
     link.data.closedSessions = link.data.closedSessions.filter((s) => s.id !== session.id);
     const idx = link.data.sessions.findIndex((s) => s.id === session.id);
     if (idx >= 0) link.data.sessions[idx] = session;
     else link.data.sessions.unshift(session);
     if (entry?.pinned && !this.sidebar.isTabPinned(link.id, session.id)) this.sidebar.toggleTabPinned(link.id, session.id);
-    if (entry?.placement && !entry.placement.group) this.restoreTabPlacement(link.id, session.id, entry.placement);
+    const place = entry?.placement;
+    if (!place) return;
+    if (!place.group) return this.restoreTabPlacement(link.id, session.id, place);
+    if (place.closedAt === undefined) return;
+    const groupId = place.group;
+    const saving = () => this.layoutSaveBusy.has(`${link.id}\u0000${groupId}`);
+    if (saving()) return;
+    const before = link.data.groups.find((g) => g.id === groupId);
+    // The chat was already reopened. A conflict, restart or older server must leave it usable as a lone tab.
+    const pending = { link, id: groupId, changed: false };
+    this.pendingPaneRestores.add(pending);
+    const restored = await link.api.restoreGroupPane(groupId, session.id, place.closedAt)
+      .catch(() => null).finally(() => this.pendingPaneRestores.delete(pending));
+    if (!restored || this.links[link.id] !== link || saving() || !link.sessionById.has(session.id)) return;
+    const index = link.data.groups.findIndex((g) => g.id === groupId);
+    const current = link.data.groups[index];
+    // Never replay a stale HTTP response over a newer SSE update or a local drag.
+    if (!pending.changed && current === before) {
+      if (index >= 0) link.data.groups[index] = restored;
+      else link.data.groups.push(restored);
+    } else if (!current || current.updatedAt !== restored.updatedAt || !layoutHas(current.layout, session.id)) return;
+    if (!place.dissolved) return; // A surviving group retains any changes to its pin and order.
+    this.sidebar.pin(link.id, [], [], { [groupId]: place.folder });
+    if (place.groupPinned && !this.sidebar.isTabPinned(link.id, groupId)) this.sidebar.toggleTabPinned(link.id, groupId);
+    this.restoreTabPlacement(link.id, groupId, place);
   }
 
   private focusRestored(link: ServerLink, id: string) {
@@ -2932,7 +2965,8 @@ class AppStore {
     const entry = this.closedHistory.get(serverId, id);
     const session = await link.api.patchSession(id, { closed: false });
     if (this.links[serverId] !== link) return;
-    this.acceptRestored(link, session, entry);
+    await this.acceptRestored(link, session, entry);
+    if (this.links[serverId] !== link) return;
     if (focus) this.focusRestored(link, id);
     return session;
   }

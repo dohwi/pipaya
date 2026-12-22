@@ -477,6 +477,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(id) => (isTerminalId(id) ? terminals.has(id) : store.get(id) !== undefined),
 		() => store.allNames(),
 		(id) => !isTerminalId(id) && Boolean(store.get(id)?.scheduled),
+		(id) => !isTerminalId(id) && Boolean(store.get(id)?.closed),
 	);
 	groups.evictWhere(isTerminalId);
 	sessions.setGroupSource(() => groups.list().map((g) => ({ name: g.name, sessionIds: panesOf(g.layout).filter((id) => !isTerminalId(id)) })));

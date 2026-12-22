@@ -7,6 +7,9 @@ export interface ClosedPlacement {
 	next?: string;
 	group?: string;
 	groupPinned?: true;
+	/** The close response identifies a particular eviction, not just a session id. */
+	closedAt?: number;
+	dissolved?: true;
 }
 
 export function capturePlacement(dirs: readonly DirBlock[], session: string, pinned: (id: string) => boolean): ClosedPlacement | undefined {
@@ -19,19 +22,24 @@ export function capturePlacement(dirs: readonly DirBlock[], session: string, pin
 		folder: dir.path,
 		previous: peers[at - 1]?.id,
 		next: peers[at + 1]?.id,
-		...(tab.kind === "group" ? { group: tab.id, ...(pinned(tab.id) ? { groupPinned: true } : {}) } : {}),
+		...(tab.kind === "group" ? { group: tab.id, ...(tab.members.length === 2 ? { dissolved: true } : {}), ...(pinned(tab.id) ? { groupPinned: true } : {}) } : {}),
 	};
 }
 
 export function readPlacement(raw: unknown): ClosedPlacement | undefined {
 	if (!raw || typeof raw !== "object") return;
-	const { folder, previous, next, group, groupPinned } = raw as Partial<ClosedPlacement>;
+	const { folder, previous, next, group, groupPinned, closedAt, dissolved } = raw as Partial<ClosedPlacement>;
 	if (typeof folder !== "string" || !folder) return;
 	return {
 		folder,
 		...(typeof previous === "string" && previous ? { previous } : {}),
 		...(typeof next === "string" && next ? { next } : {}),
-		...(typeof group === "string" && group ? { group, ...(groupPinned === true ? { groupPinned: true } : {}) } : {}),
+		...(typeof group === "string" && group ? {
+			group,
+			...(groupPinned === true ? { groupPinned: true } : {}),
+			...(dissolved === true ? { dissolved: true } : {}),
+			...(typeof closedAt === "number" && Number.isSafeInteger(closedAt) ? { closedAt } : {}),
+		} : {}),
 	};
 }
 
