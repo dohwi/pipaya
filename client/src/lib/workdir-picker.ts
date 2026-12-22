@@ -1,5 +1,6 @@
 import { app } from "./store.svelte";
 import { msg, t } from "./i18n";
+import { sessionTitle } from "./session-title";
 import { tilde } from "./format";
 import { errorText } from "./api";
 import { dirSessions, workDir, type DirBlock } from "./nav";
@@ -66,7 +67,7 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		return;
 	}
 	const home = link.workspace?.home;
-	const title = t("'{title}'의 작업 폴더", { title: x.title });
+	const title = t("'{title}'의 작업 폴더", { title: sessionTitle(x.title) });
 	const move = (path: string) => void app.moveWorkdir(x.id, path, true, link.id);
 	const browse = () => {
 		app.customDirPicker = {

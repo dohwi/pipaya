@@ -12,6 +12,7 @@
 	import { fullTime } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
 	import { Api, ApiError, errorText } from "../../lib/api";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import type { RetentionInfo, RetentionSettings, RetentionPreview } from "../../lib/types";
 
@@ -187,7 +188,7 @@
 			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 삭제한 대화는 되돌릴 수 없습니다.")}</Notice>{/if}
 			<ul class="targets">
 				{#each confirmation.items.slice(0, visibleCount) as item (item.id)}
-					<li><span>{item.title || t("제목 없음")}</span><small>{item.closed ? t("닫힘") : t("열린 대화")} · {fullTime(item.updatedAt)}</small></li>
+					<li><span>{item.title ? sessionTitle(item.title) : t("제목 없음")}</span><small>{item.closed ? t("닫힘") : t("열린 대화")} · {fullTime(item.updatedAt)}</small></li>
 				{/each}
 			</ul>
 			{#if visibleCount < confirmation.items.length}<Button size="sm" onclick={() => (visibleCount += 50)}>{t("더 보기")}</Button>{/if}

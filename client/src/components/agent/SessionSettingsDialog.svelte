@@ -118,7 +118,7 @@
 				</FormField>
 				{#if cli && acp}<CliApproval {id} {serverId} />{/if}
 				{#if cli && acp?.modes.length}
-					<AcpPermissionSetting {serverId} {id} title={session.title || session.name} {acp} />
+					<AcpPermissionSetting {serverId} {id} title={sessionTitle(session.title)} {acp} />
 				{/if}
 				<div class="session-id hint">
 					<span>{t("세션 ID")}</span>

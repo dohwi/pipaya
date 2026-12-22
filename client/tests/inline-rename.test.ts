@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
+import { sessionTitle } from "../src/lib/session-title";
 import type { InlineRename as InlineRenameType } from "../src/lib/inline-rename.svelte";
 
 // Compile the real rune module with Svelte, rather than substituting fake $state globals (as tests/store-parts.test.ts does).
@@ -10,8 +11,18 @@ let InlineRename: typeof InlineRenameType;
 let dir: string;
 beforeAll(async () => {
 	dir = await mkdtemp(join(process.cwd(), "tests", ".inline-rename-"));
-	const source = ts.transpileModule(await Bun.file(resolve("src/lib/inline-rename.svelte.ts")).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
-	await writeFile(join(dir, "inline-rename.mjs"), compileModule(source, { filename: "inline-rename.svelte.js", generate: "client" }).js.code);
+	const build = await Bun.build({
+		entrypoints: [resolve("src/lib/inline-rename.svelte.ts")],
+		target: "bun",
+		plugins: [{ name: "runes", setup(builder) {
+			builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
+				const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
+				return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+			});
+		} }],
+	});
+	if (!build.success) throw new Error(build.logs.join("\n"));
+	await writeFile(join(dir, "inline-rename.mjs"), await build.outputs[0]!.text());
 	({ InlineRename } = await import(join(dir, "inline-rename.mjs")));
 });
 afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
@@ -45,6 +56,15 @@ describe("InlineRename", () => {
 		const r = new InlineRename();
 		r.draft = "stray";
 		expect(r.commit()).toBeNull();
+	});
+	test("an unnamed session is edited under its shown title, and leaving that alone saves nothing", () => {
+		const r = new InlineRename();
+		r.start("a", "New session");
+		expect(r.draft).toBe(sessionTitle(null));
+		expect(r.commit()).toBeNull();
+		r.start("a", "New session");
+		r.draft = "Named";
+		expect(r.commit()).toEqual({ id: "a", name: "Named" });
 	});
 	test("cancel leaves editing without saving", () => {
 		const r = new InlineRename();

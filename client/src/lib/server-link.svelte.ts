@@ -58,6 +58,9 @@ const WAKE_PROBE_MS = 400;
 const OPEN_GRACE_MS = 1_500;
 const WAKE_RETRY_MS = 200;
 
+/** How long reading one unlisted session may take: a notice about it waits for this. */
+const SESSION_LOOKUP_MS = 4_000;
+
 /**
  * Longest wait between two tries at a server that does not answer. A tailnet that comes back (VPN reconnected, phone off
  * the lift) fires no browser event, so this is how long the app may stay offline after the server is reachable again.
@@ -559,7 +562,40 @@ export class ServerLink {
 	private activityRevision = 0;
 	private terminalRevision = 0;
 
+	/** Reads of sessions the lists do not hold, by id; a deletion drops its entry so a late reply cannot bring the row back. */
+	private lookups = new Map<string, Promise<"found" | "gone" | "unknown">>();
+
+	private knows(id: string): boolean {
+		return this.sessionById.has(id) || this.closedSessionById.has(id);
+	}
+
+	/**
+	 * Make sure the lists hold session `id`, reading it when they do not: only the newest open sessions are listed, and one
+	 * created between the list read and the event cursor is in neither. "gone" = deleted, "unknown" = could not be read.
+	 */
+	findSession(id: string): Promise<"found" | "gone" | "unknown"> {
+		if (this.knows(id)) return Promise.resolve("found");
+		const pending = this.lookups.get(id);
+		if (pending) return pending;
+		const lookup: Promise<"found" | "gone" | "unknown"> = this.boundedApi(SESSION_LOOKUP_MS).getSession(id).then((detail) => {
+			if (this.stopped) return "unknown";
+			if (this.knows(id)) return "found"; // an event or a sync brought it meanwhile, and is newer
+			if (this.lookups.get(id) !== lookup) return "gone";
+			const { status: _status, usage: _usage, context: _context, compaction: _compaction, chat: _chat, ...session } = detail;
+			if (session.closed) this.data.closedSessions.unshift(session);
+			else this.data.sessions.unshift(session);
+			return "found";
+		}).catch((e) => (e instanceof ApiError && e.status === 404 ? "gone" as const : "unknown" as const)).finally(() => {
+			if (this.lookups.get(id) === lookup) this.lookups.delete(id);
+		});
+		this.lookups.set(id, lookup);
+		return lookup;
+	}
+
 	private receive(e: PipayaEvent): void {
+		if (e.type === "session_deleted") this.lookups.delete((e.data as { id: string }).id);
+		// A chat missing from the lists started working: list it now, so its row and its notice have a title.
+		else if (e.type === "run_started" && e.sessionId && this.listed) void this.findSession(e.sessionId);
 		if (e.id > this.cursor) this.cursor = e.id;
 		// A live transition can race a snapshot even when it is not persisted (id = 0).
 		if (e.type.startsWith("terminal_")) this.terminalRevision++;

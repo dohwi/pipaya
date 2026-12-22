@@ -45,6 +45,7 @@
 		type EveryUnit,
 	} from "../../lib/schedules";
 	import { livePast, liveNext } from "../../lib/minute-clock.svelte";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import type { Schedule, Session } from "../../lib/types";
 
@@ -371,7 +372,7 @@
 	const sessionLabel = (id: string) => {
 		const s = sessionOf(id);
 		if (!s) return t("닫은 대화");
-		return `${s.title}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
+		return `${sessionTitle(s.title)}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
 	};
 	function openTarget(sessionId: string) {
 		app.schedulesDialog = false;

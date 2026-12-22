@@ -172,6 +172,11 @@ export class Feedback {
     for (const id of ids) this.dismissNotice(id);
   }
 
+  /** Dismiss every notice of a server that was removed: their chats can no longer be named or opened. */
+  dismissServerNotices(server: string) {
+    for (const n of this.notices.filter((x) => x.server === server)) this.dismissNotice(n.id);
+  }
+
   /** Toasts shown as a global strip: not about a session, or about one that is not on screen right now. */
   global(visible: string[]): Toast[] {
     return this.toasts.filter((x) => !x.sid || !visible.includes(x.sid));

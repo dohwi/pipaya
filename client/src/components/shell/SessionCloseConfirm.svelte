@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 
@@ -27,7 +28,7 @@
 		}
 	});
 	const description = $derived.by(() => {
-		const name = shown?.title ?? "";
+		const name = shown ? sessionTitle(shown.title) : "";
 		const n = shown?.scheduledCount ?? 0;
 		switch (shown?.hold) {
 			case "scheduled":

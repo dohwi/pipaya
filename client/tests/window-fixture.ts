@@ -228,6 +228,26 @@ async function conversation() {
 	loadFailed = false;
 	await app.ensureChat("s", true);
 	assert.equal(app.chat?.loadError, "");
+	// A finished chat the lists do not hold is read first, so its notice names it; a deleted one gives no notice.
+	const read = link.api.getSession;
+	link.api.getSession = async (id: string) => {
+		if (id === "deleted") throw new ApiError(404, "not_found", "gone");
+		if (id === "offline") throw new Error("offline");
+		return { ...source, id, title: "Unlisted title", status: {}, usage: {} };
+	};
+	for (const id of ["unlisted", "deleted", "offline", "again"]) {
+		ctx.announce(link, id, "done");
+		if (id === "again") link.data.running.again = true; // a new run started while it was read
+	}
+	assert.equal(app.feedback.notices.length, 0);
+	await tick();
+	assert.deepEqual(app.feedback.notices.map(n => n.sid).sort(), ["offline", "unlisted"]);
+	assert.equal(app.sessionAny("unlisted", "b")?.title, "Unlisted title");
+	app.feedback.dismissServerNotices("a");
+	assert.equal(app.feedback.notices.length, 2);
+	app.feedback.dismissServerNotices("b");
+	assert.equal(app.feedback.notices.length, 0);
+	link.api.getSession = read;
 	// Clear from a live preview in the main window cannot clear the active chat underneath it either.
 	ctx.conversation = null;
 	app.chatPeek = { server: "b", session: "other" };
