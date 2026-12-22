@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { errorText } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
+	import { readSettingsBackup, type BackupImport } from "../settings/backup-format";
 	import ImportReview from "./ImportReview.svelte";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { msg, t } from "../../lib/i18n";
@@ -10,10 +11,8 @@
 	import { app } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import {
-		CONFIGURATION_MAX_BYTES,
 		backupSavedAt,
 		hasBackup,
-		parseConfiguration,
 		planSummary,
 		type ConfigurationDocument,
 		type ConfigurationPlan,
@@ -21,6 +20,8 @@
 	import { download } from "../../lib/download";
 	import { fileStamp, fullTime } from "../../lib/format";
 	import { livePast } from "../../lib/minute-clock.svelte";
+
+	let { imported, onimport }: { imported: BackupImport | null; onimport: (result: BackupImport | null) => void } = $props();
 
 	/* ---------- export ---------- */
 	let parts = $state({ servers: true, preferences: true, keybindings: true });
@@ -40,7 +41,7 @@
 	function exportFile() {
 		try {
 			const doc = extensions.exportConfiguration(parts);
-			download(doc, `pipaya-settings-${fileStamp()}.json`, true);
+			download(doc, `pipaya-selective-backup-${fileStamp()}.json`, true);
 			app.toast(t("서버 {servers}개 · 단축키 {keys}개를 파일로 저장했습니다", { servers: doc.servers.length, keys: Object.keys(doc.keybindings ?? {}).length }), "ok");
 		} catch (e) {
 			app.toast(errorText(e, t("내보내지 못했습니다")), "error");
@@ -54,20 +55,24 @@
 	let reading = $state(false);
 	let dragging = $state(false);
 
+	$effect(() => {
+		const next = imported;
+		loaded = null;
+		loadError = "";
+		if (next?.kind !== "backup") return;
+		try {
+			loaded = { doc: next.document, plan: extensions.planImport(next.document), filename: next.filename };
+		} catch (e) {
+			loadError = errorText(e);
+		}
+	});
+
 	async function readFile(file: File | undefined) {
 		if (!file || reading) return;
 		loadError = "";
 		reading = true;
 		try {
-			if (file.size > CONFIGURATION_MAX_BYTES) throw new Error(t("설정 파일은 최대 4MiB입니다"));
-			let raw: unknown;
-			try {
-				raw = JSON.parse(await file.text());
-			} catch {
-				throw new Error(t("JSON 파일이 아닙니다"));
-			}
-			const doc = parseConfiguration(raw);
-			loaded = { doc, plan: extensions.planImport(doc), filename: file.name };
+			onimport(await readSettingsBackup(file));
 		} catch (e) {
 			loaded = null;
 			loadError = errorText(e);
@@ -93,7 +98,7 @@
 		try {
 			extensions.importConfiguration(doc);
 			const summary = planSummary(plan).join(" · ") || t("변경 사항이 없습니다.");
-			loaded = null;
+			onimport(null);
 			savedAt = backupSavedAt(app.serverId);
 			canRestore = hasBackup(app.serverId);
 			app.toast(`${t("가져왔습니다.")} ${summary}`, "ok");
@@ -145,6 +150,7 @@
 
 <section class="set-group" aria-labelledby="bk-import">
 	<h3 id="bk-import" class="section-label">{t("가져오기")}</h3>
+	<p class="hint">{t("가져온 설정은 이 기기에만 적용되며 연결한 서버의 설정이나 대화는 바뀌지 않습니다.")}</p>
 
 	{#if !loaded}
 		<!-- A <label> around the file input: Tab and Enter/Space reach the input itself; the drag handlers only add dropping. -->
@@ -160,11 +166,11 @@
 			<input type="file" accept="application/json,.json" disabled={reading} onchange={pick} />
 			<Icon name="file" />
 			<span class="dt">{reading ? t("파일을 읽는 중…") : t("설정 파일을 끌어다 놓거나 눌러서 고르세요")}</span>
-			<span class="ds">{t("pipaya에서 내보낸 JSON · 최대 4MiB")}</span>
+			<span class="ds">{t("항목별 백업과 기기 설정 이전 파일을 자동으로 구분합니다.")}</span>
 		</label>
 		{#if loadError}<Notice tone="danger" size="sm" raised animated role="alert">{loadError}</Notice>{/if}
 	{:else}
-		<ImportReview filename={loaded.filename} plan={loaded.plan} oncancel={() => (loaded = null)} onapply={applyLoaded} />
+		<ImportReview filename={loaded.filename} plan={loaded.plan} oncancel={() => onimport(null)} onapply={applyLoaded} />
 	{/if}
 </section>
 

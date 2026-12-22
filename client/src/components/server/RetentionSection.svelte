@@ -4,6 +4,7 @@
 	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
@@ -27,6 +28,7 @@
 	let busy = $state(false);
 	let confirmation = $state.raw<RetentionPreview | null>(null);
 	let visibleCount = $state(50);
+	let confirmOpenChats = $state(false);
 	let seq = 0;
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
@@ -45,6 +47,7 @@
 	}
 	$effect(() => {
 		void serverId;
+		confirmOpenChats = false;
 		confirmation = null;
 		info = null;
 		void load();
@@ -83,6 +86,7 @@
 		} catch (e) {
 			if (mine === seq) error = e instanceof ApiError && e.status === 404 ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : errorText(e);
 		} finally { busy = false; }
+	let confirmOpenChats = $state(false);
 	}
 
 	async function runNow() {
@@ -122,13 +126,14 @@
 	<section class="retention set-group">
 		<div class="section-label">{t("자동 삭제")}</div>
 		<SettingRow label={t("오래된 대화 자동 삭제")} hint={t("한 시간마다 확인합니다. 실행 중이거나 답을 기다리는 대화는 지우지 않습니다.")}>
-			<Switch checked={s.enabled} disabled={busy} label={t("오래된 대화 자동 삭제")} onchange={(on) => void save({ ...s, enabled: on })} />
+			<Switch checked={s.enabled} disabled={busy} label={t("오래된 대화 자동 삭제")} onchange={changeEnabled} />
 		</SettingRow>
 		<SettingRow label={t("보관 기간")} dim={!s.enabled}>
 			<Select size="sm" width="auto" label={t("보관 기간")} value={s.days} disabled={busy || !s.enabled} options={dayOptions} onchange={(d) => void save({ ...s, days: d })} />
 		</SettingRow>
-		<SettingRow label={t("닫은 대화만")} hint={t("끄면 열려 있는 대화도 오래되면 지웁니다.")} dim={!s.enabled}>
-			<Switch checked={s.onlyClosed} disabled={busy || !s.enabled} label={t("닫은 대화만")} onchange={(on) => void save({ ...s, onlyClosed: on })} />
+		<SettingRow label={t("자동 삭제 범위")} hint={t("이 서버의 대화에 적용됩니다. 보관 기간을 넘긴 대화만 대상입니다.")} dim={!s.enabled}>
+			<Segmented size="sm" full={false} label={t("자동 삭제 범위")} value={s.onlyClosed ? "closed" : "all"} disabled={busy || !s.enabled}
+				options={[{ id: "closed" as const, label: t("닫은 대화만") }, { id: "all" as const, label: t("열린 대화 포함") }]} onchange={changeScope} />
 		</SettingRow>
 		{#if s.enabled}
 			<div class="status">
@@ -140,6 +145,18 @@
 		{/if}
 		{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
 	</section>
+{/if}
+
+{#if confirmOpenChats && info}
+	<Modal title={t("열린 대화도 자동 삭제할까요?")} width="s" sheet={false} portal onclose={() => (confirmOpenChats = false)}>
+		<DialogBody gap>
+			<Notice tone="warn">{t("이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 삭제한 대화는 되돌릴 수 없습니다.", { days: dayLabel(info.settings.days) })}</Notice>
+		</DialogBody>
+		<DialogFooter rule>
+			<Button focus onclick={() => (confirmOpenChats = false)}>{t("취소")}</Button>
+			<Button variant="danger" onclick={includeOpenChats}>{t("열린 대화 포함")}</Button>
+		</DialogFooter>
+	</Modal>
 {/if}
 
 {#if confirmation}

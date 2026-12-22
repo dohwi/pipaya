@@ -140,7 +140,7 @@ describe("tabs and tool labels", () => {
 		expect(SETTINGS_TABS.filter((x) => !x.server).map((x) => x.id)).toEqual(["general", "keys", "backup"]);
 	});
 	test("settings and shortcut hits land on common sections whatever server is chosen", () => {
-		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정");
+		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정 · 화면");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
 	test("tool names are short and full descriptions remain in tooltips", () => {
@@ -252,4 +252,17 @@ test("connection management uses the selected provider and its stored credential
 	expect(modelConnectionTab("oauth", providers)).toBe("pisdk");
 	expect(modelConnectionTab("key", providers)).toBe("api");
 	expect(modelConnectionTab(undefined, providers)).toBe("api");
+});
+
+
+test("search and deep links select the same device section", () => {
+	for (const [query, section] of [["zoom", "display"], ["terminal", "input"], ["알림음", "notifications"], ["공유 서버", "advanced"]] as const) {
+		const hit = find(query, false).find(h => h.key.startsWith("item:"));
+		expect(hit?.target).toEqual({ tab: "general", sub: section });
+		expect(resolveSettingsTab(section)).toEqual(hit!.target);
+	}
+	for (const q of ["새 대화 기본 연결", "retention", "알림", "화면"]) {
+		const keys = find(q).map(h => h.key);
+		expect(new Set(keys).size).toBe(keys.length);
+	}
 });

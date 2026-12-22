@@ -273,7 +273,7 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" doneLabel={t("완료")} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>
@@ -303,7 +303,7 @@
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>
-		{:else if concreteOnly}<p class="section-label">{t("모델과 옵션은 선택하는 즉시 저장됩니다. 연결이 바뀌면 다음 메시지에서 그 연결로 이어갑니다.")}</p>{/if}
+		{:else}<p class="section-label">{t("변경 사항은 선택하는 즉시 저장됩니다. 완료는 창만 닫습니다.")}</p>{/if}
 		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
 		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
 		     as matching choice bars, one tap away; accounts as a dropdown) -->
@@ -313,6 +313,7 @@
 				<div class="acct">
 					<Select size="sm" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
 						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
+					{#if pin && sel}<Badge size="sm" tone="warn">{t("계정 고정")}</Badge>{/if}
 				</div>
 			{/if}
 			{#if reasoning && sel}
@@ -446,6 +447,10 @@
 	}
 	.acct {
 		min-width: 0;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--dlg-gap-sm);
 	}
 	@media (max-width: 520px) {
 		.opts {

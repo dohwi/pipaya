@@ -85,7 +85,7 @@
 				if (loadOrder.acceptRead(mine)) list = { id, data };
 			})
 			.catch((e) => {
-				if (loadOrder.acceptRead(mine)) error = errorText(e);
+				if (loadOrder.acceptRead(mine)) error = e instanceof ApiError && e.status === 404 ? t("CLI 계정을 관리하려면 서버를 업데이트하세요.") : errorText(e);
 			});
 		return () => loadOrder.invalidate();
 	});

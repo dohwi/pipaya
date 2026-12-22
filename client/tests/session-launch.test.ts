@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { launchPreview } from "../src/components/settings/launch-preview";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { AcpProfile, ModelInfo } from "../src/lib/types";
 
@@ -185,4 +186,16 @@ describe("launch defaults", () => {
 		// an old "any account" pair names no account: no pin to a "*" account
 		expect(readLaunchPrefs({ default: { provider: cli.provider, model: "*/fast" } })).toEqual(DEFAULT_LAUNCH_PREFS);
 	});
+});
+
+
+test("launch previews reflect the resolved connection, CLI model and options", () => {
+	const cliModels = models.map(m => m.id === cli.model ? { ...m, cliDefaultModel: { id: "actual", name: "Effective CLI model" } } : m);
+	const actual = resolveLaunch({ default: cliEndpoint }, choices, cliModels, serverDefault);
+	const label = launchPreview(actual!, cliModels, choices);
+	expect(label).toContain("Personal profile");
+	expect(label).toContain("Effective CLI model");
+	const fallback = resolveLaunch({ default: { provider: "gone" } }, choices, models, serverDefault);
+	expect(launchPreview(fallback!, models, choices)).toContain("Studio API");
+	expect(launchPreview({ ...api, thinkingLevel: "high", serviceTier: "priority" }, models, choices)).toContain("high · fast");
 });

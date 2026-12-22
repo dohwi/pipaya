@@ -3,6 +3,7 @@
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
 	import { ACTIONS, formatCombo } from "../../lib/keys";
+	import Notice from "../ui/Notice.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import GeneralPane from "./GeneralPane.svelte";
 	import SearchHits from "./SearchHits.svelte";
@@ -15,6 +16,7 @@
 	import AgentProfilesPane from "./AgentProfilesPane.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
+	import type { BackupImport } from "./backup-format";
 	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import Backup from "../server/Backup.svelte";
 	import ServerForm from "../server/ServerForm.svelte";
@@ -28,7 +30,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
-	import { SETTINGS_TABS, isModelsSub, offlineTab, nextSearchHit, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
+	import { DEVICE_SECTIONS, deviceSection, SETTINGS_TABS, isModelsSub, offlineTab, nextSearchHit, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type DeviceSection, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
@@ -41,6 +43,7 @@
 	// svelte-ignore state_referenced_locally
 	const initial = resolveSettingsTab(app.settingsTab);
 	let tab = $state<string>(initial.tab);
+	let generalSub = $state<DeviceSection>(deviceSection(initial.tab === "general" ? initial.sub : undefined));
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
@@ -99,7 +102,10 @@
 		return dropFocus;
 	});
 	function go(next: TabId) {
-		if (next !== tab) dropFocus();
+		if (next !== tab) {
+			dropFocus();
+			imported = null;
+		}
 		extId = null;
 		if (next === tab) return;
 		dir = tabs.findIndex((x) => x.id === next) > tabs.findIndex((x) => x.id === tab) ? 1 : -1;
@@ -172,6 +178,10 @@
 			} else {
 				focusAgent = null;
 			}
+			if (want.tab === "general") generalSub = deviceSection(want.sub);
+			if (want.tab === "info") infoSub = want.sub === "devices" ? "devices" : "info";
+			if (want.tab === "tools") toolsSub = want.sub === "guard" ? "guard" : "tools";
+			if (want.tab === "sessions") sessionsSub = want.sub === "templates" || want.sub === "voice" ? want.sub : "sessions";
 			go(want.tab);
 			step = "detail";
 		});
@@ -194,6 +204,16 @@
 	/* ---------- search: settings sections and shortcuts in one list ---------- */
 	let query = $state("");
 	let backupSub = $state<"backup" | "transfer">("backup");
+	let imported = $state.raw<BackupImport | null>(null);
+	function openBackup(result: BackupImport | null) {
+		if (tab !== "backup") return;
+		imported = result;
+		if (result) backupSub = result.kind;
+	}
+	function pickBackup(v: "backup" | "transfer") {
+		imported = null;
+		backupSub = v;
+	}
 	let previousSearch = $state<{ query: string; key: string } | null>(null);
 	let searchBar = $state<HTMLElement>();
 	const resultsId = $props.id();
@@ -243,8 +263,10 @@
 	async function pick(h: Hit) {
 		previousSearch = { query, key: h.key };
 		if (h.target.keyFilter !== undefined) keyFilter = h.target.keyFilter;
-		if (h.target.tab === "backup") {
-			backupSub = h.target.sub === "transfer" ? "transfer" : "backup";
+		if (h.target.tab === "general") {
+			generalSub = deviceSection(h.target.sub);
+		} else if (h.target.tab === "backup") {
+			pickBackup(h.target.sub === "transfer" ? "transfer" : "backup");
 		} else if (h.target.tab === "info") {
 			infoSub = h.target.sub === "devices" ? "devices" : "info";
 		} else if (h.target.tab === "tools") {
@@ -267,6 +289,7 @@
 
 	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
 	function openVoiceDevice() {
+		generalSub = "input";
 		go("general");
 		searchJump = { focus: { kind: "label", text: t("녹음 중 미디어 소리 줄이기") }, tab: "general", serverId: server?.id ?? null };
 	}
@@ -381,17 +404,21 @@
 				<Extensions serverId={server?.id ?? null} bind:selected={extId} bind:marketFor bind:installFor />
 			{:else if tab === "backup"}
 				<div class="subtabs">
-					<Segmented tabs variant="underline" label={t("백업 형식")} value={backupSub} onchange={(v) => (backupSub = v)}
+					<Segmented tabs variant="underline" label={t("백업 형식")} value={backupSub} onchange={pickBackup}
 						options={[{ id: "backup" as const, label: t("항목별 백업") }, { id: "transfer" as const, label: t("기기 설정 이전") }]} />
 				</div>
-				{#if backupSub === "transfer"}<section class="set-group"><SettingsTransfer /></section>
-				{:else}<Backup />{/if}
+				{#if backupSub === "transfer"}<section class="set-group"><SettingsTransfer {imported} onimport={openBackup} /></section>
+				{:else}<Backup {imported} onimport={openBackup} />{/if}
 			{:else if tab === "schedules" && server}
 				{#key server.id}<SchedulesPane serverId={server.id} />{/key}
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<GeneralPane {device} />
+				<div class="subtabs">
+					<Segmented tabs variant="underline" label={t("기기 설정 구역")} value={generalSub} onchange={(v) => (generalSub = v)}
+						options={DEVICE_SECTIONS.map(x => ({ id: x.id, label: t(x.label) }))} />
+				</div>
+				<GeneralPane {device} section={generalSub} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
 					<div class="subtabs">
@@ -462,6 +489,9 @@
 						{/snippet}
 					</Segmented>
 				</div>
+				{#if modelSubShown === "api" && (modelsSub === "acp" || modelsSub.startsWith("acp:"))}
+					<Notice tone="warn">{t("이 서버에는 사용할 수 있는 CLI가 없어 API 연결을 표시합니다.")}</Notice>
+				{/if}
 				{#if modelSubShown === "acp"}
 					{#key server.id}<AgentProfilesPane serverId={server.id} {focusAgent} />{/key}
 				{:else if modelSubShown === "pisdk"}

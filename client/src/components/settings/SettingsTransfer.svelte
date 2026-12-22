@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { parseSettingsBackup, readSettingsBackup, type BackupImport } from "./backup-format";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { errorText, type StableSeedImportResult, type StableSeedPreview } from "../../lib/api";
@@ -21,6 +22,8 @@
 	import Segmented from "../ui/Segmented.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
 	import Switch from "../ui/Switch.svelte";
+
+	let { imported, onimport }: { imported: BackupImport | null; onimport: (result: BackupImport | null) => void } = $props();
 
 	type ImportMode = "merge" | "overwrite";
 
@@ -191,19 +194,25 @@
 		}
 	}
 
-	function onPickFile(e: Event) {
+	$effect(() => {
+		pendingBundle = imported?.kind === "transfer" ? imported.bundle : null;
+		pendingMode = "merge";
+	});
+
+	let readingFile = $state(false);
+	async function onPickFile(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
 		input.value = "";
-		if (!file) return;
-		void file.text().then((text) => {
-			try {
-				pendingBundle = parseClientTransfer(text);
-				pendingMode = "merge";
-			} catch (err) {
-				app.toast(errorText(err, t("설정 파일을 읽을 수 없습니다.")), "error");
-			}
-		});
+		if (!file || readingFile) return;
+		readingFile = true;
+		try {
+			onimport(await readSettingsBackup(file));
+		} catch (err) {
+			app.toast(errorText(err, t("설정 파일을 읽을 수 없습니다.")), "error");
+		} finally {
+			readingFile = false;
+		}
 	}
 
 	function openPasteModal() {
@@ -215,8 +224,7 @@
 	function confirmPaste() {
 		pasteError = "";
 		try {
-			pendingBundle = parseClientTransfer(pasteText.trim());
-			pendingMode = "merge";
+			onimport(parseSettingsBackup(pasteText.trim(), t("클립보드")));
 			pasteModalOpen = false;
 		} catch (err) {
 			pasteError = errorText(err, t("설정을 읽을 수 없습니다."));
@@ -227,7 +235,7 @@
 		if (!pendingBundle) return;
 		const res = app.applyClientTransfer(pendingBundle, pendingMode);
 		refreshBackupState();
-		pendingBundle = null;
+		onimport(null);
 		app.toast(
 			res.serversTotal > 0
 				? t("설정을 적용했습니다 (서버 {count}개).", { count: res.serversTotal })
@@ -302,7 +310,7 @@
 <div class="btn-row">
 	<Button size="sm" onclick={downloadBundle}>{t("파일로 저장")}</Button>
 	<Button size="sm" onclick={copyBundle}>{t("클립보드에 복사")}</Button>
-	<Button size="sm" onclick={() => fileInput?.click()}>{t("파일에서 불러오기")}</Button>
+	<Button size="sm" busy={readingFile} onclick={() => fileInput?.click()}>{t("파일에서 불러오기")}</Button>
 	<Button size="sm" onclick={openPasteModal}>{t("붙여넣어 불러오기")}</Button>
 	{#if backupPresent}
 		<Button size="sm" variant="ghost" onclick={restoreBackup} title={backupTime ? formatTime(backupTime) : undefined}>
@@ -423,7 +431,7 @@
 {/if}
 
 {#if pendingBundle}
-	<Modal title={t("불러온 설정 적용")} onclose={() => (pendingBundle = null)}>
+	<Modal title={t("기기 설정 이전 확인")} onclose={() => onimport(null)}>
 		<DialogBody gap>
 			<div class="summary">
 				<div class="srow">
@@ -447,10 +455,11 @@
 				<Segmented size="sm" full={false} label={t("가져오기 방식")} value={pendingMode} onchange={(v) => (pendingMode = v)} options={modeOptions} />
 			</SettingRow>
 
+			<p class="hint mnote">{t("가져온 설정은 이 기기에만 적용되며 연결한 서버의 설정이나 대화는 바뀌지 않습니다.")}</p>
 			<p class="hint mnote">{t("현재 설정은 토큰 없이 백업됩니다. 복원한 뒤 일부 서버는 다시 연결해야 할 수 있습니다.")}</p>
 
 			<div class="mfoot">
-				<Button size="sm" onclick={() => (pendingBundle = null)}>{t("취소")}</Button>
+				<Button size="sm" onclick={() => onimport(null)}>{t("취소")}</Button>
 				<Button size="sm" variant="primary" onclick={confirmApplyBundle}>{t("적용")}</Button>
 			</div>
 		</DialogBody>

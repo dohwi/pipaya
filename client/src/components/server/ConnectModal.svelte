@@ -55,7 +55,7 @@
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
 	// svelte-ignore state_referenced_locally
-	let tab = $state<"oauth" | "key">(initialTab);
+	let tab = $state<"oauth" | "key" | "cli">(initialTab);
 	/** The agent CLIs the server can run (it names them); null until it answers. */
 	let clis = $state<{ id: string; name: string }[] | null>(null);
 	/** `startWith` runs once: going back from its login shows the list. */
@@ -327,8 +327,8 @@
 					<Button variant="primary" type="submit" disabled={busy || !keyValue.trim()}>{t("저장")}</Button>
 				</form>
 			{:else}
-				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => (tab = id)} options={[{ id: "oauth", label: t("구독") }, { id: "key", label: "API" }]} />
-				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인합니다. PI SDK는 pipaya가 모델을 직접 부르고, 에이전트 CLI는 공식 CLI가 대화를 실행합니다.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
+				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => { tab = id; query = ""; }} options={[{ id: "key", label: "API" }, { id: "cli", label: "CLI" }, { id: "oauth", label: "PI SDK" }]} />
+				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.") : tab === "cli" ? t("공식 CLI를 서버가 설치하고 실행합니다") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
 				{#key tab}
@@ -348,13 +348,13 @@
 							<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>
 						{/each}
 					</ul>
+				{:else if tab === "cli"}
 					<div class="group">{t("에이전트 CLI")}</div>
 					<ul class="list">
 						{#each cliList as c (c.id)}
 							<li>
 								<button class="item wide" onclick={() => agentCli(c.id)}>
 									<span class="pname">{c.name}</span>
-									<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
 									<Icon name="chevron-right" />
 								</button>
 							</li>
