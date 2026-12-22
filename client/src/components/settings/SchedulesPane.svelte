@@ -60,7 +60,7 @@
 		return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
 	});
 	const link = $derived(app.links[serverId]);
-	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫힌 대화"). */
+	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫은 대화"). */
 	const sessions = $derived<Session[]>(link?.data.sessions ?? []);
 	const eligible = $derived(sessions.filter(canScheduleSession));
 	const sessionOf = (id: string) => sessions.find((x) => x.id === id);
@@ -370,7 +370,7 @@
 
 	const sessionLabel = (id: string) => {
 		const s = sessionOf(id);
-		if (!s) return t("닫힌 대화");
+		if (!s) return t("닫은 대화");
 		return `${s.title}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
 	};
 	function openTarget(sessionId: string) {
@@ -471,7 +471,7 @@
 							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							<p class="desc">{s.prompt}</p>
 							<p class="meta">
-								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{" · "}
+								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{" · "}
 								{#if s.enabled && s.nextRunAt}<span title={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
 								{:else}{t("꺼져 있음")}{/if}
 								{#if s.lastRunAt}{" · "}<span title={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
@@ -525,7 +525,7 @@
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
 									<p class="meta">
-										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
+										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
 										{#if historyDays > 0}
 											{#if s.lastRunAt}<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
 											{:else}{t("{day}에 지워짐", { day: shortDate(purgeAt(s, historyKeepMs)) })}{/if}

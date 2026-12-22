@@ -70,7 +70,7 @@ export function resultOf(s: Pick<Schedule, "lastStatus" | "enabled" | "failCount
 	switch (status) {
 		case "ok": return { label: t("보냄"), tone: "ok" };
 		case "skipped_busy": return { label: t("실행 중이라 건너뜀"), tone: "warn" };
-		case "skipped_closed": return { label: t("닫힌 대화라 건너뜀"), tone: "warn" };
+		case "skipped_closed": return { label: t("닫은 대화라 건너뜀"), tone: "warn" };
 		case "skipped_expired": return { label: t("시간이 지나 건너뜀"), tone: "warn" };
 		case "error": return { label: s.enabled ? t("실패 {n}회", { n: s.failCount }) : t("실패로 꺼짐"), tone: "danger" };
 	}

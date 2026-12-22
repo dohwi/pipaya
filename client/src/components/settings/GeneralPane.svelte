@@ -155,7 +155,7 @@
 </section>
 <section class="set-group">
 	<div class="section-label">{t("대화 열기")}</div>
-	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫힌 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
+	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫은 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
 		<Segmented size="sm" full={false} label={t("@멘션 클릭")} value={app.prefs.mentionClick} onchange={(id) => app.prefs.setMentionClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
 	<SettingRow label={t("그래프에서 대화 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 대화를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>

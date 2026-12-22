@@ -187,7 +187,7 @@
 		const selfServerId = paneServer;
 		const labels = {
 			openSession: (name: string) => (mentionMode === "open" ? t("{name} 대화 열기", { name }) : t("{name} 대화 미리 보기", { name })),
-			openClosedSession: (name: string) => t("{name} 닫힌 대화 보기", { name }),
+			openClosedSession: (name: string) => t("{name} 닫은 대화 보기", { name }),
 			openGroup: (name: string) => t("{name} 그룹 열기", { name }),
 			selfSession: t("현재 대화"),
 			openSkill: (name: string) => t("스킬 {name} 보기", { name }),

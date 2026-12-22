@@ -158,7 +158,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   },
   {
     id: "reopenSession",
-    label: msg("닫은 대화 다시 열기"),
+    label: msg("방금 닫은 대화 다시 열기"),
     hint: msg("최근에 닫은 대화를 다시 엽니다. 기록이 없으면 닫은 대화 목록을 표시합니다"),
     default: "Mod+Shift+T",
   },

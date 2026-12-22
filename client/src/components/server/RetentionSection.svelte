@@ -157,7 +157,7 @@
 		{#if s.enabled}
 			<div class="status">
 				<span class="hint">
-					{s.onlyClosed ? t("닫힌 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
+					{s.onlyClosed ? t("닫은 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
 				</span>
 				<Button size="sm" disabled={busy || info.due === 0} onclick={preview}>{t("지금 정리")}</Button>
 			</div>
@@ -183,7 +183,7 @@
 	<Modal title={t("오래된 대화 삭제")} width="m" maxHeight="680px" sheet={false} portal dismissible={!busy} onclose={() => (confirmation = null)}>
 		<DialogBody gap>
 			<p>{t("마지막 사용 후 {days} 이상 지난 대화 중 현재 {n}개가 대상입니다. 실행 중이거나 답을 기다리는 대화는 제외합니다.", { days: dayLabel(days), n: confirmation.items.length })}</p>
-			{#if onlyClosed}<p>{t("닫힌 대화만 삭제합니다. 삭제한 대화는 되돌릴 수 없습니다.")}</p>
+			{#if onlyClosed}<p>{t("닫은 대화만 삭제합니다. 삭제한 대화는 되돌릴 수 없습니다.")}</p>
 			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 삭제한 대화는 되돌릴 수 없습니다.")}</Notice>{/if}
 			<ul class="targets">
 				{#each confirmation.items.slice(0, visibleCount) as item (item.id)}

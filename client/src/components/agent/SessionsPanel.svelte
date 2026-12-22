@@ -233,7 +233,7 @@
 			if (!restored.length) { if (firstErr) throw firstErr; return; }
 			if (firstErr) {
 				const target = pickLatest(restored);
-				app.toast(t("{n}개를 복원했습니다.", { n: restored.length }), "warn", undefined, {
+				app.toast(t("대화 {n}개를 다시 열었습니다.", { n: restored.length }), "warn", undefined, {
 					label: restored.length === 1 ? t("대화로 이동") : t("최근 대화 열기"),
 					run: () => app.openNoticeSession(target.id, serverId, false, "restored"),
 				});
@@ -245,7 +245,7 @@
 			}
 			const latest = pickLatest(restored);
 			return {
-				text: t("{n}개를 복원했습니다.", { n: restored.length }),
+				text: t("대화 {n}개를 다시 열었습니다.", { n: restored.length }),
 				tone: "ok",
 				action: {
 					label: t("최근 대화 열기"),
@@ -303,7 +303,7 @@
 						</button>
 						{#if nIn(g.list)}
 							<span class="del" in:collapseIn out:collapseOut>
-								<Button size="sm" onclick={() => void restore(g.list)} disabled={busy}><Icon name="undo" /> {t("복원")}</Button>
+								<Button size="sm" onclick={() => void restore(g.list)} disabled={busy}><Icon name="undo" /> {t("다시 열기")}</Button>
 								<ConfirmButton size="sm" danger timeout={5000} confirmLabel={t("정말 {n}개 영구 삭제", { n: nIn(g.list) })} onconfirm={() => void remove(g.list)} disabled={busy}><Icon name="trash" /> {t("{n}개 영구 삭제", { n: nIn(g.list) })}</ConfirmButton>
 							</span>
 						{/if}
@@ -313,13 +313,11 @@
 							{#each g.list as s (s.id)}
 								{@const who = handleOf(s)}
 								<li class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
-									<label>
-										<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title} />
-										<span class="name" title={who?.title}>
+									<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title || t("제목 없음")} />
+									<button class="name" title={who?.title} aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)}>
 											{#if who}<Handle text={who.text} />{/if}
 											<span class="title">{s.title ? sessionTitle(s.title) : t("제목 없음")}</span>
-										</span>
-									</label>
+									</button>
 									<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
 									<div class="actions">
 										<IconButton size="sm" icon="chat" label={t("기록 미리 보기")} tip aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)} />
@@ -432,18 +430,14 @@
 		background: var(--bg-active);
 		border-color: var(--border-strong);
 	}
-	li label {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		cursor: pointer;
-	}
+
 	/* the `@name` handle before the title, as in the sidebar row (4px apart, centred on the title's line): the handle keeps
 	   its width, the title gives way */
 	.name {
 		--handle-max: 128px;
+		flex: 1;
+		text-align: left;
+		min-height: 28px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
