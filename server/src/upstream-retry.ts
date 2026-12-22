@@ -178,6 +178,9 @@ export function classifyUpstreamError(message: AssistantMessage): UpstreamErrorK
 	if (isContextOverflow(message) || isImageLimitError(message)) return "permanent";
 	if (PROXY_WARMUP_ERROR.test(text)) return "transient";
 	if (PERMANENT_ERROR.test(text)) return "permanent";
+	// Pi 1.11 can relax preferred strict tools on Messages. A Chat proxy forwarding the same
+	// finish_reason cannot do that: keep its existing one-retry limit, not the full backoff.
+	if (message.api === "openai-completions" && message.rawStopReason === "schema_enforcement_failed") return "unknown";
 	if (isRetryableAssistantError(message) || TRANSPORT_ERROR.test(text) || ZERO_OUTPUT_ERROR.test(text)) return "transient";
 	return "unknown";
 }

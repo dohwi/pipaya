@@ -1,4 +1,5 @@
 import { normalizeContext, type Model } from "@earendil-works/pi-ai";
+import { streamSimple as messages } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as completions } from "@earendil-works/pi-ai/api/openai-completions";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -340,6 +341,34 @@ const levelsOf = async (id: string) => (await api("GET", `/models?provider=${id}
 
 describe("reasoning strengths of a custom model", () => {
 	const reasoning = (extra: object) => ({ ...body(), models: [{ id: "unknown-model-xyz", contextWindow: 8192, maxTokens: 1024, reasoning: true, vision: false, ...extra }] });
+
+	test("native Claude 5.6 Messages use managed effort even with a custom provider, without changing Chat aliases", async () => {
+		const provider = "lv-messages", path = `/configuration/providers/${provider}`;
+		const save = (id: string, extra = {}) => api("PUT", path, { ...reasoning({ id, catalogId: null, ...extra }), api: "anthropic-messages" });
+		for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+			expect((await save(id, { defaultThinkingLevel: "off" })).status).toBe(400);
+			const saved = await save(id, { defaultThinkingLevel: "xhigh" });
+			expect(saved.status).toBe(200);
+			expect(saved.body.models[0].thinkingSource.levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+			const model = app.sessions["registry"].models.getModel(provider, id)! as Model<"anthropic-messages">;
+			expect(model).toMatchObject({ provider, baseUrl, contextWindow: 8192, maxTokens: 1024 });
+			let wire: any;
+			await messages(model, normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }), {
+				apiKey: "fixture", maxRetries: 0, reasoning: "xhigh", temperature: 1,
+				fetch: (async (_, init) => { wire = JSON.parse(String(init?.body)); return new Response(null, { status: 400 }); }) as typeof fetch,
+			}).result();
+			expect(wire.thinking).toMatchObject({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+			expect(wire.thinking.budget_tokens).toBeUndefined();
+			expect(wire.temperature).toBeUndefined();
+			expect(wire.messages.at(-1).output_config.effort).toBe("xhigh");
+			expect((await save(id, { thinkingLevels: ["off", "low", "max"] })).body.models[0].thinkingSource.levels).toEqual(["low", "max"]);
+		}
+		for (const id of ["claude-opus-5.6", "claude-sonnet-5.6", "claude-opus-5-6"]) {
+			expect((await api("PUT", path, reasoning({ id, catalogId: null, thinkingLevels: ["off", "high"] }))).status).toBe(200);
+			expect(await levelsOf(provider)).toEqual(["off", "high"]);
+			expect(app.sessions["registry"].models.getModel(provider, id)?.compat).toBeUndefined();
+		}
+	});
 
 	test("not set: the default off..high", async () => {
 		expect((await api("PUT", "/configuration/providers/lv-auto", reasoning({}))).status).toBe(200);

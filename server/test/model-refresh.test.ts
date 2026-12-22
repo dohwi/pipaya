@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -102,6 +103,34 @@ describe("live model list", () => {
 			await api("DELETE", path);
 			handleRace = undefined;
 		}
+	});
+
+	test("new Messages IDs inherit native Claude limits while saved limits survive refresh", async () => {
+		listed = ["claude-sonnet-5-6", "claude-opus-5-6"];
+		const path = "/configuration/providers/native-messages";
+		expect((await api("PUT", path, {
+			name: "Native", baseUrl: `http://127.0.0.1:${upstream.port}`, api: "anthropic-messages", authRequired: false,
+			models: [model("claude-opus-5-6")],
+		})).status).toBe(200);
+		const refreshed = await api("POST", `${path}/refresh`);
+		expect(refreshed.body.models).toMatchObject([
+			{ id: "claude-opus-5-6", contextWindow: 8192, maxTokens: 1024, reasoning: true },
+			{ id: "claude-sonnet-5-6", contextWindow: 1_000_000, maxTokens: 128_000, reasoning: true, vision: true, thinkingLevels: ["low", "medium", "high", "xhigh", "max"] },
+		]);
+	});
+
+	test("a pre-1.11 Messages connection with an obsolete default can be read and saved again", async () => {
+		const id = "legacy-messages";
+		const old = { id, api: "anthropic-messages", baseUrl: `http://127.0.0.1:${upstream.port}`, name: "Old", authRequired: false,
+			models: [model("claude-opus-5-6", { reasoning: true, defaultThinkingLevel: "off", thinkingLevels: ["off", "high"] })] };
+		const db = new Database(cfg.dbPath);
+		try { db.query("INSERT INTO custom_providers (id, data) VALUES (?, ?)").run(id, JSON.stringify(old)); }
+		finally { db.close(); }
+		const provider = (await api("GET", "/configuration")).body.providers.find((p: any) => p.id === id);
+		const { thinkingSource: _source, ...row } = provider.models[0];
+		expect(row).toMatchObject({ defaultThinkingLevel: "high", thinkingLevels: ["high"] });
+		const { id: _id, ...body } = old;
+		expect((await api("PUT", `/configuration/providers/${id}`, { ...body, models: [row] })).status).toBe(200);
 	});
 
 	test("a restarted server reads every connection's model list on its own", async () => {

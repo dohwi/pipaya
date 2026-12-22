@@ -12,8 +12,8 @@
     "lint": "cd .. && server/node_modules/.bin/biome lint ."
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.10.0",
-    "@earendil-works/pi-ai": "^1.10.0",
+    "@earendil-works/pi-agent-core": "^1.11.0",
+    "@earendil-works/pi-ai": "^1.11.0",
     "@fastify/cors": "^11.4.3",
     "@fastify/websocket": "^11.3.7",
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -40,6 +40,6 @@
     "websocket-driver": "^0.8.0"
   },
   "patchedDependencies": {
-    "@earendil-works/pi-agent-core@1.10.0": "patches/@earendil-works%2Fpi-agent-core@1.10.0.patch"
+    "@earendil-works/pi-agent-core@1.11.0": "patches/@earendil-works%2Fpi-agent-core@1.11.0.patch"
   }
 }
