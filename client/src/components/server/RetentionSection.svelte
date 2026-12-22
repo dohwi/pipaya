@@ -56,13 +56,16 @@
 	async function save(next: RetentionSettings) {
 		const a = api();
 		if (!a || !info) return;
+		const mine = seq;
 		const before = info;
 		info = { ...info, settings: next };
 		busy = true;
 		error = "";
 		try {
-			info = await a.setRetention(next);
+			const updated = await a.setRetention(next);
+			if (mine === seq) info = updated;
 		} catch (e) {
+			if (mine !== seq) return;
 			info = before;
 			error = t("보관 설정을 저장하지 못했습니다: {error}", { error: errorText(e) });
 		} finally {
@@ -86,7 +89,23 @@
 		} catch (e) {
 			if (mine === seq) error = e instanceof ApiError && e.status === 404 ? t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요") : errorText(e);
 		} finally { busy = false; }
-	let confirmOpenChats = $state(false);
+	}
+
+	function changeEnabled(enabled: boolean) {
+		if (!info || busy) return;
+		if (enabled && !info.settings.onlyClosed) confirmOpenChats = true;
+		else void save({ ...info.settings, enabled });
+	}
+
+	function changeScope(scope: "closed" | "all") {
+		if (!info?.settings.enabled || busy) return;
+		if (scope === "all") confirmOpenChats = true;
+		else void save({ ...info.settings, onlyClosed: true });
+	}
+
+	function includeOpenChats() {
+		confirmOpenChats = false;
+		if (info && !busy) void save({ ...info.settings, enabled: true, onlyClosed: false });
 	}
 
 	async function runNow() {
