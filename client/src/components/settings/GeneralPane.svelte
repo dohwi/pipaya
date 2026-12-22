@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { PORTABLE_KEYS, type PortableKey } from "@shared/portable-prefs";
+	import type { DeviceSection } from "../../lib/settings-search";
 	import { app, type ThemePref } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
@@ -17,7 +17,6 @@
 	import FooterSettings from "./FooterSettings.svelte";
 	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
-	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
 	import VoiceDuckSettings from "./VoiceDuckSettings.svelte";
 	import {
@@ -31,7 +30,7 @@
 	} from "../../lib/settings-device";
 
 	/** The app-wide basics on this device: language, theme, zoom, notification sound, then the notification, voice, terminal and update blocks. */
-	let { device = readSettingsDeviceCaps() }: { device?: SettingsDeviceCaps } = $props();
+	let { device = readSettingsDeviceCaps(), section }: { device?: SettingsDeviceCaps; section: DeviceSection } = $props();
 	const touch = $derived(isTouchOnlyDevice(device));
 	const canHover = $derived(showMentionHover(device));
 	const desktopSend = $derived(showDesktopSendKeys(device));
@@ -76,14 +75,6 @@
 			: t("작업 중 {key}를 눌렀을 때의 기본 동작입니다", { key: primary });
 	});
 
-	const groupLabels: Record<PortableKey, string> = {
-		prefShortcuts: msg("단축키 (음성 입력 키 포함)"),
-		prefVoice: msg("입력 중 음성 키와 미디어 음량 조절"),
-		prefDisplay: msg("화면, 언어 및 푸터"),
-		prefSound: msg("알림음 및 한도 알림"),
-		prefInput: msg("입력 및 클릭 동작"),
-	};
-
 	function setTrustUpdates(on: boolean) {
 		extensions.setTrustUpdates(on);
 		if (on) void ownPageUis.acceptChanged();
@@ -104,31 +95,7 @@
 	}
 </script>
 
-<section class="set-group">
-	<div class="section-label">{t("기기 간 설정 공유")}</div>
-	<SettingRow label={t("공유 서버")} for="share-server" hint={t("각 기기에서 같은 서버를 선택하세요. 다른 서버를 열어도 이 서버로 공유합니다.")}>
-		<Select id="share-server" size="sm" width="160px" value={app.portable.choice?.id ?? ""}
-			options={[{ value: "", label: t("사용 안 함") }, ...app.servers.map((s) => ({ value: s.id, label: app.serverLabel(s) }))]}
-			onchange={(id) => app.portable.select(app.servers.find((s) => s.id === id))} />
-	</SettingRow>
-	{#if app.portable.choice}
-		<p class="hint">{t("항목을 켜면 서버에 저장된 설정을 가져옵니다. 저장된 값이 없으면 이 기기의 설정을 올립니다.")}</p>
-		{#each PORTABLE_KEYS as key (key)}
-			<SettingRow label={t(groupLabels[key])}>
-				<Switch checked={app.portable.choice.keys.includes(key)} label={t(groupLabels[key])} onchange={(on) => {
-					app.portable.toggle(key, on);
-					app.connectPreferences();
-				}} />
-			</SettingRow>
-		{/each}
-	{/if}
-	{#if app.portable.canRestore}
-		<SettingRow label={t("공유를 끄고 항목별로 켜기 전 설정 복원")}>
-			<Button size="sm" onclick={() => app.portable.restore()}>{t("복원")}</Button>
-		</SettingRow>
-	{/if}
-</section>
-
+{#if section === "display"}
 <section class="set-group">
 	<div class="section-label">{t("화면")}</div>
 	<SettingRow label={t("언어")} for="lang-pref" hint={getLangPref() === "system" ? t("기기 언어를 따릅니다: {name}", { name: languageName(systemLang(navigator.languages)) }) : undefined}>
@@ -155,27 +122,8 @@
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
 </section>
-
-<LimitSettings />
-
-<section class="set-group">
-	<div class="section-label">{t("대화 열기")}</div>
-	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫힌 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
-		<Segmented size="sm" full={false} label={t("@멘션 클릭")} value={app.prefs.mentionClick} onchange={(id) => app.prefs.setMentionClick(id)} options={sessionOpenOptions} />
-	</SettingRow>
-	<SettingRow label={t("그래프에서 대화 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 대화를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>
-		<Segmented size="sm" full={false} label={t("그래프에서 대화 클릭")} value={app.prefs.graphClick} onchange={(id) => app.prefs.setGraphClick(id)} options={sessionOpenOptions} />
-	</SettingRow>
-	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
-		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
-	</SettingRow>
-	{#if canHover}
-		<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
-			<Switch checked={app.prefs.mentionHover} label={t("멘션 미리 보기 카드")} onchange={(on) => app.prefs.setMentionHover(on)} />
-		</SettingRow>
-	{/if}
-</section>
-
+<section class="set-group"><FooterSettings /></section>
+{:else if section === "input"}
 <section class="set-group">
 	<div class="section-label">{t("입력")}</div>
 	{#if desktopSend}
@@ -195,7 +143,23 @@
 		</SettingRow>
 	{/if}
 </section>
-
+<section class="set-group">
+	<div class="section-label">{t("대화 열기")}</div>
+	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫은 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
+		<Segmented size="sm" full={false} label={t("@멘션 클릭")} value={app.prefs.mentionClick} onchange={(id) => app.prefs.setMentionClick(id)} options={sessionOpenOptions} />
+	</SettingRow>
+	<SettingRow label={t("그래프에서 대화 클릭")} hint={t("그래프 뷰 카드나 상세 목록에서 대화를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭(키보드는 Shift+Enter)", { mod })}>
+		<Segmented size="sm" full={false} label={t("그래프에서 대화 클릭")} value={app.prefs.graphClick} onchange={(id) => app.prefs.setGraphClick(id)} options={sessionOpenOptions} />
+	</SettingRow>
+	{#if canHover}
+		<SettingRow label={t("멘션 미리 보기 카드")} hint={t("@대화 태그에 마우스를 올리면 상태와 최근 내용을 작은 카드로 보여 줍니다")}>
+			<Switch checked={app.prefs.mentionHover} label={t("멘션 미리 보기 카드")} onchange={(on) => app.prefs.setMentionHover(on)} />
+		</SettingRow>
+	{/if}
+</section>
+{#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
+<section class="set-group"><TerminalSettings /></section>
+{:else if section === "notifications"}
 <section class="set-group"><NotificationSettings /></section>
 <section class="set-group">
 	<div class="section-label">{t("알림음")}</div>
@@ -204,9 +168,13 @@
 	</SettingRow>
 	<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} disabled={!app.prefs.soundOn} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} alignAction />
 </section>
-{#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
-<section class="set-group"><FooterSettings /></section>
-<section class="set-group"><TerminalSettings /></section>
+<section class="set-group">
+	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
+		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
+	</SettingRow>
+</section>
+<LimitSettings />
+{:else}
 <section class="set-group">
 	<div class="section-label">{t("확장")}</div>
 	<SettingRow label={t("화면 확장 업데이트 자동 유지")} hint={t("이미 켠 화면 확장(ui-components·ui-style·서버 확장 화면)이 새 권한 없이 업데이트되면 다시 묻지 않고 켜 둔 상태를 유지합니다.")}>
@@ -217,9 +185,8 @@
 	</SettingRow>
 	<p class="hint ext-safe-hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
 </section>
-<section class="set-group"><SettingsTransfer /></section>
 <section class="set-group"><UpdateSettings /></section>
-
+{/if}
 
 <style>
 	/* theme option: icon and label as one centred row (an inline svg sat on the text's baseline, its ink 1.5px above the

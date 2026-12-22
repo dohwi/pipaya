@@ -1,3 +1,4 @@
+import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
@@ -26,7 +27,7 @@ import { selfAddressEnv } from "../self-address.ts";
  */
 
 export const ACP_API = "acp";
-export const ACP_AGENT_KINDS = ["claude", "codex", "agy"] as const;
+export { ACP_AGENT_KINDS };
 export type AcpAgentKind = (typeof ACP_AGENT_KINDS)[number];
 /** Each CLI is its own provider (`acp-claude`, `acp-codex`, `acp-agy`), so the picker and settings keep them apart. */
 export const acpProviderId = (agent: AcpAgentKind) => `acp-${agent}`;
@@ -499,9 +500,33 @@ export class AcpProfiles {
 		return next;
 	}
 
+	/** Picker-only capability. Never round-trip the account list, login or proxy through an agent. */
+	setModelHidden(id: string, value: string, hidden: boolean): void {
+		const profiles = this.list();
+		const p = profiles.find(item => item.id === id);
+		const restoring = !hidden && p?.hiddenModels?.includes(value);
+		if (!p || !value || value !== value.trim() || value === "default" || (!restoring && !this.catalogs.get(id)?.models.some(m => m.value === value))) {
+			throw badRequest("Unknown CLI account or model. Read cli first; refresh its catalog in Settings if empty.");
+		}
+		const next = new Set(p.hiddenModels);
+		if (next.has(value) === hidden) return;
+		if (hidden) next.add(value);
+		else next.delete(value);
+		if (next.size > 200) throw badRequest("At most 200 hidden models per profile");
+		if (next.size) p.hiddenModels = [...next];
+		else delete p.hiddenModels;
+		this.persistProfiles(profiles);
+		this.onChange?.();
+	}
+
 	set(profiles: AcpProfile[]): AcpProfile[] {
 		const previous = new Map(this.list().map((p) => [p.id, p]));
 		return this.save(profiles, previous);
+	}
+
+	private persistProfiles(clean: AcpProfile[]): void {
+		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data")
+			.run({ data: JSON.stringify(clean) });
 	}
 
 	private save(profiles: AcpProfile[], previous: ReadonlyMap<string, AcpProfile>): AcpProfile[] {
@@ -550,8 +575,7 @@ export class AcpProfiles {
 		}
 		const before = this.list();
 		this.guard?.(before.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })), clean.map((p) => ({ id: p.id, agent: p.agent, dir: this.configDir(p) })));
-		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data")
-			.run({ data: JSON.stringify(clean) });
+		this.persistProfiles(clean);
 		for (const old of before) {
 			const now = clean.find((p) => p.id === old.id);
 			if (old.maxConcurrent !== now?.maxConcurrent || !now?.enabled) this.turns.refresh(old.id, () => now?.enabled ? now.maxConcurrent : undefined);

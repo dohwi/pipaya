@@ -1,4 +1,8 @@
 <script lang="ts">
+	import AssetPreview from "../AssetPreview.svelte";
+	import Icon from "../ui/Icon.svelte";
+	import ListItem from "../ui/ListItem.svelte";
+	import type { FileRef } from "../../lib/types";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -8,7 +12,7 @@
 	import { onDestroy, onMount, tick, untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
-	import { errorText } from "../../lib/api";
+	import { type Api, ApiError, errorText } from "../../lib/api";
 	import { canInterceptCopyKey, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { topLayer } from "../../lib/dialog";
 	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
@@ -24,6 +28,18 @@
 	/** Preview of a file in the session's working directory: an image, PDF, audio, video, Markdown, CSV table, text, or just a download for anything else. */
 	const open = $derived(app.filePreview);
 	const close = () => (app.filePreview = null);
+	type Listing = Awaited<ReturnType<Api["workspaceTree"]>>;
+	let folder = $state.raw<Listing | null>(null);
+	let parents = $state<FileRef[]>([]);
+	function enter(entry: Listing["entries"][number]) {
+		if (!open) return;
+		parents.push(open.file);
+		app.openFile(open.sessionId, { name: entry.name, path: entry.path + (entry.dir ? "/" : "") });
+	}
+	function back() {
+		const parent = parents.pop();
+		if (open && parent) app.openFile(open.sessionId, parent);
+	}
 
 	const MAX_TEXT = 400_000;
 	const FILE_PREVIEW_IMAGE_MAX = 1600;
@@ -182,6 +198,8 @@
 			loadedPreviewTarget = targetKey;
 			previewEtag = null;
 			untrack(revoke);
+			folder = null;
+			untrack(() => bodyEl?.scrollTo(0, 0));
 			localPath = undefined;
 			text = null;
 			failed = null;
@@ -198,14 +216,30 @@
 
 		const hasExistingPreview = isSameTarget && untrack(() => url !== null);
 		if (!hasExistingPreview) loading = true;
-		app.api
-			.fetchFileChecked(f.sessionId, f.file.path, ctl.signal, {
-				...(reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : {}),
-				location: local,
-				ifNoneMatch: hasExistingPreview ? previewEtag : null,
-			})
+		const api = app.api;
+		const { sessionId, file: { path } } = f;
+		const explicitFolder = path.endsWith("/");
+		const load = async () => {
+			if (!explicitFolder) {
+				try {
+					return await api.fetchFileChecked(sessionId, path, ctl.signal, {
+						...(reqKind === "image" ? { max: FILE_PREVIEW_IMAGE_MAX } : {}),
+						location: local,
+						ifNoneMatch: hasExistingPreview ? previewEtag : null,
+					});
+				} catch (e) {
+					// Markdown links need not include a trailing slash.
+					if (!(e instanceof ApiError && e.status === 404) || ctl.signal.aborted) throw e;
+				}
+			}
+			const listing = await api.workspaceTree(sessionId, { dir: path, includeChanges: false }, ctl.signal);
+			if (ctl.signal.aborted) return;
+			if (listing.dirExists ?? listing.entries.length > 0) folder = listing;
+			else failed = explicitFolder ? t('"{path}" 폴더를 찾을 수 없습니다', { path }) : t("파일이나 폴더를 찾을 수 없습니다");
+		};
+		load()
 			.then(async (res) => {
-				if (ctl.signal.aborted) return;
+				if (!res || ctl.signal.aborted) return;
 				if (res.status === "not_modified") {
 					if (res.etag) previewEtag = res.etag;
 					return;
@@ -391,26 +425,45 @@
 {#if open}
 	<Modal onclose={close} title={open.file.name} sub={`${open.file.path}${formatFileLine(open.file.line, open.file.endLine)}${size !== undefined ? ` · ${sizeLabel(size)}` : ""}`} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={2} portal safeArea>
 		{#snippet headerActions()}
-			{#if kind === "html"}
-				<IconButton icon="terminal" label={t("소스 보기")} tip class={{ on: source }} onclick={() => (source = !source)} aria-pressed={source} />
+			{#if parents.length}
+				<IconButton icon="chevron-left" label={t("뒤로")} tip onclick={back} />
 			{/if}
-			{#if text !== null}
-				<IconButton icon={copied ? "check" : "copy"} label={t("복사")} tip onclick={copy} />
-			{:else if canCopyImage}
-				<IconButton icon={copied ? "check" : "copy"} label={t("이미지 복사")} tip onclick={copy} disabled={!url || copying} />
-			{:else if canCopyFile}
-				<IconButton icon={copied ? "check" : "copy"} label={t("파일 복사")} tip onclick={copy} disabled={!url || copying} />
+			{#if url}
+				{#if kind === "html"}
+					<IconButton icon="terminal" label={t("소스 보기")} tip class={{ on: source }} onclick={() => (source = !source)} aria-pressed={source} />
+				{/if}
+				{#if text !== null}
+					<IconButton icon={copied ? "check" : "copy"} label={t("복사")} tip onclick={copy} />
+				{:else if canCopyImage}
+					<IconButton icon={copied ? "check" : "copy"} label={t("이미지 복사")} tip onclick={copy} disabled={!url || copying} />
+				{:else if canCopyFile}
+					<IconButton icon={copied ? "check" : "copy"} label={t("파일 복사")} tip onclick={copy} disabled={!url || copying} />
+				{/if}
+				{#if local && localPath}
+					<IconButton icon="folder" label={t("파일 위치 열기")} tip onclick={reveal} />
+				{/if}
+				<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
 			{/if}
-			{#if local && localPath}
-				<IconButton icon="folder" label={t("파일 위치 열기")} tip onclick={reveal} />
-			{/if}
-			<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
 		{/snippet}
 		<div class="body" bind:this={bodyEl}>
 			{#if loading}
 				<div class="note"><Spinner /></div>
 			{:else if failed}
 				<div class="note">{failed}</div>
+			{:else if folder}
+				<div class="entries">
+					{#each folder.entries as entry (entry.path)}
+						<ListItem onopen={() => enter(entry)}>
+							{#snippet lead()}<Icon name={entry.dir ? "folder" : "file"} />{/snippet}
+							{#snippet title()}{entry.name}{/snippet}
+						</ListItem>
+					{:else}
+						<EmptyState tone="plain">{t("빈 폴더입니다")}</EmptyState>
+					{/each}
+					{#if folder.truncated}<div class="note">{t("항목이 많아 일부만 표시합니다")}</div>{/if}
+				</div>
+			{:else if kind === "asset" && url}
+				{#key url}<AssetPreview url={url} name={open.file.name} />{/key}
 			{:else if kind === "image" && url}
 <div class="pic-stage" bind:this={picStage}>
 					<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
@@ -485,6 +538,7 @@
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		min-height: 120px;
 	}
+	.entries { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
 	.lines {
 		margin-inline: -8px; /* bleed the 8px .line horizontal padding so code text lands flush on the --dlg-px gutter */
 		font-family: var(--mono);

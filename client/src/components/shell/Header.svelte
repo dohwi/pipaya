@@ -85,10 +85,8 @@
 	const targetChat = $derived(group ? (crumb && !("shell" in crumb) ? crumb : null) : term ? null : (s ?? null));
 	const renaming = $derived(!!(target && rename.is(target.id)) || !!(groupTarget && rename.is(groupTarget.id)));
 	const freshSession = $derived(!!s && !group && !!app.chat?.ready && !app.chat.loadError && app.chat.items.length === 0);
-	const link = $derived(app.serverId ? app.links[app.serverId] : null);
 	const wherePath = $derived(targetChat && !freshSession ? workDir(targetChat) : s ? (app.memberDir(s.id) ?? workDir(s)) : app.workdirAbs);
 	const moved = $derived(!!targetChat?.activeDir && targetChat.activeDir !== targetChat.cwd);
-	const repo = $derived(targetChat ? (link?.repos[wherePath] ?? link?.repos[targetChat.cwd]) : undefined);
 	const wd = $derived(
 		headerWorkdir({
 			activeFile: !!activeFile,
@@ -98,7 +96,6 @@
 			inGroup: !!group,
 			crumb: group && crumb ? ("shell" in crumb ? "shell" : "chat") : null,
 			empty: freshSession,
-			repo: !!repo || moved,
 			moved,
 			running: !!targetChat && !!app.running[targetChat.id],
 			offline: app.net !== "online",
@@ -111,7 +108,7 @@
 			wd.kind === "pick" ? t("새 대화가 작업할 폴더 (눌러서 바꾸기)")
 			: targetChat && app.running[targetChat.id] ? t("실행 중에는 작업 폴더를 옮길 수 없습니다")
 			: app.net !== "online" ? ""
-			: t("작업 폴더 옮기기 (같은 저장소 worktree)");
+			: t("작업 폴더 옮기기");
 		return wherePath && hintText ? `${wherePath} — ${hintText}` : wherePath || hintText;
 	});
 	const canChangeWorkdir = $derived((wd.kind === "pick" || wd.kind === "move") && !wd.disabled);
@@ -127,7 +124,10 @@
 		if (target) {
 			const { id, name } = target;
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
-			if (targetChat) items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
+			if (targetChat) {
+				items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
+				items.push({ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => void app.startWithSettings(id) });
+			}
 			// on a path both steps can be renamed from here
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}
@@ -145,29 +145,22 @@
 </script>
 
 {#snippet whereLine()}
-	{#if wd.kind === "readonly"}
-		<span class="where-ro mono" title={whereLabel}>
-			<Icon name="folder" />
-			<span class="wp" use:tailKeepLast={shownPath}></span>
-		</span>
-	{:else}
-		<button
-			type="button"
-			class="where mono tap"
-			disabled={wd.disabled}
-			title={whereTitle}
-			aria-label={t("작업 폴더: {path}", { path: whereLabel })}
-			onpointerdown={(e) => e.stopPropagation()}
-			onclick={(e) => {
-				e.stopPropagation();
-				openWorkdir();
-			}}
-		>
-			<Icon name={wd.icon} />
-			<span class="wp" use:tailKeepLast={shownPath}></span>
-			<span class="chev" aria-hidden="true"><Icon name="chevron-down" /></span>
-		</button>
-	{/if}
+	<button
+		type="button"
+		class="where mono tap"
+		disabled={wd.disabled}
+		title={whereTitle}
+		aria-label={t("작업 폴더: {path}", { path: whereLabel })}
+		onpointerdown={(e) => e.stopPropagation()}
+		onclick={(e) => {
+			e.stopPropagation();
+			openWorkdir();
+		}}
+	>
+		<Icon name={wd.icon} />
+		<span class="wp" use:tailKeepLast={shownPath}></span>
+		<span class="chev" aria-hidden="true"><Icon name="chevron-down" /></span>
+	</button>
 {/snippet}
 
 <header class:group={!!group && !activeFile} data-part="header">
@@ -496,8 +489,7 @@
 		white-space: nowrap;
 		line-height: 13px;
 	}
-	.where,
-	.where-ro {
+	.where {
 		display: inline-flex;
 		align-items: center;
 		align-self: flex-start;
@@ -534,8 +526,7 @@
 		color: var(--disabled-fg);
 		cursor: default;
 	}
-	.where :global(svg),
-	.where-ro :global(svg) {
+	.where :global(svg) {
 		width: 12px;
 		height: 12px;
 		flex: none;

@@ -211,7 +211,7 @@
 				{:else if hasConflicts}
 					{t("충돌 무시하고 되돌리기")}
 				{:else}
-					{t("되돌리기")}
+					{mode === "files_and_chat" ? t("대화 + 파일 되돌리기") : t("파일만 되돌리기")}
 				{/if}
 			</Button>
 		</DialogFooter>

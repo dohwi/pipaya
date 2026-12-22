@@ -9,6 +9,7 @@
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { lastChecked, summaryRows, tileInitial, tileMark, usedUp } from "../../lib/limit-meter";
 	import { accountTiles, planLabel, rememberView, viewMemory, type LimitTile } from "../../lib/limit-strip";
+	import { fullWidthGroups, poolBlocks } from "../../lib/limit-layout";
 	import { scrollMemory } from "../../lib/scroll-memory";
 
 	/** All accounts by provider, usable first. Keep the scroll position per server unless opened at a specific tile. */
@@ -25,18 +26,19 @@
 		return () => clearInterval(id);
 	});
 	const groups = $derived(
-		tiles.map((tile) => {
+		tiles.filter((tile) => tile.accounts.length).map((tile) => {
 			const mark = tileMark(tile);
 			return {
 				tile,
 				mark,
 				accounts: accountTiles(tile, active).map((one) => {
 					const a = one.accounts[0]!;
-					return { key: a.key, name: a.name, plan: planLabel(a.plan), status: a.status, off: usedUp(a), checked: lastChecked(one), rows: summaryRows(one, mark, now) };
+					return { key: a.key, name: a.name, plan: planLabel(a.plan), status: a.status, off: usedUp(a), checked: lastChecked(one), blocks: poolBlocks(summaryRows(one, mark, now)) };
 				}),
 			};
 		}),
 	);
+	const full = $derived(fullWidthGroups(groups));
 	const status = (s: string) =>
 		limitBoard.loading ? t("잔량 조회 중…") : s === "auth" ? t("로그인 필요") : s === "error" ? t("잔량 조회 실패") : t("잔량 정보 없음");
 
@@ -50,22 +52,24 @@
 	/** The newest reading, said once in the title line; a card names its own time only when it lags that by over 10 minutes. */
 	const newest = $derived(Math.max(0, ...groups.flatMap((g) => g.accounts.map((a) => a.checked ?? 0))));
 	const STALE_MS = 10 * 60_000;
+	const count = $derived(tiles.reduce((n, tile) => n + tile.accounts.length, 0));
 	const sub = $derived(
-		[t("계정 {n}개", { n: tiles.reduce((n, tile) => n + tile.accounts.length, 0) }), newest ? t("{when} 업데이트", { when: pastLabel(newest, now) }) : ""]
+		[t("계정 {n}개", { n: count }), newest ? t("{when} 업데이트", { when: pastLabel(newest, now) }) : ""]
 			.filter(Boolean)
 			.join(" · "),
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width={tiles.length === 1 && tiles[0]?.accounts.length === 1 ? "s" : "720px"} maxHeight="760px" portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width={count <= 1 ? "s" : "720px"} maxHeight="760px" portal>
 	{#snippet headerActions()}
 		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={limitBoard.refreshing} onclick={() => void limitBoard.retry()} />
 	{/snippet}
 	<div class="wrap" bind:this={body} use:scrollMemory={{ axis: "y", initial: focus ? 0 : memory.sheet, save: (sheet) => rememberView(home, { sheet }) }}>
 		<DialogBody>
 			{#if limitBoard.problem}<div class="problem"><Notice tone="warn" size="sm" onretry={() => void limitBoard.retry()}>{limitBoard.problem}</Notice></div>{/if}
-			{#each groups as g (g.tile.id)}
-				<section class="tile" class:full={g.accounts.length >= 4 || groups.length === 1} data-tile={g.tile.id} aria-label={g.tile.label}>
+			{#if !groups.length && !limitBoard.problem}<div class="problem status">{status("")}</div>{/if}
+			{#each groups as g, i (g.tile.id)}
+				<section class="tile" class:full={full[i]} data-tile={g.tile.id} aria-label={g.tile.label}>
 					<div class="head">
 						{#if g.mark}
 							{#if g.mark.image}
@@ -90,8 +94,10 @@
 								{#if a.off}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 								{#if a.checked && newest - a.checked > STALE_MS}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
 							</div>
-							{#if a.rows.length}
-								<LimitRows rows={a.rows} {now} wide off={a.off} />
+							{#if a.blocks.length}
+								<div class="windows" class:split={a.blocks.length === 2}>
+									{#each a.blocks as rows}<LimitRows {rows} {now} wide off={a.off} />{/each}
+								</div>
 							{:else}
 								<div class="status">{status(a.status)}</div>
 							{/if}
@@ -117,9 +123,8 @@
 		display: grid;
 		grid-template-columns: var(--account-columns);
 		gap: 16px;
-		align-items: start;
 	}
-	/* Keep small groups paired. Four accounts can fill two complete rows on their own. */
+	/* Both grids collapse to one column at the same width. */
 	.problem,
 	.full {
 		grid-column: 1 / -1;
@@ -185,6 +190,18 @@
 		gap: 8px 16px;
 		align-items: start;
 	}
+	/* An unpaired account owns the last line, even in an odd-sized provider. */
+	.full .acct:last-child:nth-child(odd) {
+		grid-column: 1 / -1;
+	}
+	/* Match up to the difference between a single window and two budget rows. */
+	@supports (max-height: calc-size(max-content, size + 52px)) {
+		.tile:not(.full) > .accts {
+			flex-grow: 1;
+			max-height: calc-size(max-content, size + 52px);
+			align-items: stretch;
+		}
+	}
 	/* one account: the dialog's hairline tinted card (ListItem's), 12px inside its border */
 	.acct {
 		display: flex;
@@ -196,6 +213,16 @@
 		background: var(--bg-side);
 		font-size: var(--fs-xs);
 		line-height: 16px;
+	}
+	.windows {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: 12px 24px;
+	}
+	.windows.split {
+		flex-grow: 1;
+		align-content: space-between;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
 	}
 	.who {
 		display: grid;

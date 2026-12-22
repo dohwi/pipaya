@@ -73,6 +73,10 @@ export interface RetentionSettings {
 	/** Only closed sessions; active ones are kept however old */
 	onlyClosed: boolean;
 }
+export interface RetentionPreview {
+	settings: RetentionSettings;
+	items: { id: string; title: string; closed: boolean; updatedAt: number }[];
+}
 export interface RetentionInfo {
 	settings: RetentionSettings;
 	defaults: RetentionSettings;
@@ -1103,7 +1107,7 @@ export interface ToolRun {
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
-	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission">;
+	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission"> & Partial<Pick<Question, "requestedAt">>;
 }
 
 export interface UserItem {

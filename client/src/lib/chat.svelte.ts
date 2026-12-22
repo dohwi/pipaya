@@ -33,6 +33,7 @@ import type {
  * user took it back out of the queue (the input takes it without the "stopped" notice).
  */
 export type Outgoing = {
+	interactive?: boolean;
 	text: string;
 	images: ImageBlock[];
 	files: UploadFile[];
@@ -371,6 +372,7 @@ export class ChatState {
 	}
 	/** seq of the oldest message loaded; anything below it is still on the server. */
 	private firstSeq = 0;
+	get historyStart(): number { return this.firstSeq; }
 	/** Older messages exist on the server than the ones loaded (only the newest page is fetched on open). */
 	hasEarlier = $state(false);
 	loadingEarlier = $state(false);
@@ -412,8 +414,13 @@ export class ChatState {
 	}
 
 	/** Fetch the page before the oldest loaded message and put it in front. */
-	async loadEarlier(beforeInsert?: () => void): Promise<void> {
-		if (!this.hasEarlier || this.loadingEarlier || this.syncing) return;
+	private loadingPage?: Promise<void>;
+	loadEarlier(beforeInsert?: () => void): Promise<void> {
+		if (this.loadingEarlier && this.loadingPage) return this.loadingPage;
+		if (!this.hasEarlier || this.syncing) return Promise.resolve();
+		return this.loadingPage = this.insertEarlier(beforeInsert);
+	}
+	private async insertEarlier(beforeInsert?: () => void): Promise<void> {
 		const earlierToken = this.earlierToken;
 		this.loadingEarlier = true;
 		try {
@@ -1270,6 +1277,12 @@ export class ChatState {
 				this.measure(e.ts, d.event as StreamDelta);
 				break;
 
+			case "queue_changed": {
+				const own = this.mine.find(m => m.text === d.text);
+				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }
+				this.queued = applyQueueEvent(this.queued, e.type, d);
+				break;
+			}
 			case "message_queued":
 				this.queued = applyQueueEvent(this.queued, e.type, d);
 				break;
@@ -1382,7 +1395,7 @@ export class ChatState {
 					...this.tools[d.toolCallId],
 					output: "",
 					state: "awaiting_input",
-					question: { question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
+					question: { requestedAt: d.requestedAt, question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
 				};
 				break;
 

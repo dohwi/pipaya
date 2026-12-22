@@ -85,7 +85,7 @@
 				if (loadOrder.acceptRead(mine)) list = { id, data };
 			})
 			.catch((e) => {
-				if (loadOrder.acceptRead(mine)) error = errorText(e);
+				if (loadOrder.acceptRead(mine)) error = e instanceof ApiError && e.status === 404 ? t("CLI 계정을 관리하려면 서버를 업데이트하세요.") : errorText(e);
 			});
 		return () => loadOrder.invalidate();
 	});
@@ -535,8 +535,8 @@
 											{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
 											{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
 											{:else if signing}<Badge tone="info">{t("로그인 중…")}</Badge>
+											{:else if p.setup.fault && p.enabled}<Badge tone="danger">{t("CLI 연결 오류")}</Badge>
 											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
-											{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
 											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
 											{:else if !p.enabled}<Badge>{t("사용 안 함")}</Badge>
 											{:else if login === "ready"}<Badge tone="ok">{t("사용 가능")}</Badge>
@@ -544,6 +544,11 @@
 										</div>
 										<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
 									</div>
+									{#if p.setup.fault && p.enabled && p.setup.installed && !p.setup.installing && !signing}
+										<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
+											{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
+										</Notice>
+									{/if}
 									{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 									<!-- how the account goes out and whether switching may pick it: only when either is not the default -->
 									{#if p.proxy || p.autoSwitch === false || (agentFailover?.enabled && g.profiles.length > 1)}
@@ -601,11 +606,6 @@
 											{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
 										</div>
 									{:else}
-										{#if p.setup.fault}
-											<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
-												{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
-											</Notice>
-										{/if}
 										{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
 										<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 										{#if p.setup.loggedIn === true || p.models.list.length}

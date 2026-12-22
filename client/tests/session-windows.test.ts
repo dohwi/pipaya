@@ -26,7 +26,7 @@ test("the secondary shell exposes transcript errors, retry, legacy CLI notice an
 	}
 });
 
-test("secondary desktop windows can sync the title bar without main-window permissions", async () => {
+test("secondary desktop windows can sync the title bar and toggle fullscreen without main-window permissions", async () => {
 	const dir = `${import.meta.dir}/../src-tauri/capabilities`;
 	const capabilities = await Promise.all(Array.from(new Bun.Glob("*.json").scanSync(dir), async file => {
 		return await Bun.file(`${dir}/${file}`).json() as { windows: string[]; platforms?: string[]; permissions: string[] };
@@ -36,6 +36,8 @@ test("secondary desktop windows can sync the title bar without main-window permi
 			const permissions = capabilities.filter(c => (!c.platforms || c.platforms.includes(platform)) &&
 				c.windows.some(pattern => new Bun.Glob(pattern).match(label))).flatMap(c => c.permissions);
 			expect(permissions).toContain("core:window:allow-set-theme");
+			expect(permissions).toContain("core:window:allow-is-fullscreen");
+			expect(permissions).toContain("core:window:allow-set-fullscreen");
 			expect(permissions).not.toContain("core:window:allow-destroy");
 			expect(permissions).not.toContain("updater:default");
 		}

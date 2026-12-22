@@ -3,7 +3,7 @@ import { groupHandle, nameKey } from "./member-names.ts";
 import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import Type, { type Static } from "typebox";
-import { badRequest, notFound } from "./errors.ts";
+import { badRequest, conflict, notFound } from "./errors.ts";
 import type { EventBus } from "./events.ts";
 
 /**
@@ -64,6 +64,10 @@ export const CreateGroupBody = Type.Object({
 	name: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
 	layout: LayoutSchema,
 	autoName: Type.Optional(Type.Boolean({ description: "The name is only a placeholder: when a system model is set, the server replaces it with a suggested one" })),
+});
+export const RestoreGroupBody = Type.Object({
+	sessionId: Type.String({ minLength: 1 }),
+	closedAt: Type.Integer({ description: "Session updatedAt returned by the close request" }),
 });
 export const PatchGroupBody = Type.Object({
 	name: Type.Optional(Type.String({ minLength: 1, maxLength: 100 })),
@@ -131,6 +135,9 @@ export function cleanLayout(
 /* ---------- manager ---------- */
 
 export class GroupManager {
+	/** Short-lived undo records, not client-provided layouts. A restart safely loses this optional hint. */
+	private readonly closedPanes = new Map<string, { group: GroupRecord; closedAt: number }>();
+
 	constructor(
 		private db: Database,
 		private bus: EventBus,
@@ -139,22 +146,29 @@ export class GroupManager {
 		private sessionNames: () => ReadonlySet<string> = () => new Set(),
 		/** Dedicated scheduled sessions are kept separate from regular folders and may not join split groups. */
 		private isScheduled: (id: string) => boolean = () => false,
+		private isClosed: (id: string) => boolean = () => false,
 	) {
 		// A deleted or closed session leaves its group, so groups never point at sessions that are gone.
 		// Deferred a tick so the session event reaches every subscriber (and gets its cursor) before the group event it causes.
-		const later = (sessionId: string) =>
+		const later = (sessionId: string, closedAt?: number) =>
 			queueMicrotask(() => {
 				try {
-					this.evict(sessionId);
+					this.evict(sessionId, closedAt);
 				} catch {
 					/* the database is closing */
 				}
 			});
 		bus.subscribe((e) => {
-			if (e.type === "session_deleted" || e.type === "terminal_closed") later((e.data as { id: string }).id);
-			else if (e.type === "session_updated" && e.sessionId) {
-				const d = e.data as { closed?: boolean; scheduled?: boolean };
-				if (d.closed || d.scheduled) later(e.sessionId);
+			if (e.type === "session_deleted" || e.type === "terminal_closed") {
+				const id = (e.data as { id: string }).id;
+				this.invalidateUndo(undefined, [id]);
+				later(id);
+			} else if (e.type === "session_updated" && e.sessionId) {
+				const d = e.data as { closed?: boolean; scheduled?: boolean; updatedAt?: number };
+				if (d.closed || d.scheduled) {
+					if (d.scheduled) this.invalidateUndo(undefined, [e.sessionId]);
+					later(e.sessionId, d.closed && !d.scheduled ? d.updatedAt : undefined);
+				}
 			}
 		});
 	}
@@ -181,6 +195,7 @@ export class GroupManager {
 				.run({ id, name, layout: JSON.stringify(layout), now });
 		})();
 		const rec = this.get(id);
+		this.invalidateUndo(id, panesOf(layout));
 		this.bus.publish(null, "group_created", rec);
 		return rec;
 	}
@@ -197,6 +212,7 @@ export class GroupManager {
 				.run({ id, name, layout: JSON.stringify(layout), now: Date.now() });
 		})();
 		const rec = this.get(id);
+		this.invalidateUndo(id, panesOf(layout));
 		this.bus.publish(null, "group_updated", rec);
 		return rec;
 	}
@@ -204,7 +220,43 @@ export class GroupManager {
 	delete(id: string): void {
 		this.get(id);
 		this.db.query("DELETE FROM groups WHERE id = $id").run({ id });
+		this.invalidateUndo(id, []);
 		this.bus.publish(null, "group_deleted", { id });
+	}
+
+	/** Explicit edits invalidate even an edit followed by a change back to the same layout. */
+	private invalidateUndo(groupId: string | undefined, members: string[]) {
+		for (const [key, saved] of this.closedPanes) {
+			if (saved.group.id === groupId || panesOf(saved.group.layout).some((id) => members.includes(id))) this.closedPanes.delete(key);
+		}
+	}
+
+	/** Undo only the eviction we observed. Never claim a pane from another group. */
+	restorePane(id: string, sessionId: string, closedAt: number): GroupRecord {
+		const saved = this.closedPanes.get(sessionId);
+		if (!saved || saved.group.id !== id || saved.closedAt !== closedAt) throw conflict("no matching closed pane");
+		const group = saved.group;
+		const members = panesOf(group.layout);
+		const expected = withoutSession(group.layout, sessionId)!;
+		const dissolved = panesOf(expected).length < MIN_PANES;
+		const record = this.db.transaction(() => {
+			if (members.some((sid) => !this.sessionExists(sid) || this.isClosed(sid) || this.isScheduled(sid))) throw conflict("pane unavailable");
+			const groups = this.list();
+			const current = groups.find((g) => g.id === id);
+			if (groups.some((g) => g.id !== id && panesOf(g.layout).some((sid) => members.includes(sid)))) throw conflict("pane has moved");
+			if (dissolved) {
+				if (current || this.uniqueName(group.name) !== group.name) throw conflict("group has changed");
+				this.db.query("INSERT INTO groups (id, name, layout, created_at, updated_at) VALUES (?, ?, ?, ?, ?)")
+					.run(id, group.name, JSON.stringify(group.layout), group.createdAt, Date.now());
+			} else {
+				if (!current || current.name !== group.name || current.createdAt !== group.createdAt || JSON.stringify(current.layout) !== JSON.stringify(expected)) throw conflict("group has changed");
+				this.db.query("UPDATE groups SET layout = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(group.layout), Date.now(), id);
+			}
+			return this.get(id);
+		})();
+		this.closedPanes.delete(sessionId);
+		this.bus.publish(null, dissolved ? "group_created" : "group_updated", record);
+		return record;
 	}
 
 	/** `name`, or `name 2`, `name 3`, ... when its tag (the name with dashes, any case) is already a group's or a session's @name. */
@@ -244,9 +296,14 @@ export class GroupManager {
 		}
 	}
 
-	private evict(sessionId: string): void {
+	private evict(sessionId: string, closedAt?: number): void {
 		for (const g of this.list()) {
 			if (!panesOf(g.layout).includes(sessionId)) continue;
+			if (closedAt !== undefined) {
+				this.closedPanes.delete(sessionId);
+				this.closedPanes.set(sessionId, { group: g, closedAt });
+				if (this.closedPanes.size > 256) this.closedPanes.delete(this.closedPanes.keys().next().value!);
+			}
 			this.save(g, withoutSession(g.layout, sessionId));
 		}
 	}

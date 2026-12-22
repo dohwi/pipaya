@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { hintOnce } from "../../lib/touch-hints";
 	import { createSendHoldController, isTouchHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -61,7 +60,7 @@
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
 	const fold = $derived(folded && mode === "idle");
 
-	// The primary circle follows the send key. Touch hides only the secondary action, never the chooser.
+	// The primary circle follows the send key. Both actions also work with a single tap.
 	const directQueue = $derived(holdToQueue && !queueFirst);
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
@@ -82,23 +81,7 @@
 			menu = false;
 			onqueue();
 		},
-		onPrimary: () => {
-			if (queueFirst) {
-				onqueue();
-				if (coarse()) hintOnce("queue-hold", t("대기열 버튼을 길게 누르면 끼워 넣기를 선택할 수 있습니다"));
-				return;
-			}
-			onsteer();
-			// touch: the queue choice hides behind a long press, which nothing on screen shows; say it once
-			if (coarse()) {
-				hintOnce(
-					"steer-hold",
-					holdToQueue
-						? t("끼워 넣기 버튼을 길게 누르면 바로 대기열에 넣습니다")
-						: t("끼워 넣기 버튼을 길게 누르면 대기열에 넣을 수도 있습니다"),
-				);
-			}
-		},
+		onPrimary: () => queueFirst ? onqueue() : onsteer(),
 	});
 
 	function pressStart(e: PointerEvent) {
@@ -160,7 +143,7 @@
 		};
 	});
 	$effect(() => {
-		if (mode !== "running" || !hasInput || !online || sending) {
+		if (mode !== "running" || isCommand || !hasInput || !online || sending) {
 			hold.cancel();
 			menu = false;
 		} else if (directQueue) {
@@ -181,7 +164,9 @@
 				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} title={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
 			{:else if mode === "running"}
 				<div class="stack">
-					{#if hasInput}
+					{#if isCommand}
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={t("명령 실행")}><Icon name="send" /></button>
+					{:else if hasInput}
 					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
 						<Icon name={queueFirst ? "bolt" : "list"} />
@@ -215,6 +200,7 @@
 							title={queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
+							<span class="action-name">{queueFirst ? t("작업 후 보내기") : t("끼워 넣기")}</span>
 						</button>
 					</div>
 					{/if}
@@ -485,11 +471,10 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	/* Touch: the secondary action folds into the long-press menu */
-	@media (pointer: coarse) {
-		.stack .mode.secondary {
-			display: none;
-		}
+	.action-name { display: none; }
+	@container (min-width: 640px) {
+		.stack .mode.primary { display: flex; align-items: center; gap: 4px; padding: 0 12px; width: auto; border-radius: var(--radius); }
+		.action-name { display: inline; font-size: var(--fs-sm); }
 	}
 	@container (max-width: 340px) {
 		.slot {

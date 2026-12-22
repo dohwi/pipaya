@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
+import { isServerScopedKey } from "./client-settings.ts";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
 import { ExtensionPolicies, InvalidExecutionPolicy } from "./extensions/policy.ts";
@@ -341,7 +342,12 @@ export function importFromStable(opts: {
 					});
 				}
 				if (include.settings) {
-					for (const t of TABLES) if (hasTable(src, t) && hasTable(dst, t)) copyTable(src, dst, t, replace);
+					for (const t of TABLES) {
+						if (!hasTable(src, t) || !hasTable(dst, t)) continue;
+						// Ignore retired client keys from an older database, just like /client-settings.
+						if (t === "client_settings") copyTable(src, dst, t, replace, (row) => isServerScopedKey(String(row.key)) ? row : undefined);
+						else copyTable(src, dst, t, replace);
+					}
 				}
 			})();
 		} finally {

@@ -5,8 +5,18 @@
  */
 export const ACP_WARM_EVERY_MS = 20_000;
 
-/** This CLI defers startup until its first session RPC, so only it gets the earlier, speculative hints. */
+/** This CLI defers startup until its first session RPC, so only it gets speculative menu hints. */
 export const needsEarlyPrepare = (provider?: string) => provider === "acp-agy";
+
+/** After the last edit, retry once past the server spawn cooldown, then cover a brief
+ * pause before Enter. The store coalesces these with input; never keep an idle CLI alive forever. */
+export function composerWarmTimers(prepare: () => void, unsentDraft: boolean, schedule = (ms: number) => {
+	const timer = setTimeout(prepare, ms);
+	return () => clearTimeout(timer);
+}) {
+	const timers = (unsentDraft ? [100, 2_100, 12_500, 23_000] : [100]).map(schedule);
+	return () => { for (const cancel of timers) cancel(); };
+}
 
 export class AcpWarmer {
 	private last = new Map<string, number>();

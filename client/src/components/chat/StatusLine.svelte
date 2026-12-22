@@ -251,7 +251,7 @@
 	const visible = $derived(visibleFooter(footer));
 	// Whether any folded count item exists at all (otherwise the "more" button would open nothing).
 	const hasMore = $derived(
-		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
+		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 && !mcpHere.failed)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
 	);
 
 	const ring = 2 * Math.PI * 7;
@@ -324,7 +324,7 @@
 			{/if}
 		{:else if id === "mcp"}
 			{#if mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)}
-				<StatusItem more icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
+				<StatusItem more={!mcpHere.failed} icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
 			{/if}
 		{:else if id === "roles"}
 			{#if rolesHere && rolesCount > 0}
@@ -340,7 +340,7 @@
 			{/if}
 		{:else if id === "context"}
 			<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
-			<StatusItem level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
+			<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
 				{#snippet mark()}
 					<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
 						<circle cx="9" cy="9" r="7" class="track" />
@@ -354,9 +354,9 @@
 				<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 			{/if}
 		{:else if id === "cache"}
-			<StatusItem icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
-			<StatusItem icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
 		{/if}
 	{/each}
 	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
@@ -364,7 +364,7 @@
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
-		<SessionContext sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
+		<SessionContext statistics={[hitTip, tpsTip]} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
 	{/key}
 {/if}
 
@@ -444,6 +444,8 @@
 	}
 	/* narrow pane: tighter spacing, and one row only. Wrapping made the composer jump when a status was added; what does not
 	   fit scrolls sideways instead (`safe` keeps the first item reachable when the row overflows). */
+	.statusline[data-layout="auto"][data-expanded="false"] :global(.more) { display: none; }
+	.statusline[data-layout="auto"] .morebtn { display: inline-flex; align-items: center; justify-content: center; }
 	@container (max-width: 600px) {
 		.statusline :global(.more) {
 			display: none;

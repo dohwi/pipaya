@@ -14,7 +14,7 @@ import {
 	setProjectWorkdir,
 	type ManualProject,
 } from "./shared/sidebar-projects.ts";
-import { SIDEBAR_POLICY } from "./peer-sidebar.ts";
+import { SIDEBAR_POLICY, TAB_PIN_HINT } from "./peer-sidebar.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -24,7 +24,7 @@ import type { ToolDef } from "./tools.ts";
  */
 
 export const SIDEBAR_TOOL = "sidebar";
-const ACTIONS = ["show", "group", "ungroup", "rejoin", "dissolve", "rename", "set_workdir", "pin", "unpin", "order"] as const;
+const ACTIONS = ["show", "show_tab", "pin_tab", "unpin_tab", "group", "ungroup", "rejoin", "dissolve", "rename", "set_workdir", "pin", "unpin", "order"] as const;
 type Action = (typeof ACTIONS)[number];
 
 /** The stored `sidebar` setting, as far as this tool reads and writes it (other fields are carried through untouched). */
@@ -43,6 +43,7 @@ export interface SidebarValue {
 /** What the tool may ask of the server; the session manager wires it to the client settings store. */
 export interface SidebarOps {
 	read(): SidebarValue;
+	tab?(session: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string>;
 	/** Store the whole value and tell every client. Synchronous with `read`, so one edit cannot interleave with another. */
 	write(value: SidebarValue): void;
 	/** The repository root holding `dir` (its main working tree), or null outside one. */
@@ -88,13 +89,13 @@ export function describeSidebar(v: SidebarValue): string {
 }
 
 const DESCRIPTION = [
-	"Arrange the sidebar the user sees (the same edits the user makes by hand; every open client shows them at once). Folders are absolute paths (~ and paths relative to the working folder are accepted). Pick `action`; each uses only the parameters named here.",
-	"show: hand-made projects (name, id, folders, workdir), git project names, pinned and named folders, folder order.",
-	"group (dirs, name?, project?): put folders into a hand-made project shown under one header. With `project` (its id or name) they join that project; otherwise a new project holding `dirs` (at least two) is made, named `name` (default: the first folder's name). A folder leaves any project it was in.",
-	"ungroup (dirs): take folders out of their project (a hand-made project left with fewer than two folders goes away; a folder of a git repository stands on its own). rejoin (dirs): return folders to their git repository's automatic project. dissolve (project): undo a hand-made project.",
-	"rename (project | dir, name): name a hand-made project (id or name), a git project (`project` = its repository root path) or a folder (`dir`); a blank name for a git project or folder goes back to the default label.",
-	"set_workdir (project, path?): the folder a hand-made project's new chat / terminal starts in; omit `path` to clear. pin / unpin (dirs): keep a folder listed even with nothing open in it. order (dirs): list these folders first, in this order.",
-	SIDEBAR_POLICY,
+	"Sidebar changes appear immediately on all clients. Paths: absolute, ~ or relative to cwd.",
+	"show: manual projects (name, id, folders, workdir), git project names, pins, folder labels and order.",
+	"group: move dirs from any previous projects into project (id/name) or create one (2+ dirs; name defaults to first folder).",
+	"ungroup: separate dirs, including from git grouping. Manual projects dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
+	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
+	"set_workdir: starting path for a manual project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
+	TAB_PIN_HINT, SIDEBAR_POLICY,
 ].join("\n");
 
 export const sidebarTool: ToolDef = {
@@ -107,6 +108,7 @@ export const sidebarTool: ToolDef = {
 			description: DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
+				session: Type.Optional(Type.String({ minLength: 1, maxLength: 61, description: "show_tab, pin_tab, unpin_tab: local session handle" })),
 				dirs: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 100, description: "group, ungroup, rejoin, pin, unpin, order: folders" })),
 				dir: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "rename: the folder to name" })),
 				project: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "group, dissolve, rename, set_workdir: a hand-made project's id or name (rename also takes a git repository root path)" })),
@@ -114,10 +116,15 @@ export const sidebarTool: ToolDef = {
 				path: Type.Optional(Type.String({ maxLength: 4096, description: "set_workdir: the folder; omit to clear" })),
 			}),
 			executionMode: "sequential",
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				const ops = ctx?.sidebar;
 				if (!ops) throw new Error("the sidebar cannot be changed from this session");
 				const a: Action = p.action;
+				if (a === "show_tab" || a === "pin_tab" || a === "unpin_tab") {
+					if (!ops.tab || !p.session || Object.keys(p).some(k => k !== "action" && k !== "session")) throw new Error(`sidebar ${a} needs only a local session handle`);
+					return text(await ops.tab(p.session, a === "show_tab" ? undefined : a === "pin_tab", signal), { action: a });
+				}
+				if (p.session !== undefined) throw new Error("use show_tab, pin_tab or unpin_tab for a session");
 				const here = ctx?.getCwd?.() ?? cwd;
 				const dir = (raw: string, mustExist: boolean) => {
 					const d = normDir(here, raw);

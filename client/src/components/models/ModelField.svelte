@@ -34,7 +34,7 @@
 		unsetLabel,
 		disabled = false,
 		placeholder,
-		shownName, nextTurn = false, nextConnection = false,
+		shownName, nextTurn = false, nextConnection = false, retrying = false,
 		label,
 		variant = "field",
 		open = $bindable(false),
@@ -61,7 +61,7 @@
 		unsetLabel?: string;
 		disabled?: boolean;
 		placeholder?: string;
-		shownName?: string; nextTurn?: boolean; nextConnection?: boolean;
+		shownName?: string; nextTurn?: boolean; nextConnection?: boolean; retrying?: boolean;
 		/** the dialog's title, and the button's accessible name in a form */
 		label: string;
 		variant?: "field" | "inline";
@@ -69,7 +69,7 @@
 		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => void;
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
-		onmanage?: () => void;
+		onmanage?: (provider?: string) => void;
 		/**
 		 * inline: change only the strength or the speed of the current model. Given, a click on that tag opens just its short
 		 * menu under the tag instead of the whole picker (the model stays as it is, so nothing else needs choosing).
@@ -141,7 +141,7 @@
 
 {#if open}
 	<ModelPickerModal
-		{nextTurn} {nextConnection}
+		{nextTurn} {nextConnection} {retrying}
 		concreteOnly={variant === "inline"}
 		closeShortcut={variant === "inline" ? "modelPicker" : undefined}
 		{models}

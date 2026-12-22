@@ -194,10 +194,17 @@
 		width: 20px;
 		height: 20px;
 	}
-	/* In paired cards, stack both budget rows alike even if the shorter amount would fit beside its reset. */
-	@container (max-width: 360px) {
+	/* Keep the meter centred on the reset line, not between the reset and the spend. */
+	@container (260px <= width <= 360px) {
+		.wide .row-wrap:has(.reset + .amount) .row {
+			align-self: start;
+			min-height: 24px;
+		}
 		.wide .sub {
 			display: grid;
+		}
+		.wide .sub:has(.reset + .amount) {
+			padding-top: 4px;
 		}
 	}
 	/* Below 260px the popover can no longer fit both monthly budgets inline. Give details the full row. */

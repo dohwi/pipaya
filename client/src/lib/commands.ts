@@ -1,7 +1,10 @@
 import { nonCacheTokens } from "@shared/token-budget";
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
-import { modelArgument } from "./model-name";
+import { modelArgument, modelDisplayName, providerDisplayName } from "./model-name";
+import { ACTIVITY_LABEL, activityOf } from "./activity";
+import { workDir } from "./nav";
+import type { PaletteItem, PaletteSpec } from "./store-model";
 import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
@@ -68,38 +71,105 @@ function sessionRows(list: Session[], opts: { current?: string; showClosed?: boo
 	}));
 }
 
-export async function resume() {
-	const list = await app.listClosed();
+export function resume() {
+	if (app.serverId) app.openSessions(app.serverId);
+}
+
+function chatPaletteItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
+	const link = app.links[server];
+	const serverName = link ? app.serverLabel(link.server) : "";
+	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
+	const folder = workDir(s);
+	const project = app.projectNameOfFolder(server, folder);
+	const statusOf = () => {
+		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
+		return link ? activityOf(link.data, s.id) : "idle";
+	};
+	return {
+		id: `${server}:${s.id}`,
+		title: sessionTitle(s.title),
+		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
+		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+		when,
+		get status() { return statusOf(); },
+		get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
+		current: s.id === app.activeId && server === app.serverId,
+		get dim() { return statusOf() === "closed"; },
+	};
+}
+
+/** Show cached chats immediately, then fill in history from each server without stealing focus. */
+export function findChat() {
+	const links = Object.values(app.links);
+	const ids = new Map<string, { server: string; session: Session }>();
+	const rows = () => [...ids.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+		.map(({ server, session }) => chatPaletteItem(server, session));
+	const put = (server: string, sessions: Session[]) => {
+		for (const session of sessions) ids.set(`${server}:${session.id}`, { server, session });
+	};
+	for (const link of links) put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	const onpick: PaletteSpec["onpick"] = (item) => {
+		const target = ids.get(item.id);
+		if (target) void app.openAnyOn(target.server, target.session.id, target.session.closed);
+	};
+	let pending = links.length;
+	let incomplete = false;
+	const update = () => {
+		app.palette = {
+			closeShortcut: "findChat",
+			title: t("대화 찾기"),
+			empty: msg("대화가 없습니다"),
+			items: rows(),
+			onpick,
+			loading: pending > 0,
+			incomplete,
+		};
+	};
+	update();
+	for (const link of links) void link.api.allSessions().then((sessions) => {
+		if (app.palette?.onpick !== onpick || app.links[link.id] !== link) return;
+		put(link.id, sessions);
+		// Prefer live open/closed membership when events race the pagination.
+		put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	}).catch(() => { incomplete = true; }).finally(() => {
+		pending--;
+		if (app.palette?.onpick === onpick) update();
+	});
+}
+
+/** A live dashboard of active chats; the palette groups rows by their current state. */
+export function showWorkStatus() {
+	const targets = new Map<string, { server: string; session: Session }>(Object.values(app.links).flatMap((link) => link.data.sessions.map((session) =>
+		[`${link.id}:${session.id}`, { server: link.id, session }] as const)));
 	app.palette = {
-		title: t("닫은 대화 다시 열기"),
-		empty: msg("닫은 대화가 없습니다"),
-		items: sessionRows(list),
-		onpick: (it) => void app.resume(it.id),
-		ondelete: async (it) => {
-			const ok = await app.remove(it.id);
-			if (ok) {
-				app.toast(t("대화를 영구 삭제했습니다"));
-				if (app.palette) {
-					app.palette = {
-						...app.palette,
-						items: app.palette.items.filter((x) => x.id !== it.id),
-					};
-				}
-			}
+		closeShortcut: "workStatus",
+		title: t("작업 현황"),
+		empty: msg("열린 대화가 없습니다"),
+		items: [...targets.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+			.map(({ server, session }) => chatPaletteItem(server, session)),
+		onpick: (item) => {
+			const target = targets.get(item.id);
+			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
 		},
 	};
 }
 
-/** Every conversation, open and closed, newest first: type to filter by title or folder, pick to open it. */
-export async function findChat() {
-	const all = await app.listAll();
-	all.sort((a, b) => b.updatedAt - a.updatedAt);
+/** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
+export function showRecentChats() {
+	const targets = new Map<string, { server: string; session: Session; at: number }>(app.recentChats.flatMap(({ server, id, at }) => {
+		const session = app.links[server]?.sessionById.get(id);
+		return session && !(id === app.activeId && server === app.serverId)
+			? [[`${server}:${id}`, { server, session, at }] as const] : [];
+	}));
 	app.palette = {
-		closeShortcut: "findChat",
-		title: t("대화 찾기"),
-		empty: msg("대화가 없습니다"),
-		items: sessionRows(all, { current: app.activeId ?? undefined, showClosed: true }),
-		onpick: (it) => void app.openAny(it.id),
+		closeShortcut: "recentChats",
+		title: t("최근 사용 대화"),
+		empty: msg("최근에 본 다른 대화가 없습니다"),
+		items: [...targets.values()].map(({ server, session, at }) => chatPaletteItem(server, session, at)),
+		onpick: (item) => {
+			const target = targets.get(item.id);
+			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
+		},
 	};
 }
 

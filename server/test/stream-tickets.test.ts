@@ -96,6 +96,11 @@ describe("stream tickets over HTTP", () => {
 		expect(typeof r.json.ticket).toBe("string");
 		expect(r.json.expiresAt).toBeGreaterThan(Date.now());
 	});
+	test("automated requests cannot mint interactive stream tickets", async () => {
+		const r = await app.server.inject({ method: "POST", url: "/stream-tickets", headers: { authorization: `Bearer ${TOKEN}`, "x-pipaya-automated": "1" } });
+		expect(r.statusCode).toBe(403);
+		expect(r.json()).not.toHaveProperty("ticket");
+	});
 	test("a ticket opens the event stream once", async () => {
 		const ticket = await ticketFor(TOKEN);
 		expect(await open(`ticket=${ticket}`)).toBe(200);

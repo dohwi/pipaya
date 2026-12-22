@@ -46,6 +46,25 @@ export const queuedShown = (text: string): string => text.replace(/<pipaya-([a-z
  */
 export function applyQueueEvent(items: QueuedItem[], type: string, d: Record<string, unknown>): QueuedItem[] {
 	switch (type) {
+		case "queue_changed": {
+			const index = (text: unknown) => items.findIndex(q => !q.deferred && q.mode === d.mode && q.text === text);
+			const i = index(d.text);
+			if (i < 0) return items;
+			const next = items.slice();
+			if (d.target === "steer" || d.target === "follow_up") {
+				next.splice(i, 1);
+				next.push({ ...items[i]!, mode: d.target });
+				return next;
+			}
+			if (typeof d.replacement === "string") next[i] = { ...items[i]!, text: d.replacement };
+			else {
+				const j = index(d.swap);
+				if (j < 0) return items;
+				next[i] = items[j]!;
+				next[j] = items[i]!;
+			}
+			return next;
+		}
 		case "message_queued":
 			return [...items, { mode: d.mode === "steer" ? "steer" : "follow_up", text: String(d.text ?? ""), ...(d.deferred ? { deferred: true } : {}) }];
 		case "message_dequeued": {

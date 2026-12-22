@@ -193,7 +193,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		const md = [
 			"(/prompt:daily-check)와 #client/src/lib/markdown.ts:42-50 그리고 [markdown.ts](client/src/lib/markdown.ts#L10-L20) 확인.",
 			"",
-			"수정한 파일은 `client/src/lib/files.ts:15`이며 `claude-sonnet-5.5`, `MessageList`, `console.log`, `feat/scroll`, `/etc/passwd`는 코드로 남습니다.",
+			"수정한 파일은 `client/src/lib/files.ts:15`이며 `RGB-Light/`, `claude-sonnet-5.5`, `MessageList`, `console.log`, `feat/scroll`, `/etc/passwd`는 코드로 남습니다.",
 			"",
 			"```",
 			"client/src/lib/files.ts:15",
@@ -216,6 +216,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		expect(btnFiles.map((b) => [b.dataset.file, b.dataset.line, b.dataset.endLine])).toEqual([
 			["client/src/lib/markdown.ts", "42", "50"],
 			["client/src/lib/files.ts", "15", undefined],
+			["RGB-Light/", undefined, undefined],
 		]);
 		// Non-file inline code & fenced code blocks stay untouched
 		const codes = [...host.querySelectorAll("p code")].map((c) => c.textContent);

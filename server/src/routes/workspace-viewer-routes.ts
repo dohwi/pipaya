@@ -315,11 +315,11 @@ function mapStatus(x: string, y: string): WorkspaceChange["status"] {
 	return "M";
 }
 
-function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry[]; truncated: boolean } {
+function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry[]; truncated: boolean } | null {
 	const absDir = safeInsideRoot(root, relDir);
-	if (!absDir || !existsSync(absDir)) return { entries: [], truncated: false };
+	if (!absDir || !existsSync(absDir)) return null;
 	const st = lstatSync(absDir);
-	if (!st.isDirectory()) return { entries: [], truncated: false };
+	if (!st.isDirectory()) return null;
 	const prefix = relDir.replace(/^\/+|\/+$/g, "");
 	const dirents = readdirSync(absDir, { withFileTypes: true });
 	const entries: WorkspaceEntry[] = [];
@@ -532,8 +532,9 @@ export function registerWorkspaceViewerRoutes(
 			isRepo: git.isRepo,
 			branch: git.branch,
 			head: git.head,
-			entries: listing.entries,
-			truncated: listing.truncated,
+			dirExists: listing !== null,
+			entries: listing?.entries ?? [],
+			truncated: listing?.truncated ?? false,
 			changes: git.changes,
 		};
 	});

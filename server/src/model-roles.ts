@@ -29,14 +29,30 @@ export class ModelRoles {
 
 	/** Replaces the table. Every entry must name a model that exists now, so a typo fails here and not mid-run. */
 	set(roles: RoleTable): RoleTable {
+		for (const [name, selection] of Object.entries(roles)) this.validate(name, selection);
+		return this.save(roles);
+	}
+
+	/** An unrelated slot may point to a model that has since disappeared or been hidden. */
+	setOne(name: string, selection: RoleTable[string] | null): RoleTable {
+		this.validate(name, selection);
+		const roles = this.list();
+		if (selection) roles[name] = selection;
+		else delete roles[name];
+		return this.save(roles);
+	}
+
+	private validate(name: string, selection: RoleTable[string] | null) {
+		if (!ROLE_NAME.test(name)) throw badRequest(`invalid role name "${name}": use ${ROLE_NAME.source}`);
+		if (!selection) return;
+		const { provider, model } = selection;
+		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`role "${name}": model ${provider}/${model} is hidden from new selections`);
+		if (!this.registry.models.getModel(provider, model)) throw badRequest(`role "${name}": unknown model ${provider}/${model}`);
+	}
+
+	private save(roles: RoleTable): RoleTable {
 		const names = Object.keys(roles);
 		if (names.length > MAX_ROLES) throw badRequest(`at most ${MAX_ROLES} roles`);
-		for (const name of names) {
-			if (!ROLE_NAME.test(name)) throw badRequest(`invalid role name "${name}": use ${ROLE_NAME.source}`);
-			const { provider, model } = roles[name]!;
-			if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`role "${name}": model ${provider}/${model} is hidden from new selections`);
-			if (!this.registry.models.getModel(provider, model)) throw badRequest(`role "${name}": unknown model ${provider}/${model}`);
-		}
 		if (names.length === 0) this.db.query("DELETE FROM settings WHERE key = 'model_roles'").run();
 		else this.db.query("INSERT INTO settings (key, data) VALUES ('model_roles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(roles) });
 		return this.list();

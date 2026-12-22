@@ -1,3 +1,4 @@
+import { conflict } from "./errors.ts";
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
@@ -33,6 +34,11 @@ export const RetentionInfo = Type.Object({
 	lastDeleted: Type.Integer({ description: "Sessions the last clean-up deleted" }),
 	due: Type.Integer({ description: "Sessions the policy would delete now (0 while off)" }),
 });
+export const RetentionPreview = Type.Object({
+	settings: RetentionSettingsSchema,
+	items: Type.Array(Type.Object({ id: Type.String(), title: Type.String(), closed: Type.Boolean(), updatedAt: Type.Integer() })),
+});
+export const RetentionReview = Type.Object({ settings: RetentionSettingsSchema, ids: Type.Array(Type.String({ maxLength: 128 })) });
 export const RetentionRunResult = Type.Object({ deleted: Type.Integer() });
 
 const KEY = "retention";
@@ -87,12 +93,25 @@ export class Retention {
 		return out.reverse();
 	}
 
+	preview(now = Date.now()) {
+		const settings = this.get();
+		const items = this.candidates(now, settings).map(id => {
+			const { title, closed, updatedAt } = this.store.get(id)!;
+			return { id, title, closed, updatedAt };
+		});
+		return { settings, items };
+	}
+
 	/** Deletes what the policy matches now. Returns how many went (0 while off). */
-	run(now = Date.now()): number {
+	run(now = Date.now(), review?: Static<typeof RetentionReview>): number {
 		const p = this.get();
+		const ids = this.candidates(now, p);
+		// Compare and delete synchronously from the same snapshot; never substitute newly eligible sessions.
+		if (review && (p.enabled !== review.settings.enabled || p.days !== review.settings.days || p.onlyClosed !== review.settings.onlyClosed ||
+			ids.length !== review.ids.length || ids.some((id, i) => id !== review.ids[i]))) throw conflict("retention targets changed");
 		if (!p.enabled) return 0;
 		let deleted = 0;
-		for (const id of this.candidates(now, p)) {
+		for (const id of ids) {
 			if (this.busy(id) || !this.store.get(id)) continue;
 			try { this.remove(id); deleted++; } catch (e) { this.log(`retention: could not delete ${id}: ${String(e)}`); }
 		}

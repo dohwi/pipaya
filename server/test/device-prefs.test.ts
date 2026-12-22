@@ -220,6 +220,24 @@ describe("routes", () => {
 		const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: join(dir, "ws"), logLevel: "silent" };
 		app = await buildApp(cfg, { strictResponses: true });
 	});
+	test("server settings are scoped, validated, live and independent of open devices", async () => {
+		const tool = (await import("../src/server-settings-tool.ts")).serverSettingsTool.create("/", [], { serverSettings: app.sessions.serverSettings });
+		const run = async (section: string, values?: object) => JSON.parse(((await tool.execute("t", { action: values ? "set" : "show", section, ...(values ? { values } : {}) })).content[0] as { text: string }).text);
+		const events: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "configuration_updated") events.push(e.data); });
+		try {
+			const cur = await run("compaction");
+			expect(cur.prompt).toBeUndefined();
+			expect(await run("compaction", { auto: !cur.auto })).toEqual({ ...cur, auto: !cur.auto });
+			expect((await api("GET", "/compaction")).json.settings.auto).toBe(!cur.auto);
+			expect(events).toContainEqual({ scope: "compaction" });
+			await run("compaction", { auto: cur.auto });
+			for (const section of ["cli", "defaults", "endpoint", "system", "fallback", "image", "roles", "workdir", "tools"]) expect(await run(section)).toBeDefined();
+			for (const section of ["system", "compaction", "tools", "guard", "cli", "defaults"]) await expect(run(section, { disabled: true })).rejects.toThrow();
+			await expect(run("compaction", { thresholdPercent: 3 })).rejects.toThrow();
+			expect(await run("compaction")).toEqual(cur);
+		} finally { off(); }
+	});
 	afterAll(async () => {
 		await app.close();
 		rmSync(dir, { recursive: true, force: true });
@@ -242,6 +260,32 @@ describe("routes", () => {
 		expect(done.status).toBe(200);
 		expect(done.json.result.applied).toEqual(["theme"]);
 		off();
+	});
+
+	test("a changed report is announced once, and a quiet change says so to the device", async () => {
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe((e) => { if (e.type === "device_prefs_reported") seen.push(e.data); });
+		await api("PUT", "/device-prefs/d3", report());
+		await api("PUT", "/device-prefs/d3", report());
+		expect(seen).toEqual([{ deviceId: "d3" }]);
+		await api("PUT", "/device-prefs/d3", report({ values: { theme: "dark" } }));
+		expect(seen).toHaveLength(2);
+		off();
+		expect((await api("POST", "/device-prefs/d3/changes", { values: { cliRunningEnter: "queue" }, quiet: true })).status).toBe(200);
+		expect((await api("GET", "/device-prefs/d3/changes")).json.pending[0]).toMatchObject({ quiet: true, values: { cliRunningEnter: "queue" } });
+	});
+
+	test("reports alone queue nothing; quiet requests defer to existing changes and expire on timeout", async () => {
+		const path = "/device-prefs/d4";
+		await api("PUT", path, report());
+		await api("PUT", "/device-prefs/d5", report({ values: { theme: "light" } }));
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([]);
+		const body = { values: { theme: "dark" }, quiet: true };
+		expect((await api("POST", `${path}/changes?wait=1`, body)).json.result).toBeNull();
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([]);
+		const first = (await api("POST", `${path}/changes`, { values: { volume: 20 } })).json.change;
+		expect((await api("POST", `${path}/changes`, body)).status).toBe(409);
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([first]);
 	});
 
 	test("the tool is in a new session's tool list", async () => {

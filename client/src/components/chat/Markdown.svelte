@@ -105,6 +105,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from "svelte";
 	import { getLang, t } from "../../lib/i18n";
+	import { settingsLink } from "../../lib/settings-link";
 	import { app } from "../../lib/store.svelte";
 	import { awaitsHighlight, isSafeExternalUrl, renderMarkdown, renderStreamingParts } from "../../lib/markdown";
 	import { onHighlightReady } from "../../lib/code-highlight";
@@ -187,7 +188,7 @@
 		const selfServerId = paneServer;
 		const labels = {
 			openSession: (name: string) => (mentionMode === "open" ? t("{name} 대화 열기", { name }) : t("{name} 대화 미리 보기", { name })),
-			openClosedSession: (name: string) => t("{name} 닫힌 대화 보기", { name }),
+			openClosedSession: (name: string) => t("{name} 닫은 대화 보기", { name }),
 			openGroup: (name: string) => t("{name} 그룹 열기", { name }),
 			selfSession: t("현재 대화"),
 			openSkill: (name: string) => t("스킬 {name} 보기", { name }),
@@ -659,6 +660,13 @@
 				return;
 			}
 		}
+		const link = el.closest<HTMLAnchorElement>("a[data-settings]");
+		if (link) {
+			e.preventDefault();
+			const tab = settingsLink(link.dataset.settings ?? "");
+			if (tab) app.openSettings(tab, paneServer);
+			return;
+		}
 		const file = el.closest<HTMLElement>(mentions ? "a[data-file], .wd-file[role=button][data-file]" : "a[data-file]");
 		if (file) {
 			e.preventDefault();
@@ -961,6 +969,9 @@
 		opacity: 0.7;
 		-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 3h7l5 5v13H7zM14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
 		mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7 3h7l5 5v13H7zM14 3v5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+	}
+	.md :global(:is(a, span).wd-file[data-file$="/"]::before) {
+		mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linejoin='round'%3E%3Cpath d='M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
 	}
 	.md :global(:is(a, span).wd-file .wd-dir) {
 		opacity: 0.68;

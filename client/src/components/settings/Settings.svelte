@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { tick, untrack } from "svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
 	import { ACTIONS, formatCombo } from "../../lib/keys";
+	import Notice from "../ui/Notice.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import GeneralPane from "./GeneralPane.svelte";
 	import SearchHits from "./SearchHits.svelte";
@@ -15,6 +16,8 @@
 	import AgentProfilesPane from "./AgentProfilesPane.svelte";
 	import TemplatesPane from "./TemplatesPane.svelte";
 	import Extensions from "../extensions/Extensions.svelte";
+	import type { BackupImport } from "./backup-format";
+	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import Backup from "../server/Backup.svelte";
 	import ServerForm from "../server/ServerForm.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -27,9 +30,9 @@
 	import { app } from "../../lib/store.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
-	import { SETTINGS_TABS, isModelsSub, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
+	import { DEVICE_SECTIONS, deviceSection, SETTINGS_TABS, isModelsSub, offlineTab, nextSearchHit, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type DeviceSection, type Hit, type ModelsSub, type SettingsTabId } from "../../lib/settings-search";
 	import PiSdkPane from "../models/PiSdkPane.svelte";
-	import { t, tc } from "../../lib/i18n";
+	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart } from "../../lib/settings-phone";
@@ -40,6 +43,7 @@
 	// svelte-ignore state_referenced_locally
 	const initial = resolveSettingsTab(app.settingsTab);
 	let tab = $state<string>(initial.tab);
+	let generalSub = $state<DeviceSection>(deviceSection(initial.tab === "general" ? initial.sub : undefined));
 	/** Sub-tabs inside grouped sections ("info": info|devices, "tools": tools|guard, "sessions": sessions|templates|voice). */
 	let infoSub = $state<"info" | "devices">(initial.tab === "info" && initial.sub === "devices" ? "devices" : "info");
 	let toolsSub = $state<"tools" | "guard">(initial.tab === "tools" && initial.sub === "guard" ? "guard" : "tools");
@@ -64,7 +68,7 @@
 	$effect(() => subscribeSettingsDeviceCaps((next) => { device = next; }));
 	const touch = $derived(isTouchOnlyDevice(device));
 
-	/** The nav lists the common sections (`server: false`, same for every server) first, then the chosen server's own. */
+	/** The nav separates device settings, the chosen server’s sections, and backup. */
 	const tabs = SETTINGS_TABS;
 	type TabId = SettingsTabId;
 	/** The extension open in the "확장" panes; the sidebar lists them under their section. */
@@ -98,7 +102,10 @@
 		return dropFocus;
 	});
 	function go(next: TabId) {
-		if (next !== tab) dropFocus();
+		if (next !== tab) {
+			dropFocus();
+			imported = null;
+		}
 		extId = null;
 		if (next === tab) return;
 		dir = tabs.findIndex((x) => x.id === next) > tabs.findIndex((x) => x.id === tab) ? 1 : -1;
@@ -113,7 +120,10 @@
 	// svelte-ignore state_referenced_locally
 	let sid = $state<string | null>(app.settingsServer && app.settingsServer !== "new" ? app.settingsServer : app.serverId);
 	function showServer(id: string) {
-		if (id !== sid) dropFocus();
+		if (id !== sid) {
+			dropFocus();
+			previousSearch = null;
+		}
 		sid = id; // the section stays: a common one keeps showing, a server one now shows for this server
 	}
 	/** Update state is only known for the open server: a newer server build, or server and app out of step. */
@@ -168,6 +178,10 @@
 			} else {
 				focusAgent = null;
 			}
+			if (want.tab === "general") generalSub = deviceSection(want.sub);
+			if (want.tab === "info") infoSub = want.sub === "devices" ? "devices" : "info";
+			if (want.tab === "tools") toolsSub = want.sub === "guard" ? "guard" : "tools";
+			if (want.tab === "sessions") sessionsSub = want.sub === "templates" || want.sub === "voice" ? want.sub : "sessions";
 			go(want.tab);
 			step = "detail";
 		});
@@ -189,6 +203,47 @@
 
 	/* ---------- search: settings sections and shortcuts in one list ---------- */
 	let query = $state("");
+	let backupSub = $state<"backup" | "transfer">("backup");
+	let imported = $state.raw<BackupImport | null>(null);
+	function openBackup(result: BackupImport | null) {
+		if (tab !== "backup") return;
+		imported = result;
+		if (result) backupSub = result.kind;
+	}
+	function pickBackup(v: "backup" | "transfer") {
+		imported = null;
+		backupSub = v;
+	}
+	let previousSearch = $state<{ query: string; key: string } | null>(null);
+	let searchBar = $state<HTMLElement>();
+	const resultsId = $props.id();
+	let selection = $state<{ query: string; key: string } | null>(null);
+	const hitId = (h: Hit) => `${resultsId}-${encodeURIComponent(h.key)}`;
+	function searchKeys(e: KeyboardEvent) {
+		if (!active || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		if (e.key === "Enter") {
+			e.preventDefault();
+			pick(active);
+		} else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+			e.preventDefault();
+			const next = nextSearchHit(hits, active.key, e.key === "ArrowDown" ? 1 : -1);
+			if (!next) return;
+			selection = { query, key: next.key };
+			document.getElementById(hitId(next))?.scrollIntoView({ block: "nearest" });
+		}
+	}
+	async function returnToSearch() {
+		const prev = previousSearch;
+		if (!prev) return;
+		searchJump = null;
+		step = "list";
+		query = prev.query;
+		selection = prev;
+		previousSearch = null;
+		await tick();
+		searchBar?.querySelector("input")?.focus();
+		if (active) document.getElementById(hitId(active))?.scrollIntoView({ block: "nearest" });
+	}
 	/** Filter handed to the shortcut list when a shortcut result is opened. */
 	let keyFilter = $state("");
 	const words = $derived(queryWords(query));
@@ -204,14 +259,21 @@
 			}),
 		}),
 	);
-	function pick(h: Hit) {
+	const active = $derived((selection?.query === query && hits.find(h => h.key === selection?.key)) || hits[0]);
+	async function pick(h: Hit) {
+		previousSearch = { query, key: h.key };
 		if (h.target.keyFilter !== undefined) keyFilter = h.target.keyFilter;
-		if (h.target.tab === "info") {
+		if (h.target.tab === "general") {
+			generalSub = deviceSection(h.target.sub);
+		} else if (h.target.tab === "backup") {
+			pickBackup(h.target.sub === "transfer" ? "transfer" : "backup");
+		} else if (h.target.tab === "info") {
 			infoSub = h.target.sub === "devices" ? "devices" : "info";
 		} else if (h.target.tab === "tools") {
 			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
 		} else if (h.target.tab === "models") {
 			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "defaults";
+			focusAgent = null;
 		} else if (h.target.tab === "sessions") {
 			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
 		}
@@ -221,10 +283,13 @@
 		// a tool lands on its switch; any other setting (not a section or a shortcut) on the row or group its label names
 		const focus: SettingsFocus | null = h.target.tool ? { kind: "tool", name: h.target.tool } : h.key.startsWith("item:") ? { kind: "label", text: h.title } : null;
 		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
+		await tick();
+		layout?.querySelector<HTMLButtonElement>("[data-return-search]")?.focus({ preventScroll: true });
 	}
 
 	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
 	function openVoiceDevice() {
+		generalSub = "input";
 		go("general");
 		searchJump = { focus: { kind: "label", text: t("녹음 중 미디어 소리 줄이기") }, tab: "general", serverId: server?.id ?? null };
 	}
@@ -261,6 +326,7 @@
 	});
 	/** Phone: a section page is a step too: back (arrow, hardware or browser) leaves an open extension, then the section, then the window. */
 	function back() {
+		if (previousSearch && !extId) { void returnToSearch(); return; }
 		const next = phoneBack({ step, extId });
 		step = next.step;
 		extId = next.extId;
@@ -305,28 +371,31 @@
 		{/if}
 	</div>
 
-	<div class="searchbar">
-		<SearchField label={t("설정·단축키 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && hits[0]) pick(hits[0]); }} />
+	<div class="searchbar" bind:this={searchBar}>
+		<SearchField label={t("설정·단축키 검색")} bind:value={query} role="combobox" aria-autocomplete="list"
+			aria-expanded={!!words.length} aria-controls={words.length ? resultsId : undefined}
+			aria-activedescendant={active ? hitId(active) : undefined} onkeydown={searchKeys} />
 	</div>
 
 	{/if}
 
-	<div class="layout" class:phone={viewport.phone} bind:this={layout}>
-		{#if !detailPhone && !(listing && words.length)}
-		<SettingsNav bind:tab bind:extId bind:dir bind:installFor serverName={server ? app.serverLabel(server) : ""} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => (step = "detail")} />
+	<div class="layout" class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
+		{#if !detailPhone && !words.length}
+		<SettingsNav bind:tab bind:extId bind:dir bind:installFor serverName={server ? app.serverLabel(server) : ""} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
 		{/if}
 
 		{#if !listing || words.length}
 		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
-					<SearchHits {hits} onpick={pick} />
+					<SearchHits {hits} {resultsId} {hitId} activeKey={active?.key} onpick={pick} />
 				</div>
 			{:else}
 			<!-- Switching server on the same section must not replay the pane fade (it blanked the content for a moment = flicker);
 			     ServerForm is keyed by server id below and swaps in place. Only the extensions list reads the server from a prop. -->
 			{#key tab + (tab === "srvext" ? (server?.id ?? "") : "")}
 			<div class="pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
+			{#if previousSearch}<div><Button variant="ghost" size="sm" data-return-search onclick={returnToSearch}><Icon name="chevron-left" /> {t("검색 결과로 돌아가기")}</Button></div>{/if}
 			<div class="phead">
 				<h3>{t(current.label)}</h3>
 				{#if current.sub}<p>{t(current.sub)}</p>{/if}
@@ -334,13 +403,22 @@
 			{#if tab === "srvext"}
 				<Extensions serverId={server?.id ?? null} bind:selected={extId} bind:marketFor bind:installFor />
 			{:else if tab === "backup"}
-				<Backup />
+				<div class="subtabs">
+					<Segmented tabs variant="underline" label={t("백업 형식")} value={backupSub} onchange={pickBackup}
+						options={[{ id: "backup" as const, label: t("항목별 백업") }, { id: "transfer" as const, label: t("기기 설정 이전") }]} />
+				</div>
+				{#if backupSub === "transfer"}<section class="set-group"><SettingsTransfer {imported} onimport={openBackup} /></section>
+				{:else}<Backup {imported} onimport={openBackup} />{/if}
 			{:else if tab === "schedules" && server}
 				{#key server.id}<SchedulesPane serverId={server.id} />{/key}
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<GeneralPane {device} />
+				<div class="subtabs">
+					<Segmented tabs variant="underline" label={t("기기 설정 구역")} value={generalSub} onchange={(v) => (generalSub = v)}
+						options={DEVICE_SECTIONS.map(x => ({ id: x.id, label: t(x.label) }))} />
+				</div>
+				<GeneralPane {device} section={generalSub} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
 					<div class="subtabs">
@@ -403,7 +481,7 @@
 						label={t("모델 세부 구역")}
 						value={modelSubShown}
 						onchange={pickModelTop}
-						options={[{ id: "defaults" as const, label: tc("tab", "일반") }, { id: "api" as const, label: "API" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "pisdk" as const, label: "PI SDK" }]}
+						options={[{ id: "defaults" as const, label: t("기본 모델") }, { id: "api" as const, label: "API" }, ...(cliKnown && !cliTabs.length ? [] : [{ id: "acp" as const, label: "CLI" }]), { id: "pisdk" as const, label: "PI SDK" }]}
 					>
 						{#snippet option({ id, label })}
 							{@const broken = id === "acp" ? cliFaultTotal : id === "defaults" && server ? app.problemsOf(server.id).length : 0}
@@ -411,6 +489,9 @@
 						{/snippet}
 					</Segmented>
 				</div>
+				{#if modelSubShown === "api" && (modelsSub === "acp" || modelsSub.startsWith("acp:"))}
+					<Notice tone="warn">{t("이 서버에는 사용할 수 있는 CLI가 없어 API 연결을 표시합니다.")}</Notice>
+				{/if}
 				{#if modelSubShown === "acp"}
 					{#key server.id}<AgentProfilesPane serverId={server.id} {focusAgent} />{/key}
 				{:else if modelSubShown === "pisdk"}
@@ -541,5 +622,9 @@
 		.pane {
 			gap: var(--dlg-gap);
 		}
+	}
+	.layout.single {
+		grid-template-columns: minmax(0, 1fr);
+		grid-template-rows: minmax(0, 1fr);
 	}
 </style>

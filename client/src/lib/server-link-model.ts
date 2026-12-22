@@ -81,6 +81,7 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 			delete d.tool[sid];
 			queue(d, sid, e.type, e.data);
 			break;
+		case "queue_changed":
 		case "message_queued":
 		case "message_dequeued":
 			queue(d, sid, e.type, e.data);

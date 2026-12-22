@@ -49,7 +49,7 @@ export const toolIcon = (name: string, args: Record<string, unknown> = {}): Tool
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
 	if (name === "sidebar") return "folder";
-	if (name === "app_settings") return "settings";
+	if (name === "app_settings" || name === "server_settings") return "settings";
 	if (/search|fetch|web|browse/i.test(name)) return "globe";
 	return LOOK.other.icon;
 };
@@ -234,7 +234,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 				const members = Array.isArray(args.members) ? args.members.map(peerHandle).filter(Boolean).join(", ") : "";
 				return clip([action, peerHandle(args.group || args.groupName), members].filter(Boolean).join(" · "), 90);
 			}
-			return clip([action, peerHandle(args.name || args.to), firstLine(str(args.purpose || args.model || args.answer || args.text))].filter(Boolean).join(" · "), 90);
+			return clip([action, peerHandle(args.name || args.to), firstLine(str(args.title || args.cwd || args.purpose || args.model || args.answer || args.text))].filter(Boolean).join(" · "), 90);
 		}
 		case "schedule":
 			return clip([str(args.action), str(args.id), firstLine(str(args.title || args.prompt))].filter(Boolean).join(" · "), 90);
@@ -250,15 +250,16 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "workdir":
 			return clip([str(args.action), str(args.path)].filter(Boolean).join(" · "), 90);
+		case "server_settings":
 		case "app_settings": {
 			const values = args.values && typeof args.values === "object" ? Object.keys(args.values) : [];
 			const keys = args.keybindings && typeof args.keybindings === "object" ? Object.keys(args.keybindings).map((k) => `⌨ ${k}`) : [];
-			return clip([str(args.action), str(args.device), [...values, ...keys].join(", ")].filter(Boolean).join(" · "), 90);
+			return clip([str(args.action), str(args.section), str(args.device), [...values, ...keys].join(", ")].filter(Boolean).join(" · "), 90);
 		}
 		case "sidebar": {
 			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
 			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
-			return clip([str(args.action), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
+			return clip([str(args.action), peerHandle(args.session), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
 		}
 		default:
 			return summarizeGenericArgs(args);

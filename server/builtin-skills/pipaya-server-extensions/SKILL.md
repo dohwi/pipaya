@@ -5,6 +5,8 @@ description: Read when writing, installing, debugging or changing pipaya server 
 
 # Pipaya server extensions
 
+**New extensions:** Offer to create a list icon for new items without one. Ask once for the whole batch, never on routine edits or when the user has already said yes or no. If questions are disabled, finish the task and mention the option briefly in the completion message instead. Only [create and install icons](../pipaya-usage/references/icons.md) on request.
+
 A server extension is a `.ts`/`.js` file (or a folder with `index.ts`, or a `package.json` with `"pipaya": { "extensions": ["./a.ts"] }`) that default-exports `(pi) => { ... }`. It runs **inside the server process with the server's full privileges**: it can read any file the server can, run commands and see every credential. Only install code you trust. That is why `POST /server-extensions/reload` needs the admin token, and why a paired phone can call extension methods but never reload or install anything.
 
 For new marketplace IDs, use lowercase ASCII letters and digits with single hyphens between groups (e.g. `team-tools`, max 80 characters). Use `pipaya.title` for the display label. Keep existing file, folder and package IDs unchanged.

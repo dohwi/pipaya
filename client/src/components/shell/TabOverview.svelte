@@ -7,13 +7,15 @@
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
-	import { manualRoot } from "../../lib/projects";
-	import { projectLabel } from "../../lib/rail-model";
+	import { chatSearchMatches } from "../../lib/chat-search";
+	import { dirLabel } from "../../lib/rail-model";
 	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { gridNext, previewOfItems, previewOfStored, shortPath, type Preview } from "../../lib/tab-overview";
 	import { reflow, rowOut } from "../../lib/motion";
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
 	import { hintOnce } from "../../lib/touch-hints";
+	import SearchField from "../ui/SearchField.svelte";
+	import Select from "../ui/Select.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -34,37 +36,34 @@
 
 	const dir = $derived(app.tabDir);
 	const path = $derived(dir?.path ?? app.workdirAbs);
-	/** as the strip lists them: a whole project's when its name was clicked */
-	const strip = $derived(app.stripDirs);
-	const tabs = $derived(strip.flatMap((d) => d.tabs));
-	/** Cards move within their own folder only (each folder keeps its own order) */
-	const sameDir = (a: string, b: string) => strip.find((d) => d.tabs.some((x) => x.id === a))?.path === strip.find((d) => d.tabs.some((x) => x.id === b))?.path;
+	type Scope = "folder" | "project" | "server";
+	const project = $derived(app.serverId ? app.blocksByServer[app.serverId]?.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path)) : undefined);
+	const projectDirs = $derived(project?.kind === "project" ? project.dirs : null);
+	const projName = $derived(app.serverId ? app.projectNameOfFolder(app.serverId, path) : undefined);
+	let scope = $state<Scope>(untrack(() => projectDirs && app.tabProject?.serverId === app.serverId && project?.kind === "project" && app.tabProject?.root === project.root ? "project" : "folder"));
+	let query = $state("");
+	const activeScope = $derived(scope === "project" && !projectDirs ? "folder" : scope);
+	const scopeOptions = $derived([
+		{ value: "folder" as const, label: t("현재 폴더") },
+		...(projectDirs ? [{ value: "project" as const, label: t("현재 프로젝트") }] : []),
+		{ value: "server" as const, label: t("현재 서버") },
+	]);
+	const strip = $derived(activeScope === "server" ? app.allDirs : activeScope === "project" && projectDirs ? projectDirs : dir ? [dir] : []);
+	const folderByTab = $derived(new Map(strip.flatMap((d) => d.tabs.map((x) => [x.id, d.path] as const))));
+	const tabs = $derived(strip.flatMap((d) => d.tabs.filter((x) => chatSearchMatches(query, titleOf(x), folderName(d.path), d.path,
+		app.serverId ? app.projectNameOfFolder(app.serverId, d.path) : undefined,
+		...(x.kind === "group" ? x.members : x.kind === "session" ? [x.session] : []).flatMap((m) => "shell" in m ? [m.title] : [m.title, m.name && `@${m.name}`, m.purpose, m.model]),
+	))));
+	/** Cards move within their own folder only (each folder keeps its own order). */
+	const sameDir = (a: string, b: string) => folderByTab.get(a) === folderByTab.get(b);
 	const activeTab = $derived(app.activeTab?.tab.id ?? null);
 	const title = t("탭");
-	const projName = $derived.by(() => {
-		const p = app.tabProject;
-		if (!p || p.serverId !== app.serverId) return "";
-		const link = app.links[p.serverId];
-		return projectLabel({
-			root: p.root,
-			dirs: strip,
-			repos: link?.repos ?? {},
-			home: link?.workspace?.home,
-			customName: app.sidebar.projectName(p.serverId, p.root),
-			manualName: app.sidebar.overrides(p.serverId).projects?.find((m) => manualRoot(m.id) === p.root)?.name,
-		}).name;
-	});
-	const sub = $derived(
-		isScheduledDir(path)
-			? t("예약 전용 대화")
-			: app.tabProject?.serverId === app.serverId && strip.length > 1
-				? projName
-					? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
-					: t("프로젝트 · 폴더 {n}개", { n: strip.length })
-				: shortPath(path),
-	);
+	function folderName(path: string) { return isScheduledDir(path) ? t("예약 전용 대화") : dirLabel(path, app.workspace?.home, app.serverId ? app.sidebar.dirName(app.serverId, path) : undefined).name; }
+	const shownServer = $derived(app.servers.find((s) => s.id === app.serverId));
+	const sub = $derived(activeScope === "server" && shownServer ? `${app.serverLabel(shownServer)} · ${t("서버의 모든 탭")}` :
+		activeScope === "project" && projName ? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}` : t("폴더: {name}", { name: folderName(path) }));
 
-	const titleOf = (x: Tab) => (x.kind === "group" ? x.group.name : x.kind === "session" ? sessionTitle(x.session.title) : x.terminal.title);
+	function titleOf(x: Tab) { return x.kind === "group" ? x.group.name : x.kind === "session" ? sessionTitle(x.session.title) : x.terminal.title; }
 	function stateOf(x: Tab): Activity {
 		const states = tabPanes(x)
 			.filter((id) => !!app.session(id))
@@ -114,7 +113,7 @@
 	const pinned = (id: string) => !!app.serverId && app.sidebar.isTabPinned(app.serverId, id);
 	function move(id: string, target: string, after: boolean): boolean {
 		const serverId = app.serverId;
-		if (!serverId || id === target || !ids.includes(id) || !ids.includes(target) || !sameDir(id, target) || pinned(id) !== pinned(target)) return false;
+		if (query.trim() || !serverId || id === target || !ids.includes(id) || !ids.includes(target) || !sameDir(id, target) || pinned(id) !== pinned(target)) return false;
 		const own = strip.find((d) => d.tabs.some((x) => x.id === id))?.tabs.map((x) => x.id) ?? ids;
 		app.sidebar.moveTab(serverId, own, id, target, after);
 		return true;
@@ -126,7 +125,7 @@
 		return !!r && pt.x > r.left + r.width / 2;
 	};
 	const cardTarget = (x: Tab) => ({
-		accepts: (id: string) => ids.includes(id) && sameDir(id, x.id) && pinned(id) === pinned(x.id),
+		accepts: (id: string) => !query.trim() && ids.includes(id) && sameDir(id, x.id) && pinned(id) === pinned(x.id),
 		hover: (pt: Point | null) => {
 			if (!pt) {
 				if (slot?.id === x.id) slot = null;
@@ -205,19 +204,30 @@
 		cards[next]?.focus();
 	}
 	/** The current tab's card takes focus as the overview opens, so arrows work at once and Enter goes back to it. */
+	let focusOnOpen = true;
 	function focusCurrent(node: HTMLElement, on: boolean) {
-		if (on) queueMicrotask(() => node.isConnected && node.focus({ preventScroll: false }));
+		if (on && focusOnOpen) {
+			focusOnOpen = false; queueMicrotask(() => node.isConnected && node.focus({ preventScroll: false }));
+		}
 	}
 </script>
 
 <!-- Esc while a card is in the air puts it back (the dialog takes the key before the drag's own listener could) -->
 <Modal closeShortcut="tabOverview" {onclose} onescape={() => (drag.id ? drag.end(false) : onclose())} {title} {sub} subMono label={t("탭 {n}개 모두 보기", { n: tabs.length })} width="3xl" maxHeight="760px" full {titleExtra} {headerActions}>
 	<div class="body">
+		<div class="filters">
+			<SearchField label={t("탭 검색")} bind:value={query} onkeydown={(e) => {
+				if (e.key === "Enter" && tabs[0]) { e.preventDefault(); open(tabs[0]); }
+				if (e.key === "ArrowDown") grid?.querySelector<HTMLElement>(".card")?.focus();
+			}} />
+			<Select options={scopeOptions} value={activeScope} label={t("탭 범위")} size="sm" onchange={(value) => { scope = value; }} />
+		</div>
 		{#if tabs.length}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 			<ul class="grid" bind:this={grid} role="list" onkeydown={keys}>
 				{#each tabs as x (x.id)}
 					{@const on = x.id === activeTab}
+					{@const folder = folderByTab.get(x.id)}
 					{@const st = stateOf(x)}
 					{@const drafting = x.kind === "session" ? hasDraft(x.id, app.serverId) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id, app.serverId))}
 					{@const p = x.kind === "session" ? previewOf(x.id) : null}
@@ -235,7 +245,7 @@
 							aria-keyshortcuts={x.kind !== "group" ? "Delete Shift+ArrowLeft Shift+ArrowRight" : "Shift+ArrowLeft Shift+ArrowRight"}
 							aria-label="{titleOf(x)}{st !== 'idle' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 							use:focusCurrent={x.id === current}
-							use:dragSource={{ id: x.id }}
+							use:dragSource={{ id: x.id, disabled: !!query.trim() }}
 							onclick={() => open(x)}
 							onfocus={() => (focusId = x.id)}
 						>
@@ -276,6 +286,7 @@
 									{#if st !== "idle"}<span class="state {st}"><StatusDot tone={ACTIVITY_TONE[st]} pulse={st === "working"} size={7} />{ACTIVITY_LABEL[st]}</span>{/if}
 									{#if drafting}<span class="draft"><DraftMark />{t("작성 중")}</span>{/if}
 									<span class="info">
+										{#if activeScope !== "folder" && folder}<span title={folder}>{folderName(folder)}</span> · {/if}
 										{#if x.kind === "group"}{t("대화 {n}개", { n: x.members.length })}
 										{:else if x.kind === "terminal"}{t("터미널")} · <span class="mono">{shortPath(x.terminal.cwd)}</span>
 										{:else}<span title={fullTime(x.session.updatedAt)}>{livePast(x.session.updatedAt, { time: false })}</span>{/if}
@@ -287,7 +298,7 @@
 				{/each}
 			</ul>
 		{:else}
-			<EmptyState tone="plain" as="p">{t("이 폴더에 열린 탭이 없습니다")}</EmptyState>
+			<EmptyState tone="plain" as="p">{query.trim() ? t("일치하는 항목이 없습니다") : activeScope === "folder" ? t("이 폴더에 열린 탭이 없습니다") : t("열린 탭이 없습니다")}</EmptyState>
 		{/if}
 	</div>
 </Modal>
@@ -310,6 +321,12 @@
 		.body {
 			padding-bottom: calc(var(--dlg-body-b) + var(--sab));
 		}
+	}
+	.filters {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin-bottom: 12px;
 	}
 	.n {
 		margin-left: 8px;

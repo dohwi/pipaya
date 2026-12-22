@@ -1,6 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { EventBus } from "../events.ts";
-import { RetentionInfo, RetentionRunResult, RetentionSettingsSchema, type Retention } from "../retention.ts";
+import { RetentionPreview, RetentionReview, RetentionInfo, RetentionRunResult, RetentionSettingsSchema, type Retention } from "../retention.ts";
 import { errors } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -18,6 +18,15 @@ export function registerRetentionRoutes(server: FastifyInstance, retention: Rete
 			bus.publish(null, "configuration_updated", { scope: "retention" });
 			return retention.info();
 		},
+	});
+	app.get("/retention/preview", {
+		schema: { response: { 200: RetentionPreview, ...errors(401) } },
+		handler: async () => retention.preview(),
+	});
+	// A separate endpoint makes old servers fail closed instead of ignoring the reviewed list.
+	app.post("/retention/run-reviewed", {
+		schema: { body: RetentionReview, response: { 200: RetentionRunResult, ...errors(400, 401, 409) } },
+		handler: async (req) => ({ deleted: retention.run(Date.now(), req.body) }),
 	});
 	app.post("/retention/run", {
 		schema: { response: { 200: RetentionRunResult, ...errors(401) } },

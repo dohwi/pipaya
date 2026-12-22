@@ -27,7 +27,8 @@ const Change = Type.Object({
 	values: Type.Optional(Type.Record(Type.String({ maxLength: 40 }), Type.Unknown(), { description: "Preferences to set; terminal and footer may name only the fields to change" })),
 	keybindings: Type.Optional(Type.Record(Type.String({ maxLength: 40 }), Type.Union([Type.String({ maxLength: 80 }), Type.Null()]), { description: "action id -> combo, \"\" to unbind, null for the default" })),
 }, { additionalProperties: false });
-const Pending = Type.Object({ id: Type.String(), deviceId: Type.String(), createdAt: Type.Integer(), by: Type.String(), ...Change.properties });
+const Pending = Type.Object({ id: Type.String(), deviceId: Type.String(), createdAt: Type.Integer(), by: Type.String(), quiet: Type.Optional(Type.Boolean()), ...Change.properties });
+const ChangeBody = Type.Object({ ...Change.properties, quiet: Type.Optional(Type.Boolean({ description: "Apply without the notice on the device" })) }, { additionalProperties: false });
 const Result = Type.Object({
 	id: Type.String(),
 	at: Type.Integer(),
@@ -80,7 +81,7 @@ export function registerDevicePrefsRoutes(
 		schema: { params: Params, body: Report, response: { 200: Type.Object({ pending: Type.Array(Pending) }), ...errors(400, 401, 403) } },
 		handler: async (req) => {
 			const caller = check(req);
-			store.report(req.params.deviceId, req.body, caller);
+			if (store.report(req.params.deviceId, req.body, caller)) bus.publish(null, "device_prefs_reported", { deviceId: req.params.deviceId }, { ephemeral: true });
 			return { pending: store.pendingFor(req.params.deviceId) };
 		},
 	});
@@ -88,15 +89,17 @@ export function registerDevicePrefsRoutes(
 		schema: {
 			params: Params,
 			querystring: Type.Object({ wait: Type.Optional(Type.Integer({ minimum: 0, maximum: 30, description: "Seconds to wait for the device to apply it" })) }),
-			body: Change,
-			response: { 200: Type.Object({ change: Pending, result: Type.Union([Result, Type.Null()]) }), ...errors(400, 401, 403, 404) },
+			body: ChangeBody,
+			response: { 200: Type.Object({ change: Pending, result: Type.Union([Result, Type.Null()]) }), ...errors(400, 401, 403, 404, 409) },
 		},
 		handler: async (req) => {
 			check(req);
-			const change = store.request(req.params.deviceId, req.body, "api");
+			const { quiet, ...wanted } = req.body;
+			const change = store.request(req.params.deviceId, wanted, "api", quiet);
 			bus.publish(null, "device_prefs_requested", { deviceId: change.deviceId, id: change.id }, { ephemeral: true });
 			const wait = req.query.wait ?? 0;
 			const result = wait > 0 ? await store.waitFor(change.id, wait * 1000) : null;
+			if (quiet && wait > 0 && !result) store.cancel(change.id);
 			return { change, result };
 		},
 	});

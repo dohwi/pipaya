@@ -220,7 +220,8 @@
 	const lsView = $derived(!!lsParsed);
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
-	const delegateModel = $derived(name === "subagent" ? str(args.model) : name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
+	const delegateRef = $derived(name === "delegate" ? str(run.details?.model) || str(args.model) : name === "subagent" ? str(args.model) : "");
+	const delegateModel = $derived(name === "subagent" ? delegateRef : modelRefName(app.models, delegateRef));
 	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
 	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 
@@ -328,7 +329,7 @@
 							type="button"
 							class="jump-tok mention"
 							class:closed={peerResolved.target.kind === "session" && peerResolved.target.closed}
-							aria-label={peerResolved.target.kind === "group" ? t("{name} 그룹 열기", { name: `@${peerResolved.handle}` }) : peerResolved.target.closed ? t("{name} 닫힌 대화 보기", { name: `@${peerResolved.handle}` }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: `@${peerResolved.handle}` }) : t("{name} 대화 미리 보기", { name: `@${peerResolved.handle}` })}
+							aria-label={peerResolved.target.kind === "group" ? t("{name} 그룹 열기", { name: `@${peerResolved.handle}` }) : peerResolved.target.closed ? t("{name} 닫은 대화 보기", { name: `@${peerResolved.handle}` }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: `@${peerResolved.handle}` }) : t("{name} 대화 미리 보기", { name: `@${peerResolved.handle}` })}
 							onclick={(e) => { hideMentionHover(); app.openMention(peerResolved.target, { mod: e.ctrlKey || e.metaKey }); }}
 							oncontextmenu={(e) => openMentionMenu(e, peerResolved.target, { label: `@${peerResolved.handle}`, currentSessionId: pane.id })}
 							onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, peerResolved.target, `@${peerResolved.handle}`); }}
@@ -343,7 +344,7 @@
 						class="jump-tok file"
 						title={t("서브에이전트 역할 보기")}
 						onclick={() => app.openSubagents(pane.id)}
-					><ToolMark {name} {args} fallback="bot" /><span class="jlabel">{delegateRole}</span></button>
+					><ToolMark {id} {name} {args} fallback="bot" /><span class="jlabel">{delegateRole}</span></button>
 				</div>
 			{:else if name === "schedule" && localPaneId && !genericView}
 				<div class="jump">
@@ -537,11 +538,11 @@
 					<div class="codebar">
 						{#if delegateRole && pane.id}
 							<button type="button" class="codebar-file mono" title={t("서브에이전트 역할 보기")} onclick={() => app.openSubagents(pane.id)}>
-								<ToolMark {name} {args} fallback="bot" />
+								<ToolMark {id} {name} {args} fallback="bot" />
 								<span class="jlabel">{delegateRole}</span>
 							</button>
 						{:else}
-							<span class="codebar-title mono"><ToolMark {name} {args} fallback="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
+							<span class="codebar-title mono"><ToolMark {id} {name} {args} fallback="bot" /><span class="jlabel">{str(args.role) || t("서브에이전트")}</span></span>
 						{/if}
 						{#if delegateModel || delegateTurns != null}
 							<span class="codebar-meta mono">
@@ -573,7 +574,7 @@
 									type="button"
 									class="codebar-file mention mono"
 									class:closed={peerResolved.target.kind === "session" && peerResolved.target.closed}
-									aria-label={peerResolved.target.kind === "group" ? t("{name} 그룹 열기", { name: `@${peerResolved.handle}` }) : peerResolved.target.closed ? t("{name} 닫힌 대화 보기", { name: `@${peerResolved.handle}` }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: `@${peerResolved.handle}` }) : t("{name} 대화 미리 보기", { name: `@${peerResolved.handle}` })}
+									aria-label={peerResolved.target.kind === "group" ? t("{name} 그룹 열기", { name: `@${peerResolved.handle}` }) : peerResolved.target.closed ? t("{name} 닫은 대화 보기", { name: `@${peerResolved.handle}` }) : app.prefs.mentionClick === "open" ? t("{name} 대화 열기", { name: `@${peerResolved.handle}` }) : t("{name} 대화 미리 보기", { name: `@${peerResolved.handle}` })}
 									onclick={(e) => { hideMentionHover(); app.openMention(peerResolved.target, { mod: e.ctrlKey || e.metaKey }); }}
 									oncontextmenu={(e) => openMentionMenu(e, peerResolved.target, { label: `@${peerResolved.handle}`, currentSessionId: pane.id })}
 									onpointerenter={(e) => { if (e.pointerType === "mouse") showMentionHover(e.currentTarget, peerResolved.target, `@${peerResolved.handle}`); }}
@@ -643,7 +644,7 @@
 	{/if}
 
 	{#if awaiting && run.question && !externalQuestion}
-		<div class="ask" in:collapseIn out:collapseOut><QuestionReply {id} paneId={pane.id} question={run.question} /></div>
+		<div class="ask" in:collapseIn out:collapseOut>{#key `${id}:${run.question.requestedAt}`}<QuestionReply {id} paneId={pane.id} question={run.question} />{/key}</div>
 	{/if}
 </div>
 

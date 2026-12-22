@@ -1,8 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "secondary-theme",
-  "description": "Match graph and detached conversation title bars to the app theme",
+  "description": "Theme and fullscreen for graph and detached conversation windows",
   "windows": ["graph", "conversation-*"],
   "platforms": ["linux", "macOS", "windows"],
-  "permissions": ["core:window:allow-set-theme"]
+  "permissions": [
+    "core:window:allow-set-theme",
+    "core:window:allow-is-fullscreen",
+    "core:window:allow-set-fullscreen"
+  ]
 }

@@ -163,6 +163,7 @@ describe("agent profiles", () => {
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "say hello" });
 			await untilIdle(id);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" }, phone)).status).toBe(403);
 			expect((await api("POST", `/sessions/${id}/acp/mode`, { modeId: "review" }, phone)).status).toBe(403);
 			expect((await api("GET", `/sessions/${id}/status`)).json.acp.currentMode).toBe("normal");
 		} finally { await api("DELETE", `/sessions/${id}`); }
@@ -599,8 +600,11 @@ describe("agent CLI sessions", () => {
 			const oldName = await registration();
 			expect(oldName).toBeDefined();
 			expect((await send("show MCP names"))?.split(",")).toContain(oldName);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" })).status).toBe(200);
 			await send("crash");
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			const currentName = await registration();
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			expect(currentName).toBeDefined();
 			expect(currentName).not.toBe(oldName);
 			const names = (await send("show MCP names"))?.split(",");
@@ -686,7 +690,7 @@ describe("agent CLI sessions", () => {
 			expect((await post("tools/list", { pad: "x".repeat(2 * 1024 * 1024) })).status).toBe(413);
 			await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { authorization } } }));
 			const tools = (await client.listTools()).tools;
-			expect(tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "peer", "schedule", "sidebar", "workdir"]);
+			expect(tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "peer", "schedule", "server_settings", "sidebar", "workdir"]);
 			expect(tools.find(({ name }) => name === "goal")?.inputSchema).toMatchObject({ type: "object", required: ["action"] });
 			const image = { id: "image", name: "Image", contextWindow: 65536, maxTokens: 32768, reasoning: false, vision: true, imageGeneration: true };
 			expect((await api("PUT", "/configuration/providers/bridge-test", { ...echoProviderBody("http://127.0.0.1:1/v1"), models: [image] })).status).toBe(200);
@@ -737,7 +741,7 @@ describe("agent CLI sessions", () => {
 			expect(await call("schedule", { action: "list", all: true })).toMatchObject({ isError: true, content: [{ type: "text", text: "blocked by test policy" }] });
 			expect((await call("schedule", { action: "list", all: false })).content).toEqual([{ type: "text", text: "filtered schedule" }]);
 			expect((await api("PUT", "/configuration/tools", { disabled: ["peer"] })).status).toBe(200);
-			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "schedule", "sidebar", "workdir"]);
+			expect((await client.listTools()).tools.map(({ name }) => name).sort()).toEqual(["app_settings", "ask_user", "delegate", "goal", "schedule", "server_settings", "sidebar", "workdir"]);
 			expect((await call("peer", { action: "list" })).isError).toBe(true);
 			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { peer: true, goal: false } })).status).toBe(200);
 			const changed = (await client.listTools()).tools.map(({ name }) => name);
@@ -881,29 +885,75 @@ describe("agent CLI sessions", () => {
 		expect(last.content).toEqual([{ type: "text", text: "yes" }]);
 	});
 
-	test("ask_user off selects only one-time CLI grants; a chat can override either default", async () => {
+	test("CLI approval starts in ask mode and owner choices never grant persistent access", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		try {
+			await api("POST", `${path}/messages`, { text: "warm" });
+			await untilIdle(id);
+			expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe("ask");
+			for (const [policy, text, result] of [["deny", "ask permission", "cancelled"], ["once", "ask permission", "yes"], ["once", "ask permanent", "cancelled"]]) {
+				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				await api("POST", `${path}/messages`, { text, interactive: true });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
+			}
+		} finally { await api("DELETE", path); }
+	});
+
+	test("extensions and internal sends cannot use the owner's CLI approval preference", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "warm" });
+			await untilIdle(id);
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
+			for (const headers of [{ [EXTENSION_CALLER_HEADER]: "test-extension" }, { "x-pipaya-automated": "1" }, {}, null] as (Record<string, string> | null)[]) {
+				if (headers) expect((await api("POST", `${path}/messages`, { text: "ask permission", interactive: !!Object.keys(headers).length }, "test-token", headers)).status).toBe(202);
+				else await app.sessions.send(id, { text: "ask permission" });
+				await asked(id);
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				expect(q.permission).toBe(true);
+				expect((await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow", requestedAt: q.requestedAt })).status).toBe(200);
+				await untilIdle(id);
+			}
+		} finally { await api("DELETE", path); }
+	});
+
+	test("a peer prompt queued behind the owner's turn cannot inherit CLI auto approval", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "ask permission" });
+			await asked(id);
+			const first = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
+			await app.sessions.send(id, { text: "ask permission", mode: "follow_up", origin: "peer" });
+			await api("POST", `${path}/questions/${first.toolCallId}`, { answer: "Allow" });
+			await asked(id);
+			const second = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(second.permission).toBe(true);
+			expect(second.requestedAt).toBeGreaterThan(first.requestedAt);
+			expect((await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow", requestedAt: first.requestedAt })).status).toBe(404);
+			await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
+		} finally { await api("DELETE", path); }
+	});
+
+	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
 			for (const local of [false, true]) {
 				if (local) expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
 				expect((await api("PUT", "/configuration/tools", { disabled: local ? [] : ["ask_user"] })).status).toBe(200);
 				await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
+				await asked(id);
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				expect(q).toMatchObject({ permission: true, options: ["Allow"] });
+				await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" });
 				await untilIdle(id);
 				expect((await transcript(id)).at(-1).content[0].text).toBe("yes");
 			}
-			for (const [text, result] of [["ask exit plan", "exit-plan-default"], ["ask permanent", "cancelled"]]) {
-				await api("POST", `/sessions/${id}/messages`, { text });
-				await untilIdle(id);
-				expect((await transcript(id)).at(-1).content[0].text).toBe(result);
-			}
-			await api("PUT", "/configuration/tools", { disabled: ["ask_user"] });
-			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: true } })).status).toBe(200);
-			await api("POST", `/sessions/${id}/messages`, { text: "ask permission" });
-			await asked(id);
-			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
-			expect(q).toMatchObject({ permission: true, options: ["Allow"] });
-			await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "Allow" });
-			await untilIdle(id);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			await api("DELETE", `/sessions/${id}`);

@@ -273,6 +273,8 @@ describe("extension & device security boundaries", () => {
 			expect((await req("PATCH", "/sessions/any-id", { ext: "my-ext", body })).status).toBe(403);
 		}
 		expect((await req("POST", "/sessions/any-id/clear", { ext: "my-ext" })).status).toBe(403);
+		expect((await req("POST", "/sessions/any-id/copy-settings", { ext: "my-ext" })).status).toBe(403);
+		expect((await req("POST", "/sessions/any-id/queue/change", { ext: "my-ext" })).status).toBe(403);
 
 		// X-Pipaya-Extension-Rpc is accepted ONLY for POST /server-extensions/:ext/methods/:method and tags caller.extension
 		const rpcWho = await req("POST", "/server-extensions/sec-pkg/methods/whoami", { rpcExt: "companion-ext", body: {} });

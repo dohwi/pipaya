@@ -251,7 +251,7 @@
 	{/if}
 
 	{#if awaitingCall && question}
-		<div class="ask" in:fadeIn out:fadeOut><QuestionReply id={awaitingCall.id} paneId={pane.id} question={question} /></div>
+		<div class="ask" in:fadeIn out:fadeOut>{#key `${awaitingCall.id}:${question.requestedAt}`}<QuestionReply id={awaitingCall.id} paneId={pane.id} question={question} />{/key}</div>
 	{/if}
 </div>
 

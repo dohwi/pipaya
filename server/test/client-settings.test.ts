@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -40,6 +41,21 @@ describe("client settings (server scoped)", () => {
 			expect((await api("PUT", `/client-settings/${key}`, { value: 1 })).status).toBe(400);
 		}
 		expect(SERVER_SCOPED_KEYS).not.toContain("theme" as never);
+	});
+
+	test("legacy device groups in an upgraded database are invisible and cannot be written", async () => {
+		const keys = ["prefDisplay", "prefShortcuts", "prefVoice", "prefInput", "prefSound"];
+		const db = new Database(join(dir, "db.sqlite"));
+		try {
+			for (const key of keys) db.query("INSERT INTO client_settings VALUES (?, '{}', 1)").run(key);
+		} finally { db.close(); }
+		for (const key of keys) {
+			expect((await api("GET", `/client-settings/${key}`)).status).toBe(400);
+			expect((await api("PUT", `/client-settings/${key}`, { value: {} })).status).toBe(400);
+		}
+		expect((await api("GET", `/client-settings?keys=${keys.join(",")}`)).json.settings).toEqual({});
+		expect((await api("GET", "/client-settings")).json.settings).toEqual({});
+		expect(events()).toEqual([]);
 	});
 
 	test("empty until written; 404 for a single missing key", async () => {
@@ -190,28 +206,5 @@ describe("sidebar setting", () => {
 		expect(rC.json.applied).toBe(true);
 		expect(rC.json.value.projects).toEqual([{ id: "pB", name: "B", dirs: ["/c", "/d"] }]);
 		expect(rC.json.value.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta", "/r3": "Gamma" });
-	});
-});
-
-describe("opt-in portable preferences", () => {
-	test("first writer seeds atomically, then normal edits work", async () => {
-		const url = "/client-settings/prefShortcuts";
-		const value = { bindings: { voiceInput: "Mod+Shift+V" }, nativeInputKeys: true };
-		const reset = { bindings: {}, nativeInputKeys: false };
-		expect((await api("PUT", url, { value, createOnly: true })).json.applied).toBe(true);
-		const n = events().length;
-		expect((await api("PUT", url, { value: reset, createOnly: true })).json).toMatchObject({ applied: false, value });
-		expect(events()).toHaveLength(n);
-		expect((await api("PUT", url, { value: reset })).json.applied).toBe(true);
-		expect((await api("GET", url)).json.value).toEqual(reset);
-	});
-	test("rejects local-only data and malformed groups", async () => {
-		const voice = { voiceDuckLevel: 20, voiceDuckMedia: true, voiceKeyInInputs: false };
-		for (const extra of [{ terminal: {} }, { uiScale: 100 }, { apiKey: "" }, { voiceDuckLevel: 81 }, { voiceKeyInInputs: 1 }]) {
-			expect((await api("PUT", "/client-settings/prefVoice", { value: { ...voice, ...extra } })).status).toBe(400);
-		}
-		for (const bindings of [{ voiceInput: null }, { voiceInput: "bad/path" }, []]) {
-			expect((await api("PUT", "/client-settings/prefShortcuts", { value: { bindings, nativeInputKeys: true } })).status).toBe(400);
-		}
 	});
 });

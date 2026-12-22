@@ -493,6 +493,8 @@ describe("in-app UI update consent & multi-server isolation", () => {
 			expect((await sessionApi.extensionRequest("my-worker-ext", "PATCH", "/sessions/s1", body)).status).toBe(403);
 		}
 		expect((await sessionApi.extensionRequest("my-worker-ext", "POST", "/sessions/s1/clear", {})).status).toBe(403);
+		expect((await sessionApi.extensionRequest("my-worker-ext", "POST", "/sessions/s1/copy-settings", {})).status).toBe(403);
+		expect((await sessionApi.extensionRequest("my-worker-ext", "POST", "/sessions/s1/queue/change", {})).status).toBe(403);
 
 		// Configuration backups are scoped per server so a backup taken on srv-a is not visible on srv-b
 		saveBackup({ serverId: "srv-a", app: {}, entries: [], unreadable: [] }, 12345, "srv-a");

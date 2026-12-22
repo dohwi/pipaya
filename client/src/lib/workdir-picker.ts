@@ -3,11 +3,7 @@ import { msg, t } from "./i18n";
 import { tilde } from "./format";
 import { errorText } from "./api";
 
-/**
- * Pick the working tree (the main checkout or a git worktree of the same repository) a conversation should work in.
- * The server lists them; the one it works in now is marked. Touch and keyboard reach this from the row's menu;
- * dragging the row onto a folder of the same project does the same (see Sidebar).
- */
+/** Worktree shortcuts plus a server-side folder browser for any other destination. */
 export async function chooseWorkdir(x: { id: string; title: string }, serverId?: string | null): Promise<void> {
 	const sid = serverId ?? app.serverId;
 	const link = sid ? app.links[sid] : null;
@@ -20,16 +16,25 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		return;
 	}
 	const home = link.workspace?.home;
+	const title = t("'{title}'의 작업 폴더", { title: x.title });
+	const move = (path: string) => void app.moveWorkdir(x.id, path, true, link.id);
+	const browse = () => {
+		app.customDirPicker = {
+			serverId: link.id, title, initialPath: list.find(w => w.current)?.path,
+			confirmLabel: t("작업 폴더 옮기기"), onpick: move,
+		};
+	};
+	if (list.length < 2) return browse();
 	app.palette = {
-		title: t("'{title}'의 작업 폴더", { title: x.title }),
-		empty: msg("옮길 수 있는 worktree가 없습니다. 같은 저장소의 다른 worktree로만 옮길 수 있습니다"),
-		items: list.map((w) => ({
+		title,
+		empty: msg("선택할 폴더가 없습니다"),
+		items: [...list.map((w) => ({
 			id: w.path,
 			title: w.branch ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
 			sub: tilde(w.path, home),
 			tag: w.home ? t("원래 폴더") : undefined,
 			current: w.current,
-		})),
-		onpick: (it) => void app.moveWorkdir(x.id, it.id, true, link.id),
+		})), { id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") }],
+		onpick: (it) => it.id === "__browse__" ? browse() : move(it.id),
 	};
 }

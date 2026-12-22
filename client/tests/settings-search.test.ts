@@ -1,6 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { setLang } from "../src/lib/i18n";
-import { SETTINGS_TABS, isModelsSub, matches, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type ShortcutEntry } from "../src/lib/settings-search";
+import { SETTINGS_TABS, isModelsSub, matches, modelConnectionTab, nextSearchHit, offlineTab, queryWords, resolveSettingsTab, searchSettings, shownModelsSub, type ShortcutEntry } from "../src/lib/settings-search";
 import { toolLabel, toolTooltip } from "../src/lib/tool-settings";
 import { focusTargets } from "../src/lib/settings-focus";
 import { keyAccounts, oauthAccounts } from "../src/lib/pi-sdk";
@@ -132,14 +132,15 @@ describe("tabs and tool labels", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
 		expect(new Set(ids).size).toBe(ids.length);
 	});
-	test("the nav groups: common sections (내 설정 first) all precede the per-server ones", () => {
+	test("the nav groups: 내 설정 is first and backup stays with device settings", () => {
 		const flags = SETTINGS_TABS.map((x) => x.server);
 		expect(SETTINGS_TABS[0]).toMatchObject({ id: "general", label: "내 설정", server: false });
-		expect(flags.indexOf(true)).toBe(flags.lastIndexOf(false) + 1);
+		expect(flags.indexOf(true)).toBe(3);
+		expect(SETTINGS_TABS.at(-1)?.id).toBe("info");
 		expect(SETTINGS_TABS.filter((x) => !x.server).map((x) => x.id)).toEqual(["general", "keys", "backup"]);
 	});
 	test("settings and shortcut hits land on common sections whatever server is chosen", () => {
-		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정");
+		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정 · 화면");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
 	test("tool names are short and full descriptions remain in tooltips", () => {
@@ -153,7 +154,7 @@ describe("tabs and tool labels", () => {
 	});
 	test("the sections stay compact (3 common + 7 server) in grouped mental-model order", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
-		expect(ids).toEqual(["general", "keys", "backup", "info", "models", "tools", "mcp", "sessions", "schedules", "srvext"]);
+		expect(ids).toEqual(["general", "keys", "backup", "sessions", "schedules", "models", "tools", "mcp", "srvext", "info"]);
 	});
 });
 
@@ -225,4 +226,49 @@ describe("offlineTab", () => {
 		expect(offlineTab({ tab: "info", parked: null, online: false })).toEqual({ tab: "info", parked: null });
 		expect(offlineTab({ tab: "info", parked: null, online: true })).toEqual({ tab: "info", parked: null });
 	});
+});
+
+
+test("search result arrows wrap and recover when a result disappears", () => {
+	const hits = find("기본 모델");
+	expect(hits.length).toBeGreaterThan(1);
+	expect(nextSearchHit(hits, hits[0]!.key, -1)).toBe(hits.at(-1));
+	expect(nextSearchHit(hits, hits.at(-1)!.key, 1)).toBe(hits[0]);
+	expect(nextSearchHit(hits, "removed", 1)).toBe(hits[0]);
+	expect(nextSearchHit([], "removed", -1)).toBeUndefined();
+});
+
+test("device transfer opens the matching backup format without a server", () => {
+	expect(find("clipboard", false).find(h => h.title === "기기 설정 이전")?.target).toEqual({ tab: "backup", sub: "transfer" });
+});
+
+test("connection management uses the selected provider and its stored credential", () => {
+	const providers = [
+		{ id: "oauth", builtin: true, storedCredential: "oauth" },
+		{ id: "key", builtin: true, storedCredential: "api_key" },
+	] as const;
+	expect(modelConnectionTab("acp-codex", providers)).toBe("acp:codex");
+	expect(modelConnectionTab("acp", providers)).toBe("acp");
+	expect(modelConnectionTab("oauth", providers)).toBe("pisdk");
+	expect(modelConnectionTab("key", providers)).toBe("api");
+	expect(modelConnectionTab(undefined, providers)).toBe("api");
+});
+
+
+test("device settings do not advertise a built-in sync server", () => {
+	for (const query of ["공유 서버", "기기 설정 동기화", "sync server", "sync preferences"]) {
+		expect(find(query).some(hit => hit.target.tab === "general")).toBe(false);
+	}
+});
+
+test("search and deep links select the same device section", () => {
+	for (const [query, section] of [["zoom", "display"], ["terminal", "input"], ["알림음", "notifications"], ["안전 모드", "advanced"]] as const) {
+		const hit = find(query, false).find(h => h.key.startsWith("item:"));
+		expect(hit?.target).toEqual({ tab: "general", sub: section });
+		expect(resolveSettingsTab(section)).toEqual(hit!.target);
+	}
+	for (const q of ["새 대화 기본 연결", "retention", "알림", "화면"]) {
+		const keys = find(q).map(h => h.key);
+		expect(new Set(keys).size).toBe(keys.length);
+	}
 });

@@ -31,7 +31,7 @@ export function chatModelOptions(models: readonly ModelInfo[], providerName: (id
 		if (all && slash < 0 && !autoClis.has(model.provider)) {
 			const label = accounts.get(`${model.provider}\0${model.id}`) ?? model.id;
 			// named for what it is, not after the account (the group says which account)
-			return [{ model, name: t("기본 모델 (CLI가 선택)"), group: model.account ?? (label === model.id ? provider : `${provider} - ${label}`), groupId: `${model.provider}\0${model.id}` }];
+			return [{ model, name: t("CLI 기본 모델"), group: model.account ?? (label === model.id ? provider : `${provider} - ${label}`), groupId: `${model.provider}\0${model.id}` }];
 		}
 		if (slash < 1 || slash === model.id.length - 1) return [];
 		if (model.acpAuto) return [{ model, name: model.name || model.id.slice(slash + 1), group: provider, groupId: `${model.provider}\0*` }];

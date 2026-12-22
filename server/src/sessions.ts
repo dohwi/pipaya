@@ -1,3 +1,4 @@
+import { SERVER_SETTINGS_TOOL, type SettingsOps } from "./server-settings-tool.ts";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
@@ -26,7 +27,7 @@ import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -40,7 +41,8 @@ import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
 import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
 import type { Scheduler } from "./scheduler.ts";
-import { sameName } from "./member-names.ts";
+import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
+import { sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { PeerInbox } from "./peer-inbox.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
@@ -71,6 +73,7 @@ import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./ac
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
+import { isElevatedMode } from "./acp/agent.ts";
 import { AcpStandby } from "./acp/standby.ts";
 import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
@@ -128,8 +131,14 @@ const questionNoticeKey = Symbol("questionNotice");
  * approvals in that run are answered without asking. A symbol, so no request body (HTTP, socket, extension) can carry it.
  */
 export const ownerScheduledKey = Symbol("ownerScheduled");
+/** Set only by the interactive transports. Origin also drives notification routing, not authorization. */
+export const interactivePromptKey = Symbol("interactivePrompt");
+
+/** Only the authenticated interactive transports set this, not extensions, schedules, or peer deliveries. */
+export const clientPromptKey = Symbol("clientPrompt");
 
 type SendInput = {
+	[clientPromptKey]?: boolean;
 	text: string;
 	images?: ImageContent[];
 	files?: Upload[];
@@ -142,6 +151,7 @@ type SendInput = {
 	[questionNoticeKey]?: QuestionRequest;
 	[peerDeliveryKey]?: { hops?: number };
 	[ownerScheduledKey]?: true;
+	[interactivePromptKey]?: boolean;
 };
 
 const BUDGET_REACHED = "Session token budget reached. Increase it with /budget <tokens> or use /budget off, then send a message to continue.";
@@ -166,6 +176,10 @@ export class SessionManager {
 	/** Dedup key associated with a RecallCandidate or deferred user message. */
 	private recallRequestKey = new WeakMap<RecallCandidate, string>();
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
+	private editableQueue = new WeakSet<AgentMessage>();
+	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
+	private readonly userPrompts = new WeakSet<AgentMessage>();
+	private readonly userCliTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
@@ -368,6 +382,7 @@ export class SessionManager {
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
 
+	serverSettings?: SettingsOps;
 	private devicePrefsStore?: DevicePrefsOps;
 	setDevicePrefs(ops: DevicePrefsOps): void {
 		this.devicePrefsStore = ops;
@@ -377,13 +392,146 @@ export class SessionManager {
 		this.sidebarStore = ops;
 	}
 
-	private sidebarOps(): ToolContext["sidebar"] {
+	private localSession(name: string): SessionRecord {
+		const handle = name.replace(/^@/, "");
+		if (!SESSION_NAME_RE.test(handle)) throw badRequest("use one local session handle");
+		const hits = this.store.list({ closed: false, limit: this.store.activeCount() }).filter(r => sameName(r.name, handle));
+		if (hits.length !== 1) throw notFound(`open session @${handle}`);
+		return this.view(hits[0]!);
+	}
+
+	private adminBusy(id: string): boolean {
+		const l = this.live.get(id);
+		return !!(this.closing || this.activeSends.has(id) || this.terminalImports.has(id) || this.rewinding.has(id) || this.activeBtw.has(id)
+			|| this.questions?.list(id).length || this.bgBash.hasRunning(id) || this.goals?.isActive(id) || this.deriving.has(id)
+			|| this.store.clearPending(id) || l?.running || l?.compacting || l?.pendingPrompt || l?.deferred?.length || l?.agent.hasQueuedMessages()
+			|| l?.acp?.finishing || l?.acp?.preparing || l?.acpMove !== undefined);
+	}
+
+	/** Only direct client turns, never extensions, scheduled, peer, goal or mixed-origin turns. */
+	private interactiveChange(self: string, tool: "peer" | "sidebar", signal?: AbortSignal) {
+		const live = this.live.get(self);
+		signal?.throwIfAborted();
+		if (this.closing || !live?.running || live.stopCause || !live.clientPrompt || live.origin !== "user" || live.unattended
+			|| this.disabledTools(self).includes(tool) || this.ext?.changing || live.retireAcp || this.get(self).closed) {
+			throw conflict("session changes require the user's interactive run and an enabled tool");
+		}
+		return live;
+	}
+
+	/** Retargeting an existing scheduled chat can change which instructions run unattended. Never auto-approve. */
+	private async confirmHomeChange(self: string, question: string, signal?: AbortSignal) {
+		const q = this.questions, live = this.interactiveChange(self, "peer", signal), run = live.settled, generation = this.ext?.generation;
+		const check = () => {
+			if (live !== this.interactiveChange(self, "peer", signal) || live.settled !== run || generation !== this.ext?.generation
+				|| this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
+				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
+				throw conflict("home change requires enabled questions and an uninterrupted user run");
+			}
+		};
+		if (!q) throw conflict("session change confirmation unavailable");
+		const allow = "변경 승인";
+		return withAskLock(self, signal, async () => {
+			check();
+			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true,
+				question, options: ["거절", allow], allowFreeText: false, permission: true }, signal);
+			if (outcome.status !== "answered" || outcome.answer !== allow) {
+				if (live.settled === run) live.clientPrompt = false;
+				throw conflict("session change declined or cancelled; do not retry");
+			}
+			return check;
+		});
+	}
+
+	private async peerSettings(self: string, name: string, edit?: SessionEdit, signal?: AbortSignal): Promise<string> {
+		const target = this.localSession(name);
+		const { id } = target;
+		if (self === id) throw conflict("use another session to inspect or change this session");
+		if (!edit) return sessionSettings(target, this.adminBusy(id));
+		this.interactiveChange(self, "peer", signal);
+		const title = edit.title === undefined ? undefined : displayTitle(edit.title);
+		const prepare = () => {
+			const r = this.get(id);
+			if (r.closed || r.name !== target.name || this.adminBusy(id)) throw conflict("session changed or is busy; inspect again when idle");
+			const home = edit.cwd === undefined ? undefined : homeTarget(edit.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir));
+			const acp = this.live.get(id)?.acp;
+			const modes = acp?.restoreOnNextPrompt ?? acp?.executionModes;
+			if (home && isAcpProvider(r.provider)) {
+				if (modes && [modes.permission, modes.current].some(m => m && isElevatedMode(m))) throw conflict("leave elevated CLI mode before changing its home");
+				if (!this.acp || this.acp.legacy?.has(id) || (this.store.nextSeq(id) && !this.acp.ids.get(id, acpProfileOf(r.model)))) {
+					throw conflict("cannot safely reopen this CLI conversation in another folder");
+				}
+			}
+			return { r, home, modes, revision: this.store.historyRevision(id) };
+		};
+		const before = prepare();
+		const cwd = before.home?.cwd;
+		const moving = cwd !== undefined && (cwd !== target.cwd || !!target.activeDir);
+		const naming = title !== undefined && (title !== target.title || !target.titlePinned);
+		if (!moving && !naming) return sessionSettings(target, false);
+		if (moving) {
+			const question = [`@${target.name} 세션 설정을 변경할까요?`,
+				...(naming ? [`표시 제목: ${quoted(target.title)} → ${quoted(title)} (자동 제목 끔)`] : []),
+				`기본 폴더: ${quoted(target.cwd)} → ${quoted(cwd)}`, ...(target.activeDir ? [`임시 작업 폴더 해제: ${quoted(target.activeDir)}`] : []),
+				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
+				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
+			].join("\n");
+			const check = await this.confirmHomeChange(self, question, signal);
+			check();
+			assertUnchanged(before, prepare());
+		}
+		const frozen = moving && this.store.context(id);
+		const snapshot = frozen && cwd ? { ...previewContext({ ...target, cwd, activeDir: null, systemPrompt: frozen.systemPrompt, tools: frozen.tools }, this.skills?.active(cwd, id)), capturedAt: Date.now() } : undefined;
+		const updated = this.store.database.transaction(() => {
+			assertUnchanged(before, prepare());
+			if (moving) {
+				this.store.setHome(id, cwd, snapshot);
+				if (isAcpProvider(target.provider)) this.acp!.ids.requireModeCheck(id, before.modes);
+			}
+			if (naming) {
+				this.store.update(id, { title });
+				this.store.pinTitle(id);
+			}
+			return this.get(id);
+		})();
+		if (moving) {
+			this.dispose(id);
+			this.describer.abort(id);
+			this.acpWarmFailedAt.delete(id);
+			this.workdirOps.noteHome(id, cwd);
+			this.suggester.clear(id, { notify: true });
+		}
+		this.bus.publish(id, "session_updated", updated);
+		return sessionSettings(updated, false);
+	}
+
+	private async sidebarTab(self: string, name: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string> {
+		const ops = this.sidebarStore!;
+		const inspect = () => {
+			if (!sameName(this.get(self).name, name.replace(/^@/, "")) && this.disabledTools(self).includes("peer")) throw conflict("peer is disabled for this session");
+			const { id, name: handle } = this.localSession(name);
+			if (this.groupSource().some(g => g.sessionIds.includes(id))) throw conflict("a split pane has no standalone tab; group pins are not session pins");
+			return { id, name: handle, pinned: ops.read().pinnedTabs?.includes(id) ?? false };
+		};
+		const before = inspect();
+		if (pinned === undefined || pinned === before.pinned) return JSON.stringify(before);
+		if (before.id !== self && this.adminBusy(before.id)) throw conflict("session is busy");
+		this.interactiveChange(self, "sidebar", signal);
+		const v = ops.read(), pins = v.pinnedTabs ?? [];
+		ops.write({ ...v, pinnedTabs: pinned ? [...pins, before.id] : pins.filter(id => id !== before.id) });
+		const after = inspect();
+		if (after.pinned !== pinned) throw conflict("tab pin was not saved; inspect again");
+		return JSON.stringify(after);
+	}
+
+	private sidebarOps(self: string): ToolContext["sidebar"] {
 		const s = this.sidebarStore;
 		if (!s) return undefined;
 		const restrict = this.cfg.restrictWorkspace;
 		return {
 			read: () => s.read(),
 			write: (v) => s.write(v),
+			tab: (name, pinned, signal) => this.sidebarTab(self, name, pinned, signal),
 			repoRoot: (dir) => repoOf(dir)?.root ?? null,
 			allowedDir: restrict ? (dir) => isInside(this.cfg.workspaceRoot, dir) : undefined,
 		};
@@ -847,7 +995,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -863,18 +1011,21 @@ export class SessionManager {
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
 		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
-		const source = opts?.clearFrom ? this.get(opts.clearFrom) : undefined;
+		const source = opts?.clearFrom ? this.get(opts.clearFrom) : opts?.copyFrom ? this.get(opts.copyFrom) : undefined;
+		const independent = Boolean(opts?.copyFrom);
+		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model || source.thinkingLevel !== input.thinkingLevel || source.serviceTier !== input.serviceTier || source.accountPinned !== input.accountPinned)) throw conflict("source changed; retry with the current settings");
 		if (source?.closed) throw conflict("cannot clear a closed session");
-		const pending = source && this.store.clearReplacement(source.id);
+		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
 		const freshName = this.peers.newName(parentId);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: source?.title ?? (input.title?.trim() || "New session"),
-			name: source?.name || freshName,
-			...(source?.name ? { namePinned: true } : {}),
-			purpose: source && !this.store.describeState(source.id).purposeAuto ? source.purpose : "",
+			title: independent ? "New session" : source?.title ?? (input.title?.trim() || "New session"),
+			...(!independent && source?.titlePinned ? { titlePinned: true } : {}),
+			name: independent ? freshName : source?.name || freshName,
+			...(!independent && source?.name ? { namePinned: true } : {}),
+			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
 			cwd,
 			...(source?.activeDir ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
@@ -892,11 +1043,17 @@ export class SessionManager {
 			createdAt: now,
 			updatedAt: now,
 		};
-		if (source) {
+		if (source && !independent) {
 			const previous = this.store.createReplacement(source.id, record, freshName);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
-		} else this.store.create(record);
+		} else {
+			this.store.create(record);
+			if (independent && source && this.store.describeState(source.id).purposeAuto) {
+				this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
+			}
+			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
+		}
 		const view = this.view(record);
 		this.bus.publish(id, "session_created", view);
 		this.ext?.notify("session_start", { sessionId: id }, id);
@@ -1018,6 +1175,14 @@ export class SessionManager {
 				historyBytes: 0,
 			}),
 		};
+	}
+
+	cliApproval(id: string, change?: "ask" | "deny" | "once") {
+		const record = this.get(id);
+		const live = this.live.get(id);
+		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
+		if (change) live.acp.setCliApproval(change);
+		return { policy: live.acp.cliApproval };
 	}
 
 	async setAcpMode(id: string, modeId: string): Promise<void> {
@@ -1592,7 +1757,7 @@ export class SessionManager {
 	/** Keep an intentionally configured session even if it has not received a message yet. */
 	isEmpty(id: string): boolean {
 		const record = this.get(id);
-		if (record.tokenBudget || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
+		if (record.tokenBudget || record.titlePinned || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id) || this.inbox.has(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -1636,8 +1801,30 @@ export class SessionManager {
 		this.bus.publish(null, "session_deleted", { id });
 	}
 
+	/** Explicit user action only. Never copy the transcript, schedule, CLI process, handle or parent. */
+	async copySettings(id: string): Promise<SessionRecord> {
+		const { cwd, provider, model, thinkingLevel, serviceTier, accountPinned } = this.get(id);
+		return this.create({ cwd, provider, model, thinkingLevel, serviceTier, accountPinned }, null, { copyFrom: id, warm: true });
+	}
+
+	/** A fork or /clear may be waiting for the model while holding the old cwd. */
+	private deriving = new Map<string, number>();
+
+	private async withStableHome(id: string, fn: () => Promise<SessionRecord>) {
+		this.deriving.set(id, (this.deriving.get(id) ?? 0) + 1);
+		try { return await fn(); } finally {
+			const count = this.deriving.get(id)! - 1;
+			if (count) this.deriving.set(id, count);
+			else this.deriving.delete(id);
+		}
+	}
+
 	/** The client swaps this empty replacement into the old pane before closing the original. */
 	async clearedSession(id: string): Promise<SessionRecord> {
+		return this.withStableHome(id, () => this.clearFrom(id));
+	}
+
+	private async clearFrom(id: string): Promise<SessionRecord> {
 		const src = this.get(id);
 		if (src.closed) throw conflict("cannot clear a closed session");
 		const pending = this.store.clearReplacement(id);
@@ -1647,6 +1834,10 @@ export class SessionManager {
 	}
 
 	async fork(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
+		return this.withStableHome(id, () => this.forkFrom(id, atSeq, title));
+	}
+
+	private async forkFrom(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
 		const src = this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot fork while the session is rewinding");
 		const copy = await this.create(
@@ -2106,6 +2297,7 @@ export class SessionManager {
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
+		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
@@ -2124,7 +2316,9 @@ export class SessionManager {
 			if (origin === "user") live.origin = "user";
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
+			if (!input[clientPromptKey]) live.clientPrompt = false;
 			sentText.set(message, input.text);
+			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX)) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -2166,7 +2360,7 @@ export class SessionManager {
 		this.suggester.clear(id);
 		const first = this.store.nextSeq(id) === 0;
 		const shortTitle = autoTitle(inputTitle ?? input.text);
-		if (fresh.title === "New session" && first && origin !== "goal") this.update(id, { title: shortTitle }, { automatic: true });
+		if (!fresh.titlePinned && fresh.title === "New session" && first && origin !== "goal") this.update(id, { title: shortTitle }, { automatic: true });
 		if (origin !== "goal") this.describer.describe(id, first ? input.text : undefined, input.text, shortTitle, origin);
 		const recallCandidate: RecallCandidate | undefined = origin === "user" ? { message, text: rawText, userSeq: null } : undefined;
 		if (recallCandidate && input.clientRequestId) {
@@ -2198,6 +2392,7 @@ export class SessionManager {
 		}, question ? undefined : message, undefined, recallCandidate);
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
+		live.clientPrompt = input[clientPromptKey] === true;
 		return { accepted: "prompt" };
 	}
 
@@ -2296,6 +2491,41 @@ export class SessionManager {
 				dropQuestionNotice(item.message);
 			}
 		}
+	}
+
+	/** Atomic compare-and-swap. Never rebuild attachment, command, peer or deferred payloads from display text. */
+	changeQueued(id: string, mode: "steer" | "follow_up", text: string, replacement?: string, swap?: string, target?: "steer" | "follow_up"): boolean {
+		this.get(id);
+		const live = this.live.get(id);
+		if (!live || live.stopCause || [replacement, swap, target].filter(x => x !== undefined).length !== 1) return false;
+		const queue = agentQueue(live, mode);
+		if (!queue) return false;
+		const rows = queue.map(queuedText);
+		const i = rows.indexOf(text);
+		const message = queue[i];
+		if (!message || !this.editableQueue.has(message) || rows.lastIndexOf(text) !== i) return false;
+		if (replacement !== undefined) {
+			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/skill:/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
+			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
+			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
+			sentText.set(message, replacement);
+		} else if (target !== undefined) {
+			if (live.acp || mode === target || live.deferred?.length) return false;
+			const destination = agentQueue(live, target);
+			if (!destination || destination.some(m => queuedText(m) === text)) return false;
+			queue.splice(i, 1);
+			destination.push(message);
+			this.queuedModes.set(message, target);
+		} else {
+			if (live.acp) return false;
+			const j = rows.indexOf(swap!);
+			const other = queue[j];
+			if (!other || !this.editableQueue.has(other) || rows.lastIndexOf(swap!) !== j || Math.abs(i - j) !== 1) return false;
+			queue[i] = other;
+			queue[j] = message;
+		}
+		this.bus.publish(id, "queue_changed", { mode, text, replacement, swap, target });
+		return true;
 	}
 
 	/** Removes one not-yet-delivered steer/follow_up message (the first one in that queue with this text). */
@@ -2660,8 +2890,10 @@ export class SessionManager {
 		live.running = true;
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
+		this.userCliTurns.delete(live);
 		live.origin = origin;
 		live.unattended = false;
+		live.clientPrompt = false;
 		live.runStartedAt = Date.now();
 		live.turns = 0;
 		live.videoBudget = new VideoBudget(this.cfg.dataDir);
@@ -3454,8 +3686,9 @@ export class SessionManager {
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
-				// Only an explicit tool preference or an authorized schedule opts in, not a missing bridge.
-				autoAllowOnce: () => !!live.unattended || this.disabledTools(record.id).includes(ASK_USER_TOOL),
+				// Disabling conversational questions must never grant execution rights.
+				denyRequests: () => acp?.cliApproval === "deny",
+				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && this.userCliTurns.has(live)),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -3766,7 +3999,7 @@ export class SessionManager {
 
 	private toolPlan(names: string[], sessionId?: string) {
 		const { disabled, pinned } = this.toolChoices(sessionId);
-		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.serverSettings ? [SERVER_SETTINGS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -3872,13 +4105,15 @@ export class SessionManager {
 				answer: (name, a) => this.peers.answer(sessionId, name, a),
 				create: (input) => this.peers.create(sessionId, input),
 				manage: (name, action, a) => this.peers.manage(sessionId, name, action, a),
+				settings: (name, edit, signal) => this.peerSettings(sessionId, name, edit, signal),
 				group: (action, a) => this.peers.group(sessionId, action, a),
 			},
 			schedules: this.scheduleOps(sessionId),
 			goals: this.goalOps(sessionId),
 			mcp: this.mcpOps(),
-			sidebar: this.sidebarOps(),
+			sidebar: this.sidebarOps(sessionId),
 			devicePrefs: this.devicePrefsStore,
+			serverSettings: this.serverSettings,
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;
@@ -4403,6 +4638,10 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				if (live.acp && event.message.role === "user") {
+					if (this.userPrompts.has(event.message)) this.userCliTurns.add(live);
+					else this.userCliTurns.delete(live);
+				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
 				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
@@ -4525,7 +4764,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * Moves the session to another working tree of its repository (`target`), or home (null). Shared by the agent's
+	 * Moves the session to another permitted folder (`target`), or home (null). Shared by the agent's
 	 * `workdir` tool and the user (PATCH workDir).
 	 */
 	moveWorkdir(id: string, target: string | null, by: "agent" | "user"): { record: SessionRecord; note: string } {

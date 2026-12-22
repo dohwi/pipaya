@@ -87,13 +87,13 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 }
 
 const DESCRIPTION = [
-	"Manage MCP servers configured on this pipaya server (same list as Settings → MCP servers). Pick `action`; only add, change, or remove servers when the user asks to configure them.",
-	"list: show all configured MCP servers, their connection status, env/header key names (values are never returned), and exposed `mcp_<server>_<tool>` names.",
-	"add (name, transport: stdio|http, command/args/env/inheritEnv or url/headers, enabled?, allowTools?, denyTools?, skills?): register a new server (enabled defaults to true) and wait briefly for its connection.",
-	"update (name, ...fields): change one server without touching others; env/headers merge keys (set a key to null to delete it; omitted keys keep stored secrets); allowTools/denyTools/skills accept null to clear.",
-	"skills: attach usage-guide skill names (e.g. `['mcp-browser-guide']`, including manual-only skills) so agents automatically receive the guide whenever they load or use that MCP server.",
-	"allowSkills: skills a server serves itself (MCP Skills extension) are offered as untrusted `<server>:<skill>` entries read with `mcp_skill`; set true only to allow a trusted server to offer skills (null restores the default, off).",
-	"enable / disable (name): turn a server on or off. remove (name): delete a server. reload (name?): reconnect one server or all.",
+	"Manage Settings → MCP servers. Only add, change or remove servers at the user's request.",
+	"list: servers, status, env/header keys (never values) and exposed mcp_<server>_<tool> names.",
+	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers); enabled by default. Waits briefly for connection.",
+	"update: patch one named server. env/headers merge by key (null deletes a key; omission preserves secrets). null clears allowTools/denyTools/skills.",
+	"skills: attach local guides by name (even manual-only) for automatic delivery when loading or using this server.",
+	"allowSkills: only enable for trusted servers. Server-provided skills remain untrusted; read <server>:<skill> via mcp_skill. null resets to off.",
+	"enable/disable/remove by name. reload: reconnect named server or all if omitted.",
 	"For API keys or tokens, prefer having the user enter secrets in Settings → MCP servers (or add placeholders) so secrets are not stored in chat history.",
 ].join("\n");
 

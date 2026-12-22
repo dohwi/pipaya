@@ -53,7 +53,7 @@ export function chatLaunch(profiles: AcpProfiles, profileId: string): { agent: A
  * session's: switching to another profile is a person's choice (a new model pick), or automatic switching (failover.ts)
  * when the CLI's switch is on and the account spent its usage limit.
  */
-export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; questionGuidance: (available: boolean) => string; autoAllowOnce?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
+export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStandby; sessionId: string; cwd: string; checkCwd: () => void; model: Model<Api>; messages: AgentMessage[]; bridge?: AcpBridgeOpen; bridgeToolNames: () => readonly string[]; questionGuidance: (available: boolean) => string; autoAllowOnce?: () => boolean; denyRequests?: () => boolean; promptNote?: () => string | null; onQueue?: (notice: QueueNotice) => void; onState?: AcpAgentOptions["onState"]; archivedCalls?: AcpAgentOptions["archivedCalls"]; onToolCallChanged?: AcpAgentOptions["onToolCallChanged"]; onTurnFailure?: AcpAgentOptions["onTurnFailure"]; holdQueueOn?: AcpAgentOptions["holdQueueOn"]; waitForClose: () => Promise<void>; onDropQueued: () => void }): AcpAgent {
 	// the model id is `<profile>` (the CLI's default model) or `<profile>/<the CLI's model value>`
 	const { profile, value } = deps.profiles.resolveModel(input.model.id);
 	const profileId = profile.id;
@@ -76,7 +76,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 			home: deps.home, skills: deps.skills(input.cwd, input.sessionId), log: deps.log });
 	};
 	const servers = deps.mcpServers().filter(({ name }) => name !== entry?.name);
-	return new AcpAgent({
+	const agent = new AcpAgent({
 		sessionId: input.sessionId,
 		cwd: input.cwd,
 		kind: profile.agent,
@@ -104,7 +104,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		...(value ? { modelValue: value } : {}),
 		resumeSessionId: deps.legacy?.pending(input.sessionId, profileId)?.conversation ?? binding?.id,
 		onSessionId: (acpId) => deps.ids.set(input.sessionId, profileId, acpId, input.cwd),
-		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId) || (!!binding && binding.cwd !== input.cwd),
+		mustResume: () => !!deps.legacy?.pending(input.sessionId, profileId) || (!!binding && (binding.cwd !== input.cwd || !!binding.homeModes)),
 		// what the CLI reports when a session opens is the freshest list: keep it for the picker. A new conversation, read
 		// before any choice was sent, shows the CLI's own default as a probe would, so it also counts as one.
 		onCatalog: (c, fresh) => {
@@ -123,6 +123,7 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		},
 		holdQueueOn: input.holdQueueOn,
 		askPermission: (req, signal) => {
+			if (input.denyRequests?.()) return Promise.resolve(null);
 			// This lease serves only the session's enabled bridge tools, which still run through pipaya's own policy.
 			const pipayaTool = req.bridgeTool && input.bridge && !input.bridge.signal.aborted && input.bridgeToolNames().includes(req.bridgeTool);
 			// A CLI may still try a cached, disabled ask_user. Decline it rather than opening
@@ -132,12 +133,18 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 			const linkedSkill = req.readPath && readsLinkedSkill(req.readPath, skillRoots);
 			const allow = pipayaTool || linkedSkill ? allowOnce(req.options) : undefined;
 			if (allow) return Promise.resolve(allow.optionId);
-			// Never fall back to a persistent grant when questions are off.
+			// Unattended schedules must never fall back to a persistent grant.
 			if (input.autoAllowOnce?.()) return Promise.resolve(allowOnce(req.options)?.optionId ?? null);
 			return askPermission(deps.questions, input.sessionId, req, signal);
 		},
 		log: deps.log,
 	});
+	if (binding?.homeModes) {
+		const modes = JSON.parse(binding.homeModes);
+		if (modes.permission || modes.current) agent.restoreOnNextPrompt = modes;
+		agent.homeModeChecked = () => deps.ids.modeChecked(input.sessionId, profileId, input.cwd);
+	}
+	return agent;
 }
 
 /** The CLI's plain "allow this once" answer, if it offers one. */

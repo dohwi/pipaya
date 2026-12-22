@@ -1,8 +1,14 @@
 <script lang="ts">
 	import { sessionTitle } from "../../lib/session-title";
 	import EmptyState from "../ui/EmptyState.svelte";
+	import SearchField from "../ui/SearchField.svelte";
+	import IconButton from "../ui/IconButton.svelte";
+	import { chatSearchMatches } from "../../lib/chat-search";
+	import { previewOfStored, type Preview } from "../../lib/tab-overview";
 	import Button from "../ui/Button.svelte";
 	import { onMount } from "svelte";
+	import { isPhone } from "../../lib/motion";
+	import { workDir } from "../../lib/nav";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import { t } from "../../lib/i18n";
 	import { Api, ApiError, errorText } from "../../lib/api";
@@ -40,23 +46,64 @@
 	let sessions = $state<Session[] | null>(null);
 	let home = $state<string | null>(null);
 	let error = $state("");
+	let loading = $state(true);
+	let loadSeq = 0;
 	let picked = $state<Record<string, boolean>>({});
+	let query = $state("");
+	let preview = $state<{ id: string; loading: boolean; message?: Preview | null; error?: string } | null>(null);
+	let request: AbortController | undefined;
+	$effect(() => () => request?.abort());
+
+	async function peek(id: string) {
+		request?.abort();
+		if (!api || preview?.id === id) { preview = null; return; }
+		const ctrl = request = new AbortController();
+		preview = { id, loading: true };
+		try {
+			const items = await api.recentMessages(id, 6, ctrl.signal);
+			if (!ctrl.signal.aborted) preview = { id, loading: false, message: previewOfStored(items) };
+		} catch (e) {
+			if (!ctrl.signal.aborted) preview = { id, loading: false, error: errorText(e) };
+		}
+	}
+
+	async function open(id: string) {
+		busy = true;
+		try {
+			if (await app.resume(id, serverId)) {
+				app.sessionsDialog = null;
+				app.sessionsFilter = null;
+			}
+		} finally { busy = false; }
+	}
+
 	let folded = $state<Record<string, boolean>>({});
 
 	async function load() {
-		if (!api) return;
+		if (!api) { loading = false; return; }
+		const seq = ++loadSeq;
+		loading = true;
 		error = "";
 		try {
 			const [list, ws] = await Promise.all([api.allSessions(true), api.workspace().catch(() => null)]);
+			if (seq !== loadSeq) return;
 			sessions = list;
 			home = ws?.home ?? null;
 			const alive = new Set(list.map((s) => s.id));
 			picked = Object.fromEntries(Object.entries(picked).filter(([id]) => alive.has(id)));
 		} catch (e) {
-			error = errorText(e);
+			if (seq === loadSeq) error = errorText(e);
+		} finally {
+			if (seq === loadSeq) loading = false;
 		}
 	}
-	onMount(() => void load());
+	onMount(() => {
+		const link = app.links[serverId];
+		if (link?.data.closedSessions.length) sessions = [...link.data.closedSessions];
+		home = link?.workspace?.home ?? null;
+		void load();
+		return () => { loadSeq++; };
+	});
 	reload = () => void load();
 	$effect(() => {
 		count = sessions ? groups.reduce((n, g) => n + g.list.length, 0) : null;
@@ -66,7 +113,7 @@
 	const label = (cwd: string): string => tilde(cwd, home);
 
 	const openSessions = $derived(app.links[serverId]?.data.sessions ?? []);
-	/** Ids of chats currently open in the link: if a deleted chat is reopened elsewhere while this dialog is open, drop it immediately so it cannot be deleted here. */
+	/** Ids of chats currently open in the link: if a closed chat is reopened elsewhere while this dialog is open, drop it immediately so it cannot be deleted here. */
 	const openIds = $derived(new Set(openSessions.map((s) => s.id)));
 
 	const groups = $derived.by(() => {
@@ -74,14 +121,24 @@
 		for (const s of sessions ?? []) {
 			if (openIds.has(s.id)) continue;
 			if (cwd !== undefined && s.cwd !== cwd) continue;
+			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, s.model, app.projectNameOfFolder(serverId, workDir(s)))) continue;
 			const list = map.get(s.cwd);
 			if (list) list.push(s);
 			else map.set(s.cwd, [s]);
 		}
 		return [...map.entries()]
-			.map(([cwd, list]) => ({ cwd, list, updatedAt: list[0]?.updatedAt ?? 0 }))
+			.map(([cwd, list]) => {
+				list.sort((a, b) => b.updatedAt - a.updatedAt);
+				return { cwd, list, updatedAt: list[0]?.updatedAt ?? 0 };
+			})
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	});
+	function quickOpen(e: KeyboardEvent) {
+		if (e.key !== "Enter" || busy || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		const first = groups[0]?.list[0];
+		if (first) { e.preventDefault(); void open(first.id); }
+	}
+
 	/** Names the open chats in the link answer to. A closed chat keeps its name now, but one closed before that may share it with an
 	   open chat that took it meanwhile: that closed chat shows no handle, so the dialog never lists one `@name` twice. */
 	const openNames = $derived(new Set(openSessions.filter((s) => s.name).map((s) => s.name.toLowerCase())));
@@ -149,20 +206,6 @@
 		}
 	};
 
-	const addRestoredToLink = (restored: Session[]) => {
-		const link = app.links[serverId];
-		if (!link || !restored.length) return;
-		const ids = new Set(restored.map((s) => s.id));
-		link.data.closedSessions = link.data.closedSessions.filter((x) => !ids.has(x.id));
-		for (const id of ids) app.forgetClosedSession(serverId, id);
-		for (let i = restored.length - 1; i >= 0; i--) {
-			const s = restored[i]!;
-			const idx = link.data.sessions.findIndex((x) => x.id === s.id);
-			if (idx >= 0) link.data.sessions.splice(idx, 1);
-			link.data.sessions.unshift(s);
-		}
-	};
-
 	const pickLatest = (restored: Session[]): Session =>
 		restored.reduce((best, s) => ((s.updatedAt ?? 0) > (best.updatedAt ?? 0) ? s : best), restored[0]!);
 
@@ -174,23 +217,23 @@
 			try {
 				for (const id of ids) {
 					try {
-						restored.push(await api!.patchSession(id, { closed: false }));
+						const session = await app.restoreClosed(serverId, id);
+						if (session) restored.push(session);
 					} catch (e) {
 						if (!firstErr) firstErr = e;
 					}
 				}
 			} finally {
-				addRestoredToLink(restored);
 				if (restored.length) {
 					const next = { ...picked };
 					for (const s of restored) delete next[s.id];
 					picked = next;
 				}
 			}
-			if (!restored.length && firstErr) throw firstErr;
+			if (!restored.length) { if (firstErr) throw firstErr; return; }
 			if (firstErr) {
 				const target = pickLatest(restored);
-				app.toast(t("{n}개를 복원했습니다.", { n: restored.length }), "warn", undefined, {
+				app.toast(t("대화 {n}개를 다시 열었습니다.", { n: restored.length }), "warn", undefined, {
 					label: restored.length === 1 ? t("대화로 이동") : t("최근 대화 열기"),
 					run: () => app.openNoticeSession(target.id, serverId, false, "restored"),
 				});
@@ -202,7 +245,7 @@
 			}
 			const latest = pickLatest(restored);
 			return {
-				text: t("{n}개를 복원했습니다.", { n: restored.length }),
+				text: t("대화 {n}개를 다시 열었습니다.", { n: restored.length }),
 				tone: "ok",
 				action: {
 					label: t("최근 대화 열기"),
@@ -232,13 +275,15 @@
 </script>
 
 <div class="sessions" data-part="sessions">
+	<SearchField label={t("닫은 대화 검색")} bind:value={query} onkeydown={quickOpen} autofocus={!isPhone()} />
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
+	{#if loading && groups.length}<p class="loading" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 
 	<section class="list">
-		{#if !sessions && !error}
+		{#if loading && !groups.length}
 			<EmptyState loading tone="plain" as="p" />
 		{:else if sessions && !groups.length}
-			<EmptyState tone="dashed" as="p">{cwd !== undefined ? t("이 폴더에는 삭제된 대화가 없습니다") : t("이 서버에는 삭제된 대화가 없습니다")}</EmptyState>
+			<EmptyState tone="dashed" as="p">{query.trim() ? t("일치하는 항목이 없습니다") : cwd !== undefined ? t("이 폴더에는 닫은 대화가 없습니다") : t("이 서버에는 닫은 대화가 없습니다")}</EmptyState>
 		{:else if sessions}
 			{#each groups as g (g.cwd)}
 				<div class="group">
@@ -248,34 +293,39 @@
 							checked={allIn(g.list)}
 							indeterminate={someIn(g.list)}
 							onchange={() => toggleGroup(g.list)}
-							aria-label={t("{path}의 삭제된 대화 모두 선택", { path: label(g.cwd) })}
+							aria-label={t("{path}의 닫은 대화 모두 선택", { path: label(g.cwd) })}
 						/>
-						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} aria-expanded={!folded[g.cwd]}>
-							<Icon name={folded[g.cwd] ? "chevron-right" : "chevron-down"} />
+						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} disabled={!!query.trim()} aria-expanded={!!query.trim() || !folded[g.cwd]}>
+							<Icon name={!query.trim() && folded[g.cwd] ? "chevron-right" : "chevron-down"} />
 							<Icon name="folder" />
 							<span class="mono path" title={g.cwd} use:tailKeepLast={label(g.cwd)}></span>
 							<span class="n">{g.list.length}</span>
 						</button>
 						{#if nIn(g.list)}
 							<span class="del" in:collapseIn out:collapseOut>
-								<Button size="sm" onclick={() => void restore(g.list)} disabled={busy}><Icon name="undo" /> {t("복원")}</Button>
+								<Button size="sm" onclick={() => void restore(g.list)} disabled={busy}><Icon name="undo" /> {t("다시 열기")}</Button>
 								<ConfirmButton size="sm" danger timeout={5000} confirmLabel={t("정말 {n}개 영구 삭제", { n: nIn(g.list) })} onconfirm={() => void remove(g.list)} disabled={busy}><Icon name="trash" /> {t("{n}개 영구 삭제", { n: nIn(g.list) })}</ConfirmButton>
 							</span>
 						{/if}
 					</div>
-					{#if !folded[g.cwd]}
+					{#if query.trim() || !folded[g.cwd]}
 						<ul in:collapseIn out:collapseOut>
 							{#each g.list as s (s.id)}
 								{@const who = handleOf(s)}
 								<li class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
-									<label>
-										<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title} />
-										<span class="name" title={who?.title}>
+									<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title || t("제목 없음")} />
+									<button class="name" title={who?.title} aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)}>
 											{#if who}<Handle text={who.text} />{/if}
 											<span class="title">{s.title ? sessionTitle(s.title) : t("제목 없음")}</span>
-										</span>
-									</label>
+									</button>
 									<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
+									<div class="actions">
+										<IconButton size="sm" icon="chat" label={t("기록 미리 보기")} tip aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)} />
+										<IconButton size="sm" icon="arrow-up-right" label={t("다시 열기")} tip disabled={busy} onclick={() => void open(s.id)} />
+									</div>
+									{#if preview?.id === s.id}
+										<p class="preview" aria-live="polite">{preview.loading ? t("불러오는 중…") : preview.error ?? preview.message?.text ?? t("아직 메시지가 없습니다")}</p>
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -292,6 +342,7 @@
 		flex-direction: column;
 		gap: 16px;
 	}
+	.loading { margin: 0; color: var(--text-faint); font-size: var(--fs-xs); }
 	.n {
 		margin-left: 4px;
 		font-size: var(--fs-xs);
@@ -363,6 +414,7 @@
 	}
 	li {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 12px;
 		margin: 0 3px; /* 3 + 1 border + 8 padding = the header's 12px gutter */
@@ -378,18 +430,14 @@
 		background: var(--bg-active);
 		border-color: var(--border-strong);
 	}
-	li label {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		cursor: pointer;
-	}
+
 	/* the `@name` handle before the title, as in the sidebar row (4px apart, centred on the title's line): the handle keeps
 	   its width, the title gives way */
 	.name {
 		--handle-max: 128px;
+		flex: 1;
+		text-align: left;
+		min-height: 28px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
@@ -401,6 +449,16 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--fs-sm);
+	}
+	.actions { display: flex; flex: none; gap: 4px; }
+	.preview {
+		flex: 1 0 100%;
+		margin: 0;
+		padding-inline: 8px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font-size: var(--fs-sm);
+		color: var(--text-dim);
 	}
 	.age {
 		flex: none;

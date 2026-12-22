@@ -1,3 +1,4 @@
+import { settingsOps } from "./server-settings.ts";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
@@ -477,6 +478,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(id) => (isTerminalId(id) ? terminals.has(id) : store.get(id) !== undefined),
 		() => store.allNames(),
 		(id) => !isTerminalId(id) && Boolean(store.get(id)?.scheduled),
+		(id) => !isTerminalId(id) && Boolean(store.get(id)?.closed),
 	);
 	groups.evictWhere(isTerminalId);
 	sessions.setGroupSource(() => groups.list().map((g) => ({ name: g.name, sessionIds: panesOf(g.layout).filter((id) => !isTerminalId(id)) })));
@@ -520,6 +522,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		delegatedDevices,
 	});
 	const { deviceOf, publicAuthed, extensionCallerOf } = auth;
+	const owner = (raw: object) => !deviceOf.has(raw) && !extensionCallerOf.has(raw);
 
 	// `pi.api.request`: an extension calls the REST API in-process with the admin token (or delegated device/extension rights via `as`),
 	// through the same hooks, schemas, body limits and handlers as a client's request. Streams never end, so they are refused.
@@ -551,6 +554,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 					method, url, signal: signal ?? AbortSignal.timeout(30_000),
 					headers: {
 						authorization: `Bearer ${bearer}`,
+						"x-pipaya-automated": "1",
 						...(asDevice === undefined && asExtension === undefined ? { "x-pipaya-internal": internalToken } : {}),
 						...(asExtension !== undefined ? { [EXTENSION_CALLER_HEADER]: asExtension } : {}),
 						...(body !== undefined ? { "content-type": "application/json" } : {}),
@@ -617,6 +621,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
 		extensionCallerOf,
+		owner,
 	});
 	await registerExtensionHttpRoutes(server, extensions, (raw) => ({ device: deviceOf.get(raw) ?? null, authenticated: publicAuthed.has(raw) }));
 	registerServerExtensionRoutes(
@@ -655,7 +660,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	bus.subscribe((e) => { if (e.type === "session_deleted") scheduler.onSessionDeleted((e.data as { id: string }).id); });
 	// the owner's own token, not a paired device's nor a sandboxed extension's (see the route's note)
-	registerSchedulerRoutes(server, scheduler, (raw) => deviceOf.get(raw) == null && !extensionCallerOf.has(raw));
+	registerSchedulerRoutes(server, scheduler, owner);
 	sessions.setScheduler(scheduler);
 	const goals = new GoalManager(
 		db,
@@ -690,7 +695,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });
 		},
 	});
-	registerSystemModelRoutes(
+	const applySystem = registerSystemModelRoutes(
 		server,
 		systemModel,
 		bus,
@@ -698,6 +703,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus });
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
 	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
@@ -839,7 +845,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerClientSettingsRoutes(server, clientSettings, bus);
 	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens);
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
-	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
+	await registerWebSocket(server, { bus, sessions, questions, owner }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
 	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).

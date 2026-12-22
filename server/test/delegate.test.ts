@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
-import { buildTools, modelList } from "../src/tools.ts";
+import { DEFAULT_DELEGATE_POLICY } from "../src/configuration.ts";
+import { buildTools, DELEGATE_BATCH, modelList } from "../src/tools.ts";
 import { readFileSync } from "node:fs";
 import { chooseModel, DEFAULT_SUBAGENT_TURNS, DelegateLimits, freeRole, subagentUsage, listSubagents, loadSubagents, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -20,7 +21,7 @@ describe("loadSubagents", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
 			const home = join(root, "home"), cwd = join(root, "proj");
-			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user]\nmaxTurns: 7");
+			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user, server_settings]\nmaxTurns: 7");
 			def(join(home, ".agents", "subagents"), "runner", "description: runs");
 			def(join(cwd, ".agents", "subagents"), "explore", "description: project explore\nmaxTurns: 999");
 			const defs = loadSubagents(cwd, home);
@@ -134,6 +135,15 @@ describe("subagent switches", () => {
 });
 
 describe("DelegateLimits", () => {
+	test("the default session fits a full batch; free roles stay read-only", () => {
+		expect(DEFAULT_DELEGATE_POLICY.maxConcurrent).toBe(DELEGATE_BATCH);
+		const limits = new DelegateLimits();
+		const release = Array.from({ length: DELEGATE_BATCH }, () => limits.acquire("s"));
+		expect(() => limits.acquire("s")).toThrow(/at most 6 subagents/);
+		for (const done of release) done();
+		expect(freeRole("coder").tools).toEqual(["read", "grep", "glob", "ls"]);
+	});
+
 	test("caps concurrent subagents and calls per run with conflict errors, and a new run starts over", () => {
 		const l = new DelegateLimits({ calls: 4, running: 2 });
 		const a = l.acquire("s"), b = l.acquire("s");
@@ -294,6 +304,7 @@ describe("delegate tool", () => {
 		expect(sub() - before).toBe(3);
 		expect(out).not.toContain("at the same time; wait for one to finish");
 		await api("PUT", "/configuration/delegate", { policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		expect((await api("GET", "/configuration")).json.tools.delegate.maxConcurrent).toBe(4);
 	});
 
 	test("GET /delegates lists each subagent of a `more` call on its own, with its own model", async () => {

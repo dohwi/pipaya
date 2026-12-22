@@ -933,11 +933,11 @@ function formatReadResult(r: BgReadResult): string {
 }
 
 const BASH_JOB_DESCRIPTION = [
-	"Manage background bash jobs started by `bash(background: true)` or timed-out `bash(backgroundOnTimeout: true)` in this session. Pick `action`:",
-	"list: list running and recent finished background jobs for this session.",
-	"output (id, offset?, waitSeconds?): read output from a job. Pass `offset` (from previous `nextOffset`, or 0 for start) for incremental reading; omit `offset` to read the latest tail. Pass `waitSeconds` (up to 30) to wait for new output or completion.",
-	"wait (id, waitSeconds?, offset?): wait until the job finishes or `waitSeconds` elapses (default 15, max 30), then return status and output.",
-	"stop (id): terminate the job's process group (SIGTERM then SIGKILL) and return its final status and output.",
+	"Manage this session's bash jobs (background:true or timed out with backgroundOnTimeout:true).",
+	"list: running and recently finished jobs.",
+	"output: latest tail, or pass offset (previous nextOffset; 0 for start) for incremental reads. waitSeconds (max 30) waits for output or completion.",
+	"wait: return status and output on completion or after waitSeconds (default 15, max 30).",
+	"stop: terminate process group (SIGTERM then SIGKILL); return final status and output.",
 ].join("\n");
 
 export const bashJobTool: ToolDef = {

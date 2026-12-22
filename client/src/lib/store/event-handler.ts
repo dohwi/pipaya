@@ -141,6 +141,10 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
       const next = hide ? ctx.neighbourOf(s.id) : undefined;
       if (hide) ctx.forgetInGroups(s.id);
       const i = ctx.sessions.findIndex((x) => x.id === s.id);
+      if (i >= 0 && ctx.sessions[i]!.cwd !== s.cwd) {
+        sharedMedia.evictSession(s.id);
+        ctx.refreshWorkspace();
+      }
       if (i >= 0) ctx.sessions.splice(i, 1);
       if (ctx.closedSessions && ctx.setClosedSessions) {
         ctx.setClosedSessions(

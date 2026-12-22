@@ -279,7 +279,7 @@ describe("API contracts", () => {
 
 	test("switchable tools can be turned off, locked ones cannot", async () => {
 		const info = (await api("GET", "/configuration")).json.tools;
-		expect(info.toggleable).toEqual(["glob", "ask_user", "peer", "delegate", "schedule", "goal", "mcp", "sidebar", "app_settings", "mcp_skill"]); // plus whatever extensions mark `switchable`
+		expect(info.toggleable).toEqual(["glob", "ask_user", "peer", "delegate", "schedule", "goal", "mcp", "sidebar", "app_settings", "server_settings", "mcp_skill"]); // plus whatever extensions mark `switchable`
 		expect(info.locked).toContain("read");
 		expect((await api("PUT", "/configuration/tools", { disabled: ["read"] })).status).toBe(400);
 		expect((await api("PUT", "/configuration/tools", { disabled: ["delegate"] })).json.disabled).toEqual(["delegate"]);
@@ -320,6 +320,40 @@ describe("API contracts", () => {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			for (const id of [a, b]) await api("DELETE", `/sessions/${id}`);
 		}
+	});
+
+	test("transcript search limits by session, cursor and role", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const path = `/sessions/${id}`;
+		await api("POST", `${path}/messages`, { text: "FindME 무지개" });
+		await untilIdle(id);
+		const results = await api("POST", `${path}/search`, { query: "findme", role: "user" });
+		expect(results.status).toBe(200);
+		expect(results.json.hits).toEqual([{ seq: 0, role: "user", snippet: "FindME 무지개" }]);
+		expect((await api("POST", `${path}/search`, { query: "무지개", before: 0 })).json.hits).toEqual([]);
+		expect((await api("POST", `${path}/search`, { query: "a".repeat(513) })).status).toBe(400);
+		await api("DELETE", path);
+	});
+
+	test("copy settings creates an independent empty chat without moving the handle", async () => {
+		const source = (await api("POST", "/sessions", { systemPrompt: "custom", tools: ["read"] })).json.id;
+		const path = `/sessions/${source}`;
+		const settings = { purpose: "Review", toolOverrides: { ask_user: false, peer: true } };
+		await api("PATCH", path, { name: "copy-source", ...settings });
+		await api("POST", `${path}/messages`, { text: "independent" });
+		await untilIdle(source);
+		const { store } = app.sessions as unknown as { store: import("../src/store.ts").SessionStore };
+		store.setDescribeState(source, { titleAuto: true, purposeAuto: true, lastUserCount: 1 });
+		const result = await api("POST", `${path}/copy-settings`);
+		expect(store.describeState(result.json.id)).toEqual({ titleAuto: false, purposeAuto: true, lastUserCount: 0 });
+		expect(result.status).toBe(201);
+		expect(result.json).toMatchObject({ ...settings, systemPrompt: "custom", tools: ["read"], parentId: null, scheduled: false });
+		expect(result.json.name).not.toBe("copy-source");
+		expect((await api("GET", `/sessions/${result.json.id}/messages`)).json.messages).toHaveLength(0);
+		expect((await api("GET", path)).json).toMatchObject({ name: "copy-source", closed: false });
+		await api("PATCH", path, { closed: true });
+		expect((await api("POST", `${path}/copy-settings`)).status).toBe(409);
+		for (const id of [source, result.json.id]) await api("DELETE", `/sessions/${id}`);
 	});
 
 	test("clear moves the unique handle and preserves preferences without copying the transcript", async () => {
@@ -774,6 +808,27 @@ describe("tools", () => {
 		await api("POST", `/sessions/${c}/messages`, { text: "hello" });
 		await untilIdle(c);
 		expect((await finished(c)).cause).toBeUndefined();
+	});
+
+	test("queue edits preserve order and reject stale swaps", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		await api("POST", `${path}/messages`, { text: "!bash sleep 30" });
+		try {
+			for (let i = 0; i < 100 && !(await api("GET", `${path}/status`)).json.pendingToolCalls.length; i++) await Bun.sleep(25);
+			const mode = "follow_up";
+			for (const text of ["one", "two"]) await api("POST", `${path}/messages`, { text, mode });
+			const change = async (text: string, patch: object) => (await api("POST", `${path}/queue/change`, { text, mode, ...patch })).json.changed;
+			expect(await change("one", { replacement: "three" })).toBe(true);
+			expect(await change("one", { swap: "two" })).toBe(false);
+			expect(await change("three", { swap: "two" })).toBe(true);
+			expect(await change("two", { replacement: "/compact" })).toBe(false);
+			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode, text: "two" }, { mode, text: "three" }]);
+			expect(await change("two", { replacement: "test@example.com" })).toBe(true);
+			expect(await change("three", { target: "steer" })).toBe(true);
+			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode: "steer", text: "three" }, { mode, text: "test@example.com" }]);
+			expect(await change("three", { target: "steer" })).toBe(false);
+		} finally { await api("POST", `${path}/abort`); await untilIdle(id); }
 	});
 
 	test("stopping a run drops what was queued for it; nothing rides along with the next message", async () => {

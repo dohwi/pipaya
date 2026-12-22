@@ -1,3 +1,4 @@
+import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
 import { keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
@@ -34,8 +35,11 @@ import { ServerLink, type NetState as LinkNet } from "./server-link.svelte";
 import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
+import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-placement";
+import { readRecentChats } from "./recent-chats";
+import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -48,7 +52,7 @@ import { IdleExtensionStores } from "./idle-extension-stores.svelte";
 import { ServerExtensionFeed } from "./server-extension-feed.svelte";
 import type { PairingLink } from "./pairing";
 import { CloseGuard } from "./close-guard.svelte";
-import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
+import { ClosedSessionStack, reopenLastClosedSession, type ClosedSessionEntry } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
@@ -66,7 +70,6 @@ import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { readChoices, updateChoice } from "./composer/next-connections";
 import { hasDraft, initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
-import { PortableLink } from "./portable-link.svelte";
 import { Preferences } from "./prefs.svelte";
 import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
@@ -328,6 +331,17 @@ class AppStore {
     this.previousId = this.activeId;
     this.previousServer = this.serverId;
   }
+  /** Open chats ordered by actual visits, independent of the Back/Forward cursor. */
+  recentChats = $state.raw<{ server: string; id: string; at: number }[]>(readRecentChats(read("pipaya.recentChats", [])));
+
+  private recordChatVisit(id: string) {
+    const server = this.serverId;
+    if (!server || !this.link?.sessionById.has(id)) return;
+    const next = [{ server, id, at: Date.now() }, ...this.recentChats.filter((x) => x.server !== server || x.id !== id)].slice(0, 50);
+    this.recentChats = next;
+    write("pipaya.recentChats", next);
+  }
+
   /** Transcripts of every session on screen: the focused one, plus all panes of the open group. */
   chats = $state.raw<Record<string, ChatState>>({});
   /** Session groups of the open server: named split-window layouts, stored on the server. */
@@ -586,7 +600,6 @@ class AppStore {
 
   /** Theme, sound and shortcuts of this device. */
   readonly prefs = new Preferences();
-  readonly portable = new PortableLink(this.prefs, () => notifications.id);
   /** Reports this device's own preferences to every server and applies a change an agent queued for it. */
   readonly devicePrefs = new DevicePrefsLink(
     {
@@ -645,6 +658,23 @@ class AppStore {
   /** Bumped by `goals_updated` and server reconnects (GoalBook itself follows every server directly). */
   get goalsTick(): number { return this.ui.goalsTick; }
   set goalsTick(v: number) { this.ui.goalsTick = v; }
+  async startWithSettings(id: string, serverId = this.serverId) {
+    const link = serverId && this.links[serverId];
+    if (!link || !link.sessionById.has(id)) return;
+    const key = `copy:${serverId}\0${id}`;
+    if (this.clearing.has(key)) return;
+    this.clearing.add(key);
+    try {
+      const made = await link.api.copySettings(id);
+      if (this.links[link.id] !== link) return;
+      if (!link.data.sessions.some(s => s.id === made.id)) link.data.sessions.unshift(made);
+      await this.openAnyOn(link.id, made.id, false);
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("새 대화를 만들지 못했습니다"));
+    } finally { this.clearing.delete(key); }
+  }
+
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
@@ -1143,9 +1173,10 @@ class AppStore {
     return "picker";
   }
 
-  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  private enqueueSessionConfig(queueKey: string, task: () => Promise<boolean>): Promise<boolean> {
+    const link = this.link;
     const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
-    const next = prev.then(task);
+    const next = prev.then(() => this.link === link ? task() : false);
     const settled = next.catch(() => {}).finally(() => {
       if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
     });
@@ -1162,7 +1193,7 @@ class AppStore {
 
   private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
     const source = this.session(id);
-    if (!source || !this.link) return this.configureNow(patch, id);
+    if (!source || !this.link) return false;
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
@@ -1338,7 +1369,7 @@ class AppStore {
     return ok;
   }
 
-  /** A secondary window owns one pane, not main-window navigation, device sync or notification delivery. */
+  /** A secondary window owns one pane, not main-window navigation, device reporting or notification delivery. */
   attachConversation(server: string, id: string): () => void {
     this.prefs.init();
     const conn = loadServers().find(s => s.id === server);
@@ -1413,6 +1444,7 @@ class AppStore {
     });
     this.prefs.init();
     this.devicePrefs.watch();
+    for (const l of Object.values(this.links)) if (l.online) this.devicePrefs.attach(l.id, l.api);
     // Session @names are language-neutral codenames, so switching the UI language never renames anything.
     // Client extensions hear the change too (they may keep text in it).
     let language = getLang();
@@ -1429,7 +1461,7 @@ class AppStore {
     if (first) this.openServer(first.id);
     void this.ensureLocalServer();
     const dispose = () => {
-      this.portable.stop();
+      this.devicePrefs.dispose();
       stopLang();
       stopChoices();
       stopWake();
@@ -1594,6 +1626,7 @@ class AppStore {
     for (const key of Object.keys(this.nextConnections)) if (key.startsWith(`${id}\0`)) this.forgetNext(key);
     this.sessionClosing.cancelServer(id);
     this.closedHistory.forgetServer(id);
+    forgetServerNotes(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
     this.sidebarSyncs.get(id)?.dispose();
@@ -1626,11 +1659,6 @@ class AppStore {
     const next = this.servers[0];
     if (next) this.openServer(next.id);
     else this.closeServer();
-  }
-
-  connectPreferences() {
-    const target = this.servers.find((s) => s.id === this.portable.choice?.id);
-    this.portable.connect(target, target ? this.links[target.id]?.api : undefined);
   }
 
   /** Make `links` match the saved servers: a link for each, rebuilt when its address or token changed, dropped when it is gone. */
@@ -1666,10 +1694,7 @@ class AppStore {
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
           this.goalsTick++;
-          if (this.links[l.id] === l) {
-            this.devicePrefs.attach(l.id, l.api);
-            this.portable.ready(l.api);
-          }
+          if (this.stopInit && this.links[l.id] === l) this.devicePrefs.attach(l.id, l.api);
           if (!warm) {
             if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
@@ -1707,7 +1732,6 @@ class AppStore {
       changed = true;
     }
     if (changed) this.links = next;
-    this.connectPreferences();
     notifications.track(Object.values(next).map((l) => l.api));
   }
 
@@ -1881,6 +1905,11 @@ class AppStore {
 
   /** A server's event arrived: the one in view reacts in full, the others just keep their lists and activity current. */
   private onLinkEvent(link: ServerLink, e: PipayaEvent) {
+    if (e.type === "group_created" || e.type === "group_updated" || e.type === "group_deleted") {
+      for (const pending of this.pendingPaneRestores) {
+        if (pending.link === link && pending.id === e.data.id) pending.changed = true;
+      }
+    }
     // Server extension pages, schedules and goals follow every server's events whether or not it is the open one.
     this.serverExtensionFeed.onEvent(link.id, e.type, e.data);
     applyLiveEvent(link.data, e);
@@ -1889,7 +1918,6 @@ class AppStore {
     if (e.type === "device_prefs_requested") this.devicePrefs.onEvent(link.id, e.data as { deviceId?: unknown; id?: unknown });
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
-      this.portable.event(link.api, data);
       if (data.key === "sidebar") {
         void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }
@@ -1911,6 +1939,7 @@ class AppStore {
       void notifications.receive(data.deviceId, data.notification, link.api).catch(() => {});
     } else if (e.type === "device_revoked") notifications.revoked((e.data as { deviceId: string }).deviceId, link.api);
     this.cueBackground(link, e);
+    if (e.type === "session_updated" && link.sessionById.get(e.data.id)?.cwd !== e.data.cwd) void link.refreshWorkspace();
     applyLinkEvent(link.data, e, () => { void link.refreshActivity(); });
     if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
       this.feedback.dismissSessionNotices(e.sessionId, link.id, ["asking"]);
@@ -2392,6 +2421,24 @@ class AppStore {
     });
   }
 
+  /** Sidebar project label for search; includes known closed-only folders in manual projects. */
+  projectNameOfFolder(serverId: string, path: string): string | undefined {
+    const link = this.links[serverId];
+    if (!link) return;
+    const overrides = this.sidebar.overrides(serverId);
+    const blocks = this.blocksByServer[serverId] ?? [];
+    const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
+    if (block?.kind === "project") {
+      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+        customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
+    }
+    const manual = overrides.projects?.find((p) => p.dirs.includes(path));
+    if (manual) return manual.name;
+    if (overrides.ungrouped?.includes(path)) return;
+    const root = link.repos[path]?.root;
+    if (root) return projectLabel({ root, dirs: [], repos: link.repos, home: link.workspace?.home, customName: this.sidebar.projectName(serverId, root) }).name;
+  }
+
   /** `serverId`: only that server's card (its header's fold-all button); omitted: every server (the shortcuts). */
   sidebarFoldSummary(serverId?: string) {
     return sidebarFoldSummary(this.sidebarFoldServers(serverId), this.sidebar);
@@ -2620,7 +2667,7 @@ class AppStore {
     return true;
   }
 
-  /** Unpin a closed session so resuming it later starts unpinned, and drop its manual graph pin. */
+  /** Drop a closed session’s visible pin; local closes record it for restoration in closedHistory. */
   cleanupClosedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
@@ -2634,6 +2681,7 @@ class AppStore {
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
   cleanupDeletedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
+    saveSessionNote(serverId, id, "");
     this.forgetNext(this.sendKey(serverId, id));
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
@@ -2705,6 +2753,9 @@ class AppStore {
     // Snapshot shared sidebar membership before the HTTP call so if SSE cleans it silently first, the requester still syncs once.
     const hadPin = this.sidebar.isTabPinned(sid, id);
     const hadShared = this.sidebar.hasSharedTab(sid, id);
+    const scheduled = this.scheduledDirByServer[sid];
+    const dirs = this.dirsByServer[sid] ?? [];
+    const placement = capturePlacement(scheduled ? [...dirs, scheduled] : dirs, id, (tabId) => this.sidebar.isTabPinned(sid, tabId));
     try {
       const closed = await api.closeSession(id);
       if (this.links[sid] !== link) return;
@@ -2713,7 +2764,8 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
-      if (closed) this.closedHistory.push({ server: sid, session: closed.id });
+      if (closed && placement?.group) placement.closedAt = closed.updatedAt;
+      if (closed) this.closedHistory.push({ server: sid, session: closed.id, placement, ...(hadPin ? { pinned: true } : {}) });
       else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
       delete link.data.compacting[id];
@@ -2816,18 +2868,8 @@ class AppStore {
         },
         onReopened: async (entry, { link, session }) => {
           if (this.links[entry.server] !== link) return;
-          link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== session.id);
-          const idx = link.data.sessions.findIndex((x) => x.id === session.id);
-          if (idx >= 0) link.data.sessions.splice(idx, 1);
-          link.data.sessions.unshift(session);
-          this.zoomId = null;
-          if (entry.server === this.serverId && this.net !== "idle") {
-            this.ui.closePeek();
-            await this.openSession(session.id, true);
-          } else {
-            this.openIn(entry.server, { session: session.id });
-          }
-          void link.refreshWorkspace();
+          await this.acceptRestored(link, session, entry);
+          if (this.links[entry.server] === link) this.focusRestored(link, session.id);
         },
         onError: (entry, err) => {
           const link = this.links[entry.server];
@@ -2835,7 +2877,9 @@ class AppStore {
           this.fail(err, t("다시 열지 못했습니다"));
         },
         onEmpty: () => {
-          this.toast(t("다시 열 대화가 없습니다"), "info");
+          const sid = this.serverId;
+          if (sid) this.openSessions(sid);
+          else this.toast(t("다시 열 대화가 없습니다"), "info");
         },
       }).catch((err) => {
         this.fail(err, t("다시 열지 못했습니다"));
@@ -2849,27 +2893,84 @@ class AppStore {
     return run;
   }
 
+  private restoreTabPlacement(serverId: string, tab: string, place: ClosedPlacement) {
+    const dir = isScheduledDir(place.folder) ? this.scheduledDirByServer[serverId] : this.dirsByServer[serverId]?.find((d) => d.path === place.folder);
+    if (!dir) return;
+    const pinned = this.sidebar.isTabPinned(serverId, tab);
+    const visible = dir.tabs.filter((x) => this.sidebar.isTabPinned(serverId, x.id) === pinned).map((x) => x.id);
+    const order = restoredOrder(visible, tab, place);
+    if (order) this.sidebar.placeTabs(serverId, order);
+  }
+
+  /** A create followed by a delete during the POST must not look like an unchanged missing group. */
+  private pendingPaneRestores = new Set<{ link: ServerLink; id: string; changed: boolean }>();
+
+  private async acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
+    this.closedHistory.remove(link.id, session.id);
+    link.data.closedSessions = link.data.closedSessions.filter((s) => s.id !== session.id);
+    const idx = link.data.sessions.findIndex((s) => s.id === session.id);
+    if (idx >= 0) link.data.sessions[idx] = session;
+    else link.data.sessions.unshift(session);
+    if (entry?.pinned && !this.sidebar.isTabPinned(link.id, session.id)) this.sidebar.toggleTabPinned(link.id, session.id);
+    const place = entry?.placement;
+    if (!place) return;
+    if (!place.group) return this.restoreTabPlacement(link.id, session.id, place);
+    if (place.closedAt === undefined) return;
+    const groupId = place.group;
+    const saving = () => this.layoutSaveBusy.has(`${link.id}\u0000${groupId}`);
+    if (saving()) return;
+    const before = link.data.groups.find((g) => g.id === groupId);
+    // The chat was already reopened. A conflict, restart or older server must leave it usable as a lone tab.
+    const pending = { link, id: groupId, changed: false };
+    this.pendingPaneRestores.add(pending);
+    const restored = await link.api.restoreGroupPane(groupId, session.id, place.closedAt)
+      .catch(() => null).finally(() => this.pendingPaneRestores.delete(pending));
+    if (!restored || this.links[link.id] !== link || saving() || !link.sessionById.has(session.id)) return;
+    const index = link.data.groups.findIndex((g) => g.id === groupId);
+    const current = link.data.groups[index];
+    // Never replay a stale HTTP response over a newer SSE update or a local drag.
+    if (!pending.changed && current === before) {
+      if (index >= 0) link.data.groups[index] = restored;
+      else link.data.groups.push(restored);
+    } else if (!current || current.updatedAt !== restored.updatedAt || !layoutHas(current.layout, session.id)) return;
+    if (!place.dissolved) return; // A surviving group retains any changes to its pin and order.
+    this.sidebar.pin(link.id, [], [], { [groupId]: place.folder });
+    if (place.groupPinned && !this.sidebar.isTabPinned(link.id, groupId)) this.sidebar.toggleTabPinned(link.id, groupId);
+    this.restoreTabPlacement(link.id, groupId, place);
+  }
+
+  private focusRestored(link: ServerLink, id: string) {
+    this.zoomId = null;
+    this.graphOpen = false;
+    this.ui.closePeek();
+    if (link.id === this.serverId && this.net !== "idle") void this.openSession(id, true);
+    else this.openIn(link.id, { session: id });
+    void link.refreshWorkspace();
+  }
+
+  /** Restore to the sidebar, optionally focusing the chat without replacing any split pane. */
+  async restoreClosed(serverId: string, id: string, focus = false): Promise<Session | undefined> {
+    const link = this.links[serverId];
+    if (!link) return;
+    // Capture before PATCH: its SSE event can clear the undo entry before the response arrives.
+    const entry = this.closedHistory.get(serverId, id);
+    const session = await link.api.patchSession(id, { closed: false });
+    if (this.links[serverId] !== link) return;
+    await this.acceptRestored(link, session, entry);
+    if (this.links[serverId] !== link) return;
+    if (focus) this.focusRestored(link, id);
+    return session;
+  }
+
   /** Reopen a closed session and show it. */
-  async resume(id: string): Promise<boolean> {
-    if (!this.api) return false;
-    const sid = this.serverId;
-    // Resumed from inside a group: the session takes the focused pane's place instead of opening outside the group.
-    const from = this.activeId;
-    const g = from ? this.groupOf(from) : undefined;
+  async resume(id: string, serverId = this.serverId): Promise<boolean> {
+    if (!serverId) return false;
+    if (this.conversation) return this.showInMain(serverId, id);
     try {
-      const s = await this.api.patchSession(id, { closed: false });
-      if (sid) this.closedHistory.remove(sid, id);
-      const i = this.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) this.sessions.splice(i, 1);
-      this.sessions.unshift(s);
-      this.closedSessions = this.closedSessions.filter((x) => x.id !== id);
-      if (g && from && from !== id && !layoutHas(g.layout, id)) {
-        await this.saveLayout(g.id, replaceSession(g.layout, from, id));
-        void this.refreshGroups();
-      }
-      await this.openSession(id, true);
-      return true;
+      return !!await this.restoreClosed(serverId, id, true);
     } catch (e) {
+      const link = this.links[serverId];
+      if (link) this.probeIfNetwork(link, e);
       this.fail(e, t("다시 열지 못했습니다"));
       return false;
     }
@@ -2877,36 +2978,23 @@ class AppStore {
 
   /** Open a session whether it is active or closed (closed ones are resumed first). */
   async openAny(id: string) {
-    if (this.conversation) {
-      await this.showInMain(this.conversation.server, id);
-      return;
-    }
-    if (this.sessions.some((s) => s.id === id)) await this.openSession(id);
-    else await this.resume(id);
+    if (this.serverId) await this.openAnyOn(this.serverId, id);
   }
 
   /** Open an active or closed session on a specific server, resuming it first if closed. */
-  async openAnyOn(serverId: string, id: string) {
+  async openAnyOn(serverId: string, id: string, closed?: boolean) {
     if (this.conversation) {
       await this.showInMain(serverId, id);
       return;
     }
-    if (serverId === this.serverId) return this.openAny(id);
     const link = this.links[serverId];
     if (!link) return;
-    if (!link.sessionById.has(id) && link.closedSessionById.has(id)) {
-      try {
-        const s = await link.api.patchSession(id, { closed: false });
-        this.closedHistory.remove(serverId, id);
-        link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== id);
-        if (!link.data.sessions.some((x) => x.id === id)) link.data.sessions.unshift(s);
-      } catch (e) {
-        this.probeIfNetwork(link, e);
-        this.fail(e, t("다시 열지 못했습니다"));
-        return;
-      }
+    if (!link.sessionById.has(id) && (link.closedSessionById.has(id) || (closed ?? serverId === this.serverId))) {
+      await this.resume(id, serverId);
+      return;
     }
-    this.openIn(serverId, { session: id });
+    if (serverId === this.serverId) await this.openSession(id);
+    else this.openIn(serverId, { session: id });
   }
 
   async listClosed(): Promise<Session[]> {
@@ -3173,6 +3261,7 @@ class AppStore {
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
+    if (reveal) this.recordChatVisit(id);
     if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
       if (reveal) this.revealRow(id);
@@ -3411,6 +3500,7 @@ class AppStore {
     onRecalled?: () => void,
     verbatim = false,
     onCreated?: (session: string) => void,
+    interactive = false,
   ): Promise<boolean> {
     const link = this.link;
     const api = link?.api;
@@ -3525,7 +3615,7 @@ class AppStore {
 
       // During a compaction the model context is being rewritten: wait in the queue and go out right after it.
       if (chat.compacting && !chat.running) {
-        chat.held.push({ text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
+        chat.held.push({ interactive, text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
         chat.requestBottom();
         return true;
       }
@@ -3540,7 +3630,7 @@ class AppStore {
       chat.requestBottom();
       try {
         await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-          ...(clientRequestId ? { clientRequestId } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
@@ -3597,8 +3687,8 @@ class AppStore {
     const list = chat.held.splice(0);
     for (const [i, h] of list.entries()) {
       const ok = i === 0
-        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody)
-        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody);
+        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
+        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
       if (!ok) return void chat.restored.push(...list.slice(i));
     }
   }
@@ -3620,9 +3710,10 @@ class AppStore {
     replyBody?: string,
     onRecalled?: () => void,
     verbatim = false,
+    interactive = false,
   ): Promise<boolean> {
     if (!this.canSendFromWindow(to)) return false;
-    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
     const chat = this.chatOf(to);
     const link = this.link;
     const api = link?.api;
@@ -3642,7 +3733,7 @@ class AppStore {
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-        ...(clientRequestId ? { clientRequestId } : {}),
+        ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
         signal: tx.abort.signal,
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
@@ -3667,7 +3758,7 @@ class AppStore {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
-        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
       this.fail(e, failMsg, chat.id);
@@ -3677,10 +3768,10 @@ class AppStore {
     }
   }
 
-  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
-  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
+  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
 
   /** Open a file preview (null = closed) */
   filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);
@@ -3845,21 +3936,23 @@ class AppStore {
     return this.send(t("이어서 작성해 주세요. 앞부분은 다시 쓰지 말고 끊긴 곳부터 바로 시작해 주세요."), [], id);
   }
 
-  async answerQuestion(toolCallId: string, answer: string | null | (string | null)[], id = this.activeId) {
+  async answerQuestion(toolCallId: string, answer: string | null | (string | null)[], id = this.activeId, requestedAt?: number) {
     const link = this.link;
     const chat = this.chatOf(id);
-    if (!link || !chat) return;
+    if (!link || !chat) return false;
     try {
-      await link.api.answer(chat.id, toolCallId, answer);
+      await link.api.answer(chat.id, toolCallId, answer, requestedAt);
+      return true;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("답변을 보내지 못했습니다"), this.serverId === link.id ? chat.id : null);
       void chat.load();
+      return false;
     }
   }
 
   /**
-   * Move a conversation to another working tree of its repository (`dir`; its own folder brings it home): its agent
+   * Move a conversation to another folder (`dir`; its own folder brings it home): its agent
    * works there from its next message, and the sidebar lists it there. The toast offers to move it back.
    */
   async moveWorkdir(id: string, dir: string, undo = true, serverId?: string | null): Promise<boolean> {
@@ -4560,9 +4653,11 @@ class AppStore {
     const link = this.link;
     const cur = this.session(id);
     if (!cur || !link) {
+      // A missing or disconnected session is not a new-chat draft.
+      if (id !== null) return false;
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
-      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
+      if (this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues automatically on the next message.
@@ -4589,6 +4684,7 @@ class AppStore {
         };
       return true;
     } catch (e) {
+      if (this.link !== link || !this.session(id)) return false;
       if (to && isAgentLocked(e)) {
         this.queueNextConnection(cur.id, normalizedPatch);
         return true;

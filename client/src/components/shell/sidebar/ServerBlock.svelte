@@ -50,7 +50,7 @@
 			</button>
 			{#if !off}
 				<FoldAllButton serverId={n.server.id} />
-				<ListButton serverId={n.server.id} name={t("삭제된 대화 목록")} tip={t("삭제된 대화 목록 (복원·영구 삭제)")} />
+				<ListButton serverId={n.server.id} name={t("닫은 대화 목록")} tip={t("닫은 대화 목록 (다시 열기·영구 삭제)")} />
 				<NewButton {n} workdir="." key={n.server.id} name={app.serverLabel(n.server)} tip={t("이 서버에서 새 대화 또는 터미널")} />
 			{/if}
 		</div>

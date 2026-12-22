@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onWindowFullscreen } from "../../lib/actions";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
@@ -26,7 +27,7 @@
 		const stop = watchWindows(undefined, prepareDock);
 		const disconnect = app.attachConversation(route.server, route.session);
 		const sync = (e: StorageEvent) => {
-			if (e.key === K.theme) app.prefs.reload();
+			if (e.key === K.theme || e.key === K.keys) app.prefs.reload();
 			if (e.key === K.servers || !e.key) {
 				const current = loadServers().find(s => s.id === route.server);
 				if (!current || current.baseUrl !== app.link?.conn.baseUrl || current.token !== app.link?.conn.token) void routeWindow("close", route);
@@ -53,6 +54,8 @@
 		if (!await routeWindow("dock", route)) app.toast(t("메인 창에서 대화를 열지 못했습니다"), "error");
 	}
 </script>
+
+<svelte:window onkeydown={onWindowFullscreen} />
 <svelte:head><title>{title} · pipaya</title></svelte:head>
 <main>
 	<header>

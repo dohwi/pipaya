@@ -77,6 +77,59 @@ async function conversation() {
 	await tick();
 	const emit = (sessionId: string | null, type: string) => link.hooks.event(link, { type, sessionId, data: {}, ts: 5, id: 2 });
 	assert.equal(app.chat?.ready, true);
+	// A closed chat must not redirect a queued selection into the new-chat draft.
+	const draft = { ...app.draft };
+	const gone = app.chooseChatModel({ thinkingLevel: "max" }, "other");
+	link.data.sessions = [source];
+	assert.equal(await gone, false);
+	assert.equal(await app.configure({ thinkingLevel: "max" }, "other"), false);
+	assert.deepEqual({ ...app.draft }, draft);
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
+	const switched = app.chooseChatModel({ thinkingLevel: "max" }, "s");
+	app.serverId = "a";
+	assert.equal(await switched, false);
+	assert.deepEqual({ ...app.draft }, draft);
+	app.serverId = "b";
+	// Extension settings may await a rename before sending the model patch.
+	const { paneAdapter } = await import("../src/lib/extensions/panes");
+	const adapter = paneAdapter({
+		link, shows: () => true, session: () => source, models: [],
+		async rename() { this.link = {}; },
+		async configure() { writes.push("wrong server"); return true; },
+	} as any);
+	await assert.rejects(adapter.configure("s", { title: "x", thinkingLevel: "max" }));
+	assert.deepEqual(writes, []);
+	// Queue both shortcuts behind a slow save, then give a different composer focus.
+	const { runAction } = await import("../src/lib/actions");
+	const patch = link.api.patchSession;
+	const calls: unknown[] = [];
+	let resume!: () => void;
+	const held = new Promise<void>(resolve => { resume = resolve; });
+	link.api.patchSession = async (id: string, change: object) => {
+		calls.push([id, change]);
+		await held;
+		return { ...app.session(id), ...change };
+	};
+	link.models = ["m", "n"].map(id => ({ id, provider: "p", reasoning: true, configured: true }));
+	ctx.serverPrefs.favModels = ["p\0m", "p\0n"];
+	const conversation = app.conversation;
+	app.conversation = null;
+	runAction("cycleThinking");
+	await tick();
+	assert.equal(calls.length, 1);
+	runAction("cycleThinking");
+	runAction("cycleModel");
+	app.activeId = "other";
+	resume();
+	await tick();
+	assert.deepEqual(calls, [["s", { thinkingLevel: "high" }], ["s", { thinkingLevel: "xhigh" }], ["s", { provider: "p", model: "n", thinkingLevel: "medium" }]]);
+	assert.equal(app.session("other")?.thinkingLevel, "medium");
+	app.activeId = "s";
+	app.conversation = conversation;
+	link.api.patchSession = patch;
+	link.models = [];
+	ctx.serverPrefs.favModels = [];
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
 	// W1: neither a preview nor an open (even the same session id on another server) moves the command target.
 	app.openMention({ kind: "session", id: "other" }, { direct: false });
 	app.openMention({ kind: "session", server: "a", id: "s" }, { direct: true });

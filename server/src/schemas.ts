@@ -55,10 +55,11 @@ const sessionFields = {
 	id: Type.String(),
 	title: Type.String(),
 	namePinned: Type.Optional(Type.Boolean()),
+	titlePinned: Type.Optional(Type.Boolean()),
 	name: Type.String({ description: "How other sessions address this one (@name): a language-neutral lineage codename (A1, B1, A2, ...), unique among all sessions (a closed one keeps its name)" }),
 	purpose: Type.String({ description: "What this session's agent works on, written by the system model (GET /system-model); empty until then" }),
 	cwd: Type.String({ description: "Absolute path of the working directory" }),
-	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another git worktree of the cwd's repository the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
+	activeDir: Type.Optional(Nullable(Type.String({ description: "Absolute path of another folder the agent moved into and works in now; null while it works in its own. List the session under activeDir ?? cwd" }))),
 	provider: Type.String(),
 	runtime: Type.Optional(Type.Literal("acp", { description: "Set on agent CLI sessions; they always run as chats" })),
 	model: Type.String(),
@@ -248,7 +249,7 @@ export const PatchSessionBody = Type.Object({
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Only before the first message (else 409)" })),
 	closed: Type.Optional(Type.Boolean({ description: "true closes the session (aborting any run); false resumes it" })),
 	scheduled: Type.Optional(Type.Boolean({ description: "true moves the session to the dedicated scheduled-sessions list; false returns it to its working directory" })),
-	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to another working tree (main checkout or git worktree) of its repository; null or its own cwd moves it home. 400 for any other folder, 409 while it runs. Its agent is told with its next message" }))),
+	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to an existing folder (absolute, relative or ~/path); null or its own cwd moves it home. 400 for invalid or disallowed folders, 409 while it runs. Its agent is told with its next message" }))),
 	muted: Type.Optional(Type.Boolean({ description: "Ignored. Per-session mute was removed; older clients may still send it (the quietPeers notification policy replaced it)", deprecated: true })),
 }, { additionalProperties: false });
 
@@ -364,6 +365,7 @@ export const CancelQueuedBody = Type.Object({
 export const MAX_IMAGES = 16;
 
 export const SendBody = Type.Object({
+	interactive: Type.Optional(Type.Boolean({ description: "Explicit send from the composer; defaults to false. Never inherited by extension requests." })),
 	text: Type.String({ minLength: 1, maxLength: 1_000_000 }),
 	mode: Type.Optional(PromptMode),
 	command: Type.Optional(Type.Object({ name: Type.Literal("compact"), instructions: Type.Optional(Type.String({ maxLength: 2000 })) }, { description: "Queue a command instead of a message (mode follow_up only): it runs when the run has ended, in order with the other follow-ups. `text` is what the queue shows" })),
@@ -448,6 +450,7 @@ export const SessionDetail = Type.Object({
 });
 
 export const QuestionAnswerBody = Type.Object({
+	requestedAt: Type.Optional(Type.Integer({ minimum: 0 })),
 	answer: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()], { description: "For a single question. A multiple-choice answer holds its picks one per line. null: the user leaves it to the agent" })),
 	answers: Type.Optional(Type.Array(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()]), { description: "For several questions: one per item, in order (null: left to the agent)" })),
 });
@@ -665,6 +668,11 @@ export const EVENTS: EventDef[] = [
 		data: Type.Object({ deviceId: Type.String(), id: Type.String() }),
 	},
 	{
+		type: "device_prefs_reported", persisted: false,
+		description: "A device reported preferences that differ from its last report, or reported for the first time (sessionId is null; read GET /device-prefs/:deviceId). Live only",
+		data: Type.Object({ deviceId: Type.String() }),
+	},
+	{
 		type: "locales_updated", persisted: true,
 		description: "A UI language pack was saved or deleted (sessionId is null; refetch GET /locales, then GET /locales/:tag for changed packs)",
 		data: Type.Object({ tag: Type.String(), action: Type.Union([Type.Literal("saved"), Type.Literal("deleted")]), updatedAt: Type.Integer() }),
@@ -785,6 +793,12 @@ export const EVENTS: EventDef[] = [
 			answered: Type.Boolean(),
 			source: Type.Union([Type.Literal("user"), Type.Literal("abort")]),
 		}),
+	},
+	{
+		type: "queue_changed",
+		persisted: true,
+		description: "An undelivered user message was edited or swapped with its neighbour",
+		data: Type.Object({ mode: Type.String(), text: Type.String(), replacement: Type.Optional(Type.String()), swap: Type.Optional(Type.String()), target: Type.Optional(Type.String()) }),
 	},
 	{
 		type: "message_queued",

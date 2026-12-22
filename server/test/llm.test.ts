@@ -124,3 +124,21 @@ describe("model roles and /llm/complete", () => {
 		expect((await api("GET", "/model-roles")).json).toEqual({ roles: {} });
 	});
 });
+
+test("one role can be repaired even when multiple saved models are stale", async () => {
+	const { Database } = await import("bun:sqlite");
+	const { ModelRoles } = await import("../src/model-roles.ts");
+	const db = new Database(":memory:", { strict: true });
+	try {
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL)");
+		let stale = false;
+		const roles = new ModelRoles(db, { models: { getModel: () => ({}) }, isModelHidden: (_p: string, id: string) => stale && id !== "new" } as never);
+		const b = { provider: "p", model: "y" };
+		roles.set({ a: { provider: "p", model: "x" }, b });
+		stale = true;
+		expect(() => roles.setOne("a", b)).toThrow("hidden");
+		expect(roles.setOne("a", { provider: "p", model: "new" }).b).toEqual(b);
+		expect(roles.setOne("a", null)).toEqual({ b });
+		expect(roles.setOne("b", null)).toEqual({});
+	} finally { db.close(); }
+});
