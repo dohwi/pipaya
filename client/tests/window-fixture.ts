@@ -315,12 +315,12 @@ async function conversation() {
 	app.openAny = async (id: string) => { opened.push(id); };
 	app.openAnyOn = (async (server: string, id: string) => { opened.push([server, id]); }) as typeof app.openAnyOn;
 	app.serverId = "a";
-	await app.openFromPush("other");
+	await app.openFromNotification("other");
 	ctx.links.a.api = { getSession: async () => { throw new ApiError(404, "not_found", "no"); } };
-	await app.openFromPush("far");
+	await app.openFromNotification("far");
 	app.serverId = "b";
-	await app.openFromPush("s");
-	assert.deepEqual(opened, [["b", "other"], ["b", "far"], "s"]);
+	await app.openFromNotification("s");
+	assert.deepEqual(opened, [["b", "other"], ["b", "far"], ["b", "s"]]);
 	Object.assign(app, { openAny, openAnyOn });
 	// A cold reconnect drops idle transcripts that missed turns; one holding the user's input stays.
 	app.activeId = "s";

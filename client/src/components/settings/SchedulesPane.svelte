@@ -381,8 +381,7 @@
 	function openTarget(sessionId: string) {
 		app.schedulesDialog = false;
 		app.settingsOpen = false;
-		if (serverId === app.serverId) void app.openSession(sessionId);
-		else void app.openIn(serverId, { session: sessionId });
+		void app.openAnyOn(serverId, sessionId);
 	}
 	/** The time field of a task being scheduled again: it is the one thing to fill in, often below the fold. */
 	const focusWhen = (node: HTMLElement, on: boolean) => {

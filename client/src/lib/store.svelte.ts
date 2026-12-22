@@ -512,21 +512,6 @@ class AppStore {
     }
   }
 
-  /** Open a chat named by an OS push, which does not say which of the saved servers sent it: the one that has the chat. */
-  async openFromPush(sid: string) {
-    const links = Object.values(this.links);
-    let owner = links.find((l) => this.sessionAny(sid, l.id));
-    if (!owner && links.length > 1) {
-      // The first that has it: a server that does not answer must not hold the others up.
-      owner = await Promise.any(links.map(async (l) => {
-        if (await l.findSession(sid) !== "found") throw new Error("not here");
-        return l;
-      })).catch(() => undefined);
-    }
-    if (owner && owner.id !== this.serverId && this.links[owner.id] === owner) await this.openAnyOn(owner.id, sid);
-    else await this.openAny(sid);
-  }
-
   /** Close blocking modal dialogs so a direct navigation from a notice or OS notification reveals the target chat. */
   dismissOverlaysForNavigation() {
     this.ui.closeBlockingOverlays();
@@ -1760,7 +1745,7 @@ class AppStore {
   }
 
   /** Put a server in view: its conversations open here, and its lists (already live) are shown at once. */
-  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string } }) {
+  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string }; session?: string }) {
     const target = this.servers.find((s) => s.id === id);
     if (!target) return;
     if (!force && this.serverId === id && this.net !== "idle") return;
@@ -1771,6 +1756,7 @@ class AppStore {
     this.pendingRestoreFocus = undefined;
     this.chatLaunch = undefined;
     this.pendingChat = pending?.chat ?? null;
+    this.pendingJump = pending?.session ? { id: pending.session } : undefined;
     this.syncLinks();
     this.attachToken++;
     const nextUrl = this.servers.find((s) => s.id === id)?.baseUrl ?? null;
@@ -1823,6 +1809,7 @@ class AppStore {
   private closeServer() {
     this.chatLaunch = undefined;
     this.attachToken++;
+    this.pendingJump = undefined;
     this.pendingChat = null;
     this.pendingTerminal = null;
     const hadOpen = this.openedFor !== null;
@@ -1852,12 +1839,13 @@ class AppStore {
       if (to.session) void this.showInMain(serverId, to.session);
       return;
     }
+    this.noticeJump = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
     this.ui.closeChatPeek();
     if (serverId !== this.serverId || this.net === "idle") {
       // A terminal or new chat asked for on another server opens once that server is connected (see attach).
-      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined };
+      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined, session: to.session };
       if (to.workdir !== undefined)
         write(`${K.workdir}.${serverId}`, to.workdir);
       if (to.session) write(`${K.active}.${serverId}`, to.session);
@@ -1870,6 +1858,7 @@ class AppStore {
       this.openServer(serverId, true, pending);
       return;
     }
+    this.pendingJump = undefined;
     this.pendingChat = null;
     this.pendingTerminal = null;
     if (to.session) void this.openSession(to.session);
@@ -1886,6 +1875,10 @@ class AppStore {
 
   /** A new chat to start as soon as the server being switched to is connected */
   private pendingChat: { cwd?: string } | null = null;
+  /** The chat asked for on the server being switched to. Unlike a restored one, it is looked up when the lists do not hold it. */
+  private pendingJump?: { id: string };
+  /** The notification click still looking for its server; any later navigation drops it. */
+  private noticeJump?: symbol;
   /** Only the latest navigation may take focus when a slow create finally returns. */
   private chatLaunch?: symbol;
   private folderLaunch?: { launch: symbol; source: string };
@@ -2022,7 +2015,10 @@ class AppStore {
     const had = Object.keys(this.chats);
     // Restoring what was open is not the user opening something: the tree stays as they folded it.
     let restoring: Promise<void> | undefined;
-    if (!launch) {
+    const jump = this.pendingJump;
+    if (jump && this.shows(jump.id)) this.pendingJump = undefined;
+    if (!launch && jump && this.pendingJump === jump) void this.openUnlisted(link, jump);
+    else if (!launch) {
       if (warm) {
         if (want && !this.chats[want] && this.shows(want)) restoring = this.openSession(want, false, false);
       } else if (want && this.shows(want)) restoring = this.openSession(want, true, false);
@@ -2061,6 +2057,58 @@ class AppStore {
     this.goals.ensure(link.id, api, { retry });
     notifications.connect(api);
     if (!warm || serverUpdater.pending) void serverUpdater.check(api, link.id, false, serverUpdater.pending);
+  }
+
+  /** Finish a jump to a chat the lists do not hold (old, closed, or just created): read it, then open it or say why not. */
+  private async openUnlisted(link: ServerLink, jump: { id: string }) {
+    const { id } = jump;
+    const result = isTerminalId(id) ? "gone" : await link.findSession(id);
+    // Another attach finished it, or the user went elsewhere meanwhile.
+    if (this.pendingJump !== jump || this.link !== link) return;
+    this.pendingJump = undefined;
+    if (result === "found") {
+      if (link.sessionById.has(id)) await this.openSession(id);
+      else await this.resume(id, link.id);
+    } else this.jumpFailed(result, () => void this.openAnyOn(link.id, id));
+  }
+
+  private jumpFailed(why: "gone" | "unknown", retry: () => void) {
+    if (why === "gone") this.toast(t("대화를 찾을 수 없습니다."), "error");
+    else this.toast(t("대화를 열지 못했습니다"), "error", undefined, { label: t("다시 시도"), run: retry });
+  }
+
+  /**
+   * Open the chat of a clicked OS notification. A push does not say which server sent it, and a click can come before
+   * anything is connected, so without `serverId` every saved server is asked for the chat.
+   */
+  async openFromNotification(id: string, serverId?: string | null): Promise<void> {
+    const request = this.noticeJump = Symbol();
+    const from = this.serverId;
+    const target = serverId ?? await this.locateSession(id);
+    if (this.noticeJump !== request || (from && this.serverId !== from)) return;
+    this.noticeJump = undefined;
+    if (target === "gone" || target === "unknown") return this.jumpFailed(target, () => void this.openFromNotification(id));
+    // Its lists are still being read and would replace what is opened now: open it once they are in (see attach).
+    if (target === this.serverId && !this.links[target]?.loaded) {
+      write(this.activeKey, id);
+      this.openServer(target, true, { session: id });
+    } else await this.openAnyOn(target, id);
+  }
+
+  /** The saved server that has session `id`; "gone" when all of them answered no, "unknown" when one could not be asked. */
+  private async locateSession(id: string): Promise<string> {
+    const links = Object.values(this.links);
+    const known = links.find((l) => l.sessionById.has(id) || l.closedSessionById.has(id)) ?? (links.length === 1 ? links[0] : undefined);
+    if (known) return known.id;
+    return new Promise((resolve) => {
+      void Promise.all(links.map(async (l) => {
+        let result = await l.findSession(id);
+        // A phone just woken by the tap may not have its network yet.
+        if (result === "unknown" && !l.loaded && await l.waitForLoaded(10_000)) result = await l.findSession(id);
+        if (result === "found") resolve(l.id);
+        return result;
+      })).then((all) => resolve(all.includes("unknown") ? "unknown" : "gone"));
+    });
   }
 
   /** The user is looking at this window right now (so a sound or badge would only be noise). */
@@ -3092,6 +3140,8 @@ class AppStore {
   newChat() {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
     this.pendingRestoreFocus = undefined;
+    this.pendingJump = undefined;
+    this.noticeJump = undefined;
     this.chatLaunch = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
@@ -3222,6 +3272,8 @@ class AppStore {
 
   /** `/new` and the shortcut use the same launch default, but keep the focused session's effective cwd. */
   async newChatInPane(): Promise<void> {
+    this.pendingJump = undefined;
+    this.noticeJump = undefined;
     this.pendingChat = null;
     const from = this.session(this.focusedSessionId);
     return this.startChat(undefined, { cwd: from ? workDir(from) : undefined });
@@ -3339,7 +3391,9 @@ class AppStore {
       return;
     }
     const completed = this.unread[id] && activityOf(this, id) === "done";
+    if (reveal) this.noticeJump = undefined;
     if (reveal || this.activeId !== id) {
+      this.pendingJump = undefined;
       this.chatLaunch = undefined;
       this.pendingRestoreFocus = undefined;
     }

@@ -391,7 +391,7 @@
 		updater.connection = () => ({ api: app.api, serverId: app.serverId });
 		// A few seconds after launch, so the check never competes with connecting to the server.
 		const updateTimer = setTimeout(() => updater.autoCheck(), 5000);
-		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); const sv = api ? app.serverIdOfApi(api) : null; if (sv && sv !== app.serverId) app.openIn(sv, { session: sid }); else if (sv) void app.openAny(sid); else void app.openFromPush(sid); }, nativePushAdapter(), () => app.readableId);
+		notifications.init(() => app.visibleIds, (sid, api) => { app.dismissOverlaysForNavigation(); void app.openFromNotification(sid, api ? app.serverIdOfApi(api) : null); }, nativePushAdapter(), () => app.readableId);
 		// Voice input: the microphone's own availability (secure context, MediaRecorder) is fixed for this window.
 		voice.probe();
 		extensions.init(createExtensionHostAdapter());
