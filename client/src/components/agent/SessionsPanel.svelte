@@ -162,12 +162,11 @@
 		else next[id] = true;
 		picked = next;
 	}
-	/** Run `act` over what is ticked in `list`; then untick those, report with `done` and reload. */
+	const selectedIds = (list: Session[]) => list.filter((s) => picked[s.id] && !openIds.has(s.id)).map((s) => s.id);
 	async function bulk(
-		list: Session[],
+		ids: string[],
 		act: (ids: string[]) => Promise<string | { text: string; tone: "ok" | "warn"; action?: Toast["action"] } | void>,
 	) {
-		const ids = list.filter((s) => picked[s.id] && !openIds.has(s.id)).map((s) => s.id);
 		if (!api || !ids.length) return;
 		busy = true;
 		error = "";
@@ -210,8 +209,10 @@
 		restored.reduce((best, s) => ((s.updatedAt ?? 0) > (best.updatedAt ?? 0) ? s : best), restored[0]!);
 
 	/** Reopen what is ticked in one folder. */
-	const restore = (list: Session[]) =>
-		bulk(list, async (ids) => {
+	const restore = (list: Session[]) => {
+		const ids = selectedIds(list);
+		if (ids.length === 1) return open(ids[0]!);
+		return bulk(ids, async (ids) => {
 			const restored: Session[] = [];
 			let firstErr: unknown = null;
 			try {
@@ -253,9 +254,10 @@
 				},
 			};
 		});
+	};
 	/** Permanently delete what is ticked in one folder. Ticks in other folders stay untouched. */
 	const remove = (list: Session[]) =>
-		bulk(list, async (ids) => {
+		bulk(selectedIds(list), async (ids) => {
 			let deleted = 0, skipped = 0;
 			const gone: string[] = [];
 			// the server takes up to 500 at a time
