@@ -7,6 +7,7 @@
 - [ ] `server/`: `bun run typecheck && bun run lint && bun run test`
 - [ ] `client/`: `bun run check && bun run test && bun run build`
 - [ ] UI change: checked on desktop and mobile widths
+- [ ] Affected developer documents updated (`docs/`, READMEs, built-in skills), or none affected
 
 ## Notes
 

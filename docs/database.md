@@ -1,0 +1,51 @@
+# Database changes
+
+The server keeps its state in one SQLite file. The schema and its migrations live in `server/src/db.ts`; read this before you touch them.
+
+## How migrations run
+
+- `openDb()` sets the pragmas (WAL, `foreign_keys = ON`, ...) and then calls `migrate()`.
+- `MIGRATIONS` is an ordered array. Step `i` brings the database to `PRAGMA user_version = i + 1`.
+- Each step runs in its own transaction together with its version bump: it is applied completely or not at all.
+- A step is either a SQL string or a function `(db) => void`.
+- There are no down migrations.
+
+## Adding a step
+
+1. **Append to the end of `MIGRATIONS`.** Never reorder, remove or edit a step that has reached `dev`: canary users have already run it. A step that is no longer wanted becomes a no-op that keeps its place.
+2. **Make it safe to run again.** Use `CREATE ... IF NOT EXISTS`, `DROP ... IF EXISTS`, and the `addColumn` / `dropColumn` helpers instead of a bare `ALTER TABLE`.
+3. **Say why** in a comment above the step, not only what it does.
+4. **Give new columns a default** or allow `NULL`, so existing rows stay valid.
+5. **Tie rows to their session** with `REFERENCES sessions(id) ON DELETE CASCADE` when they should disappear with it.
+6. Update the reading and writing code (`store.ts` or the module that owns the table).
+
+If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
+
+## Protecting existing data
+
+- Prefer additive changes. Deleting or rewriting rows needs a reason in the comment and a test that shows which rows survive.
+- **Rebuilding a table:** SQLite cannot change a constraint in place, so the table is copied, dropped and renamed (see the `events` step). With foreign keys on, `DROP TABLE` first deletes the table's rows, which cascades into tables that reference it. `events` is safe because nothing references it. Do not rebuild `sessions` this way. `PRAGMA foreign_keys` has no effect inside a transaction, so a step cannot turn it off.
+- Steps run synchronously before the server listens, and the desktop app waits only 20 seconds for its server. Keep heavy work out of them; `convertToIncrementalAutoVacuum` shows how to defer it until the server is idle.
+
+## Older and newer builds
+
+- An older server does not refuse a newer database: it finds no steps to run and uses the file as it is. Removing or renaming a column, or tightening a constraint, can therefore break a downgrade.
+- Stable and canary use separate data folders, so a canary migration does not touch stable's database.
+- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. See [canary.md](canary.md).
+
+## Tables outside `MIGRATIONS`
+
+A few modules create their own tables when they are constructed, e.g. `connection-keys.ts` and `acp/legacy-tty.ts`. Use `MIGRATIONS` for new tables.
+
+## Tests
+
+`server/test/migrations.test.ts` already checks that every step can run again without changing the schema, and that a new database ends at the latest version. For a step that changes existing rows, add a test that:
+
+1. opens `openDb(":memory:")` and inserts rows in the old shape,
+2. runs the step,
+3. checks both the changed rows and the rows that must stay the same,
+4. runs it a second time.
+
+```sh
+cd server && bun test test/migrations.test.ts
+```

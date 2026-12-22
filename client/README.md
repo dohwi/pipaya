@@ -17,7 +17,7 @@ On first launch enter the server URL and the token from `~/.pipaya/token`.
 
 ## Native builds and downloads
 
-Downloads for every platform and the checksum-verifying installers are listed under [Client](../README.md#client) in the project README.
+Downloads for every platform and the checksum-verifying installers are listed under [Install](../README.md#install) in the project README.
 Client changes pushed to `main` automatically build all four platforms and replace the assets in the single `latest` release after all checks succeed. Installed Windows and macOS apps update themselves; Android notifies you of a new build (details).
 
 See build, signing, and release instructions for toolchains, GitHub Secrets, local build commands, and server connectivity.
@@ -44,7 +44,7 @@ Chat is unavailable until one usable connection exists. Connections are saved pe
 - Older turns are summarized while recent turns and the original transcript are kept. The summary model call costs tokens and may omit details.
 - Sending messages and changing the model are blocked while compaction runs; the stop button requests cancellation. The server's automatic compaction progress is shown too.
 - The current context and the cumulative billed tokens are shown separately. An old server's estimate is marked `~`, and usage not yet measured right after compaction shows `—`.
-- **Needs backend support:** the server currently uses the low-level `pi-agent-core`, so this client work alone does not reduce real tokens. The backend request and REST/SSE contract must be implemented. Unsupported servers show a notice.
+- The server does the work (`POST /sessions/:id/compact`, `server/src/compaction.ts`) and reports progress with the `compaction_*` events. Agent CLI chats manage their own context, so `/compact` is not available there.
 
 Verify with `bun run test` (REST contract and real Svelte rune state module tests), `bun run check` and `bun run build`.
 

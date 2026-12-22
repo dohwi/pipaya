@@ -12,7 +12,7 @@ bun run typecheck && bun test
 bun run start
 ```
 
-For a one-command install with a service, see the [project README](../README.md#quick-install). To run the server in a container, see the [Docker sandbox](../README.md#server-in-docker-sandbox).
+For a one-command install with a service, see the [project README](../README.md#install). To run the server in a container, see the [installation guide](https://pipaya.dohwi.com/en/w/installation).
 
 ## Authentication
 
