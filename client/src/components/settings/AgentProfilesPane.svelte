@@ -351,7 +351,10 @@
 
 	const showModel = (p: AcpProfile, value: string, on: boolean) => edit(p, { hiddenModels: withModelShown(p.hiddenModels, value, on) });
 
-	/** The model whose settings sheet is open: its CLI value (`default` = the account's own entry), name and offer. */
+	/** Drops the strength and speed saved for the account's own entry (no model chosen), which has no row of its own. */
+	const clearBaseOptions = (p: AcpProfile) => edit(p, { modelOptions: withModelOptions(p.modelOptions, "default", {}, capsFor(p, p.models.base)) });
+
+	/** The model whose settings sheet is open: its CLI value, name and offer. */
 	let sheet = $state<{ profile: string; value: string; cliName: string; description?: string; caps: AcpModelCaps } | null>(null);
 	const sheetProfile = $derived(sheet ? all?.find((p) => p.id === sheet!.profile) : undefined);
 	function openModelSheet(next: { profile: string; value: string; cliName: string; description?: string; caps: AcpModelCaps }) {
@@ -611,19 +614,20 @@
 												{#snippet head()}
 													<span class="msummary">
 														{#if p.models.loading && !p.models.list.length}<Spinner size={12} tone="muted" label={t("모델 목록을 불러오는 중")} /> {t("모델 목록을 불러오는 중")}
-														{:else}{t("모델 {n}개", { n: p.models.list.filter((m) => !m.hidden).length + 1 })}{#if p.models.list.some((m) => m.hidden)}<span class="gone">{t("꺼짐 {n}개", { n: p.models.list.filter((m) => m.hidden).length })}</span>{/if}{/if}
+														{:else}{t("모델 {n}개", { n: p.models.list.filter((m) => !m.hidden).length })}{#if p.models.list.some((m) => m.hidden)}<span class="gone">{t("꺼짐 {n}개", { n: p.models.list.filter((m) => m.hidden).length })}</span>{/if}{/if}
 													</span>
 												{/snippet}
 												{#if p.models.list.length}
-													<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.")}</p>
-													{@const baseCaps = capsFor(p, p.models.base)}
-													{@const baseOpts = p.modelOptions?.default}
+													<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.")}</p>
+													{@const baseChoice = choiceLine(p.modelOptions?.default)}
+													{#if baseChoice}
+														<!-- saved by an older version for chats started without a model: still applied, so it can be cleared here -->
+														<div class="row">
+															<span class="note">{t("모델을 정하지 않은 새 대화: {choice}", { choice: baseChoice })}</span>
+															<Button size="sm" variant="ghost" disabled={busy} onclick={() => clearBaseOptions(p)}>{t("기본값으로")}</Button>
+														</div>
+													{/if}
 													<ul class="mlist">
-														<li class="mrow">
-															<span class="mname">{t("기본 모델 (CLI가 선택)")}<span class="mdesc">{offerLine(baseCaps)}</span>{#if choiceLine(baseOpts)}<span class="mchoice">{choiceLine(baseOpts)}</span>{/if}</span>
-															<IconButton size="sm" icon="settings" label={t("{name} 설정", { name: t("기본 모델 (CLI가 선택)") })} disabled={busy} onclick={() => openModelSheet({ profile: p.id, value: "default", cliName: p.models.defaultModel?.name ?? t("기본 모델 (CLI가 선택)"), caps: baseCaps })} />
-															<Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} />
-														</li>
 														{#each p.models.list as m (m.id)}
 															{@const caps = capsFor(p, m)}
 															{@const o = p.modelOptions?.[m.value]}
