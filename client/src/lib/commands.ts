@@ -71,16 +71,30 @@ function sessionRows(list: Session[], opts: { current?: string; showClosed?: boo
 	}));
 }
 
-export async function resume() {
-	const sid = app.serverId;
-	if (!sid) return;
-	const list = await app.listClosed();
-	if (app.serverId !== sid) return;
-	app.palette = {
-		title: t("닫은 대화 다시 열기"),
-		empty: msg("닫은 대화가 없습니다"),
-		items: sessionRows(list),
-		onpick: (it) => void app.resume(it.id, sid),
+export function resume() {
+	if (app.serverId) app.openSessions(app.serverId);
+}
+
+function chatPaletteItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
+	const link = app.links[server];
+	const serverName = link ? app.serverLabel(link.server) : "";
+	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
+	const folder = workDir(s);
+	const project = app.projectNameOfFolder(server, folder);
+	const statusOf = () => {
+		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
+		return link ? activityOf(link.data, s.id) : "idle";
+	};
+	return {
+		id: `${server}:${s.id}`,
+		title: sessionTitle(s.title),
+		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
+		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+		when,
+		get status() { return statusOf(); },
+		get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
+		current: s.id === app.activeId && server === app.serverId,
+		get dim() { return statusOf() === "closed"; },
 	};
 }
 
@@ -88,33 +102,10 @@ export async function resume() {
 export function findChat() {
 	const links = Object.values(app.links);
 	const ids = new Map<string, { server: string; session: Session }>();
-	const active = app.activeId;
-	const activeServer = app.serverId;
-	const rows = () => [...ids.entries()].sort((a, b) => b[1].session.updatedAt - a[1].session.updatedAt)
-		.map(([id, { server, session: s }]): PaletteItem => {
-			const link = app.links[server];
-			const serverName = link ? app.serverLabel(link.server) : "";
-			const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
-			const folder = workDir(s);
-			const statusOf = () => s.closed ? "closed" : link ? activityOf(link.data, s.id) : "idle";
-			const name = s.name ? `@${s.name}` : "";
-			return {
-				id,
-				title: sessionTitle(s.title),
-				sub: [name, serverName, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
-				keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
-				when: s.updatedAt,
-				get status() { return statusOf(); },
-				get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
-				current: s.id === active && server === activeServer,
-				dim: s.closed,
-			};
-		});
+	const rows = () => [...ids.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+		.map(({ server, session }) => chatPaletteItem(server, session));
 	const put = (server: string, sessions: Session[]) => {
-		for (const session of sessions) {
-			const id = `${server}:${session.id}`;
-			ids.set(id, { server, session });
-		}
+		for (const session of sessions) ids.set(`${server}:${session.id}`, { server, session });
 	};
 	for (const link of links) put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
 	const onpick: PaletteSpec["onpick"] = (item) => {
@@ -144,6 +135,42 @@ export function findChat() {
 		pending--;
 		if (app.palette?.onpick === onpick) update();
 	});
+}
+
+/** A live dashboard of active chats; the palette groups rows by their current state. */
+export function showWorkStatus() {
+	const targets = new Map(Object.values(app.links).flatMap((link) => link.data.sessions.map((session) =>
+		[`${link.id}:${session.id}`, { server: link.id, session }] as const)));
+	app.palette = {
+		closeShortcut: "workStatus",
+		title: t("작업 현황"),
+		empty: msg("열린 대화가 없습니다"),
+		items: [...targets.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+			.map(({ server, session }) => chatPaletteItem(server, session)),
+		onpick: (item) => {
+			const target = targets.get(item.id);
+			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
+		},
+	};
+}
+
+/** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
+export function showRecentChats() {
+	const targets = new Map(app.recentChats.flatMap(({ server, id, at }) => {
+		const session = app.links[server]?.sessionById.get(id);
+		return session && !(id === app.activeId && server === app.serverId)
+			? [[`${server}:${id}`, { server, session, at }] as const] : [];
+	}));
+	app.palette = {
+		closeShortcut: "recentChats",
+		title: t("최근 사용 대화"),
+		empty: msg("최근에 본 다른 대화가 없습니다"),
+		items: [...targets.values()].map(({ server, session, at }) => chatPaletteItem(server, session, at)),
+		onpick: (item) => {
+			const target = targets.get(item.id);
+			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
+		},
+	};
 }
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */

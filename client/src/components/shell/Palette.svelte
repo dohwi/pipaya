@@ -3,8 +3,9 @@
 	import { modalLayer } from "../../lib/dialog";
 	import Select from "../ui/Select.svelte";
 	import { untrack } from "svelte";
-	import { ACTIVITY_LABEL } from "../../lib/activity";
-	import type { PaletteChatStatus } from "../../lib/store-model";
+	import { ACTIVITY_LABEL, URGENCY } from "../../lib/activity";
+	import type { PaletteChatStatus, PaletteItem } from "../../lib/store-model";
+	import { findChat, showWorkStatus, showRecentChats } from "../../lib/commands";
 	import { chatSearchMatches } from "../../lib/chat-search";
 	import Badge from "../ui/Badge.svelte";
 	import { t } from "../../lib/i18n";
@@ -37,15 +38,36 @@
 	let input: HTMLInputElement | undefined = $state();
 	let listEl: HTMLDivElement | undefined = $state();
 
-	const items = $derived.by(() => {
+	const chatPalette = $derived(spec?.closeShortcut === "findChat" || spec?.closeShortcut === "workStatus" || spec?.closeShortcut === "recentChats");
+	const workStatus = $derived(spec?.closeShortcut === "workStatus");
+	const matches = $derived.by(() => {
 		const all = uniqueBy(spec?.items ?? [], (i) => i.id);
-		if (spec?.closeShortcut === "findChat") {
-			return all.filter((i) => (filter === "all" || (filter === "open" ? i.status !== "closed" : i.status === filter)) &&
+		if (chatPalette) {
+			return all.filter((i) => (!workStatus || i.status !== "closed") &&
+				(filter === "all" || (filter === "open" ? i.status !== "closed" : i.status === filter)) &&
 				chatSearchMatches(query, i.title, i.sub, i.keywords));
 		}
 		const q = query.trim().toLowerCase();
 		return q ? all.filter((i) => `${i.title} ${i.sub ?? ""}`.toLowerCase().includes(q)) : all;
 	});
+	const groups = $derived.by(() => {
+		if (!workStatus) return [];
+		const buckets = new Map<PaletteChatStatus, PaletteItem[]>();
+		for (const item of matches) {
+			const status = item.status ?? "idle";
+			const rows = buckets.get(status) ?? [];
+			rows.push(item);
+			buckets.set(status, rows);
+		}
+		let offset = 0;
+		return URGENCY.map((value) => {
+			const rows = buckets.get(value) ?? [];
+			const start = offset;
+			offset += rows.length;
+			return { value, rows, start };
+		});
+	});
+	const items = $derived(workStatus ? groups.flatMap((x) => x.rows) : matches);
 	const index = $derived(Math.max(0, items.findIndex((i) => i.id === selected)));
 	const select = (i: number) => (selected = items[i]?.id ?? null);
 
@@ -54,7 +76,7 @@
 		if (!onpick) return;
 		query = "";
 		filter = "all";
-		selected = untrack(() => spec?.items.find((i) => i.current)?.id ?? null);
+		selected = untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
 		queueMicrotask(() => {
 			if (!isPhone()) input?.focus();
 			scrollToIndex();
@@ -108,6 +130,11 @@
 	<div class="pal sheet" data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
 		<div class="head" use:sheetPull={{ onclose: close }}>
 			<span class="ttl">{spec.title}</span>
+			{#if chatPalette}
+				{#if spec.closeShortcut !== "findChat"}<IconButton icon="search" size="sm" label={t("대화 찾기")} tip onclick={findChat} />{/if}
+				{#if !workStatus}<IconButton icon="list" size="sm" label={t("작업 현황")} tip onclick={showWorkStatus} />{/if}
+				{#if spec.closeShortcut !== "recentChats"}<IconButton icon="clock" size="sm" label={t("최근 사용 대화")} tip onclick={showRecentChats} />{/if}
+			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
 		<div class="sw">
@@ -118,7 +145,7 @@
 				bind:value={query}
 				oninput={() => (selected = null)}
 				onkeydown={onKey}
-				placeholder={spec.closeShortcut === "findChat" ? t("제목, @이름, 역할, 폴더, 서버, 모델 검색") : t("검색…")}
+				placeholder={chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
 				spellcheck="false"
 				autocomplete="off"
 				role="combobox"
@@ -136,49 +163,22 @@
 		{/if}
 		<div class="listwrap vfade">
 		<div class="list" id="{uid}-list" bind:this={listEl} use:verticalFade role="listbox" aria-label={spec.title}>
-			{#each items as it, i (it.id)}
-				<div
-					class="it"
-					class:on={i === index}
-					class:dim={it.dim}
-					id={optionId(i)}
-					role="option"
-					tabindex={i === index ? 0 : -1}
-					aria-selected={i === index}
-					data-i={i}
-					style="padding-left:{8 + (it.depth ?? 0) * 16}px"
-					onmousemove={() => select(i)}
-				>
-					<!-- Rows are chosen with the arrow keys and Enter on the list itself; the click is for the pointer. -->
-					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-					<div class="hit" onclick={() => choose(i)}>
-						{#if it.depth}<span class="branch" aria-hidden="true"></span>{/if}
-						{#if it.preview?.length}
-							<svg class="lprev" viewBox="0 0 28 20" aria-hidden="true">
-								{#each it.preview as b, bi (bi)}
-									<rect
-										x={1.5 + b.x * 25 + 0.75}
-										y={1.5 + b.y * 17 + 0.75}
-										width={Math.max(1.2, b.w * 25 - 1.5)}
-										height={Math.max(1.2, b.h * 17 - 1.5)}
-										rx="1.2"
-									/>
-								{/each}
-							</svg>
-						{/if}
-						<span class="main">
-							<span class="t">{it.title}</span>
-							{#if it.sub || it.when}<span class="s">{#if it.sub}<span class="mono">{it.sub}{#if it.when}{" · "}{/if}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
-						</span>
-						{#if it.tag}<Badge variant="outline" size="sm">{it.tag}</Badge>{/if}
-						{#if it.current}<span class="cur"><Icon name="check" /></span>{/if}
-					</div>
-
-				</div>
+			{#if workStatus}
+				{#each groups as group (group.value)}
+					{#if group.rows.length}
+						<div role="group" aria-labelledby="{uid}-{group.value}">
+							<div class="group-title" id="{uid}-{group.value}">{ACTIVITY_LABEL[group.value]} <span>{group.rows.length}</span></div>
+							{#each group.rows as it, i (it.id)}{@render row(it, group.start + i)}{/each}
+						</div>
+					{/if}
+				{/each}
 			{:else}
+				{#each items as it, i (it.id)}{@render row(it, i)}{/each}
+			{/if}
+			{#if !items.length}
 				{#if spec.loading}<EmptyState loading tone="plain" />
 				{:else}<EmptyState tone="plain">{query || filter !== "all" ? t("일치하는 항목이 없습니다") : t(spec.empty)}</EmptyState>{/if}
-			{/each}
+			{/if}
 		</div>
 		</div>
 		{#if spec.loading && items.length || spec.incomplete}
@@ -187,6 +187,47 @@
 		<div class="foot mono"><span>↑↓ {t("이동")}</span><span>Enter {t("선택")}</span><span>Esc {t("닫기")}</span></div>
 	</div>
 {/if}
+
+{#snippet row(it: PaletteItem, i: number)}
+	<div
+		class="it"
+		class:on={i === index}
+		class:dim={it.dim}
+		id={optionId(i)}
+		role="option"
+		tabindex={i === index ? 0 : -1}
+		aria-selected={i === index}
+		data-i={i}
+		style="padding-left:{8 + (it.depth ?? 0) * 16}px"
+		onmousemove={() => select(i)}
+	>
+		<!-- Rows are chosen with the arrow keys and Enter on the list itself; the click is for the pointer. -->
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="hit" onclick={() => choose(i)}>
+			{#if it.depth}<span class="branch" aria-hidden="true"></span>{/if}
+			{#if it.preview?.length}
+				<svg class="lprev" viewBox="0 0 28 20" aria-hidden="true">
+					{#each it.preview as b, bi (bi)}
+						<rect
+							x={1.5 + b.x * 25 + 0.75}
+							y={1.5 + b.y * 17 + 0.75}
+							width={Math.max(1.2, b.w * 25 - 1.5)}
+							height={Math.max(1.2, b.h * 17 - 1.5)}
+							rx="1.2"
+						/>
+					{/each}
+				</svg>
+			{/if}
+			<span class="main">
+				<span class="t">{it.title}</span>
+				{#if it.sub || it.when}<span class="s">{#if it.sub}<span class="mono">{it.sub}{#if it.when}{" · "}{/if}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
+			</span>
+			{#if it.tag}<Badge variant="outline" size="sm">{it.tag}</Badge>{/if}
+			{#if it.current}<span class="cur"><Icon name="check" /></span>{/if}
+		</div>
+
+	</div>
+{/snippet}
 
 <style>
 	.scrim {
@@ -274,6 +315,13 @@
 			line-height: 20px;
 		}
 	}
+	.group-title {
+		padding: 8px;
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		color: var(--text-dim);
+	}
+	.group-title span { margin-inline-start: 4px; color: var(--text-faint); }
 	.filter, .feedback {
 		flex: none;
 		margin: 0 16px 8px;

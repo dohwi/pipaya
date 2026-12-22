@@ -35,8 +35,10 @@ import { ServerLink, type NetState as LinkNet } from "./server-link.svelte";
 import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
+import { readRecentChats } from "./recent-chats";
+import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -329,6 +331,17 @@ class AppStore {
     this.previousId = this.activeId;
     this.previousServer = this.serverId;
   }
+  /** Open chats ordered by actual visits, independent of the Back/Forward cursor. */
+  recentChats = $state.raw<{ server: string; id: string; at: number }[]>(readRecentChats(read("pipaya.recentChats", [])));
+
+  private recordChatVisit(id: string) {
+    const server = this.serverId;
+    if (!server || !this.link?.sessionById.has(id)) return;
+    const next = [{ server, id, at: Date.now() }, ...this.recentChats.filter((x) => x.server !== server || x.id !== id)].slice(0, 50);
+    this.recentChats = next;
+    write("pipaya.recentChats", next);
+  }
+
   /** Transcripts of every session on screen: the focused one, plus all panes of the open group. */
   chats = $state.raw<Record<string, ChatState>>({});
   /** Session groups of the open server: named split-window layouts, stored on the server. */
@@ -2411,6 +2424,24 @@ class AppStore {
     });
   }
 
+  /** Sidebar project label for search; includes known closed-only folders in manual projects. */
+  projectNameOfFolder(serverId: string, path: string): string | undefined {
+    const link = this.links[serverId];
+    if (!link) return;
+    const overrides = this.sidebar.overrides(serverId);
+    const blocks = this.blocksByServer[serverId] ?? [];
+    const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
+    if (block?.kind === "project") {
+      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+        customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
+    }
+    const manual = overrides.projects?.find((p) => p.dirs.includes(path));
+    if (manual) return manual.name;
+    if (overrides.ungrouped?.includes(path)) return;
+    const root = link.repos[path]?.root;
+    if (root) return projectLabel({ root, dirs: [], repos: link.repos, home: link.workspace?.home, customName: this.sidebar.projectName(serverId, root) }).name;
+  }
+
   /** `serverId`: only that server's card (its header's fold-all button); omitted: every server (the shortcuts). */
   sidebarFoldSummary(serverId?: string) {
     return sidebarFoldSummary(this.sidebarFoldServers(serverId), this.sidebar);
@@ -2846,10 +2877,8 @@ class AppStore {
         },
         onEmpty: () => {
           const sid = this.serverId;
-          if (sid) {
-            this.sessionsFilter = null;
-            this.sessionsDialog = sid;
-          } else this.toast(t("다시 열 대화가 없습니다"), "info");
+          if (sid) this.openSessions(sid);
+          else this.toast(t("다시 열 대화가 없습니다"), "info");
         },
       }).catch((err) => {
         this.fail(err, t("다시 열지 못했습니다"));
@@ -3193,6 +3222,7 @@ class AppStore {
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
+    if (reveal) this.recordChatVisit(id);
     if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
       if (reveal) this.revealRow(id);

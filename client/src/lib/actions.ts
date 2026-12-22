@@ -4,7 +4,7 @@ import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 import { isTauri } from "./tauri";
-import { findChat, runCommand } from "./commands";
+import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
 import { paneToward, panesOf, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
@@ -453,7 +453,9 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   },
   lastSession,
   nextAttention,
-  findChat: () => void findChat(),
+  findChat,
+  workStatus: showWorkStatus,
+  recentChats: showRecentChats,
   findInChat: () => void app.findTick++,
   forkSession: () => runCommand("fork", "last"),
   retry: () => runCommand("retry"),

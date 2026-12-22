@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 describe("closed chats permanent deletion", () => {
-	test("the resume palette has no immediate deletion affordance", () => {
+	test("resume opens the same management dialog without an immediate deletion affordance", () => {
 		const commands = readFileSync(resolve(__dirname, "../src/lib/commands.ts"), "utf-8");
 		const resume = commands.slice(commands.indexOf("function resume()"), commands.indexOf("function findChat()"));
 		const palette = readFileSync(resolve(__dirname, "../src/components/shell/Palette.svelte"), "utf-8");
-		expect(resume).toContain("app.resume(it.id, sid)");
+		expect(resume).toContain("app.openSessions(app.serverId)");
 		expect(resume).not.toContain("app.remove(");
 		expect(palette).not.toContain("ondelete");
 		expect(palette).not.toContain('e.key === "Delete"');

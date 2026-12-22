@@ -31,6 +31,8 @@ export type ActionId =
   | "lastSession"
   | "nextAttention"
   | "findChat"
+  | "workStatus"
+  | "recentChats"
   | "findInChat"
   | "forkSession"
   | "retry"
@@ -229,8 +231,20 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "findChat",
     label: msg("대화 찾기"),
-    hint: msg("모든 서버의 대화를 제목, @이름, 역할, 폴더, 서버, 모델과 상태로 찾아 엽니다"),
+    hint: msg("모든 서버의 대화를 제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델과 상태로 찾아 엽니다"),
     default: "Mod+K",
+  },
+  {
+    id: "workStatus",
+    label: msg("작업 현황"),
+    hint: msg("모든 서버의 열린 대화를 작업 상태별로 봅니다"),
+    default: "Mod+Alt+J",
+  },
+  {
+    id: "recentChats",
+    label: msg("최근 사용 대화"),
+    hint: msg("최근에 본 대화를 모아 빠르게 전환합니다. 뒤로 가기 기록과는 별개입니다"),
+    default: "Mod+Alt+K",
   },
   {
     id: "findInChat",
@@ -444,6 +458,8 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   lastSession: "nav",
   nextAttention: "nav",
   findChat: "nav",
+  workStatus: "nav",
+  recentChats: "nav",
   modelPicker: "model",
   cycleModel: "model",
   cycleThinking: "model",

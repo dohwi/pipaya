@@ -7,6 +7,8 @@
 	import { previewOfStored, type Preview } from "../../lib/tab-overview";
 	import Button from "../ui/Button.svelte";
 	import { onMount } from "svelte";
+	import { isPhone } from "../../lib/motion";
+	import { workDir } from "../../lib/nav";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import { t } from "../../lib/i18n";
 	import { Api, ApiError, errorText } from "../../lib/api";
@@ -44,6 +46,8 @@
 	let sessions = $state<Session[] | null>(null);
 	let home = $state<string | null>(null);
 	let error = $state("");
+	let loading = $state(true);
+	let loadSeq = 0;
 	let picked = $state<Record<string, boolean>>({});
 	let query = $state("");
 	let preview = $state<{ id: string; loading: boolean; message?: Preview | null; error?: string } | null>(null);
@@ -76,19 +80,30 @@
 	let folded = $state<Record<string, boolean>>({});
 
 	async function load() {
-		if (!api) return;
+		if (!api) { loading = false; return; }
+		const seq = ++loadSeq;
+		loading = true;
 		error = "";
 		try {
 			const [list, ws] = await Promise.all([api.allSessions(true), api.workspace().catch(() => null)]);
+			if (seq !== loadSeq) return;
 			sessions = list;
 			home = ws?.home ?? null;
 			const alive = new Set(list.map((s) => s.id));
 			picked = Object.fromEntries(Object.entries(picked).filter(([id]) => alive.has(id)));
 		} catch (e) {
-			error = errorText(e);
+			if (seq === loadSeq) error = errorText(e);
+		} finally {
+			if (seq === loadSeq) loading = false;
 		}
 	}
-	onMount(() => void load());
+	onMount(() => {
+		const link = app.links[serverId];
+		if (link?.data.closedSessions.length) sessions = [...link.data.closedSessions];
+		home = link?.workspace?.home ?? null;
+		void load();
+		return () => { loadSeq++; };
+	});
 	reload = () => void load();
 	$effect(() => {
 		count = sessions ? groups.reduce((n, g) => n + g.list.length, 0) : null;
@@ -106,15 +121,24 @@
 		for (const s of sessions ?? []) {
 			if (openIds.has(s.id)) continue;
 			if (cwd !== undefined && s.cwd !== cwd) continue;
-			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, s.model)) continue;
+			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, s.model, app.projectNameOfFolder(serverId, workDir(s)))) continue;
 			const list = map.get(s.cwd);
 			if (list) list.push(s);
 			else map.set(s.cwd, [s]);
 		}
 		return [...map.entries()]
-			.map(([cwd, list]) => ({ cwd, list, updatedAt: list[0]?.updatedAt ?? 0 }))
+			.map(([cwd, list]) => {
+				list.sort((a, b) => b.updatedAt - a.updatedAt);
+				return { cwd, list, updatedAt: list[0]?.updatedAt ?? 0 };
+			})
 			.sort((a, b) => b.updatedAt - a.updatedAt);
 	});
+	function quickOpen(e: KeyboardEvent) {
+		if (e.key !== "Enter" || busy || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+		const first = groups[0]?.list[0];
+		if (first) { e.preventDefault(); void open(first.id); }
+	}
+
 	/** Names the open chats in the link answer to. A closed chat keeps its name now, but one closed before that may share it with an
 	   open chat that took it meanwhile: that closed chat shows no handle, so the dialog never lists one `@name` twice. */
 	const openNames = $derived(new Set(openSessions.filter((s) => s.name).map((s) => s.name.toLowerCase())));
@@ -251,11 +275,12 @@
 </script>
 
 <div class="sessions" data-part="sessions">
-	<SearchField label={t("닫은 대화 검색")} bind:value={query} />
+	<SearchField label={t("닫은 대화 검색")} bind:value={query} onkeydown={quickOpen} autofocus={!isPhone()} />
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
+	{#if loading && groups.length}<p class="loading" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 
 	<section class="list">
-		{#if !sessions && !error}
+		{#if loading && !groups.length}
 			<EmptyState loading tone="plain" as="p" />
 		{:else if sessions && !groups.length}
 			<EmptyState tone="dashed" as="p">{query.trim() ? t("일치하는 항목이 없습니다") : cwd !== undefined ? t("이 폴더에는 닫은 대화가 없습니다") : t("이 서버에는 닫은 대화가 없습니다")}</EmptyState>
@@ -319,6 +344,7 @@
 		flex-direction: column;
 		gap: 16px;
 	}
+	.loading { margin: 0; color: var(--text-faint); font-size: var(--fs-xs); }
 	.n {
 		margin-left: 4px;
 		font-size: var(--fs-xs);

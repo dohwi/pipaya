@@ -24,9 +24,9 @@ export interface PaletteItem {
   current?: boolean;
   dim?: boolean;
 }
-/** A searchable list shown over the chat; opened by commands such as /resume and /tree. */
+/** A searchable list shown over the chat; opened by commands such as /tree. */
 export interface PaletteSpec {
-  closeShortcut?: "findChat" | "workdir" | "arrangePanes";
+  closeShortcut?: "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
   items: PaletteItem[];
   empty: string;
