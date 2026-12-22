@@ -191,6 +191,13 @@ export class AcpAgent {
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
+	/** Owner preference belongs to a single RPC connection, never to the long-lived chat. */
+	private approval: "ask" | "deny" | "once" = "ask";
+	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval : "ask"; }
+	setCliApproval(value: "ask" | "deny" | "once") {
+		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
+		this.approval = value;
+	}
 	private modeOption?: string;
 	/** The CLI's own permission mode, and its separate plan switch (Codex `collaboration_mode`) when it has one. */
 	private permissionMode: string | null = null;
@@ -732,6 +739,7 @@ export class AcpAgent {
 		return fresh;
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
+		this.approval = "ask";
 		// A failed/cancelled connection can have a subprocess still winding down.
 		if (this.rpc) await this.rpc.close();
 		await this.opts.beforeStart?.();

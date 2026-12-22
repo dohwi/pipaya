@@ -1030,8 +1030,8 @@ export class SessionManager {
 		const record = this.get(id);
 		const live = this.live.get(id);
 		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
-		if (change) live.cliApproval = change;
-		return { policy: live.cliApproval ?? "ask" };
+		if (change) live.acp.setCliApproval(change);
+		return { policy: live.acp.cliApproval };
 	}
 
 	async setAcpMode(id: string, modeId: string): Promise<void> {
@@ -3511,8 +3511,8 @@ export class SessionManager {
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Disabling conversational questions must never grant execution rights.
-				denyRequests: () => live.cliApproval === "deny",
-				autoAllowOnce: () => !!live.unattended || (live.cliApproval === "once" && live.origin === "user"),
+				denyRequests: () => acp?.cliApproval === "deny",
+				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && live.origin === "user"),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -3550,7 +3550,6 @@ export class SessionManager {
 		// and its speed as the CLI's fast mode (only a model that has one takes a speed; see checkServiceTier)
 		acp.serviceTier = record.serviceTier ?? null;
 		live.agent = acp as unknown as Agent;
-		live.cliApproval = "ask";
 		live.acp = acp;
 		live.revokeAcpBridge = bridge?.revoke;
 		live.retireAcp = false;

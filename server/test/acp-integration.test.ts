@@ -600,8 +600,11 @@ describe("agent CLI sessions", () => {
 			const oldName = await registration();
 			expect(oldName).toBeDefined();
 			expect((await send("show MCP names"))?.split(",")).toContain(oldName);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "once" })).status).toBe(200);
 			await send("crash");
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			const currentName = await registration();
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("ask");
 			expect(currentName).toBeDefined();
 			expect(currentName).not.toBe(oldName);
 			const names = (await send("show MCP names"))?.split(",");

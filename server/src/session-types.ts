@@ -128,8 +128,6 @@ export interface Live {
 	 * are answered without a person (see `ownerScheduledKey`). Cleared when a run starts and when anything joins it.
 	 */
 	unattended?: boolean;
-	/** Owner-set for this live CLI only; never copied to another process, chat, or account. */
-	cliApproval?: "ask" | "deny" | "once";
 	lastActive: number;
 	unsubscribe: () => void;
 	/** Fingerprint of the skills and AGENTS.md files currently written into the system prompt. */
