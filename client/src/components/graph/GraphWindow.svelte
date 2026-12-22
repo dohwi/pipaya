@@ -4,6 +4,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
 	import { ServerLink } from "../../lib/server-link.svelte";
+	import { unowned } from "../../lib/unowned.svelte";
 	import { applyLinkEvent, applyLiveEvent } from "../../lib/server-link-model";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { loadServers } from "../../lib/store-model";
@@ -17,7 +18,7 @@
 		function connect() {
 			for (const link of Object.values(app.links)) link.stop();
 			app.servers = loadServers();
-			app.links = Object.fromEntries(app.servers.map((server) => [server.id, new ServerLink(server, {
+			app.links = Object.fromEntries(app.servers.map((server) => [server.id, unowned(() => new ServerLink(server, {
 				ready: (link) => void link.refreshLaunchProfiles(),
 				event(link, event) {
 					applyLiveEvent(link.data, event);
@@ -25,7 +26,7 @@
 					graphRuns.onEvent(link.id, event.type, event.data);
 					if (event.type === "provider_updated" || event.type === "configuration_updated") void link.refreshCatalog();
 				},
-			})]));
+			}))]));
 			for (const link of Object.values(app.links)) link.start();
 		}
 		connect();

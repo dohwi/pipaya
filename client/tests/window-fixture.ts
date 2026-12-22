@@ -48,7 +48,14 @@ async function conversation() {
 	const ctx = app as any;
 	ctx.prefs.init = ctx.toast = ctx.warmChat = () => {};
 	ctx.showInMain = async (...args: unknown[]) => { routes.push(args); return false; };
-	const end = app.attachConversation("b", "s");
+	// The link outlives the component that made it: everything below runs after that component is gone.
+	const { owned } = await import("./owned.svelte");
+	const { value: end, leave } = owned(() => {
+		const stop = app.attachConversation("b", "s");
+		assert.equal(app.session("s"), undefined); // read once while alive, so a frozen lookup would keep this answer
+		return stop;
+	});
+	leave();
 	const link = ctx.link;
 	link.api = {
 		tailMessages: async (id: string) => {
@@ -90,6 +97,17 @@ async function conversation() {
 	assert.equal(await switched, false);
 	assert.deepEqual({ ...app.draft }, draft);
 	app.serverId = "b";
+	// An existing chat never borrows the new-chat draft, even while its list entry is missing.
+	const savedDraft = app.draft;
+	app.draft = { ...savedDraft, provider: "p", model: "new-default", thinkingLevel: "high" };
+	assert.equal(app.effectiveOf("s").model, "m");
+	link.data.sessions = [];
+	assert.equal(app.effectiveOf("s").model, "m");
+	assert.equal(app.effectiveOf("s").thinkingLevel, "medium");
+	assert.equal(app.effectiveOf("unknown").model, "");
+	assert.equal(app.effectiveOf(null).model, "new-default");
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
+	app.draft = savedDraft;
 	// Extension settings may await a rename before sending the model patch.
 	const { paneAdapter } = await import("../src/lib/extensions/panes");
 	const adapter = paneAdapter({
