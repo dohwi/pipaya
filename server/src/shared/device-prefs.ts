@@ -30,6 +30,7 @@ export const DEVICE_PREF_SPECS = {
 	seasonal: { kind: "bool" },
 	sendKey: { kind: "enum", values: ["enter", "mod-enter"] },
 	runningEnter: { kind: "enum", values: ["steer", "queue"] },
+	cliRunningEnter: { kind: "enum", values: ["steer", "queue"] },
 	reducedMotion: { kind: "enum", values: ["system", "on"] },
 	nativeInputKeys: { kind: "bool" },
 	voiceKeyInInputs: { kind: "bool" },

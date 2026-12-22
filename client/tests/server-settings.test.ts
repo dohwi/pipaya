@@ -967,27 +967,3 @@ describe("server settings sync", () => {
 		expect(s.data.get("sidebar")).toEqual({ value: { projects: [{ id: "p1", name: "B-Proj", dirs: ["/a", "/b"] }] }, updatedAt: 100 });
 	});
 });
-
-for (const first of ["pull", "event"]) {
-	test(`joining a portable group via ${first} adopts the server before any upload`, async () => {
-		const s = fakeServer();
-		let local: unknown = "local";
-		s.data.set("prefVoice", { value: "shared", updatedAt: 100 });
-		const sync = new ServerSettingsSync({
-			api: s.api, origin: "joining", now: () => 200,
-			storageKey: "meta", storage: { getItem: () => null, setItem: () => {} },
-			adapters: { prefVoice: { read: () => local, apply: (v) => { local = v; }, deferPush: () => true } },
-		});
-		sync.changed("prefVoice");
-		await sync.flush();
-		if (first === "event") await sync.onEvent({ key: "prefVoice", updatedAt: 100, origin: "other" });
-		else await sync.pull();
-		expect(local).toBe("shared");
-		expect(s.writes).toHaveLength(0);
-		local = "edited";
-		sync.changed("prefVoice");
-		await sync.flush();
-		expect(s.data.get("prefVoice")?.value).toBe("edited");
-		sync.dispose();
-	});
-}

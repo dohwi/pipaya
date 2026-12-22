@@ -40,6 +40,8 @@ export interface PendingChange extends DevicePrefChange {
 	createdAt: number;
 	/** Who asked (an agent session id or "api"). */
 	by: string;
+	/** Applied without the notice on the device: a sync repeating what the person set on another device. */
+	quiet?: boolean;
 }
 
 export interface ChangeResult {
@@ -99,8 +101,12 @@ export class DevicePrefsStore {
 		return caller === null || !this.owners.has(deviceId) || this.owners.get(deviceId) === caller;
 	}
 
-	report(deviceId: string, report: DevicePrefsReport, caller: string | null = null): void {
+	/** Returns whether this differs from what the device last reported (true for a first report). */
+	report(deviceId: string, report: DevicePrefsReport, caller: string | null = null): boolean {
 		this.sweep();
+		const old = this.reports.get(deviceId);
+		const content = (r: DevicePrefsReport) => JSON.stringify([r.values, r.keybindings, r.languages, r.app]);
+		const changed = !old || content(old) !== content(report);
 		if (!this.reports.has(deviceId) && this.reports.size >= MAX_DEVICES) {
 			const oldest = [...this.reports.values()].sort((a, b) => a.reportedAt - b.reportedAt)[0];
 			if (oldest) this.forget(oldest.deviceId);
@@ -108,6 +114,7 @@ export class DevicePrefsStore {
 		// An admin refresh must not take ownership from a paired device.
 		if (!this.owners.has(deviceId)) this.owners.set(deviceId, caller);
 		this.reports.set(deviceId, { ...report, deviceId, reportedAt: this.now() });
+		return changed;
 	}
 
 	get(deviceId: string): DevicePrefsEntry | undefined {
@@ -130,7 +137,7 @@ export class DevicePrefsStore {
 	}
 
 	/** Queue a change for a device that has reported. Throws 400 on an invalid change, 404 for an unknown device. */
-	request(deviceId: string, change: DevicePrefChange, by: string): PendingChange {
+	request(deviceId: string, change: DevicePrefChange, by: string, quiet = false): PendingChange {
 		const problem = devicePrefChangeProblem(change);
 		if (problem) throw badRequest(problem);
 		const device = this.get(deviceId);
@@ -146,7 +153,7 @@ export class DevicePrefsStore {
 			throw badRequest(`this device has no language "${lang}" (it has: ${device.languages.join(", ")})`);
 		// One change at a time per device: a newer one replaces one that was not picked up yet.
 		for (const [id, p] of this.pending) if (p.deviceId === deviceId) { this.pending.delete(id); this.settle(id, null); }
-		const entry: PendingChange = { id: randomUUID(), deviceId, createdAt: this.now(), by, ...(change.values ? { values: change.values } : {}), ...(change.keybindings ? { keybindings: change.keybindings } : {}) };
+		const entry: PendingChange = { id: randomUUID(), deviceId, createdAt: this.now(), by, ...(change.values ? { values: change.values } : {}), ...(change.keybindings ? { keybindings: change.keybindings } : {}), ...(quiet ? { quiet } : {}) };
 		this.pending.set(entry.id, entry);
 		return entry;
 	}

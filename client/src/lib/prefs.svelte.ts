@@ -1,6 +1,6 @@
 /**
- * Device preferences: theme, notification sound, keyboard shortcuts. Kept locally (localStorage + durable mirror).
- * Selected groups can sync with one chosen server; a settings file or backup carries them through `capture` / `apply`.
+ * Device preferences: theme, notification sound, keyboard shortcuts. Kept on this device only (localStorage + durable
+ * mirror); a settings file or backup carries them through `capture` / `apply`.
  */
 import { MAX_VOLUME, play, volumeGain, type Cue } from "./sound";
 import { ACTIONS, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";

@@ -89,7 +89,7 @@ export class DevicePrefsLink {
 		} catch { /* offline */ }
 	}
 
-	private async applyOne(target: Target, p: DevicePrefChange & { id: string }) {
+	private async applyOne(target: Target, p: DevicePrefChange & { id: string; quiet?: boolean }) {
 		if (this.applying.has(p.id)) return;
 		if (this.done.has(p.id)) { await target.api.ackDevicePrefs(this.deviceId(), p.id, { applied: [], skipped: [] }).catch(() => {}); return; }
 		this.applying.add(p.id);
@@ -98,7 +98,7 @@ export class DevicePrefsLink {
 			this.done.add(p.id);
 			if (this.done.size > 50) this.done.delete(this.done.values().next().value!);
 			await target.api.ackDevicePrefs(this.deviceId(), p.id, result).catch(() => {});
-			if (result.applied.length) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
+			if (result.applied.length && !p.quiet) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
 			void this.reportTo(target);
 		} finally {
 			this.applying.delete(p.id);

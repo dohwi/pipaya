@@ -244,6 +244,19 @@ describe("routes", () => {
 		off();
 	});
 
+	test("a changed report is announced once, and a quiet change says so to the device", async () => {
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe((e) => { if (e.type === "device_prefs_reported") seen.push(e.data); });
+		await api("PUT", "/device-prefs/d3", report());
+		await api("PUT", "/device-prefs/d3", report());
+		expect(seen).toEqual([{ deviceId: "d3" }]);
+		await api("PUT", "/device-prefs/d3", report({ values: { theme: "dark" } }));
+		expect(seen).toHaveLength(2);
+		off();
+		expect((await api("POST", "/device-prefs/d3/changes", { values: { cliRunningEnter: "queue" }, quiet: true })).status).toBe(200);
+		expect((await api("GET", "/device-prefs/d3/changes")).json.pending[0]).toMatchObject({ quiet: true, values: { cliRunningEnter: "queue" } });
+	});
+
 	test("the tool is in a new session's tool list", async () => {
 		const tools = (await api("GET", "/tools")).json;
 		expect(JSON.stringify(tools)).toContain("app_settings");

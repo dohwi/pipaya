@@ -192,26 +192,3 @@ describe("sidebar setting", () => {
 		expect(rC.json.value.projectNames).toEqual({ "/r1": "Alpha", "/r2": "Beta", "/r3": "Gamma" });
 	});
 });
-
-describe("opt-in portable preferences", () => {
-	test("first writer seeds atomically, then normal edits work", async () => {
-		const url = "/client-settings/prefShortcuts";
-		const value = { bindings: { voiceInput: "Mod+Shift+V" }, nativeInputKeys: true };
-		const reset = { bindings: {}, nativeInputKeys: false };
-		expect((await api("PUT", url, { value, createOnly: true })).json.applied).toBe(true);
-		const n = events().length;
-		expect((await api("PUT", url, { value: reset, createOnly: true })).json).toMatchObject({ applied: false, value });
-		expect(events()).toHaveLength(n);
-		expect((await api("PUT", url, { value: reset })).json.applied).toBe(true);
-		expect((await api("GET", url)).json.value).toEqual(reset);
-	});
-	test("rejects local-only data and malformed groups", async () => {
-		const voice = { voiceDuckLevel: 20, voiceDuckMedia: true, voiceKeyInInputs: false };
-		for (const extra of [{ terminal: {} }, { uiScale: 100 }, { apiKey: "" }, { voiceDuckLevel: 81 }, { voiceKeyInInputs: 1 }]) {
-			expect((await api("PUT", "/client-settings/prefVoice", { value: { ...voice, ...extra } })).status).toBe(400);
-		}
-		for (const bindings of [{ voiceInput: null }, { voiceInput: "bad/path" }, []]) {
-			expect((await api("PUT", "/client-settings/prefShortcuts", { value: { bindings, nativeInputKeys: true } })).status).toBe(400);
-		}
-	});
-});

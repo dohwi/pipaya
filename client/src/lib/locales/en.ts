@@ -335,16 +335,6 @@ export const en: Record<string, string> = {
 	"@{name} 멘션 넣기": "Insert @{name} mention",
 
 	/* ---- extensions ---- */
-	"기기 간 설정 공유": "Share settings across devices",
-	"공유 서버": "Sync server",
-	"각 기기에서 같은 서버를 선택하세요. 다른 서버를 열어도 이 서버로 공유합니다.": "Choose the same server on each device. Sync stays here even when you open another server.",
-	"항목을 켜면 서버에 저장된 설정을 가져옵니다. 저장된 값이 없으면 이 기기의 설정을 올립니다.": "Turning on a group loads its settings from the server. If none are saved, this device supplies them.",
-	"단축키 (음성 입력 키 포함)": "Shortcuts (including voice input)",
-	"입력 중 음성 키와 미디어 음량 조절": "Voice shortcut in inputs and media ducking",
-	"화면, 언어 및 푸터": "Display, language and footer",
-	"알림음 및 한도 알림": "Notification sound and limit alerts",
-	"입력 및 클릭 동작": "Input and click behavior",
-	"공유를 끄고 항목별로 켜기 전 설정 복원": "Stop sharing and restore each group’s previous settings",
 	"테마": "Theme",
 	"템플릿 명령": "Template commands",
 	"언어팩": "Language packs",
