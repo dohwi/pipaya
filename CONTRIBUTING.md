@@ -6,8 +6,9 @@
 
 ### Workflow
 
-- One branch per change: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`. Open a pull request against `main`.
-- `main` is always releasable. Merge small changes often; merging does **not** publish anything.
+- One branch per change: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`. Branch from `dev` and open a pull request against `dev`.
+- `dev` is the integration branch and the source of canary builds. After use on canary it is promoted to `main`, which is always releasable. Only urgent fixes go straight to `main`, and are merged back into `dev`. Details: [docs/canary.md](docs/canary.md#branch-flow).
+- Merge small changes often; merging a change does **not** publish anything.
 - Squash-merge, so the PR title becomes the commit message.
 
 ### Commits and PR titles
@@ -33,6 +34,12 @@ Every text a person reads ships in both. In the app, write `t("한국어 원문"
 `client/src/lib/locales/en.ts`; the client tests fail on a missing entry or Korean outside `t()`. Extensions carry
 their own `descriptions` and `translations`. The full rules: [docs/i18n.md](docs/i18n.md).
 
+### Developer documents
+
+Start with [docs/architecture.md](docs/architecture.md): how a message travels through the app and where to make a change. Then, by area: [database](docs/database.md), [agent CLIs](docs/acp-internals.md), [subagents](docs/delegate.md), [desktop app](docs/desktop.md), [canary](docs/canary.md), [design system](docs/design-system.md), [languages](docs/i18n.md).
+
+Update the affected document in the same pull request as the code. Describe structure, rules and reasons; leave out what the code already says, such as full lists of routes or fields.
+
 ### Releases
 
 Users only get an update when a version bump reaches `main`. Only the rolling `latest` release exists; version tags are not created.
@@ -47,8 +54,9 @@ Group work with a GitHub milestone named after the version, not with a long-live
 
 ### 작업 방식
 
-- 변경마다 브랜치 하나: `feat/<주제>`, `fix/<주제>`, `chore/<주제>`. `main`을 대상으로 풀 리퀘스트를 엽니다.
-- `main`은 언제든 릴리스할 수 있는 상태로 유지합니다. 작은 변경을 자주 병합하세요. 병합만으로는 아무것도 배포되지 **않습니다**.
+- 변경마다 브랜치 하나: `feat/<주제>`, `fix/<주제>`, `chore/<주제>`. `dev`에서 분기하고 `dev`를 대상으로 풀 리퀘스트를 엽니다.
+- `dev`는 통합 브랜치이며 카나리 빌드에 쓰입니다. 카나리에서 써 본 뒤 `main`으로 승격하고, `main`은 언제든 릴리스할 수 있는 상태로 유지합니다. 긴급 수정만 `main`에 바로 넣고 `dev`에 역병합합니다. 자세한 내용: [docs/canary.md](docs/canary.md#branch-flow).
+- 작은 변경을 자주 병합하세요. 변경을 병합하는 것만으로는 아무것도 배포되지 **않습니다**.
 - Squash 병합을 하므로 PR 제목이 그대로 커밋 메시지가 됩니다.
 
 ### 커밋과 PR 제목
@@ -73,6 +81,12 @@ cd client && bun run check && bun run test && bun run build
 사람이 읽는 문구는 모두 두 언어로 냅니다. 앱에서는 `t("한국어 원문")`으로 쓰고 영어를
 `client/src/lib/locales/en.ts`에 넣습니다. 번역이 빠지거나 `t()` 밖에 한국어가 있으면 클라이언트 테스트가 실패합니다.
 확장은 자체 `descriptions`와 `translations`를 담습니다. 전체 규칙: [docs/i18n.md](docs/i18n.md).
+
+### 개발 문서
+
+[docs/architecture.md](docs/architecture.md)부터 읽으세요. 메시지가 앱을 거치는 흐름과 수정할 위치를 설명합니다. 영역별 문서: [데이터베이스](docs/database.md), [에이전트 CLI](docs/acp-internals.md), [서브에이전트](docs/delegate.md), [데스크톱 앱](docs/desktop.md), [카나리](docs/canary.md), [디자인 시스템](docs/design-system.md), [언어](docs/i18n.md).
+
+코드를 바꾸면 같은 풀 리퀘스트에서 관련 문서도 고칩니다. 구조, 규칙, 이유를 적고 전체 라우트나 필드 목록처럼 코드에 이미 있는 내용은 옮기지 않습니다.
 
 ### 릴리스
 

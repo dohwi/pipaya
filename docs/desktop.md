@@ -1,0 +1,67 @@
+# Desktop app and its bundled server
+
+The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It carries its own copy of the server, the **sidecar**, so it works without a separate install. Mobile builds have no sidecar.
+
+## Files
+
+| File | Role |
+|---|---|
+| `src-tauri/src/lib.rs` | App setup, windows, and `local_server`: starting and stopping the sidecar |
+| `src-tauri/src/tray.rs` | Tray icon, start at login, hide on close (Windows, macOS) |
+| `scripts/prepare-desktop.ts` | Runs before `tauri dev` / `tauri build`; skips mobile |
+| `scripts/build-sidecar.ts` | Compiles the server to `src-tauri/binaries/pipaya-server-<target triple>` |
+| `scripts/windowless-sidecar.ts` | Marks the Windows binary as a GUI program so no console opens |
+| `scripts/release-config.ts` | Generates the release and canary Tauri config in CI |
+| `src-tauri/installer-hooks.nsh` | Windows installer hooks |
+| `src/lib/updater.svelte.ts` | Update flow |
+
+Paths are relative to `client/`.
+
+## Starting the server
+
+The page calls the `local_server` command. When the app starts hidden at login, the native side calls it.
+
+1. If the sidecar is already running, its address is returned.
+2. The bind address comes from `server-bind.json`, then `PIPAYA_APP_HOST`, then `127.0.0.1`.
+3. The port comes from the same file, then `PIPAYA_APP_PORT`, then the default (stable 8788, canary 8789). If none is free, any free port is used.
+4. The sidecar starts with `PIPAYA_HOST`, `PIPAYA_PORT`, `PIPAYA_DATA_DIR` (`<app local data>/server`) and `PIPAYA_WORKSPACE` (the home folder). Its output is discarded.
+5. The app waits up to **20 seconds** for the port, then reads the token from the data folder.
+
+Slow work at server startup can therefore make the app report "server did not start in time". Run it after the server listens.
+
+Changing the address in the settings restarts the sidecar. If the new address fails, the old setting is restored.
+
+## Stopping it
+
+- The `lifecycle` lock keeps start, restart and stop from overlapping. After exit begins, a late request cannot start the server again.
+- A normal exit stops the sidecar in `RunEvent::Exit`.
+- The Windows updater skips that event. `StopOnExit`, a Tauri resource, stops the sidecar instead, before the installer replaces the file. Without it the running `.exe` stays locked and the update fails.
+- CLI adapters and bridge helpers run from the same `.exe` and can outlive the app. The installer hooks end the ones started from this install folder.
+- The app **terminates** the sidecar, so the server gets no chance to shut down cleanly. Anything that must survive has to be stored already; interrupted runs are finalized at the next start.
+
+## Tray (Windows, macOS)
+
+- Closing the main window hides it. The app and server keep running.
+- **Quit ... and Stop Server** shows the window first, because the page asks for confirmation when work is running.
+- **Start in Background at Login** starts the app with `--background`: no window, server on. If the tray or the server fails, the window is shown, so a hidden app is never unreachable.
+- Only one instance runs; starting the app again shows the existing window.
+
+Linux has no tray: closing the window follows the normal exit path.
+
+## Canary
+
+Canary has its own identifier, data folder, port, link scheme and update feed, and on Windows its own sidecar name (`pipaya-canary-server.exe`). When you change a sidecar name or path, check `lib.rs`, `build-sidecar.ts`, `release-config.ts` and the installer hooks together. See [canary.md](canary.md).
+
+## Developing
+
+```sh
+cd client
+bun run tauri dev                          # builds the sidecar first
+SKIP_EXISTING_SIDECAR=1 bun run tauri dev  # reuses the existing sidecar
+```
+
+With `SKIP_EXISTING_SIDECAR`, server changes are **not** included. For most work, run the server and the web client separately; use the desktop app for native behavior.
+
+- Test start, close to tray, quit and restart on the real OS. For Windows changes, also install an update over a running app.
+- `scripts/check-windows-sidecar.py` and `scripts/check-windows-installer.py` check the packaged Windows build.
+- New native processes on Windows need `creation_flags(0x0800_0000)`; server processes need `windowsHide: true`.
