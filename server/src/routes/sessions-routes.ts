@@ -255,7 +255,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			replacement: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000_000 })), swap: Type.Optional(Type.String({ maxLength: 1_000_000 })),
 			target: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("follow_up")])),
 		}), response: { 200: Type.Object({ changed: Type.Boolean() }), ...S.errors(400, 401, 404) } },
-		handler: async ({ params, body }) => ({ changed: sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
+		handler: async ({ params, body, headers }) => ({ changed: !headers["x-pipaya-automated"] && sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },

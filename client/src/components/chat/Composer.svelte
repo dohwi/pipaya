@@ -886,7 +886,7 @@
 		return id;
 	}
 
-	async function submit() {
+	async function submit(interactive = true) {
 		// A second Enter while the first is in flight would send the same text twice. The short window before the request is
 		// registered stays silent (the input empties itself when that send returns); a slow upload stays registered for
 		// seconds, and there the Enter is answered instead of doing nothing while the input seems stuck.
@@ -904,7 +904,7 @@
 			const reqId = requestIdFor(out);
 			let recalled = false;
 			let created: string | undefined;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; }, true)) {
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; }, interactive)) {
 				retryKey = null;
 				clearSent(out, created);
 			} else if (recalled) {
@@ -1545,7 +1545,7 @@
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />
 
-			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
+			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
 				isCommand={isSlashCommand}
 				{compacting}
@@ -1554,7 +1554,7 @@
 				{hasInput}
 				sending={paneSending}
 				online={app.net === "online"}
-				onsend={submit}
+				onsend={() => void submit()}
 				onqueue={() => during("queue")}
 				{queueKey}
 				queueFirst={runningEnter === "queue"}
