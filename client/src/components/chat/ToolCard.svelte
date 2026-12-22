@@ -643,7 +643,7 @@
 	{/if}
 
 	{#if awaiting && run.question && !externalQuestion}
-		<div class="ask" in:collapseIn out:collapseOut><QuestionReply {id} paneId={pane.id} question={run.question} /></div>
+		<div class="ask" in:collapseIn out:collapseOut>{#key id}<QuestionReply {id} paneId={pane.id} question={run.question} />{/key}</div>
 	{/if}
 </div>
 
