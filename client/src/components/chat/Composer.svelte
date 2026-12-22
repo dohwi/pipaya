@@ -20,6 +20,7 @@
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
+	import { canReadClipboardImages, readClipboardImages } from "../../lib/clipboard";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
 	import type { ImageBlock } from "../../lib/types";
 	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
@@ -1306,18 +1307,33 @@
 	let attachmentOpen = $state<string | null>(null);
 	const fileTitle = $derived(vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)"));
 	const canTakePhoto = isTouch();
+	const canPasteImage = isTouch() && canReadClipboardImages();
 	const showAudio = $derived(!!model?.audioInput && !attachLoading && !paneSending && !voice.busy && !voice.transcribing);
 	function attachmentItems(): RowMenuItem[] {
 		const items: RowMenuItem[] = [
 			{ icon: "attach", label: t("파일 첨부"), title: fileTitle, run: () => fileInput?.click() },
 		];
 		if (canTakePhoto) items.push({ icon: "camera", label: t("사진 찍기"), title: "", run: () => cameraInput?.click() });
+		if (canPasteImage) items.push({ icon: "image", label: t("이미지 붙여넣기"), title: "", run: () => void pasteClipboardImages() });
 		if (showAudio) items.push({
 			icon: "waveform", label: t("오디오 녹음 첨부"),
 			title: captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다."),
 			run: () => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture(),
 		});
 		return items;
+	}
+	/** Phones: the keyboard often cannot paste an image, so the menu reads the clipboard itself. */
+	async function pasteClipboardImages() {
+		const scope = draftScope, id = pane.id, api = app.api;
+		const current = () => !!scope && scope === draftScope && pane.id === id && api === app.api;
+		try {
+			const files = await readClipboardImages();
+			if (!current()) return;
+			if (files.length) addPicked(files);
+			else app.toast(t("클립보드에 이미지가 없습니다"), "info", id);
+		} catch {
+			if (current()) app.toast(t("클립보드의 이미지를 읽지 못했습니다"), "error", id);
+		}
 	}
 	function pickFiles(input: HTMLInputElement) {
 		const picked = [...(input.files ?? [])];
