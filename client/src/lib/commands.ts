@@ -83,7 +83,7 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 	const project = app.projectNameOfFolder(server, folder);
 	const statusOf = () => {
 		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
-		return link ? activityOf(link.data, s.id) : "idle";
+		return link ? activityOf(link.data, s.id, server) : "idle";
 	};
 	return {
 		id: `${server}:${s.id}`,
@@ -139,17 +139,30 @@ export function findChat() {
 
 /** A live dashboard of active chats; the palette groups rows by their current state. */
 export function showWorkStatus() {
-	const targets = new Map<string, { server: string; session: Session }>(Object.values(app.links).flatMap((link) => link.data.sessions.map((session) =>
-		[`${link.id}:${session.id}`, { server: link.id, session }] as const)));
+	openWorkList(false);
+}
+
+export function showInbox() {
+	app.sidebar.open = false;
+	openWorkList(true);
+}
+
+function openWorkList(activeOnly: boolean) {
 	app.palette = {
 		closeShortcut: "workStatus",
+		activeOnly,
+		get incomplete() { return app.servers.some(s => !app.links[s.id]?.online || app.links[s.id]?.cached); },
 		title: t("작업 현황"),
 		empty: msg("열린 대화가 없습니다"),
-		items: [...targets.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
-			.map(({ server, session }) => chatPaletteItem(server, session)),
+		get items() {
+			return [...app.workChats].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+				.map(({ server, session }) => chatPaletteItem(server, session));
+		},
 		onpick: (item) => {
-			const target = targets.get(item.id);
-			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
+			const target = app.workChats.find(({ server, session }) => `${server}:${session.id}` === item.id);
+			if (!target) return;
+			if (app.zoomId && app.zoomId !== target.session.id) app.zoomId = null;
+			void app.openAnyOn(target.server, target.session.id, false);
 		},
 	};
 }

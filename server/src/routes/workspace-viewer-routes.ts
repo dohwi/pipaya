@@ -1,3 +1,4 @@
+import { registerWorkspaceEntry } from "./workspace-entry.ts";
 import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -484,7 +485,7 @@ async function inspectGitChanges(workDir: string): Promise<{ isRepo: boolean; re
 
 export function registerWorkspaceViewerRoutes(
 	server: FastifyInstance,
-	deps: { store: SessionStore; isRewinding?: (sessionId: string) => boolean },
+	deps: { dataDir: string; store: SessionStore; isRewinding?: (sessionId: string) => boolean },
 ): void {
 	const { store, isRewinding } = deps;
 
@@ -527,6 +528,7 @@ export function registerWorkspaceViewerRoutes(
 		]);
 
 		return {
+			entryActions: true,
 			workDir: root,
 			dir: normalizedDir,
 			isRepo: git.isRepo,
@@ -561,6 +563,8 @@ export function registerWorkspaceViewerRoutes(
 		const lineCount = content ? content.split(/\r?\n/).length : 0;
 		return { path, content, binary: false, truncated, size, lineCount };
 	});
+
+	registerWorkspaceEntry(server, workDirFor, deps.dataDir, isRewinding);
 
 	server.put("/sessions/:id/workspace/file", {
 		schema: {

@@ -407,10 +407,24 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(add_dlg.get_by_role("button", name="Antigravity")).to_be_visible()
                     page.keyboard.press("Escape")
                     expect(add_dlg).to_have_count(0)
+                    # The API pane reads newer models than the server link had at startup.
+                    def updated_models(route):
+                        response = route.fetch()
+                        body = response.json()
+                        echo = next(m for m in body["models"] if m["provider"] == "echo")
+                        body["models"].append({**echo, "id": "deepseek-4.1-flash", "name": "DeepSeek 4.1 Flash"})
+                        route.fulfill(response=response, json=body)
+                    page.route("**/models?configured=true", updated_models, times=1)
                     api_tab.click()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     # The API tab keeps only the connections; the default model is on its own tab.
                     expect(settings.get_by_role("button", name="API 연결 추가", exact=True)).to_be_visible()
+                    card = settings.locator('[data-provider="echo"]')
+                    card.get_by_role("button", name="이 연결의 기본 모델", exact=True).click()
+                    endpoint = page.get_by_role("dialog", name="이 연결의 기본 모델")
+                    expect(endpoint.get_by_text("DeepSeek 4.1 Flash", exact=True)).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(endpoint).to_have_count(0)
                     expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
                     cli_tab.click()
                     expect(cli_tab).to_have_attribute("aria-selected", "true")
@@ -789,7 +803,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.wait_for_timeout(250)
             check_centered_input()
             assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
-            page.locator('input[type="file"]').set_input_files([str(png), str(note)])
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
             expect(thumb).to_be_visible()
@@ -826,7 +840,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             # The optimistic chip has no path. It must become usable when this exact
             # send is confirmed, without a tab switch or history reload.
-            page.locator('input[type="file"]').set_input_files([
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                 {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
                 {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
             ])
@@ -868,7 +882,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 }""", [w, h]))
 
             def upload(images):
-                page.locator('input[type="file"]').set_input_files([
+                page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                     {"name": name, "mimeType": "image/png", "buffer": data} for name, data in images
                 ])
                 for name, _ in images:
@@ -1218,7 +1232,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 editor = child.locator('[data-part="composer"] [contenteditable="true"]').first
                 expect(editor).to_have_attribute("data-value", "/clear")
                 editor.fill("changed in separate window")
-                child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
+                child.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
                 expect(child.locator(".filechip")).to_have_count(1)
                 with child.expect_event("close"):
                     child.get_by_role("button", name="메인 창으로 가져오기").click()
@@ -1251,8 +1265,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             prefs.get_by_role("button", name="취소").click()
             expect(prefs).to_have_count(0)
             page.locator('[data-part="header.title"]').click(button="right")
-            expect(page.get_by_role("menuitem", name="이 설정으로 새 대화")).to_be_visible()
-            page.keyboard.press("Escape")
+            # Right-click does not move keyboard focus out of the restored draft.
+            action = page.get_by_role("menuitem", name="이 설정으로 새 대화")
+            expect(action).to_be_visible()
+            action.press("Escape")
             expect(page.get_by_role("menu")).to_have_count(0)
             page.locator(f'[data-tab="{original}"]').click()
 

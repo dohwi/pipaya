@@ -150,8 +150,8 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 }
 
 /** The profile base includes its CLI-selected default. Variants never cross an account boundary. */
-export function endpointModels(ref: LaunchRef, models: readonly ModelInfo[]): ModelInfo[] {
-	return models.filter(m => m.configured && m.available !== false && !m.imageGeneration && same(ref, launchConnection({provider:m.provider, model:m.id})));
+export function endpointModels(ref: LaunchRef, models: readonly ModelInfo[], { includeUnavailable = false } = {}): ModelInfo[] {
+	return models.filter(m => m.configured && (includeUnavailable || m.available !== false) && !m.imageGeneration && same(ref, launchConnection({provider:m.provider, model:m.id})));
 }
 
 function automaticDefault(models: readonly ModelInfo[], selection: DefaultModelSelection | null) {

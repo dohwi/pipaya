@@ -37,15 +37,15 @@ export interface ActivityView {
 }
 
 /** What the conversation's goal adds (lib/goal): working while it is active, asking once it stopped short. Set by lib/goal. */
-let goalOf: (id: string) => Activity | null = () => null;
-export const setGoalActivity = (fn: (id: string) => Activity | null) => void (goalOf = fn);
+let goalOf: (id: string, server?: string) => Activity | null = () => null;
+export const setGoalActivity = (fn: typeof goalOf) => void (goalOf = fn);
 
-export function activityOf(v: ActivityView, id: string): Activity {
+export function activityOf(v: ActivityView, id: string, server?: string): Activity {
 	if ((v.awaiting[id] ?? 0) > 0) return "asking";
 	if (v.running[id]) return "working";
 	if (v.failed[id]) return "failed";
 	// a goal outranks "done": a turn that ended is not the end of the work while the goal goes on (or waits for the person)
-	const goal = goalOf(id);
+	const goal = goalOf(id, server);
 	if (goal) return goal;
 	if (v.unread[id]) return "done";
 	return "idle";
@@ -64,4 +64,18 @@ export function summarize(v: ActivityView, sessions: Session[]): Record<Activity
 	const out: Record<Activity, number> = { working: 0, asking: 0, done: 0, failed: 0, idle: 0 };
 	for (const s of sessions) out[activityOf(v, s.id)]++;
 	return out;
+}
+
+/** One compact count per row. Its colour always describes the number, not every pane in the folder. */
+export function activitySummary(states: Iterable<Activity>) {
+	const counts: Record<Activity, number> = { asking: 0, failed: 0, done: 0, working: 0, idle: 0 };
+	let active = 0;
+	for (const state of states) {
+		counts[state]++;
+		if (state !== "idle") active++;
+	}
+	const visible = URGENCY.filter(s => s !== "idle" && counts[s]);
+	const state = visible[0] ?? "idle";
+	const label = visible.map(s => `${ACTIVITY_LABEL[s]} ${counts[s]}`).join(" · ");
+	return { state, count: counts[state], active, counts, label };
 }

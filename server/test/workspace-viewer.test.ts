@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, readdirSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
+import { moveFile } from "../src/routes/workspace-entry.ts";
 import { openDb } from "../src/db.ts";
 import { SessionStore } from "../src/store.ts";
 import { parseUnifiedDiff, registerWorkspaceViewerRoutes, safeInsideRoot } from "../src/routes/workspace-viewer-routes.ts";
@@ -56,7 +57,7 @@ async function setupServer(cwd: string, opts?: { isRewinding?: (id: string) => b
 		updatedAt: now,
 	});
 	const app = Fastify();
-	registerWorkspaceViewerRoutes(app, { store, isRewinding: opts?.isRewinding });
+	registerWorkspaceViewerRoutes(app, { dataDir: mkTempDir("pipaya-bin-"), store, isRewinding: opts?.isRewinding });
 	await app.ready();
 	return { app, db };
 }
@@ -327,4 +328,96 @@ describe("workspace viewer routes", () => {
 			db.close();
 		}
 	});
+});
+
+test("entry actions require the same workspace, canonical paths, distinct names and empty directories", async () => {
+	const workDir = mkTempDir("pipaya-wv-actions-");
+	let rewinding = false;
+	const { app, db } = await setupServer(workDir, { isRewinding: () => rewinding });
+	const request = (action: string, path: string, extra: Record<string, string> = {}) => app.inject({
+		method: "POST", url: "/sessions/s1/workspace/entry", payload: { action, path, workDir, ...extra },
+	});
+	const act = async (action: string, path: string, name?: string, root = workDir) => {
+		const version = (await request("stat", path)).json().version;
+		return (await request(action, path, { workDir: root, version, ...(name ? { name } : {}) })).statusCode;
+	};
+	try {
+		expect(await act("mkdir", "docs")).toBe(200);
+		expect(await act("create", "docs/new")).toBe(200);
+		writeFileSync(join(workDir, "docs/new"), "keep");
+		expect(await act("create", "docs/new")).toBe(409);
+		expect(await act("create", "taken")).toBe(200);
+		expect(await act("rename", "taken", "docs")).toBe(409);
+		expect(await act("rename", "docs/new", "../escape")).toBe(400);
+		expect(await act("rename", "docs/new", "한 글.md")).toBe(200);
+		const path = "docs/한 글.md";
+		expect(await Bun.file(join(workDir, path)).text()).toBe("keep");
+		expect(await act("rmdir", "docs")).toBe(409);
+		expect(await act("delete", "docs")).toBe(400);
+		symlinkSync(join(workDir, "docs"), join(workDir, "alias"), "dir");
+		symlinkSync(join(workDir, path), join(workDir, "link"));
+		for (const invalid of ["../escape", "/absolute", ".git/config", "docs/../taken", "link", "alias/한 글.md", "docs\\new", "."]) {
+			expect(await act("delete", invalid)).toBe(400);
+		}
+		expect(await act("delete", path, undefined, "elsewhere")).toBe(409);
+		rewinding = true;
+		expect(await act("delete", path)).toBe(409);
+		rewinding = false;
+		const stale = (await request("stat", path)).json().version;
+		writeFileSync(join(workDir, path), "new version");
+		expect((await request("delete", path, { version: stale })).statusCode).toBe(409);
+		expect((await request("delete", path)).statusCode).toBe(409);
+		expect(await act("copy", path, "copy")).toBe(200);
+		expect(await act("move", "copy", "docs/second")).toBe(200);
+		expect(await act("rename", "docs", "renamed")).toBe(200);
+		expect(await act("move", "renamed", "renamed/nested")).toBe(400);
+		expect(await act("rename", "renamed", "docs")).toBe(200);
+		expect(await act("delete", "docs/second")).toBe(200);
+		expect(await act("delete", path)).toBe(200);
+		const items = (await request("trash", "")).json().entries;
+		expect(items).toHaveLength(2);
+		const item = items.find((entry: {path:string}) => entry.path === path);
+		expect(await act("restore", "wrong", item.id)).toBe(400);
+		expect(await act("restore", path, item.id)).toBe(200);
+		expect(await Bun.file(join(workDir, path)).text()).toBe("new version");
+		expect(await act("delete", path)).toBe(200);
+		expect((await request("upload", "blob", { content: "AP8=" })).statusCode).toBe(200);
+		expect(await Bun.file(join(workDir, "blob")).bytes()).toEqual(new Uint8Array([0,255]));
+		expect((await request("upload", "blob", {content:""})).statusCode).toBe(409);
+		expect(await act("rmdir", "docs")).toBe(200);
+	} finally {
+		await app.close();
+		db.close();
+	}
+});
+
+test("workspace move: a failed copy or unlink keeps the original, and retry can use the same destination", async () => {
+	const workDir = mkTempDir("pipaya-entry-move-");
+	const { app, db } = await setupServer(workDir);
+	const from = join(workDir, "original"), to = join(workDir, "moved");
+	writeFileSync(from, "original text");
+	const version = async () => (await app.inject({
+		method: "POST", url: "/sessions/s1/workspace/entry", payload: { action: "stat", workDir, path: "original" },
+	})).json().version;
+	const external = () => { throw Object.assign(new Error("different volume"), { code: "EXDEV" }); };
+	try {
+		const first = await version();
+		expect(() => moveFile(from, to, first, { linkSync: external, copyFileSync: () => { throw new Error("full"); }, unlinkSync })).toThrow("full");
+		expect(readdirSync(workDir)).toEqual(["original"]);
+		for (const link of [external, linkSync]) {
+			const current = await version();
+			expect(() => moveFile(from, to, current, {
+				linkSync: link, copyFileSync,
+				unlinkSync(path) {
+					if (path === from) throw new Error("locked");
+					unlinkSync(path);
+				},
+			})).toThrow("locked");
+			expect(await Bun.file(from).text()).toBe("original text");
+			expect(existsSync(to)).toBe(false);
+		}
+		moveFile(from, to, await version(), { linkSync: external, copyFileSync, unlinkSync });
+		expect(await Bun.file(to).text()).toBe("original text");
+		expect(existsSync(from)).toBe(false);
+	} finally { await app.close(); db.close(); }
 });

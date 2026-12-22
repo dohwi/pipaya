@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { activityOf, setGoalActivity, type ActivityView } from "../src/lib/activity";
+import { activityOf, activitySummary, setGoalActivity, type ActivityView } from "../src/lib/activity";
 import { lastPromptOf, sentPrompts } from "../src/lib/composer/input-keys";
 import { goalActivity, goalLevel, goalTime, goalTone, goalUsage, resumable } from "../src/lib/goals";
 import { setLang } from "../src/lib/i18n";
@@ -99,4 +99,18 @@ describe("prompt recall skips automatic goal continuations", () => {
 		expect(lastPromptOf(items)).toBe("/goal fix all tests");
 		expect(sentPrompts(items)).toEqual(["/goal fix all tests"]);
 	});
+});
+
+test("activity counts describe the urgent state, not every conversation in the folder", () => {
+	const state = activitySummary(["idle", "working", "working", "done", "failed", "asking"]);
+	expect(state).toMatchObject({ state: "asking", count: 1, active: 5, counts: { working: 2, done: 1, failed: 1, idle: 1, asking: 1 } });
+	expect(activitySummary(["idle", "idle"])).toMatchObject({ state: "idle", count: 2, active: 0 });
+	expect(activitySummary([]).count).toBe(0);
+});
+
+test("the same id on two servers does not share a goal or an activity badge", () => {
+	setGoalActivity((_id, server) => server === "one" ? "asking" : null);
+	const view = { awaiting: {}, running: {}, failed: {}, unread: {} };
+	expect(activityOf(view, "same", "one")).toBe("asking");
+	expect(activityOf(view, "same", "two")).toBe("idle");
 });

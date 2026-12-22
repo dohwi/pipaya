@@ -26,7 +26,7 @@
 	const spec = $derived(app.palette);
 	const onpick = $derived(spec?.onpick);
 	let query = $state("");
-	type Filter = "all" | "open" | PaletteChatStatus;
+	type Filter = "all" | "open" | "active" | PaletteChatStatus;
 	let filter = $state<Filter>("all");
 	const filters = $derived<{ value: Filter; label: string }[]>([
 		{ value: "all", label: t("모든 상태") },
@@ -40,11 +40,16 @@
 
 	const chatPalette = $derived(spec?.closeShortcut === "findChat" || spec?.closeShortcut === "workStatus" || spec?.closeShortcut === "recentChats");
 	const workStatus = $derived(spec?.closeShortcut === "workStatus");
+	const workFilters = $derived<{ value: Filter; label: string }[]>([
+		{ value: "active", label: `${t("작업이 있는 대화")} · ${app.workSummary.active}` },
+		...URGENCY.map(value => ({ value, label: `${ACTIVITY_LABEL[value]} · ${app.workSummary.counts[value]}` })),
+		{ value: "all", label: `${t("모든 상태")} · ${app.workChats.length}` },
+	]);
 	const matches = $derived.by(() => {
 		const all = uniqueBy(spec?.items ?? [], (i) => i.id);
 		if (chatPalette) {
 			return all.filter((i) => (!workStatus || i.status !== "closed") &&
-				(filter === "all" || (filter === "open" ? i.status !== "closed" : i.status === filter)) &&
+				(filter === "all" || (filter === "open" ? i.status !== "closed" : filter === "active" ? i.status !== "idle" : i.status === filter)) &&
 				chatSearchMatches(query, i.title, i.sub, i.keywords));
 		}
 		const q = query.trim().toLowerCase();
@@ -75,7 +80,7 @@
 	$effect(() => {
 		if (!onpick) return;
 		query = "";
-		filter = "all";
+		filter = untrack(() => spec?.activeOnly ? "active" : "all");
 		selected = untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
 		queueMicrotask(() => {
 			if (!isPhone()) input?.focus();
@@ -156,9 +161,9 @@
 				aria-activedescendant={items.length ? optionId(index) : undefined}
 			/>
 		</div>
-		{#if spec.closeShortcut === "findChat"}
+		{#if spec.closeShortcut === "findChat" || workStatus}
 			<div class="filter">
-				<Select options={filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; }} />
+				<Select options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
 			</div>
 		{/if}
 		<div class="listwrap vfade">
@@ -177,6 +182,7 @@
 			{/if}
 			{#if !items.length}
 				{#if spec.loading}<EmptyState loading tone="plain" />
+				{:else if !query && filter === "active"}<EmptyState tone="plain">{t("진행 중인 작업이 없습니다")}</EmptyState>
 				{:else}<EmptyState tone="plain">{query || filter !== "all" ? t("일치하는 항목이 없습니다") : t(spec.empty)}</EmptyState>{/if}
 			{/if}
 		</div>

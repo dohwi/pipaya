@@ -22,6 +22,8 @@
 		stopClick = false,
 		stopPointer = false,
 		stopKeys = false,
+		filename = false,
+		readonly = false,
 	}: {
 		value: string;
 		oninput: (v: string) => void;
@@ -34,11 +36,15 @@
 		stopClick?: boolean;
 		stopPointer?: boolean;
 		stopKeys?: boolean;
+		filename?: boolean;
+		readonly?: boolean;
 	} = $props();
 
 	function focusSelect(node: HTMLInputElement) {
 		node.focus();
-		node.select();
+		const dot = filename ? node.value.lastIndexOf(".") : -1;
+		if (dot > 0) node.setSelectionRange(0, dot);
+		else node.select();
 	}
 </script>
 
@@ -46,15 +52,16 @@
 	class={["inline-rename", variant, cls]}
 	{value}
 	{maxlength}
+	{readonly}
 	aria-label={ariaLabel}
 	use:focusSelect
 	oninput={(e) => oninput(e.currentTarget.value)}
-	onblur={oncommit}
+	onblur={() => { if (!readonly) oncommit(); }}
 	onclick={stopClick ? (e) => e.stopPropagation() : undefined}
 	onpointerdown={stopPointer ? (e) => e.stopPropagation() : undefined}
 	onkeydown={(e) => {
 		if (stopKeys) e.stopPropagation();
-		if (e.isComposing || e.keyCode === 229) return;
+		if (readonly || e.isComposing || e.keyCode === 229) return;
 		if (e.key === "Enter") oncommit();
 		if (e.key === "Escape") {
 			e.preventDefault();

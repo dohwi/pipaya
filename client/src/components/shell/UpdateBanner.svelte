@@ -32,7 +32,7 @@
 			<b class="mono">{updater.version}</b>
 		</p>
 		{#if allowing}
-			<p class="note">{t("설정에서 이 앱의 설치를 허용하고 돌아오면 설치 화면이 이어서 열립니다.")}</p>
+			<p class="note">{t("설정에서 이 앱의 설치를 허용하고 돌아오면 업데이트가 이어집니다.")}</p>
 			<div class="actions"><Button onclick={() => updater.dismiss()}>{t("나중에")}</Button></div>
 		{:else if downloading}
 			<progress class="bar" max="100" value={updater.progress ? percent : undefined} aria-label={t("업데이트 진행률")}></progress>
@@ -46,7 +46,7 @@
 				<p class="note">{t("서버를 먼저 업데이트한 뒤 앱을 업데이트합니다. 실행 중인 대화가 있으면 끝난 뒤 서버를 자동으로 업데이트합니다.")}</p>
 			{/if}
 			{#if updater.serverStep === "failed" && serverUpdater.error}<p class="note warn" role="alert">{serverUpdater.error}</p>{/if}
-			<p class="note">{android ? t("앱 안에서 내려받은 뒤 시스템 설치 화면이 열립니다. 설치를 한 번 확인해 주세요.") : t("업데이트는 서명을 확인한 뒤 설치하고 앱을 다시 시작합니다.")}</p>
+			<p class="note">{android ? t("앱에서 업데이트를 내려받아 설치합니다. Android에서 확인을 요청하면 안내에 따라 주세요.") : t("업데이트는 서명을 확인한 뒤 설치하고 앱을 다시 시작합니다.")}</p>
 			<div class="actions">
 				<Button onclick={() => updater.dismiss()}>{t("나중에")}</Button>
 				<Button variant="update" onclick={() => updater.install()}>{t("업데이트")}</Button>

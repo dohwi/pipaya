@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { findChat } from "../../lib/commands";
+	import { findChat, showInbox } from "../../lib/commands";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import { onDestroy, tick, untrack } from "svelte";
@@ -23,7 +23,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
-	import { activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -32,7 +32,7 @@
 	import { verticalFade } from "../../lib/edge-fade";
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
-	import { chooseWorkdir } from "../../lib/workdir-picker";
+	import { chooseWorkdir, worktreeOpener } from "../../lib/workdir-picker";
 	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
@@ -127,7 +127,7 @@
 	/** Activity of a session, from its own server's live state. */
 	const stateOfId = (n: Node, id: string): Activity => {
 		const d = app.links[n.server.id]?.data;
-		return d ? activityOf(d, id) : "idle";
+		return d ? activityOf(d, id, n.server.id) : "idle";
 	};
 	const stateOf = (n: Node, x: Session): Activity => stateOfId(n, x.id);
 
@@ -623,6 +623,7 @@
 					})
 				: null;
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
+			openWorktree: dir ? worktreeOpener(n.server.id, n.dirs.filter(d => d.path === path)) : undefined,
 			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
@@ -709,6 +710,7 @@
 		const anyOpen = keys.some((k) => !isDirFolded(k, true));
 		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
+			openWorktree: !manual && block?.kind === "project" ? worktreeOpener(n.server.id, block.dirs) : undefined,
 			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
@@ -819,6 +821,19 @@
 				<IconButton icon="sidebar" label={t("사이드바 접기")} title={t("사이드바 접기") + hint} class="foldbtn" onclick={foldSidebar} />
 			{/if}
 		</div>
+	</div>
+	<div class="inbox">
+		<button class="navbtn wide" onclick={showInbox} title={app.workSummary.label || t("모든 서버의 열린 대화를 작업 상태별로 봅니다")}>
+			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
+			<span class="salert">
+				{#each URGENCY as status}
+					{@const count = app.workSummary.counts[status]}
+					{#if status !== "idle" && count}
+						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}" aria-label="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
+					{/if}
+				{/each}
+			</span>
+		</button>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
@@ -1097,6 +1112,13 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
+	.inbox { padding: 8px 8px 0; container-type: inline-size; }
+	@container (max-width: 232px) {
+		.inbox .navbtn { padding-right: 4px; }
+		.inbox .navbtn .salert { gap: 0; }
+	}
+	.inbox .salert { gap: 4px; }
+	.inbox .cbadge { margin-left: 0; }
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);

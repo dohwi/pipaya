@@ -1,3 +1,4 @@
+import type { Zone } from "./layout";
 import type { Api } from "./api";
 import { errorText, isUnsupportedRoute } from "./api";
 import type { ChatState } from "./chat.svelte";
@@ -65,6 +66,14 @@ import { forgetServerWorkspaceTabs, MAX_STORED_WORKSPACE_DIRS, readStoredWorkspa
 
 export class WorkspaceViewerStore {
 	supported = $state(true);
+	entryActions = $state(false);
+	editingPath = $state<string | null>(null);
+	// In memory only: a tab switch or unmount must not discard unsaved text.
+	readonly drafts = new Map<string, { base: string; text: string }>();
+	get draftKey() {
+		const path = this.activeFile ?? this.selectedPath;
+		return path && this.api && this.workDir ? `${this.dirKey(this.api, this.workDir)}\0${path}` : "";
+	}
 	sessionId = $state<string | null>(null);
 	workDir = $state<string>("");
 	isRepo = $state(false);
@@ -89,6 +98,8 @@ export class WorkspaceViewerStore {
 	openFiles = $state<string[]>([]);
 	/** Currently focused file tab in the main stage (`null` = showing the active chat/terminal pane). */
 	activeFile = $state<string | null>(null);
+	/** A docked viewer uses selectedPath but leaves the conversation tab and shortcuts active. */
+	splitEdge = $state<Zone | null>(null);
 	/** Live header metadata & action callbacks registered by the mounted `WorkspaceFilePane` so `Header.svelte` renders them natively. */
 	paneControl = $state<WorkspacePaneControl | null>(null);
 
@@ -167,6 +178,7 @@ export class WorkspaceViewerStore {
 	forgetServer(baseUrl: string) {
 		if (!baseUrl) return;
 		const prefix = `${baseUrl}\0`;
+		for (const key of this.drafts.keys()) if (key.startsWith(prefix)) this.drafts.delete(key);
 		for (const key of this.dirStates.keys()) {
 			if (key.startsWith(prefix)) this.dirStates.delete(key);
 		}
@@ -175,12 +187,13 @@ export class WorkspaceViewerStore {
 				clearTimeout(this.refreshTimer);
 				this.refreshTimer = null;
 			}
+			this.entryActions = false;
 			this.searchRequest?.abort();
 			this.api = null;
 			this.sessionId = null;
 			this.workDir = "";
 			this.openFiles = [];
-			this.activeFile = null;
+			this.deactivateFile();
 			this.selectedPath = null;
 			this.expandedDirs = {};
 		}
@@ -206,6 +219,7 @@ export class WorkspaceViewerStore {
 			this.persistCurrentDirState();
 		}
 		if (sessionChanged || dirChanged || serverChanged) {
+			this.entryActions = false;
 			this.searchRequest?.abort();
 			this.dirLoads.clear();
 			this.seq.search++;
@@ -241,7 +255,7 @@ export class WorkspaceViewerStore {
 			this.changes = [];
 			this.recentTouched = {};
 			this.openFiles = restoredFiles;
-			this.activeFile = null;
+			this.deactivateFile();
 			this.selectedPath = null;
 			this.fileData = null;
 			this.diffData = null;
@@ -310,14 +324,15 @@ export class WorkspaceViewerStore {
 	}
 
 	/** Open a file in the TabBar for the current workDir and focus it. */
-	async openFile(path: string, preferredMode?: "file" | "diff") {
+	async openFile(path: string, preferredMode?: "file" | "diff", edge: Zone | null = null) {
 		const clean = normalizeRelPath(path, this.workDir);
 		if (!clean) return;
 		if (!this.openFiles.includes(clean)) {
 			this.openFiles = [...this.openFiles, clean];
 			this.persistCurrentDirState();
 		}
-		this.activeFile = clean;
+		this.splitEdge = edge;
+		this.activeFile = edge ? null : clean;
 		await this.selectFile(clean, preferredMode);
 	}
 
@@ -325,6 +340,7 @@ export class WorkspaceViewerStore {
 	async activateFile(path: string) {
 		const clean = normalizeRelPath(path, this.workDir);
 		if (!this.openFiles.includes(clean)) return;
+		this.splitEdge = null;
 		this.activeFile = clean;
 		if (this.selectedPath !== clean || !this.fileData) {
 			await this.selectFile(clean);
@@ -333,7 +349,24 @@ export class WorkspaceViewerStore {
 
 	/** Return focus from any file tab back to the active chat/terminal pane. */
 	deactivateFile() {
+		this.splitEdge = null;
 		this.activeFile = null;
+	}
+
+	/** Keep the tab position and focus when a tree rename succeeds. */
+	renameTab(path: string, next: string) {
+		const remap = (p: string) => p === path || p.startsWith(`${path}/`) ? next + p.slice(path.length) : p;
+		this.openFiles = [...new Set(this.openFiles.map(remap))];
+		this.expandedDirs = Object.fromEntries(Object.entries(this.expandedDirs).map(([p, expanded]) => [remap(p), expanded]));
+		for (const p of Object.keys(this.dirEntries)) if (remap(p) !== p) delete this.dirEntries[p];
+		this.persistCurrentDirState();
+		if (this.activeFile && remap(this.activeFile) !== this.activeFile) {
+			this.activeFile = remap(this.activeFile);
+			void this.selectFile(this.activeFile, "file");
+		} else if (this.selectedPath && remap(this.selectedPath) !== this.selectedPath) {
+			if (this.splitEdge) void this.selectFile(remap(this.selectedPath), "file");
+			else this.selectedPath = null;
+		}
 	}
 
 	/** Close an open file tab; if it was focused, switch to an adjacent file tab or back to the chat pane. */
@@ -351,6 +384,7 @@ export class WorkspaceViewerStore {
 			}
 		}
 		if (this.selectedPath === path && !this.activeFile) {
+			this.splitEdge = null;
 			this.selectedPath = null;
 			this.fileData = null;
 			this.diffData = null;
@@ -429,6 +463,7 @@ export class WorkspaceViewerStore {
 				const res = await api.workspaceTree(sid, { includeChanges: false });
 				if (this.api !== api || this.sessionId !== sid || this.workDir !== dir || this.seq.tree !== ticket) return;
 				if (!this.applyTreeMeta(res, true)) return;
+				this.entryActions = !!res.entryActions;
 				this.rootEntries = res.entries;
 				this.syncRecentChanges();
 				if (opts.preserveOpenDirs) {
@@ -603,8 +638,9 @@ export class WorkspaceViewerStore {
 		if (!api || !sid) return { ok: false, error: "no active session" };
 		const clean = normalizeRelPath(path, this.workDir);
 		try {
+			const dir = this.workDir;
 			const res = await api.workspaceSaveFile(sid, clean, content);
-			if (this.selectedPath === clean) {
+			if (this.api === api && this.workDir === dir && this.selectedPath === clean) {
 				this.fileData = {
 					path: clean,
 					content,

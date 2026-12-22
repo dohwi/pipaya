@@ -82,8 +82,25 @@
 	let editing = $state(false);
 	let editDraft = $state("");
 	let editSaving = $state(false);
+	let editBase = $state("");
+	const draftKey = $derived(workspaceViewer.draftKey);
+	$effect(() => {
+		const saved = workspaceViewer.drafts.get(draftKey);
+		editing = !!saved;
+		editDraft = saved?.text ?? "";
+		editBase = saved?.base ?? "";
+	});
+	$effect(() => {
+		if (!editing || !draftKey) return;
+		if (editDraft === editBase) workspaceViewer.drafts.delete(draftKey);
+		else workspaceViewer.drafts.set(draftKey, { base: editBase, text: editDraft });
+	});
 	let editArea = $state<HTMLTextAreaElement>();
 	let editGutter = $state<HTMLElement>();
+	$effect(() => {
+		workspaceViewer.editingPath = editing ? selectedPath : null;
+		return () => { workspaceViewer.editingPath = null; };
+	});
 	const editDirty = $derived(editing && currentFileData !== null && editDraft !== currentFileData.content);
 	const editLineCount = $derived(editing ? (editDraft ? editDraft.split(/\r?\n/).length : 1) : 0);
 
@@ -216,8 +233,6 @@
 			clearTimeout(copiedTimer);
 			imgDims = null;
 			richPreview = k === "markdown" || k === "html" || k === "table";
-			editing = false;
-			editDraft = "";
 		}
 
 		if (!path || !sid || !api) {
@@ -489,7 +504,7 @@
 	function startEdit(focusLine?: number) {
 		if (!canEditText || !currentFileData) return;
 		clearSelection();
-		editDraft = currentFileData.content;
+		editBase = editDraft = currentFileData.content;
 		editing = true;
 		requestAnimationFrame(() => {
 			const ta = editArea;
@@ -509,16 +524,25 @@
 	}
 
 	function cancelEdit() {
+		workspaceViewer.drafts.delete(draftKey);
 		editing = false;
 		editDraft = "";
 	}
 
 	async function commitEdit() {
 		if (!editing || !selectedPath || editSaving) return;
+		if (!canEditText || currentFileData?.content !== editBase) {
+			app.toast(t("파일이 변경되었습니다. 새로고침 후 다시 시도하세요."), "error", sessionId ?? undefined);
+			return;
+		}
+		const key = draftKey;
+		const text = editDraft;
 		editSaving = true;
 		try {
 			const res = await workspaceViewer.saveFile(selectedPath, editDraft);
 			if (res.ok) {
+				if (workspaceViewer.drafts.get(key)?.text === text) workspaceViewer.drafts.delete(key);
+				if (key !== draftKey || editDraft !== text) return;
 				editing = false;
 				app.toast(t("저장했습니다"), "ok", sessionId ?? undefined);
 			} else {
@@ -863,7 +887,7 @@
 		app.insertText = { paneId: sessionId, text: formatted };
 		clearSelection();
 		// Switch back from the file tab to the chat tab and focus its composer.
-		workspaceViewer.deactivateFile();
+		if (!workspaceViewer.splitEdge) workspaceViewer.deactivateFile();
 		app.toast(t("입력창에 추가했습니다"), "ok", sessionId);
 		requestAnimationFrame(() => {
 			requestAnimationFrame(() => {
@@ -1068,8 +1092,12 @@
 <section class="fpane" data-part="workspace-file-pane" aria-label={selectedPath ?? t("파일 뷰어")}>
 	{#if selectedPath}
 		<!-- Compact action strip shown on phones (<=640px) and narrow panes; omitted for standalone binary cards whose buttons already cover every action -->
-		{#if !hideMbarForBinary}
-		<div class="mbar">
+		{#if !hideMbarForBinary || workspaceViewer.splitEdge}
+		<div class="mbar" class:docked={!!workspaceViewer.splitEdge}>
+			{#if workspaceViewer.splitEdge}
+				<span class="split-name" title={selectedPath}>{baseName(selectedPath)}</span>
+				<IconButton icon="x" size="sm" label={t("닫기")} disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
+			{/if}
 			{#if editing}
 				<div class="mtools">
 					<Button size="sm" variant="primary" disabled={editSaving} onclick={() => void commitEdit()}>
@@ -1146,6 +1174,7 @@
 					class="earea mono"
 					bind:this={editArea}
 					bind:value={editDraft}
+					readonly={editSaving}
 					spellcheck="false"
 					onkeydown={onEditorKey}
 					onscroll={() => {
@@ -1517,6 +1546,15 @@
 			display: flex;
 		}
 	}
+	.split-name {
+		flex: 1 1 80px;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-sm);
+	}
+	.mbar.docked,
 	:global(main.narrow-main) .mbar {
 		display: flex;
 	}

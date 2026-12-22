@@ -3,6 +3,28 @@ import type { ChatState } from "./chat.svelte";
 /** Custom drag-and-drop MIME type for dragging workspace files/folders from the file tree or file tabs onto the chat composer. */
 export const WORKSPACE_FILE_MIME = "application/x-pipaya-workspace-file";
 
+export const WORKSPACE_DIR_MIME = "application/x-pipaya-workspace-directory";
+
+export function startWorkspaceDrag(e: DragEvent, path: string, dir = false) {
+	const data = e.dataTransfer;
+	if (!data) return;
+	data.setData(WORKSPACE_FILE_MIME, JSON.stringify({ path, dir }));
+	// During dragover only the types are readable, not the payload.
+	if (dir) data.setData(WORKSPACE_DIR_MIME, "1");
+	data.setData("text/plain", dir ? `${path}/` : path);
+	data.effectAllowed = "copy";
+}
+
+export function workspaceDrop(raw: string): { path: string; dir: boolean } | null {
+	try {
+		const value = JSON.parse(raw);
+		if (typeof value?.path !== "string" || !value.path.trim()) return null;
+		return { path: value.path.trim(), dir: !!value.dir };
+	} catch {
+		return null;
+	}
+}
+
 export interface WorkspaceEntry {
 	name: string;
 	path: string;

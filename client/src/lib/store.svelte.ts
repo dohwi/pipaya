@@ -39,7 +39,7 @@ import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -64,7 +64,7 @@ import { configureUiEnv } from "./ui-env.svelte";
 import { groupNameFor } from "./group-name";
 import { buildMentionIndex, planMentionAction, type MentionIndex, type MentionTarget, type PeekTarget, type RemoteMentionSource } from "./peers";
 import { resolveSessionOpen } from "./ux-prefs";
-import { activityOf, mostUrgent, type Activity } from "./activity";
+import { activityOf, activitySummary, mostUrgent, type Activity } from "./activity";
 import { parseConfiguration, type ConfigurationDocument } from "./extensions/configuration";
 import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { readChoices, updateChoice } from "./composer/next-connections";
@@ -2495,6 +2495,12 @@ class AppStore {
     return out;
   });
 
+  /** The inbox and the work-status palette share live membership, never cached marks from an offline server. */
+  workChats = $derived.by(() => Object.values(this.links).flatMap(link =>
+    link.online && !link.cached ? link.data.sessions.filter(s => !s.closed).map(session => ({ server: link.id, session })) : [],
+  ));
+  workSummary = $derived.by(() => activitySummary(this.workChats.map(({ server, session }) => activityOf(this.links[server]!.data, session.id, server))));
+
   /** Dedicated scheduled-task sessions per server, kept outside regular working-directory folders (null when none). */
   scheduledDirByServer: Record<string, DirBlock | null> = $derived.by(() => {
     const out: Record<string, DirBlock | null> = {};
@@ -2584,16 +2590,17 @@ class AppStore {
 
   /**
    * Show a whole project in the strip: the tabs of all its folders together. Stays on the open tab when it is already in
-   * the project, else opens the tab last used in its first folder that has one.
+   * the project, else returns to its last visited conversation (first non-empty folder as fallback).
    */
   openProject(serverId: string, root: string) {
     const own = this.projectDirs(serverId, root);
-    const first = own?.find((d) => d.tabs.length);
-    if (!own || !first) return;
+    const landing = own && projectLanding(own, serverId, this.recentChats);
+    if (!own || !landing) return;
     if (this.graphOpen) this.graphOpen = false;
     this.tabProject = { serverId, root };
     if (serverId === this.serverId && this.activeTab && own.some((d) => d.path === this.activeTab!.dir.path)) return;
-    this.showDir(serverId, first.path);
+    if (landing.pane) this.openIn(serverId, { session: landing.pane });
+    else this.showDir(serverId, landing.dir.path);
   }
 
   /** Show a folder: the tab last used in it, else its first one. `serverId` other than the open one switches server. */
@@ -4832,8 +4839,8 @@ class AppStore {
 export const app = new AppStore();
 // Mirror desktop client state once shortly after boot so a sibling canary can pick it up immediately.
 if (typeof setTimeout === "function") setTimeout(() => app.scheduleClientStateMirror(), 2000);
-setGoalActivity((id) => {
-  const g = app.goals.bySessionId(id, app.serverId);
+setGoalActivity((id, server) => {
+  const g = server ? app.goals.of(server, id) : app.goals.bySessionId(id, app.serverId);
   return g ? goalActivity(g.status) : null;
 });
 
