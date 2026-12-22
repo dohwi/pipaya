@@ -1,13 +1,19 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { launchKey } from "../../lib/session-launch";
+	import { modelDisplayName } from "../../lib/model-name";
+	import { launchKey, preferredLaunch, resolveLaunch } from "../../lib/session-launch";
 	import { app } from "../../lib/store.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import Select from "../ui/Select.svelte";
 
 	let { serverId }: { serverId: string } = $props();
 	const id = $props.id();
-	const choices = $derived(app.links[serverId]?.launchChoices ?? []);
+	const link = $derived(app.links[serverId]);
+	const choices = $derived(link?.launchChoices ?? []);
+	const preferred = $derived(preferredLaunch(prefs));
+	const result = $derived(link && !link.loadingLaunchProfiles ? resolveLaunch(prefs, choices, link.models, link.serverDefault, undefined, link.endpointDefaults) : null);
+	const connectionLabel = $derived(preferred && choices.find(c => launchKey(c.ref) === launchKey(preferred)));
+	const modelLabel = $derived(link && result ? modelDisplayName(link.models, result.provider, result.model) : null);
 	const prefs = $derived(app.launchPrefsOf(serverId));
 	const value = $derived(typeof prefs.default === "string" ? prefs.default : launchKey(prefs.default));
 	const unavailable = $derived(typeof prefs.default !== "string" && !choices.some((c) => launchKey(c.ref) === value));
@@ -29,6 +35,12 @@
 <section class="set-group">
 	<FormField group label={t("새 대화 기본 연결")}>
 		<Select label={t("새 대화 기본 연결")} describedby={id} {value} {options} onchange={change} />
-		<small class="hint" {id}>{t("이 기기에서 이 서버의 새 대화와 단축키에 적용됩니다. 연결을 사용할 수 없으면 서버 기본값을 사용합니다.")}</small>
+		<small class="hint" {id}>{t("이 기기의 이 서버에서 여는 새 대화에만 적용됩니다. 기존 대화와 다른 기기는 바뀌지 않습니다.")}</small>
+		<small class="hint" aria-live="polite">
+			{#if link?.loadingLaunchProfiles}{t("불러오는 중…")}
+			{:else if modelLabel && connectionLabel}{t("현재 시작 설정: {connection} · {model}", { connection: connectionLabel.label, model: modelLabel })}
+			{:else if modelLabel}{t("서버 기본값으로 시작: {model}", { model: modelLabel })}
+			{:else}{t("현재 새 대화에 사용할 수 있는 모델이 없습니다.")}{/if}
+		</small>
 	</FormField>
 </section>

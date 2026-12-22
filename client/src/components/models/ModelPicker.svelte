@@ -2,6 +2,7 @@
 	import { t } from "../../lib/i18n";
 	import ModelField from "./ModelField.svelte";
 	import { app } from "../../lib/store.svelte";
+	import { modelConnectionTab } from "../../lib/settings-search";
 	import { isAcpProvider } from "../../lib/agent-family";
 	import { autoModelFor, isAutoModelId } from "../../lib/acp-auto";
 	import { getPane } from "../../lib/pane";
@@ -52,6 +53,7 @@
 	account={accountTag}
 	shownName={implicit ? reported?.name ?? t("CLI 기본 모델") : undefined}
 	nextTurn={!!pane.id && !!app.running[pane.id]}
+	retrying={!!app.chatOf(pane.id)?.retrying}
 	nextConnection={!!pending}
 	level={eff.thinkingLevel}
 	tier={eff.serviceTier}
@@ -60,7 +62,7 @@
 	label={t("모델 선택")}
 	onfav={(p, id) => app.toggleFavModel(p, id)}
 	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
-	onmanage={() => (app.openSettings("api"))}
+	onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers))}
 	onpick={pick}
 	onoption={(patch) => app.chooseChatModel(patch, pane.id)}
 />

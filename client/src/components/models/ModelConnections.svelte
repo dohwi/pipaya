@@ -42,7 +42,6 @@
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const problems = $derived(app.problemsOf(serverId));
 	/** Agent CLI accounts whose CLI is broken: listed with the problems, fixed (or retried) on the CLI's own tab. */
-	const cliFaults = $derived(app.cliFaultsOf(serverId));
 	/** A problem's row jumps to the broken field so it can be fixed without hunting for it. */
 	const sections: Record<Exclude<ProblemRole, "default"> | ProblemRole, HTMLElement | undefined> = $state({ default: undefined, compaction: undefined, system: undefined, fallback: undefined });
 	function goto(role: ProblemRole) {
@@ -273,16 +272,12 @@
 		<Notice tone="danger" onretry={() => load(serverId)}>{loadError}</Notice>
 	{:else if cfg}
 		{@const shownProblems = showDefaults ? problems : []}
-		{@const shownFaults = showConnections ? cliFaults : []}
-		{#if shownProblems.length || shownFaults.length}
+		{#if shownProblems.length}
 			<Notice tone="danger">
-				<strong>{t("설정 문제 {n}", { n: shownProblems.length + shownFaults.length })}</strong>
+				<strong>{t("설정 문제 {n}", { n: shownProblems.length })}</strong>
 				<ul class="problems">
 					{#each shownProblems as p (p.role)}
 						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button>{#if p.kind === "no-key" && part === "defaults"} <button type="button" class="tap" onclick={() => app.openSettings("api", serverId)}>{t("키 설정")}</button>{/if}</li>
-					{/each}
-					{#each shownFaults as f (f.id)}
-						<li><button type="button" class="jump" onclick={() => app.openSettings(`acp:${f.agent}`, serverId)}>{f.agentName}: {t("CLI에 연결하지 못함")}</button></li>
 					{/each}
 				</ul>
 			</Notice>
@@ -328,6 +323,7 @@
 		{#if showDefaults}
 		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
+			<p class="hint note">{t("이 서버의 모든 기기에서 새 대화를 시작할 때 사용합니다. 기기에서 기본 연결을 따로 정했으면 그 연결의 기본 모델이 우선합니다. 기존 대화는 바뀌지 않습니다.")}</p>
 			<ServerModelField
 				{serverId}
 				models={chatModels}

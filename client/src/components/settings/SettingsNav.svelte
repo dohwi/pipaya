@@ -156,7 +156,7 @@
 	use:verticalFade
 >
 	<div class="glabel" aria-hidden="true">{t("이 기기")}</div>
-	{#each groups.common as x (x.id)}
+	{#each groups.common.filter(x => x.id !== "backup") as x (x.id)}
 		{@render item(x)}
 	{/each}
 	{#if server}
@@ -169,12 +169,11 @@
 			{@render item(x)}
 		{/each}
 	{/if}
-	{#if groups.last.length}
-		{#if server}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
-		{#each groups.last as x (x.id)}
-			{@render item(x)}
-		{/each}
-	{/if}
+	<div class="gsep" role="separator" aria-orientation="horizontal"></div>
+	{#if server}<div class="glabel" aria-hidden="true">{t("이 기기")}</div>{/if}
+	{#each [...groups.common.filter(x => x.id === "backup"), ...groups.last] as x (x.id)}
+		{@render item(x)}
+	{/each}
 </div>
 </div>
 

@@ -125,7 +125,7 @@
 
 <section class="set-group" aria-labelledby="bk-export">
 	<h3 id="bk-export" class="section-label">{t("내보내기")}</h3>
-	<p class="hint">{t("고른 항목을 파일 하나로 저장해 다른 기기에서 가져올 수 있습니다.")}</p>
+	<p class="hint">{t("서버 주소, 테마, 알림음, 단축키 중 고른 항목만 저장합니다. 전체 기기 설정 파일은 기기 설정 이전 탭에서 다룹니다.")}</p>
 	<div class="list">
 		{#each rows as r (r.key)}
 			<div class="item" class:off={!parts[r.key]}>

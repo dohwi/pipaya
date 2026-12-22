@@ -174,7 +174,7 @@
 		const a = document.createElement("a");
 		const stamp = new Date().toISOString().slice(0, 10);
 		a.href = url;
-		a.download = `pipaya-settings-${stamp}.json`;
+		a.download = `pipaya-device-settings-${stamp}.json`;
 		a.click();
 		URL.revokeObjectURL(url);
 		app.toast(t("설정 파일을 저장했습니다."), "ok");
@@ -289,8 +289,8 @@
 	</div>
 {/if}
 
-<div class="section-label head" class:spaced={showCanaryBlock}>{t("설정 내보내기 · 가져오기")}</div>
-<p class="hint note">{t("서버 연결 목록, 테마, 단축키, 화면 설정을 다른 기기나 카나리 앱으로 옮깁니다. 대화 기록은 포함되지 않습니다.")}</p>
+<div class="section-label head" class:spaced={showCanaryBlock}>{t("기기 설정 이전")}</div>
+<p class="hint note">{t("전체 기기 설정을 파일이나 클립보드로 옮깁니다. 항목별 백업과는 다른 형식이며, 대화 기록은 포함하지 않습니다.")}</p>
 
 <SettingRow
 	label={t("내보낼 때 서버 토큰 포함")}

@@ -1,10 +1,11 @@
+import { isAcpProvider } from "./agent-family";
 import { msg, t } from "./i18n";
 import { settingVisibleOnDevice, type DeviceSettingGate, type SettingsDeviceCaps } from "./settings-device";
 import { builtInToolNames, toolLabel, toolSearchText } from "./tool-settings";
-import type { ToolsInfo } from "./types";
+import type { ProviderInfo, ToolsInfo } from "./types";
 
 /**
- * The settings window's sections. `server: false` ones are common to every server (the nav's top group, "내 설정" first); `server: true` ones belong to the chosen server (the group below).
+ * The settings window's sections. `server: false` ones are common to every server (device settings and backup); `server: true` ones belong to the chosen server (the server group).
  *
  * Kept intentionally lean so every item fits in the desktop sidebar without scrolling:
  *  - Common (3): 내 설정, 단축키, 백업
@@ -17,14 +18,14 @@ import type { ToolsInfo } from "./types";
 export const SETTINGS_TABS = [
 	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("언어 · 테마 · 알림 · 음성 · 터미널 · 확장"), server: false, cluster: "common" },
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
-	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "info", label: msg("서버"), icon: "server", sub: msg("연결 정보 · 버전 · 접속 기기"), server: true, cluster: "server" },
-	{ id: "models", label: msg("모델"), icon: "key", sub: msg("일반 · API · CLI 계정 · PI SDK"), server: true, cluster: "agent" },
+	{ id: "models", label: msg("모델"), icon: "key", sub: msg("기본 모델 · API · CLI 계정 · PI SDK"), server: true, cluster: "agent" },
 	{ id: "tools", label: msg("에이전트"), icon: "widgets", sub: msg("도구 · 서브에이전트 · 명령 보호"), server: true, cluster: "agent" },
 	{ id: "mcp", label: msg("MCP"), icon: "plug", sub: msg("MCP 서버 연결"), server: true, cluster: "agent" },
 	{ id: "sessions", label: msg("대화"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
 	{ id: "schedules", label: msg("예약 작업"), icon: "clock", sub: msg("정해진 때에 대화로 프롬프트 보내기"), server: true, cluster: "workflow" },
 	{ id: "srvext", label: msg("확장"), icon: "bolt", sub: msg("마켓플레이스 · 설치 · 권한 · 설정"), server: true, cluster: "ext" },
+	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 ] as const;
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
@@ -46,6 +47,15 @@ export const isModelsSub = (v: string | undefined): v is ModelsSub => v === "def
 export function shownModelsSub(want: ModelsSub, clis: readonly string[] | null): "defaults" | "pisdk" | "api" | "acp" {
 	if (want === "defaults" || want === "pisdk" || want === "api") return want;
 	return clis && !clis.length ? "api" : "acp";
+}
+
+/** The connection manager for the picker’s selected model, using its actual credential type. */
+export function modelConnectionTab(provider: string | undefined, providers: readonly Pick<ProviderInfo, "id" | "builtin" | "storedCredential">[]): ModelsSub {
+	if (isAcpProvider(provider)) {
+		const agent = provider?.slice(4);
+		return agent ? `acp:${agent}` : "acp";
+	}
+	return providers.some(p => p.id === provider && p.builtin && p.storedCredential === "oauth") ? "pisdk" : "api";
 }
 
 export function resolveSettingsTab(raw: string): { tab: SettingsTabId; sub?: string } {
@@ -78,6 +88,7 @@ export function offlineTab(s: { tab: string; parked: string | null; online: bool
 
 /** Settings that are not a tab of their own; `words` are what a person may type to find them (any language). */
 export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: DeviceSettingGate; label: string; words: string }[] = [
+	{ tab: "backup", sub: "transfer", label: msg("기기 설정 이전"), words: "transfer export import clipboard canary device migration 내보내기 가져오기 클립보드 카나리 기기 이전" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("공유 서버"), words: "sync share preferences 기기 설정 동기화 공유" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("언어"), words: "language 한국어 english" }, // i18n-ok: search words in either language
 	{ tab: "general", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
@@ -140,6 +151,14 @@ export interface Hit {
 	where: string;
 	combo?: string;
 	target: { tab: SettingsTabId; sub?: string; keyFilter?: string; tool?: string };
+}
+
+/** Arrow navigation wraps and works against the current filtered results. */
+export function nextSearchHit(hits: readonly Hit[], key: string, delta: -1 | 1): Hit | undefined {
+	if (!hits.length) return undefined;
+	const at = hits.findIndex(h => h.key === key);
+	const start = at < 0 ? (delta === 1 ? -1 : 0) : at;
+	return hits[(start + delta + hits.length) % hits.length];
 }
 
 export interface ShortcutEntry {

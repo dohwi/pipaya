@@ -30,7 +30,7 @@
 	 * `allowUnset` adds a first row that reports `null` ("use the default"), with `unsetLabel` as its text.
 	 */
 	let {
-		concreteOnly = false, nextTurn = false, nextConnection = false,
+		concreteOnly = false, nextTurn = false, nextConnection = false, retrying = false,
 		models,
 		providers = [],
 		value,
@@ -51,7 +51,7 @@
 		closeShortcut,
 		onclose,
 	}: {
-		concreteOnly?: boolean; nextTurn?: boolean; nextConnection?: boolean;
+		concreteOnly?: boolean; nextTurn?: boolean; nextConnection?: boolean; retrying?: boolean;
 		models: ModelInfo[];
 		providers?: ProviderInfo[];
 		value: { provider: string; model: string } | null;
@@ -71,7 +71,7 @@
 		onfav?: (provider: string, id: string) => void;
 		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
-		onmanage?: () => void;
+		onmanage?: (provider?: string) => void;
 		conn?: { baseUrl: string; token: string } | null;
 		closeShortcut?: ActionId;
 		onclose: () => void;
@@ -232,7 +232,7 @@
 	const accountLabel = (m: ModelInfo) => m.accountName ?? m.account ?? profileOf(m.id);
 	const accountOptions = $derived([
 		{ value: "auto", label: runningOn ? t("자동 · 현재 {name}", { name: accountLabel(runningOn) }) : t("자동"), short: t("자동") },
-		...accountChoices.map((m) => ({ value: m.id, label: accountLabel(m) })),
+		...accountChoices.map((m) => ({ value: m.id, label: concreteOnly ? t("{name}에 고정", { name: accountLabel(m) }) : accountLabel(m) })),
 	]);
 	function strength(l: ThinkingLevel) {
 		if (l === shownLvl) return;
@@ -301,7 +301,9 @@
 	{#snippet after()}
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
-		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
+		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
+		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>
+		{:else if concreteOnly}<p class="section-label">{t("모델과 옵션은 선택하는 즉시 저장됩니다. 연결이 바뀌면 다음 메시지에서 그 연결로 이어갑니다.")}</p>{/if}
 		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
 		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
 		     as matching choice bars, one tap away; accounts as a dropdown) -->
@@ -325,7 +327,7 @@
 	{/snippet}
 
 	{#snippet footerStart()}
-		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
+		{#if onmanage}<button type="button" class="manage" onclick={() => { onclose(); onmanage(sel?.provider); }}><Icon name="settings" /> {t("연결 관리")}</button>{/if}
 	{/snippet}
 </PickerModal>
 

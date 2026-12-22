@@ -17,7 +17,6 @@
 	import FooterSettings from "./FooterSettings.svelte";
 	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
-	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
 	import VoiceDuckSettings from "./VoiceDuckSettings.svelte";
 	import {
@@ -103,31 +102,6 @@
 		}
 	}
 </script>
-
-<section class="set-group">
-	<div class="section-label">{t("기기 간 설정 공유")}</div>
-	<SettingRow label={t("공유 서버")} for="share-server" hint={t("각 기기에서 같은 서버를 선택하세요. 다른 서버를 열어도 이 서버로 공유합니다.")}>
-		<Select id="share-server" size="sm" width="160px" value={app.portable.choice?.id ?? ""}
-			options={[{ value: "", label: t("사용 안 함") }, ...app.servers.map((s) => ({ value: s.id, label: app.serverLabel(s) }))]}
-			onchange={(id) => app.portable.select(app.servers.find((s) => s.id === id))} />
-	</SettingRow>
-	{#if app.portable.choice}
-		<p class="hint">{t("항목을 켜면 서버에 저장된 설정을 가져옵니다. 저장된 값이 없으면 이 기기의 설정을 올립니다.")}</p>
-		{#each PORTABLE_KEYS as key (key)}
-			<SettingRow label={t(groupLabels[key])}>
-				<Switch checked={app.portable.choice.keys.includes(key)} label={t(groupLabels[key])} onchange={(on) => {
-					app.portable.toggle(key, on);
-					app.connectPreferences();
-				}} />
-			</SettingRow>
-		{/each}
-	{/if}
-	{#if app.portable.canRestore}
-		<SettingRow label={t("공유를 끄고 항목별로 켜기 전 설정 복원")}>
-			<Button size="sm" onclick={() => app.portable.restore()}>{t("복원")}</Button>
-		</SettingRow>
-	{/if}
-</section>
 
 <section class="set-group">
 	<div class="section-label">{t("화면")}</div>
@@ -217,8 +191,32 @@
 	</SettingRow>
 	<p class="hint ext-safe-hint">{t("이 화면까지 오지 못하면 주소 끝에")} <code>?extensions=off</code>{t("를 붙여 여세요.")}</p>
 </section>
-<section class="set-group"><SettingsTransfer /></section>
 <section class="set-group"><UpdateSettings /></section>
+
+<section class="set-group">
+	<div class="section-label">{t("기기 간 설정 공유")}</div>
+	<SettingRow label={t("공유 서버")} for="share-server" hint={t("각 기기에서 같은 서버를 선택하세요. 다른 서버를 열어도 이 서버로 공유합니다.")}>
+		<Select id="share-server" size="sm" width="160px" value={app.portable.choice?.id ?? ""}
+			options={[{ value: "", label: t("사용 안 함") }, ...app.servers.map((s) => ({ value: s.id, label: app.serverLabel(s) }))]}
+			onchange={(id) => app.portable.select(app.servers.find((s) => s.id === id))} />
+	</SettingRow>
+	{#if app.portable.choice}
+		<p class="hint">{t("항목을 켜면 서버에 저장된 설정을 가져옵니다. 저장된 값이 없으면 이 기기의 설정을 올립니다.")}</p>
+		{#each PORTABLE_KEYS as key (key)}
+			<SettingRow label={t(groupLabels[key])}>
+				<Switch checked={app.portable.choice.keys.includes(key)} label={t(groupLabels[key])} onchange={(on) => {
+					app.portable.toggle(key, on);
+					app.connectPreferences();
+				}} />
+			</SettingRow>
+		{/each}
+	{/if}
+	{#if app.portable.canRestore}
+		<SettingRow label={t("공유를 끄고 항목별로 켜기 전 설정 복원")}>
+			<Button size="sm" onclick={() => app.portable.restore()}>{t("복원")}</Button>
+		</SettingRow>
+	{/if}
+</section>
 
 
 <style>

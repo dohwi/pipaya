@@ -1,4 +1,7 @@
 <script lang="ts">
+	import DialogBody from "../ui/DialogBody.svelte";
+	import DialogFooter from "../ui/DialogFooter.svelte";
+	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
 	import Select from "../ui/Select.svelte";
@@ -22,6 +25,7 @@
 	let info = $state<RetentionInfo | null>(null);
 	let error = $state("");
 	let busy = $state(false);
+	let confirmation = $state<RetentionInfo | null>(null);
 	let seq = 0;
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
@@ -40,6 +44,7 @@
 	}
 	$effect(() => {
 		void serverId;
+		confirmation = null;
 		info = null;
 		void load();
 	});
@@ -63,10 +68,20 @@
 
 	async function runNow() {
 		const a = api();
-		if (!a) return;
+		const reviewed = confirmation;
+		if (!a || !reviewed || busy) return;
 		busy = true;
 		error = "";
 		try {
+			const latest = await a.retention();
+			if (confirmation !== reviewed) return;
+			info = latest;
+			if (!latest.settings.enabled || latest.settings.days !== reviewed.settings.days || latest.settings.onlyClosed !== reviewed.settings.onlyClosed || latest.due !== reviewed.due) {
+				confirmation = null;
+				error = t("정리 대상이 바뀌었습니다. 확인한 뒤 다시 시도하세요.");
+				return;
+			}
+			confirmation = null;
 			const { deleted } = await a.runRetention();
 			await load();
 			if (deleted) onrun?.();
@@ -101,13 +116,29 @@
 		{#if s.enabled}
 			<div class="status">
 				<span class="hint">
-					{t("지금 기준으로 {n}개가 대상입니다", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
+					{s.onlyClosed ? t("닫힌 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
 				</span>
-				<Button size="sm" disabled={busy || info.due === 0} onclick={() => void runNow()}>{t("지금 정리")}</Button>
+				<Button size="sm" disabled={busy || info.due === 0} onclick={() => (confirmation = info)}>{t("지금 정리")}</Button>
 			</div>
 		{/if}
 		{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
 	</section>
+{/if}
+
+{#if confirmation}
+	{@const { days, onlyClosed } = confirmation.settings}
+	<Modal title={t("오래된 대화 삭제")} width="s" sheet={false} portal dismissible={!busy} onclose={() => (confirmation = null)}>
+		<DialogBody gap>
+			<p>{t("마지막 사용 후 {days} 이상 지난 대화 중 현재 {n}개가 대상입니다. 실행 중이거나 답을 기다리는 대화는 제외합니다.", { days: dayLabel(days), n: confirmation.due })}</p>
+			{#if onlyClosed}<p>{t("닫힌 대화만 삭제합니다. 삭제한 대화는 되돌릴 수 없습니다.")}</p>
+			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 삭제한 대화는 되돌릴 수 없습니다.")}</Notice>{/if}
+			{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
+		</DialogBody>
+		<DialogFooter rule>
+			<Button focus disabled={busy} onclick={() => (confirmation = null)}>{t("취소")}</Button>
+			<Button variant="danger" disabled={busy} onclick={runNow}>{t("대화 삭제")}</Button>
+		</DialogFooter>
+	</Modal>
 {/if}
 
 <style>
