@@ -272,6 +272,67 @@ async function conversation() {
 	assert(parseSlash("/clear")?.cmd.disabledReason);
 	await app.clearChatInPane();
 	assert.equal(writes.length, 1);
+	app.chatPeek = null;
+	const linkB = link;
+	link.data.running = {};
+	ctx.links = { ...ctx.links, a: new ServerLink({ id: "a", baseUrl: "https://a.invalid", name: "a", token: "" }, link.hooks) };
+	// What was asked for on one server must not touch the view of the one opened before the answer came.
+	const away = async (work: () => Promise<unknown>) => {
+		app.serverId = "b";
+		app.activeId = "s";
+		const running = work();
+		app.serverId = "a";
+		app.activeId = null;
+		await running;
+		assert.equal(app.activeId, null);
+		assert.equal(app.prefill, null);
+		assert.equal(ctx.links.a.data.sessions.length, 0);
+		assert.equal(ctx.links.a.data.terminals.length, 0);
+		app.serverId = "b";
+		app.activeId = "s";
+	};
+	Object.assign(link.api, {
+		createSession: async () => { await tick(); return { ...source, id: "made" }; },
+		createTerminal: async () => { await tick(); return { id: "term", cwd: "/", title: "t" }; },
+		forkSession: async () => { await tick(); return { ...source, id: "branch" }; },
+		createGroup: async (g: object) => { await tick(); return { id: "g", name: "g", ...g }; },
+		groups: async () => linkB.data.groups,
+	});
+	await away(() => app.splitPane("s", "right"));
+	assert(link.sessionById.has("made"));
+	await away(() => app.openTerminal());
+	assert(link.data.terminals.some((x: { id: string }) => x.id === "term"));
+	await away(() => app.branchEdit("s", 3, "rewrite me"));
+	assert(link.sessionById.has("branch"));
+	await away(() => app.groupWith("s", "other"));
+	// The same branch without leaving hands the text to the new chat.
+	await app.branchEdit("s", 3, "rewrite me");
+	assert.equal(app.activeId, "branch");
+	assert.equal(app.prefill, "rewrite me");
+	app.prefill = null;
+	// A push does not name its server: the saved one that has the chat is opened.
+	const opened: unknown[] = [], openAny = app.openAny, openAnyOn = app.openAnyOn;
+	app.openAny = async (id: string) => { opened.push(id); };
+	app.openAnyOn = (async (server: string, id: string) => { opened.push([server, id]); }) as typeof app.openAnyOn;
+	app.serverId = "a";
+	await app.openFromNotification("other");
+	ctx.links.a.api = { getSession: async () => { throw new ApiError(404, "not_found", "no"); } };
+	await app.openFromNotification("far");
+	app.serverId = "b";
+	await app.openFromNotification("s");
+	assert.deepEqual(opened, [["b", "other"], ["b", "far"], ["b", "s"]]);
+	Object.assign(app, { openAny, openAnyOn });
+	// A cold reconnect drops idle transcripts that missed turns; one holding the user's input stays.
+	app.activeId = "s";
+	link.data.groups = [];
+	await app.ensureChat("s", true);
+	await app.ensureChat("other");
+	await app.ensureChat("made");
+	app.chatOf("made")!.held.push({ text: "waiting", images: [], files: [], at: 1 } as never);
+	void ctx.attach(link, false);
+	await tick();
+	assert.equal(app.chatOf("other"), null);
+	assert(app.chatOf("made") && app.chatOf("s"));
 	end();
 }
 

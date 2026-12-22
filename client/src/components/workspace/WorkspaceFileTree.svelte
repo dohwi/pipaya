@@ -329,10 +329,11 @@
 		busy = true;
 		try {
 			if (draft.targets) {
-				if (draft.targets.some((src) => editing(src.path))) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+				const unsaved = (p: string) => editing(p) || workspaceViewer.hasDraft(p);
+				if (draft.targets.some((src) => unsaved(src.path))) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
 				for (const src of [...draft.targets]) {
 					if (!current(draft)) return;
-					if (editing(src.path)) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+					if (unsaved(src.path)) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
 					const { item } = await api.workspaceEntry(sid, root, action, src.path, { version: src.version });
 					if (!current(draft)) return;
 					workspaceViewer.closeFile(src.path);

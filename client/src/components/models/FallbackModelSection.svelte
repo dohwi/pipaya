@@ -37,7 +37,7 @@
 			placeholder={t("사용 안 함")}
 			disabled={setting.busy}
 			label={t("폴백 모델")}
-			onpick={(c) => void setting.save({ model: c })}
+			onpick={(c) => setting.save({ model: c })}
 		/>
 		<p class="hint note">
 			{#if !s.model}

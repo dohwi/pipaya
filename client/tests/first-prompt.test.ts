@@ -60,7 +60,7 @@ function setup() {
 	const ctx = Object.create(Object.getPrototypeOf(app));
 	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
 		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
-		nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
+		scheduledUnsupported: {}, staleGroups: new Set(), nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
 		toast: () => {}, probeIfNetwork: () => {}, openSession: async (id: string) => { ctx.activeId = id; },
 	}).map(([k, value]) => [k, { value, writable: true }])));
 	return { ctx: ctx as typeof store, entries, snapshot, loading, calls, api, loadingChat: () => draftLoads.get(link), emit: (e: PipayaEvent) => ctx.handle(e) };

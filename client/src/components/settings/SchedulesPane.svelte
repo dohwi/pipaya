@@ -337,14 +337,18 @@
 	 * "되돌리기". The bar lives in the pane, not in a global toast: the settings dialog covers the toast strip.
 	 */
 	const UNDO_MS = 5000;
-	type Pending = { key: number; ids: string[]; text: string; timer: ReturnType<typeof setTimeout> };
+	type Pending = { key: number; ids: string[]; text: string; timer: ReturnType<typeof setTimeout>; sent?: boolean };
 	let pendingDeletes = $state<Pending[]>([]);
 	const hidden = $derived(pendingDeletes.flatMap((d) => d.ids));
-	const lastDelete = $derived(pendingDeletes.at(-1) ?? null);
+	const lastDelete = $derived(pendingDeletes.filter((d) => !d.sent).at(-1) ?? null);
 	let seq = 0;
 
 	async function commit(d: Pending) {
+		if (d.sent) return;
 		clearTimeout(d.timer);
+		// Past this point it cannot be undone: the bar goes, the rows stay hidden.
+		d.sent = true;
+		pendingDeletes = pendingDeletes.map((x) => (x.key === d.key ? { ...x, sent: true } : x));
 		const failed: string[] = [];
 		const a = api;
 		if (a) for (const id of d.ids) await a.deleteSchedule(id).catch(() => failed.push(id));

@@ -66,7 +66,7 @@
 		label: string;
 		variant?: "field" | "inline";
 		open?: boolean;
-		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => void;
+		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => unknown;
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
 		onmanage?: (provider?: string) => void;

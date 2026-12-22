@@ -50,6 +50,26 @@ describe("server extension store", () => {
 		expect(make("a", null).installed.map((e) => e.package.manifest.id)).toEqual(["only-a"]);
 	});
 
+	test("turning off or removing an extension stops its notifications on that server", async () => {
+		const had = globalThis.localStorage;
+		Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+		try {
+			const revoked: string[] = [];
+			const b = make("b", { ...fakeApi("B", log), baseUrl: "https://b", revokeNotificationRules: async (id: string) => { revoked.push(id); } });
+			b.install(pkg("n", { permissions: ["commands", "composer", "system-notifications"] }));
+			b.install(pkg("plain"));
+			b.setEnabled("n", true);
+			b.setEnabled("plain", false);
+			expect(revoked).toEqual([]);
+			b.setEnabled("n", false);
+			await Bun.sleep(0);
+			expect(revoked).toEqual(["n"]);
+			await b.remove("n", { keepSettings: true });
+			await Bun.sleep(0);
+			expect(revoked).toEqual(["n", "n"]);
+		} finally { Object.defineProperty(globalThis, "localStorage", { configurable: true, value: had }); }
+	});
+
 	test("pause is per device, server and id; failures do not flip it or notify the server", () => {
 		const a = make("a", null), b = make("b", null);
 		for (const store of [a, b]) {

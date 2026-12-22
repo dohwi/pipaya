@@ -155,6 +155,8 @@
 		let delay = 500;
 		let disposed = false;
 		let fresh = true;
+		/** The next binary message is the server's kept output; how many of those xterm is still working through. */
+		let replayNext = false, replaying = 0;
 		const OPEN_TIMEOUT_MS = 15_000;
 
 		const send = (msg: unknown) => {
@@ -219,10 +221,17 @@
 			};
 			sock.onmessage = (m) => {
 				if (typeof m.data !== "string") {
+					if (replayNext) {
+						// Old output may hold queries a program sent long ago: xterm's answers to them must not reach the shell now.
+						replayNext = false;
+						replaying++;
+						xt.write(new Uint8Array(m.data as ArrayBuffer), () => { replaying--; });
+						return;
+					}
 					xt.write(new Uint8Array(m.data as ArrayBuffer));
 					return;
 				}
-				let msg: { type?: string; code?: number | null; missing?: boolean; error?: string };
+				let msg: { type?: string; code?: number | null; missing?: boolean; error?: string; replay?: boolean };
 				try {
 					msg = JSON.parse(m.data);
 				} catch {
@@ -235,6 +244,7 @@
 					// The server replays the kept output next: start from a clean screen so nothing shows twice.
 					if (!fresh) xt.reset();
 					fresh = false;
+					replayNext = msg.replay === true;
 					refit();
 					sendSize();
 				} else if (msg.type === "exit") {
@@ -269,6 +279,7 @@
 		};
 		sendInput = input;
 		const onData = xt.onData((raw) => {
+			if (replaying) return;
 			// Sticky Ctrl/Alt of the helper bar apply to the next typed character
 			const r = applyMods(raw, mods);
 			if (r.used) mods = { ctrl: false, alt: false, shift: false };

@@ -450,7 +450,14 @@ export class Api {
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
 		if (res.status === 204) return undefined as T;
-		const text = await res.text();
+		let text: string;
+		try {
+			text = await res.text();
+		} catch (e) {
+			// The connection dropped or timed out after the headers: the same failure as one before them.
+			if ((e as Error).name === "AbortError") throw e;
+			throw new ApiError(0, "network", t("서버에 연결할 수 없습니다"));
+		}
 		let json: unknown;
 		try {
 			json = text ? JSON.parse(text) : undefined;
@@ -1246,11 +1253,12 @@ export class Api {
 		return this.req<{ item?: TrashEntry }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action, path, ...opts });
 	}
 
-	workspaceSaveFile(sessionId: string, path: string, content: string, signal?: AbortSignal) {
-		return this.req<{ path: string; size: number; lineCount: number }>(
+	/** `version` (from the read): the server refuses the save when the file on disk is no longer that one. */
+	workspaceSaveFile(sessionId: string, path: string, content: string, version?: string, signal?: AbortSignal) {
+		return this.req<{ path: string; size: number; lineCount: number; version?: string }>(
 			"PUT",
 			`/sessions/${encodeURIComponent(sessionId)}/workspace/file`,
-			{ path, content },
+			{ path, content, ...(version ? { version } : {}) },
 			signal,
 		);
 	}

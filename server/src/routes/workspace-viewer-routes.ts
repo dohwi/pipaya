@@ -1,5 +1,6 @@
 import { registerWorkspaceEntry } from "./workspace-entry.ts";
-import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
@@ -80,6 +81,9 @@ function realWithTail(p: string): string {
 		if (real) return join(real, ...tail.reverse());
 	}
 }
+
+/** What a save compares, to not overwrite a file that changed since it was read. */
+const versionOf = (buf: Uint8Array): string => createHash("sha256").update(buf).digest("hex");
 
 /** Write UTF-8 text without following a final symlink component (mitigates TOCTOU symlink swaps). */
 function writeFileNoFollow(absPath: string, content: string): void {
@@ -561,7 +565,7 @@ export function registerWorkspaceViewerRoutes(
 		}
 		const content = buf.toString("utf-8");
 		const lineCount = content ? content.split(/\r?\n/).length : 0;
-		return { path, content, binary: false, truncated, size, lineCount };
+		return { path, content, binary: false, truncated, size, lineCount, ...(truncated ? {} : { version: versionOf(buf) }) };
 	});
 
 	registerWorkspaceEntry(server, workDirFor, deps.dataDir, isRewinding);
@@ -572,11 +576,12 @@ export function registerWorkspaceViewerRoutes(
 			body: Type.Object({
 				path: Type.String({ minLength: 1 }),
 				content: Type.String(),
+				version: Type.Optional(Type.String()),
 			}),
 		},
 	}, async (req) => {
 		const { id } = req.params as { id: string };
-		const { path, content } = req.body as { path: string; content: string };
+		const { path, content, version } = req.body as { path: string; content: string; version?: string };
 		const root = workDirFor(id);
 		if (isRewinding?.(id)) throw conflict("cannot modify files while the session is rewinding");
 		const abs = safeInsideRoot(root, path);
@@ -603,10 +608,13 @@ export function registerWorkspaceViewerRoutes(
 			}
 			const st = lstatSafe(lockedRealAbs);
 			if (st && !st.isFile()) throw badRequest("not a regular file");
+			if (st && version && versionOf(readFileSync(lockedRealAbs)) !== version) {
+				throw conflict("the file changed on disk", { reason: "file_changed" });
+			}
 			writeFileNoFollow(lockedRealAbs, content);
 			const size = Buffer.byteLength(content, "utf-8");
 			const lineCount = content ? content.split(/\r?\n/).length : 0;
-			return { path, size, lineCount };
+			return { path, size, lineCount, version: versionOf(Buffer.from(content, "utf-8")) };
 		});
 	});
 

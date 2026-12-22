@@ -245,6 +245,12 @@
 		if (!(mobile || viewport.narrow) || !app.graphOpen) return;
 		return backLayer({ onclose: () => app.toggleGraph(false) });
 	});
+	// Back leaves a file that covers the chat, landing on the chat.
+	const fileCovers = $derived(!!workspaceViewer.activeFile);
+	$effect(() => {
+		if (!(mobile || viewport.narrow) || !fileCovers) return;
+		return backLayer({ onclose: () => workspaceViewer.deactivateFile() });
+	});
 	// Record visited conversations across all platforms (phone back button, mouse Back/Forward buttons, and shortcuts).
 	// The graph and its quick look are not pages: what they open while up is not remembered.
 	$effect(() => {
@@ -440,7 +446,8 @@
 			if (!cur) return;
 			app.sidebar.open = false;
 			const g = app.groupOf(cur);
-			if (g) void app.addToGroup(id, g.id).then(() => app.openSession(id));
+			const link = app.link;
+			if (g) void app.addToGroup(id, g.id).then(() => { if (app.link === link) void app.openSession(id); });
 			else void app.groupWith(id, cur);
 		},
 	};
