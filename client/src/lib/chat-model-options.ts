@@ -18,13 +18,13 @@ import type { ModelInfo } from "./types";
  * shows them disabled), and an account's own entry (`<profile>`, the CLI picks the model) keeps its row while its CLI
  * has no "any account" rows (one account, or one account's list), as that is then the only way to choose it.
  */
-export function chatModelOptions(models: readonly ModelInfo[], providerName: (id: string) => string, { all = false }: { all?: boolean } = {}) {
+export function chatModelOptions(models: readonly ModelInfo[], providerName: (id: string) => string, { all = false, includeUnavailable = false }: { all?: boolean; includeUnavailable?: boolean } = {}) {
 	const cli = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
 	const accounts = new Map(models.filter(m => cli(m) && !m.id.includes("/")).map(m => [`${m.provider}\0${m.id}`, m.name?.trim() || m.id]));
 	const anyAccount = new Set(models.filter(m => m.acpAuto).map(m => `${m.provider}\0${cliValue(m.id)}`));
 	const autoClis = new Set(models.filter(m => m.acpAuto).map(m => m.provider));
 	return models.flatMap(model => {
-		if (!all && (!model.configured || model.available === false || model.imageGeneration)) return [];
+		if (!all && (!model.configured || (!includeUnavailable && model.available === false) || model.imageGeneration)) return [];
 		const provider = providerName(model.provider);
 		if (!cli(model)) return [{ model, name: model.name || model.id, group: provider, groupId: model.provider }];
 		const slash = model.id.indexOf("/");

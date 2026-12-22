@@ -127,7 +127,16 @@ export class ServerLink {
 	private rawModels = $state<ModelInfo[]>([]);
 	/** The catalog with each agent CLI account named after its account ("<CLI> - me@x.com"), never its internal id. */
 	get models(): ModelInfo[] { return this.namedModels; }
-	set models(models: ModelInfo[]) { this.rawModels = models; }
+	set models(models: ModelInfo[]) { this.publishModels(++this.modelRead, models); }
+	private modelRead = 0;
+	private publishedRead = 0;
+	private publishedCatalog = 0;
+	// Newest successful request wins, regardless of completion order or which picker started it.
+	private publishModels(read: number, models: ModelInfo[]) {
+		if (read <= this.publishedRead) return;
+		this.publishedRead = read;
+		this.rawModels = models;
+	}
 	private namedModels = $derived(accountNamedModels(this.rawModels, this.launchProfiles));
 	/** Models indexed by `provider\0id` so badges and the graph view do not scan the catalog per session. */
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
@@ -793,6 +802,7 @@ export class ServerLink {
 			this.followLists();
 
 			// Wave 2: model/provider catalog (4 requests, cleanly within HTTP/1.1's socket budget and its own deadline).
+			const read = ++this.modelRead;
 			const catalogReq = Promise.all([
 				api.models(),
 				api.providers(),
@@ -806,14 +816,17 @@ export class ServerLink {
 				() => new ApiError(0, "network", t("서버에 연결할 수 없습니다")),
 			);
 			if (token !== this.token) return;
-			this.models = models;
-			this.providers = providers;
+			this.publishModels(read, models);
 			this.tools = tools.tools;
-			this.serverDefault = config?.effectiveDefaults ?? null;
-			this.endpointDefaults = config?.endpointDefaults;
-			this.customProviders = config?.providers ?? [];
-			this.workdirInfo = config?.workdir ?? null;
-			this.toolsInfo = config?.tools ?? null;
+			if (read > this.publishedCatalog) {
+				this.publishedCatalog = read;
+				this.providers = providers;
+				this.serverDefault = config?.effectiveDefaults ?? null;
+				this.endpointDefaults = config?.endpointDefaults;
+				this.customProviders = config?.providers ?? [];
+				this.workdirInfo = config?.workdir ?? null;
+				this.toolsInfo = config?.tools ?? null;
+			}
 			this.loaded = true;
 			// Where a reopened stream resumes from: the newest event id the server has, so a wake does not replay the
 			// whole history (it did: 1.7s of re-rendering in one frame).
@@ -868,13 +881,27 @@ export class ServerLink {
 		}
 	}
 
+	/** Keep the open picker usable while fetching. Never replace a newer catalog or a reconnected link. */
+	async refreshPickerModels(): Promise<void> {
+		const token = this.token, read = ++this.modelRead;
+		try {
+			const models = await this.boundedApi(10_000).models();
+			if (token === this.token) this.publishModels(read, models);
+		} catch {
+			// Keep the last successful list; retry on the next open.
+		}
+	}
+
 	/** Reread providers, models and the server's defaults. False when the server could not be reached. */
 	async refreshCatalog(): Promise<boolean> {
+		const token = this.token, read = ++this.modelRead;
 		const api = this.boundedApi(10_000);
 		try {
 			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(() => null)]);
+			if (token !== this.token || read <= this.publishedCatalog) return false;
+			this.publishedCatalog = read;
 			this.providers = providers;
-			this.models = models;
+			this.publishModels(read, models);
 			this.serverDefault = config?.effectiveDefaults ?? null;
 			this.endpointDefaults = config?.endpointDefaults;
 			if (config) this.customProviders = config.providers;

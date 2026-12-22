@@ -354,6 +354,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
 
+        def updated_models(route, *, available=True):
+            response = route.fetch()
+            body = response.json()
+            echo = next(m for m in body["models"] if m["provider"] == "echo")
+            body["models"].append({**echo, "available": available, "id": "deepseek-4.1-flash", "name": "DeepSeek 4.1 Flash"})
+            route.fulfill(response=response, json=body)
+
         def b_shortcut_toggles():
             dialog = page.get_by_role("dialog")
             for key, name in [("Control+Shift+a", re.compile("탭 .*개 모두 보기")), ("Control+k", "대화 찾기"),
@@ -408,13 +415,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     page.keyboard.press("Escape")
                     expect(add_dlg).to_have_count(0)
                     # The API pane reads newer models than the server link had at startup.
-                    def updated_models(route):
-                        response = route.fetch()
-                        body = response.json()
-                        echo = next(m for m in body["models"] if m["provider"] == "echo")
-                        body["models"].append({**echo, "id": "deepseek-4.1-flash", "name": "DeepSeek 4.1 Flash"})
-                        route.fulfill(response=response, json=body)
-                    page.route("**/models?configured=true", updated_models, times=1)
+                    page.route("**/models?configured=true", lambda route: updated_models(route), times=1)
                     api_tab.click()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     # The API tab keeps only the connections; the default model is on its own tab.
@@ -514,9 +515,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.press("Control+ArrowUp")
             expect(palette).to_have_count(0)
             for from_list in [False, True]:
+                page.route("**/models?configured=true", lambda route: updated_models(route, available=from_list), times=1)
                 page.keyboard.press("Control+ArrowDown")
                 picker = page.get_by_role("dialog", name="모델 선택")
                 expect(picker.get_by_role("textbox")).to_be_focused()
+                deepseek = picker.locator(".pk-opt").filter(has_text="DeepSeek 4.1 Flash")
+                expect(deepseek).to_have_attribute("aria-disabled", "false" if from_list else "true")
                 if from_list:
                     page.keyboard.press("ArrowDown")  # an unmodified arrow still navigates
                     expect(picker.locator(".pk-opt:focus")).to_have_count(1)

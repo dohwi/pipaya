@@ -14,6 +14,12 @@ test("shows all concrete CLI model types and no automatic profile row, retaining
 test("empty catalogs, unusable and image models contribute no choices", () => {
 	expect(list([cli("base", "Only an account"), m("proxy", "p", "", {configured:false}),m("proxy", "q", "gone", {available:false}),m("proxy", "i", "image", {imageGeneration:true})])).toEqual([]);
 });
+test("the picker keeps unavailable chat models disabled without adding them to commands", () => {
+	const missing = m("cliproxy", "deepseek-4.1-flash", "DeepSeek", { available: false });
+	const catalog = [missing, cli("base", "Account"), m("proxy", "i", "Image", { imageGeneration: true }), m("proxy", "k", "No key", { configured: false })];
+	expect(chatModelOptions(catalog, id => id, { includeUnavailable: true }).map(r => r.model)).toEqual([missing]);
+	expect(list(catalog)).toEqual([]);
+});
 test("two accounts offering the same named model remain distinct", () => {
 	const rows = list([cli("a", "work"), cli("b", "work"), cli("a/x", "work · X"), cli("b/x", "work · X")]);
 	// still two groups (by account), each named by the account, never by its id

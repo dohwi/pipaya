@@ -69,6 +69,64 @@ describe("foreground recovery", () => {
 		return { link, state, api, streams, cursors, ready, finish: (live: boolean) => complete(live), counts: () => ({ probes, closed, activityReads }) };
 	}
 
+	test("a slower catalog read cannot hide models from a later picker open", async () => {
+		const { link, api } = setup();
+		const reads: ((rows: { id: string }[]) => void)[] = [];
+		Object.assign(api, { models: () => new Promise(resolve => reads.push(resolve)) });
+		try {
+			for (const first of [0, 1]) {
+				reads.length = 0;
+				const pending = [link.refreshPickerModels(), link.refreshPickerModels()];
+				for (const i of [first, 1 - first]) {
+					reads[i]!([{ id: i ? "deepseek" : "old" }]);
+					await pending[i];
+				}
+				expect(link.models[0]?.id).toBe("deepseek");
+			}
+		} finally { link.stop(); }
+	});
+
+	test("a late settings refresh cannot roll back the model list or the endpoint default", async () => {
+		const { link, api, state } = setup();
+		const reads: ((rows: { id: string }[]) => void)[] = [];
+		let name = "old";
+		Object.assign(api, {
+			models: () => new Promise(resolve => reads.push(resolve)),
+			providers: async () => [{ id: name }],
+			configuration: async () => ({ endpointDefaults: [{ model: name }] }),
+		});
+		state.refreshModelSettings = async () => {};
+		try {
+			const old = link.refreshCatalog();
+			name = "new";
+			const current = link.refreshCatalog();
+			const picker = link.refreshPickerModels();
+			reads[2]!([{ id: "deepseek" }]);
+			await picker;
+			reads[1]!([{ id: "new" }]);
+			expect(await current).toBe(true);
+			reads[0]!([{ id: "old" }]);
+			expect(await old).toBe(false);
+			expect(link.models[0]?.id).toBe("deepseek");
+			expect(link.providers[0]?.id).toBe("new");
+			expect(link.endpointDefaults?.[0]?.model).toBe("new");
+		} finally { link.stop(); }
+	});
+
+	test("failed picker reads keep the catalog and late replies after stop are ignored", async () => {
+		const { link, api } = setup();
+		Object.assign(api, { models: async () => [{ id: "deepseek" }] });
+		await link.refreshPickerModels();
+		Object.assign(api, { models: async () => { throw new Error("offline"); } });
+		await link.refreshPickerModels();
+		expect(link.models[0]?.id).toBe("deepseek");
+		Object.assign(api, { models: async () => [] });
+		const pending = link.refreshPickerModels();
+		link.stop();
+		await pending;
+		expect(link.models[0]?.id).toBe("deepseek");
+	});
+
 	test("short and long returns share a probe, preserve a live stream and cause zero catch-up reads", async () => {
 		const { link, finish, counts, cursors, ready } = setup();
 		try {
