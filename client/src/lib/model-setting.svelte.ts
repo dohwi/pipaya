@@ -23,7 +23,7 @@ export function modelSetting<T, S extends Snapshot<T> = Snapshot<T>>(
 		if (api) void read(api).then((r) => {
 			if (api === current) { settings = r.settings; defaults = r.defaults; snapshot = r; }
 		}).catch(() => { /* an older server may not support this setting */ });
-		return () => { current = null; };
+		// Not cleared on unmount: a choice still queued when the screen closes is saved to the server it was made for.
 	});
 	async function save(next: T): Promise<boolean> {
 		const api = current, before = settings;

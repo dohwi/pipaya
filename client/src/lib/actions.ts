@@ -457,6 +457,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
       workspaceViewer.closeFile(workspaceViewer.activeFile);
       return;
     }
+    if (app.graphOpen) return; // the chat behind the graph is not on screen
     void app.closeActive();
   },
   reopenSession: () => {
@@ -481,10 +482,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   workStatus: showWorkStatus,
   recentChats: showRecentChats,
   findInChat: () => void app.findTick++,
-  forkSession: () => runCommand("fork", "last"),
-  retry: () => runCommand("retry"),
-  compact: () => runCommand("compact"),
-  copyLast: () => runCommand("copy"),
+  forkSession: () => void runCommand("fork", "last"),
+  retry: () => void runCommand("retry"),
+  compact: () => void runCommand("compact"),
+  copyLast: () => void runCommand("copy"),
   toggleWorkExpand: () => {
     const on = !app.prefs.expandWork;
     app.prefs.setExpandWork(on);
@@ -507,7 +508,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   zoomPane,
   toggleFull,
   arrangePanes,
-  workdir: () => runCommand("cd"),
+  workdir: () => void runCommand("cd"),
   skills: () => app.openSkills(),
   toggleSound: () => app.prefs.setSound(!app.prefs.soundOn),
   // A tap: start recording, or stop a recording the tap started. A longer press is the hold path below.
@@ -699,6 +700,8 @@ export function onShortcut(e: KeyboardEvent) {
     // An open dialog or menu (a row's or chip's context menu) takes this Esc to close itself: it must not also shrink
     // the zoomed pane or stop the agent behind it.
     const overlayOpen = !!document.querySelector(OVERLAY_SELECTOR);
+    // An open drawer closes itself on this Esc, and the graph covers the chat: nothing behind them may react.
+    if (!overlayOpen && (app.graphOpen || (viewport.narrow && (app.sidebar.open || app.filesOpen)))) return;
     // A zoomed pane shrinks back first; the next Esc is the usual "stop the agent". A rename field's Esc only cancels it.
     if (app.zoomId && escapeShouldUnzoom({ overlayOpen, target: e.target as HTMLElement | null })) {
       e.preventDefault();

@@ -15,7 +15,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { audioPlayer, disposeAudioPlayer } from "../../lib/audio-view";
 	import { applyVideoState, disposeVideoPlayer, readVideoState, videoPlayer } from "../../lib/video-view";
-	import { buildFullFileDiff, canUseWorkingTreeHighlight, formatLineSpec, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
+	import { buildFullFileDiff, canUseWorkingTreeHighlight, formatLineSpec, restoreEol, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
 	import Badge from "../ui/Badge.svelte";
@@ -539,7 +539,7 @@
 		const text = editDraft;
 		editSaving = true;
 		try {
-			const res = await workspaceViewer.saveFile(selectedPath, editDraft);
+			const res = await workspaceViewer.saveFile(selectedPath, restoreEol(editBase, text));
 			if (res.ok) {
 				if (workspaceViewer.drafts.get(key)?.text === text) workspaceViewer.drafts.delete(key);
 				if (key !== draftKey || editDraft !== text) return;
@@ -568,7 +568,9 @@
 			e.preventDefault();
 			const start = editArea.selectionStart;
 			const end = editArea.selectionEnd;
-			editDraft = `${editDraft.slice(0, start)}\t${editDraft.slice(end)}`;
+			// The offsets count the textarea's text, where every line break is one character.
+			const shown = editArea.value;
+			editDraft = `${shown.slice(0, start)}\t${shown.slice(end)}`;
 			requestAnimationFrame(() => {
 				editArea?.setSelectionRange(start + 1, start + 1);
 			});

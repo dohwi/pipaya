@@ -182,6 +182,8 @@ interface Live {
 	done: Promise<void>;
 	stopping?: Promise<void>;
 	scrollback: Scrollback;
+	/** A client has been attached at some point. */
+	seen?: boolean;
 	clients: Set<TerminalClient>;
 	write(data: string): void;
 	resize(cols: number, rows: number): void;
@@ -526,11 +528,14 @@ export class TerminalManager {
 	}
 
 	/** Attach a viewer: it gets the kept output at once, then everything new. */
-	attach(id: string, client: TerminalClient): { info: TerminalInfo; scrollback: Uint8Array; detach(): void } {
+	/** `replay`: someone was attached before, so the queries in `scrollback` had their answer. */
+	attach(id: string, client: TerminalClient): { info: TerminalInfo; scrollback: Uint8Array; replay: boolean; detach(): void } {
 		const t = this.live.get(id);
 		if (!t) throw notFound("terminal");
 		t.clients.add(client);
-		return { info: t.info, scrollback: t.scrollback.bytes(), detach: () => t.clients.delete(client) };
+		const replay = t.seen === true;
+		t.seen = true;
+		return { info: t.info, scrollback: t.scrollback.bytes(), replay, detach: () => t.clients.delete(client) };
 	}
 
 	write(id: string, data: string): void {

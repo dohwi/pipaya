@@ -755,6 +755,17 @@ describe("server preferences", () => {
 describe("extension requests", () => {
 	const req = (title: string) => ({ owner: "x", ownerName: "X", kind: "confirm" as const, title });
 	test("questions wait their turn: the second shows once the first is answered", async () => {
+		const stopped = new ExtensionRequests();
+		const ask = (owner: string, kind: "confirm" | "input") => stopped.ask({ owner, ownerName: owner, title: "t", kind } as never);
+		const answers = [ask("x", "confirm"), ask("x", "input"), ask("y", "confirm")];
+		await Bun.sleep(0);
+		stopped.cancelOwner("x");
+		expect(await answers[0]).toBe(false);
+		expect(await answers[1]).toBeNull();
+		await Bun.sleep(0);
+		expect(stopped.dialog?.request.owner).toBe("y");
+		stopped.answer(true);
+		expect(await answers[2]).toBe(true);
 		const r = new ExtensionRequests();
 		const first = r.ask(req("one"));
 		const second = r.ask(req("two"));

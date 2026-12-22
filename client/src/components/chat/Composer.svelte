@@ -204,7 +204,7 @@
 	const signature = () => JSON.stringify([text, reply?.text, reply?.who]);
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
-	function saveNow() {
+	function saveNow(movedRevision?: string) {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
 		if (draftKey === undefined || isDraftForgotten(storageKey)) return false;
@@ -212,7 +212,7 @@
 		const sig = attachLoading ? attachSaved : attachmentsSignature(attached.images, attached.files);
 		if (current === lastSaved && sig === attachSaved) return true;
 		const changeFiles = sig !== attachSaved;
-		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig)) return false;
+		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig, movedRevision)) return false;
 		lastSaved = current;
 		attachSaved = sig;
 		revision = loadDraft(storageKey)?.revision;
@@ -224,7 +224,7 @@
 		void text;
 		void reply;
 		clearTimeout(saveTimer);
-		saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+		saveTimer = setTimeout(() => saveNow(), SAVE_DELAY_MS);
 		return () => clearTimeout(saveTimer);
 	});
 	$effect(() => {
@@ -238,17 +238,18 @@
 			if (!await files || !unchanged()) return false;
 			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
 		});
-		window.addEventListener("pagehide", saveNow);
+		const leaving = () => void saveNow();
+		window.addEventListener("pagehide", leaving);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
 			unregister();
-			window.removeEventListener("pagehide", saveNow);
+			window.removeEventListener("pagehide", leaving);
 			document.removeEventListener("visibilitychange", hidden);
 		};
 	});
 	$effect(() => {
 		const sig = attachmentsSignature(attached.images, attached.files);
-		if (!attachLoading && sig !== attachSaved) untrack(saveNow);
+		if (!attachLoading && sig !== attachSaved) untrack(() => saveNow());
 	});
 	function reportLive() {
 		if (!draftKey) return;
@@ -690,12 +691,26 @@
 			setText(`${commandText(cmd)} `);
 			return;
 		}
+		const typed = text, key = storageKey;
+		// A command that failed gives its argument back, unless something else is in the input by now.
+		const giveBack = () => {
+			if (!arg.trim()) return;
+			if (draftKey === undefined || storageKey !== key) {
+				// Another chat is open here by now: it waits in the draft of the one it was typed in.
+				if (!isDraftForgotten(key) && !freshDraft(key)) saveDraft(key, typed, null);
+				return;
+			}
+			if (text || ime.composing) return;
+			text = typed;
+			caret = typed.length;
+		};
 		text = "";
 		caret = 0;
 		slashDismissed = false;
 		try {
-			await cmd.run(arg);
+			if (await cmd.run(arg) === false) giveBack();
 		} catch (e) {
+			giveBack();
 			app.toast(t("{cmd} 실패: {error}", { cmd: commandText(cmd), error: errorText(e) }), "error", pane.id);
 		}
 	}
@@ -781,7 +796,7 @@
 
 	/** Resolve against the final editor value, not an accumulated suffix or the 300 ms
 	 * autosave snapshot. A new chat stashes the source input before switching panes. */
-	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; reply: typeof reply }, created?: string) {
+	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; replyAtSend: typeof reply }, created?: string) {
 		const same = draftScope === out.scope && pane.id === out.key && storageKey === out.storage;
 		const moved = created && pane.id === created && out.key === null && out.server === pane.server;
 		const current = freshDraft(out.storage);
@@ -792,7 +807,7 @@
 		if (same) {
 			// Don't consume new files or a different reply added while the request was pending.
 			if (attachmentsSignature(attached.images, attached.files) !== out.attachmentIds ||
-				reply?.text !== out.reply?.text || reply?.who !== out.reply?.who) return;
+				reply?.text !== out.replyAtSend?.text || reply?.who !== out.replyAtSend?.who) return;
 			const next = typedAfter(editor?.currentText() ?? text, out.domAtSend);
 			deleteMemoryDraft(out.storage);
 			attached.clear();
@@ -812,6 +827,29 @@
 		if (!consumeDraft(out.storage, current?.revision)) return;
 		releaseMemoryDraft(out.storage);
 		if (out.attachmentIds !== "|") void saveAttachments(out.storage, [], []);
+	}
+
+	/** The first message of a new chat failed after its session was made: the input moves along, so a retry goes to that session. */
+	function moveUnsent(out: Parameters<typeof requestSig>[0], created: string, requestId: string) {
+		if (!editor || pane.id !== created || draftKey !== created || text || attached.any || reply || attachFailed) return;
+		// The new session's own draft is still being looked up: move in once that is done.
+		if (attachLoading) return void afterLoad.push(() => moveUnsent(out, created, requestId));
+		const kept = drafts.get(out.storage);
+		if (!kept || kept.revision !== freshDraft(out.storage)?.revision) return;
+		text = kept.text;
+		caret = text.length;
+		reply = kept.reply;
+		attached.load(kept.attachments, kept.files);
+		// The same request id, also after a reload (it is made from the revision): the server may have taken the message
+		// although its answer was lost.
+		const saved = saveNow(kept.revision === out.revision ? kept.revision : undefined);
+		retryKey = { sig: requestSig({ ...out, storage: storageKey, revision: saved ? revision : undefined }), id: requestId };
+		deleteMemoryDraft(out.storage); // its previews are shown here now
+		// The old copy goes only once this one is stored, files included.
+		if (saved) void fileWrite.then((ok) => {
+			if (!ok || !consumeDraft(out.storage, kept.revision)) return;
+			if (kept.attachments.length || kept.files.length) void saveAttachments(out.storage, [], []);
+		});
 	}
 
 	/** Put `next` in the input and leave the caret at its end. */
@@ -864,6 +902,8 @@
 			verbatim: cliCommand || (!!acp && !replyCopy && preserveCliIndentation(acp.commands, filtered.text)),
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
+			// A CLI command goes out without the quote, which is still what the input held.
+			replyAtSend: reply ? { ...reply } : null,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
 			fileIds,
@@ -879,8 +919,11 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
-		const sig = `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
+	function requestSig(out: { storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		return `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
+	}
+	function requestIdFor(out: Parameters<typeof requestSig>[0]): string {
+		const sig = requestSig(out);
 		if (retryKey?.sig === sig) return retryKey.id;
 		const id = out.revision && !retryKey ? `draft-${out.revision}` : typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()
@@ -912,6 +955,8 @@
 				clearSent(out, created);
 			} else if (recalled) {
 				retryKey = null;
+			} else if (created) {
+				moveUnsent(out, created, reqId);
 			}
 		} finally {
 			submitBusy = false;
@@ -1110,7 +1155,16 @@
 	function enterAction(e: KeyboardEvent | null, combo: string) {
 		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
 		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
-		if (!e) editor?.dropLastNewline();
+		if (!e) {
+			editor?.dropLastNewline();
+			// The menu was open under the composition ("@한글"): this Enter picks its row, as it does for Latin text.
+			if (slashOpen) {
+				const index = Math.min(slashIndex, menuItems.length - 1);
+				const act = menuKey("Enter", { index, count: menuItems.length, kind: menuKind, shift: combo.split("+").includes("Shift"), touch: isTouch() });
+				if (act?.do === "pick") return void pickRecommendation(index);
+				if (act?.do === "enter-folder" && enterCd()) return;
+			}
+		}
 		const parsed = parseSlash(text);
 		const plan = enterPlan({
 			running,
@@ -1500,6 +1554,7 @@
 			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onpaste={onPaste}
 			oncompositionstart={() => ime.start()}
+			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
 </div>

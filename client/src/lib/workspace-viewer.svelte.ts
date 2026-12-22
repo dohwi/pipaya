@@ -1,6 +1,6 @@
 import type { Zone } from "./layout";
 import type { Api } from "./api";
-import { errorText, isUnsupportedRoute } from "./api";
+import { ApiError, errorText, isUnsupportedRoute } from "./api";
 import type { ChatState } from "./chat.svelte";
 import { localeTag, t } from "./i18n";
 import type { PipayaEvent } from "./types";
@@ -353,9 +353,24 @@ export class WorkspaceViewerStore {
 		this.activeFile = null;
 	}
 
+	/** Whether `path`, or a file under it, has unsaved text. */
+	hasDraft(path: string): boolean {
+		const key = `${this.dirKey(this.api, this.workDir)}\0${path}`;
+		return [...this.drafts.keys()].some((k) => k === key || k.startsWith(`${key}/`));
+	}
+
 	/** Keep the tab position and focus when a tree rename succeeds. */
 	renameTab(path: string, next: string) {
 		const remap = (p: string) => p === path || p.startsWith(`${path}/`) ? next + p.slice(path.length) : p;
+		// Unsaved text moves along with its file.
+		const root = `${this.dirKey(this.api, this.workDir)}\0`;
+		for (const [key, draft] of [...this.drafts]) {
+			if (!key.startsWith(root)) continue;
+			const moved = root + remap(key.slice(root.length));
+			if (moved === key) continue;
+			this.drafts.delete(key);
+			this.drafts.set(moved, draft);
+		}
 		this.openFiles = [...new Set(this.openFiles.map(remap))];
 		this.expandedDirs = Object.fromEntries(Object.entries(this.expandedDirs).map(([p, expanded]) => [remap(p), expanded]));
 		for (const p of Object.keys(this.dirEntries)) if (remap(p) !== p) delete this.dirEntries[p];
@@ -568,7 +583,8 @@ export class WorkspaceViewerStore {
 		const nextOpen = !this.expandedDirs[relDir];
 		this.expandedDirs = { ...this.expandedDirs, [relDir]: nextOpen };
 		this.persistCurrentDirState();
-		if (nextOpen && !this.dirEntries[relDir]) {
+		// Entries kept from before it was folded show at once; they may be out of date.
+		if (nextOpen) {
 			await this.loadDir(relDir);
 		}
 	}
@@ -611,6 +627,7 @@ export class WorkspaceViewerStore {
 
 	async selectFile(path: string, preferredMode?: "file" | "diff") {
 		const clean = normalizeRelPath(path, this.workDir);
+		const api = this.api, dir = this.workDir;
 		const changedPath = this.selectedPath !== clean;
 		this.selectedPath = clean;
 		if (changedPath) {
@@ -624,6 +641,7 @@ export class WorkspaceViewerStore {
 		const hasChange = !!this.changeFor(clean);
 		this.viewMode = preferredMode ?? (hasChange ? "diff" : "file");
 		await this.loadFile(clean);
+		if (this.selectedPath !== clean || this.api !== api || this.workDir !== dir) return; // another file was picked meanwhile
 		if (hasChange || this.viewMode === "diff") {
 			await this.loadDiff(clean);
 		} else {
@@ -639,7 +657,8 @@ export class WorkspaceViewerStore {
 		const clean = normalizeRelPath(path, this.workDir);
 		try {
 			const dir = this.workDir;
-			const res = await api.workspaceSaveFile(sid, clean, content);
+			const version = this.selectedPath === clean ? this.fileData?.version : undefined;
+			const res = await api.workspaceSaveFile(sid, clean, content, version);
 			if (this.api === api && this.workDir === dir && this.selectedPath === clean) {
 				this.fileData = {
 					path: clean,
@@ -648,11 +667,13 @@ export class WorkspaceViewerStore {
 					truncated: false,
 					size: res.size,
 					lineCount: res.lineCount,
+					version: res.version,
 				};
 				this.syncRecentChanges();
 			}
 			return { ok: true };
 		} catch (e) {
+			if (e instanceof ApiError && e.data?.reason === "file_changed") return { ok: false, error: t("파일이 변경되었습니다. 새로고침 후 다시 시도하세요.") };
 			return { ok: false, error: errorText(e) };
 		}
 	}

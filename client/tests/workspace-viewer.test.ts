@@ -4,13 +4,22 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { workspaceDrop, buildEditHunk, buildFullFileDiff, canUseWorkingTreeHighlight, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, splitHighlightedHtml } from "../src/lib/workspace-edits";
+import { workspaceDrop, buildEditHunk, buildFullFileDiff, canUseWorkingTreeHighlight, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, restoreEol, splitHighlightedHtml } from "../src/lib/workspace-edits";
 import type { ChatState } from "../src/lib/chat.svelte";
 import type { WorkspaceViewerStore as WorkspaceViewerStoreType } from "../src/lib/workspace-viewer.svelte";
 
 function fakeChat(items: ChatState["items"], tools: ChatState["tools"] = {}): ChatState {
 	return { items, tools } as unknown as ChatState;
 }
+
+describe("restoreEol", () => {
+	it("keeps CRLF, untouched mixed breaks and LF files as they were", () => {
+		expect(restoreEol("a\r\nb\r\n", "a\nB\nnew\n")).toBe("a\r\nB\r\nnew\r\n");
+		expect(restoreEol("a\nb\r\nc\r\nd\n", "a\nb\nX\nd\n")).toBe("a\nb\r\nX\r\nd\n");
+		expect(restoreEol("a\r\nb\r\nc", "c")).toBe("c");
+		expect(restoreEol("a\nb", "a\nx\nb")).toBe("a\nx\nb");
+	});
+});
 
 describe("workspace-viewer recent edits", () => {
 	it("returns no changes for an empty session", () => {
@@ -386,6 +395,45 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.drafts.has(store.draftKey)).toBe(false);
 		store.forgetServer("http://split.test");
 		expect(store.drafts.size).toBe(0);
+	});
+
+	it("a rename carries unsaved text along, and a re-opened folder is read again", async () => {
+		const store = new WorkspaceViewerStore();
+		let reads = 0;
+		const api = { baseUrl: "http://rename.test", workspaceFile: async (_: string, path: string) => ({ path, content: "" }),
+			workspaceTree: async () => ({ workDir: "/repo", isRepo: false, branch: null, entries: [{ name: `${++reads}`, path: `src/${reads}`, dir: false }] }) } as never;
+		store.bind(api, "s", "/repo");
+		await store.openFile("src/a.ts");
+		const draft = { base: "", text: "unsaved" };
+		store.drafts.set(store.draftKey, draft);
+		await store.openFile("b.ts");
+		expect(store.hasDraft("src")).toBe(true);
+		expect(store.hasDraft("sr")).toBe(false);
+		store.renameTab("src", "lib");
+		expect(store.hasDraft("src")).toBe(false);
+		await store.activateFile("lib/a.ts");
+		expect(store.drafts.get(store.draftKey)).toBe(draft);
+		await store.toggleDir("src");
+		const first = store.dirEntries.src?.[0]?.name;
+		await store.toggleDir("src");
+		await store.toggleDir("src");
+		expect(store.dirEntries.src?.[0]?.name).not.toBe(first);
+	});
+
+	it("a slow earlier pick does not clear the diff of the file picked after it", async () => {
+		const store = new WorkspaceViewerStore();
+		const slow = Promise.withResolvers<unknown>();
+		const api = { baseUrl: "http://pick.test",
+			workspaceFile: (_: string, path: string) => path === "a.ts" ? slow.promise : Promise.resolve({ path, content: "b" }),
+			workspaceDiff: async (_: string, path: string) => ({ path, hunks: [{}] }) } as never;
+		store.bind(api, "s", "/repo");
+		store.isRepo = true;
+		const a = store.selectFile("a.ts");
+		await store.selectFile("b.ts", "diff");
+		expect(store.diffData?.path).toBe("b.ts");
+		slow.resolve({ path: "a.ts", content: "a" });
+		await a;
+		expect(store.diffData?.path).toBe("b.ts");
 	});
 
 	it("distinguishes folder drops and ignores malformed workspace data", () => {

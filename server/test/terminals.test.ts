@@ -170,10 +170,13 @@ describe.skipIf(process.platform === "win32")("terminals API", () => {
 		await until(() => a.state.text.includes("30 123"));
 		a.ws.close();
 
-		// A second viewer sees what was already on screen.
+		// A second viewer sees what was already on screen, marked as a replay; the first one answers the shell's own queries.
 		const b = attach(id);
 		await b.open;
 		await until(() => b.state.text.includes("pi3ya"));
+		const replay = (v: typeof a) => (v.state.frames.find((f) => f.type === "hello") as { replay?: boolean }).replay;
+		expect(replay(a)).toBe(false);
+		expect(replay(b)).toBe(true);
 
 		// unnamed: the title follows what runs in it (here the shell in its folder), until the user names it
 		for (let i = 0; i < 150 && !String((await api("GET", "/terminals")).json.terminals.find((t: { id: string }) => t.id === id)?.title).includes("·"); i++) await Bun.sleep(20);

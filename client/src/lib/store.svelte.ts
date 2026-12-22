@@ -512,6 +512,21 @@ class AppStore {
     }
   }
 
+  /** Open a chat named by an OS push, which does not say which of the saved servers sent it: the one that has the chat. */
+  async openFromPush(sid: string) {
+    const links = Object.values(this.links);
+    let owner = links.find((l) => this.sessionAny(sid, l.id));
+    if (!owner && links.length > 1) {
+      // The first that has it: a server that does not answer must not hold the others up.
+      owner = await Promise.any(links.map(async (l) => {
+        if (await l.findSession(sid) !== "found") throw new Error("not here");
+        return l;
+      })).catch(() => undefined);
+    }
+    if (owner && owner.id !== this.serverId && this.links[owner.id] === owner) await this.openAnyOn(owner.id, sid);
+    else await this.openAny(sid);
+  }
+
   /** Close blocking modal dialogs so a direct navigation from a notice or OS notification reveals the target chat. */
   dismissOverlaysForNavigation() {
     this.ui.closeBlockingOverlays();
@@ -1995,6 +2010,12 @@ class AppStore {
       this.pendingChat = null;
       void this.startChat(undefined, launch);
     }
+    // The server may have been updated while it was away: ask again what it supports.
+    if (!warm && this.scheduledUnsupported[link.id]) {
+      const { [link.id]: _old, ...rest } = this.scheduledUnsupported;
+      this.scheduledUnsupported = rest;
+    }
+    if (warm && this.staleGroups.has(link.id)) void this.refreshGroups(link.id);
     // Restore (or refresh) the open conversation. A warm reconnect keeps what is on screen: the replayed events already
     // brought it up to date, and a reload would rebuild the whole transcript under the reader.
     const want = this.activeId ?? read<string | null>(this.activeKey, null);
@@ -2010,7 +2031,16 @@ class AppStore {
     // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
     for (const id of had) {
       const chat = this.chats[id];
-      if (!chat || (!chat.hasLocalInput && !this.isSending(id)) || this.visibleIds.includes(id)) continue;
+      if (!chat || this.visibleIds.includes(id)) continue;
+      if (!chat.hasLocalInput && !this.isSending(id)) {
+        // Nothing of the user's is in it: drop it, so opening it reads the turns it missed.
+        if (!warm && id !== this.liveChatPeekId) {
+          chat.dispose();
+          const { [id]: _missed, ...rest } = this.chats;
+          this.chats = rest;
+        }
+        continue;
+      }
       if (!warm) void this.ensureChat(id, true);
       else if (chat.held.length) void chat.catchUp();
     }
@@ -3319,7 +3349,10 @@ class AppStore {
     if (reveal) this.recordChatVisit(id);
     if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
-      if (reveal) this.revealRow(id);
+      if (reveal) {
+        this.revealRow(id);
+        if (workspaceViewer.activeFile) workspaceViewer.deactivateFile(); // a file covers the chat that was asked for
+      }
       this.sidebar.open = false;
       return;
     }
@@ -4233,6 +4266,9 @@ class AppStore {
     return saved ? preset : null;
   }
 
+  /** Servers whose groups on screen may hold a layout that was never saved: read again on the next reconnect. */
+  private staleGroups = new Set<string>();
+
   async refreshGroups(serverId?: string | null): Promise<void> {
     const link = this.linkOf(serverId);
     if (!link) return;
@@ -4240,8 +4276,9 @@ class AppStore {
     try {
       const groups = await link.api.groups();
       if (this.links[sid] === link) link.data.groups = groups;
+      this.staleGroups.delete(sid);
     } catch {
-      /* the next sync retries */
+      this.staleGroups.add(sid); // the next reconnect retries
     }
   }
 
@@ -4250,7 +4287,8 @@ class AppStore {
    * otherwise the two sessions become a new group on the spot. A session is in one group only, so dropping moves it.
    */
   async dropSession(id: string, target: string, zone: Zone, focus = true): Promise<void> {
-    if (!this.api || id === target) return;
+    const link = this.link;
+    if (!link || id === target) return;
     if (this.session(id)?.scheduled || this.session(target)?.scheduled) return;
     const g = this.groupOf(target);
     if (g) {
@@ -4260,8 +4298,8 @@ class AppStore {
     } else {
       await this.createGroup(pair(target, id, zone));
     }
-    void this.refreshGroups(); // the session may have left another group, which can have dissolved
-    if (focus) void this.openSession(id);
+    void this.refreshGroups(link.id); // the session may have left another group, which can have dissolved
+    if (focus && this.link === link) void this.openSession(id);
   }
 
   /**
@@ -4269,7 +4307,7 @@ class AppStore {
    * id, or null when it could not be made. `focus: false` leaves the focus where it is (for programmatic callers).
    */
   async splitPane(target: string, zone: Zone, focus = true): Promise<string | null> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     const from = this.session(target) ?? this.terminal(target);
     if (!api || !from) return null;
     if ("scheduled" in from && from.scheduled) {
@@ -4292,7 +4330,7 @@ class AppStore {
         thinkingLevel: base?.thinkingLevel ?? normalizeThinking(d.thinkingLevel),
         serviceTier: base ? base.serviceTier : d.serviceTier,
       });
-      if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+      if (!this.addMade(link, made)) return null;
       await this.dropSession(made.id, target, zone, focus);
       return made.id;
     } catch (e) {
@@ -4307,7 +4345,7 @@ class AppStore {
    * chat, with the same model settings; it takes focus.
    */
   async splitActive(zone: Zone): Promise<void> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     if (!api) return;
     const term = this.terminal(this.activeId);
     if (term) return this.splitWithNewChat(term.id, term.cwd, zone);
@@ -4328,7 +4366,7 @@ class AppStore {
       } catch (e) {
         return this.fail(e, t("새 대화를 만들지 못했습니다"));
       }
-      if (!this.sessions.some((x) => x.id === from!.id)) this.sessions.unshift(from);
+      if (!this.addMade(link, from)) return;
     }
     const g = this.groupOf(from.id);
     if (!this.guardGroupLimit(g)) return;
@@ -4344,7 +4382,7 @@ class AppStore {
     } catch (e) {
       return this.fail(e, t("새 대화를 만들지 못했습니다"));
     }
-    if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+    if (!this.addMade(link, made)) return;
     await this.dropSession(made.id, from.id, zone);
   }
 
@@ -4353,7 +4391,8 @@ class AppStore {
    * Groups are made this way, one drag at a time, rather than created empty and filled.
    */
   async groupWith(id: string, other: string): Promise<void> {
-    if (!this.api || id === other) return;
+    const link = this.link;
+    if (!link || id === other) return;
     if (this.session(id)?.scheduled || this.session(other)?.scheduled) return;
     const g = this.groupOf(other);
     if (g) {
@@ -4363,7 +4402,7 @@ class AppStore {
       const made = await this.createGroup(pair(other, id, "right"));
       if (!made) return;
     }
-    void this.openSession(id);
+    if (this.link === link) void this.openSession(id);
   }
 
   /* ---------- terminals ---------- */
@@ -4373,7 +4412,7 @@ class AppStore {
    * directory, else a path. `beside`: put it next to that pane (grouping them) instead of on its own.
    */
   async openTerminal(workdir?: string, beside?: { target: string; zone: Zone; focus?: boolean }): Promise<TerminalInfo | null> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     if (!api) return null;
     if (this.terminalSupport && !this.terminalSupport.enabled) {
       this.toast(t("이 서버는 터미널이 꺼져 있습니다 (PIPAYA_TERMINAL=0)"), "error");
@@ -4392,7 +4431,8 @@ class AppStore {
       else this.fail(e, t("터미널을 열지 못했습니다"));
       return null;
     }
-    if (!this.terminals.some((x) => x.id === made.id)) this.terminals.push(made);
+    if (link && !link.data.terminals.some((x) => x.id === made.id)) link.data.terminals.push(made);
+    if (this.link !== link) return made; // another server was opened meanwhile: leave its view alone
     if (beside) await this.dropSession(made.id, beside.target, beside.zone, beside.focus ?? true);
     else await this.openSession(made.id);
     return made;
@@ -4407,15 +4447,21 @@ class AppStore {
   }
 
   /** Split a terminal pane with a brand-new conversation working in the same folder. */
+  /** List a session just made on `link`. False when another server was opened meanwhile: its view must be left alone. */
+  private addMade(link: ServerLink | null | undefined, made: Session): boolean {
+    if (link && !link.data.sessions.some((x) => x.id === made.id)) link.data.sessions.unshift(made);
+    return !!link && this.link === link;
+  }
+
   private async splitWithNewChat(target: string, cwd: string, zone: Zone): Promise<void> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     const d = this.draft;
     if (!api) return;
     if (!d.model) return void this.toastNoModel();
     if (!this.guardGroupLimit(this.groupOf(target))) return;
     try {
       const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier, ...(d.accountPinned ? { accountPinned: true } : {}) });
-      if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+      if (!this.addMade(link, made)) return;
       await this.dropSession(made.id, target, zone);
     } catch (e) {
       this.fail(e, t("새 대화를 만들지 못했습니다"));
@@ -4570,7 +4616,7 @@ class AppStore {
   }
 
   /** Branch `id` into a new chat holding the history up to and including `atSeq`. */
-  async fork(id: string, atSeq?: number): Promise<boolean> {
+  async fork(id: string, atSeq?: number, onOpened?: () => void): Promise<boolean> {
     const link = this.link;
     if (!link) return false;
     const sid = link.id;
@@ -4585,7 +4631,11 @@ class AppStore {
       if (g && !layoutHas(g.layout, s.id) && this.guardGroupLimit(g, s.id)) {
         await this.dropSession(s.id, id, "right");
       }
-      if (this.serverId === sid) await this.openSession(s.id, true);
+      if (this.serverId === sid) {
+        const opening = this.openSession(s.id, true);
+        onOpened?.();
+        await opening;
+      }
       this.toast(t("새 대화로 분기했습니다"), "ok", s.id, {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, id),
@@ -4601,8 +4651,13 @@ class AppStore {
   /** Branch from just before the user message at `seq` and put its text back in the input to rewrite. */
   async branchEdit(id: string, seq: number, text: string) {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
-    const ok = seq > 0 ? await this.fork(id, seq - 1) : (this.newChat(), true);
-    if (ok) this.prefill = text;
+    // Handed over as the branch opens: after a later await the user may be in another chat or on another server.
+    const fill = () => { this.prefill = text; };
+    if (seq > 0) await this.fork(id, seq - 1, fill);
+    else {
+      this.newChat();
+      fill();
+    }
   }
 
   /** Open the file-checkpoint rewind dialog for user turn `turnSeq`. */
