@@ -1,3 +1,5 @@
+import { readPlacement, type ClosedPlacement } from "./closed-placement";
+
 /**
  * LIFO stack of recently closed conversations on this device, backing the "reopen closed chat" undo shortcut
  * (like Ctrl/⌘+Shift+T in a browser).
@@ -11,6 +13,7 @@ export interface ClosedSessionEntry {
 	session: string;
 	/** The tab was pinned immediately before this local close. The sidebar keeps its order separately. */
 	pinned?: true;
+	placement?: ClosedPlacement;
 }
 
 export const CLOSED_SESSIONS_STORAGE_KEY = "pipaya.closed-sessions.v1";
@@ -158,7 +161,8 @@ export class ClosedSessionStack {
 				if (!server || !session) continue;
 				const existing = deduped.findIndex((x) => x.server === server && x.session === session);
 				if (existing >= 0) deduped.splice(existing, 1);
-				deduped.push({ server, session, ...((item as { pinned?: unknown }).pinned === true ? { pinned: true } : {}) });
+				const placement = readPlacement(item.placement);
+				deduped.push({ server, session, ...(item.pinned === true ? { pinned: true } : {}), ...(placement ? { placement } : {}) });
 			}
 			if (deduped.length > this.max) deduped.splice(0, deduped.length - this.max);
 			this.items = deduped;

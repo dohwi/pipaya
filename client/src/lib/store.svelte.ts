@@ -35,6 +35,7 @@ import { ServerLink, type NetState as LinkNet } from "./server-link.svelte";
 import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
+import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-placement";
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
@@ -2756,6 +2757,9 @@ class AppStore {
     // Snapshot shared sidebar membership before the HTTP call so if SSE cleans it silently first, the requester still syncs once.
     const hadPin = this.sidebar.isTabPinned(sid, id);
     const hadShared = this.sidebar.hasSharedTab(sid, id);
+    const scheduled = this.scheduledDirByServer[sid];
+    const dirs = this.dirsByServer[sid] ?? [];
+    const placement = capturePlacement(scheduled ? [...dirs, scheduled] : dirs, id, (tabId) => this.sidebar.isTabPinned(sid, tabId));
     try {
       const closed = await api.closeSession(id);
       if (this.links[sid] !== link) return;
@@ -2764,7 +2768,7 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
-      if (closed) this.closedHistory.push({ server: sid, session: closed.id, ...(hadPin ? { pinned: true } : {}) });
+      if (closed) this.closedHistory.push({ server: sid, session: closed.id, placement, ...(hadPin ? { pinned: true } : {}) });
       else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
       delete link.data.compacting[id];
@@ -2892,6 +2896,15 @@ class AppStore {
     return run;
   }
 
+  private restoreTabPlacement(serverId: string, tab: string, place: ClosedPlacement) {
+    const dir = isScheduledDir(place.folder) ? this.scheduledDirByServer[serverId] : this.dirsByServer[serverId]?.find((d) => d.path === place.folder);
+    if (!dir) return;
+    const pinned = this.sidebar.isTabPinned(serverId, tab);
+    const visible = dir.tabs.filter((x) => this.sidebar.isTabPinned(serverId, x.id) === pinned).map((x) => x.id);
+    const order = restoredOrder(visible, tab, place);
+    if (order) this.sidebar.placeTabs(serverId, order);
+  }
+
   private acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
     this.closedHistory.remove(link.id, session.id);
     link.data.closedSessions = link.data.closedSessions.filter((s) => s.id !== session.id);
@@ -2899,6 +2912,7 @@ class AppStore {
     if (idx >= 0) link.data.sessions[idx] = session;
     else link.data.sessions.unshift(session);
     if (entry?.pinned && !this.sidebar.isTabPinned(link.id, session.id)) this.sidebar.toggleTabPinned(link.id, session.id);
+    if (entry?.placement && !entry.placement.group) this.restoreTabPlacement(link.id, session.id, entry.placement);
   }
 
   private focusRestored(link: ServerLink, id: string) {
