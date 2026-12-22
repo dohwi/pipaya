@@ -1237,6 +1237,7 @@ export const en: Record<string, string> = {
 	"기본값 · 꺼짐": "Default · Off",
 	"도구 기본값 복원": "Reset tools",
 	"대화를 찾을 수 없습니다.": "Chat not found.",
+	"대화를 열지 못했습니다": "Couldn't open the chat",
 	"CLI 실행 승인은 질문 도구와 별개입니다.": "CLI execution approvals are independent of the question tool.",
 	"서브에이전트 모델 선택": "Subagent model choice",
 	"서브에이전트 역할": "Subagent roles",
