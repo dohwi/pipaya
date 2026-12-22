@@ -1132,7 +1132,7 @@ export class Api {
 	createGroup = (input: { name?: string; layout: Group["layout"]; autoName?: boolean }) => this.req<Group>("POST", "/groups", input);
 	/** Never fall back to patchGroup/createGroup: older servers cannot guarantee conditional restoration. */
 	restoreGroupPane = (id: string, sessionId: string, closedAt: number) =>
-		this.req<Group>("POST", `/groups/${encodeURIComponent(id)}/restore`, { sessionId, closedAt });
+		this.req<Group>("POST", `/groups/${encodeURIComponent(id)}/restore`, { sessionId, closedAt }, undefined, 2500);
 	patchGroup = (id: string, patch: { name?: string; layout?: Group["layout"] }) =>
 		this.req<Group>("PATCH", `/groups/${id}`, patch);
 	deleteGroup = (id: string) => this.req<{ ok: boolean }>("DELETE", `/groups/${id}`);

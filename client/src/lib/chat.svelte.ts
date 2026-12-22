@@ -413,8 +413,13 @@ export class ChatState {
 	}
 
 	/** Fetch the page before the oldest loaded message and put it in front. */
-	async loadEarlier(beforeInsert?: () => void): Promise<void> {
-		if (!this.hasEarlier || this.loadingEarlier || this.syncing) return;
+	private loadingPage?: Promise<void>;
+	loadEarlier(beforeInsert?: () => void): Promise<void> {
+		if (this.loadingEarlier && this.loadingPage) return this.loadingPage;
+		if (!this.hasEarlier || this.syncing) return Promise.resolve();
+		return this.loadingPage = this.insertEarlier(beforeInsert);
+	}
+	private async insertEarlier(beforeInsert?: () => void): Promise<void> {
 		const earlierToken = this.earlierToken;
 		this.loadingEarlier = true;
 		try {
@@ -1389,7 +1394,7 @@ export class ChatState {
 					...this.tools[d.toolCallId],
 					output: "",
 					state: "awaiting_input",
-					question: { question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
+					question: { requestedAt: d.requestedAt, question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
 				};
 				break;
 

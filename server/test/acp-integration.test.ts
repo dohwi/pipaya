@@ -901,6 +901,25 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	test("a peer prompt queued behind the owner's turn cannot inherit CLI auto approval", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "ask permission" });
+			await asked(id);
+			const first = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
+			await app.sessions.send(id, { text: "ask permission", mode: "follow_up", origin: "peer" });
+			await api("POST", `${path}/questions/${first.toolCallId}`, { answer: "Allow" });
+			await asked(id);
+			const second = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(second.permission).toBe(true);
+			expect(second.requestedAt).toBeGreaterThan(first.requestedAt);
+			await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
+		} finally { await api("DELETE", path); }
+	});
+
 	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

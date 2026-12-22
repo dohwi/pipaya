@@ -19,8 +19,18 @@
 		let stale = false;
 		value = null;
 		confirming = false;
-		if (current) void current.cliApproval(id).then(r => { if (!stale) value = r.policy; }).catch(() => { /* Older servers and paired devices have no owner control. */ });
-		return () => { stale = true; };
+		let seq = 0;
+		const refresh = () => {
+			if (!current || busy || document.hidden) return;
+			const mine = ++seq;
+			void current.cliApproval(id).then(r => {
+				if (!stale && !busy && mine === seq) value = r.policy;
+			}).catch(() => { if (!stale && mine === seq) value = null; });
+		};
+		if (current) refresh();
+		const timer = setInterval(() => { if (value && value !== "ask") refresh(); }, 3000);
+		window.addEventListener("focus", refresh);
+		return () => { stale = true; clearInterval(timer); window.removeEventListener("focus", refresh); };
 	});
 	async function save(policy: Policy) {
 		confirming = false;

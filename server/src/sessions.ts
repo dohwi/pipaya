@@ -167,6 +167,9 @@ export class SessionManager {
 	private recallRequestKey = new WeakMap<RecallCandidate, string>();
 	private deferredRequestKey = new WeakMap<AgentMessage, string>();
 	private editableQueue = new WeakSet<AgentMessage>();
+	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
+	private readonly userPrompts = new WeakSet<AgentMessage>();
+	private readonly userCliTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
 	private mcpCatalogRevisions = new WeakMap<Live, number>();
@@ -901,6 +904,9 @@ export class SessionManager {
 			this.bus.publish(source.id, "session_updated", this.view(previous));
 		} else {
 			this.store.create(record);
+			if (independent && source && this.store.describeState(source.id).purposeAuto) {
+				this.store.setDescribeState(record.id, { titleAuto: true, purposeAuto: true, lastUserCount: 0 });
+			}
 			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
 		}
 		const view = this.view(record);
@@ -2126,6 +2132,7 @@ export class SessionManager {
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
+		if (origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
@@ -2716,6 +2723,7 @@ export class SessionManager {
 		live.running = true;
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
+		this.userCliTurns.delete(live);
 		live.origin = origin;
 		live.unattended = false;
 		live.runStartedAt = Date.now();
@@ -3512,7 +3520,7 @@ export class SessionManager {
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Disabling conversational questions must never grant execution rights.
 				denyRequests: () => acp?.cliApproval === "deny",
-				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && live.origin === "user"),
+				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && this.userCliTurns.has(live)),
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -4460,6 +4468,10 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				if (live.acp && event.message.role === "user") {
+					if (this.userPrompts.has(event.message)) this.userCliTurns.add(live);
+					else this.userCliTurns.delete(live);
+				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
 				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
