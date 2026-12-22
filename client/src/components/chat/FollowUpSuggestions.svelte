@@ -45,15 +45,17 @@
 			<div class="suggestion">
 			<Button
 				size="sm"
+				variant="ghost"
 				class="followup-btn tap"
 				{disabled}
 				aria-keyshortcuts={active ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
-				title={`${t("입력창에 채우기")}${active ? ` (Ctrl+${i + 1} / Ctrl+Shift+${i + 1})` : ""}`}
+				title={`${t("입력창에 채우기")}${active ? ` (Ctrl+Shift+${i + 1})` : ""}`}
 				onclick={() => onpick(text, true)}
 			>
 				<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
 				<span class="ftext">{text}</span>
 			</Button>
+			{#if active && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
 			<IconButton icon="send" size="sm" label={t("바로 보내기: {text}", { text })} tip {disabled} onclick={() => onpick(text, false)} />
 			</div>
 		{/each}
@@ -69,8 +71,8 @@
 	}
 	.followups {
 		display: flex;
-		flex-wrap: wrap;
-		gap: 8px;
+		flex-direction: column;
+		gap: 0;
 		padding: 4px 0 8px;
 		animation: rise var(--motion-normal) var(--ease) both;
 	}
@@ -84,26 +86,39 @@
 		height: auto;
 		min-height: var(--control-h-sm);
 		max-width: 100%;
-		padding: 8px 12px;
+		flex: 1;
+		min-width: 0;
+		padding: 8px;
 		justify-content: flex-start;
 		align-items: flex-start;
 		gap: 8px;
 		text-align: left;
 		white-space: normal;
 		overflow-wrap: anywhere;
-		background: var(--bg-side);
-		border-color: var(--border);
+		background: transparent;
+		border-color: transparent;
 		color: var(--text-dim);
 		font-weight: 400;
 	}
 	@media (hover: hover) {
 		.followups :global(.followup-btn:hover:not(:disabled)) {
 			background: var(--bg-hover);
-			border-color: var(--border-strong);
+			border-color: transparent;
 			color: var(--text);
 		}
 		.followups :global(.followup-btn:hover:not(:disabled) .ficon) {
 			color: var(--text-dim);
+		}
+	}
+	.shortcut {
+		font-size: var(--fs-xs);
+		color: var(--text-faint);
+	}
+	@media (pointer: coarse) {
+		.shortcut { display: none; }
+		.suggestion :global(.iconbtn.sm), .suggestion :global(.followup-btn) {
+			min-width: 44px;
+			min-height: 44px;
 		}
 	}
 	.ficon {

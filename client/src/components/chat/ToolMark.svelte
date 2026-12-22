@@ -3,10 +3,12 @@
 	import { app } from "../../lib/store.svelte";
 	import { itemIcons } from "../../lib/item-icon-source.svelte";
 	import { callImage } from "../../lib/item-icons";
+	import ModelLogo from "../models/ModelLogo.svelte";
+	import { brandOf } from "../../lib/brand";
 	import { toolIcon } from "../../lib/tools";
 	import Icon, { type IconName } from "../ui/Icon.svelte";
 
-	let { name, args, fallback, id }: { id?: string; name: string; args: Record<string, unknown>; fallback?: IconName } = $props();
+	let { name, args, fallback, id, model }: { model?: { provider?: string; id: string }; id?: string; name: string; args: Record<string, unknown>; fallback?: IconName } = $props();
 	const pane = getPane();
 	const serverId = $derived(pane.server ?? app.serverId);
 	const cwd = $derived(app.sessionAny(pane.id, serverId)?.cwd);
@@ -18,6 +20,8 @@
 
 {#if src && src !== broken}
 	<img class="tool-mark" {src} alt="" width="16" height="16" onerror={() => (broken = src)} />
+{:else if model && brandOf(model.provider, model.id)}
+	<ModelLogo provider={model.provider} model={model.id} size={16} />
 {:else}
 	<Icon name={fallback ?? toolIcon(name, args)} />
 {/if}

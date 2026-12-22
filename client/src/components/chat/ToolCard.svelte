@@ -11,7 +11,7 @@
 	import { openMentionMenu } from "../../lib/mention-menu";
 	import { getPane } from "../../lib/pane";
 	import { clip, duration, fullTime } from "../../lib/format";
-	import { modelRefName } from "../../lib/model-name";
+	import { modelRefName, splitModelRef } from "../../lib/model-name";
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
@@ -220,7 +220,9 @@
 	const lsView = $derived(!!lsParsed);
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
-	const delegateModel = $derived(name === "subagent" ? str(args.model) : name === "delegate" && typeof run.details?.model === "string" ? modelRefName(app.models, run.details.model as string) : "");
+	const delegateRef = $derived(name === "delegate" ? str(run.details?.model) || str(args.model) : name === "subagent" ? str(args.model) : "");
+	const delegateLogo = $derived(delegateRef ? splitModelRef(delegateRef) : undefined);
+	const delegateModel = $derived(name === "subagent" ? delegateRef : modelRefName(app.models, delegateRef));
 	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
 	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 
@@ -252,7 +254,7 @@
 <div class="call" data-part="tool" data-fold class:awaiting class:failed data-state={run.state}>
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
-		<span class="kind"><ToolMark {id} {name} {args} /></span>
+		<span class="kind"><ToolMark {id} {name} {args} model={delegateLogo} /></span>
 		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
 		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
 		<span class="meta">
