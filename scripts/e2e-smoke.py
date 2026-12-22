@@ -467,7 +467,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().focus()
             page.keyboard.press("Control+ArrowUp")
             palette = page.get_by_role("dialog", name="대화 찾기")
-            expect(palette.get_by_role("combobox")).to_be_focused()
+            expect(palette.locator('input[role="combobox"]')).to_be_focused()
             page.keyboard.press("Control+ArrowUp")
             expect(palette).to_have_count(0)
             for from_list in [False, True]:
