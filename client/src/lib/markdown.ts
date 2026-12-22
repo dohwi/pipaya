@@ -93,8 +93,9 @@ md.use({
 					}
 				}
 			}
-			// A relative link is a file in the session's working directory (the agent wrote it): preview it in the app.
-			if (isWorkdirPath(href)) {
+			// A relative link is a file in the session's working directory, an absolute one a file elsewhere on the server
+			// (another worktree): preview it in the app. Nothing is read until the click.
+			if (local) {
 				const ref = fileRefOfHref(href);
 				const display = `${ref.path}${formatFileLine(ref.line, ref.endLine)}`;
 				const tip = title ? ` title="${escapeHtml(title)}"` : ` title="${escapeHtml(display)}"`;

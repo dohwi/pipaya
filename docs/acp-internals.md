@@ -50,6 +50,7 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 - The CLI starts the server binary again with `--acp-bridge-proxy <lease file>`. `index.ts` handles that flag before loading the rest of the server.
 - The lease file (mode 0600) holds the URL and a random bearer token. Only its path appears in the process arguments; never put the token there.
 - A lease belongs to one live session, not to the stored chat. Opening a new one revokes the old one. At most 8 calls run at once.
+- CLIs do not get pipaya's default system prompt. Rules they also need, such as how to link files (`FILE_LINK_GUIDE`), are added to `bridgeInstructions` in `runtime.ts`.
 - Identify a tool by its structured fields, never by its display title. Each CLI reports MCP calls differently: see `codexMcpInput` and `agyMcpInput`.
 
 ## Account switching

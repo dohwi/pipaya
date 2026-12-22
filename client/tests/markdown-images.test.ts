@@ -76,7 +76,7 @@ describe("inline image and media deduplication", () => {
 		}
 	});
 
-	test("local absolute and file:// paths deduplicate without emitting a second wd-img or external link", () => {
+	test("local absolute and file:// paths deduplicate: one wd-img, and the plain link opens the same file in the app", () => {
 		for (const src of [
 			"![a](/tmp/a.png)\n\n[open](file:///tmp/a.png)",
 			"[open](file:///tmp/a.png)\n\n![a](/tmp/a.png)",
@@ -84,8 +84,9 @@ describe("inline image and media deduplication", () => {
 			const root = parseHtml(renderMarkdown(src));
 			expect(root.querySelectorAll("span.wd-img"), src).toHaveLength(1);
 			expect(root.querySelector("span.wd-img")?.getAttribute("data-wd-src")).toBe("/tmp/a.png");
-			expect(root.querySelectorAll("a"), src).toHaveLength(0);
-			expect(root.textContent).toContain("open");
+			const links = [...root.querySelectorAll("a")];
+			expect(links.map((a) => [a.className, a.getAttribute("data-file"), a.hasAttribute("data-ext")]), src).toEqual([["wd-file", "/tmp/a.png", false]]);
+			expect(links[0]?.textContent).toBe("open");
 		}
 	});
 
