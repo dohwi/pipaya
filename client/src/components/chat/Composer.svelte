@@ -1540,7 +1540,9 @@
 				{/key}
 			{/if}
 
-			<ModelPicker />
+			{#key app.link}
+				{#key pane.id}<ModelPicker />{/key}
+			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />

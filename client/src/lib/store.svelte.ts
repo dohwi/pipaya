@@ -1143,9 +1143,10 @@ class AppStore {
     return "picker";
   }
 
-  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  private enqueueSessionConfig(queueKey: string, task: () => Promise<boolean>): Promise<boolean> {
+    const link = this.link;
     const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
-    const next = prev.then(task);
+    const next = prev.then(() => this.link === link ? task() : false);
     const settled = next.catch(() => {}).finally(() => {
       if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
     });
@@ -1162,7 +1163,7 @@ class AppStore {
 
   private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
     const source = this.session(id);
-    if (!source || !this.link) return this.configureNow(patch, id);
+    if (!source || !this.link) return false;
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
@@ -4560,9 +4561,11 @@ class AppStore {
     const link = this.link;
     const cur = this.session(id);
     if (!cur || !link) {
+      // A missing or disconnected session is not a new-chat draft.
+      if (id !== null) return false;
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
-      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
+      if (this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues automatically on the next message.
@@ -4589,6 +4592,7 @@ class AppStore {
         };
       return true;
     } catch (e) {
+      if (this.link !== link || !this.session(id)) return false;
       if (to && isAgentLocked(e)) {
         this.queueNextConnection(cur.id, normalizedPatch);
         return true;

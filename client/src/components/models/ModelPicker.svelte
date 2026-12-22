@@ -10,15 +10,18 @@
 	/** The composer's model button: the shared ModelField, wired to this chat's model and the open-picker shortcut. */
 	let open = $state(false);
 
+	// Composer keys this picker by link and session. Queued saves can outlive the component.
+	const link = app.link;
 	const pane = getPane();
+	const id = pane.id;
 	const models = $derived(app.models.filter(m => !m.imageGeneration));
-	const pending = $derived(app.nextConnection(pane.id));
-	const eff = $derived(app.effectiveOf(pane.id));
+	const pending = $derived(app.nextConnection(id));
+	const eff = $derived(app.effectiveOf(id));
 
 	// A bare ACP model id routes to an account; its label is not the model running in this conversation.
 	const route = $derived(models.find(m => m.provider === eff.provider && m.id === eff.model));
 	const implicit = $derived((isAcpProvider(eff.provider) || route?.api === "acp") && !eff.model.includes("/"));
-	const reported = $derived((pane.id ? app.chatOf(pane.id)?.acp?.model : undefined) ?? route?.cliDefaultModel);
+	const reported = $derived((id ? app.chatOf(id)?.acp?.model : undefined) ?? route?.cliDefaultModel);
 	const selectedId = $derived(implicit && reported && reported.id !== "default" ? `${eff.model}/${reported.id}` : eff.model);
 	// a CLI with several accounts: which one this chat runs on (an "any account" draft has none yet)
 	const accountTag = $derived.by(() => {
@@ -35,10 +38,11 @@
 		if (pane.focused) open = true;
 	});
 
-	function pick(c: DefaultModelSelection | null) {
+	function pick(c: Partial<DefaultModelSelection> | null) {
 		if (!c) return;
 		// The model and its strength are one choice: send both together so the chat never holds a mismatched pair.
-		return app.chooseChatModel(c, pane.id);
+		if (app.link !== link || (id === null && pane.id !== null)) return false;
+		return app.chooseChatModel(c, id);
 	}
 </script>
 
@@ -51,7 +55,7 @@
 	pinned={!!eff.accountPinned}
 	account={accountTag}
 	shownName={implicit ? reported?.name ?? t("CLI 기본 모델") : undefined}
-	nextTurn={!!pane.id && !!app.running[pane.id]}
+	nextTurn={!!id && !!app.running[id]}
 	nextConnection={!!pending}
 	level={eff.thinkingLevel}
 	tier={eff.serviceTier}
@@ -62,5 +66,5 @@
 	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
 	onmanage={() => (app.openSettings("api"))}
 	onpick={pick}
-	onoption={(patch) => app.chooseChatModel(patch, pane.id)}
+	onoption={pick}
 />
