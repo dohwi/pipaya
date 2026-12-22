@@ -526,3 +526,116 @@ test("a pending folder switch cannot send to or retire the source after navigati
 		expect(ctx.activeId).toBe(cause === "navigation" ? "elsewhere" : cause === "failure" ? "old" : "new");
 	}
 });
+
+test("a queue snapshot includes earlier swaps but not later events, even when SSE is buffered", async () => {
+	const { ctx, api, loading, snapshot } = setup();
+	const mode = "follow_up" as const;
+	const swap = { ...event("queue_changed", { mode, text: "one", swap: "two" }), id: 12 };
+	const get = api.getSession;
+	api.getSession = async () => {
+		const { status } = await get();
+		return { status: { ...status, running: true, queueCursor: 12, queuedMessages: [{ mode, text: "two" }, { mode, text: "one" }] } };
+	};
+	const opening = ctx.ensureChat("s");
+	await loading.promise;
+	const chat = ctx.chats.s!;
+	chat.apply(swap);
+	chat.apply({ ...event("message_queued", { mode, text: "three" }), id: 13 });
+	snapshot.resolve();
+	await opening;
+	const order = () => chat.queued.map(q => q.text);
+	expect(order()).toEqual(["two", "one", "three"]);
+	chat.apply(swap);
+	expect(order()).toEqual(["two", "one", "three"]);
+	const stale = chat.catchUp();
+	chat.apply({ ...swap, id: 14 });
+	await stale;
+	expect(order()).toEqual(["one", "two", "three"]);
+});
+
+test("a slow pane restore cannot steal focus after navigating to another chat or server", async () => {
+	for (const undo of [false, true]) for (const navigation of ["none", "chat", "server"]) {
+		const { ctx, api } = setup();
+		const state = ctx as any;
+		const entry = { server: "test", session: "s", placement: { group: "g", closedAt: 5 } };
+		const restoring = gate<void>(), finish = gate<null>();
+		const focus: string[] = [];
+		const link = ctx.link!;
+		Object.assign(link.data, { sessions: [], closedSessions: [], groups: [] });
+		Object.defineProperty(link, "sessionById", { get: () => new Map(link.data.sessions.map(s => [s.id, s])) });
+		Object.defineProperty(state, "links", { value: { test: link } });
+		Object.assign(state, {
+			activeId: "original", reopenQueue: Promise.resolve(),
+			closedHistory: { get: () => entry, pop: () => entry, remove: () => {} },
+			layoutSaveBusy: new Set(), pendingPaneRestores: new Set(), focusRestored: (_: unknown, id: string) => focus.push(id),
+		});
+		Object.assign(api, { patchSession: async () => ({ id: "s" }), restoreGroupPane: () => { restoring.resolve(); return finish.promise; } });
+		const task = undo ? ctx.reopenLastClosed() : ctx.restoreClosed("test", "s", true);
+		await restoring.promise;
+		if (navigation === "chat") ctx.activeId = "other";
+		if (navigation === "server") ctx.serverId = "other";
+		finish.resolve(null);
+		await task;
+		expect(link.data.sessions.map(s => s.id)).toEqual(["s"]);
+		expect(focus).toEqual(navigation === "none" ? ["s"] : []);
+	}
+});
+
+test("transcript eviction preserves held and returned input until it is consumed", async () => {
+	const { ctx, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	Object.assign(ctx, { chatUsed: new Map(), lastVisible: new Set() });
+	for (let i = 0; i < 9; i++) {
+		const id = `newer-${i}`;
+		ctx.chats[id] = { dispose: () => {} } as typeof chat;
+		(ctx as any).chatUsed.set(id, i + 1);
+	}
+	chat.held.push({ text: "unsent", images: [], files: [] });
+	expect((ctx as any).keepLocalInput(ctx.chats).s === chat).toBe(true);
+	ctx.syncChats([]);
+	expect(ctx.chats.s === chat).toBe(true);
+	chat.restoreHeld();
+	ctx.syncChats([]);
+	expect(ctx.chats.s === chat).toBe(true);
+	chat.restored.splice(0);
+	ctx.syncChats([]);
+	expect(ctx.chats.s).toBeUndefined();
+});
+
+test("a parked transcript with local input reloads missed turns even when another tab opens", async () => {
+	const { ctx, api, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.restored.push({ text: "draft", images: [], files: [] });
+	api.tailMessages = async () => [{ seq: 1, createdAt: 1, message: { role: "user", content: "missed", timestamp: 1 } }];
+	const state = ctx as any;
+	Object.defineProperty(state, "visibleIds", { value: ["other"] });
+	Object.assign(state, {
+		attachToken: 0, activeId: "other", shows: () => true, refreshServerExtensions: () => {},
+		syncLocales: () => {}, ensureDraftModel: () => {}, attachSettings: async () => { state.attachToken++; },
+	});
+	await state.attach(ctx.link);
+	await Bun.sleep(0);
+	expect(ctx.chats.s === chat).toBe(true);
+	expect(chat.items.at(-1)).toMatchObject({ kind: "user", text: "missed" });
+	expect(chat.restored.map(m => m.text)).toEqual(["draft"]);
+});
+
+test("a compaction flush never sends the rest of a batch to another server's same-named chat", async () => {
+	const { ctx, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	for (const text of ["one", "two"]) chat.held.push({ text, images: [], files: [] });
+	const sent: string[] = [];
+	Object.assign(ctx, {
+		send: async (text: string) => { sent.push(text); ctx.chats = { s: {} as typeof chat }; return true; },
+		queue: async (text: string) => { sent.push(text); return true; },
+	});
+	await (ctx as any).flushHeld(chat);
+	expect(sent).toEqual(["one"]);
+	expect(chat.restored.map(m => m.text)).toEqual(["two"]);
+});

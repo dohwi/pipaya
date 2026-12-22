@@ -821,7 +821,10 @@ describe("tools", () => {
 			const change = async (text: string, patch: object) => (await api("POST", `${path}/queue/change`, { text, mode, ...patch })).json.changed;
 			expect(await change("one", { replacement: "three" })).toBe(true);
 			expect(await change("one", { swap: "two" })).toBe(false);
+			const before = (await api("GET", `${path}/status`)).json.queueCursor;
 			expect(await change("three", { swap: "two" })).toBe(true);
+			const after = (await api("GET", `${path}?view=chat`)).json.status.queueCursor;
+			expect(after).toBeGreaterThan(before);
 			expect(await change("two", { replacement: "/compact" })).toBe(false);
 			expect((await api("GET", `${path}/status`)).json.queuedMessages).toEqual([{ mode, text: "two" }, { mode, text: "three" }]);
 			expect(await change("two", { replacement: "test@example.com" })).toBe(true);

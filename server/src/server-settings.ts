@@ -42,7 +42,7 @@ export function cliPicker(profiles: AcpProfiles, values?: Record<string, unknown
 }
 
 export function settingsOps({ configuration: config, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus }: {
-	configuration: Configuration; acpProfiles: AcpProfiles; systemModel: SystemModelSettings; applySystem: (input: SystemModelInput) => void;
+	configuration: Configuration; acpProfiles: AcpProfiles; systemModel: SystemModelSettings; applySystem: (input: Partial<SystemModelInput>) => void;
 	fallbackModel: FallbackModelSettings; imageModel: ImageModelSettings; modelRoles: ModelRoles; compactionSettings: CompactionSettings; bus: EventBus;
 }): SettingsOps {
 	return async (section, values) => {
@@ -59,7 +59,7 @@ export function settingsOps({ configuration: config, acpProfiles, systemModel, a
 				return { endpoints, set: "{provider, profile?, model: id or null, thinkingLevel?, serviceTier?}" };
 			}
 			case "system": {
-				if (values) applySystem({ model: systemModel.get().model, ...parse(System, values) });
+				if (values) applySystem(parse(System, values));
 				const { model, tasks, refreshEvery } = systemModel.get();
 				return { model, tasks, refreshEvery };
 			}
@@ -79,9 +79,8 @@ export function settingsOps({ configuration: config, acpProfiles, systemModel, a
 				return { roles, set: "{role, model: {provider, model} or null}" };
 			}
 			case "compaction": {
-				const cur = compactionSettings.get();
 				if (values) {
-					compactionSettings.set({ model: cur.model, auto: cur.auto, ...parse(Compact, values) });
+					compactionSettings.set(parse(Compact, values));
 					changed("compaction");
 				}
 				const { model, auto, thresholdPercent, keepRecentTokens, summaryMaxTokens } = compactionSettings.get();

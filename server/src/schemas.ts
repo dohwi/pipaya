@@ -94,6 +94,7 @@ export const SessionStatus = Type.Object({
 	pendingQuestions: Type.Integer(),
 	streamingMessage: Type.Unknown({ description: "Partial assistant message while a run is streaming, else null. Lets late joiners catch up." }),
 	queued: Type.Boolean(),
+	queueCursor: Type.Integer({ description: "Last event id included in the queue snapshot" }),
 	queuedMessages: Type.Array(Type.Object({ mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String(), deferred: Type.Optional(Type.Boolean({ description: "Held by the server until the run ends (a /compact and what was queued after it); kept when the run finishes" })) }), { description: "Messages still waiting in the steer / follow_up queues" }),
 	lastError: Nullable(Type.String()),
 	compacting: Type.Boolean({ description: "A manual or automatic compaction is writing its summary" }),

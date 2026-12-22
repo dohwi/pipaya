@@ -4,6 +4,8 @@ import { streamSimple as messages } from "@earendil-works/pi-ai/api/anthropic-me
 import { streamSimple as google } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { streamSimple as chat } from "@earendil-works/pi-ai/api/openai-completions";
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
+import { OPENCODE_MODELS } from "@earendil-works/pi-ai/providers/opencode.models";
+import { reasoningOption } from "../src/models.ts";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
 import { pruneOldToolResults } from "../src/context-pruning.ts";
 import { classifyUpstreamError, isCommittedMidStreamError, withUpstreamRetry } from "../src/upstream-retry.ts";
@@ -41,6 +43,20 @@ function history(model: Model<any>): Message[] {
 		],
 	}, { role: "toolResult", toolCallId: "call1", toolName: tool.name, isError: false, timestamp: 3, content: [{ type: "text", text: "x".repeat(3000) }] }];
 }
+
+test("managed OpenCode Messages use low effort even when their map leaves low implicit", async () => {
+	for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"] as const) {
+		const model = OPENCODE_MODELS[id];
+		for (const level of [undefined, "off", "minimal", "max"] as const) {
+			let wire: any;
+			await messages(model, normalizeContext({ messages: [user] }), {
+				...opts, ...reasoningOption(level, model),
+				fetch: (async (_, init) => { wire = JSON.parse(String(init?.body)); return sse("end_turn"); }) as typeof fetch,
+			}).result();
+			expect(wire.messages.at(-1).output_config.effort).toBe(level === "max" ? "max" : "low");
+		}
+	}
+});
 
 test("Messages replay after pruning retains signed history, effort markers and a non-strict inline MCP schema", async () => {
 	const mcp: Tool = { name: "mcp_docs_get", description: "Get", parameters: { type: "object", properties: { path: { $ref: "#/$defs/path" } }, $defs: { path: { type: "string" } } } };

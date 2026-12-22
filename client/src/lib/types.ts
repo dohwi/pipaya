@@ -615,6 +615,7 @@ export interface SessionDetail extends Session {
 		streamingMessage: unknown;
 		queued: boolean;
 		/** Absent on servers from before this field. */
+		queueCursor?: number;
 		queuedMessages?: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 		lastError: string | null;
 		/** System-model suggested follow-up prompts for the latest completed reply (absent when none or on older servers). */

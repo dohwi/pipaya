@@ -1749,6 +1749,7 @@ class AppStore {
     if (this.serverId && this.serverId !== id) this.rememberPrevious();
     // Clear any deferred new-chat/terminal requested for a previous server that never finished connecting.
     this.pendingTerminal = pending?.terminal ?? null;
+    this.pendingRestoreFocus = undefined;
     this.chatLaunch = undefined;
     this.pendingChat = pending?.chat ?? null;
     this.syncLinks();
@@ -1793,8 +1794,7 @@ class AppStore {
     const want = read<string | null>(this.activeKey, null);
     const back = !!(want && parked[want]?.ready && link?.loaded && this.shows(want));
     this.activeId = back ? want : null;
-    if (!back) for (const chat of Object.values(parked)) chat.dispose();
-    this.chats = back ? parked : {};
+    this.chats = back ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
@@ -1990,6 +1990,13 @@ class AppStore {
         if (want && !this.chats[want] && this.shows(want)) restoring = this.openSession(want, false, false);
       } else if (want && this.shows(want)) restoring = this.openSession(want, true, false);
       else if (this.activeId) this.newChat();
+    }
+    // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
+    for (const id of had) {
+      const chat = this.chats[id];
+      if (!chat || (!chat.hasLocalInput && !this.isSending(id)) || this.visibleIds.includes(id)) continue;
+      if (!warm) void this.ensureChat(id, true);
+      else if (chat.held.length) void chat.catchUp();
     }
     void this.refreshServerExtensions(undefined, { skipTools: !warm });
     void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
@@ -2290,6 +2297,16 @@ class AppStore {
   private lastVisible = new Set<string>();
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
+
+  /** A cold switch can discard cached history, but not an unsent message or returned draft. */
+  private keepLocalInput(parked: Record<string, ChatState>): Record<string, ChatState> {
+    const kept: Record<string, ChatState> = {};
+    for (const [id, chat] of Object.entries(parked)) {
+      if (chat.hasLocalInput || this.isSending(id)) kept[id] = chat;
+      else chat.dispose();
+    }
+    return kept;
+  }
 
   private dropParkedChats(id: string) {
     for (const chat of Object.values(this.parkedChats[id] ?? {})) chat.dispose();
@@ -2849,8 +2866,17 @@ class AppStore {
     else if (this.activeId) await this.close(this.activeId);
   }
 
+  /** A delayed restore still belongs in the sidebar, but newer navigation wins focus. */
+  private pendingRestoreFocus?: symbol;
+  private restoreFocusGuard() {
+    const request = this.pendingRestoreFocus = Symbol();
+    const server = this.serverId, active = this.activeId, launch = this.chatLaunch;
+    return () => this.pendingRestoreFocus === request && this.serverId === server && this.activeId === active && this.chatLaunch === launch;
+  }
+
   /** Reopen the most recently closed session (LIFO, across servers), focusing it without replacing a split pane. */
   reopenLastClosed(): Promise<boolean> {
+    const current = this.restoreFocusGuard();
     const run = this.reopenQueue.then(() =>
       reopenLastClosedSession(this.closedHistory, {
         hasServer: (sid) => !!this.links[sid],
@@ -2869,7 +2895,7 @@ class AppStore {
         onReopened: async (entry, { link, session }) => {
           if (this.links[entry.server] !== link) return;
           await this.acceptRestored(link, session, entry);
-          if (this.links[entry.server] === link) this.focusRestored(link, session.id);
+          if (this.links[entry.server] === link && current() && link.sessionById.has(session.id)) this.focusRestored(link, session.id);
         },
         onError: (entry, err) => {
           const link = this.links[entry.server];
@@ -2877,6 +2903,7 @@ class AppStore {
           this.fail(err, t("다시 열지 못했습니다"));
         },
         onEmpty: () => {
+          if (!current()) return;
           const sid = this.serverId;
           if (sid) this.openSessions(sid);
           else this.toast(t("다시 열 대화가 없습니다"), "info");
@@ -2952,13 +2979,14 @@ class AppStore {
   async restoreClosed(serverId: string, id: string, focus = false): Promise<Session | undefined> {
     const link = this.links[serverId];
     if (!link) return;
+    const current = focus ? this.restoreFocusGuard() : undefined;
     // Capture before PATCH: its SSE event can clear the undo entry before the response arrives.
     const entry = this.closedHistory.get(serverId, id);
     const session = await link.api.patchSession(id, { closed: false });
     if (this.links[serverId] !== link) return;
     await this.acceptRestored(link, session, entry);
     if (this.links[serverId] !== link) return;
-    if (focus) this.focusRestored(link, id);
+    if (current?.() && link.sessionById.has(id)) this.focusRestored(link, id);
     return session;
   }
 
@@ -3010,6 +3038,7 @@ class AppStore {
 
   newChat() {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
+    this.pendingRestoreFocus = undefined;
     this.chatLaunch = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
@@ -3257,7 +3286,10 @@ class AppStore {
       return;
     }
     const completed = this.unread[id] && activityOf(this, id) === "done";
-    if (reveal || this.activeId !== id) this.chatLaunch = undefined;
+    if (reveal || this.activeId !== id) {
+      this.chatLaunch = undefined;
+      this.pendingRestoreFocus = undefined;
+    }
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
@@ -3391,7 +3423,7 @@ class AppStore {
       .slice(0, KEEP_CHATS);
     const kept = new Set([...keep, ...spare]);
     for (const id of this.chatUsed.keys()) if (!kept.has(id)) this.chatUsed.delete(id);
-    const stale = Object.keys(this.chats).filter((id) => !kept.has(id));
+    const stale = Object.keys(this.chats).filter((id) => !kept.has(id) && !this.chats[id]?.hasLocalInput && !this.isSending(id));
     // A cached transcript coming back on screen shows at once; while the event stream stayed online it only needs a
     // lightweight catchUp() (status/context/usage) instead of reloading up to 5000 messages on every tab switch.
     for (const id of ids) {
@@ -3683,9 +3715,11 @@ class AppStore {
    * (a failed send, a stop meanwhile) goes back to the input instead of being lost.
    */
   private async flushHeld(chat: ChatState): Promise<void> {
-    if (chat.compacting || !chat.held.length) return;
+    if (chat.compacting || !chat.held.length || this.chatOf(chat.id) !== chat) return;
     const list = chat.held.splice(0);
     for (const [i, h] of list.entries()) {
+      // Never forward a parked batch through a different server, even if it has the same session id.
+      if (this.chatOf(chat.id) !== chat) return void chat.restored.push(...list.slice(i));
       const ok = i === 0
         ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
         : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
@@ -3758,6 +3792,7 @@ class AppStore {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
+        if (this.link !== link || this.chatOf(to) !== chat) return false;
         return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
@@ -3834,9 +3869,9 @@ class AppStore {
       if (own) {
         // Cancelled in time, and sent from here: back to the input with its pictures and files, to edit or re-send.
         chat.restored.push({ ...own, byHand: true });
-      } else if (chat.id === this.activeId) {
-        // A message from elsewhere (a peer, another device): only its text is known (without the server's hint blocks).
-        this.prefill = queuedShown(item.text);
+      } else {
+        // A peer's message has no local attachments. Return it only to the original composer, even after a switch.
+        chat.restored.push({ text: queuedShown(item.text), images: [], files: [], byHand: true });
       }
       return true;
     } catch (e) {

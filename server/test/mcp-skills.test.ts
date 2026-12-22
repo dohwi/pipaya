@@ -138,6 +138,7 @@ describe("MCP attached guide skills", () => {
 
 	test("delivers attached skills (including manual-only) on deferred mcp_search load, avoids duplicates, and supports loadServer re-fetch", async () => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-mcp-skills-deferred-")));
+		mkdirSync(join(root, ".git")); // Stop project discovery before it reaches the host's skills.
 		const db = openDb(join(root, "app.db"));
 		const script = writeDummyMcpServer(root);
 		const mcp = new McpManager(db);
@@ -303,6 +304,7 @@ describe("MCP attached guide skills", () => {
 
 	test("POST /skills creates global guide skill, mcp tool manages skills, and non-deferred context exposes <mcp_guides>", async () => {
 		const root = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-mcp-skills-app-")));
+		mkdirSync(join(root, ".git")); // Stop project discovery before it reaches the host's skills.
 		const script = writeDummyMcpServer(root);
 		const cfg: Config = {
 			host: "0.0.0.0",

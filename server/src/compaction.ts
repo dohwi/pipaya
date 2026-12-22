@@ -184,7 +184,7 @@ export class CompactionSettings {
 		}
 	}
 
-	set(input: CompactionSettingsInput): CompactionSettingsValue {
+	set(input: Partial<CompactionSettingsInput>): CompactionSettingsValue {
 		const prev = this.get();
 		const nextPrompt = input.prompt ? normalizeCompactionPrompt(input.prompt, prev.prompt) : prev.prompt;
 		// Guard against stale client drafts accidentally persisting the previous defaultBody as a custom override.
@@ -192,16 +192,17 @@ export class CompactionSettings {
 			nextPrompt.override = null;
 		}
 		const next: CompactionSettingsValue = {
-			auto: input.auto,
-			model: input.model,
+			auto: input.auto ?? prev.auto,
+			model: input.model === undefined ? prev.model : input.model,
 			thresholdPercent: input.thresholdPercent ?? prev.thresholdPercent,
 			keepRecentTokens: input.keepRecentTokens ?? prev.keepRecentTokens,
 			summaryMaxTokens: input.summaryMaxTokens ?? prev.summaryMaxTokens,
 			prompt: nextPrompt,
 		};
 		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the compaction model");
-		if (next.model && !this.registry.models.getModel(next.model.provider, next.model.model)) {
-			throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
+		// A patch that leaves the model untouched still works if its connection disappeared.
+		if (input.model && !this.registry.models.getModel(input.model.provider, input.model.model)) {
+			throw badRequest(`unknown model ${input.model.provider}/${input.model.model}`);
 		}
 		this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: KEY, data: JSON.stringify(next) });
 		return this.get();

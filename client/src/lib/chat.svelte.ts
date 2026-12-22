@@ -16,6 +16,7 @@ import type {
 	ContextUsage,
 	EntryItem,
 	PipayaEvent,
+	SessionDetail,
 	FileRef,
 	MessageNote,
 	ImageBlock,
@@ -250,6 +251,10 @@ export class ChatState {
 		if (!this.dropped.length) return;
 		this.restored.push(...this.dropped.splice(0).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)));
 	}
+	/** Local input that only this transcript owns must outlive the ordinary cache. */
+	get hasLocalInput(): boolean {
+		return !!(this.held.length || this.restored.length || this.dropped.length);
+	}
 	/** Hand what waited behind a compaction back to the input: it was stopped, so it must not go out on its own. */
 	restoreHeld(): void {
 		if (this.held.length) this.restored.push(...this.held.splice(0));
@@ -452,6 +457,17 @@ export class ChatState {
 	private token = 0;
 	/** Separate generation counter for earlier-page pagination/prefetch so rollback invalidates pagination without breaking an in-flight `load()`. */
 	private earlierToken = 0;
+	// A queue swap is not idempotent. A snapshot may include events still buffered here or in transit.
+	private queueCursor = 0;
+	private queueSnapshot(st: SessionDetail["status"]) {
+		this.queueCursor = st.queueCursor ?? 0;
+		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+	}
+	private queueEvent(e: PipayaEvent, type: string = e.type, data = e.data) {
+		if (e.id > 0 && e.id <= this.queueCursor) return;
+		if (e.id > 0) this.queueCursor = e.id;
+		this.queued = applyQueueEvent(this.queued, type, data);
+	}
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
 	private streamRev = 0;
@@ -600,7 +616,7 @@ export class ChatState {
 			this.serverCompacting = st.compacting ?? false;
 			this.contextRevision++;
 			if (this.acpRevision === acpRevision) this.acp = st.acp;
-			this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+			this.queueSnapshot(st);
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
 					? st.followUpSuggestions.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -661,6 +677,7 @@ export class ChatState {
 	async catchUp(): Promise<void> {
 		if (!this.ready || this.syncing) return;
 		const token = this.token;
+		const startQueue = this.queued;
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
@@ -698,7 +715,7 @@ export class ChatState {
 		this.context = detail.context;
 		this.compaction = detail.compaction ?? null;
 		this.loadedAt = Date.now();
-		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+		if (st.queueCursor !== undefined ? st.queueCursor >= this.queueCursor : this.queued === startQueue) this.queueSnapshot(st);
 		if (this.runRev === startRunRev && this.streamRev === startStreamRev && this.suggestionsRev === startSuggestionsRev) {
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
@@ -1215,7 +1232,7 @@ export class ChatState {
 				for (const run of Object.values(this.tools)) {
 					if (run.state === "running" || run.state === "awaiting_input" || run.state === "pending") run.state = "skipped";
 				}
-				this.queued = applyQueueEvent(this.queued, "run_finished", d);
+				this.queueEvent(e);
 				const recalled = d.recalledPrompt as { text?: string; fromSeq?: number | null } | undefined;
 				const ownPrompt = this.activePrompt;
 				const requestedAbort = this.abortRequested;
@@ -1280,15 +1297,15 @@ export class ChatState {
 			case "queue_changed": {
 				const own = this.mine.find(m => m.text === d.text);
 				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }
-				this.queued = applyQueueEvent(this.queued, e.type, d);
+				this.queueEvent(e);
 				break;
 			}
 			case "message_queued":
-				this.queued = applyQueueEvent(this.queued, e.type, d);
+				this.queueEvent(e);
 				break;
 
 			case "message_dequeued": {
-				this.queued = applyQueueEvent(this.queued, e.type, d);
+				this.queueEvent(e);
 				const i = this.mine.findIndex((m) => m.text === d.text);
 				if (i < 0) break;
 				const [m] = this.mine.splice(i, 1);
@@ -1331,7 +1348,7 @@ export class ChatState {
 				}
 				if (m.role === "user") {
 					if (!this.running) this.settled = false;
-					this.queued = applyQueueEvent(this.queued, "delivered", { text: textOf(m.content) });
+					this.queueEvent(e, "delivered", { text: textOf(m.content) });
 					const mi = deliveredIndex(this.mine.map((x) => ({ mode: "", text: x.text })), textOf(m.content));
 					if (mi >= 0) {
 						const [delivered] = this.mine.splice(mi, 1);

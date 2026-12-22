@@ -7,6 +7,7 @@ import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { agentFamily } from "./agent-family.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { mediaCapabilities } from "./media-input.ts";
+import { withLegacyResponses } from "./legacy-responses.ts";
 import { gateModels } from "./concurrency-gate.ts";
 import { observeModels, type ProviderLimits } from "./provider-limits.ts";
 
@@ -136,12 +137,22 @@ export function clampThinkingLevel(level: ThinkingLevel, m: Model<Api> | undefin
 	return supported.find((l) => THINKING_LEVELS.indexOf(l) >= i) ?? supported[supported.length - 1]!;
 }
 
-/**
- * The `reasoning` option for a model call: "off" means "ask for no reasoning at all" (the provider keeps its own
- * default), so nothing is sent — passing it on would turn thinking *on* for providers that read a level as a switch.
- */
+/** Preserve provider-specific overrides, except levels explicitly excluded by this connection.
+ * In particular, omitting effort sends high on managed Claude models that cannot turn thinking off. */
+export function callThinkingLevel(level: ThinkingLevel, model: Model<Api> | undefined): ThinkingLevel {
+	const map = model?.thinkingLevelMap;
+	if (map?.[level] !== null) return level;
+	const supported = clampThinkingLevel(level, model);
+	// Managed Messages also map implicit minimal to low. Other sparse maps (e.g. Azure) keep their default.
+	const managed = model?.api === "anthropic-messages" && (model as Model<"anthropic-messages">).compat?.supportsMidConvoEffort;
+	return managed || map[supported] != null ? supported : level;
+}
+
+/** Omit reasoning when off is supported: some providers treat the presence of a level as an on switch. */
 export function reasoningOption(level: ThinkingLevel | undefined, model: Model<Api> | undefined): { reasoning?: Exclude<ThinkingLevel, "off"> } {
-	return level && level !== "off" && model?.reasoning ? { reasoning: level } : {};
+	if (!model?.reasoning) return {};
+	const reasoning = callThinkingLevel(level ?? "off", model);
+	return reasoning === "off" ? {} : { reasoning };
 }
 
 /**
@@ -165,12 +176,17 @@ export function modelDefaultTier(m: Model<Api> | undefined): ServiceTier | undef
  */
 export function createModelRegistry(credentials: CredentialStore, limits?: () => Pick<ProviderLimits, "observeHeaders" | "observeEvent"> | undefined): ModelRegistry {
 	const base = builtinModels({ credentials });
+	for (const id of ["openai", "azure"]) {
+		const provider = base.getProvider(id);
+		if (provider) base.setProvider(withLegacyResponses(provider));
+	}
 	return { models: gateModels(limits ? observeModels(base, limits) : base) };
 }
 
 /** A fresh copy of the built-in provider with this id, if there is one (a custom endpoint may have replaced it). */
 export function builtinProvider(id: string) {
-	return builtinProviders().find((p) => p.id === id);
+	const provider = builtinProviders().find((p) => p.id === id);
+	return provider && withLegacyResponses(provider);
 }
 
 export interface ModelInfo {
