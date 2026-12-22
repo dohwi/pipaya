@@ -7,6 +7,7 @@ import { isAbsolute, resolve } from "node:path";
 import { createProvider, getSupportedThinkingLevels, type Model, type ProviderStreams } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
+import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
 import { openrouterChatImagesApi } from "@earendil-works/pi-ai/api/openrouter-chat-images.lazy";
 import { ImageApiSchema, IMAGE_TIMEOUT_MS, requestImages, type ImageApi } from "./image-generation.ts";
@@ -71,9 +72,9 @@ export const CustomProviderBody = Type.Object({
 		icon: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "Brand mark shown for this model (e.g. \"claude\", \"openai\"). Left out = picked automatically from the id." })),
 		disabled: Type.Optional(Type.Boolean({ description: "Switched off by the owner: kept in the connection (with its settings, so a refresh never brings it back) but hidden from every model picker and not offered to sessions." })),
 		fromUpstream: Type.Optional(Type.Boolean({ description: "The model came from the upstream's own model list, so its id is fixed (not editable)." })),
-		thinkingLevels: Type.Optional(Type.Array(Thinking, { uniqueItems: true, description: "Reasoning strengths this model accepts. Left out or empty: looked up in the OpenRouter catalog (by catalogId, else by name), else minimal..high." })),
+		thinkingLevels: Type.Optional(Type.Array(Type.Unsafe<ThinkingLevel>(Thinking), { uniqueItems: true, description: "Reasoning strengths this model accepts. Native Claude 5.6 Messages restricts these to supported efforts. Otherwise, an empty list follows the OpenRouter catalog or the usual defaults." })),
 		catalogId: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 200 }), Type.Null()], { description: "The OpenRouter catalog model this upstream model corresponds to. null = deliberately none (manual values); left out = match by name." })),
-		defaultThinkingLevel: Type.Optional(Thinking),
+		defaultThinkingLevel: Type.Optional(Type.Unsafe<ThinkingLevel>(Thinking)),
 		defaultServiceTier: Type.Optional(Tier),
 		maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests to this model at once (its own line, inside the connection's limit). Left out = only the connection's limit applies." })),
 		compaction: Type.Optional(ModelCompactionSchema),
@@ -89,29 +90,39 @@ function catalogFor(catalog: OpenRouterCatalog, m: { id: string; catalogId?: str
 	return (m.catalogId ? catalog.match(m.catalogId) : undefined) ?? catalog.match(m.id);
 }
 
-/**
- * The strengths a saved model really offers: the owner's own list, else what pi-ai derives from its catalog map. That is
- * the same rule the model picker lists by, so a strength the picker shows is never refused here. A model with no map
- * keeps pi-ai's own default set (off through high).
- */
-function supportedLevelsFor(catalog: OpenRouterCatalog, m: { id: string; catalogId?: string | null; thinkingLevels?: readonly string[] }): ThinkingLevel[] {
-	if (m.thinkingLevels?.length) return THINKING_LEVELS.filter((l) => m.thinkingLevels!.includes(l));
-	const map = catalogFor(catalog, m)?.map;
-	return getSupportedThinkingLevels({ reasoning: true, ...(map ? { thinkingLevelMap: map } : {}) } as Model<any>)
-		.filter((l): l is ThinkingLevel => (THINKING_LEVELS as readonly string[]).includes(l));
+/** Only native Messages IDs use Claude's managed effort, prefix binding and inline tool changes.
+ * A Chat/Responses proxy (even one advertising the same ID) has its own wire protocol. */
+function managedClaude(api: string, id: string) {
+	return api === "anthropic-messages" && (id === "claude-opus-5-6" || id === "claude-sonnet-5-6") ? ANTHROPIC_MODELS[id] : undefined;
 }
 
-/** The model's `thinkingLevelMap`: a level that is not listed is marked unsupported (null), the others pass through unchanged. */
-function thinkingMapFor(catalog: OpenRouterCatalog, m: { id: string; catalogId?: string | null; thinkingLevels?: readonly string[] }): { thinkingLevelMap?: NonNullable<Model<any>["thinkingLevelMap"]> } {
-	if (m.thinkingLevels?.length) {
-		// Keep the catalog's own wire value for a level that stays on (OpenRouter calls "off" "none"), else the level itself.
-		const base = catalogFor(catalog, m)?.map as Record<string, string | null | undefined> | undefined;
-		const map: Record<string, string | null> = {};
-		for (const level of THINKING_LEVELS) map[level] = m.thinkingLevels.includes(level) ? (base?.[level] ?? level) : null;
-		return { thinkingLevelMap: map };
+/** Use the same wire map to validate the default and register the model. An owner's list can narrow
+ * managed effort, but cannot enable unsupported levels (notably `off`, which disables prefix binding). */
+function thinkingMapFor(catalog: OpenRouterCatalog, api: CustomProvider["api"], m: CustomProvider["models"][number]) {
+	const native = managedClaude(api, m.id.trim());
+	const base = native?.thinkingLevelMap ?? catalogFor(catalog, m)?.map;
+	if (!m.thinkingLevels?.length) return base;
+	const selected = new Set<string>(m.thinkingLevels);
+	const map: NonNullable<Model<any>["thinkingLevelMap"]> = {};
+	for (const level of THINKING_LEVELS) {
+		map[level] = selected.has(level) ? base?.[level] ?? (native ? null : level) : null;
 	}
-	const found = catalogFor(catalog, m)?.map;
-	return found ? { thinkingLevelMap: found } : {};
+	// Pre-existing proxy settings may list only levels the native model does not support.
+	return native && Object.values(map).every((v) => v === null) ? base : map;
+}
+
+/** Older discovery could save these as non-reasoning models, or with an off/minimal default.
+ * Resolve that on read, without rewriting the database or changing the owner's token limits. */
+function normalizeMessagesModel(m: CustomProvider["models"][number]) {
+	const native = managedClaude("anthropic-messages", m.id);
+	if (!native || m.imageGeneration) return m;
+	const supported = getSupportedThinkingLevels(native);
+	const selected = supported.filter((level) => m.thinkingLevels?.includes(level));
+	const levels = selected.length ? selected : supported;
+	return {
+		...m, reasoning: true, thinkingLevels: levels,
+		...(m.defaultThinkingLevel && !levels.includes(m.defaultThinkingLevel) ? { defaultThinkingLevel: levels[0] } : {}),
+	};
 }
 export const DiscoverBody = Type.Object({
 	baseUrl: Type.String({ minLength: 1, maxLength: 2000 }),
@@ -221,8 +232,13 @@ const implementations: Record<CustomProvider["api"], () => ProviderStreams> = {
 const REFRESH_INTERVAL_MS = 60_000;
 const MAX_MODELS = 100;
 
-/** A model the upstream lists that we do not know yet: limits and capabilities come from the matching OpenRouter entry, else plain defaults. */
-function upstreamModel(catalog: OpenRouterCatalog, m: { id: string; name?: string }): CustomProvider["models"][number] {
+/** A model the upstream lists that we do not know yet: use a native match before the OpenRouter catalog and plain defaults. */
+function upstreamModel(catalog: OpenRouterCatalog, api: CustomProvider["api"], m: { id: string; name?: string }): CustomProvider["models"][number] {
+	const native = managedClaude(api, m.id);
+	if (native) return normalizeMessagesModel({
+		...m, contextWindow: native.contextWindow, maxTokens: native.maxTokens, reasoning: native.reasoning,
+		vision: native.input.includes("image"), fromUpstream: true, catalogId: null,
+	});
 	const hit = catalog.match(m.id);
 	const e = hit ? catalog.entry(hit.id) : undefined;
 	const contextWindow = e?.contextWindow ?? 128_000;
@@ -442,6 +458,7 @@ export class Configuration {
 		const rows = this.db.query("SELECT id, data FROM custom_providers ORDER BY id").all() as { id: string; data: string }[];
 		return mapRows(rows, (r) => {
 			const { keys: _keys, proxy: _proxy, ...p } = JSON.parse(r.data) as CustomProvider & { keys?: unknown; proxy?: unknown };
+			if (p.api === "anthropic-messages") p.models = p.models.map(normalizeMessagesModel);
 			return { ...p, id: r.id } as CustomProvider;
 		});
 	}
@@ -601,7 +618,7 @@ export class Configuration {
 		const live = this.registry.models.getModel(providerId, m.id);
 		const levels = live ? getSupportedThinkingLevels(live).filter((l): l is ThinkingLevel => THINKING_LEVELS.includes(l as ThinkingLevel)) : [];
 		if (!m.reasoning) return { kind: "default", levels: [] };
-		const match = catalogFor(this.catalog, m);
+		const match = live && managedClaude(live.api, m.id) ? undefined : catalogFor(this.catalog, m);
 		if (m.thinkingLevels?.length) return { kind: "custom", ...(match ? { catalogId: match.id } : {}), levels };
 		return match ? { kind: "catalog", catalogId: match.id, levels } : { kind: "default", levels };
 	}
@@ -729,12 +746,14 @@ export class Configuration {
 			}
 			if (!m.defaultThinkingLevel) continue;
 			if (!m.reasoning || m.imageGeneration) throw badRequest(`${m.id.trim()}: only a reasoning model can have a default thinking level`);
-			if (!supportedLevelsFor(this.catalog, m).includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${supportedLevelsFor(this.catalog, m).join(", ")}`);
+			const levels = getSupportedThinkingLevels({ reasoning: true, thinkingLevelMap: thinkingMapFor(this.catalog, input.api, m) } as Model<any>);
+			if (!levels.includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${levels.join(", ")}`);
 		}
 		const { keys: _keys, proxy: _proxy, ...fields } = input;
 		const p: CustomProvider = { ...fields, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map(({ compaction, ...m }) => {
 			const own = m.imageGeneration ? undefined : cleanModelCompaction(compaction);
-			return { ...m, id: m.id.trim(), ...(own ? { compaction: own } : {}) };
+			const model = { ...m, id: m.id.trim(), ...(own ? { compaction: own } : {}) };
+			return input.api === "anthropic-messages" ? normalizeMessagesModel(model) : model;
 		}) };
 		const defaultModel = this.effectiveDefaults();
 		if (defaultModel?.provider === id && !ids.includes(defaultModel.model)) throw conflict("cannot remove the default model; change defaults first");
@@ -887,7 +906,7 @@ export class Configuration {
 		// A model typed in by hand that the upstream does list is one of its own from now on, so it is flagged if it ever disappears.
 		const adopted = current.models.some((m) => !m.fromUpstream && ids.has(m.id));
 		const room = Math.max(0, MAX_MODELS - current.models.length);
-		const added = listed.filter((m) => !have.has(m.id)).slice(0, room).map((m) => upstreamModel(this.catalog, m));
+		const added = listed.filter((m) => !have.has(m.id)).slice(0, room).map((m) => upstreamModel(this.catalog, current.api, m));
 		if (added.length || adopted) {
 			const models = current.models.map((m) => (!m.fromUpstream && ids.has(m.id) ? { ...m, fromUpstream: true } : m));
 			const next: CustomProvider = { ...current, models: [...models, ...added] };
@@ -998,8 +1017,9 @@ export class Configuration {
 			...(m.imageGeneration ? {} : m.serviceTiers ? { serviceTiers: m.serviceTiers } : catalogFor(this.catalog, m) ? { tierCatalogId: catalogFor(this.catalog, m)!.id } : {}),
 			...(m.imageApi ? { imageApi: m.imageApi } : {}),
 			reasoning: m.imageGeneration ? false : m.reasoning, input: m.vision ? ["text", "image"] : ["text"],
-			// Strengths the owner listed win; otherwise they are looked up by name in the OpenRouter catalog, and unknown names keep the defaults.
-			...(m.reasoning && !m.imageGeneration ? thinkingMapFor(this.catalog, m) : {}),
+			// Custom providers do not automatically inherit the built-in Messages adapter flags.
+			...(!m.imageGeneration && p.api === "anthropic-messages" ? { compat: managedClaude(p.api, m.id)?.compat } : {}),
+			...(m.reasoning && !m.imageGeneration ? { thinkingLevelMap: thinkingMapFor(this.catalog, p.api, m) } : {}),
 			// pi-ai has no slot for "where a new chat starts", so the owner's choice travels on the model object (see modelDefaultLevel).
 			...(m.reasoning && !m.imageGeneration && m.defaultThinkingLevel ? { defaultThinkingLevel: m.defaultThinkingLevel } : {}),
 			contextWindow: m.contextWindow, maxTokens: m.maxTokens,

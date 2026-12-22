@@ -51,6 +51,7 @@ describe("MCP servers", () => {
 			// The tool reaches sessions and runs.
 			const defs = (app.sessions as any).toolDefs();
 			const tool = defs.mcp_echo_echo.create("/", [], {});
+			expect(tool.constrainedSampling).toBeUndefined(); // MCP supplies a schema, not a request for strict decoding.
 			const out = await tool.execute("c1", { text: "yo" }, undefined);
 			expect(out.content[0].text).toBe("hi:yo");
 
