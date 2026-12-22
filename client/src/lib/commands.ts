@@ -1,7 +1,10 @@
 import { nonCacheTokens } from "@shared/token-budget";
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
-import { modelArgument } from "./model-name";
+import { modelArgument, modelDisplayName, providerDisplayName } from "./model-name";
+import { ACTIVITY_LABEL, activityOf } from "./activity";
+import { workDir } from "./nav";
+import type { PaletteItem, PaletteSpec } from "./store-model";
 import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
@@ -69,38 +72,78 @@ function sessionRows(list: Session[], opts: { current?: string; showClosed?: boo
 }
 
 export async function resume() {
+	const sid = app.serverId;
+	if (!sid) return;
 	const list = await app.listClosed();
+	if (app.serverId !== sid) return;
 	app.palette = {
 		title: t("닫은 대화 다시 열기"),
 		empty: msg("닫은 대화가 없습니다"),
 		items: sessionRows(list),
-		onpick: (it) => void app.resume(it.id),
-		ondelete: async (it) => {
-			const ok = await app.remove(it.id);
-			if (ok) {
-				app.toast(t("대화를 영구 삭제했습니다"));
-				if (app.palette) {
-					app.palette = {
-						...app.palette,
-						items: app.palette.items.filter((x) => x.id !== it.id),
-					};
-				}
-			}
-		},
+		onpick: (it) => void app.resume(it.id, sid),
 	};
 }
 
-/** Every conversation, open and closed, newest first: type to filter by title or folder, pick to open it. */
-export async function findChat() {
-	const all = await app.listAll();
-	all.sort((a, b) => b.updatedAt - a.updatedAt);
-	app.palette = {
-		closeShortcut: "findChat",
-		title: t("대화 찾기"),
-		empty: msg("대화가 없습니다"),
-		items: sessionRows(all, { current: app.activeId ?? undefined, showClosed: true }),
-		onpick: (it) => void app.openAny(it.id),
+/** Show cached chats immediately, then fill in history from each server without stealing focus. */
+export function findChat() {
+	const links = Object.values(app.links);
+	const ids = new Map<string, { server: string; session: Session }>();
+	const active = app.activeId;
+	const activeServer = app.serverId;
+	const rows = () => [...ids.entries()].sort((a, b) => b[1].session.updatedAt - a[1].session.updatedAt)
+		.map(([id, { server, session: s }]): PaletteItem => {
+			const link = app.links[server];
+			const serverName = link ? app.serverLabel(link.server) : "";
+			const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
+			const folder = workDir(s);
+			const statusOf = () => s.closed ? "closed" : link ? activityOf(link.data, s.id) : "idle";
+			const name = s.name ? `@${s.name}` : "";
+			return {
+				id,
+				title: sessionTitle(s.title),
+				sub: [name, serverName, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
+				keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+				when: s.updatedAt,
+				get status() { return statusOf(); },
+				get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
+				current: s.id === active && server === activeServer,
+				dim: s.closed,
+			};
+		});
+	const put = (server: string, sessions: Session[]) => {
+		for (const session of sessions) {
+			const id = `${server}:${session.id}`;
+			ids.set(id, { server, session });
+		}
 	};
+	for (const link of links) put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	const onpick: PaletteSpec["onpick"] = (item) => {
+		const target = ids.get(item.id);
+		if (target) void app.openAnyOn(target.server, target.session.id, target.session.closed);
+	};
+	let pending = links.length;
+	let incomplete = false;
+	const update = () => {
+		app.palette = {
+			closeShortcut: "findChat",
+			title: t("대화 찾기"),
+			empty: msg("대화가 없습니다"),
+			items: rows(),
+			onpick,
+			loading: pending > 0,
+			incomplete,
+		};
+	};
+	update();
+	for (const link of links) void link.api.allSessions().then((sessions) => {
+		if (app.palette?.onpick !== onpick || app.links[link.id] !== link) return;
+		put(link.id, sessions);
+		// Prefer live open/closed membership when events race the pagination.
+		put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	}).catch(() => { incomplete = true; }).finally(() => {
+		pending--;
+		if (app.palette?.onpick === onpick) update();
+	});
 }
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */

@@ -3,6 +3,9 @@ import { K, read } from "./persist";
 import { snapshotSettingsToDurable } from "./durable-storage";
 import { THINKING_LEVELS, type DefaultModelSelection, type ServiceTier, type ThinkingLevel } from "./types";
 import type { Rect } from "./layout";
+import type { Activity } from "./activity";
+
+export type PaletteChatStatus = Activity | "closed";
 
 export interface PaletteItem {
   id: string;
@@ -12,6 +15,8 @@ export interface PaletteItem {
   when?: number;
   /** Small right-aligned tag, e.g. "닫힘". */
   tag?: string;
+  keywords?: string;
+  status?: PaletteChatStatus;
   /** Tree depth (indentation). */
   depth?: number;
   /** Optional normalised (0..1) pane boxes drawn as a miniature layout preview beside the title. */
@@ -26,8 +31,8 @@ export interface PaletteSpec {
   items: PaletteItem[];
   empty: string;
   onpick: (item: PaletteItem) => void | Promise<void>;
-  /** Optional handler to delete an item in place, showing an 'X' button on each row */
-  ondelete?: (item: PaletteItem) => void | Promise<void>;
+  loading?: boolean;
+  incomplete?: boolean;
 }
 
 export interface Draft {

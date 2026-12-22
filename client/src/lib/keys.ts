@@ -157,7 +157,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "reopenSession",
     label: msg("닫은 대화 다시 열기"),
-    hint: msg("최근에 닫은 대화부터 차례로 하나씩 다시 엽니다"),
+    hint: msg("최근에 닫은 대화를 다시 엽니다. 기록이 없으면 닫은 대화 목록을 표시합니다"),
     default: "Mod+Shift+T",
   },
   {
@@ -229,7 +229,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "findChat",
     label: msg("대화 찾기"),
-    hint: msg("닫은 대화를 포함해 모든 대화를 제목과 폴더로 찾아 엽니다"),
+    hint: msg("모든 서버의 대화를 제목, @이름, 역할, 폴더, 서버, 모델과 상태로 찾아 엽니다"),
     default: "Mod+K",
   },
   {

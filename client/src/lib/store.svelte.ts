@@ -48,7 +48,7 @@ import { IdleExtensionStores } from "./idle-extension-stores.svelte";
 import { ServerExtensionFeed } from "./server-extension-feed.svelte";
 import type { PairingLink } from "./pairing";
 import { CloseGuard } from "./close-guard.svelte";
-import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
+import { ClosedSessionStack, reopenLastClosedSession, type ClosedSessionEntry } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
@@ -2620,7 +2620,7 @@ class AppStore {
     return true;
   }
 
-  /** Unpin a closed session so resuming it later starts unpinned, and drop its manual graph pin. */
+  /** Drop a closed session’s visible pin; local closes record it for restoration in closedHistory. */
   cleanupClosedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
@@ -2713,7 +2713,7 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
-      if (closed) this.closedHistory.push({ server: sid, session: closed.id });
+      if (closed) this.closedHistory.push({ server: sid, session: closed.id, ...(hadPin ? { pinned: true } : {}) });
       else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
       delete link.data.compacting[id];
@@ -2816,18 +2816,8 @@ class AppStore {
         },
         onReopened: async (entry, { link, session }) => {
           if (this.links[entry.server] !== link) return;
-          link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== session.id);
-          const idx = link.data.sessions.findIndex((x) => x.id === session.id);
-          if (idx >= 0) link.data.sessions.splice(idx, 1);
-          link.data.sessions.unshift(session);
-          this.zoomId = null;
-          if (entry.server === this.serverId && this.net !== "idle") {
-            this.ui.closePeek();
-            await this.openSession(session.id, true);
-          } else {
-            this.openIn(entry.server, { session: session.id });
-          }
-          void link.refreshWorkspace();
+          this.acceptRestored(link, session, entry);
+          this.focusRestored(link, session.id);
         },
         onError: (entry, err) => {
           const link = this.links[entry.server];
@@ -2835,7 +2825,11 @@ class AppStore {
           this.fail(err, t("다시 열지 못했습니다"));
         },
         onEmpty: () => {
-          this.toast(t("다시 열 대화가 없습니다"), "info");
+          const sid = this.serverId;
+          if (sid) {
+            this.sessionsFilter = null;
+            this.sessionsDialog = sid;
+          } else this.toast(t("다시 열 대화가 없습니다"), "info");
         },
       }).catch((err) => {
         this.fail(err, t("다시 열지 못했습니다"));
@@ -2849,27 +2843,46 @@ class AppStore {
     return run;
   }
 
+  private acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
+    this.closedHistory.remove(link.id, session.id);
+    link.data.closedSessions = link.data.closedSessions.filter((s) => s.id !== session.id);
+    const idx = link.data.sessions.findIndex((s) => s.id === session.id);
+    if (idx >= 0) link.data.sessions[idx] = session;
+    else link.data.sessions.unshift(session);
+    if (entry?.pinned && !this.sidebar.isTabPinned(link.id, session.id)) this.sidebar.toggleTabPinned(link.id, session.id);
+  }
+
+  private focusRestored(link: ServerLink, id: string) {
+    this.zoomId = null;
+    this.graphOpen = false;
+    this.ui.closePeek();
+    if (link.id === this.serverId && this.net !== "idle") void this.openSession(id, true);
+    else this.openIn(link.id, { session: id });
+    void link.refreshWorkspace();
+  }
+
+  /** Restore to the sidebar, optionally focusing the chat without replacing any split pane. */
+  async restoreClosed(serverId: string, id: string, focus = false): Promise<Session | undefined> {
+    const link = this.links[serverId];
+    if (!link) return;
+    // Capture before PATCH: its SSE event can clear the undo entry before the response arrives.
+    const entry = this.closedHistory.get(serverId, id);
+    const session = await link.api.patchSession(id, { closed: false });
+    if (this.links[serverId] !== link) return;
+    this.acceptRestored(link, session, entry);
+    if (focus) this.focusRestored(link, id);
+    return session;
+  }
+
   /** Reopen a closed session and show it. */
-  async resume(id: string): Promise<boolean> {
-    if (!this.api) return false;
-    const sid = this.serverId;
-    // Resumed from inside a group: the session takes the focused pane's place instead of opening outside the group.
-    const from = this.activeId;
-    const g = from ? this.groupOf(from) : undefined;
+  async resume(id: string, serverId = this.serverId): Promise<boolean> {
+    if (!serverId) return false;
+    if (this.conversation) return this.showInMain(serverId, id);
     try {
-      const s = await this.api.patchSession(id, { closed: false });
-      if (sid) this.closedHistory.remove(sid, id);
-      const i = this.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) this.sessions.splice(i, 1);
-      this.sessions.unshift(s);
-      this.closedSessions = this.closedSessions.filter((x) => x.id !== id);
-      if (g && from && from !== id && !layoutHas(g.layout, id)) {
-        await this.saveLayout(g.id, replaceSession(g.layout, from, id));
-        void this.refreshGroups();
-      }
-      await this.openSession(id, true);
-      return true;
+      return !!await this.restoreClosed(serverId, id, true);
     } catch (e) {
+      const link = this.links[serverId];
+      if (link) this.probeIfNetwork(link, e);
       this.fail(e, t("다시 열지 못했습니다"));
       return false;
     }
@@ -2877,36 +2890,23 @@ class AppStore {
 
   /** Open a session whether it is active or closed (closed ones are resumed first). */
   async openAny(id: string) {
-    if (this.conversation) {
-      await this.showInMain(this.conversation.server, id);
-      return;
-    }
-    if (this.sessions.some((s) => s.id === id)) await this.openSession(id);
-    else await this.resume(id);
+    if (this.serverId) await this.openAnyOn(this.serverId, id);
   }
 
   /** Open an active or closed session on a specific server, resuming it first if closed. */
-  async openAnyOn(serverId: string, id: string) {
+  async openAnyOn(serverId: string, id: string, closed?: boolean) {
     if (this.conversation) {
       await this.showInMain(serverId, id);
       return;
     }
-    if (serverId === this.serverId) return this.openAny(id);
     const link = this.links[serverId];
     if (!link) return;
-    if (!link.sessionById.has(id) && link.closedSessionById.has(id)) {
-      try {
-        const s = await link.api.patchSession(id, { closed: false });
-        this.closedHistory.remove(serverId, id);
-        link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== id);
-        if (!link.data.sessions.some((x) => x.id === id)) link.data.sessions.unshift(s);
-      } catch (e) {
-        this.probeIfNetwork(link, e);
-        this.fail(e, t("다시 열지 못했습니다"));
-        return;
-      }
+    if (!link.sessionById.has(id) && (closed ?? (link.closedSessionById.has(id) || serverId === this.serverId))) {
+      await this.resume(id, serverId);
+      return;
     }
-    this.openIn(serverId, { session: id });
+    if (serverId === this.serverId) await this.openSession(id);
+    else this.openIn(serverId, { session: id });
   }
 
   async listClosed(): Promise<Session[]> {

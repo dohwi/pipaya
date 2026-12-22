@@ -9,6 +9,8 @@
 export interface ClosedSessionEntry {
 	server: string;
 	session: string;
+	/** The tab was pinned immediately before this local close. The sidebar keeps its order separately. */
+	pinned?: true;
 }
 
 export const CLOSED_SESSIONS_STORAGE_KEY = "pipaya.closed-sessions.v1";
@@ -58,11 +60,15 @@ export class ClosedSessionStack {
 		return this.items.some((x) => x.server === server && x.session === session);
 	}
 
+	get(server: string, session: string): ClosedSessionEntry | undefined {
+		return this.items.find((x) => x.server === server && x.session === session);
+	}
+
 	/** Record a newly closed session at the top of the stack, moving any older copy of it to the top. */
 	push(entry: ClosedSessionEntry): void {
 		if (this.max <= 0 || !entry.server || !entry.session) return;
 		const next = this.items.filter((x) => !same(x, entry));
-		next.push({ server: entry.server, session: entry.session });
+		next.push({ ...entry });
 		if (next.length > this.max) next.splice(0, next.length - this.max);
 		this.items = next;
 		this.persist();
@@ -78,7 +84,7 @@ export class ClosedSessionStack {
 		if (this.has(entry.server, entry.session)) return;
 		const next = this.items.slice();
 		const idx = at === undefined ? next.length : Math.max(0, Math.min(Math.floor(at), next.length));
-		next.splice(idx, 0, { server: entry.server, session: entry.session });
+		next.splice(idx, 0, { ...entry });
 		if (next.length > this.max) next.splice(0, next.length - this.max);
 		this.items = next;
 		this.persist();
@@ -152,7 +158,7 @@ export class ClosedSessionStack {
 				if (!server || !session) continue;
 				const existing = deduped.findIndex((x) => x.server === server && x.session === session);
 				if (existing >= 0) deduped.splice(existing, 1);
-				deduped.push({ server, session });
+				deduped.push({ server, session, ...((item as { pinned?: unknown }).pinned === true ? { pinned: true } : {}) });
 			}
 			if (deduped.length > this.max) deduped.splice(0, deduped.length - this.max);
 			this.items = deduped;

@@ -8,7 +8,7 @@
 	import { sessionTitle } from "../../lib/session-title";
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { manualRoot } from "../../lib/projects";
-	import { projectLabel } from "../../lib/rail-model";
+	import { dirLabel, projectLabel } from "../../lib/rail-model";
 	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
 	import { gridNext, previewOfItems, previewOfStored, shortPath, type Preview } from "../../lib/tab-overview";
 	import { reflow, rowOut } from "../../lib/motion";
@@ -54,15 +54,16 @@
 			manualName: app.sidebar.overrides(p.serverId).projects?.find((m) => manualRoot(m.id) === p.root)?.name,
 		}).name;
 	});
+	const isProject = $derived(!!app.tabProject && app.tabProject.serverId === app.serverId && !!projName);
+	const folderName = (path: string) => dirLabel(path, app.workspace?.home, app.serverId ? app.sidebar.dirName(app.serverId, path) : undefined).name;
 	const sub = $derived(
 		isScheduledDir(path)
 			? t("예약 전용 대화")
-			: app.tabProject?.serverId === app.serverId && strip.length > 1
-				? projName
-					? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
-					: t("프로젝트 · 폴더 {n}개", { n: strip.length })
-				: shortPath(path),
+			: isProject
+				? `${projName} · ${t("프로젝트 · 폴더 {n}개", { n: strip.length })}`
+				: t("폴더: {name}", { name: folderName(path) }),
 	);
+	const folderByTab = $derived(new Map(strip.flatMap((d) => d.tabs.map((x) => [x.id, d.path] as const))));
 
 	const titleOf = (x: Tab) => (x.kind === "group" ? x.group.name : x.kind === "session" ? sessionTitle(x.session.title) : x.terminal.title);
 	function stateOf(x: Tab): Activity {
@@ -218,6 +219,7 @@
 			<ul class="grid" bind:this={grid} role="list" onkeydown={keys}>
 				{#each tabs as x (x.id)}
 					{@const on = x.id === activeTab}
+					{@const folder = folderByTab.get(x.id)}
 					{@const st = stateOf(x)}
 					{@const drafting = x.kind === "session" ? hasDraft(x.id, app.serverId) : x.kind === "group" && tabPanes(x).some((id) => !app.terminal(id) && hasDraft(id, app.serverId))}
 					{@const p = x.kind === "session" ? previewOf(x.id) : null}
@@ -276,6 +278,7 @@
 									{#if st !== "idle"}<span class="state {st}"><StatusDot tone={ACTIVITY_TONE[st]} pulse={st === "working"} size={7} />{ACTIVITY_LABEL[st]}</span>{/if}
 									{#if drafting}<span class="draft"><DraftMark />{t("작성 중")}</span>{/if}
 									<span class="info">
+										{#if isProject && folder}<span title={folder}>{folderName(folder)}</span> · {/if}
 										{#if x.kind === "group"}{t("대화 {n}개", { n: x.members.length })}
 										{:else if x.kind === "terminal"}{t("터미널")} · <span class="mono">{shortPath(x.terminal.cwd)}</span>
 										{:else}<span title={fullTime(x.session.updatedAt)}>{livePast(x.session.updatedAt, { time: false })}</span>{/if}

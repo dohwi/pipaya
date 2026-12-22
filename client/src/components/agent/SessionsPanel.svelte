@@ -1,6 +1,10 @@
 <script lang="ts">
 	import { sessionTitle } from "../../lib/session-title";
 	import EmptyState from "../ui/EmptyState.svelte";
+	import SearchField from "../ui/SearchField.svelte";
+	import IconButton from "../ui/IconButton.svelte";
+	import { chatSearchMatches } from "../../lib/chat-search";
+	import { previewOfStored, type Preview } from "../../lib/tab-overview";
 	import Button from "../ui/Button.svelte";
 	import { onMount } from "svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
@@ -41,6 +45,34 @@
 	let home = $state<string | null>(null);
 	let error = $state("");
 	let picked = $state<Record<string, boolean>>({});
+	let query = $state("");
+	let preview = $state<{ id: string; loading: boolean; message?: Preview | null; error?: string } | null>(null);
+	let request: AbortController | undefined;
+	$effect(() => () => request?.abort());
+
+	async function peek(id: string) {
+		request?.abort();
+		if (!api || preview?.id === id) { preview = null; return; }
+		const ctrl = request = new AbortController();
+		preview = { id, loading: true };
+		try {
+			const items = await api.recentMessages(id, 6, ctrl.signal);
+			if (!ctrl.signal.aborted) preview = { id, loading: false, message: previewOfStored(items) };
+		} catch (e) {
+			if (!ctrl.signal.aborted) preview = { id, loading: false, error: errorText(e) };
+		}
+	}
+
+	async function open(id: string) {
+		busy = true;
+		try {
+			if (await app.resume(id, serverId)) {
+				app.sessionsDialog = null;
+				app.sessionsFilter = null;
+			}
+		} finally { busy = false; }
+	}
+
 	let folded = $state<Record<string, boolean>>({});
 
 	async function load() {
@@ -66,7 +98,7 @@
 	const label = (cwd: string): string => tilde(cwd, home);
 
 	const openSessions = $derived(app.links[serverId]?.data.sessions ?? []);
-	/** Ids of chats currently open in the link: if a deleted chat is reopened elsewhere while this dialog is open, drop it immediately so it cannot be deleted here. */
+	/** Ids of chats currently open in the link: if a closed chat is reopened elsewhere while this dialog is open, drop it immediately so it cannot be deleted here. */
 	const openIds = $derived(new Set(openSessions.map((s) => s.id)));
 
 	const groups = $derived.by(() => {
@@ -74,6 +106,7 @@
 		for (const s of sessions ?? []) {
 			if (openIds.has(s.id)) continue;
 			if (cwd !== undefined && s.cwd !== cwd) continue;
+			if (!chatSearchMatches(query, s.title, s.name && `@${s.name}`, s.purpose, s.cwd, s.model)) continue;
 			const list = map.get(s.cwd);
 			if (list) list.push(s);
 			else map.set(s.cwd, [s]);
@@ -149,20 +182,6 @@
 		}
 	};
 
-	const addRestoredToLink = (restored: Session[]) => {
-		const link = app.links[serverId];
-		if (!link || !restored.length) return;
-		const ids = new Set(restored.map((s) => s.id));
-		link.data.closedSessions = link.data.closedSessions.filter((x) => !ids.has(x.id));
-		for (const id of ids) app.forgetClosedSession(serverId, id);
-		for (let i = restored.length - 1; i >= 0; i--) {
-			const s = restored[i]!;
-			const idx = link.data.sessions.findIndex((x) => x.id === s.id);
-			if (idx >= 0) link.data.sessions.splice(idx, 1);
-			link.data.sessions.unshift(s);
-		}
-	};
-
 	const pickLatest = (restored: Session[]): Session =>
 		restored.reduce((best, s) => ((s.updatedAt ?? 0) > (best.updatedAt ?? 0) ? s : best), restored[0]!);
 
@@ -174,20 +193,20 @@
 			try {
 				for (const id of ids) {
 					try {
-						restored.push(await api!.patchSession(id, { closed: false }));
+						const session = await app.restoreClosed(serverId, id);
+						if (session) restored.push(session);
 					} catch (e) {
 						if (!firstErr) firstErr = e;
 					}
 				}
 			} finally {
-				addRestoredToLink(restored);
 				if (restored.length) {
 					const next = { ...picked };
 					for (const s of restored) delete next[s.id];
 					picked = next;
 				}
 			}
-			if (!restored.length && firstErr) throw firstErr;
+			if (!restored.length) { if (firstErr) throw firstErr; return; }
 			if (firstErr) {
 				const target = pickLatest(restored);
 				app.toast(t("{n}개를 복원했습니다.", { n: restored.length }), "warn", undefined, {
@@ -232,13 +251,14 @@
 </script>
 
 <div class="sessions" data-part="sessions">
+	<SearchField label={t("닫은 대화 검색")} bind:value={query} />
 	{#if error}<Notice tone="danger">{error}</Notice>{/if}
 
 	<section class="list">
 		{#if !sessions && !error}
 			<EmptyState loading tone="plain" as="p" />
 		{:else if sessions && !groups.length}
-			<EmptyState tone="dashed" as="p">{cwd !== undefined ? t("이 폴더에는 삭제된 대화가 없습니다") : t("이 서버에는 삭제된 대화가 없습니다")}</EmptyState>
+			<EmptyState tone="dashed" as="p">{query.trim() ? t("일치하는 항목이 없습니다") : cwd !== undefined ? t("이 폴더에는 닫은 대화가 없습니다") : t("이 서버에는 닫은 대화가 없습니다")}</EmptyState>
 		{:else if sessions}
 			{#each groups as g (g.cwd)}
 				<div class="group">
@@ -248,10 +268,10 @@
 							checked={allIn(g.list)}
 							indeterminate={someIn(g.list)}
 							onchange={() => toggleGroup(g.list)}
-							aria-label={t("{path}의 삭제된 대화 모두 선택", { path: label(g.cwd) })}
+							aria-label={t("{path}의 닫은 대화 모두 선택", { path: label(g.cwd) })}
 						/>
-						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} aria-expanded={!folded[g.cwd]}>
-							<Icon name={folded[g.cwd] ? "chevron-right" : "chevron-down"} />
+						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} disabled={!!query.trim()} aria-expanded={!!query.trim() || !folded[g.cwd]}>
+							<Icon name={!query.trim() && folded[g.cwd] ? "chevron-right" : "chevron-down"} />
 							<Icon name="folder" />
 							<span class="mono path" title={g.cwd} use:tailKeepLast={label(g.cwd)}></span>
 							<span class="n">{g.list.length}</span>
@@ -263,7 +283,7 @@
 							</span>
 						{/if}
 					</div>
-					{#if !folded[g.cwd]}
+					{#if query.trim() || !folded[g.cwd]}
 						<ul in:collapseIn out:collapseOut>
 							{#each g.list as s (s.id)}
 								{@const who = handleOf(s)}
@@ -276,6 +296,13 @@
 										</span>
 									</label>
 									<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
+									<div class="actions">
+										<IconButton size="sm" icon="chat" label={t("기록 미리 보기")} tip aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)} />
+										<IconButton size="sm" icon="arrow-up-right" label={t("다시 열기")} tip disabled={busy} onclick={() => void open(s.id)} />
+									</div>
+									{#if preview?.id === s.id}
+										<p class="preview" aria-live="polite">{preview.loading ? t("불러오는 중…") : preview.error ?? preview.message?.text ?? t("아직 메시지가 없습니다")}</p>
+									{/if}
 								</li>
 							{/each}
 						</ul>
@@ -363,6 +390,7 @@
 	}
 	li {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 12px;
 		margin: 0 3px; /* 3 + 1 border + 8 padding = the header's 12px gutter */
@@ -401,6 +429,16 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-size: var(--fs-sm);
+	}
+	.actions { display: flex; flex: none; gap: 4px; }
+	.preview {
+		flex: 1 0 100%;
+		margin: 0;
+		padding-inline: 8px;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		font-size: var(--fs-sm);
+		color: var(--text-dim);
 	}
 	.age {
 		flex: none;
