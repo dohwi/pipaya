@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountNamedModels, DEFAULT_LAUNCH_PREFS, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, endpointModels, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { launchPreview } from "../src/components/settings/launch-preview";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { AcpProfile, ModelInfo } from "../src/lib/types";
@@ -21,6 +21,12 @@ const apiEndpoint = launchConnection(api), cliEndpoint = launchConnection(cli);
 const serverDefault = { ...api, thinkingLevel: "off" as const, serviceTier: null };
 
 describe("launch choices", () => {
+	test("endpoint settings show missing models without launching them or mixing connections", () => {
+		const missing = model("studio", "deepseek-4.1-flash", { available: false });
+		const catalog = [missing, ...models, model("studio", "image", { imageGeneration: true }), model("studio", "key", { configured: false })];
+		expect(endpointModels(apiEndpoint, catalog, { includeUnavailable: true })).toEqual([missing, models[0], models[2]]);
+		expect(resolveLaunch({ default: "server" }, choices, catalog, null, apiEndpoint, [{ ...apiEndpoint, model: missing.id }])).toMatchObject(api);
+	});
 	test("groups by endpoint even with interleaved models; names each CLI profile once", () => {
 		expect(choices.map((c) => [c.group.label, c.label])).toEqual([
 			["Studio API", "Studio API"], ["Antigravity", "Personal profile"],

@@ -301,6 +301,7 @@
 					{#each cfg.providers as p (p.id)}
 						<div class="provwrap" animate:reflow in:rowIn out:rowOut>
 							<ProviderCard
+								models={chatModels}
 								{serverId}
 								{p}
 								conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}

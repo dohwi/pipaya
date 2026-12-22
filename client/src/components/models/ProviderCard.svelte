@@ -8,7 +8,7 @@
 	import ConnectionLogo from "./ConnectionLogo.svelte";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut } from "../../lib/motion";
-	import type { CustomProvider } from "../../lib/types";
+	import type { CustomProvider, ModelInfo } from "../../lib/types";
 
 	/**
 	 * One custom connection in the list: its name, address, state badge (usable, key needed, no models), a compact
@@ -18,6 +18,7 @@
 	let {
 		serverId,
 		p,
+		models,
 		conn,
 		busy,
 		keying,
@@ -33,6 +34,7 @@
 	}: {
 		serverId: string;
 		p: CustomProvider;
+		models: ModelInfo[];
 		/** The server it is on, for an uploaded logo. */
 		conn?: { baseUrl: string; token: string } | null;
 		busy: boolean;
@@ -78,7 +80,7 @@
 		{/if}
 	</div>
 
-	<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />
+	<EndpointDefaultField {serverId} {models} endpoint={{provider:p.id}} />
 	<div class="actions">
 		{#if p.authRequired}
 			{#if p.hasStoredKey}
