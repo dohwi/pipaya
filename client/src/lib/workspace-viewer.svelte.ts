@@ -68,6 +68,12 @@ export class WorkspaceViewerStore {
 	supported = $state(true);
 	entryActions = $state(false);
 	editingPath = $state<string | null>(null);
+	// In memory only: a tab switch or unmount must not discard unsaved text.
+	readonly drafts = new Map<string, { base: string; text: string }>();
+	get draftKey() {
+		const path = this.activeFile ?? this.selectedPath;
+		return path && this.api && this.workDir ? `${this.dirKey(this.api, this.workDir)}\0${path}` : "";
+	}
 	sessionId = $state<string | null>(null);
 	workDir = $state<string>("");
 	isRepo = $state(false);
@@ -172,6 +178,7 @@ export class WorkspaceViewerStore {
 	forgetServer(baseUrl: string) {
 		if (!baseUrl) return;
 		const prefix = `${baseUrl}\0`;
+		for (const key of this.drafts.keys()) if (key.startsWith(prefix)) this.drafts.delete(key);
 		for (const key of this.dirStates.keys()) {
 			if (key.startsWith(prefix)) this.dirStates.delete(key);
 		}
@@ -631,8 +638,9 @@ export class WorkspaceViewerStore {
 		if (!api || !sid) return { ok: false, error: "no active session" };
 		const clean = normalizeRelPath(path, this.workDir);
 		try {
+			const dir = this.workDir;
 			const res = await api.workspaceSaveFile(sid, clean, content);
-			if (this.selectedPath === clean) {
+			if (this.api === api && this.workDir === dir && this.selectedPath === clean) {
 				this.fileData = {
 					path: clean,
 					content,

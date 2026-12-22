@@ -82,6 +82,19 @@
 	let editing = $state(false);
 	let editDraft = $state("");
 	let editSaving = $state(false);
+	let editBase = $state("");
+	const draftKey = $derived(workspaceViewer.draftKey);
+	$effect(() => {
+		const saved = workspaceViewer.drafts.get(draftKey);
+		editing = !!saved;
+		editDraft = saved?.text ?? "";
+		editBase = saved?.base ?? "";
+	});
+	$effect(() => {
+		if (!editing || !draftKey) return;
+		if (editDraft === editBase) workspaceViewer.drafts.delete(draftKey);
+		else workspaceViewer.drafts.set(draftKey, { base: editBase, text: editDraft });
+	});
 	let editArea = $state<HTMLTextAreaElement>();
 	let editGutter = $state<HTMLElement>();
 	$effect(() => {
@@ -220,8 +233,6 @@
 			clearTimeout(copiedTimer);
 			imgDims = null;
 			richPreview = k === "markdown" || k === "html" || k === "table";
-			editing = false;
-			editDraft = "";
 		}
 
 		if (!path || !sid || !api) {
@@ -493,7 +504,7 @@
 	function startEdit(focusLine?: number) {
 		if (!canEditText || !currentFileData) return;
 		clearSelection();
-		editDraft = currentFileData.content;
+		editBase = editDraft = currentFileData.content;
 		editing = true;
 		requestAnimationFrame(() => {
 			const ta = editArea;
@@ -513,16 +524,25 @@
 	}
 
 	function cancelEdit() {
+		workspaceViewer.drafts.delete(draftKey);
 		editing = false;
 		editDraft = "";
 	}
 
 	async function commitEdit() {
 		if (!editing || !selectedPath || editSaving) return;
+		if (!canEditText || currentFileData?.content !== editBase) {
+			app.toast(t("파일이 변경되었습니다. 새로고침 후 다시 시도하세요."), "error", sessionId ?? undefined);
+			return;
+		}
+		const key = draftKey;
+		const text = editDraft;
 		editSaving = true;
 		try {
 			const res = await workspaceViewer.saveFile(selectedPath, editDraft);
 			if (res.ok) {
+				if (workspaceViewer.drafts.get(key)?.text === text) workspaceViewer.drafts.delete(key);
+				if (key !== draftKey || editDraft !== text) return;
 				editing = false;
 				app.toast(t("저장했습니다"), "ok", sessionId ?? undefined);
 			} else {
@@ -1154,6 +1174,7 @@
 					class="earea mono"
 					bind:this={editArea}
 					bind:value={editDraft}
+					readonly={editSaving}
 					spellcheck="false"
 					onkeydown={onEditorKey}
 					onscroll={() => {

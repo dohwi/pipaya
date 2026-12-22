@@ -367,6 +367,11 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.activeFile).toBeNull();
 		expect(store.selectedPath).toBe("a.ts");
 		expect(store.splitEdge).toBe("left");
+		const draft = { base: "", text: "work in progress" };
+		store.drafts.set(store.draftKey, draft);
+		store.bind(api, "peer", "/repo");
+		expect(store.splitEdge).toBe("left");
+		expect(store.drafts.get(store.draftKey)).toBe(draft);
 		await store.activateFile("a.ts");
 		expect(store.splitEdge).toBeNull();
 		expect(store.activeFile).toBe("a.ts");
@@ -377,6 +382,10 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		await store.openFile("a.ts", undefined, "right");
 		store.bind(api, "other", "/other");
 		expect(store.splitEdge).toBeNull();
+		await store.openFile("a.ts");
+		expect(store.drafts.has(store.draftKey)).toBe(false);
+		store.forgetServer("http://split.test");
+		expect(store.drafts.size).toBe(0);
 	});
 
 	it("distinguishes folder drops and ignores malformed workspace data", () => {

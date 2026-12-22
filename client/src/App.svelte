@@ -311,7 +311,8 @@
 	let lastActivePaneId: string | null = null;
 	$effect(() => {
 		const id = app.activeId;
-		if (lastActivePaneId !== null && id !== lastActivePaneId) {
+		if (lastActivePaneId !== null && id !== lastActivePaneId &&
+			!(workspaceViewer.splitEdge && group?.id && app.groupOf(lastActivePaneId)?.id === group.id)) {
 			workspaceViewer.deactivateFile();
 		}
 		lastActivePaneId = id;
