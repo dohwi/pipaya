@@ -168,21 +168,27 @@
 			{:else}<QueueText text={view.text} full />{/if}
 		</DialogBody>
 		<DialogFooter rule wrap>
+			{#snippet start()}
+				{#if editing === null && editable && available.length > 1 && app.session(app.queueDialog)?.runtime !== "acp"}
+					<div class="actions reorder">
+						<IconButton icon="arrow-up" size="sm" label={t("위로")} tip disabled={removing || !canChange(available[pos - 1])} onclick={() => void change({ swap: available[pos - 1]!.text })} />
+						<IconButton icon="arrow-down" size="sm" label={t("아래로")} tip disabled={removing || !canChange(available[pos + 1])} onclick={() => void change({ swap: available[pos + 1]!.text })} />
+					</div>
+				{/if}
+			{/snippet}
 			{#if shown && editing !== null}
 				<Button size="sm" disabled={removing} onclick={() => (editing = null)}>{t("취소")}</Button>
 				<Button size="sm" variant="primary" disabled={removing || !editing.trim() || editing.trim() === shown.text} onclick={() => void change({ replacement: editing!.trim() })}>{t("저장")}</Button>
 			{:else if shown}
-				{#if editable}
-					{#if available.length > 1 && app.session(app.queueDialog)?.runtime !== "acp"}
-						<Button size="sm" disabled={removing || !canChange(available[pos - 1])} onclick={() => void change({ swap: available[pos - 1]!.text })}>{t("위로")}</Button>
-						<Button size="sm" disabled={removing || !canChange(available[pos + 1])} onclick={() => void change({ swap: available[pos + 1]!.text })}>{t("아래로")}</Button>
+				<div class="actions">
+					<Button variant="ghost" size="sm" class="take-out" aria-label={t("대기열에서 빼기")} title={t("빼면 내용이 입력창으로 돌아옵니다")} disabled={removing} onclick={() => { if (shown) void remove(shown); }}>{t("빼기")}</Button>
+					{#if editable}
+						<IconButton icon="pencil" size="sm" label={t("수정")} tip disabled={removing} onclick={() => (editing = shown!.text)} />
 					{/if}
-					{#if app.session(app.queueDialog)?.runtime !== "acp" && !items.some(q => q.deferred)}
-						<Button size="sm" disabled={removing} onclick={() => void change({ target: shown!.mode === "steer" ? "follow_up" : "steer" })}>{shown.mode === "steer" ? t("작업 후 보내기") : t("끼워 넣기")}</Button>
-					{/if}
-					<Button size="sm" disabled={removing} onclick={() => (editing = shown!.text)}>{t("수정")}</Button>
+				</div>
+				{#if editable && app.session(app.queueDialog)?.runtime !== "acp" && !items.some(q => q.deferred)}
+					<Button class="delivery" size="sm" title={shown.mode === "steer" ? t("작업 후 보내기") : undefined} disabled={removing} onclick={() => void change({ target: shown!.mode === "steer" ? "follow_up" : "steer" })}>{shown.mode === "steer" ? t("작업 후") : t("끼워 넣기")}</Button>
 				{/if}
-				<Button size="sm" variant="danger" title={t("빼면 내용이 입력창으로 돌아옵니다")} disabled={removing} onclick={() => { if (shown) void remove(shown); }}>{t("대기열에서 빼기")}</Button>
 			{:else}
 				<span class="gone" role="status">{t("이미 전달되었습니다")}</span>
 			{/if}
@@ -263,6 +269,36 @@
 	.rm :global(svg) {
 		width: 16px;
 		height: 16px;
+	}
+	.actions {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.reorder {
+		margin-inline-start: -8px; /* align the 16px arrow inside its 32px target with the message gutter */
+	}
+	.actions :global(.iconbtn:disabled) {
+		color: var(--disabled-fg);
+	}
+	.actions :global(.take-out) {
+		padding-inline: 8px;
+	}
+	@media (pointer: coarse) {
+		.actions {
+			gap: 0;
+		}
+		.reorder {
+			margin-inline-start: -14px; /* same glyph on a 44px touch target */
+		}
+		.actions :global(.iconbtn.sm),
+		.actions :global(.take-out) {
+			min-width: 44px;
+			height: 44px;
+		}
+		.actions + :global(.delivery) {
+			height: 44px;
+		}
 	}
 	.when {
 		display: flex;
