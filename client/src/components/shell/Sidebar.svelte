@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { findChat } from "../../lib/commands";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import { onDestroy, tick, untrack } from "svelte";
@@ -811,6 +812,7 @@
 		<Wordmark size={16} />
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
 		<div class="brandactions">
+			<IconButton icon="search" label={t("대화 찾기")} title={app.prefs.bindings.findChat ? `${t("대화 찾기")} (${formatCombo(app.prefs.bindings.findChat)})` : t("대화 찾기")} onclick={() => { app.sidebar.open = false; findChat(); }} />
 			{#if viewport.narrow}
 				<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
 			{:else}

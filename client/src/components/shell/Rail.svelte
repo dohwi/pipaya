@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { findChat } from "../../lib/commands";
 	import { tick } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
@@ -340,6 +341,7 @@
 	</ul>
 
 	<div class="bottom">
+		<button class="nav tap" onclick={findChat} aria-label={t("대화 찾기")} title={t("대화 찾기")}><Icon name="search" /></button>
 		<!-- the graph view is a place of its own: while it is open, its button is the selected one (no folder is) -->
 		<button class="nav tap" class:on={app.graphOpen} onclick={() => app.toggleGraph()} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined} title={graphTip}><Icon name="fork" /></button>
 		{#if schedulesShown}
