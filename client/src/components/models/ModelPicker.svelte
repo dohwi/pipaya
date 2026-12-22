@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import ModelField from "./ModelField.svelte";
 	import { app } from "../../lib/store.svelte";
@@ -29,6 +30,10 @@
 		if (!isAcpProvider(eff.provider) || isAutoModelId(eff.model) || !autoModelFor(models, { provider: eff.provider, model: selectedId })) return undefined;
 		const own = models.find(m => m.provider === eff.provider && m.id === selectedId) ?? models.find(m => m.provider === eff.provider && m.id === eff.model.split("/", 1)[0]);
 		return own?.accountName ?? own?.account;
+	});
+
+	$effect(() => {
+		if (open) untrack(() => { void link?.refreshPickerModels(); });
 	});
 
 	let lastTick = app.modelPickerTick;

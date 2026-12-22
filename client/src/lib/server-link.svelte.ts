@@ -868,6 +868,17 @@ export class ServerLink {
 		}
 	}
 
+	/** Keep the open picker usable while fetching. Never replace a newer catalog or a reconnected link. */
+	async refreshPickerModels(): Promise<void> {
+		const token = this.token, previous = this.rawModels;
+		try {
+			const models = await this.boundedApi(10_000).models();
+			if (token === this.token && previous === this.rawModels) this.models = models;
+		} catch {
+			// Keep the last successful list; retry on the next open.
+		}
+	}
+
 	/** Reread providers, models and the server's defaults. False when the server could not be reached. */
 	async refreshCatalog(): Promise<boolean> {
 		const api = this.boundedApi(10_000);
