@@ -789,7 +789,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.wait_for_timeout(250)
             check_centered_input()
             assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
-            page.locator('input[type="file"]').set_input_files([str(png), str(note)])
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
             expect(thumb).to_be_visible()
@@ -826,7 +826,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             # The optimistic chip has no path. It must become usable when this exact
             # send is confirmed, without a tab switch or history reload.
-            page.locator('input[type="file"]').set_input_files([
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                 {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
                 {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
             ])
@@ -868,7 +868,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 }""", [w, h]))
 
             def upload(images):
-                page.locator('input[type="file"]').set_input_files([
+                page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                     {"name": name, "mimeType": "image/png", "buffer": data} for name, data in images
                 ])
                 for name, _ in images:
@@ -1218,7 +1218,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 editor = child.locator('[data-part="composer"] [contenteditable="true"]').first
                 expect(editor).to_have_attribute("data-value", "/clear")
                 editor.fill("changed in separate window")
-                child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
+                child.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
                 expect(child.locator(".filechip")).to_have_count(1)
                 with child.expect_event("close"):
                     child.get_by_role("button", name="메인 창으로 가져오기").click()
