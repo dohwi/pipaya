@@ -128,6 +128,8 @@ const questionNoticeKey = Symbol("questionNotice");
  * approvals in that run are answered without asking. A symbol, so no request body (HTTP, socket, extension) can carry it.
  */
 export const ownerScheduledKey = Symbol("ownerScheduled");
+/** Set only by the interactive transports. Origin also drives notification routing, not authorization. */
+export const interactivePromptKey = Symbol("interactivePrompt");
 
 type SendInput = {
 	text: string;
@@ -142,6 +144,7 @@ type SendInput = {
 	[questionNoticeKey]?: QuestionRequest;
 	[peerDeliveryKey]?: { hops?: number };
 	[ownerScheduledKey]?: true;
+	[interactivePromptKey]?: boolean;
 };
 
 const BUDGET_REACHED = "Session token budget reached. Increase it with /budget <tokens> or use /budget off, then send a message to continue.";
@@ -869,7 +872,7 @@ export class SessionManager {
 		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
 		const source = opts?.clearFrom ? this.get(opts.clearFrom) : opts?.copyFrom ? this.get(opts.copyFrom) : undefined;
 		const independent = Boolean(opts?.copyFrom);
-		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model)) throw conflict("source changed; retry with the current settings");
+		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model || source.thinkingLevel !== input.thinkingLevel || source.serviceTier !== input.serviceTier || source.accountPinned !== input.accountPinned)) throw conflict("source changed; retry with the current settings");
 		if (source?.closed) throw conflict("cannot clear a closed session");
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
@@ -905,7 +908,7 @@ export class SessionManager {
 		} else {
 			this.store.create(record);
 			if (independent && source && this.store.describeState(source.id).purposeAuto) {
-				this.store.setDescribeState(record.id, { titleAuto: true, purposeAuto: true, lastUserCount: 0 });
+				this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
 			}
 			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
 		}
@@ -2132,7 +2135,7 @@ export class SessionManager {
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
-		if (origin === "user" && !delivery && !question) this.userPrompts.add(message);
+		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {

@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { app } from "../../lib/store.svelte";
-	import { errorText } from "../../lib/api";
+	import { untrack } from "svelte";
+	import { ApiError, errorText } from "../../lib/api";
 	import { t } from "../../lib/i18n";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import Select from "../ui/Select.svelte";
@@ -24,10 +25,14 @@
 			if (!current || busy || document.hidden) return;
 			const mine = ++seq;
 			void current.cliApproval(id).then(r => {
-				if (!stale && !busy && mine === seq) value = r.policy;
-			}).catch(() => { if (!stale && mine === seq) value = null; });
+				if (!stale && !busy && mine === seq) { value = r.policy; error = ""; }
+			}).catch(e => {
+				if (stale || mine !== seq || busy) return;
+				if (e instanceof ApiError && [403, 404, 409].includes(e.status)) value = null;
+				else if (value) error = errorText(e);
+			});
 		};
-		if (current) refresh();
+		if (current) untrack(refresh);
 		const timer = setInterval(() => { if (value && value !== "ask") refresh(); }, 3000);
 		window.addEventListener("focus", refresh);
 		return () => { stale = true; clearInterval(timer); window.removeEventListener("focus", refresh); };

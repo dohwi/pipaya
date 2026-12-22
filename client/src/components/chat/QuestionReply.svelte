@@ -7,7 +7,7 @@
 	import { THINKING_LEVELS, type Question } from "../../lib/types";
 	import { unique } from "../../lib/unique";
 
-	let { id, paneId, question }: { id: string; paneId: string | null; question: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items"> } = $props();
+	let { id, paneId, question }: { id: string; paneId: string | null; question: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items"> & { requestedAt?: number } } = $props();
 
 	let typed = $state("");
 
@@ -74,7 +74,7 @@
 	async function submit(value: string | string[]) {
 		if (submitting) return;
 		submitting = true;
-		if (!await app.answerQuestion(id, value, paneId ?? undefined)) submitting = false;
+		if (!await app.answerQuestion(id, value, paneId ?? undefined, question.requestedAt)) submitting = false;
 	}
 
 	function settle(a: string) {

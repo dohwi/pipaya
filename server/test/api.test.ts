@@ -342,7 +342,10 @@ describe("API contracts", () => {
 		await api("PATCH", path, { name: "copy-source", ...settings });
 		await api("POST", `${path}/messages`, { text: "independent" });
 		await untilIdle(source);
+		const { store } = app.sessions as unknown as { store: import("../src/store.ts").SessionStore };
+		store.setDescribeState(source, { titleAuto: true, purposeAuto: true, lastUserCount: 1 });
 		const result = await api("POST", `${path}/copy-settings`);
+		expect(store.describeState(result.json.id)).toEqual({ titleAuto: false, purposeAuto: true, lastUserCount: 0 });
 		expect(result.status).toBe(201);
 		expect(result.json).toMatchObject({ ...settings, systemPrompt: "custom", tools: ["read"], parentId: null, scheduled: false });
 		expect(result.json.name).not.toBe("copy-source");

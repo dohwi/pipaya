@@ -448,6 +448,7 @@ export const SessionDetail = Type.Object({
 });
 
 export const QuestionAnswerBody = Type.Object({
+	requestedAt: Type.Optional(Type.Integer({ minimum: 0 })),
 	answer: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()], { description: "For a single question. A multiple-choice answer holds its picks one per line. null: the user leaves it to the agent" })),
 	answers: Type.Optional(Type.Array(Type.Union([Type.String({ minLength: 1, maxLength: 10_000 }), Type.Null()]), { description: "For several questions: one per item, in order (null: left to the agent)" })),
 });

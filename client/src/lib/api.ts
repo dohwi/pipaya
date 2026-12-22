@@ -1150,8 +1150,8 @@ export class Api {
 	questions = (sessionId?: string) =>
 		this.req<{ questions: Question[] }>("GET", sessionId ? `/questions?sessionId=${encodeURIComponent(sessionId)}` : "/questions").then((r) => r.questions).catch(() => [] as Question[]);
 	/** null (alone or in the list): the user leaves that question to the agent. */
-	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[]) =>
-		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer } : { answer });
+	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[], requestedAt?: number) =>
+		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer, requestedAt } : { answer, requestedAt });
 
 	/** Ephemeral `/btw` side question: streams text deltas over SSE without mutating session history. */
 	async btw(id: string, question: string, handlers: BtwStreamHandlers, signal?: AbortSignal): Promise<void> {

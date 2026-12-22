@@ -5,7 +5,7 @@ import type { QuestionManager } from "./questions.ts";
 import { HttpError, parse } from "./errors.ts";
 import { sharedEventEncoder, type EventBus, type PipayaEvent } from "./events.ts";
 import { MAX_IMAGES } from "./schemas.ts";
-import type { SessionManager } from "./sessions.ts";
+import { interactivePromptKey, type SessionManager } from "./sessions.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "./version.ts";
 
 /**
@@ -185,7 +185,7 @@ export async function registerWebSocket(
 			prompt: async (m) => {
 				const { sessionId, text, mode, images } = parse(Prompt, m);
 				// only the fields the schema names (see POST /sessions/:id/messages)
-				return deps.sessions.send(sessionId, { text, mode, images });
+				return deps.sessions.send(sessionId, { text, mode, images, [interactivePromptKey]: true });
 			},
 			abort: async (m) => ({ aborted: await deps.sessions.abortAndWait(parse(Abort, m).sessionId) }),
 			answer: (m) => {

@@ -901,6 +901,25 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	test("extensions and internal sends cannot use the owner's CLI approval preference", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.send(id, { text: "warm" });
+			await untilIdle(id);
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "once" })).status).toBe(200);
+			for (const ext of [true, false]) {
+				if (ext) expect((await api("POST", `${path}/messages`, { text: "ask permission" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(202);
+				else await app.sessions.send(id, { text: "ask permission" });
+				await asked(id);
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				expect(q.permission).toBe(true);
+				expect((await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow", requestedAt: q.requestedAt })).status).toBe(200);
+				await untilIdle(id);
+			}
+		} finally { await api("DELETE", path); }
+	});
+
 	test("a peer prompt queued behind the owner's turn cannot inherit CLI auto approval", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		const path = `/sessions/${id}`;
@@ -915,6 +934,7 @@ describe("agent CLI sessions", () => {
 			const second = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
 			expect(second.permission).toBe(true);
 			expect(second.requestedAt).toBeGreaterThan(first.requestedAt);
+			expect((await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow", requestedAt: first.requestedAt })).status).toBe(404);
 			await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow" });
 			await untilIdle(id);
 		} finally { await api("DELETE", path); }

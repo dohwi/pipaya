@@ -35,6 +35,7 @@ export interface QuestionRequest {
 }
 
 export interface QuestionAnswer {
+	requestedAt?: number;
 	/** null: the user left this question to the agent ("알아서 정해 줘"). */
 	answer?: string | null;
 	/** One answer per entry of `items`, in order; null for a question left to the agent. */
@@ -131,13 +132,15 @@ const shown = (item: QuestionItem, answer: string | null, short: boolean) =>
  */
 export class QuestionManager {
 	private pending = new Map<string, Pending>();
+	private lastRequest = 0;
 
 	constructor(private bus: EventBus) {}
 
 	private key = (sessionId: string, toolCallId: string) => `${sessionId}:${toolCallId}`;
 
 	ask(req: Omit<QuestionRequest, "requestedAt">, signal?: AbortSignal): Promise<QuestionOutcome> {
-		const request: QuestionRequest = { ...cleanItem(req), ...(req.items ? { items: req.items.map(cleanItem) } : {}), requestedAt: Date.now() };
+		const request: QuestionRequest = { ...cleanItem(req), ...(req.items ? { items: req.items.map(cleanItem) } : {}), requestedAt: Math.max(Date.now(), this.lastRequest + 1) };
+		this.lastRequest = request.requestedAt;
 		const key = this.key(req.sessionId, req.toolCallId);
 
 		return new Promise<QuestionOutcome>((resolve) => {
@@ -174,6 +177,7 @@ export class QuestionManager {
 		const entry = this.pending.get(this.key(sessionId, toolCallId));
 		if (!entry) return "not_found";
 		const { request } = entry;
+		if (a.requestedAt !== undefined && a.requestedAt !== request.requestedAt) return "not_found";
 		if (request.adminHandoff && source !== "client") return "invalid";
 
 		if (request.items?.length) {

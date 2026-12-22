@@ -10,7 +10,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import type { SessionManager } from "../sessions.ts";
+import { interactivePromptKey, type SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -300,7 +300,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId }));
+			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId, [interactivePromptKey]: !extensionCallerOf?.has(req.raw) }));
 		},
 	});
 	app.post("/sessions/:id/btw", {
