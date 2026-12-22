@@ -165,6 +165,40 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); other.stop(); }
 	});
 
+	test("a session missing from the lists is read once, and a deletion or failure adds no row", async () => {
+		const { link, state, api } = setup();
+		let reads = 0;
+		let reply!: (row: object) => void;
+		Object.assign(api, { getSession: () => { reads++; return new Promise((resolve) => { reply = resolve; }); } });
+		state.listed = true;
+		try {
+			state.receive({ id: 0, sessionId: "x", type: "run_started", data: {} });
+			const found = link.findSession("x");
+			expect(reads).toBe(1);
+			reply({ id: "x", title: "Real title", closed: false, status: { running: true }, usage: {} });
+			expect(await found).toBe("found");
+			expect(link.sessionById.get("x")?.title).toBe("Real title");
+			expect("status" in link.sessionById.get("x")!).toBe(false);
+			expect(await link.findSession("x")).toBe("found");
+			expect(reads).toBe(1);
+
+			const closed = link.findSession("c");
+			reply({ id: "c", title: "Closed", closed: true });
+			expect(await closed).toBe("found");
+			expect(link.closedSessionById.get("c")?.title).toBe("Closed");
+
+			const deleted = link.findSession("d");
+			state.receive({ id: 0, sessionId: null, type: "session_deleted", data: { id: "d" } });
+			reply({ id: "d", title: "Late", closed: false });
+			expect(await deleted).toBe("gone");
+			expect(link.sessionById.has("d")).toBe(false);
+
+			Object.assign(api, { getSession: async () => { throw new Error("offline"); } });
+			expect(await link.findSession("e")).toBe("unknown");
+			expect(link.sessionById.size).toBe(1);
+		} finally { link.stop(); }
+	});
+
 	test("a half-open socket replays once from the last id, and creating a chat during catch-up does not reset the link", async () => {
 		const { link, finish, streams, cursors, counts, ready } = setup();
 		try {

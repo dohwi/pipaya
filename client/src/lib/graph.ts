@@ -13,6 +13,7 @@
 import type { Activity } from "./activity";
 import { brandOf, type Brand } from "./brand";
 import { bareModelId, providerDisplayName } from "./model-name";
+import { sessionTitle } from "./session-title";
 import type { Session } from "./types";
 
 /** One `delegate` call, as `GET /delegates` lists it. */
@@ -303,7 +304,7 @@ function collectServerRoles(v: GraphServer, openById: Map<string, Session>): Map
 		if (r.running) {
 			role.running!++;
 			const s = openById.get(r.sessionId)!;
-			role.calls!.push({ sessionId: r.sessionId, who: s.name ? `@${s.name}` : s.title, at: r.at });
+			role.calls!.push({ sessionId: r.sessionId, who: s.name ? `@${s.name}` : sessionTitle(s.title), at: r.at });
 		}
 		if (r.asked) role.asked!++;
 		role.free = role.free! && r.free;
@@ -462,7 +463,7 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 				id: `s:${v.id}/${s.id}`,
 				kind: "session",
 				server: v.id,
-				label: s.name ? `@${s.name}` : s.title,
+				label: s.name ? `@${s.name}` : sessionTitle(s.title),
 				count: 1,
 				parent: null,
 				w: CARD_W.session,

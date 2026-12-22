@@ -4,6 +4,7 @@
 	import { t } from "../../lib/i18n";
 	import type { IconName } from "../../lib/icons";
 	import { surfaceIn, surfaceOut, swipeOut } from "../../lib/motion";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import { layoutToastStack, STACK_DEFAULT_HEIGHT } from "../../lib/toast-stack";
 	import { swipeAxis, swipeOpacity, swipeRelease } from "../../lib/toast-swipe";
@@ -244,7 +245,8 @@
 		app.openNoticeSession(n.sid, n.server, e.ctrlKey || e.metaKey, n.tone);
 	}
 	function noticeTitle(n: Notice): string {
-		return app.sessionAny(n.sid, n.server ?? app.serverId ?? undefined)?.title || t("대화");
+		const s = app.sessionAny(n.sid, n.server ?? app.serverId ?? undefined);
+		return s ? sessionTitle(s.title) : t("제목 없음");
 	}
 	function noticeCardTone(tone: Notice["tone"]): Toast["tone"] {
 		if (tone === "failed") return "error";

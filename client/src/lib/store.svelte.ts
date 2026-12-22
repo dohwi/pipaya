@@ -1626,6 +1626,7 @@ class AppStore {
     for (const key of Object.keys(this.nextConnections)) if (key.startsWith(`${id}\0`)) this.forgetNext(key);
     this.sessionClosing.cancelServer(id);
     this.closedHistory.forgetServer(id);
+    this.feedback.dismissServerNotices(id);
     forgetServerNotes(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
@@ -1895,10 +1896,22 @@ class AppStore {
     else if (e.type === "goals_updated") this.goals.follow(link.id, link.api, { retry });
   }
 
+  /** Show a notice about a session. One the lists do not hold is read first, so the notice can name it. */
+  private announce(link: ServerLink, sid: string, tone: Notice["tone"]) {
+    if (this.sessionAny(sid, link.id)) return this.feedback.announce(sid, tone, link.id);
+    void link.findSession(sid).then((result) => {
+      if (result === "gone" || this.links[link.id] !== link) return;
+      // What it says may have stopped being news during the read.
+      if (link.id === this.serverId && sid === this.activeId) return;
+      if (tone === "asking" ? !link.data.awaiting[sid] : link.data.running[sid]) return;
+      this.feedback.announce(sid, tone, link.id);
+    });
+  }
+
   private cueBackground(link: ServerLink, e: PipayaEvent) {
     cueBackgroundEvent(link, e, {
       cue: (kind) => this.prefs.cue(kind),
-      announce: (sid, kind, serverId) => this.feedback.announce(sid, kind, serverId),
+      announce: (sid, kind) => this.announce(link, sid, kind),
       isGoalActive: (sid) => this.goals.isFresh(link.id) && this.goals.of(link.id, sid)?.status === "active",
     });
   }
@@ -2106,7 +2119,7 @@ class AppStore {
         onSessionDeleted: (id) => { if (this.serverId) this.cleanupDeletedSession(this.serverId, id, true); },
         onGroupDeleted: (id) => { if (this.serverId) this.cleanupDeletedGroup(this.serverId, id, true); },
         cue: (kind) => this.prefs.cue(kind),
-        announce: (sid, kind) => this.feedback.announce(sid, kind, this.serverId ?? undefined),
+        announce: (sid, kind) => this.announce(link, sid, kind),
         dismissNotice: (sid, tones) => this.feedback.dismissSessionNotices(sid, this.serverId ?? undefined, tones),
         bumpSkills: () => { this.skillsTick++; },
         bumpMcp: () => { this.mcpTick++; },

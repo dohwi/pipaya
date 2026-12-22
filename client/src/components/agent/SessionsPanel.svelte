@@ -315,7 +315,7 @@
 							{#each g.list as s (s.id)}
 								{@const who = handleOf(s)}
 								<li class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
-									<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title || t("제목 없음")} />
+									<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title ? sessionTitle(s.title) : t("제목 없음")} />
 									<button class="name" title={who?.title} aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)}>
 											{#if who}<Handle text={who.text} />{/if}
 											<span class="title">{s.title ? sessionTitle(s.title) : t("제목 없음")}</span>

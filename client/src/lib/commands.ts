@@ -475,7 +475,7 @@ const DEFINITIONS: SlashCommand[] = [
 		run: () => {
 			const s = app.session(focusedId());
 			if (!s) return;
-			pickList(t("정말 삭제할까요? 복구할 수 없습니다"), [{ id: "no", title: t("취소") }, { id: "yes", title: t("삭제: {title}", { title: s.title }), sub: dirLabel(s.cwd) }], (id) => {
+			pickList(t("정말 삭제할까요? 복구할 수 없습니다"), [{ id: "no", title: t("취소") }, { id: "yes", title: t("삭제: {title}", { title: sessionTitle(s.title) }), sub: dirLabel(s.cwd) }], (id) => {
 				if (id === "yes") void app.remove(s.id).then((ok) => ok && app.toast(t("대화를 삭제했습니다")));
 			});
 		},
