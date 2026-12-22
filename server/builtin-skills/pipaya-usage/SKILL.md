@@ -5,6 +5,8 @@ description: Read when inspecting or configuring pipaya — global/project AGENT
 
 # Using and configuring pipaya
 
+**New skills, subagent roles or MCP servers:** Offer to create a list icon for new items without one. Ask once for the whole batch, never on routine edits or when the user has already said yes or no. If questions are disabled, finish the task and mention the option briefly in the completion message instead. Only [create and install icons](references/icons.md) on request.
+
 Facts about the user's own pipaya. Everything here was checked against the server source; if the running server behaves differently, trust the live server (and session context in the chat header) over this file.
 
 | Topic | Read |

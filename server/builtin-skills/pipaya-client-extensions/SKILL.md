@@ -5,6 +5,8 @@ description: Read before building a pipaya client extension or changing its Svel
 
 # Pipaya client extensions
 
+**New extensions:** Offer to create a list icon for new items without one. Ask once for the whole batch, never on routine edits or when the user has already said yes or no. If questions are disabled, finish the task and mention the option briefly in the completion message instead. Only [create and install icons](../pipaya-usage/references/icons.md) on request.
+
 Client extensions (SDK v1) run in a sandboxed Worker and can only send **validated data**; the host renders everything. The one exception is the opt-in **trusted UI** (`ui-style`, `ui-components`, see `references/trusted-ui.md`): CSS and Svelte components that run in the app itself, behind their own permissions and a danger notice. The policy is **capability by consent**: an extension may get any power the app has (any URL with `network`, your own networks with `network-local`, the server's whole API with `server-api`, links, clipboard), each behind its own permission and consent sentence, while the host keeps the token out of its hands and cancels pending work when the extension unloads. Server extensions are separate (`pipaya-server-extensions`); the `server` permission bridges the two.
 
 The docs are in `references/` next to this file. Source paths in them (`src/lib/extensions/...`, `src/components/...`, `tests/...`, `examples/extensions/...`) are relative to the client root, the directory containing `src/lib/extensions/` (normally `<repo>/client`). If you cannot find it, ask the user instead of guessing.
