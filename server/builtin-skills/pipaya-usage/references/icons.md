@@ -17,6 +17,8 @@ Icons are optional. Register the item normally, then put a PNG on the **pipaya s
 - **Skills and roles:** follow the definition in use, whether global or project-local. A project role takes precedence over a global role of the same name. See [skills and roles](agents-md.md).
 - **`<dataDir>`:** use the target pipaya instance's `PIPAYA_DATA_DIR` (default `~/.pipaya` under the server user). Confirm the instance for canary or container installs. Examples starting with `icons/` are relative to this directory. For [MCP](mcp.md), match the registered server name exactly, including case.
 
+When designing an icon, follow the user’s brief. Otherwise, match the style of nearby icons (background, palette, stroke weight and padding) and choose a distinct symbol for the item’s purpose.
+
 ## Install and check
 
 1. Use a square PNG, preferably **128 × 128 px**. Each dimension must be at most **512 px**, and the file at most **64 KiB**. Use a regular file, not a symlink or a renamed SVG. Keep the design legible at 16 px in chat and 40 px in lists.
