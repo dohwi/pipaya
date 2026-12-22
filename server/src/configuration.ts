@@ -559,7 +559,7 @@ export class Configuration {
 			.filter((s): s is EndpointDefaultSelection => Value.Check(EndpointDefault, s) && this.isEndpointModel(s));
 	}
 
-	private async endpointDefaults(): Promise<EndpointDefaultSelection[]> {
+	async endpointDefaults(): Promise<EndpointDefaultSelection[]> {
 		const providers = new Set(this.savedEndpointDefaults().map((s) => s.provider));
 		if (!providers.size) return [];
 		const available = new Map(await Promise.all([...providers].map(async (p) => [p, await this.availableEndpointModels(p)] as const)));

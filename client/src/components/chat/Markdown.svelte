@@ -105,6 +105,7 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from "svelte";
 	import { getLang, t } from "../../lib/i18n";
+	import { settingsLink } from "../../lib/settings-link";
 	import { app } from "../../lib/store.svelte";
 	import { awaitsHighlight, isSafeExternalUrl, renderMarkdown, renderStreamingParts } from "../../lib/markdown";
 	import { onHighlightReady } from "../../lib/code-highlight";
@@ -658,6 +659,13 @@
 				if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) app.openTemplates(sessionId);
 				return;
 			}
+		}
+		const link = el.closest<HTMLAnchorElement>("a[data-settings]");
+		if (link) {
+			e.preventDefault();
+			const tab = settingsLink(link.dataset.settings ?? "");
+			if (tab) app.openSettings(tab, paneServer);
+			return;
 		}
 		const file = el.closest<HTMLElement>(mentions ? "a[data-file], .wd-file[role=button][data-file]" : "a[data-file]");
 		if (file) {

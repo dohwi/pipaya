@@ -220,6 +220,24 @@ describe("routes", () => {
 		const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: join(dir, "ws"), logLevel: "silent" };
 		app = await buildApp(cfg, { strictResponses: true });
 	});
+	test("server settings are scoped, validated, live and independent of open devices", async () => {
+		const tool = (await import("../src/server-settings-tool.ts")).serverSettingsTool.create("/", [], { serverSettings: app.sessions.serverSettings });
+		const run = async (section: string, values?: object) => JSON.parse(((await tool.execute("t", { action: values ? "set" : "show", section, ...(values ? { values } : {}) })).content[0] as { text: string }).text);
+		const events: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "configuration_updated") events.push(e.data); });
+		try {
+			const cur = await run("compaction");
+			expect(cur.prompt).toBeUndefined();
+			expect(await run("compaction", { auto: !cur.auto })).toEqual({ ...cur, auto: !cur.auto });
+			expect((await api("GET", "/compaction")).json.settings.auto).toBe(!cur.auto);
+			expect(events).toContainEqual({ scope: "compaction" });
+			await run("compaction", { auto: cur.auto });
+			for (const section of ["cli", "defaults", "endpoint", "system", "fallback", "image", "roles", "workdir", "tools"]) expect(await run(section)).toBeDefined();
+			for (const section of ["system", "compaction", "tools", "guard", "cli", "defaults"]) await expect(run(section, { disabled: true })).rejects.toThrow();
+			await expect(run("compaction", { thresholdPercent: 3 })).rejects.toThrow();
+			expect(await run("compaction")).toEqual(cur);
+		} finally { off(); }
+	});
 	afterAll(async () => {
 		await app.close();
 		rmSync(dir, { recursive: true, force: true });

@@ -343,6 +343,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+        def b_settings_link():
+            composer().fill("[단축키 열기](pipaya://settings/keys)")
+            page.get_by_role("button", name="보내기", exact=True).click()
+            link = page.locator('[data-part="message.assistant"] a[data-settings]').last
+            expect(link).to_be_visible()
+            expect(page.get_by_role("dialog", name="설정")).to_have_count(0)
+            link.click()
+            dialog = page.get_by_role("dialog", name="설정")
+            expect(dialog.get_by_role("tab", name="단축키", selected=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+
         def b_shortcut_toggles():
             dialog = page.get_by_role("dialog")
             for key, name in [("Control+Shift+a", re.compile("탭 .*개 모두 보기")), ("Control+k", "대화 찾기"),
@@ -1726,6 +1738,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)

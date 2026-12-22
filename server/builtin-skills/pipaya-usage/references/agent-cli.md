@@ -9,12 +9,14 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 - `acp-claude/<profile>`: the CLI's own default model for that account.
 - `acp-claude/<profile>/<value>`: a specific model the CLI reports (each profile's `models.list[].id` is `<profile>/<value>`).
 
-Sign-ins happen in **Settings → Models**, in the tab for that CLI. The login flow shows URLs and codes, so send the user there; do not drive it from a chat. To see what is set up, read the profiles:
+## Hide or restore a CLI model
 
-```sh
-TOKEN="$(< "${PIPAYA_TOKEN_FILE:-$HOME/.pipaya/token}")"
-curl -sS -H "Authorization: Bearer $TOKEN" "${PIPAYA_URL:-http://127.0.0.1:8787}/acp/profiles"
-```
+1. Call `server_settings` with `{"action":"show","section":"cli"}`. Match the exact CLI (`agy` for Antigravity), profile and model by `name`, `alias` and raw `value`. This is the cached catalog, including hidden entries. `available:false` means the value is no longer cached; you can clear a saved hide but cannot make the CLI offer the model. An empty catalog does not prove a model is absent. If needed link to `[Antigravity accounts](pipaya://settings/acp:agy)` (Settings → Models → CLI) for refresh or login. Never ask for a token or login code.
+2. If the user made the change conditional on non-use, check active sessions, defaults, role mappings, schedules, subagent definitions and relevant automations first. Include `acp-agy/*/<value>` auto-account references. If the scope or usage is uncertain, say what you cannot verify; do not assume it is safe or silently apply to every account.
+3. For “disable Hydrogen in AGY” meaning hide it from selection, use the returned `profile` and raw `value`, not the display name or `<profile>/<value>`: `{"action":"set","section":"cli","values":{"profile":"<profile>","value":"<value>","hidden":true}}`. Use `false` to restore. Skip an already satisfied change. Read `cli` again and verify that exact row.
+4. This changes picker visibility and new selections, not the CLI installation, account, external service or existing sessions. It is not a hard execution block. Do not disable the account, remove the model, or replace the profile list. The synthetic `default` entry cannot be hidden.
+
+## HTTP reference (authorized integrations only)
 
 | Method | Path | Body / notes |
 |---|---|---|
