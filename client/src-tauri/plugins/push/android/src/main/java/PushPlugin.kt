@@ -240,10 +240,11 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         val name = if (given != null && given.trim().isNotEmpty()) given.trim() else label.trim()
         invoke.resolve(JSObject().put("name", name))
     }
-    // ---- in-app update (Android cannot install silently: the system installer always asks, which is wanted) ----
+    // ---- in-app update (Android decides whether confirmation is required) ----
     @Volatile private var dlDone = 0L
     @Volatile private var dlTotal = 0L
-    @Volatile private var dlState = "idle" // idle | downloading | done | error
+    @Volatile private var dlState = "idle" // idle | downloading | done | installing | error
+    private var askedInstallPermission = false
     @Volatile private var dlError = ""
     /**
      * The installer leaves the APK in the cache for good. Drop it once the app is at least that version (the update went
@@ -283,7 +284,8 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
     fun downloadApk(invoke: Invoke) {
         val url = invoke.parseArgs(DownloadArgs::class.java).url
         if (!isAllowedApkUrl(url)) { invoke.reject("Unexpected update link"); return }
-        if (dlState == "downloading") { invoke.resolve(); return }
+        if (dlState == "downloading" || dlState == "installing") { invoke.resolve(); return }
+        askedInstallPermission = false
         dlDone = 0; dlTotal = 0; dlState = "downloading"; dlError = ""
         val maxApkBytes = 250L * 1024L * 1024L
         thread(name = "pipaya-apk-download") {
@@ -338,19 +340,46 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
         val file = apkFile()
         if (!file.exists()) { invoke.reject("No downloaded update"); return }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.packageManager.canRequestPackageInstalls()) {
+            if (askedInstallPermission) { invoke.resolve(JSObject()); return }
+            askedInstallPermission = true
             val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.packageName))
             settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             activity.startActivity(settings)
             invoke.resolve(JSObject().put("needsPermission", true))
             return
         }
-        val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", file)
-        val install = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (dlState == "installing") { invoke.resolve(JSObject()); return }
+        if (dlState == "downloading") { invoke.reject("Download in progress"); return }
+        dlState = "installing"
+        fun finish(ok: Boolean) {
+            dlState = "done"
+            invoke.resolve(JSObject().put("needsPermission", false).put("failed", !ok))
         }
-        activity.startActivity(install)
-        invoke.resolve(JSObject().put("needsPermission", false))
+        fun manual() {
+            try {
+                val uri = FileProvider.getUriForFile(activity, activity.packageName + ".fileprovider", file)
+                val install = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                activity.startActivity(install)
+                finish(true)
+            } catch (e: Exception) {
+                dlState = "done"
+                invoke.reject("Installer unavailable")
+            }
+        }
+        thread(name = "pipaya-apk-install") {
+            val valid = runCatching {
+                activity.packageManager.getPackageArchiveInfo(file.path, 0)?.packageName == activity.packageName
+            }.getOrDefault(false)
+            when {
+                !valid -> activity.runOnUiThread { finish(false) }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    UpdateReceiver.install(activity.applicationContext, file, ::manual, ::finish)
+                else -> activity.runOnUiThread { manual() }
+            }
+        }
     }
 
     @Command
