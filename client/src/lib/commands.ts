@@ -139,7 +139,7 @@ export function findChat() {
 
 /** A live dashboard of active chats; the palette groups rows by their current state. */
 export function showWorkStatus() {
-	const targets = new Map(Object.values(app.links).flatMap((link) => link.data.sessions.map((session) =>
+	const targets = new Map<string, { server: string; session: Session }>(Object.values(app.links).flatMap((link) => link.data.sessions.map((session) =>
 		[`${link.id}:${session.id}`, { server: link.id, session }] as const)));
 	app.palette = {
 		closeShortcut: "workStatus",
@@ -156,7 +156,7 @@ export function showWorkStatus() {
 
 /** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
 export function showRecentChats() {
-	const targets = new Map(app.recentChats.flatMap(({ server, id, at }) => {
+	const targets = new Map<string, { server: string; session: Session; at: number }>(app.recentChats.flatMap(({ server, id, at }) => {
 		const session = app.links[server]?.sessionById.get(id);
 		return session && !(id === app.activeId && server === app.serverId)
 			? [[`${server}:${id}`, { server, session, at }] as const] : [];

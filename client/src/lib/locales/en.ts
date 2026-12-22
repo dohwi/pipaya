@@ -2979,7 +2979,6 @@ export const en: Record<string, string> = {
 	"계정 이메일을 이름으로 사용": "Use the account email as the name",
 	"계정 정보를 알려 주지 않는 서비스입니다": "This service does not share account details",
 	"구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.": "Sign in with a subscription and pipaya calls the models itself through the PI SDK. No API key to handle.",
-	"기본 모델 (CLI가 선택)": "Default model (the CLI picks)",
 	"끈 모델은 모델 선택에 나오지 않습니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.": "Models switched off are left out of the model picker. Each model can have its own name and the strength and speed a new chat starts with.",
 	"강도 없음": "no strength",
 	"요금제에 따라 사용량이 더 빨리 줄 수 있습니다.": "Depending on the plan it may use up the allowance faster.",
