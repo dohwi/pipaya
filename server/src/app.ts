@@ -1,3 +1,4 @@
+import { settingsOps } from "./server-settings.ts";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
@@ -694,7 +695,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });
 		},
 	});
-	registerSystemModelRoutes(
+	const applySystem = registerSystemModelRoutes(
 		server,
 		systemModel,
 		bus,
@@ -702,6 +703,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus });
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
 	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,

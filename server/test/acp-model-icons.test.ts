@@ -91,3 +91,31 @@ describe("agent CLI model icons", () => {
 		expect(modelMakerOf()).toBeNull();
 	});
 });
+
+test("agent picker edits exactly one model, with no account configuration in the response", async () => {
+	const { cliPicker } = await import("../src/server-settings.ts");
+	const profiles = fresh();
+	profiles.set(["one", "two"].map(id => ({ id, label: "private label", enabled: true, agent: "agy", hiddenModels: ["x9"], maxConcurrent: 2 })));
+	for (const id of ["one", "two"]) profiles.catalogs.set(id, { models: AGY_MODELS, efforts: [] });
+	const before = profiles.list();
+	let changes = 0;
+	profiles.listen(() => changes++);
+	const input = { profile: "one", value: "orchestrator", hidden: true };
+	for (const bad of [{ value: "default" }, { profile: "other" }, { value: "missing" }, { enabled: false }, { hidden: "false" }]) {
+		expect(() => cliPicker(profiles, { ...input, ...bad })).toThrow();
+	}
+	expect(profiles.list()).toEqual(before);
+	const view = cliPicker(profiles, input);
+	expect(JSON.stringify(view)).not.toContain("private label");
+	expect(view[0]?.models.find(m => m.value === input.value)?.hidden).toBe(true);
+	expect(profiles.hiddenModelKeys().has("acp-agy/one/orchestrator")).toBe(true);
+	cliPicker(profiles, input);
+	expect(changes).toBe(1);
+	cliPicker(profiles, { ...input, hidden: false });
+	expect(profiles.list()).toEqual(before);
+	profiles.catalogs.delete("one");
+	expect(cliPicker(profiles)[0]?.models).toMatchObject([{ value: "x9", hidden: true, available: false }]);
+	cliPicker(profiles, { profile: "one", value: "x9", hidden: false });
+	expect(profiles.get("one")?.hiddenModels).toBeUndefined();
+	expect(() => cliPicker(profiles, { profile: "one", value: "x9", hidden: true })).toThrow();
+});

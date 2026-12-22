@@ -49,7 +49,7 @@ export const toolIcon = (name: string, args: Record<string, unknown> = {}): Tool
 	if (name === "goal") return "target";
 	if (name === "workdir") return "fork";
 	if (name === "sidebar") return "folder";
-	if (name === "app_settings") return "settings";
+	if (name === "app_settings" || name === "server_settings") return "settings";
 	if (/search|fetch|web|browse/i.test(name)) return "globe";
 	return LOOK.other.icon;
 };
@@ -250,10 +250,11 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "workdir":
 			return clip([str(args.action), str(args.path)].filter(Boolean).join(" · "), 90);
+		case "server_settings":
 		case "app_settings": {
 			const values = args.values && typeof args.values === "object" ? Object.keys(args.values) : [];
 			const keys = args.keybindings && typeof args.keybindings === "object" ? Object.keys(args.keybindings).map((k) => `⌨ ${k}`) : [];
-			return clip([str(args.action), str(args.device), [...values, ...keys].join(", ")].filter(Boolean).join(" · "), 90);
+			return clip([str(args.action), str(args.section), str(args.device), [...values, ...keys].join(", ")].filter(Boolean).join(" · "), 90);
 		}
 		case "sidebar": {
 			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;

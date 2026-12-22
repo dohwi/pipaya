@@ -1,3 +1,4 @@
+import { settingsLink } from "./settings-link";
 import { Marked, type Tokens } from "marked";
 import createDOMPurify, { type DOMPurify } from "dompurify";
 import { getLang, t } from "./i18n";
@@ -69,6 +70,9 @@ md.use({
 		link({ href, title, text, tokens }) {
 			const inner = this.parser.parseInline(tokens);
 			const t = title ? ` title="${escapeHtml(title)}"` : "";
+			if (href.startsWith("pipaya:")) {
+				return settingsLink(href) ? `<a href="#" data-settings="${escapeHtml(href)}"${t}>${inner}</a>` : inner;
+			}
 			const local = isWorkdirPath(href) || isLocalFilePath(href);
 			if (local) {
 				const path = filePathOf(href);
@@ -155,6 +159,13 @@ function purifier(): DOMPurify {
 				node.removeAttribute("data-end-line");
 				return;
 			}
+			if (node.hasAttribute("data-settings")) {
+				if (settingsLink(node.getAttribute("data-settings") ?? "") && node.getAttribute("href") === "#" && !node.hasAttribute("data-file")) {
+					node.removeAttribute("data-ext");
+					return;
+				}
+				node.removeAttribute("data-settings");
+			}
 			if (!node.hasAttribute("data-file")) {
 				const href = node.getAttribute("href") ?? "";
 				if (!isSafeExternalUrl(href)) {
@@ -196,7 +207,7 @@ export function renderMarkdown(src: string, opts: { cache?: boolean } = {}): str
 	}
 	const html = groupPictures(purifier().sanitize(parsed, {
 		ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
-		ADD_ATTR: ["data-copy", "data-ext", "data-img-src", "data-alt", "data-file", "data-line", "data-end-line", "data-wd-src", "data-kind", "data-hl-wait"],
+		ADD_ATTR: ["data-settings", "data-copy", "data-ext", "data-img-src", "data-alt", "data-file", "data-line", "data-end-line", "data-wd-src", "data-kind", "data-hl-wait"],
 		FORBID_ATTR: ["data-mention-id", "data-mention-kind", "data-mention-self", "data-mention-closed", "data-mention-server", "data-activity", "data-skill", "data-prompt"],
 		FORBID_TAGS: ["style", "form", "input", "iframe", "object", "embed", "img", "picture", "source", "video", "audio", "link", "meta"],
 	}));

@@ -21,7 +21,7 @@ describe("loadSubagents", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
 			const home = join(root, "home"), cwd = join(root, "proj");
-			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user]\nmaxTurns: 7");
+			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user, server_settings]\nmaxTurns: 7");
 			def(join(home, ".agents", "subagents"), "runner", "description: runs");
 			def(join(cwd, ".agents", "subagents"), "explore", "description: project explore\nmaxTurns: 999");
 			const defs = loadSubagents(cwd, home);

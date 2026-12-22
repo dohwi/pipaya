@@ -162,3 +162,15 @@ describe("inline image and media deduplication", () => {
 		expect(links[2]?.querySelector(".wd-lbl code")?.textContent).toBe("src/a.ts");
 	});
 });
+
+test("settings links are navigation only, not external URLs or workspace files", () => {
+	for (const tab of ["keys", "acp:agy", "defaults", "voice", "guard"]) {
+		const href = `pipaya://settings/${tab}`;
+		const root = parseHtml(renderMarkdown(`[**Open**](${href})`));
+		expect(root.querySelector('a[href="#"]')?.getAttribute("data-settings")).toBe(href);
+		expect(root.querySelector("[data-ext],[data-file]")).toBeNull();
+	}
+	for (const path of ["keys?set=x", "keys#foo", "../keys", "unknown", "acp:other", "keys/", "%6beys"]) {
+		expect(parseHtml(renderMarkdown(`[Go](pipaya://settings/${path})`)).querySelector("a")).toBeNull();
+	}
+});

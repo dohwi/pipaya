@@ -1,3 +1,4 @@
+import { SERVER_SETTINGS_TOOL, SETTINGS_HELP } from "../server-settings-tool.ts";
 import { ADMIN_HELP } from "../admin-handoff.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -178,7 +179,8 @@ export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["goal", "Read or update the session goal. Create only on explicit request; complete only after verification."],
 	["generate_image", "Generate or edit an image and save it in the workspace."],
 	["sidebar", `Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. ${TAB_PIN_HINT} ${SIDEBAR_POLICY}`],
-	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Only change what the user asked for."],
+	[SERVER_SETTINGS_TOOL, SETTINGS_HELP],
+	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Use show before set; keybindings maps action ids to combos, empty string to unbind or null to reset. Only change what the user asked for."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer. " + ADMIN_HELP],
 ]);
 

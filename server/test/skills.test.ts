@@ -71,7 +71,9 @@ describe("skill discovery", () => {
 			mkdirSync(cwd, { recursive: true });
 			skill(join(home, ".agents", "skills", "g"), "g");
 			const r = discoverSkills(cwd, { home, builtin: false });
-			expect(r.skills.map((s) => [s.name, s.scope])).toEqual([["g", "global"]]);
+			// The temp directory may itself be under a real user's project or global skills.
+			expect(r.skills.filter(s => s.baseDir.startsWith(`${root}/`) || s.baseDir.startsWith(`${root}\\`)).map(s => [s.name, s.scope])).toEqual([["g", "global"]]);
+			expect(r.project).toBe(cwd);
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 

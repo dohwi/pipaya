@@ -1,3 +1,4 @@
+import { SERVER_SETTINGS_TOOL, type SettingsOps } from "./server-settings-tool.ts";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
@@ -381,6 +382,7 @@ export class SessionManager {
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
 
+	serverSettings?: SettingsOps;
 	private devicePrefsStore?: DevicePrefsOps;
 	setDevicePrefs(ops: DevicePrefsOps): void {
 		this.devicePrefsStore = ops;
@@ -3997,7 +3999,7 @@ export class SessionManager {
 
 	private toolPlan(names: string[], sessionId?: string) {
 		const { disabled, pinned } = this.toolChoices(sessionId);
-		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
+		return planTools({ chosen: [...names, ...pinned], always: [...PEER_TOOLS, DELEGATE_TOOL, ...ALWAYS_TOOLS, ...(this.scheduler ? [SCHEDULE_TOOL] : []), ...(this.goals ? [GOAL_TOOL] : []), ...(this.mcp ? [MCP_TOOL] : []), ...(this.sidebarStore ? [SIDEBAR_TOOL] : []), ...(this.devicePrefsStore ? [DEVICE_PREFS_TOOL] : []), ...(this.serverSettings ? [SERVER_SETTINGS_TOOL] : []), ...(this.ext?.alwaysTools() ?? []), ...this.sessionMcpToolNames(sessionId), ...(this.mcp?.serverSkillCatalog().length ? [MCP_SKILL_TOOL] : [])], disabled, image: this.imageModel?.resolve() ? IMAGE_TOOL : undefined });
 	}
 
 	/** The text the system adds beyond the session prompt, tools and AGENTS.md, for the context view. */
@@ -4111,6 +4113,7 @@ export class SessionManager {
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(sessionId),
 			devicePrefs: this.devicePrefsStore,
+			serverSettings: this.serverSettings,
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;

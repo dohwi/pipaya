@@ -103,7 +103,7 @@ describe("applying a change", () => {
 	test("CLI defaults to steer on first read and reload; an explicit queue preference still wins", () => {
 		const prefs = new Preferences();
 		expect(prefs.captureFull().cliRunningEnter).toBe("steer");
-		prefs.applyFull({ cliRunningEnter: "queue" });
+		expect(applyDevicePrefChange(host(), "s1", { values: { cliRunningEnter: "queue" } }).applied).toEqual(["cliRunningEnter"]);
 		expect(new Preferences().captureFull()).toMatchObject({ cliRunningEnter: "queue", runningEnter: "steer" });
 		mem.delete("pipaya.input.cliRunningEnter");
 		prefs.reload();

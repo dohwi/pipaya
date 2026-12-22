@@ -32,7 +32,7 @@ const DESCRIPTION = [
 	"devices: id, name, state and last report. show: current values and all shortcut combos/defaults. set: send values and/or keybindings; returns what the device applied.",
 	`values keys: ${DEVICE_PREF_KEYS.join(", ")}. theme system|dark|light · language "system" or a tag the device has (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30 · sendKey enter|mod-enter · runningEnter/cliRunningEnter steer|queue · mentionClick/graphClick/noticeClick peek|open · reducedMotion system|on · limitStrip auto|off · terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst } · footer { order, hidden, layout auto|wrap|scroll, align center|start } (both: only the fields to change) · launchDefault "server" | "recent" | { provider, profile? }.`,
 	"keybindings: { <action id>: combo }, e.g. \"Mod+Shift+K\" or \"Mod+B+V\" (order: Mod [Ctrl/⌘], Alt, Shift, then 1-3 KeyboardEvent.code keys without Key/Digit: K, 1, Comma, BracketLeft, ArrowUp, F6). \"\" unbinds, null restores default. Reusing a combo takes it from its current action.",
-	"If several are open and none is in front, call `devices` and specify one. For server settings (models, tools, MCP, skills, compaction) see pipaya-usage. Only change what the user asked for.",
+	"If several are open and none is in front, call `devices` and specify one. For server settings (models, tools, MCP, skills, compaction) use server_settings or the dedicated tool; see pipaya-usage. Only change what the user asked for.",
 ].join("\n");
 
 function describe(e: DevicePrefsEntry, now: number, label?: string): string {
