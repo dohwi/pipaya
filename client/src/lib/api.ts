@@ -737,9 +737,9 @@ export class Api {
 
 	/* ---------- device preferences an agent may change (theme, shortcuts, ...) ---------- */
 	reportDevicePrefs = (deviceId: string, report: import("./device-prefs").DevicePrefsReport) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
 	pendingDevicePrefs = (deviceId: string) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
 	ackDevicePrefs = (deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }) =>
 		this.req<{ ok: boolean }>("POST", `/device-prefs/${encodeURIComponent(deviceId)}/changes/${encodeURIComponent(id)}/ack`, result, AbortSignal.timeout(5000));
 
@@ -759,12 +759,12 @@ export class Api {
 		at: number,
 		origin: string,
 		signal?: AbortSignal,
-		extra?: { mergeProjectNames?: boolean; createOnly?: boolean },
+		extra?: { mergeProjectNames?: boolean },
 	) =>
 		this.req<{ value: unknown; updatedAt: number; applied: boolean }>(
 			"PUT",
 			`/client-settings/${encodeURIComponent(key)}`,
-			{ value, at, origin, ...extra },
+			extra?.mergeProjectNames ? { value, at, origin, mergeProjectNames: true } : { value, at, origin },
 			signal,
 		);
 

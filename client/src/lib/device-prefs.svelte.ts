@@ -1,7 +1,7 @@
 /** Live link between this device's preferences and every connected server (see device-prefs.ts). */
 import type { DevicePrefChange } from "@shared/device-prefs";
 import type { Api } from "./api";
-import { applyDevicePrefChange, buildReport, type DevicePrefsHost } from "./device-prefs";
+import { type ApplyResult, applyDevicePrefChange, buildReport, type DevicePrefsHost } from "./device-prefs";
 import { getLangPref, languages, t } from "./i18n";
 
 interface Target { api: Api; serverId: string }
@@ -12,7 +12,7 @@ export class DevicePrefsLink {
 	private timer?: ReturnType<typeof setTimeout>;
 	private applying = new Set<string>();
 	/** Changes already applied here, so a lost acknowledgement never applies one twice. */
-	private done = new Set<string>();
+	private done = new Map<string, ApplyResult>();
 	private stopWatch?: () => void;
 
 	constructor(
@@ -39,7 +39,7 @@ export class DevicePrefsLink {
 	attach(serverId: string, api: Api) {
 		this.targets.set(serverId, { api, serverId });
 		void this.reportTo(this.targets.get(serverId)!);
-		this.schedule();
+		if (!this.timer) this.schedule();
 	}
 
 	detach(serverId: string) {
@@ -61,6 +61,7 @@ export class DevicePrefsLink {
 
 	dispose() {
 		clearTimeout(this.timer);
+		this.timer = undefined;
 		this.stopWatch?.();
 		this.targets.clear();
 	}
@@ -76,6 +77,7 @@ export class DevicePrefsLink {
 	}
 
 	private async reportTo(target: Target) {
+		if (this.targets.get(target.serverId) !== target) return;
 		try {
 			const { pending } = await target.api.reportDevicePrefs(this.deviceId(), buildReport(this.host, target.serverId, this.app?.()));
 			for (const p of pending) await this.applyOne(target, p);
@@ -89,19 +91,21 @@ export class DevicePrefsLink {
 		} catch { /* offline */ }
 	}
 
-	private async applyOne(target: Target, p: DevicePrefChange & { id: string }) {
-		if (this.applying.has(p.id)) return;
-		if (this.done.has(p.id)) { await target.api.ackDevicePrefs(this.deviceId(), p.id, { applied: [], skipped: [] }).catch(() => {}); return; }
-		this.applying.add(p.id);
+	private async applyOne(target: Target, p: DevicePrefChange & { id: string; quiet?: boolean }) {
+		const key = `${target.serverId}\0${p.id}`;
+		if (this.targets.get(target.serverId) !== target || this.applying.has(key)) return;
+		const previous = this.done.get(key);
+		if (previous) { await target.api.ackDevicePrefs(this.deviceId(), p.id, previous).catch(() => {}); return; }
+		this.applying.add(key);
 		try {
 			const result = applyDevicePrefChange(this.host, target.serverId, p);
-			this.done.add(p.id);
-			if (this.done.size > 50) this.done.delete(this.done.values().next().value!);
+			this.done.set(key, result);
+			if (this.done.size > 50) this.done.delete(this.done.keys().next().value!);
 			await target.api.ackDevicePrefs(this.deviceId(), p.id, result).catch(() => {});
-			if (result.applied.length) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
+			if (result.applied.length && !p.quiet) this.notice(t("에이전트가 앱 설정을 바꿨습니다"));
 			void this.reportTo(target);
 		} finally {
-			this.applying.delete(p.id);
+			this.applying.delete(key);
 		}
 	}
 }

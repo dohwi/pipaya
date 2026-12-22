@@ -244,6 +244,32 @@ describe("routes", () => {
 		off();
 	});
 
+	test("a changed report is announced once, and a quiet change says so to the device", async () => {
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe((e) => { if (e.type === "device_prefs_reported") seen.push(e.data); });
+		await api("PUT", "/device-prefs/d3", report());
+		await api("PUT", "/device-prefs/d3", report());
+		expect(seen).toEqual([{ deviceId: "d3" }]);
+		await api("PUT", "/device-prefs/d3", report({ values: { theme: "dark" } }));
+		expect(seen).toHaveLength(2);
+		off();
+		expect((await api("POST", "/device-prefs/d3/changes", { values: { cliRunningEnter: "queue" }, quiet: true })).status).toBe(200);
+		expect((await api("GET", "/device-prefs/d3/changes")).json.pending[0]).toMatchObject({ quiet: true, values: { cliRunningEnter: "queue" } });
+	});
+
+	test("reports alone queue nothing; quiet requests defer to existing changes and expire on timeout", async () => {
+		const path = "/device-prefs/d4";
+		await api("PUT", path, report());
+		await api("PUT", "/device-prefs/d5", report({ values: { theme: "light" } }));
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([]);
+		const body = { values: { theme: "dark" }, quiet: true };
+		expect((await api("POST", `${path}/changes?wait=1`, body)).json.result).toBeNull();
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([]);
+		const first = (await api("POST", `${path}/changes`, { values: { volume: 20 } })).json.change;
+		expect((await api("POST", `${path}/changes`, body)).status).toBe(409);
+		expect((await api("GET", `${path}/changes`)).json.pending).toEqual([first]);
+	});
+
 	test("the tool is in a new session's tool list", async () => {
 		const tools = (await api("GET", "/tools")).json;
 		expect(JSON.stringify(tools)).toContain("app_settings");

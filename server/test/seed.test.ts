@@ -34,6 +34,7 @@ function makeStable(): void {
 	db.query("INSERT INTO credentials (provider_id, data) VALUES ('anthropic', $d)").run({ d: JSON.stringify({ type: "oauth", refresh: "r" }) });
 	db.query("INSERT INTO custom_providers (id, data) VALUES ('local', '{}')").run(stable);
 	db.query("INSERT INTO client_settings (key, data, updated_at) VALUES ('extensions', '[\"a\"]', 1)").run(stable);
+	db.query("INSERT INTO client_settings (key, data, updated_at) VALUES ('prefDisplay', '{}', 1)").run();
 	db.query("INSERT INTO connection_keys (provider_id, id, position, data) VALUES ('openai', 'k2', 1, '{}')").run(stable);
 	db.query("INSERT INTO device_tokens (id, name, hash, created_at) VALUES ('d', 'phone', 'h', 1)").run(stable);
 	db.query("INSERT INTO sessions (id, title, cwd, provider, model, thinking_level, system_prompt, tools, created_at, updated_at) VALUES ('s1', 't', '/', 'p', 'm', 'off', '', '[]', 1, 1)").run(stable);
@@ -76,7 +77,7 @@ describe("seedFromStable", () => {
 		expect(db.query("SELECT provider_id FROM credentials").all()).toEqual([{ provider_id: "openai" }]);
 		expect(r?.skippedOAuth).toEqual(["anthropic"]);
 		expect(db.query("SELECT COUNT(*) AS n FROM custom_providers").get()).toEqual({ n: 1 });
-		expect(db.query("SELECT COUNT(*) AS n FROM client_settings").get()).toEqual({ n: 1 });
+		expect(db.query("SELECT key FROM client_settings").all()).toEqual([{ key: "extensions" }]);
 		expect(db.query("SELECT COUNT(*) AS n FROM connection_keys").get()).toEqual({ n: 1 });
 		expect(db.query("SELECT COUNT(*) AS n FROM device_tokens").get()).toEqual({ n: 0 });
 		expect(db.query("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 0 });

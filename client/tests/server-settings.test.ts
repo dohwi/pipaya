@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { markSyncDirty, seedSyncKey, ServerSettingsSync, type StoredSetting, type SyncApi, type SyncKey } from "../src/lib/server-settings";
+import { markSyncDirty, seedSyncKey, ServerSettingsSync, SYNC_KEYS, type StoredSetting, type SyncApi, type SyncKey } from "../src/lib/server-settings";
 
 /** An in-memory server with the same last-write-wins rule as server/src/client-settings.ts */
 function fakeServer() {
@@ -74,6 +74,27 @@ function device(server: ReturnType<typeof fakeServer>, origin: string, clock: { 
 const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
 
 describe("server settings sync", () => {
+	test("old servers' device groups are ignored on startup, events and reconnect", async () => {
+		const s = fakeServer();
+		const legacy = ["prefShortcuts", "prefVoice", "prefDisplay", "prefSound", "prefInput"];
+		const reads: string[] = [];
+		const get = s.api.clientSetting;
+		s.api.clientSetting = (key, signal) => { reads.push(key); return get(key, signal); };
+		for (const key of legacy) {
+			expect(SYNC_KEYS as readonly string[]).not.toContain(key);
+			s.data.set(key, { value: {}, updatedAt: 200 });
+		}
+		s.data.set("favModels", { value: ["x"], updatedAt: 200 });
+		const a = device(s, "A", { t: 100 });
+		await a.sync.pull();
+		for (const key of legacy) await a.sync.onEvent({ key, updatedAt: 201 });
+		await a.sync.reconnect();
+		expect(a.local).toEqual({ favModels: ["x"] });
+		expect(s.writes).toEqual([]);
+		expect(reads.filter((k) => legacy.includes(k))).toEqual([]);
+		a.sync.dispose();
+	});
+
 	test("first contact: a device's existing settings become the server's value", async () => {
 		const s = fakeServer();
 		const a = device(s, "A", { t: 100 }, { favModels: ["x"] });
@@ -967,27 +988,3 @@ describe("server settings sync", () => {
 		expect(s.data.get("sidebar")).toEqual({ value: { projects: [{ id: "p1", name: "B-Proj", dirs: ["/a", "/b"] }] }, updatedAt: 100 });
 	});
 });
-
-for (const first of ["pull", "event"]) {
-	test(`joining a portable group via ${first} adopts the server before any upload`, async () => {
-		const s = fakeServer();
-		let local: unknown = "local";
-		s.data.set("prefVoice", { value: "shared", updatedAt: 100 });
-		const sync = new ServerSettingsSync({
-			api: s.api, origin: "joining", now: () => 200,
-			storageKey: "meta", storage: { getItem: () => null, setItem: () => {} },
-			adapters: { prefVoice: { read: () => local, apply: (v) => { local = v; }, deferPush: () => true } },
-		});
-		sync.changed("prefVoice");
-		await sync.flush();
-		if (first === "event") await sync.onEvent({ key: "prefVoice", updatedAt: 100, origin: "other" });
-		else await sync.pull();
-		expect(local).toBe("shared");
-		expect(s.writes).toHaveLength(0);
-		local = "edited";
-		sync.changed("prefVoice");
-		await sync.flush();
-		expect(s.data.get("prefVoice")?.value).toBe("edited");
-		sync.dispose();
-	});
-}
