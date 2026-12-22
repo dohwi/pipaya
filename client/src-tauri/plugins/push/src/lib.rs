@@ -170,9 +170,23 @@ async fn copy_image<R: Runtime>(_app: tauri::AppHandle<R>, png: String) -> Resul
     }
 }
 
+/// The images on the Android clipboard: `{ images: [{ mimeType, data }] }`, base64 data.
+#[tauri::command]
+async fn read_images<R: Runtime>(_app: tauri::AppHandle<R>) -> Result<serde_json::Value, String> {
+    #[cfg(target_os = "android")]
+    return _app
+        .state::<Push<R>>()
+        .0
+        .run_mobile_plugin_async("readImages", serde_json::json!({}))
+        .await
+        .map_err(|_| "Image clipboard unavailable".to_string());
+    #[cfg(not(target_os = "android"))]
+    Err("Android only".into())
+}
+
 pub fn init<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("pipaya-push")
-        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications, set_audio_ducking, copy_image])
+        .invoke_handler(tauri::generate_handler![register, pending_tap, set_system_bars, device_name, download_apk, update_progress, install_apk, clear_notifications, set_audio_ducking, copy_image, read_images])
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             _app.manage(Push(

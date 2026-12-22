@@ -2,6 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { Window } from "happy-dom";
 import {
 	MAX_CLIPBOARD_FILE_BYTES,
+	canReadClipboardImages,
+	readClipboardImages,
 	canInterceptCopyKey,
 	copyFile,
 	copyImage,
@@ -98,6 +100,47 @@ describe("Android image clipboard", () => {
 	test("a regular Android browser without clipboard support stays unsupported", async () => {
 		(globalThis as { window?: unknown }).window = {};
 		expect(await copyImage(image)).toBe(false);
+	});
+});
+
+describe("reading clipboard images", () => {
+	const data = "iVBORw0KGgo=";
+	const env = (userAgent: string, window: object, clipboard?: object) => {
+		(globalThis as { navigator?: unknown }).navigator = { userAgent, clipboard };
+		(globalThis as { window?: unknown }).window = window;
+	};
+	const android = "Mozilla/5.0 (Linux; Android 15)";
+	const app = (invoke: (cmd: string) => Promise<unknown>) => env(android, { __TAURI_INTERNALS__: { invoke } });
+
+	test("the APK turns every native image into a file with its bytes and type", async () => {
+		const calls: string[] = [];
+		app(async (cmd) => { calls.push(cmd); return { images: [{ mimeType: "image/png", data }, { mimeType: "image/jpeg", data }] }; });
+		expect(canReadClipboardImages()).toBe(true);
+		const files = await readClipboardImages();
+		expect(calls).toEqual(["plugin:pipaya-push|read_images"]);
+		expect(files.map((f) => [f.name, f.type])).toEqual([["pasted-1.png", "image/png"], ["pasted-2.jpeg", "image/jpeg"]]);
+		expect(Buffer.from(await files[0]!.arrayBuffer()).toString("base64")).toBe(data);
+	});
+
+	test("an empty clipboard gives no files; a native failure is thrown", async () => {
+		app(async () => ({ images: [] }));
+		expect(await readClipboardImages()).toEqual([]);
+		app(async () => { throw new Error("denied"); });
+		expect(readClipboardImages()).rejects.toThrow("denied");
+	});
+
+	test("a browser reads only image items, and only in a secure context", async () => {
+		const read = async () => [
+			{ types: ["text/plain"], getType: async () => new Blob(["x"]) },
+			{ types: ["text/html", "image/png"], getType: async (type: string) => new Blob(["img"], { type }) },
+		];
+		env(android, { isSecureContext: false }, { read });
+		expect(canReadClipboardImages()).toBe(false);
+		env(android, { isSecureContext: true }, { read });
+		expect(canReadClipboardImages()).toBe(true);
+		const files = await readClipboardImages();
+		expect(files.map((f) => [f.name, f.type])).toEqual([["pasted-1.png", "image/png"]]);
+		expect(await files[0]!.text()).toBe("img");
 	});
 });
 
