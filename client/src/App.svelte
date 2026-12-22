@@ -383,7 +383,7 @@
 	});
 
 	onMount(() => {
-		armSound();
+		armSound(() => app.prefs.soundOn);
 		const stopApp = app.init();
 		let stopLinks = () => {};
 		let gone = false;
