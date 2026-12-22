@@ -753,8 +753,8 @@ export const EVENTS: EventDef[] = [
 	{
 		type: "message_end",
 		persisted: true,
-		description: "A message is complete and stored. `seq` matches GET /sessions/:id/messages",
-		data: Type.Object({ seq: Type.Integer(), message: Message, clientRequestId: Type.Optional(Type.Union([Type.String(), Type.Null()])) }),
+		description: "A message is complete and stored. `seq` matches GET /sessions/:id/messages. `usage` (live only, after assistant messages and delegate results) is the session's new total",
+		data: Type.Object({ seq: Type.Integer(), message: Message, usage: Type.Optional(Usage), clientRequestId: Type.Optional(Type.Union([Type.String(), Type.Null()])) }),
 	},
 	{
 		type: "reply_dropped",

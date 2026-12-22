@@ -4406,6 +4406,12 @@ export class SessionManager {
 			case "message_update": {
 				const delta = event.assistantMessageEvent;
 				const slim = slimAssistantEvent(delta);
+				if (delta.type === "text_delta" || delta.type === "thinking_delta" || delta.type === "toolcall_start" || delta.type === "toolcall_delta") {
+					const now = performance.now();
+					const timing = live.streamTiming ??= { first: now, last: now };
+					timing.last = now;
+					if (delta.type !== "thinking_delta") timing.visible ??= now;
+				}
 				// The SDK can mutate partial.content ahead of the individual deltas. Count
 				// delivered characters, so a client waking on a newer snapshot can trim overlap.
 				if (delta.type === "text_delta" || delta.type === "thinking_delta") {
@@ -4428,7 +4434,7 @@ export class SessionManager {
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
 				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
-				if (event.message.role === "assistant") live.streamOffsets = undefined;
+				if (event.message.role === "assistant") live.streamOffsets = live.streamTiming = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
 					"message_start",
@@ -4475,6 +4481,12 @@ export class SessionManager {
 				if (event.message.role === "assistant" && st.model?.reasoning && st.thinkingLevel && st.thinkingLevel !== "off") {
 					(event.message as { thinkingLevel?: string }).thinkingLevel = st.thinkingLevel;
 				}
+				// `durationMs` includes the wait for the first token; these two do not, so output speed can be told from latency.
+				if (event.message.role === "assistant" && live.streamTiming) {
+					const { first, visible, last } = live.streamTiming;
+					Object.assign(event.message, { outputMs: Math.round(last - first), ...(visible === undefined ? {} : { visibleMs: Math.round(last - visible) }) });
+					live.streamTiming = undefined;
+				}
 				this.store.appendMessage(sessionId, seq, event.message);
 				if (event.message.role === "user") {
 					this.inbox.ack(sessionId, event.message);
@@ -4511,11 +4523,14 @@ export class SessionManager {
 						this.goals.onMessageEnd(sessionId, { role: "toolResult" });
 					}
 				}
-				const published = pub("message_end", {
+				const ended = {
 					seq, message: stripToolMessageImages(event.message),
 					// Transport metadata only, never part of the model-visible message.
 					...(event.message.role === "user" ? { clientRequestId: requestKey?.slice(sessionId.length + 1) ?? null } : {}),
-				});
+				};
+				// Live totals after everything that spends tokens (a replayed total would be out of date).
+				const spent = event.message.role === "assistant" || (event.message.role === "toolResult" && event.message.toolName === "delegate");
+				const published = pub("message_end", spent ? { ...ended, usage: this.store.usage(sessionId) } : ended, { persistData: ended });
 				if (live.acp && (event.message.role === "toolResult" || (event.message.role === "assistant" && event.message.stopReason === "toolUse"))) this.acpToolMessages.set(event.message, { seq, eventId: published.id });
 				this.ext?.notify("message_end", { sessionId, message: event.message, seq }, sessionId);
 				return;
