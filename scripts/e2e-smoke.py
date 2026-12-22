@@ -442,6 +442,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
+            page.get_by_role("button", name="부가 항목 더보기").click()
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
                 page.get_by_role("button", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)

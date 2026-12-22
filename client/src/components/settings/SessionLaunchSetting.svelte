@@ -10,11 +10,11 @@
 	const id = $props.id();
 	const link = $derived(app.links[serverId]);
 	const choices = $derived(link?.launchChoices ?? []);
+	const prefs = $derived(app.launchPrefsOf(serverId));
 	const preferred = $derived(preferredLaunch(prefs));
 	const result = $derived(link && !link.loadingLaunchProfiles ? resolveLaunch(prefs, choices, link.models, link.serverDefault, undefined, link.endpointDefaults) : null);
 	const connectionLabel = $derived(preferred && choices.find(c => launchKey(c.ref) === launchKey(preferred)));
 	const modelLabel = $derived(link && result ? modelDisplayName(link.models, result.provider, result.model) : null);
-	const prefs = $derived(app.launchPrefsOf(serverId));
 	const value = $derived(typeof prefs.default === "string" ? prefs.default : launchKey(prefs.default));
 	const unavailable = $derived(typeof prefs.default !== "string" && !choices.some((c) => launchKey(c.ref) === value));
 	const options = $derived([

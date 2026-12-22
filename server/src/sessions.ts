@@ -2316,6 +2316,7 @@ export class SessionManager {
 			message.content = [{ type: "text", text: replacement }];
 			sentText.set(message, replacement);
 		} else {
+			if (live.acp) return false;
 			const j = rows.indexOf(swap!);
 			const other = queue[j];
 			if (!other || !this.editableQueue.has(other) || rows.lastIndexOf(swap!) !== j || Math.abs(i - j) !== 1) return false;

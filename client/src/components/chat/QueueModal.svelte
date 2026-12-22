@@ -25,9 +25,6 @@
 	let index = $state(0);
 	let removing = $state(false);
 	let editing = $state<string | null>(null);
-	const available = $derived(items.filter(q => !q.deferred && q.mode === shown?.mode));
-	const pos = $derived(shown ? available.indexOf(shown) : -1);
-	const editable = $derived(pos >= 0 && !!shown && available.filter(q => q.text === shown?.text).length === 1 && !!chat?.mine.some(m => m.text === shown?.text && !m.pending && !m.files.length && !m.images.length && !m.reply));
 	async function change(patch: { replacement: string } | { swap: string }) {
 		const id = app.queueDialog;
 		if (!id || !app.api || !shown || removing || !editable) return;
@@ -56,6 +53,10 @@
 	const same = (a: QueuedItem, b: QueuedItem) => a.mode === b.mode && a.text === b.text && !!a.deferred === !!b.deferred;
 	// The live row of the detail (its number moves as earlier ones go); null once it was delivered or taken out elsewhere.
 	const shown = $derived(detail ? (items.find((q) => same(q, detail!)) ?? null) : null);
+	const available = $derived(items.filter(q => !q.deferred && q.mode === shown?.mode));
+	const pos = $derived(shown ? available.indexOf(shown) : -1);
+	const canChange = (item?: QueuedItem) => !!item && !item.deferred && !item.text.trimStart().startsWith("/") && available.filter(q => q.text === item.text).length === 1 && !!chat?.mine.some(m => m.text === item.text && !m.pending && !m.files.length && !m.images.length && !m.reply);
+	const editable = $derived(pos >= 0 && canChange(shown ?? undefined));
 	// What the detail keeps showing after its message left the queue, so the text does not vanish under the reader.
 	let last = $state<(QueuedItem & { n: number }) | null>(null);
 	$effect(() => {
@@ -160,9 +161,9 @@
 				<Button size="sm" variant="primary" disabled={removing || !editing.trim() || editing.trim() === shown.text} onclick={() => void change({ replacement: editing!.trim() })}>{t("저장")}</Button>
 			{:else if shown}
 				{#if editable}
-					{#if available.length > 1}
-						<Button size="sm" disabled={removing || pos < 1} onclick={() => void change({ swap: available[pos - 1]!.text })}>{t("위로")}</Button>
-						<Button size="sm" disabled={removing || pos >= available.length - 1} onclick={() => void change({ swap: available[pos + 1]!.text })}>{t("아래로")}</Button>
+					{#if available.length > 1 && app.session(app.queueDialog)?.runtime !== "acp"}
+						<Button size="sm" disabled={removing || !canChange(available[pos - 1])} onclick={() => void change({ swap: available[pos - 1]!.text })}>{t("위로")}</Button>
+						<Button size="sm" disabled={removing || !canChange(available[pos + 1])} onclick={() => void change({ swap: available[pos + 1]!.text })}>{t("아래로")}</Button>
 					{/if}
 					<Button size="sm" disabled={removing} onclick={() => (editing = shown!.text)}>{t("수정")}</Button>
 				{/if}

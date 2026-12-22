@@ -198,7 +198,6 @@
 	let searchBar = $state<HTMLElement>();
 	const resultsId = $props.id();
 	let selection = $state<{ query: string; key: string } | null>(null);
-	const active = $derived((selection?.query === query && hits.find(h => h.key === selection?.key)) || hits[0]);
 	const hitId = (h: Hit) => `${resultsId}-${encodeURIComponent(h.key)}`;
 	function searchKeys(e: KeyboardEvent) {
 		if (!active || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -240,6 +239,7 @@
 			}),
 		}),
 	);
+	const active = $derived((selection?.query === query && hits.find(h => h.key === selection?.key)) || hits[0]);
 	async function pick(h: Hit) {
 		previousSearch = { query, key: h.key };
 		if (h.target.keyFilter !== undefined) keyFilter = h.target.keyFilter;

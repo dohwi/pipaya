@@ -2901,7 +2901,7 @@ class AppStore {
     }
     const link = this.links[serverId];
     if (!link) return;
-    if (!link.sessionById.has(id) && (closed ?? (link.closedSessionById.has(id) || serverId === this.serverId))) {
+    if (!link.sessionById.has(id) && (link.closedSessionById.has(id) || (closed ?? serverId === this.serverId))) {
       await this.resume(id, serverId);
       return;
     }
