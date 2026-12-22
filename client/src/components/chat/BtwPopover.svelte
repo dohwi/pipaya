@@ -132,11 +132,14 @@
 					{#if entry.streaming}
 						{t("응답 생성 중 · 대화 기록에 저장되지 않습니다")}
 					{:else if entry.stopped}
-						{t("응답 중지됨 · 대화 기록에 저장되지 않습니다 · Esc 닫기")}
+						{t("응답 중지됨 · 대화 기록에 저장되지 않습니다")}
 					{:else}
-						{t("대화 기록에 저장되지 않습니다 · Esc 닫기")}
+						{t("대화 기록에 저장되지 않습니다")}
 					{/if}
 				</span>
+				{#if !entry.streaming}
+					<span class="btw-esc">· {t("Esc 닫기")}</span>
+				{/if}
 			</footer>
 		</aside>
 	</div>
@@ -147,7 +150,12 @@
 		position: absolute;
 		left: 0;
 		right: 0;
+		/* spans the chat area so the card can never grow past it (soft keyboard, tall queue) */
+		top: 8px;
 		bottom: 8px;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
 		z-index: var(--z-popover);
 		padding: 0 16px;
 		pointer-events: none;
@@ -164,7 +172,8 @@
 		box-shadow: var(--shadow-overlay);
 		display: flex;
 		flex-direction: column;
-		max-height: min(calc(var(--dvh) * 0.48), 420px);
+		min-height: 0;
+		max-height: min(calc(var(--dvh) * 0.48), 420px, 100%);
 		overflow: hidden;
 	}
 
@@ -233,12 +242,19 @@
 		color: var(--text-faint);
 	}
 
+	/* no Esc key to offer on touch screens */
+	@media (pointer: coarse) {
+		.btw-esc {
+			display: none;
+		}
+	}
+
 	@container (max-width: 480px) {
 		.btw-layer {
 			padding: 0 12px;
 		}
 		.btw-card {
-			max-height: min(calc(var(--dvh) * 0.56), 380px);
+			max-height: min(calc(var(--dvh) * 0.56), 380px, 100%);
 		}
 		.btw-head {
 			padding: 8px 12px;
