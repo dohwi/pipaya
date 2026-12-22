@@ -446,7 +446,8 @@
 			if (!cur) return;
 			app.sidebar.open = false;
 			const g = app.groupOf(cur);
-			if (g) void app.addToGroup(id, g.id).then(() => app.openSession(id));
+			const link = app.link;
+			if (g) void app.addToGroup(id, g.id).then(() => { if (app.link === link) void app.openSession(id); });
 			else void app.groupWith(id, cur);
 		},
 	};

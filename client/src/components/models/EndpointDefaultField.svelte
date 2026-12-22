@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { errorText } from "../../lib/api";
 	import { endpointModels, launchKey, resolveLaunch, type LaunchRef } from "../../lib/session-launch";
@@ -11,6 +12,8 @@
 	/** One connection's (or CLI account's) default for new chats: the same picker as the server's, model, strength and speed together. */
 	let { serverId, endpoint, models }: { serverId: string; endpoint: LaunchRef; models?: ModelInfo[] } = $props();
 	const link = $derived(app.links[serverId]);
+	/** The screen is rebuilt per server. A choice still queued when it closes must not follow the prop to the next one. */
+	const home = untrack(() => serverId);
 	// API settings fetch a fresh catalog, even when the server link still has its startup snapshot.
 	const catalog = $derived(models ?? link?.models ?? []);
 	// The CLI's own base entry reads as "the CLI picks", as in the account's model list.
@@ -20,7 +23,7 @@
 	const effective = $derived(link && resolveLaunch({ default: "server" }, link.launchChoices, catalog, link.serverDefault, endpoint, link.endpointDefaults));
 	let busy = $state(false);
 	async function save(c: DefaultModelSelection | null) {
-		const target = link;
+		const target = app.links[home];
 		if (!target || busy) return false;
 		busy = true;
 		try {

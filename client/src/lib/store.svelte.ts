@@ -517,8 +517,11 @@ class AppStore {
     const links = Object.values(this.links);
     let owner = links.find((l) => this.sessionAny(sid, l.id));
     if (!owner && links.length > 1) {
-      const found = await Promise.all(links.map(async (l) => (await l.findSession(sid)) === "found" ? l : null));
-      owner = found.find((l) => l !== null) ?? undefined;
+      // The first that has it: a server that does not answer must not hold the others up.
+      owner = await Promise.any(links.map(async (l) => {
+        if (await l.findSession(sid) !== "found") throw new Error("not here");
+        return l;
+      })).catch(() => undefined);
     }
     if (owner && owner.id !== this.serverId && this.links[owner.id] === owner) await this.openAnyOn(owner.id, sid);
     else await this.openAny(sid);

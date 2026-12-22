@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -143,17 +144,20 @@
 	/** The shown model's connection exists but has no usable key (its models are then missing from the list). */
 	const shownNoKey = $derived(Boolean(shownModel) && providerList.some((p) => p.id === shownModel!.provider && !p.configured));
 
+	/** The screen is rebuilt per server. A choice still queued when it closes must not follow the prop to the next one. */
+	const home = untrack(() => serverId);
 	/** Save a new default. The reasoning strength only travels with a model that has reasoning. */
 	async function saveDefault(next: DefaultModelSelection | null) {
-		const a = api();
-		if (!a) return false;
+		const s = app.servers.find((x) => x.id === home);
+		if (!s) return false;
+		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
 		busy = true;
 		try {
 			const r = await a.setDefaultModel(next);
 			if (cfg) cfg = { ...cfg, ...r };
 			// The open server's new chats follow the default at once (the same refresh a provider change does).
-			if (serverId === app.serverId) await app.refreshProviders();
-			else await link?.refreshCatalog();
+			if (home === app.serverId) await app.refreshProviders();
+			else await app.links[home]?.refreshCatalog();
 			return true;
 		} catch (e) {
 			app.toast(t("기본 모델을 바꾸지 못했습니다: {error}", { error: errorText(e) }), "error");

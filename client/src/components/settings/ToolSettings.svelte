@@ -38,13 +38,15 @@
 		return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
 	};
 
+	/** What the server last said it holds: shown again when a save fails. */
+	let held: typeof cfg = null;
 	let loadSeq = 0;
 	function load(id: string) {
 		const seq = ++loadSeq;
 		apiOf(id)
 			?.configuration()
 			// while a save is out, its own answer (or the read after it) is the newer one
-			.then((c) => { if (seq === loadSeq && !saving) cfg = { id, tools: c.tools }; })
+			.then((c) => { if (seq === loadSeq && !saving) cfg = held = { id, tools: c.tools }; })
 			.catch((e) => { if (seq === loadSeq) error = errorText(e); });
 	}
 	$effect(() => {
@@ -68,12 +70,16 @@
 			let tools: ToolsInfo | null = null;
 			try {
 				tools = await put(apiOf(id)!);
+				if (id === serverId) held = { id, tools };
 			} catch (e) {
 				if (id === serverId) fail(errorText(e));
 			}
 			if (--saving || id !== serverId) return;
 			if (tools) cfg = { id, tools };
-			else load(id);
+			else {
+				if (held?.id === id) cfg = held;
+				load(id);
+			}
 		});
 	}
 

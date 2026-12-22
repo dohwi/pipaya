@@ -568,7 +568,9 @@
 			e.preventDefault();
 			const start = editArea.selectionStart;
 			const end = editArea.selectionEnd;
-			editDraft = `${editDraft.slice(0, start)}\t${editDraft.slice(end)}`;
+			// The offsets count the textarea's text, where every line break is one character.
+			const shown = editArea.value;
+			editDraft = `${shown.slice(0, start)}\t${shown.slice(end)}`;
 			requestAnimationFrame(() => {
 				editArea?.setSelectionRange(start + 1, start + 1);
 			});

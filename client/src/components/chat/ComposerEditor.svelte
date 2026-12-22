@@ -33,6 +33,7 @@
 		onfocus,
 		onpaste,
 		oncompositionstart,
+		oncompositionupdate,
 		oncompositionend,
 	}: {
 		text: string;
@@ -48,6 +49,7 @@
 		onfocus?: () => void;
 		onpaste?: (e: ClipboardEvent) => void;
 		oncompositionstart?: () => void;
+		oncompositionupdate?: (e: CompositionEvent) => void;
 		oncompositionend?: (e: CompositionEvent) => void;
 	} = $props();
 
@@ -396,6 +398,7 @@
 	oncopy={handleCopy}
 	oncut={handleCut}
 	oncompositionstart={handleCompositionStart}
+	{oncompositionupdate}
 	oncompositionend={handleCompositionEnd}
 	enterkeyhint="enter"
 	autocapitalize="sentences"

@@ -83,7 +83,7 @@ export function createExtensionHostAdapter(): HostAdapter {
       applyBackground: (document) => app.applyBackgroundConfiguration(document),
       backup: () => app.backupConfiguration(),
       restore: (value) => app.restoreConfiguration(value),
-      confirm: (message) => app.extensionRequests.confirm(message),
+      confirm: (message, owner) => app.extensionRequests.confirm(message, owner),
     },
   };
 }

@@ -72,6 +72,9 @@ describe("saved drafts", () => {
 	});
 
 	test("oversized text is not saved", () => {
+		expect(saveDraft("moved", "same", null, "", "rev")).toBe(true);
+		expect(freshDraft("moved")?.revision).toBe("rev");
+		saveDraft("moved", "", null);
 		saveDraft("s1", "x".repeat(MAX_CHARS + 1), null);
 		resetDraftCache();
 		expect(loadDraft("s1")).toBeNull();

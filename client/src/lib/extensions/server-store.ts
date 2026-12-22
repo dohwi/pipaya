@@ -186,9 +186,10 @@ export class ServerExtensionStore {
 		const id = pkg.manifest.id;
 		const old = this.installed.find((e) => e.package.manifest.id === id);
 		if (old) {
-			const was = old.enabled;
+			const was = old.enabled, before = old.package;
 			old.package = pkg; old.enabled = false;
 			if (was && !opts?.keepState && !this.devicePaused(id)) this.choose(id, false);
+			if (was && !opts?.keepState) this.revokeRules(before);
 		} else {
 			if (this.installed.length + this.unreadable.length >= MAX_ENTRIES) throw new LocalizedError(t("확장은 최대 50개까지 설치할 수 있습니다"));
 			const remote = pkg.manifest.settingsScope !== "local" ? plain(this.remote[id]) : undefined;
@@ -213,7 +214,8 @@ export class ServerExtensionStore {
 	private revokeRules(pkg: ExtensionPackage) {
 		if (!pkg.manifest.permissions.includes("system-notifications")) return;
 		const api = this.o.api();
-		if (api) void notificationRules.revoke(api, pkg.manifest.id).catch(() => {});
+		// in a promise: storage that is full must not fail the switch itself
+		if (api) void Promise.resolve().then(() => notificationRules.revoke(api, pkg.manifest.id)).catch(() => {});
 	}
 
 	/** Remove the package; `keepSettings` false also deletes its settings on THIS server. */

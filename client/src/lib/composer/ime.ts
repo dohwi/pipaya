@@ -22,13 +22,27 @@ export class Ime {
 	 */
 	private awaitingInsert = false;
 
+	/** What the running composition holds now. */
+	private current = "";
+	/** A Japanese / Chinese conversion was just confirmed: WebKit reports the Enter that did it only afterwards. */
+	private converted = false;
+
 	start() {
 		this.composing = true;
+		this.current = "";
+		this.converted = false;
 		this.awaitingInsert = false;
+	}
+
+	update(data: string | null | undefined) {
+		this.current = data ?? "";
 	}
 
 	/** Enter arrived mid-composition (without Shift): act on it after the composition ends. */
 	deferEnter(combo: string) {
+		const used = this.converted && !this.composing;
+		this.converted = false;
+		if (used) return;
 		this.pending = combo;
 	}
 
@@ -44,16 +58,19 @@ export class Ime {
 
 	/** Take the deferred combo now, if any: the release turn found nothing inserted to wait for. */
 	release(): string | null {
+		// A conversion still running: its end decides, not this timer.
+		if (this.composing && this.current && !hangulCommit(this.current)) return null;
 		return this.releaseNow();
 	}
 
 	/**
 	 * The composition ended with `data`. Returns the combo to act on now (nothing was committed), or null when a
-	 * conversion was confirmed (the Enter is used up) or when a Hangul syllable is still to be inserted: the caller then releases it from the `input` event, or after a
-	 * short delay when no such event comes.
+	 * conversion was confirmed (the Enter is used up) or when a Hangul syllable is still to be inserted: the caller then
+	 * releases it from the `input` event, or after a short delay when no such event comes.
 	 */
 	end(data: string | null | undefined): string | null {
 		this.composing = false;
+		this.converted = this.pending === null && !!data && !hangulCommit(data);
 		if (this.pending === null) return null;
 		if (hangulCommit(data)) {
 			this.awaitingInsert = true;

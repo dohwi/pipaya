@@ -204,7 +204,7 @@
 	const signature = () => JSON.stringify([text, reply?.text, reply?.who]);
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
-	function saveNow() {
+	function saveNow(movedRevision?: string) {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
 		if (draftKey === undefined || isDraftForgotten(storageKey)) return false;
@@ -212,7 +212,7 @@
 		const sig = attachLoading ? attachSaved : attachmentsSignature(attached.images, attached.files);
 		if (current === lastSaved && sig === attachSaved) return true;
 		const changeFiles = sig !== attachSaved;
-		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig)) return false;
+		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig, movedRevision)) return false;
 		lastSaved = current;
 		attachSaved = sig;
 		revision = loadDraft(storageKey)?.revision;
@@ -224,7 +224,7 @@
 		void text;
 		void reply;
 		clearTimeout(saveTimer);
-		saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+		saveTimer = setTimeout(() => saveNow(), SAVE_DELAY_MS);
 		return () => clearTimeout(saveTimer);
 	});
 	$effect(() => {
@@ -238,17 +238,18 @@
 			if (!await files || !unchanged()) return false;
 			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
 		});
-		window.addEventListener("pagehide", saveNow);
+		const leaving = () => void saveNow();
+		window.addEventListener("pagehide", leaving);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
 			unregister();
-			window.removeEventListener("pagehide", saveNow);
+			window.removeEventListener("pagehide", leaving);
 			document.removeEventListener("visibilitychange", hidden);
 		};
 	});
 	$effect(() => {
 		const sig = attachmentsSignature(attached.images, attached.files);
-		if (!attachLoading && sig !== attachSaved) untrack(saveNow);
+		if (!attachLoading && sig !== attachSaved) untrack(() => saveNow());
 	});
 	function reportLive() {
 		if (!draftKey) return;
@@ -690,10 +691,16 @@
 			setText(`${commandText(cmd)} `);
 			return;
 		}
-		const typed = text, scope = draftScope;
+		const typed = text, key = storageKey;
 		// A command that failed gives its argument back, unless something else is in the input by now.
 		const giveBack = () => {
-			if (!arg.trim() || scope !== draftScope || text || ime.composing) return;
+			if (!arg.trim()) return;
+			if (draftKey === undefined || storageKey !== key) {
+				// Another chat is open here by now: it waits in the draft of the one it was typed in.
+				if (!isDraftForgotten(key) && !freshDraft(key)) saveDraft(key, typed, null);
+				return;
+			}
+			if (text || ime.composing) return;
 			text = typed;
 			caret = typed.length;
 		};
@@ -833,12 +840,16 @@
 		caret = text.length;
 		reply = kept.reply;
 		attached.load(kept.attachments, kept.files);
-		const saved = saveNow();
-		// The same request id: the server may have taken the message although its answer was lost.
+		// The same request id, also after a reload (it is made from the revision): the server may have taken the message
+		// although its answer was lost.
+		const saved = saveNow(kept.revision === out.revision ? kept.revision : undefined);
 		retryKey = { sig: requestSig({ ...out, storage: storageKey, revision: saved ? revision : undefined }), id: requestId };
-		if (!consumeDraft(out.storage, kept.revision)) return;
 		deleteMemoryDraft(out.storage); // its previews are shown here now
-		if (kept.attachments.length || kept.files.length) void saveAttachments(out.storage, [], []);
+		// The old copy goes only once this one is stored, files included.
+		if (saved) void fileWrite.then((ok) => {
+			if (!ok || !consumeDraft(out.storage, kept.revision)) return;
+			if (kept.attachments.length || kept.files.length) void saveAttachments(out.storage, [], []);
+		});
 	}
 
 	/** Put `next` in the input and leave the caret at its end. */
@@ -1543,6 +1554,7 @@
 			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onpaste={onPaste}
 			oncompositionstart={() => ime.start()}
+			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
 </div>

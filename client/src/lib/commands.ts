@@ -379,10 +379,11 @@ const DEFINITIONS: SlashCommand[] = [
 			const api = app.api;
 			if (!id || !serverId || !api) return;
 			const arg = a.trim();
+			const newGoal = !!arg && !["edit", "pause", "resume", "clear"].includes(arg);
 			const seen = app.goals.of(serverId, id);
 			try {
 				const g = await readGoal(api, id);
-				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return;
+				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return newGoal ? false : undefined;
 				// A newer server event may have populated the book while this request was pending.
 				const now = app.goals.of(serverId, id);
 				if (!sameGoal(now, seen) && !sameGoal(now, g)) { app.openGoal(id); return false; }

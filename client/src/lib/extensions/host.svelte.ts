@@ -93,7 +93,7 @@ export interface HostAdapter {
     applyBackground?(document: ConfigurationDocument): void;
     backup(): unknown;
     restore(value: unknown): void;
-    confirm(message: string): Promise<boolean>;
+    confirm(message: string, owner?: string): Promise<boolean>;
   };
 }
 export interface InstalledExtension {
@@ -1278,7 +1278,7 @@ export class ExtensionHost {
       authorize: () => { if (approvedKey !== approvalKey()) throw new LocalizedError(t("설정이 변경되어 다시 승인이 필요합니다")); localStorage.setItem(this.grantStorageKey(id), approvedKey); },
       confirm: async message => {
         approvedKey = approvalKey();
-        const approved = await adapter.confirm(`[${manifestName(this.find(id).package.manifest)}]\n${message}`);
+        const approved = await adapter.confirm(`[${manifestName(this.find(id).package.manifest)}]\n${message}`, id);
         if (this.configurations.get(id) !== client || !this.find(id).enabled) return false;
         return approved;
       },

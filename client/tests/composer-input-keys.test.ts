@@ -99,6 +99,25 @@ describe("Ime", () => {
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});
+	test("a conversion Enter reported after compositionend, or before it by the timer, never sends", () => {
+		const ime = new Ime();
+		ime.start();
+		ime.update("日本");
+		ime.end("日本");
+		ime.deferEnter("Enter"); // WebKit: the keydown comes last
+		expect(ime.waiting).toBe(false);
+		ime.start();
+		ime.update("日本");
+		ime.deferEnter("Enter");
+		expect(ime.release()).toBeNull(); // the timer came before compositionend
+		expect(ime.end("日本")).toBeNull();
+		expect(ime.waiting).toBe(false);
+		ime.start();
+		ime.update("한");
+		ime.end("한");
+		ime.deferEnter("Enter"); // Hangul in the same order still sends
+		expect(ime.release()).toBe("Enter");
+	});
 	test("no deferred Enter, or nothing committed, acts on nothing", () => {
 		const ime = new Ime();
 		ime.start();
