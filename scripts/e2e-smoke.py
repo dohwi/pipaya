@@ -1265,8 +1265,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             prefs.get_by_role("button", name="취소").click()
             expect(prefs).to_have_count(0)
             page.locator('[data-part="header.title"]').click(button="right")
-            expect(page.get_by_role("menuitem", name="이 설정으로 새 대화")).to_be_visible()
-            page.keyboard.press("Escape")
+            # Right-click does not move keyboard focus out of the restored draft.
+            action = page.get_by_role("menuitem", name="이 설정으로 새 대화")
+            expect(action).to_be_visible()
+            action.press("Escape")
             expect(page.get_by_role("menu")).to_have_count(0)
             page.locator(f'[data-tab="{original}"]').click()
 
