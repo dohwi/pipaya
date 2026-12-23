@@ -97,7 +97,7 @@
 	const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 	const isFav = (m: ModelInfo) => favs.includes(key(m.provider, m.id));
 	// one list everywhere: a CLI model every account offers is one row (the account is an option below); settings also
-	// list what cannot be chosen now (disabled) and an account's own "the CLI picks" entry where it is the only way to it
+	// list what cannot be chosen now (disabled). An account's own "the CLI picks" entry is never listed
 	const options = $derived(chatModelOptions(models, providerName, { all: !concreteOnly, includeUnavailable: true }));
 	const labels = $derived(new Map(options.map(o => [key(o.model.provider, o.model.id), o])));
 	const rowName = (m: ModelInfo) => labels.get(key(m.provider, m.id))?.name ?? m.name;
