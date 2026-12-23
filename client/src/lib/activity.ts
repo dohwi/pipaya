@@ -84,7 +84,7 @@ export function activitySummary(states: Iterable<Activity>) {
 		counts[state]++;
 		if (state !== "idle") active++;
 	}
-	const visible = URGENCY.filter(s => s !== "idle" && counts[s]);
+	const visible = URGENCY.filter(s => counts[s]);
 	const state = visible[0] ?? "idle";
 	const label = visible.map(s => `${ACTIVITY_LABEL[s]} ${counts[s]}`).join(" · ");
 	return { state, count: counts[state], active, counts, label };
