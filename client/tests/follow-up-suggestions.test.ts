@@ -137,6 +137,18 @@ describe("ChatState follow-up suggestions", () => {
 		expect(chat.suggestions).toEqual([]);
 	});
 
+	test("shows restored suggestions again after an early stop recalls the prompt", async () => {
+		const chat = makeChat({ status: () => ({ ...baseStatus, followUpSuggestions: ["Next step"] }) });
+		await chat.load();
+		chat.addOptimisticUser("never mind", []);
+		chat.apply({ id: 1, sessionId: "session", type: "run_started", ts: 10, data: { mode: "prompt", origin: "user" } });
+		chat.apply({ id: 2, sessionId: "session", type: "message_end", ts: 11, data: { seq: 2, message: { role: "user", content: "never mind", timestamp: 11 } } });
+		expect(chat.suggestions).toEqual([]);
+		chat.apply({ id: 3, sessionId: "session", type: "run_finished", ts: 12, data: { status: "aborted", error: null, durationMs: 1, origin: "user", cause: "user", usage: {}, recalledPrompt: { text: "never mind", fromSeq: 2 } } });
+		chat.apply({ id: 0, sessionId: "session", type: "follow_up_suggestions", ts: 13, data: { afterSeq: 1, suggestions: ["Next step"] } });
+		expect(chat.suggestions).toEqual(["Next step"]);
+	});
+
 	test("a slow catchUp snapshot does not overwrite fresher live follow_up_suggestions", async () => {
 		let release!: (s: Record<string, unknown>) => void;
 		let slow = false;

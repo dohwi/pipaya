@@ -2379,7 +2379,7 @@ export class SessionManager {
 		}
 
 		if (live.running) throw conflict('session is busy; send with mode "steer" or "follow_up"');
-		this.suggester.clear(id);
+		this.suggester.park(id);
 		const first = this.store.nextSeq(id) === 0;
 		const shortTitle = autoTitle(inputTitle ?? input.text);
 		if (!fresh.titlePinned && fresh.title === "New session" && first && origin !== "goal") this.update(id, { title: shortTitle }, { automatic: true });
@@ -2661,7 +2661,7 @@ export class SessionManager {
 
 	private abortChat(id: string): boolean {
 		this.get(id);
-		this.suggester.clear(id, { notify: true });
+		// Suggestions are left alone: a run or compaction already hid them, and a repeated stop must not drop restored ones.
 		const stopped = this.stopPreparingAcpSends(id);
 		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
@@ -2906,7 +2906,7 @@ export class SessionManager {
 	 * from the event alone.
 	 */
 	private run(id: string, live: Live, mode: string, origin: RunOrigin, start: () => Promise<void>, pendingPrompt?: AgentMessage, droppedSeq?: number, recallCandidate?: RecallCandidate): void {
-		this.suggester.clear(id);
+		this.suggester.park(id);
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
 		live.running = true;
@@ -3060,6 +3060,8 @@ export class SessionManager {
 					...(keepQueue ? { queuePreserved: true } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
+				// After run_finished: clients ignore suggestions while running or before they roll the prompt back.
+				if (recalledPrompt) this.suggester.restore(id, this.store.nextSeq(id) - 1);
 				if (this.closing || (live.acp && (live.retireAcp || record.closed || moved || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;

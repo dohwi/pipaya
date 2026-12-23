@@ -15,6 +15,7 @@ type StreamMode = "silent-hang" | "thinking-hang" | "text-hang" | "tool-hang" | 
 
 function startControlledUpstream() {
 	let mode: StreamMode = "ok";
+	let reply = "Done.";
 	let onRequestStarted: (() => void) | null = null;
 	const server = Bun.serve({
 		port: 0,
@@ -76,7 +77,7 @@ function startControlledUpstream() {
 						onRequestStarted = null;
 						return;
 					}
-					controller.enqueue(frame({ role: "assistant", content: "Done." }));
+					controller.enqueue(frame({ role: "assistant", content: reply }));
 					controller.enqueue(frame({}, "stop"));
 					controller.enqueue(enc.encode("data: [DONE]\n\n"));
 					controller.close();
@@ -89,6 +90,9 @@ function startControlledUpstream() {
 		baseUrl: `http://127.0.0.1:${server.port}/v1`,
 		setMode(m: StreamMode) {
 			mode = m;
+		},
+		setReply(text: string) {
+			reply = text;
 		},
 		waitForRequest(): Promise<void> {
 			return new Promise((resolve) => {
@@ -259,6 +263,47 @@ describe("abort prompt recall", () => {
 		expect(msgs.map((m: any) => [m.seq, m.role])).toEqual([[0, "user"], [1, "assistant"]]);
 		const fin = lastRunFinished(app, id);
 		expect(fin.recalledPrompt).toEqual({ text: "turn 2 thinking only", fromSeq: 2 });
+	});
+
+	for (const mode of ["silent-hang", "text-hang"] as const) test(`follow-up suggestions after a stop (${mode})`, async () => {
+		const { app, api, upstream } = await setup();
+		await api("PUT", "/system-model", {
+			model: { provider: "ctrl", model: "ctrl-model" },
+			tasks: { sessionTitle: false, sessionPurpose: false, sessionName: false, groupName: false, followUpSuggestions: true },
+		});
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const suggestions = async () => (await api("GET", `/sessions/${id}`)).json.status.followUpSuggestions;
+		const seen: { type: string; data: any }[] = [];
+		cleanups.push(app.bus.subscribe((e) => {
+			if (e.type === "run_finished" || e.type === "follow_up_suggestions") seen.push({ type: e.type, data: e.data });
+		}, id));
+
+		upstream.setReply('{"suggestions": ["Run tests", "Add docs"]}');
+		await api("POST", `/sessions/${id}/messages`, { text: "turn 1" });
+		for (let i = 0; i < 200 && !(await suggestions()); i++) await Bun.sleep(15);
+		expect(await suggestions()).toEqual(["Run tests", "Add docs"]);
+
+		// Twice: restored suggestions survive another send and stop.
+		for (let round = 0; round < (mode === "silent-hang" ? 2 : 1); round++) {
+			seen.length = 0;
+			upstream.setMode(mode);
+			const started = upstream.waitForRequest();
+			await api("POST", `/sessions/${id}/messages`, { text: "turn 2" });
+			await started;
+			await Bun.sleep(40);
+			expect(await suggestions()).toBeUndefined();
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(api, id);
+			if (mode === "text-hang") {
+				// The prompt and its partial reply stay, so the old suggestions no longer fit.
+				expect(await suggestions()).toBeUndefined();
+				continue;
+			}
+			expect(seen.map((e) => e.type)).toEqual(["run_finished", "follow_up_suggestions"]);
+			expect(seen[1]!.data).toEqual({ afterSeq: 1, suggestions: ["Run tests", "Add docs"] });
+			await api("POST", `/sessions/${id}/abort`); // a second Esc on the idle chat
+			expect(await suggestions()).toEqual(["Run tests", "Add docs"]);
+		}
 	});
 
 	test("does NOT recall prompt when assistant has already streamed visible text", async () => {
