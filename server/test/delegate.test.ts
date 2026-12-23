@@ -8,7 +8,7 @@ import { openDb } from "../src/db.ts";
 import { DEFAULT_DELEGATE_POLICY } from "../src/configuration.ts";
 import { buildTools, DELEGATE_BATCH, modelList } from "../src/tools.ts";
 import { readFileSync } from "node:fs";
-import { chooseModel, DEFAULT_SUBAGENT_TURNS, DelegateLimits, freeRole, subagentUsage, listSubagents, loadSubagents, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
+import { chooseModel, DEFAULT_SUBAGENT_TURNS, DelegateLimits, freeRole, subagentUsage, listSubagents, loadSubagents, MAX_SUBAGENT_MINUTES, MAX_SUBAGENT_TURNS, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 const def = (dir: string, name: string, front: string, body = "Be brief.") => {
@@ -27,7 +27,7 @@ describe("loadSubagents", () => {
 			const defs = loadSubagents(cwd, home);
 			expect([...defs.keys()].sort()).toEqual(["explore", "runner"]);
 			const e = defs.get("explore")!;
-			expect(e).toMatchObject({ scope: "project", description: "project explore", prompt: "Be brief.", maxTurns: 30 });
+			expect(e).toMatchObject({ scope: "project", description: "project explore", prompt: "Be brief.", maxTurns: MAX_SUBAGENT_TURNS });
 			expect(e.model).toBeUndefined();
 			const g = loadSubagents(join(root, "none"), home).get("explore")!;
 			expect(g).toMatchObject({ scope: "global", model: "p/m", thinking: "medium", maxTurns: 7, tools: ["read", "grep"] }); // delegate, peer_* and ask_user are never handed down
@@ -41,7 +41,7 @@ describe("loadSubagents", () => {
 });
 
 describe("subagent editing", () => {
-	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 99, prompt: "Be brief." };
+	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 999, prompt: "Be brief." };
 	test.skipIf(process.platform === "win32")("legacy role links within a scope stay readable but are not edited or removed", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-role-links-"));
 		try {
@@ -95,7 +95,7 @@ describe("subagent editing", () => {
 			const home = join(root, "home"), cwd = join(root, "proj");
 			const made = saveSubagent("global", cwd, home, "explore", input, true);
 			// forbidden tools and absurd turn counts are cleaned, the YAML survives a colon and a hash
-			expect(made).toMatchObject({ description: "finds: things # now", model: "p/m", thinking: "medium", tools: ["read", "grep"], maxTurns: 30, prompt: "Be brief." });
+			expect(made).toMatchObject({ description: "finds: things # now", model: "p/m", thinking: "medium", tools: ["read", "grep"], maxTurns: MAX_SUBAGENT_TURNS, prompt: "Be brief." });
 			expect(() => saveSubagent("global", cwd, home, "explore", input, true)).toThrow(/already exists/);
 			expect(() => saveSubagent("global", cwd, home, "nope", input, false)).toThrow(/not found/);
 			expect(() => saveSubagent("global", cwd, home, "../evil", input, true)).toThrow(/role names/);
@@ -330,6 +330,11 @@ describe("delegate tool", () => {
 		expect((await put({ policy: "allowlist", models: [] })).status).toBe(400);
 		expect((await put({ policy: "allowlist", models: ["echo/nope"] })).status).toBe(400);
 		expect((await put({ maxTurns: 0 })).status).toBe(400);
+		expect((await put({ maxMinutes: 0 })).status).toBe(400);
+		expect((await put({ maxMinutes: MAX_SUBAGENT_MINUTES + 1 })).status).toBe(400);
+		expect((await put({ maxMinutes: 90 })).json.delegate.maxMinutes).toBe(90);
+		expect((await put({})).json.delegate.maxMinutes).toBe(90); // an older client does not know the field: it stays
+		expect((await put({ maxMinutes: DEFAULT_DELEGATE_POLICY.maxMinutes })).status).toBe(200);
 		expect((await put({ policy: "allowlist", models: [m] })).json.delegate.models).toEqual([m]);
 		expect(await call(id, { role: "explore", task: "b", model: m })).toContain("Echo: b");
 		expect(await call(id, { role: "explore", task: "c", model: "echo/other" })).toContain("not allowed for subagents");

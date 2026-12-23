@@ -14,12 +14,16 @@ import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 /** Subagents running at the same time for one session. */
 export const MAX_CONCURRENT_SUBAGENTS = 6;
 /** `delegate` calls in one run of the parent (the counter is reset when a new run starts). */
-export const MAX_DELEGATES_PER_RUN = 12;
+export const MAX_DELEGATES_PER_RUN = 50;
 /** Model calls a subagent may use when its definition says nothing, and the most a definition may ask for. */
-export const DEFAULT_SUBAGENT_TURNS = 12;
-export const MAX_SUBAGENT_TURNS = 30;
-/** `delegate` is for short, one-off work; longer jobs have their own session via `peer`. */
-export const SUBAGENT_TIMEOUT_MS = 5 * 60_000;
+export const DEFAULT_SUBAGENT_TURNS = 30;
+export const MAX_SUBAGENT_TURNS = 200;
+/** The user's ceiling on those model calls until they pick another one in the settings. */
+export const DEFAULT_TURN_CEILING = 100;
+/** Minutes one subagent may take: the default, and the most the settings allow. A strong model thinking hard needs far more than five. */
+export const DEFAULT_SUBAGENT_MINUTES = 30;
+export const MAX_SUBAGENT_MINUTES = 240;
+export const SUBAGENT_TIMEOUT_MS = DEFAULT_SUBAGENT_MINUTES * 60_000;
 export const SUBAGENT_ABORT_GRACE_MS = 3_000;
 
 /** Maximum characters returned from a single subagent final report. */

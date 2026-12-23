@@ -32,7 +32,7 @@ const Default = Type.Object({ model: Type.Union([DefaultSelection, Type.Null()])
 const System = Type.Partial(Type.Omit(SystemModelBody, ["prompts"]), strict);
 const Compact = Type.Partial(Type.Omit(CompactionSettingsBody, ["prompt"]), strict);
 // Which models and roles agents may pick stays with the user; the counts are plain limits.
-const DelegateLimits = Type.Partial(Type.Pick(DelegatePolicy, ["maxConcurrent", "maxCalls", "maxTurns"]), strict);
+const DelegateLimits = Type.Partial(Type.Pick(DelegatePolicy, ["maxConcurrent", "maxCalls", "maxTurns", "maxMinutes"]), strict);
 const Switch = Type.Object({ name: Type.String({ minLength: 1, maxLength: 100 }), enabled: Type.Boolean() }, strict);
 const RetentionPatch = Type.Partial(RetentionSettingsSchema, strict);
 const Notify = Type.Object({ escalateMinutes: Type.Optional(Type.Integer()), quietPeers: Type.Optional(Type.Boolean()) }, strict);
@@ -120,7 +120,7 @@ export function settingsOps({ configuration: config, acpProfiles, systemModel, a
 					config.setDelegatePolicy({ ...config.delegatePolicy(), ...parse(DelegateLimits, values) });
 					changed("tools", config.toolsInfo());
 				}
-				return { ...config.delegatePolicy(), set: "{maxConcurrent?, maxCalls?, maxTurns?}" };
+				return { ...config.delegatePolicy(), set: "{maxConcurrent?, maxCalls?, maxTurns?, maxMinutes?}" };
 			}
 			case "subagents": {
 				const list = () => listSubagents(config.defaultWorkdir(), home, config.disabledSubagents()).filter((r) => r.scope === "global");

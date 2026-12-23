@@ -1,6 +1,7 @@
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forceKillProcess } from "../bg-bash.ts";
+import { MAX_SUBAGENT_MINUTES } from "../subagents.ts";
 import { AGY_TOKEN_FILE } from "./account.ts";
 import { AGY_NO_SELF_UPDATE } from "./tools.ts";
 import type { AcpProfiles } from "./profiles.ts";
@@ -116,8 +117,8 @@ const OUTPUT_CAP = 1024 * 1024;
 const START_MS = 30_000;
 /** A step that sends nothing for this long is stopped (agy streams progress while it thinks). */
 const STEP_IDLE_MS = 90_000;
-/** A run older than this is a crash's leftover: no subagent call lives that long (the delegate cap is minutes). */
-const STALE_MS = 3_600_000;
+/** A run older than this is a crash's leftover: an hour past the longest a subagent may be allowed to run. */
+const STALE_MS = (MAX_SUBAGENT_MINUTES + 60) * 60_000;
 /** Proxy settings the CLI needs to reach its service, in both spellings. */
 const PROXY_ENV = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "no_proxy", "all_proxy"];
 
@@ -127,7 +128,7 @@ export class AgyNativeToolError extends AgyDelegateError {}
 const fail = (m: string): never => { throw new AgyDelegateError(m); };
 
 /**
- * The leftovers of runs a crashed server never cleaned up: our own folders under our own root, older than an hour.
+ * The leftovers of runs a crashed server never cleaned up: our own folders under our own root, older than `STALE_MS`.
  * Links are never followed, and nothing else in the root is touched.
  */
 export async function reapAgyDelegateDirs(root: string, now = Date.now()): Promise<void> {

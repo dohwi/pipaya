@@ -504,13 +504,13 @@ describe("5. Goals: origin preservation and consecutive limit abort guard", () =
 });
 
 describe("6. Subagent fixes", () => {
-	test("FORBIDDEN excludes goal, workdir, generate_image; DelegatePolicy preserves stored maxTurns 31..50", () => {
+	test("FORBIDDEN excludes goal, workdir, generate_image; DelegatePolicy accepts stored settings and bounds the limits", () => {
 		expect(subagentTools(["read", "bash", "goal", "workdir", "generate_image", "delegate", "peer", "schedule"])).toEqual(["read", "bash"]);
-		expect((DelegatePolicy.properties.maxTurns as { maximum?: number }).maximum).toBe(50);
-		expect(DEFAULT_DELEGATE_POLICY.maxTurns).toBe(MAX_SUBAGENT_TURNS);
+		expect((DelegatePolicy.properties.maxTurns as { maximum?: number }).maximum).toBe(MAX_SUBAGENT_TURNS);
+		expect(Value.Check(DelegatePolicy, DEFAULT_DELEGATE_POLICY)).toBe(true);
 		expect(Value.Check(DelegatePolicy, { ...DEFAULT_DELEGATE_POLICY, maxTurns: 50 })).toBe(true);
-		expect(Value.Check(DelegatePolicy, { ...DEFAULT_DELEGATE_POLICY, maxTurns: 35 })).toBe(true);
-		expect(Value.Check(DelegatePolicy, { ...DEFAULT_DELEGATE_POLICY, maxTurns: 51 })).toBe(false);
+		expect(Value.Check(DelegatePolicy, { ...DEFAULT_DELEGATE_POLICY, maxTurns: 35, maxMinutes: undefined })).toBe(true); // saved before maxMinutes existed
+		expect(Value.Check(DelegatePolicy, { ...DEFAULT_DELEGATE_POLICY, maxTurns: MAX_SUBAGENT_TURNS + 1 })).toBe(false);
 	});
 
 	test("repeatedReadSignature detects repeated bash calls and multi-tool batches", () => {
