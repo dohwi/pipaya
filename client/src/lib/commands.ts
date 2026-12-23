@@ -157,7 +157,7 @@ function openWorkList(activeOnly: boolean) {
 		empty: msg("열린 대화가 없습니다"),
 		get items() {
 			return [...app.workChats].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
-				.map(({ server, session }) => chatPaletteItem(server, session));
+				.map(({ server, session }) => openChatItem(server, session));
 		},
 		onpick: (item) => {
 			const target = app.workChats.find(({ server, session }) => `${server}:${session.id}` === item.id);
@@ -166,6 +166,19 @@ function openWorkList(activeOnly: boolean) {
 			void app.openAnyOn(target.server, target.session.id, false);
 		},
 	};
+}
+
+/** An open chat's row: the agent's logo and `@name` lead it (so the line under the title leaves the name out). */
+function openChatItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
+	const item = chatPaletteItem(server, s, when);
+	const handle = s.name ? `@${s.name}` : undefined;
+	// defined on the item itself: spreading it would freeze its live status getters
+	item.chat = { server, id: s.id, handle };
+	if (handle) {
+		item.sub = item.sub?.split(" · ").slice(1).join(" · ");
+		item.keywords = `${handle} ${item.keywords ?? ""}`;
+	}
+	return item;
 }
 
 /** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
@@ -179,7 +192,7 @@ export function showRecentChats() {
 		closeShortcut: "recentChats",
 		title: t("최근 사용 대화"),
 		empty: msg("최근에 본 다른 대화가 없습니다"),
-		items: [...targets.values()].map(({ server, session, at }) => chatPaletteItem(server, session, at)),
+		items: [...targets.values()].map(({ server, session, at }) => openChatItem(server, session, at)),
 		onpick: (item) => {
 			const target = targets.get(item.id);
 			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);

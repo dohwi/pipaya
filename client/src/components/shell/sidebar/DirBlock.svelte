@@ -308,6 +308,12 @@
 	.dicon {
 		position: relative;
 	}
+	/* a project mark (picture or letter tile) is 16px, not the 14px of a line icon: the host takes its size, so the pin and its
+	   cutout land on the same corner, and gives the 2px back so the name keeps its column */
+	.dicon:has(> :global(:is(.pmark, .tile))) {
+		width: 16px;
+		margin-right: -2px;
+	}
 	.dir.over {
 		outline: 1px solid var(--accent); /* the row has no border: a drop target is outlined inside its box */
 		outline-offset: -1px;

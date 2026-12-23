@@ -841,6 +841,7 @@
 			{/if}
 		</div>
 	</div>
+	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 	<div class="inbox">
 		<button class="navbtn wide" onclick={showInbox} title={app.workSummary.label || t("모든 서버의 열린 대화를 작업 상태별로 봅니다")}>
 			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
@@ -855,7 +856,6 @@
 		</button>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
-	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 
 	<div class="listwrap vfade">
 	<nav class="list" bind:this={listEl} use:verticalFade use:treeKeys use:slidingIndicator={{ selector: SLIDE_ROW, radius: "var(--radius-sm)" }} onscroll={onListScroll}>
