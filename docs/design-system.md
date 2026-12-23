@@ -96,6 +96,8 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 - **Focus is an outline, never a halo.** `:focus-visible { outline: 2px solid var(--accent) }`; `outline-offset: 2px` on buttons and switches,
   `-1px` on a bordered input, select, textarea or row (the ring sits on the border: no double border, never clipped by a scrolling parent).
   `input/textarea/select` no longer reset `outline`. No `0 0 0 3px var(--accent-soft)`.
+  Exception: the composer box draws no ring. The caret and a 1px `--text-faint` border show focus; while working it keeps the
+  `.glow-working` border, so the thinking colour stays readable as you type. Buttons inside it keep their own rings.
 - **A jump target flashes.** Opening settings at a setting (search hit, "내 설정에서 열기", a problem's link) adds `.flash`:
   a whole card, list item or connection gets a 2px `--accent` outline that fades; a single row inside a card (`.row`, `.ff`,
   `.zoom`) in a `.set-group` gets an `--accent-soft` band across the card's full inner width (square, 6px past the row's

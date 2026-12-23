@@ -1757,10 +1757,10 @@
 	@media (max-height: 480px) {
 		.centered .field-wrap :global(.editor) { min-height: 40px; }
 	}
-	.box:focus-within {
-		border-color: var(--accent);
-		outline: 2px solid var(--accent);
-		outline-offset: -1px;
+	/* Focus: the caret shows it, plus a slightly stronger hairline. No accent ring: it hid the thinking colour, so a
+	   working box keeps its .glow-working border whether focused or not. */
+	.box:focus-within:not(.glow-working) {
+		border-color: var(--text-faint);
 	}
 	.box.disabled {
 		background: var(--disabled-bg);
