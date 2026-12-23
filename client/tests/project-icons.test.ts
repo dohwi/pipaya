@@ -1,0 +1,43 @@
+import { expect, test } from "bun:test";
+import { letterMark, markOf, pickIcon, tileOf } from "../src/lib/project-icons.svelte";
+
+test("picks a plain favicon over variants, tiny sizes and unrelated files", () => {
+	expect(pickIcon(["client/public/brand/canary/favicon-64.png", "client/public/brand/stable/favicon-16.png", "client/public/brand/stable/favicon-64.png"])).toBe("client/public/brand/stable/favicon-64.png");
+	expect(pickIcon(["public/projects/x/icon.png", "public/favicon.ico", "public/favicon.svg"])).toBe("public/favicon.svg");
+	expect(pickIcon(["src/icons.ts", "src/IconButton.svelte", "docs/logo-guide.md"])).toBeNull();
+});
+
+test("letter tile: the name's first letter, the same hue for the same name", () => {
+	expect(letterMark("pipaya/app").letter).toBe("P");
+	expect(letterMark("홈서버").letter).toBe("홈");
+	expect(letterMark("...").letter).toBe("·");
+	expect(letterMark("notes")).toEqual(letterMark("notes"));
+});
+
+test("a folder keeps its mark when its repository becomes a project", () => {
+	const none = () => undefined;
+	const alone = markOf("/w/shop", "/w/shop", "/h", none);
+	expect(alone).toEqual({ id: "/w/shop", name: "shop", seed: "shop" });
+	expect(markOf("/w/shop-fix", "/w/shop", "/h", none)).toEqual(alone); // a worktree listed alone
+	expect(markOf("/w/shop", "/w/shop", "/h", () => "가게").name).toBe("가게");
+	expect(markOf("/w/notes", undefined, "/h", none)).toEqual({ id: "/w/notes", name: "notes", seed: "notes" });
+});
+
+test("a renamed folder: its own name wins, the hue stays", () => {
+	const names: Record<string, string> = { "/w/shop-fix": "장바구니", "/w/shop": "가게" };
+	const face = markOf("/w/shop-fix", "/w/shop", "/h", (p) => names[p]);
+	expect(face.name).toBe("장바구니");
+	expect(letterMark(face.name, face.seed)).toEqual({ letter: "장", hue: letterMark("shop").hue });
+	expect(markOf("/w/shop", "/w/shop", "/h", (p) => names[p]).name).toBe("가게");
+	expect(letterMark("홈서버".normalize("NFD")).letter).toBe("홈");
+});
+
+test("a chosen letter or colour replaces only that part of the tile", () => {
+	const auto = letterMark("shop");
+	expect(tileOf("shop", "shop")).toEqual({ text: "S", hue: auto.hue, chroma: 0.1, plain: false });
+	expect(tileOf("shop", "shop", { color: "red" })).toMatchObject({ text: "S", hue: 22 });
+	expect(tileOf("shop", "shop", { text: "가" })).toMatchObject({ text: "가", hue: auto.hue, plain: false });
+	expect(tileOf("shop", "shop", { text: "🛒" }).plain).toBe(true);
+	expect(tileOf("shop", "shop", { text: "🛒", color: "blue" }).plain).toBe(false);
+	expect(tileOf("shop", "shop", { text: "1" }).plain).toBe(false);
+});

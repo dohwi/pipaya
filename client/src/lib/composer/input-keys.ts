@@ -55,7 +55,7 @@ export function edgeNavKey(
 }
 
 /** What an Enter press (already known not to be mid-composition and not on a touch device) does. */
-export type EnterPlan = "queue" | "newline" | "command" | "steer" | "send";
+export type EnterPlan = "schedule" | "queue" | "newline" | "command" | "steer" | "send";
 
 /**
  * Decide what an Enter press in the composer should do given the user's send-key and mid-run preferences:
@@ -69,6 +69,8 @@ export function enterPlan(s: {
 	running: boolean;
 	combo: string;
 	queueCombo: string | undefined;
+	/** The "schedule this message" shortcut: works idle and mid-run, in both send-key modes. */
+	scheduleCombo?: string;
 	shift: boolean;
 	isCommand: boolean;
 	sendKey?: SendKeyMode;
@@ -79,6 +81,7 @@ export function enterPlan(s: {
 	const primaryRun: EnterPlan = runningEnter === "queue" ? "queue" : "steer";
 	const altRun: EnterPlan = runningEnter === "queue" ? "steer" : "queue";
 
+	if (s.scheduleCombo && s.combo !== "Enter" && s.combo === s.scheduleCombo) return "schedule";
 	if (sendKey === "mod-enter") {
 		if (s.running && s.queueCombo && s.combo !== "Mod+Enter" && s.combo === s.queueCombo) {
 			return altRun;
@@ -105,6 +108,7 @@ export function shouldDeferEnter(s: {
 	running: boolean;
 	combo: string;
 	queueCombo: string | undefined;
+	scheduleCombo?: string;
 	shift: boolean;
 	sendKey?: SendKeyMode;
 }): boolean {
@@ -112,6 +116,7 @@ export function shouldDeferEnter(s: {
 		running: s.running,
 		combo: s.combo,
 		queueCombo: s.queueCombo,
+		scheduleCombo: s.scheduleCombo,
 		shift: s.shift,
 		isCommand: false,
 		sendKey: s.sendKey,

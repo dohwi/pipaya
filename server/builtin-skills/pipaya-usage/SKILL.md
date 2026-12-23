@@ -25,13 +25,15 @@ Use the local built-ins, not a database edit or replacement chat. Read `pipaya-p
 
 An existing allowed absolute `cwd` becomes home even across repositories, clears `activeDir`, and changes where future runs and schedules read instructions. It moves **no files**. `workdir` temporarily switches the current session within one repository. `sidebar rename` labels folders/projects; `sidebar set_workdir` sets a project default. For a standalone session tab use `sidebar(action="show_tab", session="reviewer")`, then `pin_tab` or `unpin_tab` with the same `session`, then verify `pinned` with `show_tab`. Folder pins use `dirs` instead.
 
+Icons: `sidebar(action="set_icon", dir="/work/shop", text="🛒", color="green")`, or `project="<id, name or git root>"` instead of `dir`, or `image="logo.png"` (PNG, JPEG or WebP inside the session's folder or repository; no SVG) instead of `text`/`color`. `reset_icon` restores the automatic logo or initial, and `show` lists the chosen icons.
+
 Use a direct interactive user turn. A home change requires enabled questions and explicit server owner approval; a requested title or tab pin alone does not need another question. Never approve on the user's behalf or bypass a disabled/missing tool. Stop on refusal or cancellation. If a CLI cannot reopen its saved conversation in the new home, report it and do not silently replace it.
 
 ## Rules
 
 1. **Pick the lightest channel that fits.**
    - **Plain files**: `AGENTS.md`, `skills/<name>/SKILL.md`, `subagents/<name>/SUBAGENT.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
-   - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks, `goal` for session goals, `sidebar` to arrange the sidebar (group folders into projects, ungroup, rename, pin, order), and `app_settings` for what the app keeps on each device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer).
+   - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks (once or repeating; `newChat: true` sends to a new dedicated chat; the user does the same by holding the send button or with Ctrl/⌘+Shift+Enter, text only), `goal` for session goals, `sidebar` to arrange the sidebar (group folders into projects, ungroup, rename, set icons, pin, order), and `app_settings` for what the app keeps on each device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer).
    - **Server settings**: start with `server_settings` → `show`, not a token or an HTTP request. Use `section: "cli"` for AGY/Claude/Codex model visibility (including hidden models); `defaults`, `endpoint`, `system`, `fallback`, `image`, `roles`, `compaction` or `workdir` for other changes. `tools` is read-only. See `references/server-settings.md` for formats and limits.
 2. **Never request or expose credentials.** Do not read token files or paste keys into tool arguments. For sign-in, secrets, disabled tools or unsupported settings, respect access controls and provide a direct Settings link instead of requesting an admin token.
 3. **Never edit `pipaya.db` directly.** Always go through the built-in tools or HTTP API so validation, hot-reload, and client sync events run.

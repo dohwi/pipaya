@@ -58,6 +58,7 @@ export function toLocalInput(ms: number): string {
 export function cadence(s: Pick<Schedule, "kind" | "everyMs">): string {
 	if (s.kind === "once" || s.everyMs === null) return t("한 번");
 	const e = splitEvery(s.everyMs);
+	if (e.unit === "minute" && e.amount > 60) return t("{h}시간 {m}분마다", { h: Math.floor(e.amount / 60), m: e.amount % 60 });
 	return e.unit === "day" ? t("{n}일마다", { n: e.amount }) : e.unit === "hour" ? t("{n}시간마다", { n: e.amount }) : t("{n}분마다", { n: e.amount });
 }
 

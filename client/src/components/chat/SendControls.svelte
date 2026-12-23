@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { createSendHoldController, isTouchHoldPointer } from "../../lib/send-hold";
+	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
@@ -31,6 +31,7 @@
 		folded = false,
 		holdToQueue = false,
 		isCommand = false,
+		onschedule,
 	}: {
 		compacting: boolean;
 		running: boolean;
@@ -55,6 +56,8 @@
 		holdToQueue?: boolean;
 		/** The draft is a slash command: the send button runs it. */
 		isCommand?: boolean;
+		/** Opens the schedule sheet (hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
+		onschedule?: () => void;
 	} = $props();
 
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
@@ -71,21 +74,22 @@
 	let primaryBtn = $state<HTMLButtonElement | null>(null);
 	const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const hold = createSendHoldController({
-		canHold: () => coarse() && mode === "running" && hasInput && online && !sending,
-		holdToQueue: () => directQueue,
+		canHold: () => online && !sending && (mode === "running" ? hasInput : mode === "idle" && !!onschedule),
+		holdToQueue: () => mode === "running" && directQueue && coarse(),
 		vibrate: () => navigator.vibrate?.(10),
 		onOpenMenu: () => {
-			menu = true;
+			if (mode === "idle") onschedule?.();
+			else menu = true;
 		},
 		onDirectQueue: () => {
 			menu = false;
 			onqueue();
 		},
-		onPrimary: () => queueFirst ? onqueue() : onsteer(),
+		onPrimary: () => mode === "idle" ? canSend && onsend() : queueFirst ? onqueue() : onsteer(),
 	});
 
 	function pressStart(e: PointerEvent) {
-		if (!isTouchHoldPointer(e)) return;
+		if (!isHoldPointer(e)) return;
 		hold.start();
 	}
 	function pressEnd() {
@@ -143,10 +147,10 @@
 		};
 	});
 	$effect(() => {
-		if (mode !== "running" || isCommand || !hasInput || !online || sending) {
+		if (!online || sending || (mode === "running" ? isCommand || !hasInput : mode !== "idle")) {
 			hold.cancel();
 			menu = false;
-		} else if (directQueue) {
+		} else if (mode !== "running") {
 			menu = false;
 		}
 	});
@@ -182,6 +186,11 @@
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onqueue)}>
 									<span class="ico"><Icon name="list" /></span><span class="lbl">{t("대기열")}</span><span class="desc">{t("작업이 끝난 뒤 실행")}</span>
 								</button>
+								{#if onschedule}
+									<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onschedule)}>
+										<span class="ico"><Icon name="clock" /></span><span class="lbl">{t("예약하기")}</span><span class="desc">{t("정한 시각에 실행")}</span>
+									</button>
+								{/if}
 							</div>
 						{/if}
 						<button
@@ -208,7 +217,11 @@
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
-					<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
+					<!-- not `disabled` while empty: holding it still opens the schedule sheet -->
+					<button class="send tap" class:on={canSend} disabled={!canSend && !(onschedule && online && !sending)} aria-disabled={!canSend || undefined}
+						onpointerdown={pressStart} onpointerup={pressEnd} onpointerleave={pressEnd} onpointercancel={pressEnd}
+						oncontextmenu={(e) => coarse() && e.preventDefault()} onclick={primaryClick}
+						aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>
 				</div>
@@ -280,6 +293,8 @@
 			color var(--motion-fast) var(--ease-std),
 			transform var(--motion-fast) var(--ease);
 		flex: none;
+		-webkit-touch-callout: none;
+		user-select: none;
 	}
 	.send.on {
 		background: var(--accent);

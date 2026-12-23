@@ -21,6 +21,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { listDetail } from "../../lib/dialog";
 	import { Api, ApiError, errorText } from "../../lib/api";
+	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { t } from "../../lib/i18n";
 	import { fullTime, shortDate, tilde } from "../../lib/format";
@@ -186,6 +187,8 @@
 	// a half-filled schedule survives leaving the section or Settings
 	keepDraft(() => `schedule:${serverId}`, () => form, (f) => (form = f));
 	let formError = $state("");
+	/** What earlier tries of this new task left on the server (see createScheduledTask). */
+	let attempt: ScheduleAttempt = {};
 	/** A neutral line above a form that is not wrong yet (scheduling a past task again). */
 	let formNote = $state("");
 
@@ -200,6 +203,7 @@
 			: (app.activeId && canScheduleSession(sessionOf(app.activeId)) ? app.activeId : (eligible[0]?.id ?? ""));
 		const target = sessionId && canScheduleSession(sessionOf(sessionId)) ? sessionId : fallback;
 		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
+		attempt = {};
 		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: 1, unit: "hour", revive: false };
 		formError = "";
 		formNote = "";
@@ -283,38 +287,14 @@
 					...(f.revive ? { enabled: true } : {}),
 				});
 			}
-			let targetId = f.sessionId;
-			let createdId: string | null = null;
-			if (creatingDedicated) {
-				const fallbackTitle = prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || t("예약 전용 대화");
-				const cwd = f.cwd.trim();
-				const created = await a.createSession({
-					title: title ?? fallbackTitle,
-					...(cwd ? { cwd } : {}),
-					scheduled: true,
-				});
-				if (typeof created.scheduled !== "boolean") {
-					app.markScheduledUnsupported(serverId);
-					app.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
-				}
-				targetId = created.id;
-				createdId = created.id;
-				const l = app.links[serverId];
-				if (l && !l.data.sessions.some((x) => x.id === created.id)) l.data.sessions.unshift(created);
-			}
-			try {
-				return await a.createSchedule({
-					sessionId: targetId,
-					title,
-					prompt,
-					kind: f.kind,
-					...(f.kind === "once" ? { runAt } : { everyMs: every }),
-				});
-			} catch (err) {
-				// Avoid leaving behind an empty dedicated session if creating the schedule itself failed.
-				if (createdId) await a.deleteSession(createdId).catch(() => {});
-				throw err;
-			}
+			const cwd = f.cwd.trim();
+			const chatTitle = title ?? (prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || t("예약 전용 대화"));
+			return createScheduledTask(
+				a,
+				creatingDedicated ? { newChat: { title: chatTitle, ...(cwd ? { cwd } : {}), scheduled: true } } : { sessionId: f.sessionId },
+				{ title, prompt, kind: f.kind, ...(f.kind === "once" ? { runAt } : { everyMs: every }) },
+				{ attempt, known: new Set(list?.map((x) => x.id)), onchat: (chat) => app.addScheduledChat(serverId, chat) },
+			);
 		});
 		if (ok) form = null;
 		else {

@@ -40,6 +40,7 @@ import { SCHEDULE_TOOL } from "./schedule-tool.ts";
 import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
 import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
+import { folderIconKey } from "./shared/sidebar-icons.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
 import { sameName, SESSION_NAME_RE } from "./member-names.ts";
@@ -380,7 +381,7 @@ export class SessionManager {
 	}
 
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
-	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
+	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">;
 
 	serverSettings?: SettingsOps;
 	private devicePrefsStore?: DevicePrefsOps;
@@ -388,7 +389,7 @@ export class SessionManager {
 		this.devicePrefsStore = ops;
 	}
 
-	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
+	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">): void {
 		this.sidebarStore = ops;
 	}
 
@@ -532,7 +533,13 @@ export class SessionManager {
 			read: () => s.read(),
 			write: (v) => s.write(v),
 			tab: (name, pinned, signal) => this.sidebarTab(self, name, pinned, signal),
+			icons: s.icons,
 			repoRoot: (dir) => repoOf(dir)?.root ?? null,
+			folderIconKey: (dir) => folderIconKey(dir, repoOf(dir)),
+			pictureAllowed: (here, real) => {
+				const root = repoOf(here)?.root;
+				return (isInside(here, real) || (!!root && isInside(root, real))) && (!restrict || isInside(this.cfg.workspaceRoot, real));
+			},
 			allowedDir: restrict ? (dir) => isInside(this.cfg.workspaceRoot, dir) : undefined,
 		};
 	}
@@ -924,8 +931,22 @@ export class SessionManager {
 		};
 		return {
 			list: (all) => s.list(all ? undefined : selfId),
-			create: ({ session, title, prompt, runAt, everyMs }) =>
-				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true }),
+			create: async ({ session, newChat, title, prompt, runAt, everyMs }) => {
+				const add = (sessionId: string) =>
+					s.create({ sessionId, title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true });
+				if (!newChat) return add(target(session));
+				const own = this.get(selfId);
+				const { provider, model, thinkingLevel, serviceTier, accountPinned } = own;
+				const name = title?.trim() || prompt.trim().split(/\r?\n/, 1)[0]!.slice(0, 60);
+				// a child of the caller, so its tool restrictions carry over
+				const chat = await this.create({ title: name, cwd: workDirOf(own), provider, model, thinkingLevel, serviceTier, accountPinned, scheduled: true }, selfId);
+				try {
+					return add(chat.id);
+				} catch (e) {
+					this.delete(chat.id); // a chat that never got its task is of no use
+					throw e;
+				}
+			},
 			update: (id, patch) => s.update(id, patch, { byAgent: true }),
 			delete: (id) => {
 				const t = s.get(id);

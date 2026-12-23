@@ -16,8 +16,8 @@ type Action = (typeof ACTIONS)[number];
 export interface ScheduleOps {
 	/** This session's tasks, or every task. */
 	list(all: boolean): ScheduleRecord[];
-	/** `session`: a session name (@name) to send to instead of this one. */
-	create(input: { session?: string; title?: string; prompt: string; runAt?: number; everyMs?: number }): ScheduleRecord;
+	/** `session`: a session name (@name) to send to instead of this one. `newChat`: a new chat kept for scheduled tasks, set up like this one. */
+	create(input: { session?: string; newChat?: boolean; title?: string; prompt: string; runAt?: number; everyMs?: number }): Promise<ScheduleRecord>;
 	update(id: string, patch: PatchScheduleInput): ScheduleRecord;
 	delete(id: string): ScheduleRecord;
 	run(id: string): Promise<ScheduleRecord>;
@@ -75,7 +75,7 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 const DESCRIPTION = [
 	"Schedule prompts only when the user requests later or recurring work. Times are server-local unless `at` includes an offset. Busy or closed targets skip due runs; nothing queues.",
 	"list: this session's tasks, timing, next/last runs and server time; all:true includes every session.",
-	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session or specify session (@name). Write self-contained instructions for your future self: it sees the conversation but cannot ask for clarification.",
+	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session, another one (session: @name) or a new dedicated chat (newChat:true, same folder and model; it does not see this conversation). Write self-contained instructions for your future self: it sees the conversation but cannot ask for clarification.",
 	"update/delete: only tasks owned or created by this session. Keep the schedule type (one-time or repeating); enabled:false pauses.",
 	"run: send now, consuming a one-time task. Refused if the target is busy, including this session during your run.",
 ].join("\n");
@@ -105,6 +105,7 @@ export const scheduleTool: ToolDef = {
 				everyMinutes: Type.Optional(Type.Integer({ minimum: MIN_EVERY_MS / 60_000, maximum: 30 * 24 * 60, description: "create, update (repeating): minutes between runs" })),
 				enabled: Type.Optional(Type.Boolean({ description: "update: false pauses the task, true switches it on again" })),
 				session: Type.Optional(Type.String({ maxLength: 60, description: "create: send to this other session (@name) instead of this one" })),
+				newChat: Type.Optional(Type.Boolean({ description: "create: send to a new chat kept for scheduled tasks instead of this session; not with `session`" })),
 				all: Type.Optional(Type.Boolean({ description: "list: every task on the server, not only this session's" })),
 			}),
 			async execute(_id, p) {
@@ -127,12 +128,13 @@ export const scheduleTool: ToolDef = {
 						return text(`${head} ${all.length} task(s):\n${all.map(show).join("\n")}`, { action: a, count: all.length });
 					}
 					case "create": {
-						return withLock(() => {
+						return withLock(async () => {
 							const prompt = need(p.prompt, "prompt", a);
+							if (p.newChat && p.session) throw new Error("give either `session` or `newChat`, not both");
 							const runAt = timeOf(p, ops.now());
 							if (runAt !== undefined && p.everyMinutes !== undefined) throw new Error("a task is either one-time (`at` / `inMinutes`) or repeating (`everyMinutes`), not both");
 							if (runAt === undefined && p.everyMinutes === undefined) throw new Error("schedule create needs `at`, `inMinutes` or `everyMinutes`");
-							const t = ops.create({ session: p.session, title: p.title, prompt, ...(runAt !== undefined ? { runAt } : { everyMs: p.everyMinutes! * 60_000 }) });
+							const t = await ops.create({ session: p.session, newChat: p.newChat, title: p.title, prompt, ...(runAt !== undefined ? { runAt } : { everyMs: p.everyMinutes! * 60_000 }) });
 							return text(`Scheduled:\n${show(t)}`, { action: a, id: t.id });
 						});
 					}

@@ -5,6 +5,7 @@ import { usageChanged } from "./account-limit-view.svelte";
 import {
   Api,
   ApiError,
+  type CreateSessionInput,
   errorText,
   isUnsupportedRoute,
   normalizeUrl,
@@ -301,6 +302,8 @@ class AppStore {
   /** Bumped by the "queue message" shortcut: the focused composer queues its input. */
   get queueSendTick(): number { return this.ui.queueSendTick; }
   set queueSendTick(v: number) { this.ui.queueSendTick = v; }
+  get scheduleSendTick(): number { return this.ui.scheduleSendTick; }
+  set scheduleSendTick(v: number) { this.ui.scheduleSendTick = v; }
   /** Bumped by the "find in chat" shortcut; the focused pane opens its search bar. */
   get findTick(): number { return this.ui.findTick; }
   set findTick(v: number) { this.ui.findTick = v; }
@@ -1946,6 +1949,7 @@ class AppStore {
         void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }
     }
+    if (e.type === "sidebar_icons_updated") void link.refreshSidebarIcons();
     if (e.type === "acp_usage_updated") usageChanged(link.api, (e.data as { profileId?: string } | undefined)?.profileId);
     if (e.type === "configuration_updated" && (e.data as { scope?: string } | undefined)?.scope === "acp") {
       void link.refreshLaunchProfiles(true);
@@ -3589,6 +3593,19 @@ class AppStore {
     this.feedback.toast(text, tone, sid, action, icon);
   }
 
+  /** What the new-chat screen is set to: its folder, model and options. */
+  newChatInput(): CreateSessionInput {
+    const d = this.draft;
+    return {
+      cwd: this.workdir === "." ? undefined : this.workdir,
+      provider: d.provider,
+      model: d.model,
+      thinkingLevel: normalizeThinking(d.thinkingLevel),
+      serviceTier: d.serviceTier,
+      ...(d.accountPinned ? { accountPinned: true } : {}),
+    };
+  }
+
   /** Report that no usable model is configured and offer a direct jump to model connections. */
   private toastNoModel() {
     this.toast(
@@ -3706,14 +3723,7 @@ class AppStore {
           return false;
         }
         this.preparingChat = undefined;
-        const s = await api.createSession({
-          cwd: this.workdir === "." ? undefined : this.workdir,
-          provider: d.provider,
-          model: d.model,
-          thinkingLevel: normalizeThinking(d.thinkingLevel),
-          serviceTier: d.serviceTier,
-          ...(d.accountPinned ? { accountPinned: true } : {}),
-        });
+        const s = await api.createSession(this.newChatInput());
         if (tx.abort.signal.aborted) return false;
         // Switched servers while createSession was slow: do not attach the old server's session to the new server.
         if (this.api !== api || this.link !== link) return false;
@@ -4138,6 +4148,16 @@ class AppStore {
   /** Record that a server does not support `Session.scheduled` so UI entry points stay hidden for it. */
   markScheduledUnsupported(serverId: string) {
     this.scheduledUnsupported = { ...this.scheduledUnsupported, [serverId]: true };
+  }
+
+  /** List a chat just made for a scheduled task before the server's event does, and notice a server too old to mark it as one. */
+  addScheduledChat(serverId: string, chat: Session) {
+    if (typeof chat.scheduled !== "boolean") {
+      this.markScheduledUnsupported(serverId);
+      this.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
+    }
+    const data = this.links[serverId]?.data;
+    if (data && !data.sessions.some((x) => x.id === chat.id)) data.sessions.unshift(chat);
   }
 
   /**

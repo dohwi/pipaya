@@ -107,6 +107,25 @@ describe("schedule tool", () => {
 		expect(bad.text).toContain(`@${name}`);
 	});
 
+	test("newChat makes a dedicated chat like this one; a refused task leaves none behind", async () => {
+		const id = await mk();
+		const sessions = async () => (await api("GET", "/sessions?limit=100")).json.sessions as Record<string, any>[];
+		const made = await call(id, { action: "create", prompt: "daily report\nwith details", everyMinutes: 60, newChat: true });
+		expect(made.error).toBe(false);
+		expect(await tasks(id)).toHaveLength(0);
+		const task = (await tasks()).find((t) => t.prompt.startsWith("daily report"))!;
+		const own = (await api("GET", `/sessions/${id}`)).json;
+		const chat = (await api("GET", `/sessions/${task.sessionId}`)).json;
+		expect(chat).toMatchObject({ scheduled: true, title: "daily report", cwd: own.cwd, provider: own.provider, model: own.model });
+		expect((await call(id, { action: "update", id: task.id, everyMinutes: 90 })).text).toContain("every 90 min");
+		expect((await call(id, { action: "delete", id: task.id })).text).toContain("Deleted:");
+
+		const before = (await sessions()).length;
+		expect((await call(id, { action: "create", prompt: "x", at: "2020-01-01T09:00", newChat: true })).text).toContain("must be in the future");
+		expect((await call(id, { action: "create", prompt: "x", inMinutes: 5, newChat: true, session: "someone" })).text).toContain("not both");
+		expect((await sessions()).length).toBe(before);
+	});
+
 	test("updates, pauses, deletes; run is refused while the session itself is running", async () => {
 		const id = await mk();
 		await call(id, { action: "create", prompt: "status?", everyMinutes: 10 });
