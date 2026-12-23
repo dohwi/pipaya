@@ -1,0 +1,117 @@
+/**
+ * A project's own icon for the sidebar: the favicon (or logo) kept in its repository, read through a conversation that
+ * works there. Nothing is stored: found once per app run, and a project without one keeps the line icon.
+ */
+import { SvelteMap } from "svelte/reactivity";
+import type { Api } from "./api";
+
+export interface ProjectIcon {
+	url: string;
+	/** Drawn in near-black only: needs a light plate on the dark theme */
+	dark: boolean;
+}
+/** A folder to look in, and a conversation whose files include it. */
+export interface IconSource {
+	session: string;
+	dir: string;
+	/** The folder is in a git repository. Outside one, a deep match belongs to some project further down. */
+	repo: boolean;
+}
+
+const TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/png", webp: "image/webp", ico: "image/x-icon" };
+const MAX_BYTES = 512 * 1024;
+const extOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+
+/** The likeliest project icon among `paths`: a plain favicon near the top, not a variant kept for tests or a preview channel. */
+export function pickIcon(paths: readonly string[]): string | null {
+	const score = (path: string) => {
+		const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
+		const m = /^(favicon|icon|logo|app-icon)(?:[-_.@]?(\d+)(?:x\d+)?)?\.(svg|png|webp|ico)$/.exec(name);
+		if (!m) return Infinity;
+		const size = m[2] ? Number(m[2]) : 64;
+		return (
+			path.split("/").length * 2 +
+			(m[1] === "favicon" ? 0 : 6) +
+			(m[3] === "ico" ? 3 : 0) +
+			(size < 32 ? 3 : size > 256 ? 2 : 0) +
+			(/(^|[/_-])(canary|beta|dev|tests?|fixtures?|examples?|vendor|tmp|out)([/_-]|$)/i.test(path) ? 20 : 0)
+		);
+	};
+	let best: string | null = null;
+	let low = Infinity;
+	for (const p of paths) {
+		const s = score(p);
+		if (s < low) [best, low] = [p, s];
+	}
+	return best;
+}
+
+/** Whether the picture's visible pixels are all but black. */
+async function isDark(url: string): Promise<boolean> {
+	const img = new Image();
+	img.src = url;
+	await img.decode();
+	const c = document.createElement("canvas");
+	c.width = c.height = 16;
+	const g = c.getContext("2d", { willReadFrequently: true });
+	if (!g) return false;
+	g.drawImage(img, 0, 0, 16, 16);
+	const px = g.getImageData(0, 0, 16, 16).data;
+	let sum = 0;
+	let seen = 0;
+	for (let i = 0; i < px.length; i += 4) {
+		if (px[i + 3]! < 128) continue;
+		sum += Math.max(px[i]!, px[i + 1]!, px[i + 2]!);
+		seen++;
+	}
+	return seen > 0 && sum / seen < 70;
+}
+
+/** The letter tile of a project without an icon: its first letter, and a hue that is the same for the same name on every server. */
+export function letterMark(name: string): { letter: string; hue: number } {
+	let h = 0;
+	for (const c of name) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+	return { letter: (/[\p{L}\p{N}]/u.exec(name)?.[0] ?? "·").toUpperCase(), hue: (h % 12) * 30 };
+}
+
+class ProjectIcons {
+	private found = new SvelteMap<string, ProjectIcon>();
+	private asked = new Set<string>();
+	/** One look-up at a time: the first one in a folder makes the server walk it */
+	private queue: Promise<void> = Promise.resolve();
+
+	of(key: string): ProjectIcon | undefined {
+		return this.found.get(key);
+	}
+
+	load(key: string, api: Api, sources: readonly IconSource[]) {
+		if (!sources.length || this.asked.has(key)) return;
+		this.asked.add(key);
+		this.queue = this.queue.then(() => this.look(key, api, sources)).catch(() => {});
+	}
+
+	private async look(key: string, api: Api, sources: readonly IconSource[]) {
+		for (const { session, dir, repo } of sources.slice(0, 3)) {
+			for (const q of ["favicon", "icon", "logo"]) {
+				try {
+					const path = pickIcon((await api.listFiles(dir, q)).entries.filter((e) => !e.dir && (repo || e.path.split("/").length <= 2)).map((e) => e.path));
+					if (!path) continue;
+					const raw = await api.fetchFile(session, path);
+					if (raw.size > MAX_BYTES) continue;
+					// the server may label an SVG as text; an <img> never runs what is inside one
+					const url = URL.createObjectURL(new Blob([raw], { type: TYPES[extOf(path)] }));
+					try {
+						this.found.set(key, { url, dark: await isDark(url) });
+						return;
+					} catch {
+						URL.revokeObjectURL(url); // not a picture after all
+					}
+				} catch {
+					break; // this folder cannot be read (gone, or outside the workspace): try the next one
+				}
+			}
+		}
+	}
+}
+
+export const projectIcons = new ProjectIcons();

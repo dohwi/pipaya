@@ -12,6 +12,7 @@
 	import InlineRenameField from "../../ui/InlineRenameField.svelte";
 	import DirBlockView from "./DirBlock.svelte";
 	import NewButton from "./NewButton.svelte";
+	import ProjectMark from "./ProjectMark.svelte";
 
 	/**
 	 * A project: a git repository with more than one folder listed (its main checkout and worktrees under one header, each
@@ -68,7 +69,7 @@
 		</button>
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><Icon name="repo" /></span>
+				<span class="dicon"><ProjectMark {name} server={n.server.id} id={root} {dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -84,7 +85,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><Icon name="repo" /></span>
+				<span class="dicon"><ProjectMark {name} server={n.server.id} id={root} {dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if above}
