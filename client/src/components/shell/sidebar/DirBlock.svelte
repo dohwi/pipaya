@@ -19,6 +19,7 @@
 	import ListButton from "./ListButton.svelte";
 	import NewButton from "./NewButton.svelte";
 	import ProjectMark from "./ProjectMark.svelte";
+	import { markOf } from "../../../lib/project-icons.svelte";
 	import SessionRow from "./SessionRow.svelte";
 	import TerminalRow from "./TerminalRow.svelte";
 
@@ -44,6 +45,7 @@
 	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`, n.server.id));
 	const pinned = $derived(app.sidebar.isPinned(n.server.id, d.path));
 	const label = $derived(sb.shortLabel(n, d.path));
+	const face = $derived(markOf(d.path, n.repos[d.path]?.root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
 	const parent = $derived(sb.pretty(n, d.path));
 	const usesBranch = $derived(Boolean(branch && !app.sidebar.dirName(n.server.id, d.path)));
 	/** What shows dim after the name: the path above it, without the part the name already says */
@@ -84,7 +86,7 @@
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark name={label} server={n.server.id} id={d.path} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark name={face.name} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -100,7 +102,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} title={parent}>
-				<span class="dicon">{#if inProject}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark name={label} server={n.server.id} id={d.path} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark name={face.name} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->

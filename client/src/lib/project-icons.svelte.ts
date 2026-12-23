@@ -4,6 +4,7 @@
  */
 import { SvelteMap } from "svelte/reactivity";
 import type { Api } from "./api";
+import { leafName } from "./sidebar-model";
 
 export interface ProjectIcon {
 	url: string;
@@ -74,6 +75,15 @@ export function letterMark(name: string): { letter: string; hue: number } {
 	return { letter: (/[\p{L}\p{N}]/u.exec(name)?.[0] ?? "·").toUpperCase(), hue: (h % 12) * 30 };
 }
 
+/**
+ * What a mark stands for: the repository when there is one, so a folder keeps its icon, letter and colour when a second
+ * folder of the same repository opens and the two are grouped under a project header.
+ */
+export function markOf(path: string, root: string | undefined, home: string | undefined, rename: (path: string) => string | undefined): { id: string; name: string } {
+	const id = root ?? path;
+	return { id, name: rename(id) ?? leafName(id, home) };
+}
+
 class ProjectIcons {
 	private found = new SvelteMap<string, ProjectIcon>();
 	private asked = new Set<string>();
@@ -85,9 +95,11 @@ class ProjectIcons {
 	}
 
 	load(key: string, api: Api, sources: readonly IconSource[]) {
-		if (!sources.length || this.asked.has(key)) return;
-		this.asked.add(key);
-		this.queue = this.queue.then(() => this.look(key, api, sources)).catch(() => {});
+		// asked once per set of folders: a project that gains a folder may find the icon its first one did not have
+		const ask = [key, ...sources.map((s) => s.dir).sort()].join("\u0000");
+		if (!sources.length || this.asked.has(ask)) return;
+		this.asked.add(ask);
+		this.queue = this.queue.then(() => (this.found.has(key) ? undefined : this.look(key, api, sources))).catch(() => {});
 	}
 
 	private async look(key: string, api: Api, sources: readonly IconSource[]) {

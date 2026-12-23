@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { letterMark, pickIcon } from "../src/lib/project-icons.svelte";
+import { letterMark, markOf, pickIcon } from "../src/lib/project-icons.svelte";
 
 test("picks a plain favicon over variants, tiny sizes and unrelated files", () => {
 	expect(pickIcon(["client/public/brand/canary/favicon-64.png", "client/public/brand/stable/favicon-16.png", "client/public/brand/stable/favicon-64.png"])).toBe("client/public/brand/stable/favicon-64.png");
@@ -12,4 +12,13 @@ test("letter tile: the name's first letter, the same hue for the same name", () 
 	expect(letterMark("홈서버").letter).toBe("홈");
 	expect(letterMark("...").letter).toBe("·");
 	expect(letterMark("notes")).toEqual(letterMark("notes"));
+});
+
+test("a folder keeps its mark when its repository becomes a project", () => {
+	const none = () => undefined;
+	const alone = markOf("/w/shop", "/w/shop", "/h", none);
+	expect(alone).toEqual({ id: "/w/shop", name: "shop" });
+	expect(markOf("/w/shop-fix", "/w/shop", "/h", none)).toEqual(alone); // a worktree listed alone
+	expect(markOf("/w/shop", "/w/shop", "/h", () => "가게").name).toBe("가게");
+	expect(markOf("/w/notes", undefined, "/h", none)).toEqual({ id: "/w/notes", name: "notes" });
 });
