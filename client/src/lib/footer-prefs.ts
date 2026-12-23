@@ -9,15 +9,19 @@ export const FOOTER_LAYOUTS = ["auto", "wrap", "scroll"] as const;
 export type FooterLayout = (typeof FOOTER_LAYOUTS)[number];
 export const FOOTER_ALIGNS = ["center", "start"] as const;
 export type FooterAlign = (typeof FOOTER_ALIGNS)[number];
+/** What the speed item shows. latest: the reply being written, else the last one · average: over the loaded replies · both */
+export const FOOTER_SPEEDS = ["latest", "average", "both"] as const;
+export type FooterSpeed = (typeof FOOTER_SPEEDS)[number];
 
 export interface FooterPrefs {
   order: FooterItemId[];
   hidden: FooterItemId[];
   layout: FooterLayout;
   align: FooterAlign;
+  speed: FooterSpeed;
 }
 
-export const DEFAULT_FOOTER: FooterPrefs = { order: [...FOOTER_ITEMS], hidden: [], layout: "auto", align: "center" };
+export const DEFAULT_FOOTER: FooterPrefs = { order: [...FOOTER_ITEMS], hidden: [], layout: "auto", align: "center", speed: "latest" };
 
 const isItem = (v: unknown): v is FooterItemId => typeof v === "string" && (FOOTER_ITEMS as readonly string[]).includes(v);
 
@@ -33,6 +37,7 @@ export function sanitizeFooter(raw: unknown): FooterPrefs {
     hidden,
     layout: (FOOTER_LAYOUTS as readonly unknown[]).includes(r.layout) ? (r.layout as FooterLayout) : DEFAULT_FOOTER.layout,
     align: (FOOTER_ALIGNS as readonly unknown[]).includes(r.align) ? (r.align as FooterAlign) : DEFAULT_FOOTER.align,
+    speed: (FOOTER_SPEEDS as readonly unknown[]).includes(r.speed) ? (r.speed as FooterSpeed) : DEFAULT_FOOTER.speed,
   };
 }
 
