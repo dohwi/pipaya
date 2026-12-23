@@ -51,6 +51,8 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Reading and writing sessions and messages | `store.ts` |
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
+| Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Environment of child processes | `child-env.ts` |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
 | Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
 | Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
@@ -92,6 +94,17 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Native desktop code | `src-tauri/src/` |
 
 Rules without UI state go in plain `.ts` files with their own tests. Folder roles: [client/README.md](../client/README.md#layout). Look and spacing: [design-system.md](design-system.md). Text: [i18n.md](i18n.md).
+
+## Module boundaries
+
+`server/test/module-boundaries.test.ts` checks which way modules may import each other:
+
+- No import cycles. Type-only and dynamic imports do not count.
+- Routes translate HTTP and leave the database to the modules they call. Only `app.ts` imports routes, so logic a route shares with the rest of the server goes in its own module.
+- `server/src/shared/` imports nothing outside itself, and it is the only server code the client imports.
+- The client's `lib/` does not import components. The one exception, `lib/extensions/kit.ts`, hands components to extensions.
+
+When it fails, move the shared part to a module both sides can import instead of adding an exception.
 
 ## Compatibility
 
