@@ -845,13 +845,15 @@
 	</div>
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 	<div class="inbox">
-		<button class="navbtn wide" onclick={showWorkStatus} title={workTip}>
-			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
+		<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+			<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
+			<!-- the most urgent state is named; the others stay coloured counts so the row keeps one line -->
 			<span class="salert">
+				{#if app.workSummary.active}<span class="wstate"><span>{ACTIVITY_LABEL[app.workSummary.state]}</span></span>{/if}
 				{#each URGENCY as status}
 					{@const count = app.workSummary.counts[status]}
 					{#if status !== "idle" && count}
-						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}" aria-label="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
+						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
 					{/if}
 				{/each}
 			</span>
@@ -1138,8 +1140,29 @@
 	@container (max-width: 232px) {
 		.inbox .navbtn { padding-right: 4px; }
 		.inbox .navbtn .salert { gap: 0; }
+		.inbox .navbtn .wstate { margin-right: 4px; } /* the counts sit edge to edge here; the word keeps its gap */
 	}
-	.inbox .salert { gap: 4px; }
+	.inbox .salert { flex: 1; justify-content: flex-end; gap: 4px; min-width: 0; align-items: center; }
+	.wname { flex: none; }
+	/* whole or not at all: a word that does not fit wraps under the empty first item, out of the one-line box (the tooltip still says it) */
+	.wstate {
+		flex: 1;
+		min-width: 0;
+		height: 20px;
+		overflow: hidden;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		font-size: var(--fs-xs);
+		line-height: 20px;
+		color: var(--text-dim);
+		white-space: nowrap;
+	}
+	.wstate::before {
+		content: "";
+		width: 1px;
+		height: 20px;
+	}
 	.inbox .cbadge { margin-left: 0; }
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
