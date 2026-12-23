@@ -230,7 +230,7 @@
 		const motion = app.prefs.isReducedMotion ? "auto" : "smooth";
 		// Next frame, with the other layout reads: scrolling here forced the style pass of everything the send just changed
 		// in the middle of the effect flush. Both reads go first, the writes after (no layout thrash between them).
-		schedule(host, () => {
+		const centre = () => {
 			const on = host.querySelector<HTMLElement>(".tab.on");
 			const chip = host.querySelector<HTMLElement>('.gchip[aria-current="true"]');
 			const grouped = !activeFile && app.activeTab?.tab.kind === "group";
@@ -243,8 +243,15 @@
 				// the middle of the strip: a split group's chip (its tray may overflow), not the tray and the chip both
 				(grouped ? (chip ?? on) : on)?.scrollIntoView({ inline: "center", block: "nearest", behavior: motion });
 			};
-		});
-		return () => unschedule(host);
+		};
+		// tabFit narrows new tabs in the coming frame too: a centre worked out before that lands beside the middle, so a phone waits one more
+		let late = 0;
+		if (phone) late = requestAnimationFrame(() => schedule(host, centre));
+		else schedule(host, centre);
+		return () => {
+			cancelAnimationFrame(late);
+			unschedule(host);
+		};
 	});
 	/**
 	 * Keyboard focus on something the strip has scrolled out of view (a split tab's chip, a close button) brings it in.
