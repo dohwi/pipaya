@@ -6,6 +6,7 @@ import Type, { type TSchema } from "typebox";
 import {
 	cleanManualProjects,
 	dissolveProject,
+	isManualRoot,
 	joinProject,
 	leaveProject,
 	manualRoot,
@@ -94,7 +95,9 @@ export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): st
 	if (v.pinnedDirs?.length) lines.push(`Pinned folders:\n- ${v.pinnedDirs.join("\n- ")}`);
 	const dirNames = Object.entries(v.dirNames ?? {});
 	if (dirNames.length) lines.push(`Folder names:\n${dirNames.map(([d, n]) => `- ${d} → ${n}`).join("\n")}`);
-	if (v.dirOrder?.length) lines.push(`Folder order (first ${Math.min(20, v.dirOrder.length)} of ${v.dirOrder.length}):\n- ${v.dirOrder.slice(0, 20).join("\n- ")}`);
+	// the order also holds hand-made projects' own places (`manual:<id>`), which are not folders
+	const order = (v.dirOrder ?? []).filter((d) => !isManualRoot(d));
+	if (order.length) lines.push(`Folder order (first ${Math.min(20, order.length)} of ${order.length}):\n- ${order.slice(0, 20).join("\n- ")}`);
 	const chosen = Object.entries(icons);
 	if (chosen.length) lines.push(`Chosen icons (others are automatic):\n${chosen.map(([k, i]) => `- ${k} → ${i.image ? "image" : [i.text, i.color].filter(Boolean).join(" ")}`).join("\n")}`);
 	lines.push("Folders in one git repository (its checkout and worktrees) are grouped automatically; hand-made projects win over that.");
@@ -105,7 +108,7 @@ const DESCRIPTION = [
 	"Sidebar changes appear immediately on all clients. Paths: absolute, ~ or relative to cwd.",
 	"show: manual projects (name, id, folders, workdir), git project names, pins, folder labels and order.",
 	"group: move dirs from any previous projects into project (id/name) or create one (2+ dirs; name defaults to first folder).",
-	"ungroup: separate dirs, including from git grouping. Manual projects dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
+	"ungroup: separate dirs, including from git grouping. Manual projects stay listed when idle until dissolved, and dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
 	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
 	"set_workdir: starting path for a manual project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
 	"set_icon: for project (id/name or git root) or dir. Give image (PNG/JPEG/WebP file in this session's folder or repository), or text (one letter/emoji) and/or color; a text or color left out keeps its value. reset_icon: back to the automatic logo or initial. Folders listed inside a git project keep their branch icon.",

@@ -68,7 +68,7 @@
 					{/each}
 				</div>
 			{:else if n.total === 0}
-				{#if n.dirs.length === 0 && !n.scheduled}
+				{#if n.blocks.length === 0 && !n.scheduled}
 					<div class="nosess">{t("활성 대화 없음")}</div>
 				{/if}
 			{/if}

@@ -40,7 +40,7 @@ import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -2526,7 +2526,8 @@ class AppStore {
     for (const [id, dirs] of Object.entries(this.rawDirsByServer)) {
       const link = this.links[id];
       if (!link) continue;
-      out[id] = projectBlocks(dirs, link.repos, this.sidebar.overrides(id));
+      const over = this.sidebar.overrides(id);
+      out[id] = withEmptyProjects(projectBlocks(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
     }
     return out;
   });

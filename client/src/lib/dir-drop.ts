@@ -73,6 +73,25 @@ function reorderList(items: readonly string[], id: string, target: string, after
 	return list;
 }
 
+/** What stands for a project in the order: its visible folders, or its own root while it has none. */
+const orderKeys = (p: ProjectEntry): string[] => (p.dirs.length ? p.dirs.map((d) => d.path) : [p.root]);
+
+/** `dirOrder` with the root of each empty project at the place it is drawn, so drops beside it have something to move against. */
+function orderWithEmptyProjects(dirOrder: readonly string[], blocks: readonly SidebarBlock[]): readonly string[] {
+	if (!blocks.some((b) => b.kind === "project" && !b.dirs.length)) return dirOrder;
+	const out = [...dirOrder];
+	let next: string | undefined;
+	for (const b of [...blocks].reverse()) {
+		if (b.kind === "project" && !b.dirs.length) {
+			out.splice(next === undefined ? out.length : out.indexOf(next), 0, b.root);
+			next = b.root;
+		} else {
+			next = firstInOrder(out, b.kind === "dir" ? [b.dir.path] : orderKeys(b)) ?? next;
+		}
+	}
+	return out;
+}
+
 /** First member of `paths` as ordered in `dirOrder` — this is the slot where `projectBlocks` anchors the project block. */
 function firstInOrder(dirOrder: readonly string[], paths: readonly string[]): string | undefined {
 	let best: string | undefined;
@@ -424,6 +443,11 @@ function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: Pro
 		const tail = dstProj.dirs[dstProj.dirs.length - 1]?.path;
 		return tail && tail !== dragPath ? (reorderList(ctx.dirOrder, dragPath, tail, true) ?? undefined) : undefined;
 	}
+	// The first folder of an empty project gives it its place: put it where the project stands.
+	if (!dstProj.dirs.length) {
+		const order = reorderList(ctx.dirOrder, dragPath, dstProj.root, true) ?? ctx.dirOrder;
+		return anchorOrderAfter(order, dragPath, dragPath, newlyJoinedPaths(ctx, overridesAfter, dstRootAfter, [])) ?? [...order];
+	}
 	const beforeMembers = dstProj.dirs.map((d) => d.path);
 	const anchor = firstInOrder(ctx.dirOrder, beforeMembers);
 	const added = newlyJoinedPaths(ctx, overridesAfter, dstRootAfter, beforeMembers);
@@ -434,7 +458,8 @@ function orderForProjectJoin(ctx: DirDropContext, dragPath: string, dstProj: Pro
  * Compute the state mutations for dropping `dragPath` at `drop`.
  * Returns `null` when the drop is invalid or produces no change.
  */
-export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockDrop): DirDropResult | null {
+export function applyDirDrop(given: DirDropContext, dragPath: string, drop: BlockDrop): DirDropResult | null {
+	const ctx: DirDropContext = { ...given, dirOrder: orderWithEmptyProjects(given.dirOrder, given.blocks) };
 	if (!hasPath(ctx.blocks, dragPath)) return null;
 	const srcProj = projectOfPath(ctx.blocks, dragPath);
 
@@ -454,7 +479,13 @@ export function applyDirDrop(ctx: DirDropContext, dragPath: string, drop: BlockD
 
 		const after = drop.place === "after";
 		const overrides = srcProj ? leaveToStandalone(ctx.overrides, dragPath, srcProj, ctx.blocks, ctx.repos) : undefined;
-		const allMembers = dstProj.dirs.map((d) => d.path);
+		const allMembers = orderKeys(dstProj);
+		if (srcProj?.root === dstProj.root && dstProj.manual && allMembers.length === 1) {
+			// Its last visible folder leaves: the project stays as an empty row on the other side of it.
+			const order = ctx.dirOrder.filter((p) => p !== dstProj.root);
+			order.splice(order.indexOf(dragPath) + (after ? 0 : 1), 0, dstProj.root);
+			return { overrides, dirOrder: order };
+		}
 		const remaining = allMembers.filter((p) => p !== dragPath);
 		// If pulling out the project's earliest member in `dirOrder` while unrelated folders sit between it and the next
 		// remaining member, pin that next member right behind `dragPath` first so the project stays in its original slot.

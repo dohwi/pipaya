@@ -42,7 +42,7 @@
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
 	import { dirPaneCount, isScheduledDir, orderWithHomes, workDir, type DirBlock, type Tab } from "../../lib/nav";
-	import { cleanManualProjects, dissolveProject, flattenBlocks, isManualRoot, joinProject, manualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
+	import { dissolveProject, flattenBlocks, isManualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
@@ -124,7 +124,7 @@
 		for (const n of nodes)
 			if (n.loaded && n.state === "online" && (n.dirs.length || n.scheduled)) {
 				const allDirs = n.scheduled ? [...n.dirs, n.scheduled] : n.dirs;
-				untrack(() => app.sidebar.pin(n.server.id, n.paths, allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path])))));
+				untrack(() => app.sidebar.pin(n.server.id, n.paths, allDirs.flatMap((d) => d.tabs.map((x) => x.id)), Object.fromEntries(n.dirs.flatMap((d) => d.tabs.filter((x) => x.kind === "group").map((x) => [x.id, d.path]))), n.blocks));
 			}
 	});
 	/** Activity of a session, from its own server's live state. */
@@ -678,17 +678,12 @@
 		const sid = n.server.id;
 		const own = projectOf(n, path);
 		const projects = n.blocks.filter((b) => b.kind === "project" && b !== own) as Extract<SidebarBlock, { kind: "project" }>[];
-		const visibleRoots = new Set(projects.map((b) => b.root));
-		if (own) visibleRoots.add(own.root);
-		const stored = cleanManualProjects(app.sidebar.overrides(sid).projects ?? []);
-		const hiddenProjects = stored.filter((m) => !visibleRoots.has(manualRoot(m.id)) && !m.dirs.includes(path));
 		const folders = n.blocks.flatMap(b => b.kind === "dir" && b.dir.path !== path ? [b.dir] : []);
 		app.palette = {
 			title: t("'{name}'를 묶을 곳", { name: shortLabel(n, path) }),
 			empty: msg("묶을 다른 폴더가 없습니다"),
 			items: [
-				...projects.map((b) => ({ id: `p:${b.root}`, title: projectName(n, b.root), sub: t("프로젝트 · 폴더 {n}개", { n: b.dirs.length }) })),
-				...hiddenProjects.map((m) => ({ id: `h:${m.id}`, title: m.name, sub: t("프로젝트 · 폴더 {n}개", { n: m.dirs.length }) })),
+				...projects.map((b) => ({ id: `p:${b.root}`, title: projectName(n, b.root), sub: t("프로젝트 · 폴더 {n}개", { n: b.dirs.length || (n.projectLabels.get(b.root)?.manual?.dirs.length ?? 0) }) })),
 				...folders.map((d) => ({
 					id: `d:${d.path}`,
 					title: shortLabel(n, d.path),
@@ -698,15 +693,6 @@
 			onpick: (it) => {
 				if (it.id.startsWith("p:")) {
 					runDirDrop(sid, path, { id: `project:${it.id.slice(2)}`, place: "over" });
-				} else if (it.id.startsWith("h:")) {
-					const live = nodes.find((item) => item.server.id === sid);
-					if (!live || !live.dirs.some((d) => d.path === path)) return;
-					const targetId = it.id.slice(2);
-					const curOver = app.sidebar.overrides(sid);
-					if (!cleanManualProjects(curOver.projects ?? []).some((p) => p.id === targetId)) return;
-					const nextOver = joinProject(curOver, path, { root: manualRoot(targetId) });
-					app.sidebar.setOverrides(sid, nextOver);
-					app.sidebar.reveal(projectKey(sid, manualRoot(targetId)));
 				} else {
 					runDirDrop(sid, path, { id: `dir:${it.id.slice(2)}`, place: "over" });
 				}
@@ -728,7 +714,7 @@
 			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			toggle: () => app.sidebar.toggleFolded(key),
+			toggle: block?.kind === "project" && !block.dirs.length ? undefined : () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setIcon: canSetIcon(n)
 				? () => {
@@ -804,7 +790,7 @@
 		const p = app.tabProject;
 		if (!p || !app.links[p.serverId]?.listed) return;
 		const dirs = app.projectDirs(p.serverId, p.root);
-		if (!dirs) {
+		if (!dirs?.length) {
 			app.tabProject = null;
 			return;
 		}
