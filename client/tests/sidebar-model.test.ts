@@ -244,32 +244,34 @@ describe("the + menu", () => {
 	});
 });
 
-describe("the header context menu", () => {
+describe("the folder context menu", () => {
 	const calls: string[] = [];
-	const act = { chat: () => calls.push("chat"), terminal: () => calls.push("terminal"), toggle: () => calls.push("toggle") };
-	test("a folder: new chat, new terminal, copy path, fold", () => {
+	const act = { copyPath: () => calls.push("copy"), togglePin: () => calls.push("pin") };
+	test("a folder: pin, copy path, in that order", () => {
 		calls.length = 0;
-		const entries = headMenuEntries(undefined, false, { ...act, copyPath: () => calls.push("copy") });
-		expect(entries.map((e) => e.icon)).toEqual(["chat", "terminal", "copy", "chevron-right"]);
+		const entries = headMenuEntries(act);
+		expect(entries.map((e) => e.icon)).toEqual(["pin", "copy"]);
 		entries.forEach((e) => e.run());
-		expect(calls).toEqual(["chat", "terminal", "copy", "toggle"]);
+		expect(calls).toEqual(["pin", "copy"]);
 	});
-	test("a server has no path to copy, and a folded one offers to unfold", () => {
-		expect(headMenuEntries(undefined, true, act).map((e) => e.icon)).toEqual(["chat", "terminal", "chevron-down"]);
+	test("a server header (path null) has no folder actions left: nothing at all", () => {
+		expect(headMenuEntries({})).toEqual([]);
+		expect(headMenuEntries(act).some((e) => e.icon === "chat" || e.icon === "terminal" || e.icon.startsWith("chevron"))).toBe(false);
+	});
+	test("an empty action set yields no entries", () => {
+		expect(headMenuEntries({})).toEqual([]);
 	});
 });
 
 describe("pinning a folder", () => {
-	const act = { chat: () => {}, terminal: () => {}, toggle: () => {} };
 	test("the entry is offered for folders only and says which way it goes", () => {
-		expect(headMenuEntries(undefined, false, act).some((e) => e.icon === "pin")).toBe(false);
-		expect(headMenuEntries(undefined, false, { ...act, togglePin: () => {} }).some((e) => e.icon === "pin")).toBe(true);
+		expect(headMenuEntries({}).some((e) => e.icon === "pin")).toBe(false);
+		expect(headMenuEntries({ togglePin: () => {} }).some((e) => e.icon === "pin")).toBe(true);
 	});
 });
 
 describe("the pin entry's lean", () => {
-	const act = { chat: () => {}, terminal: () => {}, toggle: () => {}, togglePin: () => {} };
-	const pin = (pinned: boolean) => headMenuEntries(undefined, false, { ...act, pinned }).find((e) => e.icon === "pin")!;
+	const pin = (pinned: boolean) => headMenuEntries({ togglePin: () => {}, pinned }).find((e) => e.icon === "pin")!;
 	test("pinning leans like the pinned folder's icon; unpinning stands upright", () => {
 		expect(pin(false).tilt).toBe(35);
 		expect(pin(true).tilt).toBe(0);
@@ -303,27 +305,27 @@ describe("background server row menu", () => {
 });
 
 describe("manual project workdir menu entries", () => {
-	const base = { chat: () => {}, terminal: () => {}, toggle: () => {} };
+	const base = {};
 	test("headMenuEntries includes setProjectWorkdir only when supplied", () => {
-		expect(headMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		expect(headMenuEntries(base).some((e) => e.icon === "folder")).toBe(false);
 		let ran = false;
-		const entries = headMenuEntries(undefined, false, { ...base, setProjectWorkdir: () => { ran = true; } });
+		const entries = headMenuEntries({ ...base, setProjectWorkdir: () => { ran = true; } });
 		const entry = entries.find((e) => e.icon === "folder")!;
 		expect(entry).toBeTruthy();
 		entry.run();
 		expect(ran).toBe(true);
 	});
 	test("both menus offer the icon only when it can be set", () => {
-		for (const entries of [headMenuEntries, projectMenuEntries]) {
-			expect(entries(undefined, false, base).some((e) => e.icon === "image")).toBe(false);
-			expect(entries(undefined, false, { ...base, setIcon: () => {} }).some((e) => e.icon === "image")).toBe(true);
-		}
+		expect(headMenuEntries(base).some((e) => e.icon === "image")).toBe(false);
+		expect(headMenuEntries({ ...base, setIcon: () => {} }).some((e) => e.icon === "image")).toBe(true);
+		expect(projectMenuEntries(base).some((e) => e.icon === "image")).toBe(false);
+		expect(projectMenuEntries({ ...base, setIcon: () => {} }).some((e) => e.icon === "image")).toBe(true);
 	});
 
 	test("projectMenuEntries includes setWorkdir with workdirHint tooltip when supplied", () => {
-		expect(projectMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
+		expect(projectMenuEntries(base).some((e) => e.icon === "folder")).toBe(false);
 		let ran = false;
-		const entries = projectMenuEntries(undefined, false, { ...base, setWorkdir: () => { ran = true; }, workdirHint: "~/work/b" });
+		const entries = projectMenuEntries({ ...base, setWorkdir: () => { ran = true; }, workdirHint: "~/work/b" });
 		const entry = entries.find((e) => e.icon === "folder")!;
 		expect(entry).toBeTruthy();
 		expect(entry.title).toContain("~/work/b");
@@ -333,13 +335,33 @@ describe("manual project workdir menu entries", () => {
 });
 
 describe("project context menu", () => {
-	test("includes fold/unfold when toggle is supplied and omits it in the collapsed rail", () => {
-		const calls: string[] = [];
-		const base = { chat: () => calls.push("chat"), terminal: () => calls.push("term") };
-		const full = projectMenuEntries(undefined, false, { ...base, toggle: () => calls.push("toggle") });
-		expect(full.map((e) => e.icon)).toEqual(["chat", "terminal", "chevron-right"]);
-		const rail = projectMenuEntries(undefined, false, base);
-		expect(rail.map((e) => e.icon)).toEqual(["chat", "terminal"]);
+	const calls: string[] = [];
+	const rail = { chat: () => calls.push("chat"), terminal: () => calls.push("term") };
+	test("the sidebar's header has no new chat or terminal (its + does), and no fold entry", () => {
+		calls.length = 0;
+		const entries = projectMenuEntries({ rename: () => calls.push("rename") });
+		expect(entries.map((e) => e.icon)).toEqual(["pencil"]);
+		entries.forEach((e) => e.run());
+		expect(calls).toEqual(["rename"]);
+		expect(entries.some((e) => e.icon === "chat" || e.icon === "terminal" || e.icon.startsWith("chevron"))).toBe(false);
+	});
+	test("the rail's tile keeps its own new chat and terminal, first", () => {
+		calls.length = 0;
+		const entries = projectMenuEntries({ create: rail, rename: () => calls.push("rename") }, "Linux");
+		expect(entries.map((e) => e.icon)).toEqual(["chat", "terminal", "pencil"]);
+		entries.slice(0, 2).forEach((e) => e.run());
+		expect(calls).toEqual(["chat", "term"]);
+	});
+	test("an empty action set yields no entries", () => {
+		expect(projectMenuEntries({})).toEqual([]);
+	});
+	test("ordering: create, rename, icon, workdir, worktree, copy, dissolve", () => {
+		const all = { create: rail, rename: () => {}, setIcon: () => {}, setWorkdir: () => {}, openWorktree: () => {}, copyPath: () => {}, dissolve: () => {} };
+		expect(projectMenuEntries(all).map((e) => e.icon)).toEqual(["chat", "terminal", "pencil", "image", "folder", "fork", "copy", "unlink"]);
+	});
+	test("a folder's order: pin, rename, icon, join, workdir, leave, worktree, copy", () => {
+		const all = { togglePin: () => {}, rename: () => {}, setIcon: () => {}, joinProject: () => {}, setProjectWorkdir: () => {}, leaveProject: () => {}, openWorktree: () => {}, copyPath: () => {} };
+		expect(headMenuEntries(all).map((e) => e.icon)).toEqual(["pin", "pencil", "image", "repo", "folder", "unlink", "fork", "copy"]);
 	});
 });
 
