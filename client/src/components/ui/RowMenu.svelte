@@ -26,7 +26,11 @@
 	 * press) where the pointer is. Lives on <body> because the list scrolls and clips.
 	 * `open`: the id the menu is open for, so the row can highlight its button.
 	 */
-	let { open = $bindable(null), above = false }: { open?: string | null; above?: boolean } = $props();
+	let { open = $bindable(null), above = null }: {
+		open?: string | null;
+		/** Open above this element (the composer box) at its full width, with its corners and text line, instead of beside the button. */
+		above?: HTMLElement | null;
+	} = $props();
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
 	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
@@ -35,12 +39,17 @@
 		if (!shown) return null;
 		const r = shown.rect;
 		if (above) {
-			// Row stride includes the final gap, so the spare 4px clears the toolbar button.
-			const height = items.length * (shown.touch ? 44 : ROW) + 10;
+			const edge = above.getBoundingClientRect();
+			const look = getComputedStyle(above);
+			// 40px rows without gaps, 4px padding and a 1px border on both sides; 8px clear, like the slash menu.
+			const height = Math.min(items.length * 40 + 10, edge.top - 16);
 			return {
-				width: WIDTH,
-				left: Math.max(8, Math.min(Math.round(r.left), window.innerWidth - WIDTH - 8)),
-				top: Math.max(8, Math.floor(r.top) - height),
+				width: edge.width,
+				left: edge.left,
+				top: edge.top - 8 - height,
+				height,
+				radius: look.borderTopLeftRadius,
+				line: look.getPropertyValue("--composer-line"),
 			};
 		}
 		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10, window.innerHeight - 16);
@@ -267,6 +276,7 @@
 		bind:this={el}
 		class="sbmenu"
 		class:touch={shown.touch}
+		class:above={!!above}
 		in:surfaceIn={{ y: -4 }}
 		out:surfaceOut={{ y: -4 }}
 		role="menu"
@@ -274,6 +284,9 @@
 		style:top="{position.top}px"
 		style:left="{position.left}px"
 		style:width="{position.width}px"
+		style:height={position.height ? `${position.height}px` : undefined}
+		style:border-radius={position.radius}
+		style:--line={position.line}
 		onpointerenter={(e) => { if (shown && !shown.sticky && e.pointerType === "mouse") clearLeave(); }}
 		onpointerleave={leave}
 		onkeydown={keys}
@@ -314,6 +327,10 @@
 		white-space: nowrap;
 	}
 	.touch .mi { height: 40px; }
+	/* on the composer: the same full-width rows as the send button's menu */
+	.above { gap: 0; padding: 4px 0; }
+	.above .mi { height: 40px; gap: 12px; padding: 0 var(--line, 16px); border-radius: 0; }
+	.above .mi :global(svg) { width: 18px; height: 18px; }
 	.mi:focus-visible {
 		background: var(--bg-hover);
 		outline: 2px solid var(--accent);
