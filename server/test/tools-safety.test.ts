@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildChildEnv, safePath } from "../src/tools.ts";
+import { buildChildEnv } from "../src/child-env.ts";
+import { safePath } from "../src/tools.ts";
 
 let root: string;
 let cwd: string;

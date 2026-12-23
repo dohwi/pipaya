@@ -1,5 +1,5 @@
 import { nameSegs, tilde } from "./format";
-import { projectKey, type SidebarBlock } from "./projects";
+import type { SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
 
@@ -73,6 +73,8 @@ export const asWorkdir = (path: string, root: string | undefined) => (path === r
 /** Separator that cannot occur in a path or id, for keys that combine two of them. */
 export const SEP = "\u0000";
 export const dirKey = (serverId: string, path: string) => `${serverId}${SEP}${path}`;
+/** Fold key of a project header (servers and split tabs have their own). */
+export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
 export const groupKey = (id: string) => `group${SEP}${id}`;
 export const newKey = (key: string) => `new${SEP}${key}`;
 

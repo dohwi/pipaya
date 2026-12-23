@@ -6,10 +6,11 @@
  */
 import { dirSessions, tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
-import { SEP, shortName } from "./sidebar-model";
+import { shortName } from "./sidebar-model";
 import { cleanManualProjects, isManualRoot, manualRoot, type ManualProject, type ProjectOverrides } from "@shared/sidebar-projects";
 
 export * from "@shared/sidebar-projects";
+export { projectKey } from "./sidebar-model";
 
 export interface RepoInfo {
 	/** The repository's main working tree: one value for the main checkout and every worktree of it */
@@ -68,9 +69,6 @@ export function projectLanding(dirs: readonly DirBlock[], server: string, recent
 	const first = dirs.find(d => d.tabs.length);
 	return first ? { dir: first, pane: undefined } : null;
 }
-
-/** Fold key of a project header (servers and split tabs have their own; see sidebar-model). */
-export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
 
 /** A symlinked main checkout keeps the path the user sees (its first folder) rather than the canonical root. */
 export function gitDisplayRoot(root: string, dirs: readonly DirBlock[], repos: RepoMap): string {

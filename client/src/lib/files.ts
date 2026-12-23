@@ -1,7 +1,7 @@
 import { uid } from "./format";
 import type { UploadFile } from "./types";
 
-/** Matches the server (server/src/file-routes.ts) */
+/** Matches the server (server/src/uploads.ts) */
 export const MAX_FILES = 8;
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_FILES_TOTAL = 100 * 1024 * 1024;

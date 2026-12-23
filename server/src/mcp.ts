@@ -33,7 +33,8 @@ import {
 	validSkillPath,
 } from "./mcp-skills.ts";
 import { MAX_SKILL_NAME, type ResolvedSkill, SKILL_NAME } from "./skills.ts";
-import { buildChildEnv, type ToolDef } from "./tools.ts";
+import { buildChildEnv } from "./child-env.ts";
+import type { ToolDef } from "./tools.ts";
 
 /** Shown instead of a stored secret (env value, header value); sending it back keeps the stored one. */
 export const MASK = "••••••••";

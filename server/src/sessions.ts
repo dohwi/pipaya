@@ -16,7 +16,7 @@ import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skill
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
-import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./routes/file-routes.ts";
+import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
 import type { EventBus } from "./events.ts";
 import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";

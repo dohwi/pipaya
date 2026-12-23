@@ -7,7 +7,8 @@ import Type from "typebox";
 import { badRequest, conflict, notFound } from "../errors.ts";
 import { applyGitHunk, type HunkAction } from "../git-hunk.ts";
 import type { SessionStore } from "../store.ts";
-import { buildChildEnv, withPathLock } from "../tools.ts";
+import { buildChildEnv } from "../child-env.ts";
+import { withPathLock } from "../tools.ts";
 import { workDirOf } from "../work-tree.ts";
 
 export interface DiffLine {

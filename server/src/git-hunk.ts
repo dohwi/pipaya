@@ -1,5 +1,5 @@
 import { HttpError } from "./errors.ts";
-import { buildChildEnv } from "./tools.ts";
+import { buildChildEnv } from "./child-env.ts";
 
 export type HunkAction = "stage" | "unstage" | "revert";
 
