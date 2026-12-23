@@ -1164,7 +1164,7 @@
 		onpointercancel={up}
 		onpointerleave={() => (hover = null)}
 		onwheel={wheel}
-		style:--grid-fade={clamp01((view.k - 0.4) / (0.7 - 0.4))}
+		style:--grid-fade={clamp01((view.k - 0.3) / (0.5 - 0.3))}
 		style:background-size="{24 * view.k}px {24 * view.k}px"
 		style:background-position="{viewX}px {viewY}px"
 	>

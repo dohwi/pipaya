@@ -42,14 +42,12 @@
 		<!-- a ring with a filled centre, sized to match the pin's painted footprint (~6.4px inside 9px) -->
 		<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.4" class="ring" /><circle cx="12" cy="12" r="2.6" class="dot" /></svg>
 	{:else}
-		<!-- one solid silhouette that still reads at 8-9px: a wide rounded cap, a slightly waisted body, a rounded flange, a 2.4-unit
-		     needle with a round end, slanted 35deg; the ink (13.6 x 15.7 units, off centre once slanted) is put back on 12,12 -->
+		<!-- one solid silhouette that still reads at 8-9px: a cap flaring into a flange, its corners rounded by the stroke, and a
+		     round-ended needle; slanted 35deg about 12,12 so it stays concentric with the notch -->
 		<svg viewBox="0 0 24 24" aria-hidden="true">
-			<g transform="translate(-2 1.75) rotate(35 12 11.9)">
-				<rect x="6" y="3.2" width="12" height="6" rx="2.7" />
-				<path d="M8.4 7.6h7.2c-.2 1.4-.5 2.3-1 3.3-.2.5-.2.9-.1 1.2H9.5c.1-.3.1-.7-.1-1.2-.5-1-.8-1.9-1-3.3Z" />
-				<rect x="6.8" y="10.7" width="10.4" height="2.7" rx="1.35" />
-				<rect x="10.8" y="12.7" width="2.4" height="6.6" rx="1.2" />
+			<g transform="rotate(35 12 12)">
+				<path d="M8.6 3.6h6.8l-1 6.2 3 3v1.4H6.6v-1.4l3-3z" />
+				<path d="M12 14.2v6.4" class="needle" />
 			</g>
 		</svg>
 	{/if}
@@ -93,6 +91,13 @@
 	/* solid: at 9px an outlined pin's hollow is under a pixel wide and breaks into specks on a 1x screen */
 	.k-pin > :global(svg) {
 		fill: currentColor;
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linejoin: round;
+		stroke-linecap: round;
+	}
+	.k-pin .needle {
+		stroke-width: 2.4;
 	}
 	/* the goal: a ring at a 2.3 stroke and a filled 2.6-unit centre, close to the pin's visual weight at 9px */
 	.k-goal .ring {
@@ -122,7 +127,7 @@
 		--pinmark-notch: 4.11px;
 	}
 	/* The host glyph beside the mark (not the status dot) is knocked out by one circle concentric with the mark, `--pinmark-notch`
-	   in radius with a 0.25px feather: transparent inside, opaque past it. It is drawn in the layer's own coordinates (a radial
+	   in radius with a 0.1px feather (a wider one blurs when zoomed in): transparent inside, opaque past it. It is drawn in the layer's own coordinates (a radial
 	   gradient on a box as large as the mask area that is placed over the mark's centre), so the notch follows the mark's size
 	   and place without a second image or a cut-out outline to keep in step. The host list is spelled out: a bare
 	   `:has(> .pinmark)` has every element as its subject, so each DOM change anywhere (a streamed reply, a row's state flip)
@@ -132,14 +137,14 @@
 	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark)) > :global(:not(.pinmark, .pin)) {
 		-webkit-mask: radial-gradient(
 				circle at calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2) calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2),
-				transparent calc(var(--pinmark-notch, 4.7px) - 0.25px),
-				#000 calc(var(--pinmark-notch, 4.7px) + 0.25px)
+				transparent calc(var(--pinmark-notch, 4.7px) - 0.1px),
+				#000 calc(var(--pinmark-notch, 4.7px) + 0.1px)
 			)
 			no-repeat;
 		mask: radial-gradient(
 				circle at calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2) calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2),
-				transparent calc(var(--pinmark-notch, 4.7px) - 0.25px),
-				#000 calc(var(--pinmark-notch, 4.7px) + 0.25px)
+				transparent calc(var(--pinmark-notch, 4.7px) - 0.1px),
+				#000 calc(var(--pinmark-notch, 4.7px) + 0.1px)
 			)
 			no-repeat;
 	}
