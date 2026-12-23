@@ -14,7 +14,6 @@ Native push registration and tap metadata for the trusted host
 - `allow-clear-notifications`
 - `allow-set-audio-ducking`
 - `allow-copy-image`
-- `allow-read-images`
 
 ## Permission Table
 
@@ -177,32 +176,6 @@ Enables the pending_tap command without any pre-configured scope.
 <td>
 
 Denies the pending_tap command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`pipaya-push:allow-read-images`
-
-</td>
-<td>
-
-Enables the read_images command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`pipaya-push:deny-read-images`
-
-</td>
-<td>
-
-Denies the read_images command without any pre-configured scope.
 
 </td>
 </tr>

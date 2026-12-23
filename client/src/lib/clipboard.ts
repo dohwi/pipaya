@@ -155,7 +155,7 @@ export async function copyText(text: string): Promise<boolean> {
 
 /** Puts an image on the clipboard. Browsers only take PNG there, so any other format is redrawn as one. */
 export async function copyImage(source: Blob | string): Promise<boolean> {
-	const android = isAndroidApp();
+	const android = isTauri() && /Android/i.test(navigator.userAgent);
 	if (!android && (!navigator.clipboard?.write || typeof ClipboardItem === "undefined")) return false;
 	try {
 		const { sourceBlob } = await import("./save-file");
@@ -173,34 +173,6 @@ export async function copyImage(source: Blob | string): Promise<boolean> {
 	} catch {
 		return false;
 	}
-}
-
-const isAndroidApp = (): boolean => isTauri() && /Android/i.test(navigator.userAgent);
-
-/** Whether `readClipboardImages` can work here: the Android app, or a browser with the async clipboard (secure context). */
-export function canReadClipboardImages(): boolean {
-	if (typeof navigator === "undefined") return false;
-	return isAndroidApp() || (window.isSecureContext && typeof navigator.clipboard?.read === "function");
-}
-
-/**
- * The images on the clipboard, for phones whose keyboard or WebView sends no paste event for them. Empty when there are
- * none; throws when the clipboard cannot be read. Call it straight from a tap: browsers require the user gesture.
- */
-export async function readClipboardImages(): Promise<File[]> {
-	const file = (part: BlobPart, type: string, i: number) =>
-		new File([part], `pasted-${i + 1}.${type.split("/")[1]?.replace(/\+.*$/, "") || "png"}`, { type });
-	if (isAndroidApp()) {
-		const { invoke } = await import("@tauri-apps/api/core");
-		const { images } = await invoke<{ images: ImageBlock[] }>("plugin:pipaya-push|read_images");
-		return images.map((b, i) => file(Uint8Array.from(atob(b.data), (c) => c.charCodeAt(0)), b.mimeType, i));
-	}
-	const files: File[] = [];
-	for (const item of await navigator.clipboard.read()) {
-		const type = item.types.find((x) => x.startsWith("image/"));
-		if (type) files.push(file(await item.getType(type), type, files.length));
-	}
-	return files;
 }
 
 async function toPng(blob: Blob): Promise<Blob> {
