@@ -25,7 +25,7 @@ const report = (over: Record<string, unknown> = {}) => ({
 
 describe("change validation", () => {
 	test("accepts known values, partial objects and shortcut forms", () => {
-		expect(devicePrefChangeProblem({ values: { theme: "dark", uiScale: 120, terminal: { fontSize: 15 }, footer: { hidden: ["cost"] }, language: "en", launchDefault: { provider: "acp/claude", profile: "p1" } } })).toBeNull();
+		expect(devicePrefChangeProblem({ values: { theme: "dark", uiScale: 120, terminal: { fontSize: 15 }, footer: { hidden: ["cost"], speed: "both" }, language: "en", launchDefault: { provider: "acp/claude", profile: "p1" } } })).toBeNull();
 		expect(devicePrefChangeProblem({ keybindings: { newChat: "Mod+Shift+K", toggleSidebar: "Mod+B+V", openGraph: "", settings: null } })).toBeNull();
 		expect(devicePrefChangeProblem({ values: { sound: false, volume: 0, limitAlert: 0 } })).toBeNull(); // falsy values are values
 	});

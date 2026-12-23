@@ -55,7 +55,7 @@ import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from ".
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
-import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
+import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
 import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
@@ -254,7 +254,8 @@ export class SessionManager {
 		private delegatePolicy: () => DelegatePolicyValue = () => DEFAULT_DELEGATE_POLICY,
 		/** Subagent roles the user switched off (`scope/name`); `delegate` treats them as missing. */
 		private disabledSubagents: () => string[] = () => [],
-		private delegateTimeoutMs = SUBAGENT_TIMEOUT_MS,
+		/** Tests: replaces the time limit of the delegate settings. */
+		private delegateTimeoutMs?: number,
 		/** Built-in bash command guard. */
 		private guard?: GuardSettings,
 		/** Deadline for runs to settle during `shutdown()` before being forcibly finalized as errors. */
@@ -4112,7 +4113,7 @@ export class SessionManager {
 			delegateRoles: () => this.delegatePolicy().roles,
 			delegateModels: () => this.delegatePolicy(),
 			delegateWidth: () => this.delegates.free(sessionId, this.delegatePolicy().maxConcurrent),
-			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeoutMs),
+			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeout()),
 			chatModels: async (signal) => {
 				// ACP already refreshed before the final bridge authorization check.
 				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
@@ -4282,6 +4283,8 @@ export class SessionManager {
 			mcpInstructionsAtDispatch: this.mcpInstructionsAtDispatch(() => instructionsGate),
 		}, defs2);
 		const cap = Math.min(def.maxTurns, pol.maxTurns);
+		// Fixed at the start: changing the setting does not move the deadline of a subagent already running.
+		const timeoutMs = this.delegateTimeout(pol);
 		const tier = this.subagentTier(rec, provider, modelId);
 		// The report uses the same run and context, and counts toward the existing ceiling.
 		const oneCall = cap === 1 && tools.length > 0;
@@ -4304,7 +4307,7 @@ export class SessionManager {
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
 				else if (turns >= cap - 1) limit = "maxTurns";
-				else if (performance.now() - startedAt >= this.delegateTimeoutMs - subagentReportReserveMs(this.delegateTimeoutMs)) limit = "deadline";
+				else if (performance.now() - startedAt >= timeoutMs - subagentReportReserveMs(timeoutMs)) limit = "deadline";
 				if (!limit || stopping) return;
 				progress(`${def.name}: reporting partial results`);
 				// The loop syncs tool declarations from this context before the provider request.
@@ -4383,7 +4386,7 @@ export class SessionManager {
 					if (delegateId) releaseProviderSession(delegateId);
 				}
 			},
-			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
+			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, timeoutMs,
 		).finally(async () => { await prewarm?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
 		const timedOut = outcome === "deadline";
@@ -4391,10 +4394,15 @@ export class SessionManager {
 		const messages = agent.state.messages;
 		const { text: answer, error } = finalText(messages);
 		if (error && !limit) throw new Error(`subagent ${def.name} failed: ${error}`);
-		const rawText = limit ? subagentReport(messages, limit, { turns, maxRepeated: MAX_REPEATED_CALLS, timeoutMs: this.delegateTimeoutMs, timedOut }) : answer || "(the subagent returned no text)";
+		const rawText = limit ? subagentReport(messages, limit, { turns, maxRepeated: MAX_REPEATED_CALLS, timeoutMs, timedOut }) : answer || "(the subagent returned no text)";
 		const text = capSubagentOutput(rawText);
 		const usedModel = agent.state.model;
 		return { content: [{ type: "text" as const, text }], details: { role: def.name, model: `${usedModel.provider}/${usedModel.id}`, thinking: agent.state.thinkingLevel, turns, durationMs: Math.round(performance.now() - startedAt), limited: !!limit, ...(limit && { limit }), usage: subagentUsage(messages), task: input.task.slice(0, 500) } };
+	}
+
+	/** How long one subagent may run, and a batch entry may wait for a slot. */
+	private delegateTimeout(pol = this.delegatePolicy()): number {
+		return this.delegateTimeoutMs ?? pol.maxMinutes * 60_000;
 	}
 
 	private exhausted(id: string, budget: number | null | undefined): boolean {

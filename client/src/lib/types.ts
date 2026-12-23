@@ -903,6 +903,8 @@ export interface DelegatePolicy {
 	maxConcurrent: number;
 	maxCalls: number;
 	maxTurns: number;
+	/** Minutes one subagent may run; missing on servers from before the setting */
+	maxMinutes?: number;
 }
 
 export interface SubagentInfo {

@@ -9,7 +9,7 @@ import { MAX_ICON_BYTES } from "../model-icons.ts";
 import Type from "typebox";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { subagentTools, listSubagents, removeSubagent, saveSubagent, subagentKey } from "../subagents.ts";
+import { MAX_SUBAGENT_TURNS, subagentTools, listSubagents, removeSubagent, saveSubagent, subagentKey } from "../subagents.ts";
 import { TOOL_DEFS } from "../tools.ts";
 import { THINKING_LEVELS } from "../store.ts";
 const Scope = Type.Union([Type.Literal("global"), Type.Literal("project")], { description: "global: ~/.agents/subagents; project: .agents/subagents of the server's default working folder" });
@@ -29,7 +29,7 @@ const SubagentFields = {
 	model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })),
 	thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
 	tools: Type.Array(Type.String({ pattern: "^[\\w.-]+$", maxLength: 80 }), { maxItems: 50 }),
-	maxTurns: Type.Integer({ minimum: 1, maximum: 30 }),
+	maxTurns: Type.Integer({ minimum: 1, maximum: MAX_SUBAGENT_TURNS }),
 	prompt: Type.String({ maxLength: 20000, description: "The role's instructions (the file's body)" }),
 };
 const SubagentCreate = Type.Object({ name: NewCatalogId("subagent"), scope: Scope, ...SubagentFields }, { additionalProperties: false });

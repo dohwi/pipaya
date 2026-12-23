@@ -14,6 +14,10 @@ describe("footer preferences", () => {
 		expect(p.layout).toBe("auto");
 		expect(p.align).toBe("start");
 	});
+	test("keeps a known speed mode, else per request", () => {
+		expect(sanitizeFooter({ speed: "both" }).speed).toBe("both");
+		expect(sanitizeFooter({ speed: "x" }).speed).toBe("latest");
+	});
 	test("moves one place and stops at the ends", () => {
 		expect(moveFooterItem(["a", "b", "c"] as never, "b" as never, -1)).toEqual(["b", "a", "c"]);
 		expect(moveFooterItem(["a", "b", "c"] as never, "a" as never, -1)).toEqual(["a", "b", "c"]);

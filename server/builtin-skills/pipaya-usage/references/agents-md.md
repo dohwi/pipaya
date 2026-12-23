@@ -78,16 +78,16 @@ description: Fast read-only codebase search
 model: provider/model-id
 thinking: low
 tools: [read, grep, glob, ls]
-maxTurns: 12
+maxTurns: 30
 ---
 Role instructions go here.
 ```
 
 - `model` and `thinking` are optional (omitting `model` inherits the parent session's model).
 - `tools` accepts an array or comma/whitespace-separated string; defaults to `["read", "grep", "glob", "ls"]`. Forbidden tools (`delegate`, `ask_user`, `peer`, `peer_*`, `schedule`, `goal`, `mcp`, `workdir`, `generate_image`) and any server-disabled tools are stripped automatically.
-- Batch independent tasks with `delegate` (`task` plus up to five `more`). Each counts separately; defaults are six concurrent per session and twelve per run. Saved policy and model limits still apply. Each extra task inherits omitted role/model/thinking from the first.
+- Batch independent tasks with `delegate` (`task` plus up to five `more`). Each counts separately; defaults are six concurrent per session and fifty per run. Saved policy and model limits still apply. Each extra task inherits omitted role/model/thinking from the first.
 - For one-shot edits use a trusted role explicitly configured with `edit`/`write` and no shell. Subagents share the caller’s working directory; file assignments are instructions, not isolation. Give exact non-overlapping paths, inspect partial work and have the caller test and commit. Prefer a peer for a separate worktree, longer work or follow-up.
-- `maxTurns` defaults to `12` (clamped `1..30` in frontmatter; server policy caps concurrency/calls/turns via `PUT /configuration/delegate`).
+- `maxTurns` defaults to `30` (clamped `1..200` in frontmatter; server policy caps concurrency/calls/turns and the time limit, 30 minutes by default, via `PUT /configuration/delegate`).
 - Disk edits are detected automatically (`mtime`/`size`/`ino` fingerprint); disabling a project role via `PUT /configuration/subagents/:name/enabled` (`{ scope, enabled, cwd? }`) lets a global role of the same name show again.
 - API: `GET /configuration/subagents?cwd=`, `POST /configuration/subagents?cwd=`, `PUT /configuration/subagents/:name?cwd=`, `PUT /configuration/subagents/:name/enabled`, `DELETE /configuration/subagents/:name?scope=&cwd=`.
 

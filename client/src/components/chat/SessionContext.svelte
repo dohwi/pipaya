@@ -10,14 +10,17 @@
 	import { untrack } from "svelte";
 	import { errorText, type Api, type ApiError } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
+	import type { Level } from "../../lib/status-level";
 	import type { SessionContext } from "../../lib/types";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	
+	/** One headline figure; `value` null: not measured yet. */
+	type Statistic = { label: string; value: string | null; unit: string; level: Level; note: string };
 	/** sessionId null: preview of a new conversation in `cwd`. */
-	let { sessionId, cwd = "", api, onclose, statistics = [] }: { statistics?: string[]; sessionId: string | null; cwd?: string; api: Api; onclose: () => void } = $props();
+	let { sessionId, cwd = "", api, onclose, statistics = [], statisticsNote = "" }: { statistics?: Statistic[]; statisticsNote?: string; sessionId: string | null; cwd?: string; api: Api; onclose: () => void } = $props();
 	let data = $state<SessionContext | null>(null);
 	let loading = $state(true);
 	let error = $state("");
@@ -104,7 +107,16 @@
 			{/if}
 			{#if statistics.length}
 				<section class="metrics" aria-label={t("대화 통계")}>
-					{#each statistics as metric}<p>{metric}</p>{/each}
+					<dl class="stats">
+						{#each statistics as s (s.label)}
+							<div class="stat">
+								<dt>{s.label}</dt>
+								<dd class="stat-value {s.level}" class:none={s.value === null}>{s.value ?? "—"}{#if s.value !== null}<span class="stat-unit">{s.unit}</span>{/if}</dd>
+								{#if s.note}<dd class="stat-note">{s.note}</dd>{/if}
+							</div>
+						{/each}
+					</dl>
+					{#if statisticsNote}<p>{statisticsNote}</p>{/if}
 				</section>
 			{/if}
 			{#if !data && loading}
@@ -257,7 +269,18 @@
 
 <style>
 	.metrics { display: grid; gap: 8px; padding-bottom: 16px; }
-	.metrics p { color: var(--text-dim); line-height: 20px; font-size: var(--fs-sm); white-space: pre-line; margin: 0; }
+	.metrics p { color: var(--text-dim); line-height: 16px; font-size: var(--fs-xs); white-space: pre-line; margin: 0; }
+	/* one card, equal cells split by hairlines: the figures read first, their names and notes stay quiet */
+	.stats { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 0; padding: 12px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-side); }
+	.stat { min-width: 0; padding: 0 12px; }
+	.stat + .stat { border-left: 1px solid var(--border); }
+	.stat dt, .stat-note { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
+	.stat dd { margin: 0; }
+	.stat .stat-value { margin: 4px 0; font-size: var(--fs-2xl); font-weight: 600; line-height: 24px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.stat .stat-value.warn { color: var(--warn); }
+	.stat .stat-value.danger { color: var(--danger); }
+	.stat .stat-value.none { color: var(--text-faint); }
+	.stat-unit { margin-left: 4px; font-size: var(--fs-xs); font-weight: 400; color: var(--text-dim); }
 
 	.source { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 	.source + .source { margin-top: 8px; }

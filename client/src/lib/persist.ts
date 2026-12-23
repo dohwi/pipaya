@@ -27,7 +27,7 @@ export const K = {
   favDirs: "pipaya.fav.dirs", // per server: pipaya.fav.dirs.<serverId>, absolute directory paths
   favSkills: "pipaya.fav.skills", // per server: pipaya.fav.skills.<serverId>, starred `/` menu keys in display order (bare skill names, /command, prompt:name, ext:prefix:name; shared cap MAX_FAV_SKILLS)
   terminal: "pipaya.terminal", // terminal look: { fontFamily, fontSize, lineHeight, cursorBlink, scrollback }
-  footer: "pipaya.footer", // footer items: { order, hidden, layout, align }
+  footer: "pipaya.footer", // footer items: { order, hidden, layout, align, speed }
   uiScale: "pipaya.uiscale", // whole-app zoom in percent, 50-200 (100 = normal)
   expandWork: "pipaya.work.expand", // work boxes (a reply's tool calls) open by default: true | false
   holdToQueue: "pipaya.touch.holdToQueue", // mobile: long-press the send button while running to queue directly instead of opening the menu: true | false

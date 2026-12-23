@@ -193,7 +193,10 @@ describe("Antigravity as a subagent model", () => {
 		for (const d of [old, fresh, other, target]) mkdirSync(d);
 		writeFileSync(join(target, "precious"), "x");
 		symlinkSync(target, link);
-		const past = (Date.now() - 2 * 3_600_000) / 1000;
+		const past = (Date.now() - 6 * 3_600_000) / 1000;
+		// a run may last hours (MAX_SUBAGENT_MINUTES): its folder is not a leftover yet
+		const long = (Date.now() - 4 * 3_600_000) / 1000;
+		utimesSync(fresh, long, long);
 		utimesSync(old, past, past); utimesSync(other, past, past); lutimesSync(link, past, past);
 		await reapAgyDelegateDirs(root);
 		expect(existsSync(old)).toBe(false);
