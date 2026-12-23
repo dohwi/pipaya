@@ -23,7 +23,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, activityOf, type Activity } from "../../lib/activity";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -861,16 +861,14 @@
 		<div class="inbox">
 			<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
 				<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
-				<!-- the most urgent state is named; the others stay coloured counts so the row keeps one line -->
-				<span class="salert">
-					{#if app.workSummary.active}<span class="wstate"><span>{ACTIVITY_LABEL[app.workSummary.state]}</span></span>{/if}
-					{#each URGENCY as status}
-						{@const count = app.workSummary.counts[status]}
-						{#if status !== "idle" && count}
-							<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
-						{/if}
-					{/each}
-				</span>
+				<!-- only the most urgent state, as on the rail's pin: the tooltip and the list have the rest -->
+				{#if app.workSummary.active}
+					{@const { state, count } = app.workSummary}
+					<span class="salert">
+						<span class="wstate"><span>{ACTIVITY_LABEL[state]}</span></span>
+						<span class="cbadge tint {ACTIVITY_TONE[state]}">{count > 99 ? "99+" : count}</span>
+					</span>
+				{/if}
 			</button>
 		</div>
 		<button class="navbtn wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
@@ -1136,12 +1134,6 @@
 		padding: 0 8px 0 4px;
 		text-align: left;
 		outline-offset: -1px;
-	}
-	.inbox { container-type: inline-size; }
-	@container (max-width: 232px) {
-		.inbox .navbtn:has(.cbadge ~ .cbadge ~ .cbadge ~ .cbadge) { padding-right: 4px; } /* only four counts need the room; fewer stay on the column of the scheduled-task count below */
-		.inbox .navbtn .salert { gap: 0; }
-		.inbox .navbtn .wstate { margin-right: 4px; } /* the counts sit edge to edge here; the word keeps its gap */
 	}
 	.inbox .salert { flex: 1; justify-content: flex-end; gap: 4px; min-width: 0; align-items: center; }
 	.wname { flex: none; }
