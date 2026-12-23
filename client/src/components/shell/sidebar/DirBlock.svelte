@@ -77,7 +77,7 @@
 		class:cur
 		class:over={sb.marks.over(key) || mark.over}
 		use:dropTarget={{ accepts: sb.acceptsOnDir(n, d.path), hover: sb.hover(key), drop: sb.dropOnDir(n, d.path) }}
-		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
+		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2 && n.blocks.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
 	>
 		{#if empty}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>

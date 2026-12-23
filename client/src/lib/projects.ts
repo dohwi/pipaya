@@ -271,6 +271,62 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 	return blocks;
 }
 
+/** Where a block stands in the saved order: the earliest place of its folders (a borrowed home's for a moved worktree). */
+function slotOf(dirs: readonly DirBlock[], rank: ReadonlyMap<string, number>): number {
+	return Math.min(...dirs.map((d) => rank.get(d.orderHome ?? d.path) ?? Number.POSITIVE_INFINITY));
+}
+
+const ranksOf = (order: readonly string[]): Map<string, number> => {
+	const rank = new Map<string, number>();
+	order.forEach((p, i) => { if (!rank.has(p)) rank.set(p, i); });
+	return rank;
+};
+
+/**
+ * A hand-made project stays listed until the user undoes it, even with no folder to show: add the missing ones to
+ * `blocks` as empty projects. Each stands where it was last seen (its own root in `order`, see `placeProjects`), else at
+ * the earliest place of its stored folders, else at the end.
+ */
+export function withEmptyProjects(blocks: readonly SidebarBlock[], projects: readonly ManualProject[], order: readonly string[] = []): SidebarBlock[] {
+	const out = [...blocks];
+	const shown = new Set(blocks.flatMap((b) => (b.kind === "project" ? [b.root] : [])));
+	const missing = cleanManualProjects(projects).filter((p) => !shown.has(manualRoot(p.id)));
+	if (!missing.length) return out;
+	const rank = ranksOf(order);
+	const slots = out.map((b) => slotOf(b.kind === "dir" ? [b.dir] : b.dirs, rank));
+	for (const p of missing) {
+		const root = manualRoot(p.id);
+		const slot = rank.get(root) ?? Math.min(...p.dirs.map((d) => rank.get(d) ?? Number.POSITIVE_INFINITY));
+		const at = Number.isFinite(slot) ? slots.reduce((k, s, i) => (s < slot ? i + 1 : k), 0) : out.length;
+		out.splice(at, 0, { kind: "project", root, dirs: [], manual: true });
+		slots.splice(at, 0, slot);
+	}
+	return out;
+}
+
+/**
+ * Keep each listed hand-made project's root right before its first folder in the saved folder order, so the project
+ * keeps that place once its last folder is gone. Null when nothing moves.
+ */
+export function placeProjects(order: readonly string[], blocks: readonly SidebarBlock[]): string[] | null {
+	let next: string[] | null = null;
+	for (const b of blocks) {
+		if (b.kind !== "project" || !b.manual || !b.dirs.length) continue;
+		const cur: readonly string[] = next ?? order;
+		const first = slotOf(b.dirs, ranksOf(cur));
+		if (!Number.isFinite(first)) continue;
+		// Other projects' roots may stand between (two projects can borrow one home): do not trade places forever.
+		let at = first - 1;
+		while (at >= 0 && isManualRoot(cur[at]!) && cur[at] !== b.root) at--;
+		if (cur[at] === b.root) continue;
+		const anchor = cur[first]!;
+		const rest = cur.filter((p) => p !== b.root);
+		rest.splice(rest.indexOf(anchor), 0, b.root);
+		next = rest;
+	}
+	return next;
+}
+
 /** The folders in the order the sidebar draws them once grouped: what the tab bar and the shortcuts must walk too. */
 export const flattenBlocks = (blocks: readonly SidebarBlock[]): DirBlock[] => blocks.flatMap((b) => (b.kind === "dir" ? [b.dir] : b.dirs));
 

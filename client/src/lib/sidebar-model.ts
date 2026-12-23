@@ -307,7 +307,7 @@ export interface SidebarFoldTargets {
 	groups: string[];
 }
 
-/** Every foldable node of the reachable servers; a folder with no tabs has nothing to fold. */
+/** Every foldable node of the reachable servers; a folder with no tabs, or a project with no folders, has nothing to fold. */
 export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
 	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
 	for (const s of servers) {
@@ -319,6 +319,7 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
 				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
 			} else {
+				if (!block.dirs.length) continue;
 				out.projects.push(projectKey(s.serverId, block.root));
 				for (const d of block.dirs) {
 					if (d.tabs.length === 0) continue;
@@ -350,6 +351,7 @@ export function sidebarFoldSummary(
 				hasFoldable = true;
 				if (state.openDirs.includes(dirKey(s.serverId, block.dir.path))) anyExpanded = true;
 			} else {
+				if (!block.dirs.length) continue;
 				hasFoldable = true;
 				if (!state.folded.includes(projectKey(s.serverId, block.root))) anyExpanded = true;
 			}

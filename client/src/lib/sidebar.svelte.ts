@@ -5,7 +5,7 @@
 import { clampTo } from "./number";
 import { K, read, remove, write } from "./persist";
 import type { SidebarFoldTargets } from "./sidebar-model";
-import { cleanManualProjects, manualRoot, projectKey, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides } from "./projects";
+import { cleanManualProjects, manualRoot, placeProjects, projectKey, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides, type SidebarBlock } from "./projects";
 
 export const SIDEBAR_W = { min: 220, max: 560, def: 288 };
 const clamp = (n: number) => clampTo(Number.isFinite(n) ? Math.round(n) : n, SIDEBAR_W.min, SIDEBAR_W.max, SIDEBAR_W.def);
@@ -565,7 +565,7 @@ export class SidebarState {
    * rank. Passive observation MUST NOT emit `onEdit` — otherwise a device observing a new session/worktree would upload
    * its whole `sidebar` blob and overwrite another device's manual project edits under LWW.
    */
-  pin(serverId: string, dirs: string[], tabs: string[], groups: Record<string, string> = {}) {
+  pin(serverId: string, dirs: string[], tabs: string[], groups: Record<string, string> = {}, blocks: readonly SidebarBlock[] = []) {
     const g = this.groupDir[serverId] ?? {};
     const changed = Object.entries(groups).filter(([id, cwd]) => g[id] !== cwd);
     if (changed.length) {
@@ -573,7 +573,8 @@ export class SidebarState {
       write(K.groupDir, this.groupDir);
     }
     // sets, not `includes` per entry: this runs on every list change, with the whole session list as `tabs`
-    const nextDirs = pinDirOrder(this.dirOrder[serverId] ?? [], dirs);
+    const placed = pinDirOrder(this.dirOrder[serverId] ?? [], dirs);
+    const nextDirs = placeProjects(placed ?? this.dirOrder[serverId] ?? [], blocks) ?? placed;
     if (nextDirs) {
       this.dirOrder = { ...this.dirOrder, [serverId]: nextDirs };
       write(K.dirOrder, this.dirOrder);
