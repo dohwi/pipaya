@@ -1079,6 +1079,8 @@ export const en: Record<string, string> = {
 	"예약 목록으로 이동": "Move to scheduled list",
 	"작업 폴더와 따로 예약 목록에 둡니다": "Keep separate from regular working folders under Scheduled",
 	"작업 폴더로 이동": "Move to working folder",
+	"따로 두기": "List separately",
+	"이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다": "Take it out from under the chat that made it and list it in its own working folder",
 	"원래 작업 폴더로 되돌립니다": "Return to its working folder in the sidebar",
 	"서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다": "Update the server to use dedicated scheduled chats",
 	"‘{title}’ 대화를 예약 목록으로 옮겼습니다": "Moved “{title}” to the scheduled list",

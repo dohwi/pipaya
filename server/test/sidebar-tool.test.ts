@@ -55,7 +55,7 @@ describe("sidebar tool", () => {
 		for (const tools of [native, ACP_BRIDGE_TOOLS]) {
 			expect(tools.get("peer")).toContain("pipaya-peer");
 			expect(tools.get("peer")).toContain("sidebar");
-			expect(tools.get("sidebar")).toContain("dedicated to this task");
+			expect(tools.get("sidebar")).toContain("already listed under your session");
 			expect(tools.get("sidebar")).toContain("user request");
 		}
 	});

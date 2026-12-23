@@ -32,6 +32,16 @@ describe("migrations", () => {
 		expect(schema(db)).toBe(before);
 	});
 
+	test("v64 -> v65 keeps every session and lists none under another", () => {
+		const db = openDb(":memory:");
+		db.exec("ALTER TABLE sessions DROP COLUMN listed_under");
+		db.query("INSERT INTO sessions (id, title, name, cwd, provider, model, thinking_level, system_prompt, tools, parent_id, created_at, updated_at) VALUES ('k', 't', 'A1', '/', 'p', 'm', 'off', '', '[]', 'gone', 1, 1)").run();
+		const step = MIGRATIONS[64];
+		if (typeof step !== "function") throw new Error("Missing listed_under migration");
+		step(db);
+		expect(db.query("SELECT id, parent_id, listed_under FROM sessions").all()).toEqual([{ id: "k", parent_id: "gone", listed_under: null }]);
+	});
+
 	test("a database is stepped to the latest version exactly once", () => {
 		const db = openDb(":memory:");
 		expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: MIGRATIONS.length });

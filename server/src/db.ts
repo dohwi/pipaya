@@ -463,6 +463,8 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		addColumn(db, "sessions", "title_pinned", "INTEGER NOT NULL DEFAULT 0");
 		addColumn(db, "acp_sessions", "home_modes", "TEXT");
 	},
+	// The session a peer-made one is listed under. Not `parent_id`: forks and scheduled chats have a parent too, and stay on their own.
+	(db) => addColumn(db, "sessions", "listed_under", "TEXT"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

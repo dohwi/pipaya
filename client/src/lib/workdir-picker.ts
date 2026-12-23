@@ -12,7 +12,7 @@ import type { PaletteSpec } from "./store-model";
 export function worktreeOpener(serverId: string, dirs: readonly DirBlock[]) {
 	const link = app.links[serverId];
 	if (!link?.online) return;
-	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s)) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
+	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s) || d.path === s.cwd) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
 	if (!session) return;
 	const existing = (path: string) => app.dirsByServer[serverId]?.find(d => workdirKey(d.path) === workdirKey(path));
 	return () => {
