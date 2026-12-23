@@ -159,7 +159,11 @@
 		const n = items.length;
 		if (e.key === "ArrowDown" || e.key === "ArrowUp") {
 			e.preventDefault();
-			if (n && !removing && !pendingKey) select((index + (e.key === "ArrowDown" ? 1 : -1) + n) % n);
+			if (!n || pendingKey) return;
+			const next = (index + (e.key === "ArrowDown" ? 1 : -1) + n) % n;
+			select(next);
+			// A reorder may still be on its way: stay on the row that was picked, not on its number.
+			if (removing) moved = items[next] ?? null;
 		} else if (e.key === "Enter" || e.key === "Delete") {
 			e.preventDefault();
 			const item = items[index];
