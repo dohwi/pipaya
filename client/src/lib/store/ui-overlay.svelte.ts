@@ -40,11 +40,15 @@ export interface ViewerState {
   index: number;
 }
 
+export type MediaFilter = "all" | "image" | "video";
+
 /** Where in a transcript to go: a message, and the picture or video in it when known. */
 export interface MessageTarget {
   seq: number;
   path?: string;
   image?: number;
+  /** Chosen in the media gallery with this filter: offer the way back to it. */
+  gallery?: MediaFilter;
 }
 
 export type SettingsTargetTab = SettingsTabId | SettingsSectionAlias;
@@ -117,8 +121,8 @@ export class UiOverlayState {
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
   sessionSettings = $state<{ serverId: string; id: string } | null>(null);
-  /** The conversation whose pictures and videos are listed. */
-  mediaDialog = $state<{ serverId: string; id: string } | null>(null);
+  /** The conversation whose pictures and videos are listed; `at`: the one to come back to. */
+  mediaDialog = $state.raw<{ serverId: string; id: string; at?: MessageTarget } | null>(null);
   /** One-shot: the message list showing this conversation takes it and scrolls there. */
   messageJump = $state.raw<(MessageTarget & { serverId: string; id: string; at: number }) | null>(null);
   goalDialog = $state<string | null>(null);

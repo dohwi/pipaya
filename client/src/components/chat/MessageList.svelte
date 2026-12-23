@@ -273,6 +273,7 @@
 
 	export function toBottom(smooth = false) {
 		if (!scroller) return;
+		cameFrom = null;
 		cancelAnimationFrame(holdRaf);
 		hold = null;
 		setStuck(true);
@@ -345,6 +346,8 @@
 	/** Going to a message from elsewhere (the media gallery): older pages are fetched until it is there. */
 	let jumping = $state(false);
 	let jumpRun = 0;
+	/** The gallery item the reader came here from, until they go back to it, close the offer or leave for the end. */
+	let cameFrom = $state.raw<MessageTarget | null>(null);
 	/** The picture or player drawn for this file, else the message. Asked again every frame: a placeholder is swapped for its picture. */
 	function mediaIn(row: HTMLElement, to: MessageTarget): HTMLElement {
 		const el = to.image !== undefined
@@ -357,12 +360,14 @@
 	async function goTo(to: MessageTarget) {
 		const run = ++jumpRun;
 		jumping = true;
+		cameFrom = null;
 		release();
 		const found = await loadBackTo(chat, to.seq, () => run === jumpRun);
 		if (run !== jumpRun) return;
 		jumping = false;
 		const row = content && rowOfSeq(content, to.seq);
 		if (!found || !row) return app.toast(t("메시지 위치를 찾지 못했습니다"), "error");
+		if (to.gallery) cameFrom = to;
 		let marked: Element | null = null;
 		// Pictures above and in the message still load after the first scroll: keep it centred until they settle.
 		holdAt(
@@ -579,7 +584,13 @@
 
 {#if chat.ready && chat.items.length > 0}<div class="fade" aria-hidden="true"></div>{/if}
 
-{#if jumping}<div class="seeking" role="status"><Spinner size={14} />{t("메시지 위치로 이동 중…")}</div>{/if}
+{#if jumping}<div class="seeking" role="status"><Spinner size={14} />{t("메시지 위치로 이동 중…")}</div>
+{:else if cameFrom}
+	<div class="seeking back" in:fadeIn out:fadeOut>
+		<button type="button" class="tap" onclick={() => { const at = cameFrom!; cameFrom = null; app.openChatMedia(chat.id, pane.server ?? app.serverId, at); }}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
+		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} title={t("닫기")}><Icon name="x" /></button>
+	</div>
+{/if}
 {#if showJump}
 	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")}>
 		<Icon name="arrow-down" />
@@ -734,6 +745,40 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		z-index: 5;
+	}
+	.back {
+		gap: 0;
+		padding: 0;
+		overflow: hidden;
+		white-space: nowrap;
+	}
+	.back button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		height: 36px;
+		padding: 0 12px;
+		color: var(--text);
+	}
+	.back .close {
+		width: 36px;
+		padding: 0;
+		border-left: 1px solid var(--border);
+		color: var(--text-dim);
+	}
+	.back button:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.back :global(svg) {
+		width: 16px;
+		height: 16px;
+	}
+	@media (hover: hover) {
+		.back button:hover {
+			background: var(--bg-hover);
+		}
 	}
 	.jump {
 		position: absolute;
