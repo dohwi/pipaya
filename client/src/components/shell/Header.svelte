@@ -137,12 +137,12 @@
 		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
-	/** What the title shows, also handed to an extension that replaces it. */
 	/** Narrow screens hide the sidebar and its work status: the button that opens it marks another chat that asks or failed. */
 	const elsewhere = $derived(activitySummary(app.workChats
 		.filter(({ server, session }) => server !== app.serverId || session.id !== s?.id)
 		.map(({ server, session }) => activityOf(app.links[server]!.data, session.id, server))));
 	const needsUser = $derived(elsewhere.state === "asking" || elsewhere.state === "failed" ? `${ACTIVITY_LABEL[elsewhere.state]} ${elsewhere.count}` : "");
+	/** What the title shows, also handed to an extension that replaces it. */
 	const heading = $derived(
 		activeFile ? { title: fileName, sub: fileSub }
 		: group ? { title: crumb ? `${group.name} › ${crumbTitle}` : group.name, sub: crumb ? workDir(crumb).split(/[\\/]/).slice(-2).join("/") : t("대화 {n}개", { n: panesOf(group.layout).length }) }
