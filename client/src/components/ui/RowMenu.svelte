@@ -315,7 +315,7 @@
 	/* Closed: opening another window can swallow the end of the exit animation, which would leave the menu on screen. */
 	.sbmenu:global([inert]) {
 		visibility: hidden;
-		transition: visibility 0s 200ms;
+		transition: visibility 0s var(--motion-slow); /* after the exit (--motion-fast) */
 	}
 	.mi {
 		display: flex;
