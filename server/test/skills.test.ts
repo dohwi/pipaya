@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { BUILTIN_SKILLS_DIR, discoverSkills, mentionedSkills, parseFrontmatter, skillsPrompt } from "../src/skills.ts";
+import { SECTION_LINKS } from "../src/server-settings-tool.ts";
+import { SETTINGS_LINK_TARGETS, settingsHref } from "../src/shared/settings-links.ts";
 import { safePath } from "../src/tools.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
@@ -501,6 +503,17 @@ describe("built-in skills", () => {
 		} finally {
 			f.cleanup();
 		}
+	});
+
+	test("pipaya-usage lists every settings link and server_settings section, and no others", () => {
+		const text = (f: string) => readFileSync(join(BUILTIN_SKILLS_DIR, "pipaya-usage", f), "utf8");
+		const listed = text("SKILL.md").split("Use `pipaya://settings/` plus exactly one")[1]!.split("\n").filter((l) => l.startsWith("- ")).flatMap((l) => [...l.matchAll(/`([a-z:-]+)`/g)].map((m) => m[1]!));
+		expect(listed.sort()).toEqual([...SETTINGS_LINK_TARGETS].sort());
+		const rows = text("references/server-settings.md").split("| Section |")[1]!.split("\n\n")[0]!.split("\n").filter((l) => l.startsWith("| `"));
+		const sections = rows.flatMap((l) => [...l.split("|")[1]!.matchAll(/`(\w+)`/g)].map((m) => m[1]!));
+		expect(sections.sort()).toEqual(Object.keys(SECTION_LINKS).sort());
+		for (const f of new Bun.Glob("**/*.md").scanSync(BUILTIN_SKILLS_DIR))
+			for (const [, href] of readFileSync(join(BUILTIN_SKILLS_DIR, f), "utf8").matchAll(/\]\((pipaya:[^)]*)\)/g)) expect(SETTINGS_LINK_TARGETS.map(settingsHref) as string[]).toContain(href!);
 	});
 
 	for (const name of ["pipaya-usage", "pipaya-server-extensions"]) {

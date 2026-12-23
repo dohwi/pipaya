@@ -1377,7 +1377,7 @@ export const en: Record<string, string> = {
 	"이미지 생성": "Generate images",
 	"사이드바 정리": "Organize the sidebar",
 	"서버 설정 변경": "Change server settings",
-	"모델·CLI 모델 표시·압축·기본 폴더 조회 및 변경 (server_settings)": "Read and change models, CLI model visibility, compaction and default folder (server_settings)",
+	"모델·CLI·압축·알림·보관·스킬 등 서버 설정 조회 및 변경 (server_settings)": "Read and change server settings such as models, CLIs, compaction, notifications, retention and skills (server_settings)",
 	"앱 설정 변경": "Change app settings",
 	"기기에 저장된 앱 설정 조회·변경: 테마·언어·확대·소리·단축키·터미널·하단 표시줄 (app_settings)": "Read and change app settings kept on the device: theme, language, zoom, sound, shortcuts, terminal, footer (app_settings)",
 	"서브에이전트 위임 설정": "Subagent delegation settings",

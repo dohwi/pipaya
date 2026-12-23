@@ -16,6 +16,10 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 3. For “disable Hydrogen in AGY” meaning hide it from selection, use the returned `profile` and raw `value`, not the display name or `<profile>/<value>`: `{"action":"set","section":"cli","values":{"profile":"<profile>","value":"<value>","hidden":true}}`. Use `false` to restore. Skip an already satisfied change. Read `cli` again and verify that exact row.
 4. This changes picker visibility and new selections, not the CLI installation, account, external service or existing sessions. It is not a hard execution block. Do not disable the account, remove the model, or replace the profile list. The synthetic `default` entry cannot be hidden.
 
+## Compaction and account switching
+
+Use `server_settings` sections `cliCompaction` and `failover` (`server-settings.md`), for every account of a CLI. Accounts, sign-in, proxies and order: `[CLI accounts](pipaya://settings/acp)`.
+
 ## HTTP reference (authorized integrations only)
 
 | Method | Path | Body / notes |

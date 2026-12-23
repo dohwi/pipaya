@@ -2,7 +2,7 @@
 
 ## Preferred: `server_settings` (no credentials)
 
-Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). For direct navigation see the link list in `SKILL.md`.
+Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills`). For other links see the list in `SKILL.md`.
 
 | Section | `values` for `set` |
 |---|---|
@@ -14,7 +14,19 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `roles` | `{role, model: {provider, model}}` or `{role, model:null}` for one named slot, not a subagent file. |
 | `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`. Not CLI compaction. |
 | `workdir` | `{path: absolute existing directory}` for new chats, `null` for startup default. Not `workdir` → `move` for this session. |
+| `cliCompaction` | `{claude: {auto?, thresholdPercent?}}` or `{codex: {tokenLimit?}}`; `null` = the CLI's own default. `supports` says what each CLI takes. Applies to CLIs started afterwards. |
+| `failover` | `{claude\|codex\|agy: {enabled?, onSignedOut?}}`: switch to the next account of that CLI. |
+| `delegate` | Any of `maxConcurrent` (1–8), `maxCalls`, `maxTurns` (1–50). Which roles and models are allowed is shown, not changed here. |
+| `subagents` | `{name, enabled}` for one global role. Edit the role itself as a file (`agents-md.md`). |
+| `skills` | `{name, enabled}`: the default for every folder. Project and session overrides are untouched. |
+| `notifications` | Any of `escalateMinutes` (0, 1, 2, 3, 5, 10, 15, 30, 60), `quietPeers`. |
+| `retention` | Any of `enabled`, `days`, `onlyClosed`. Turning it on, fewer days or including open chats is refused. |
+| `schedules` | `{historyDays}` (0 = keep forever). Shortening it is refused. Tasks themselves: the `schedule` tool. |
+| `guard` | `{<name>: true}` only. Turning a guard off is refused. |
+| `voice` | Any of `enabled`, `mode`, `model`, `language`, `realtime: {model?, transcribeModel?, keywords?, prompt?}`. Any change but `enabled` clears the connection check, so the microphone hides until the user presses Check connection. Address and keys: Settings only. |
 | `tools` | Read only. Use `[Agent tools](pipaya://settings/tools)` for permissions. |
+
+**Refused changes are the user's to make.** When the tool refuses one, give the `link` and say which switch to use. Do not reach the same result over HTTP, by editing files or in smaller steps.
 
 If a saved helper or compaction model has disappeared, even an unrelated patch can fail validation. Report the stale selection; do not clear or replace it without permission. Model choices replace the whole selection: keep compatible fields when changing only one. `system` and `compaction` take `{provider, model, thinkingLevel?}` or `null` (off / session model). Use `peer` → `list_models` for available chat IDs, not as a list of hidden CLI models. Do not guess account IDs or change other settings to make a request pass.
 
