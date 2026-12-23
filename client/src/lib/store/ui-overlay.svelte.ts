@@ -27,6 +27,8 @@ export interface ViewerImage {
   onEdit?: (source: string, image: ImageEncoding, annotation?: AnnotationDraft) => boolean;
   /** `"video"` slides play in the viewer's own player (default `"image"`). */
   kind?: "image" | "video";
+  /** Go to the message this came from (offered by the media gallery). */
+  onLocate?: () => void;
   /** Video: snapshot the inline player's state and pause it. */
   getVideoState?: () => VideoPlaybackState | null;
   /** Video: hand the viewer's final state back to the inline player (slide change / close). */
@@ -36,6 +38,13 @@ export interface ViewerImage {
 export interface ViewerState {
   images: ViewerImage[];
   index: number;
+}
+
+/** Where in a transcript to go: a message, and the picture or video in it when known. */
+export interface MessageTarget {
+  seq: number;
+  path?: string;
+  image?: number;
 }
 
 export type SettingsTargetTab = SettingsTabId | SettingsSectionAlias;
@@ -108,6 +117,10 @@ export class UiOverlayState {
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
   sessionSettings = $state<{ serverId: string; id: string } | null>(null);
+  /** The conversation whose pictures and videos are listed. */
+  mediaDialog = $state<{ serverId: string; id: string } | null>(null);
+  /** One-shot: the message list showing this conversation takes it and scrolls there. */
+  messageJump = $state.raw<(MessageTarget & { serverId: string; id: string; at: number }) | null>(null);
   goalDialog = $state<string | null>(null);
   schedulesDialog = $state(false);
   scheduleFor = $state<string | null>(null);
@@ -170,6 +183,7 @@ export class UiOverlayState {
     this.commandsDialog = null;
     this.templatesDialog = null;
     this.sessionSettings = null;
+    this.mediaDialog = null;
     this.goalDialog = null;
     this.dirPicker = false;
     this.customDirPicker = null;

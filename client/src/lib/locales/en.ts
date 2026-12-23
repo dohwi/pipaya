@@ -3311,4 +3311,10 @@ export const en: Record<string, string> = {
 	"알림": "Notifications",
 	"고급": "Advanced",
 	"한도 알림": "Usage limit alert",
+	"미디어 모아보기": "Media",
+	"대화에서 보기": "Show in chat",
+	"동영상 보기: {name}": "View video: {name}",
+	"이미지 보기: {name}": "View image: {name}",
+	"이 대화에는 이미지나 동영상이 없습니다": "No images or videos in this chat",
+	"메시지 위치로 이동 중…": "Going to the message…",
 };

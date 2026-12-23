@@ -1,4 +1,6 @@
 import { searchTranscript } from "../transcript-search.ts";
+import { transcriptImage, transcriptMedia } from "../transcript-media.ts";
+import { previewImage } from "../image-resize.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -411,6 +413,48 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.get(req.params.id);
 			const { query, role, before } = req.body;
 			return searchTranscript(store, req.params.id, query, role, before, () => reply.raw.destroyed);
+		},
+	});
+	app.get("/sessions/:id/media", {
+		schema: {
+			params: S.IdParams,
+			querystring: Type.Object({ before: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			response: {
+				200: Type.Object({
+					items: Type.Array(Type.Object({
+						seq: Type.Integer(), role: Type.Union([Type.Literal("user"), Type.Literal("assistant")]),
+						kind: Type.Union([Type.Literal("image"), Type.Literal("video")]), mimeType: Type.String(), name: Type.String(), ts: Type.Number(),
+						path: Type.Optional(Type.String()), image: Type.Optional(Type.Integer()),
+					})),
+					before: Type.Union([Type.Integer(), Type.Null()]),
+				}),
+				...S.errors(400, 401, 404),
+			},
+		},
+		handler: async (req, reply) => {
+			sessions.get(req.params.id);
+			return transcriptMedia(store, req.params.id, req.query.before, () => reply.raw.destroyed);
+		},
+	});
+	app.get("/sessions/:id/messages/:seq/images/:index", {
+		schema: {
+			params: Type.Object({ id: Type.String(), seq: Type.Integer({ minimum: 0 }), index: Type.Integer({ minimum: 0 }) }),
+			querystring: Type.Object({ max: Type.Optional(Type.Integer({ minimum: 64, maximum: 4096 })) }),
+			response: { ...S.errors(400, 401, 404) },
+		},
+		handler: async (req, reply) => {
+			const { id, seq, index } = req.params;
+			sessions.get(id);
+			const img = transcriptImage(store, id, seq, index);
+			if (!img) throw notFound("image");
+			const small = req.query.max && img.bytes.length > 100 * 1024 ? await previewImage(img.bytes, req.query.max) : null;
+			return reply
+				.header("content-type", small?.mimeType ?? img.mimeType)
+				// a rewind can put another message at the same seq
+				.header("cache-control", "private, no-cache")
+				.header("x-content-type-options", "nosniff")
+				.header("content-security-policy", "sandbox; default-src 'none'")
+				.send(small ? Buffer.from(small.bytes) : img.bytes);
 		},
 	});
 	app.get("/sessions/:id/messages", {

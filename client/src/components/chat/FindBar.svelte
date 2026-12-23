@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from "svelte";
 	import { t } from "../../lib/i18n";
+	import { loadBackTo, rowOfSeq } from "../../lib/chat-history";
 	import { findRanges, MAX_MATCHES } from "../../lib/find";
 	import { app } from "../../lib/store.svelte";
 	import { ApiError, errorText } from "../../lib/api";
@@ -120,17 +121,11 @@
 		scanning = true;
 		error = "";
 		try {
-			while (target.hasEarlier && target.historyStart > seq && run === generation && target === chat && open) {
-				const before = target.earlierRevision;
-				await target.loadEarlier();
-				await tick();
-				if (before === target.earlierRevision || target.earlierFailed) break;
-				await new Promise(resolve => setTimeout(resolve, 16));
-			}
+			const found = await loadBackTo(target, seq, () => run === generation && target === chat && open);
 			if (run !== generation || !open || target !== chat) return;
 			const root = scroller();
-			const row = Array.from(root?.querySelectorAll<HTMLElement>(".unit[data-seq]") ?? []).reverse().find(el => Number(el.dataset.seq) <= seq);
-			if (!row || !root || target.historyStart > seq) { error = t("메시지 위치를 찾지 못했습니다"); return; }
+			const row = root && rowOfSeq(root, seq);
+			if (!row || !found) { error = t("메시지 위치를 찾지 못했습니다"); return; }
 			root.dispatchEvent(new CustomEvent("unpin"));
 			row.scrollIntoView({ block: "center" });
 			search(true);
