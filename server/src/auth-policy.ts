@@ -71,6 +71,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/tool-icons" ||
 	path === "/device-prefs" ||
 	path.startsWith("/device-prefs/") ||
+	path === "/sidebar/icons" ||
 	path === "/client-settings" ||
 	path === "/client-settings/:key" ||
 	path.startsWith("/client-settings/") ||

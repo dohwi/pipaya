@@ -463,8 +463,11 @@ export class Configuration {
 		});
 	}
 
-	/** Remove uploaded icon images that no model uses (recent ones stay). */
-	pruneIcons() { this.images.prune(this.list().flatMap((p) => [...(p.icon ? [p.icon] : []), ...p.models.flatMap((m) => (m.icon ? [m.icon] : []))])); }
+	/** Uploaded images used outside the connections (sidebar icons): kept by pruning. */
+	otherImages: () => readonly string[] = () => [];
+
+	/** Remove uploaded icon images that nothing uses (recent ones stay). */
+	pruneIcons() { this.images.prune([...this.otherImages(), ...this.list().flatMap((p) => [...(p.icon ? [p.icon] : []), ...p.models.flatMap((m) => (m.icon ? [m.icon] : []))])]); }
 
 	/** Icons from models this class does not own (agent CLI profiles), merged under the custom ones. */
 	extraIcons: () => ReadonlyMap<string, string> = () => new Map();

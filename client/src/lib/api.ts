@@ -1,4 +1,5 @@
 import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
+import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
 import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
@@ -1071,6 +1072,9 @@ export class Api {
 	};
 	/** Upload an image (base64) to use as a model icon; returns the value for a model's `icon`. */
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });
+	/** Icons chosen for sidebar projects and folders; a server from before them answers 404. */
+	sidebarIcons = () => this.req<{ icons: SidebarIconMap }>("GET", "/sidebar/icons");
+	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */

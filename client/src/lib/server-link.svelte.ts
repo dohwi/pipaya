@@ -1,6 +1,7 @@
 import { untrack } from "svelte";
 import { Api, ApiError, errorText, type EventSubscription, isUnsupportedRoute } from "./api";
 import type { RepoInfo } from "./projects";
+import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
@@ -211,6 +212,9 @@ export class ServerLink {
 	/** Custom connections indexed by id for O(1) endpoint lookups. */
 	customProviderById: Map<string, CustomProvider> = $derived(new Map(this.customProviders.map((p) => [p.id, p] as const)));
 	terminalSupport = $state<TerminalSupport | null>(null);
+	/** Icons chosen for this server's projects and folders; null until read, and on a server without them. */
+	sidebarIcons = $state.raw<SidebarIconMap | null>(null);
+	private iconsRead = 0;
 	/** The compaction, system and fallback models, kept to flag the ones that stopped working (see settings-problems). */
 	compaction = $state<CompactionSettings | null>(null);
 	systemModel = $state<SystemModelSettings | null>(null);
@@ -758,6 +762,7 @@ export class ServerLink {
 		if (recovered) void this.catchUp(); // also refreshes repos
 		else void this.lookUpRepos(this.listedPaths(), true);
 		void this.refreshModelSettings();
+		void this.refreshSidebarIcons();
 		void this.refreshClosedSessions();
 	}
 
@@ -961,6 +966,23 @@ export class ServerLink {
 		this.compaction = c?.settings ?? null;
 		this.systemModel = s?.settings ?? null;
 		this.fallbackModel = f?.settings ?? null;
+	}
+
+	async refreshSidebarIcons(): Promise<void> {
+		const read = ++this.iconsRead;
+		try {
+			const { icons } = await this.boundedApi(10_000).sidebarIcons();
+			if (read === this.iconsRead) this.sidebarIcons = icons;
+		} catch (e) {
+			if (read === this.iconsRead && isUnsupportedRoute(e)) this.sidebarIcons = null;
+		}
+	}
+
+	/** Choose the icon stored under `key`; null goes back to the automatic one. */
+	async setSidebarIcon(key: string, icon: SidebarIcon | null): Promise<void> {
+		const { icons } = await this.api.setSidebarIcon(key, icon);
+		this.iconsRead++; // a read that started before this write is out of date
+		this.sidebarIcons = icons;
 	}
 
 	async refreshWorkspace(): Promise<void> {

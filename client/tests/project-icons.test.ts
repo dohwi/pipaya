@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { letterMark, markOf, pickIcon } from "../src/lib/project-icons.svelte";
+import { letterMark, markOf, pickIcon, tileOf } from "../src/lib/project-icons.svelte";
 
 test("picks a plain favicon over variants, tiny sizes and unrelated files", () => {
 	expect(pickIcon(["client/public/brand/canary/favicon-64.png", "client/public/brand/stable/favicon-16.png", "client/public/brand/stable/favicon-64.png"])).toBe("client/public/brand/stable/favicon-64.png");
@@ -30,4 +30,14 @@ test("a renamed folder: its own name wins, the hue stays", () => {
 	expect(letterMark(face.name, face.seed)).toEqual({ letter: "장", hue: letterMark("shop").hue });
 	expect(markOf("/w/shop", "/w/shop", "/h", (p) => names[p]).name).toBe("가게");
 	expect(letterMark("홈서버".normalize("NFD")).letter).toBe("홈");
+});
+
+test("a chosen letter or colour replaces only that part of the tile", () => {
+	const auto = letterMark("shop");
+	expect(tileOf("shop", "shop")).toEqual({ text: "S", hue: auto.hue, chroma: 0.1, plain: false });
+	expect(tileOf("shop", "shop", { color: "red" })).toMatchObject({ text: "S", hue: 22 });
+	expect(tileOf("shop", "shop", { text: "가" })).toMatchObject({ text: "가", hue: auto.hue, plain: false });
+	expect(tileOf("shop", "shop", { text: "🛒" }).plain).toBe(true);
+	expect(tileOf("shop", "shop", { text: "🛒", color: "blue" }).plain).toBe(false);
+	expect(tileOf("shop", "shop", { text: "1" }).plain).toBe(false);
 });

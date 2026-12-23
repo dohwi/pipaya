@@ -5,6 +5,23 @@
  * `node scripts/extract-i18n.cjs` lists keys that are used but missing here, and keys that are here but unused.
  */
 export const en: Record<string, string> = {
+	"아이콘 바꾸기": "Change icon",
+	"글자·이모지": "Letter or emoji",
+	"글자나 이모지 하나": "One letter or emoji",
+	"비워 두면 이름의 첫 글자를 씁니다": "Leave empty to use the first letter of the name",
+	"저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다": "Uses the logo in the repository, or the first letter of the name",
+	"이미지 고르기": "Choose image",
+	"다른 이미지 고르기": "Choose another image",
+	"PNG·JPEG·WebP, 정사각형에 가까울수록 좋습니다.": "PNG, JPEG or WebP, ideally close to square.",
+	"아이콘을 바꿨습니다": "Icon changed",
+	"자동 아이콘으로 되돌렸습니다": "Back to the automatic icon",
+	"회색": "Gray",
+	"주황": "Orange",
+	"초록": "Green",
+	"청록": "Teal",
+	"보라": "Purple",
+	"분홍": "Pink",
+	"색": "Color",
 	"방금 닫은 대화 다시 열기": "Reopen last closed chat",
 	"CLI 실행 요청": "CLI permission requests",
 	"매번 확인": "Always ask",

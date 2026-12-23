@@ -1,8 +1,10 @@
 /**
  * A project's own icon for the sidebar: the favicon (or logo) kept in its repository, read through a conversation that
- * works there. Nothing is stored: found once per app run, and a project without one keeps the line icon.
+ * works there. Nothing of it is stored: found once per app run. An icon the
+ * user chose (`@shared/sidebar-icons`) goes first, and a project without either gets a letter tile.
  */
 import { SvelteMap } from "svelte/reactivity";
+import { ICON_COLORS, type SidebarIcon } from "@shared/sidebar-icons";
 import type { Api } from "./api";
 import { leafName } from "./sidebar-model";
 
@@ -85,6 +87,13 @@ export function markOf(path: string, root: string | undefined, home: string | un
 	const seed = leafName(id, home);
 	// a name the user gave this very folder wins; the hue stays with the real folder name, so renaming keeps the colour
 	return { id, name: rename(path) ?? rename(id) ?? seed, seed };
+}
+
+/** The tile to draw: what the user chose of it, the rest from the automatic letter. An emoji without a colour stands on no tile. */
+export function tileOf(name: string, seed: string, custom?: SidebarIcon): { text: string; hue: number; chroma: number; plain: boolean } {
+	const auto = letterMark(name, seed);
+	const color = custom?.color ? ICON_COLORS[custom.color] : { hue: auto.hue, chroma: 0.1 };
+	return { text: custom?.text ?? auto.letter, ...color, plain: !custom?.color && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(custom?.text ?? "") };
 }
 
 class ProjectIcons {

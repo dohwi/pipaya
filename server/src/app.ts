@@ -50,6 +50,9 @@ import { ExtensionSettings } from "./extension-settings.ts";
 import { registerExtensionSettingsRoutes } from "./routes/extension-settings-routes.ts";
 import { ClientSettings } from "./client-settings.ts";
 import type { SidebarValue } from "./sidebar-tool.ts";
+import { isInside } from "./tools.ts";
+import { SidebarIcons } from "./sidebar-icons.ts";
+import { registerSidebarIconRoutes } from "./routes/sidebar-icons-routes.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
 import { registerDevicePrefsRoutes } from "./routes/device-prefs-routes.ts";
 import { DevicePrefsStore } from "./device-prefs.ts";
@@ -685,11 +688,24 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	bus.subscribe((e) => { if (e.type === "session_deleted") goals.onSessionDeleted((e.data as { id: string }).id); });
 	registerGoalRoutes(server, goals);
 	sessions.setGoals(goals);
-	sessions.setSidebar({
-		read: () => {
-			const v = clientSettings.get("sidebar")?.value;
-			return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+	const readSidebar = (): SidebarValue => {
+		const v = clientSettings.get("sidebar")?.value;
+		return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+	};
+	const sidebarIcons = new SidebarIcons(db, configuration.images, {
+		allowedDir: (d) => !cfg.restrictWorkspace || isInside(cfg.workspaceRoot, d),
+		projects: () => (readSidebar().projects ?? []).map((p) => p.id),
+		onChange: () => {
+			configuration.pruneIcons();
+			bus.publish(null, "sidebar_icons_updated", {});
 		},
+	});
+	configuration.otherImages = () => sidebarIcons.pictures();
+	bus.subscribe((e) => { if (e.type === "client_settings_updated" && (e.data as { key?: string }).key === "sidebar") sidebarIcons.projectsChanged(); });
+	registerSidebarIconRoutes(server, sidebarIcons);
+	sessions.setSidebar({
+		icons: sidebarIcons,
+		read: readSidebar,
 		write: (value) => {
 			const res = clientSettings.put("sidebar", value, undefined);
 			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });

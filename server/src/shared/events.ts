@@ -53,6 +53,7 @@ export const EVENT_TYPES = [
 	"server_update_changed",
 	"locales_updated",
 	"client_settings_updated",
+	"sidebar_icons_updated",
 	"device_prefs_requested",
 	"device_prefs_reported",
 	"extension_settings_updated",

@@ -48,6 +48,9 @@
 	import { isTerminalId, platformName } from "../../lib/terminal";
 	import { indexFolderLabels, indexProjectLabels } from "../../lib/sidebar-labels";
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
+	import Lazy from "../ui/Lazy.svelte";
+	import { folderIconKey } from "@shared/sidebar-icons";
+	import { markOf } from "../../lib/project-icons.svelte";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
 	/** The drawer's own close button: focus goes back to the header's menu button that opened it */
@@ -631,6 +634,10 @@
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
 			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
+			// a git project's folders show their branch, not an icon
+			setIcon: path !== null && canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
+				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
+				: undefined,
 			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
 			joinProject: path !== null ? () => pickProject(n.server.id, path) : undefined,
 			setProjectWorkdir: path !== null && manualId && manualHome !== path ? () => setManualProjectWorkdir(n.server.id, manualId, path) : undefined,
@@ -647,6 +654,12 @@
 		rowMenu?.openAt(pt, id, items);
 		return () => menuId === id && rowMenu?.close();
 	}
+	/** The project or folder whose icon is being chosen. */
+	let iconEdit = $state<{ server: string; key: string; title: string; face: { id: string; name: string; seed: string } } | null>(null);
+	const loadIconDialog = () => import("./sidebar/IconDialog.svelte");
+	const givenName = (n: Node) => (p: string) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p);
+	/** Icons are kept by the server: nothing to offer on one from before them, or while it cannot be reached. */
+	const canSetIcon = (n: Node) => n.state === "online" && !!app.links[n.server.id]?.sidebarIcons;
 	/** The project folder `path` is listed in, if any. */
 	const projectOf = (n: Node, path: string) => {
 		const b = n.blocks.find((x) => x.kind === "project" && x.dirs.some((d) => d.path === path));
@@ -716,6 +729,12 @@
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
+			setIcon: canSetIcon(n)
+				? () => {
+						const name = projectName(n, root);
+						iconEdit = { server: n.server.id, key: root, title: name, face: manual ? { id: root, name, seed: name } : markOf(root, root, n.home, givenName(n)) };
+					}
+				: undefined,
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
 			workdirHint: manual && home && home !== "." ? pretty(n, home) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(n.server.id, dissolveProject(app.sidebar.overrides(n.server.id), root.slice("manual:".length))) : undefined,
@@ -868,6 +887,7 @@
 </aside>
 
 <RowMenu bind:this={rowMenu} bind:open={menuId} />
+{#if iconEdit}<Lazy load={loadIconDialog} {...iconEdit} onclose={() => (iconEdit = null)} />{/if}
 
 <style>
 	.side {
