@@ -3,7 +3,7 @@
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
 	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
-	import { dirPaneCount, tabPanes } from "../../../lib/nav";
+	import { dirPaneCount, tabPanes, tabTree, type Tab } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { dropTarget } from "../../../lib/dnd.svelte";
 	import type { DirBlock as Dir } from "../../../lib/nav";
@@ -17,6 +17,7 @@
 	import PinMark from "../../ui/PinMark.svelte";
 	import GroupBlock from "./GroupBlock.svelte";
 	import ListButton from "./ListButton.svelte";
+	import NestBlock from "./NestBlock.svelte";
 	import NewButton from "./NewButton.svelte";
 	import ProjectMark from "./ProjectMark.svelte";
 	import { folderIcon } from "@shared/sidebar-icons";
@@ -63,6 +64,7 @@
 	/** The most urgent state among the folder's tabs: tints the count while folded */
 	const dstate = $derived(activitySummary(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
 	const dcount = $derived(dirPaneCount(d));
+	const dropOf = (tab: Tab) => ({ accepts: (id: string) => n.current && id !== tab.id, hover: sb.tabHover(n, d, tab), drop: sb.tabDropAt(n, d, tab) });
 	/** No tabs inside: keep the chevron's column for alignment, but hide the arrow and never mount an empty fold block */
 	const empty = $derived(d.tabs.length === 0);
 </script>
@@ -133,14 +135,16 @@
 	</div>
 	{#if !folded && !empty}
 		<div class="fold" transition:folderFold>
-			{#each d.tabs as tab (tab.id)}
-				{@const drop = { accepts: (id: string) => n.current && id !== tab.id, hover: sb.tabHover(n, d, tab), drop: sb.tabDropAt(n, d, tab) }}
-				{#if tab.kind === "session"}
+			{#each tabTree(d.tabs) as { tab, nested } (tab.id)}
+				{@const drop = dropOf(tab)}
+				{#if tab.kind === "session" && nested.length}
+					<NestBlock {n} x={tab} {nested} {dropOf} />
+				{:else if tab.kind === "session"}
 					<SessionRow {n} x={tab.session} {drop} />
 				{:else if tab.kind === "terminal"}
 					<TerminalRow {n} x={tab.terminal} {drop} />
 				{:else}
-					<GroupBlock {n} g={tab.group} members={tab.members as (Session | TerminalInfo)[]} {drop} />
+					<GroupBlock {n} g={tab.group} members={tab.members as (Session | TerminalInfo)[]} {drop} {nested} {dropOf} />
 				{/if}
 			{/each}
 		</div>

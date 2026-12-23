@@ -182,6 +182,8 @@ export interface Session {
 	closed: boolean;
 	/** Dedicated to scheduled tasks: separated from regular working-directory folders while remaining active for the scheduler. */
 	scheduled?: boolean;
+	/** The session this one is listed under (an agent made it with `peer create`); missing on older servers */
+	listedUnder?: string | null;
 	/** Unix ms */
 	createdAt: number;
 	/** Unix ms */

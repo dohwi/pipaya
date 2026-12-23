@@ -1,6 +1,6 @@
 import { tabPanes, type DirBlock } from "./nav";
 import { projectKey, type SidebarBlock } from "./projects";
-import { groupKey } from "./sidebar-model";
+import { groupKey, nestKey } from "./sidebar-model";
 
 /** One server as the sidebar lists it. `hidden`: the whole band is unreadable (offline, refused) or not loaded yet. */
 export interface StepServer {
@@ -60,7 +60,9 @@ function pushDirRows(
 	if (isAnchor) rows.push({ server, ids: [], hidden: true, anchorDir: d.path });
 	for (const t of d.tabs) {
 		const groupFolded = t.kind === "group" && folded.includes(groupKey(t.id));
-		tabPanes(t).forEach((id, i) => rows.push({ server, ids: [id], hidden: off || (groupFolded && i > 0) }));
+		const under = t.kind === "session" ? t.under : undefined;
+		const tucked = !!under && (folded.includes(nestKey(under)) || folded.includes(groupKey(under)));
+		tabPanes(t).forEach((id, i) => rows.push({ server, ids: [id], hidden: off || tucked || (groupFolded && i > 0) }));
 	}
 }
 
