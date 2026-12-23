@@ -844,21 +844,6 @@
 		</div>
 	</div>
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
-	<div class="inbox">
-		<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
-			<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
-			<!-- the most urgent state is named; the others stay coloured counts so the row keeps one line -->
-			<span class="salert">
-				{#if app.workSummary.active}<span class="wstate"><span>{ACTIVITY_LABEL[app.workSummary.state]}</span></span>{/if}
-				{#each URGENCY as status}
-					{@const count = app.workSummary.counts[status]}
-					{#if status !== "idle" && count}
-						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
-					{/if}
-				{/each}
-			</span>
-		</button>
-	</div>
 	<ExtensionMount slot="sidebar.top" />
 
 	<div class="listwrap vfade">
@@ -872,6 +857,22 @@
 	<div class="bottom" data-part="sidebar.bottom">
 		<ExtensionPanels placement="sidebar" />
 		<ExtensionMount slot="sidebar.bottom" />
+		<!-- first of the bottom buttons, as in the rail -->
+		<div class="inbox">
+			<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+				<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
+				<!-- the most urgent state is named; the others stay coloured counts so the row keeps one line -->
+				<span class="salert">
+					{#if app.workSummary.active}<span class="wstate"><span>{ACTIVITY_LABEL[app.workSummary.state]}</span></span>{/if}
+					{#each URGENCY as status}
+						{@const count = app.workSummary.counts[status]}
+						{#if status !== "idle" && count}
+							<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
+						{/if}
+					{/each}
+				</span>
+			</button>
+		</div>
 		<button class="navbtn wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
 			<span class="sico"><Icon name="fork" /></span> {t("그래프 뷰")}
 		</button>
@@ -1136,9 +1137,9 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
-	.inbox { padding: 8px 8px 0; container-type: inline-size; }
+	.inbox { container-type: inline-size; }
 	@container (max-width: 232px) {
-		.inbox .navbtn { padding-right: 4px; }
+		.inbox .navbtn:has(.cbadge ~ .cbadge ~ .cbadge ~ .cbadge) { padding-right: 4px; } /* only four counts need the room; fewer stay on the column of the scheduled-task count below */
 		.inbox .navbtn .salert { gap: 0; }
 		.inbox .navbtn .wstate { margin-right: 4px; } /* the counts sit edge to edge here; the word keeps its gap */
 	}
@@ -1168,7 +1169,7 @@
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);
 	}
-	/* the buttons at the bottom (graph view, scheduled tasks, settings) are one shape: same height, padding and glyph column.
+	/* the buttons at the bottom (work status, graph view, scheduled tasks, settings) are one shape: same height, padding and glyph column.
 	   32px rows like the list's; the 16px glyph sits 12 in, on the search magnifier's column (x 28) */
 	.navbtn {
 		display: flex;
