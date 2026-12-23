@@ -335,6 +335,19 @@ describe("API contracts", () => {
 		await api("DELETE", path);
 	});
 
+	test("chat media lists attached images and serves their bytes", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id;
+		const path = `/sessions/${id}`;
+		expect((await api("GET", `${path}/media`)).json).toEqual({ items: [], before: null });
+		const { store } = app.sessions as unknown as { store: import("../src/store.ts").SessionStore };
+		store.appendMessage(id, 0, { role: "user", content: [{ type: "image", data: "aGk=", mimeType: "image/png" }], timestamp: 5 });
+		const media = await api("GET", `${path}/media`);
+		expect(media.json.items).toEqual([{ seq: 0, role: "user", kind: "image", mimeType: "image/png", name: "image-1", ts: 5, image: 0 }]);
+		expect((await api("GET", `${path}/messages/0/images/1`)).status).toBe(404);
+		expect((await api("GET", "/sessions/missing/media")).status).toBe(404);
+		await api("DELETE", path);
+	});
+
 	test("copy settings creates an independent empty chat without moving the handle", async () => {
 		const source = (await api("POST", "/sessions", { systemPrompt: "custom", tools: ["read"] })).json.id;
 		const path = `/sessions/${source}`;

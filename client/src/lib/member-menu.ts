@@ -22,6 +22,7 @@ export function memberMenu(id: string, title: string, rename: (id: string, title
 		{
 			renameTab: rename,
 			sessionSettings: (sid) => app.openSessionSettings(sid),
+			media: (sid) => app.openChatMedia(sid),
 			copySettings: (sid) => void app.startWithSettings(sid),
 			renameGroup: () => {},
 			groupWith: chooseGroup,

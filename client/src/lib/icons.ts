@@ -6,7 +6,7 @@ export type IconName =
 	| "menu" | "plus" | "minus" | "cursor" | "square" | "pop-out" | "arrow-up-right" | "line" | "type" | "send" | "stop" | "mic" | "mic-rec" | "waveform" | "chat" | "trash" | "edit" | "copy" | "check" | "x" | "chevron-down"
 	| "chevron-right" | "chevron-left" | "settings" | "sun" | "moon" | "monitor" | "camera" | "image" | "terminal" | "file" | "attach" | "search"
 	| "folder" | "pencil" | "brain" | "fork" | "reply" | "retry" | "shield" | "alert" | "wifi-off" | "key" | "arrow-down" | "arrow-up"
-	| "undo" | "download" | "bolt" | "list" | "inbox" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "scissors" | "link" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
+	| "undo" | "play" | "download" | "bolt" | "list" | "inbox" | "more" | "sidebar" | "star" | "cache" | "gauge" | "clock" | "columns" | "scissors" | "link" | "unlink" | "clip" | "skill" | "prompt" | "keyboard" | "server" | "widgets" | "phone" | "expand" | "shrink" | "group" | "group-open" | "sparkles" | "store" | "arrow-left" | "arrow-right" | "plug" | "pin" | "bot" | "bell" | "bell-off" | "repo" | "globe" | "target" | "info" | "alert-circle" | "dollar" | "chevrons-down-up" | "chevrons-up-down";
 
 export const ICON_PATHS: Record<IconName, string> = {
 	menu: "M4 7h16M4 12h16M4 17h16",
@@ -50,6 +50,8 @@ export const ICON_PATHS: Record<IconName, string> = {
 	monitor: "M3 4.5h18v11H3zM8 19.5h8M12 15.5v4",
 	phone: "M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1zM11 19h2",
 	camera: "M3 8a2 2 0 0 1 2-2h3l2-3h4l2 3h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0z",
+	// optical balance: shifted right, a triangle's mass sits at its flat side
+	play: "M8 5.5l11 6.5-11 6.5z",
 	image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9.5a.5.5 0 1 0 0-1 .5.5 0 0 0 0 1z",
 	terminal: "M4 5h16v14H4zM7 10l3 2.5L7 15M12 15h5",
 	file: "M6 3h7l5 5v13H6zM13 3v5h5",

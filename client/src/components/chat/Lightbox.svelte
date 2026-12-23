@@ -6,6 +6,7 @@
 	import { t } from "../../lib/i18n";
 	import { fadeIn, fadeOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
+	import Spinner from "../ui/Spinner.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { saveFile, sourceBlob } from "../../lib/save-file";
 	import { copyFile, copyImage, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
@@ -213,12 +214,17 @@
 		}
 	});
 
+	/** Full-resolution blob URL loaded on demand while the inline preview is already on screen; a gallery video has only this. */
+	let fullSrc = $state<string | null>(null);
+	let fullFailed = $state(false);
 	$effect(() => {
 		const cur = img;
 		const host = videoStage;
 		if (!cur || cur.kind !== "video" || !host) return;
 		const initialState = cur.getVideoState?.() ?? undefined;
-		const player = videoPlayer(cur.src, {
+		const src = cur.src || fullSrc;
+		if (!src) return;
+		const player = videoPlayer(src, {
 			mode: "lightbox",
 			filename: cur.name,
 			initialState,
@@ -238,14 +244,13 @@
 			chromeIdle = false;
 		};
 	});
-	/** Full-resolution blob URL loaded on demand while the inline preview is already on screen. */
-	let fullSrc = $state<string | null>(null);
 	/** In-flight full-resolution load shared between the effect and Save so clicking Save never triggers a duplicate fetch. */
 	let fullPending: Promise<string | null> | null = null;
 	const displaySrc = $derived(fullSrc ?? img?.src ?? "");
 	$effect(() => {
 		const cur = img;
 		fullSrc = null;
+		fullFailed = false;
 		fullPending = null;
 		if (!cur?.loadFull) return;
 		const ctl = new AbortController();
@@ -255,7 +260,10 @@
 				if (!ctl.signal.aborted && url) fullSrc = url;
 				return !ctl.signal.aborted && url ? url : null;
 			})
-			.catch(() => null);
+			.catch(() => {
+				if (!ctl.signal.aborted) fullFailed = true;
+				return null;
+			});
 		fullPending = req;
 		return () => {
 			ctl.abort();
@@ -639,7 +647,7 @@
 		if (savingTarget === target) return;
 		savingTarget = target;
 		try {
-			if (await saveFile(target.src, target.name || "video.mp4")) {
+			if (await saveFile(target.src || displaySrc, target.name || "video.mp4")) {
 				if (img === target) notify(t("저장했습니다"), true);
 			}
 		} catch (e) {
@@ -704,7 +712,7 @@
 		if (!target || target.kind !== "video" || !supportsFileClipboard() || copyingTarget === target) return;
 		copyingTarget = target;
 		try {
-			const res = await copyFile(target.src, target.name || "video.mp4");
+			const res = await copyFile(target.src || displaySrc, target.name || "video.mp4");
 			if (img === target) {
 				const msg = fileCopyMessage(res);
 				notify(msg.text, msg.ok);
@@ -849,10 +857,13 @@
 			ondblclick={ondbl}
 			oncontextmenu={(e) => touched && e.preventDefault()}
 		>
+			{#if !displaySrc}
+				<div class="pending" role="status">{#if fullFailed}{t("파일을 불러오지 못했습니다")}{:else}<Spinner size={16} label={t("불러오는 중…")} />{/if}</div>
+			{/if}
 			{#key set.index}
 				{#if isVideo}
 					<div class="video-stage" bind:this={videoStage}></div>
-				{:else}
+				{:else if displaySrc}
 					<img
 						bind:this={pic}
 						src={displaySrc}
@@ -885,11 +896,14 @@
 				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집") + " (E)"}><Icon name="pencil" /></button>
 			{/if}
 			{#if !isVideo || supportsFileClipboard()}
-				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
+				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img || !displaySrc} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
 					<Icon name="copy" />
 				</button>
 			{/if}
-			<button class="ctl tap" onclick={save} disabled={savingTarget === img} aria-label={t("저장")} title={t("저장")}>
+			{#if img.onLocate}
+				<button class="ctl tap" onclick={() => img.onLocate?.()} aria-label={t("대화에서 보기")} title={t("대화에서 보기")}><Icon name="chat" /></button>
+			{/if}
+			<button class="ctl tap" onclick={save} disabled={savingTarget === img || !displaySrc} aria-label={t("저장")} title={t("저장")}>
 				<Icon name="download" />
 			</button>
 			<button
@@ -984,6 +998,15 @@
 		-webkit-user-drag: none;
 		-webkit-touch-callout: none;
 		will-change: transform;
+	}
+	.pending {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
+		color: #fff;
+		font-size: var(--fs-sm);
+		pointer-events: none;
 	}
 	img.snap {
 		transition: transform var(--motion-fast) var(--ease);

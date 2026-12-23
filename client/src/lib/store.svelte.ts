@@ -79,7 +79,7 @@ import { inWindow, routeWindow } from "./session-windows.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { AcpWarmer, needsEarlyPrepare } from "./acp-warm";
-import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { UiOverlayState, type DirPickerSpec, type MessageTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
 import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { clampServiceTier } from "./service-tier";
@@ -681,6 +681,15 @@ class AppStore {
 
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
+  }
+  openChatMedia(id: string, serverId = this.serverId) {
+    if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id };
+  }
+  /** Open a conversation at one message; its message list does the scrolling once the transcript is there. */
+  async jumpToMessage(serverId: string, id: string, target: MessageTarget) {
+    this.ui.messageJump = { ...target, serverId, id, at: Date.now() };
+    // a conversation's own window already shows it
+    if (this.conversation?.session !== id) await this.openAnyOn(serverId, id);
   }
   /** Session whose goal edit dialog is open. null = closed. */
   get goalDialog(): string | null { return this.ui.goalDialog; }
