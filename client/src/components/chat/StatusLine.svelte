@@ -9,7 +9,7 @@
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
 	import { visibleFooter } from "../../lib/footer-prefs";
-	import { measuredSpeed } from "../../lib/output-speed";
+	import { averageSpeed, measuredSpeed } from "../../lib/output-speed";
 	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
 
 	const pane = getPane();
@@ -233,6 +233,7 @@
 	// Replies stored by an older server only have their total time, wait included.
 	const overall = $derived(last?.durationMs && last.outputMs === undefined && last.usage?.output ? last.usage.output / (last.durationMs / 1000) : null);
 	const tps = $derived(live ?? measured ?? overall);
+	const average = $derived(averageSpeed(calls));
 	const lastPrompt = $derived(last?.usage ? last.usage.input + (last.usage.cacheRead ?? 0) + (last.usage.cacheWrite ?? 0) : 0);
 	const lastHit = $derived(lastPrompt > 0 ? ((last!.usage!.cacheRead ?? 0) / lastPrompt) * 100 : null);
 
@@ -257,7 +258,7 @@
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
 	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
-	const tpsLevel = $derived(speedLevel(tps));
+	const tpsLevel = $derived(speedLevel(footer.speed === "average" ? (average?.rate ?? null) : tps));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
@@ -292,7 +293,7 @@
 				].join("\n")
 			: "",
 	);
-	const tpsTip = $derived(
+	const latestTip = $derived(
 		tps === null
 			? t("출력 속도 · 응답 후 표시됩니다")
 			: live !== null
@@ -301,7 +302,25 @@
 					? t("출력 속도 {n} 토큰/초 (최근 응답, 첫 토큰 대기 제외)", { n: tps.toFixed(1) })
 					: t("출력 속도 {n} 토큰/초 (마지막 응답, 대기 시간 포함)", { n: tps.toFixed(1) }),
 	);
+	const averageTip = $derived(average ? t("평균 {n} 토큰/초 (불러온 응답 {count}개)", { n: average.rate.toFixed(1), count: average.count }) : "");
+	const tpsTip = $derived([latestTip, averageTip].filter(Boolean).join("\n"));
 	const speed = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
+	const speedText = $derived.by(() => {
+		const one = tps === null ? null : speed(tps);
+		const avg = average && speed(average.rate);
+		if (footer.speed === "average") return avg && t("평균 {n}", { n: avg });
+		return footer.speed === "both" && one && avg ? t("{n} · 평균 {avg}", { n: one, avg }) : one;
+	});
+	/** The same figures for the context dialog, where both speeds always show. */
+	const statistics = $derived([
+		{ label: t("캐시 적중률"), value: hit === null ? null : pct(hit), unit: "%", level: hitLevel, note: lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) }) },
+		{ label: t("출력 속도"), value: tps === null ? null : speed(tps), unit: "tps", level: speedLevel(tps), note: tps === null ? "" : live !== null ? t("작성 중 추정") : measured !== null ? t("최근 응답") : t("대기 시간 포함") },
+		{ label: t("평균 속도"), value: average && speed(average.rate), unit: "tps", level: speedLevel(average?.rate ?? null), note: average ? t("응답 {n}개", { n: average.count }) : "" },
+	]);
+	const statisticsNote = $derived([
+		prompt > 0 ? t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) }) : t("응답 후 표시됩니다"),
+		average ? t("평균 속도는 불러온 응답 기준이며 첫 토큰 대기를 뺍니다") : "",
+	].filter(Boolean).join("\n"));
 </script>
 
 <!-- Reserve room before the first reply; allow narrow screens to wrap without clipping. -->
@@ -356,7 +375,7 @@
 		{:else if id === "cache"}
 			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
-			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 		{/if}
 	{/each}
 	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
@@ -364,7 +383,7 @@
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
-		<SessionContext statistics={[hitTip, tpsTip]} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
+		<SessionContext {statistics} {statisticsNote} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
 	{/key}
 {/if}
 

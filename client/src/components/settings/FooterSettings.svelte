@@ -6,7 +6,7 @@
 	import Switch from "../ui/Switch.svelte";
 	import { msg, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
-	import { DEFAULT_FOOTER, type FooterAlign, type FooterItemId, type FooterLayout } from "../../lib/footer-prefs";
+	import { DEFAULT_FOOTER, type FooterAlign, type FooterItemId, type FooterLayout, type FooterSpeed } from "../../lib/footer-prefs";
 
 	/** Footer = the line of counts and figures under the input. Which items show, their order, and how a full line behaves; this device only. */
 	const labels: Record<FooterItemId, { name: string; icon: string }> = {
@@ -31,6 +31,11 @@
 		{ id: "center", label: msg("가운데") },
 		{ id: "start", label: msg("왼쪽") },
 	];
+	const speeds: { id: FooterSpeed; label: string }[] = [
+		{ id: "latest", label: msg("요청별") },
+		{ id: "average", label: msg("평균") },
+		{ id: "both", label: msg("함께") },
+	];
 	const f = $derived(app.prefs.footer);
 	const changed = $derived(JSON.stringify(f) !== JSON.stringify(DEFAULT_FOOTER));
 </script>
@@ -54,6 +59,9 @@
 	{/each}
 </div>
 
+<SettingRow label={t("출력 속도 표시")} hint={t("요청별은 작성 중인 응답의 실시간 속도와 마지막 응답의 속도입니다. 평균은 불러온 응답 기준이며, 눌러서 여는 상세 정보에는 항상 둘 다 나옵니다")}>
+	<Segmented size="sm" full={false} label={t("출력 속도 표시")} value={f.speed} options={speeds.map((o) => ({ id: o.id, label: t(o.label) }))} onchange={(speed) => app.prefs.setFooter({ speed })} />
+</SettingRow>
 <SettingRow label={t("항목이 많을 때")} hint={t("자동은 좁은 화면에서만 한 줄로 스크롤합니다. 줄바꿈은 입력창이 위아래로 움직일 수 있습니다")}>
 	<Segmented size="sm" full={false} label={t("항목이 많을 때")} value={f.layout} options={layouts.map((o) => ({ id: o.id, label: t(o.label) }))} onchange={(layout) => app.prefs.setFooter({ layout })} />
 </SettingRow>
