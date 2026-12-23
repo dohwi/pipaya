@@ -284,6 +284,7 @@ describe("skills and instructions in each profile's folder", () => {
 					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
 					expect(answer).toContain("Only ask via pipaya's ask_user when listed");
 					expect(answer).toContain("Native subagents");
+					expect(answer).toContain("Relative links open from the session's current working directory");
 				}
 			}
 			expect(readFileSync(file, "utf8")).toBe(source);

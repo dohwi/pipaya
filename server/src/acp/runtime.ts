@@ -8,6 +8,7 @@ import type { SkillRef } from "../skills.ts";
 import { AcpAgent, type AcpAgentOptions, type AcpMcpServer, type AcpPermissionRequest } from "./agent.ts";
 import { ACP_AGY_BRIDGE_SERVER, type AcpBridge, type AcpBridgeOpen } from "./bridge.ts";
 import { resetFromReading, type AcpFailover } from "./failover.ts";
+import { FILE_LINK_GUIDE } from "../session-types.ts";
 import { bridgeInstructions } from "./bridge-proxy.ts";
 import type { AcpLegacyTty } from "./legacy-tty.ts";
 import { provisionSessionProfile } from "./provision.ts";
@@ -90,7 +91,8 @@ export function createAcpAgent(deps: AcpRuntimeDeps, input: { standby?: AcpStand
 		// Resolve at the first prompt, not when the agent is constructed (the session is not live yet).
 		bridgeInstructions: () => {
 			const policy = input.questionGuidance(!!bridge && input.bridgeToolNames().includes("ask_user"));
-			return bridge ? `${bridgeInstructions} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}. ${policy}` : policy;
+			const guide = `${FILE_LINK_GUIDE} ${policy}`;
+			return bridge ? `${bridgeInstructions} Pipaya working directory for this CLI connection: ${JSON.stringify(input.cwd)}. ${guide}` : guide;
 		},
 		expectBridge: !!bridge,
 		codexBridge,

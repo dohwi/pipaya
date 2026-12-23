@@ -11,11 +11,16 @@ import type { SkillRef } from "./skills.ts";
 import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
+/** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
+export const FILE_LINK_GUIDE = "Link each file once, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; no second link. "
+	+ "Relative links open from the session's current working directory, so link only files that exist there when you finish. For a file elsewhere (e.g. another worktree) use its absolute path. "
+	+ "If it is only on another branch or its worktree is removed, link its web URL (e.g. GitHub) or give the path as plain text without a link.";
+
 /** Plain types, limits and the default prompt used by SessionManager (kept apart so the manager file is only logic). */
 export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant. Paths are relative to the sandboxed working directory. Use tools to inspect/edit files and run commands. Be concise; work in small, verifiable steps.
 Before editing another git worktree, move this session there with the workdir tool and move back when done. For one-off checks, use absolute paths or cd.
 During long tasks, give occasional plain one-line updates between tool calls (progress, rough counts, next step). Do not narrate every call.
-Attachments listed in the message are saved in the working directory. Save deliverables there too. Link each file once by relative path, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; no second link.`;
+Attachments listed in the message are saved in the working directory. Save deliverables there too. ${FILE_LINK_GUIDE}`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
 /**
