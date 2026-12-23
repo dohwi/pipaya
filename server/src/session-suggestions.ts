@@ -70,6 +70,8 @@ function extractAssistantText(message: unknown): string {
 export class SessionSuggester {
 	private generating = new Map<string, AbortController>();
 	private cache = new Map<string, FollowUpSuggestionsPayload>();
+	/** Suggestions a prompt replaced, kept until that prompt either gets its reply or is recalled by an early stop. */
+	private parked = new Map<string, FollowUpSuggestionsPayload>();
 	private failedAt = new Map<string, number>();
 	private pending = new Set<Promise<void>>();
 
@@ -100,6 +102,7 @@ export class SessionSuggester {
 
 		this.generating.get(id)?.abort();
 		this.cache.delete(id);
+		this.parked.delete(id);
 
 		const controller = new AbortController();
 		this.generating.set(id, controller);
@@ -149,8 +152,28 @@ export class SessionSuggester {
 		return job;
 	}
 
+	/** A new prompt hides the suggestions, but keeps them for `restore` in case that prompt is recalled. */
+	park(id: string): void {
+		const entry = this.cache.get(id);
+		this.clear(id, { keepParked: true });
+		if (entry) this.parked.set(id, entry);
+	}
+
+	/** After a recalled prompt: shows the parked suggestions again if the history is back where they were made. */
+	restore(id: string, latestSeq: number): void {
+		const entry = this.parked.get(id);
+		this.parked.delete(id);
+		if (!entry || entry.afterSeq !== latestSeq || this.deps.isClosing()) return;
+		if (!this.deps.systemModel?.resolveFor("followUpSuggestions")) return;
+		const record = this.deps.store.get(id);
+		if (!record || record.closed) return;
+		this.cache.set(id, entry);
+		this.deps.publish(id, entry);
+	}
+
 	/** Cancels any in-flight suggestion job for `id` and drops its cached suggestions. */
-	clear(id: string, options?: { forgetBackoff?: boolean; notify?: boolean }): void {
+	clear(id: string, options?: { forgetBackoff?: boolean; notify?: boolean; keepParked?: boolean }): void {
+		if (!options?.keepParked) this.parked.delete(id);
 		this.generating.get(id)?.abort();
 		this.generating.delete(id);
 		const had = this.cache.delete(id);
@@ -164,6 +187,7 @@ export class SessionSuggester {
 		this.generating.clear();
 		const ids = [...this.cache.keys()];
 		this.cache.clear();
+		this.parked.clear();
 		for (const id of ids) this.deps.publish(id, { afterSeq: -1, suggestions: [] });
 	}
 
@@ -175,6 +199,7 @@ export class SessionSuggester {
 		for (const c of this.generating.values()) c.abort();
 		this.generating.clear();
 		this.cache.clear();
+		this.parked.clear();
 	}
 
 	pruneFailed(now: number): void {
