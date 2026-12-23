@@ -70,6 +70,6 @@ they expire when the wait times out. The `device_prefs_requested` event (live on
 
 ## Not here
 
-- Server-wide settings that every device shares (models, tools, MCP, skills, compaction, guard, retention, voice keys,
-  notification escalation, favourites, sidebar arrangement): `server-settings.md`, the `mcp` tool, and the `sidebar` tool.
+- Server-wide settings that every device shares: the `server_settings` tool (`server-settings.md`), the `mcp` tool and the `sidebar` tool.
+- Only by hand, on the device: system notification permission and previews `[Notifications](pipaya://settings/notifications)`, which accounts the limit strip shows `[Account limits](pipaya://settings/limits)`, extension auto-updates, safe mode and app updates `[Advanced](pipaya://settings/advanced)`.
 - A whole settings file or backup (server list, tokens): link to `[Backup](pipaya://settings/backup)`.

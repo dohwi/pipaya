@@ -127,11 +127,34 @@ export function afterMotion(root: Element): Promise<void> {
 	return Promise.all(moving.map((a) => a.finished.catch(() => undefined))).then(() => undefined);
 }
 
+const TAKES_OVER = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+/**
+ * Blocks above `el` that load late push it away and make the browser drop a smooth scroll halfway. Whenever `el` has come
+ * to rest, put it where it belongs (nothing moves when it is there already), until the outline fades or the user acts.
+ */
+function keepInView(el: HTMLElement, block: ScrollLogicalPosition) {
+	let last = Number.NaN;
+	const timer = setInterval(() => {
+		const { top } = el.getBoundingClientRect();
+		if (top === last) el.scrollIntoView({ block, behavior: "auto" });
+		last = top;
+	}, 100);
+	const stop = () => {
+		clearInterval(timer);
+		clearTimeout(end);
+		for (const type of TAKES_OVER) window.removeEventListener(type, stop, true);
+	};
+	const end = setTimeout(stop, 1600);
+	for (const type of TAKES_OVER) window.addEventListener(type, stop, { capture: true, passive: true });
+}
+
 /** Bring `el` to the middle of its scroller and outline it for a moment so the eye lands on it after the jump. */
 export function flash(el: HTMLElement) {
 	// a whole section taller than half the screen is brought in by its top, or centring it would hide its heading
 	const tall = el.getBoundingClientRect().height > window.innerHeight / 2;
-	el.scrollIntoView({ block: tall ? "start" : "center", behavior: reduced() ? "auto" : "smooth" });
+	const block = tall ? "start" : "center";
+	el.scrollIntoView({ block, behavior: reduced() ? "auto" : "smooth" });
+	keepInView(el, block);
 	el.classList.remove("flash");
 	void el.offsetWidth; // restart the animation when the same row is picked twice
 	el.classList.add("flash");

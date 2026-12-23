@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import type { SettingsSection } from "../src/server-settings-tool.ts";
 import { DevicePrefsStore, PENDING_TTL_MS, REPORT_TTL_MS } from "../src/device-prefs.ts";
 import { devicePrefsTool } from "../src/device-prefs-tool.ts";
 import { devicePrefChangeProblem } from "../src/shared/device-prefs.ts";
@@ -248,6 +250,7 @@ describe("routes", () => {
 		try {
 			const cur = await run("compaction");
 			expect(cur.prompt).toBeUndefined();
+			expect(cur.link).toBe("pipaya://settings/compaction");
 			expect(await run("compaction", { auto: !cur.auto })).toEqual({ ...cur, auto: !cur.auto });
 			expect((await api("GET", "/compaction")).json.settings.auto).toBe(!cur.auto);
 			expect(events).toContainEqual({ scope: "compaction" });
@@ -257,6 +260,50 @@ describe("routes", () => {
 			await expect(run("compaction", { thresholdPercent: 3 })).rejects.toThrow();
 			expect(await run("compaction")).toEqual(cur);
 		} finally { off(); }
+	});
+	test("server settings an agent may change apply like the Settings screen", async () => {
+		const run = app.sessions.serverSettings! as (section: SettingsSection, values?: Record<string, unknown>) => Promise<any>;
+		expect(await run("delegate", { maxConcurrent: 2 })).toMatchObject({ maxConcurrent: 2, policy: "defined" });
+		expect((await api("GET", "/configuration")).json.tools.delegate.maxConcurrent).toBe(2);
+		expect(await run("notifications", { escalateMinutes: 10 })).toMatchObject({ escalateMinutes: 10, quietPeers: true });
+		expect((await api("GET", "/client-settings/notificationPolicy")).json.value).toEqual({ escalateMinutes: 10, quietPeers: true });
+		expect((await run("cliCompaction", { claude: { thresholdPercent: 70 } })).claude).toEqual({ auto: true, thresholdPercent: 70, tokenLimit: null });
+		expect((await run("failover", { codex: { enabled: true } })).codex).toEqual({ enabled: true, onSignedOut: false });
+		expect((await run("skills", { name: "pipaya-peer", enabled: false })).skills).toContainEqual({ name: "pipaya-peer", scope: "builtin", enabled: false });
+		await run("skills", { name: "pipaya-peer", enabled: true });
+		for (const [section, values] of [["notifications", { escalateMinutes: 4 }], ["delegate", { policy: "any" }], ["delegate", { maxCalls: 0 }], ["cliCompaction", { agy: { auto: false } }],
+			["subagents", { name: "no-such-role", enabled: false }], ["skills", { name: "no-such-skill", enabled: false }]] as const) await expect(run(section, values)).rejects.toThrow();
+	});
+	test("an agent cannot loosen the guard or make the server delete more; the refusal links to Settings", async () => {
+		const run = app.sessions.serverSettings! as (section: SettingsSection, values?: Record<string, unknown>) => Promise<any>;
+		expect((await run("guard", { remoteExec: true })).remoteExec).toBe(true);
+		await expect(run("guard", { remoteExec: false })).rejects.toThrow("pipaya://settings/guard");
+		await expect(run("guard", { forcePush: true, wipe: false })).rejects.toThrow("pipaya://settings/guard");
+		await expect(run("retention", { enabled: true })).rejects.toThrow("pipaya://settings/retention");
+		// while it is off nothing is deleted, so the numbers are free to change; turning it on stays with the user
+		expect(await run("retention", { days: 60 })).toMatchObject({ enabled: false, days: 60 });
+		await api("PUT", "/retention", { enabled: true, days: 60, onlyClosed: true });
+		await expect(run("retention", { days: 5 })).rejects.toThrow("left to the user");
+		await expect(run("retention", { onlyClosed: false })).rejects.toThrow("left to the user");
+		expect(await run("retention", { days: 90 })).toMatchObject({ enabled: true, days: 90, onlyClosed: true });
+		expect(await run("retention", { enabled: false })).toMatchObject({ enabled: false });
+		const { historyDays } = await run("schedules");
+		await run("schedules", { historyDays: 0 });
+		await expect(run("schedules", { historyDays: 30 })).rejects.toThrow("pipaya://settings/schedules");
+		await api("PUT", "/schedules/settings", { historyDays });
+	});
+	test("voice settings leave the address and keys out, and only the switch keeps the connection check", async () => {
+		const run = app.sessions.serverSettings! as (section: SettingsSection, values?: Record<string, unknown>) => Promise<any>;
+		await api("PUT", "/voice", { settings: { enabled: false, baseUrl: "https://stt.private.example", path: "", model: "a", language: "" } });
+		const db = new Database(join(dir, "db.sqlite"), { strict: true });
+		db.query("INSERT INTO settings (key, data) VALUES ('voice_input_test', $d)").run({ d: JSON.stringify({ ok: true, at: 1, reason: null }) });
+		db.close();
+		const on = await run("voice", { enabled: true });
+		expect(on).toMatchObject({ enabled: true, model: "a", addressSet: true, connectionChecked: true });
+		expect(JSON.stringify(on)).not.toContain("stt.private");
+		expect(await run("voice", { realtime: { keywords: ["Pipaya"] } })).toMatchObject({ connectionChecked: null, realtime: { keywords: ["Pipaya"] } });
+		expect((await api("GET", "/voice")).json.settings.baseUrl).toBe("https://stt.private.example");
+		for (const bad of [{ baseUrl: "https://x.example" }, { apiKey: "k" }, { realtime: { url: "wss://x.example" } }]) await expect(run("voice", bad)).rejects.toThrow();
 	});
 	afterAll(async () => {
 		await app.close();

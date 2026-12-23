@@ -663,8 +663,8 @@
 		const link = el.closest<HTMLAnchorElement>("a[data-settings]");
 		if (link) {
 			e.preventDefault();
-			const tab = settingsLink(link.dataset.settings ?? "");
-			if (tab) app.openSettings(tab, paneServer);
+			const to = settingsLink(link.dataset.settings ?? "");
+			if (to) app.openSettings(to.tab, paneServer, to.focus);
 			return;
 		}
 		const file = el.closest<HTMLElement>(mentions ? "a[data-file], .wd-file[role=button][data-file]" : "a[data-file]");

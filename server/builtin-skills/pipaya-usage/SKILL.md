@@ -34,7 +34,7 @@ Use a direct interactive user turn. A home change requires enabled questions and
 1. **Pick the lightest channel that fits.**
    - **Plain files**: `AGENTS.md`, `skills/<name>/SKILL.md`, `subagents/<name>/SUBAGENT.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
    - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks (once or repeating; `newChat: true` sends to a new dedicated chat; the user does the same by holding the send button or with Ctrl/⌘+Shift+Enter, text only), `goal` for session goals, `sidebar` to arrange the sidebar (group folders into projects, ungroup, rename, set icons, pin, order), and `app_settings` for what the app keeps on each device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer).
-   - **Server settings**: start with `server_settings` → `show`, not a token or an HTTP request. Use `section: "cli"` for AGY/Claude/Codex model visibility (including hidden models); `defaults`, `endpoint`, `system`, `fallback`, `image`, `roles`, `compaction` or `workdir` for other changes. `tools` is read-only. See `references/server-settings.md` for formats and limits.
+   - **Server settings**: start with `server_settings` → `show`, not a token or an HTTP request. It covers models, CLI model visibility, compaction and account switching, subagent limits, skill and role switches, notifications, retention, task history, voice input and the default folder. `tools` is read-only. Weakening the command guard or deleting more is refused: give the user the link. See `references/server-settings.md` for formats and limits.
 2. **Never request or expose credentials.** Do not read token files or paste keys into tool arguments. For sign-in, secrets, disabled tools or unsupported settings, respect access controls and provide a direct Settings link instead of requesting an admin token.
 3. **Never edit `pipaya.db` directly.** Always go through the built-in tools or HTTP API so validation, hot-reload, and client sync events run.
 4. **Say when changes take effect.** File edits (`AGENTS.md`, skills, subagents, templates) and settings API changes apply immediately or from the next message/turn; open apps follow server settings live, and device changes require confirmation from the app (a timeout is not success). Only `PIPAYA_*` startup environment variables require a server restart.
@@ -45,8 +45,12 @@ Use a direct interactive user turn. A home change requires enabled questions and
 
 When the user wants to do it themselves, give them a clickable Markdown link **instead of making a change**. Otherwise do the requested work first; include a link if it helps verify the result or finish a manual step. Translate the label, not the destination. Example: `[Keyboard shortcuts](pipaya://settings/keys)`. In the main chat window this opens Settings for that pane, never changes a value. Include a short menu path when known for older clients.
 
-Use `pipaya://settings/` plus exactly one of these targets (no server id, query, fragment, credentials or commands):
+Use `pipaya://settings/` plus exactly one of these targets (no server id, query, fragment, credentials or commands). Pick the narrowest one; `server_settings` results already carry the right `link`.
 
-- Device: `general` (appearance, input, sound, terminal), `keys` (shortcuts), `backup` (transfer).
-- Server: `info`, `devices`, `models`, `defaults` (model choices), `api` (connections), `pisdk` (subscription login), `acp` (CLI accounts), `acp:agy`, `acp:claude`, `acp:codex`.
-- Agent and workflow: `tools` (tools and subagents), `guard`, `mcp`, `sessions` (conversation settings), `templates`, `voice`, `schedules`, `srvext` (extensions).
+- Device: `general`, `display` (theme, language, zoom), `footer`, `input` (send key, clicks), `terminal`, `notifications` (system notifications, sounds), `limits` (account-limit strip), `advanced` (extension updates, safe mode, app update), `keys` (shortcuts), `backup` (export, transfer).
+- Server: `info` (address, version), `devices` (paired devices).
+- Models: `models`, `defaults` (new-chat model), `compaction`, `system-model`, `fallback-model`, `image-model`, `api` (connections, keys), `pisdk` (subscription login), `acp` (CLI accounts), `acp:agy`, `acp:claude`, `acp:codex`.
+- Agent: `tools`, `delegate` (subagent limits and models), `guard`, `mcp`, `srvext` (extensions).
+- Chats: `sessions`, `workdir` (default folder), `system-prompt`, `notification-policy`, `retention`, `templates`, `voice`, `schedules`.
+
+An app older than the server may show a newer target as plain text, so name the menu path too when it matters.

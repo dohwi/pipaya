@@ -29,7 +29,7 @@ const toolCopy = new Map<string, readonly [label: string, tooltip: string]>([
 	["mcp_skill", [msg("MCP 스킬 읽기"), msg("MCP 서버가 제공하는 스킬 읽기 (mcp_skill)")]],
 	["generate_image", [msg("이미지 생성"), msg("이미지 생성 (generate_image)")]],
 	["sidebar", [msg("사이드바 정리"), msg("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)")]],
-	["server_settings", [msg("서버 설정 변경"), msg("모델·CLI 모델 표시·압축·기본 폴더 조회 및 변경 (server_settings)")]],
+	["server_settings", [msg("서버 설정 변경"), msg("모델·CLI·압축·알림·보관·스킬 등 서버 설정 조회 및 변경 (server_settings)")]],
 	["app_settings", [msg("앱 설정 변경"), msg("기기에 저장된 앱 설정 조회·변경: 테마·언어·확대·소리·단축키·터미널·하단 표시줄 (app_settings)")]],
 ]);
 

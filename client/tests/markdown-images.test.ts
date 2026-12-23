@@ -2,6 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { remoteImageHost } from "../src/lib/remote-image";
 import { blocksOf, streamSplit } from "../src/lib/markdown-split";
+import { SETTINGS_LINK_TARGETS, settingsHref } from "@shared/settings-links";
+import { t } from "../src/lib/i18n";
+import { settingsLink } from "../src/lib/settings-link";
+import { resolveSettingsTab } from "../src/lib/settings-search";
 
 // DOMPurify needs a window when markdown.ts loads.
 const dom = new Window();
@@ -164,8 +168,20 @@ describe("inline image and media deduplication", () => {
 	});
 });
 
+test("every settings link names a real section, and block links bring their block into view", () => {
+	for (const target of SETTINGS_LINK_TARGETS) {
+		const to = settingsLink(settingsHref(target))!;
+		// an unknown id falls back to "general": only the device's own targets may land there
+		const device = ["general", "display", "input", "notifications", "advanced"].includes(to.tab);
+		expect([target, resolveSettingsTab(to.tab).tab === "general"]).toEqual([target, device]);
+	}
+	expect(settingsLink("pipaya://settings/retention")).toEqual({ tab: "sessions", focus: { kind: "label", text: t("자동 삭제") } });
+	expect(settingsLink("pipaya://settings/keys")).toEqual({ tab: "keys", focus: null });
+	expect(settingsLink("pipaya://settings/toString")).toBeUndefined();
+});
+
 test("settings links are navigation only, not external URLs or workspace files", () => {
-	for (const tab of ["keys", "acp:agy", "defaults", "voice", "guard"]) {
+	for (const tab of SETTINGS_LINK_TARGETS) {
 		const href = `pipaya://settings/${tab}`;
 		const root = parseHtml(renderMarkdown(`[**Open**](${href})`));
 		expect(root.querySelector('a[href="#"]')?.getAttribute("data-settings")).toBe(href);
