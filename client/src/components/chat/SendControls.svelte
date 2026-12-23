@@ -440,6 +440,9 @@
 	.opt:active {
 		background: var(--bg-active);
 	}
+	.opt:focus-visible {
+		outline-offset: -2px; /* the row fills the menu, which clips */
+	}
 	@media (hover: hover) {
 		.opt:hover {
 			background: var(--bg-active);

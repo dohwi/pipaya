@@ -1319,13 +1319,15 @@ export const focusCards = (g: Graph): string[] => [...g.cards.values()].filter((
  * The zoom and offset that show the whole graph in a `w` × `h` view, centred. A way it does not fit even at the floor
  * pans: there the `focus` cards (the chats at work) come into view, centred (their start first when they do not fit
  * either), without pulling an end of the graph past its pad. With nothing to focus, too wide starts at the left (the
- * servers) and too tall stays centred on the middle.
+ * servers) and too tall stays centred on the middle; too much of both comes to the servers, as the middle of the left
+ * edge may hold no card at all.
  */
 export function fitView(g: Graph, w: number, h: number, pad = FIT_PAD, focus: Iterable<string> = []): { k: number; x: number; y: number } {
 	if (!g.cards.size) return { k: 1, x: pad.x, y: pad.y };
 	const b = bounds(g);
 	const k = Math.max(FIT_MIN, Math.min(1, fitScale(g, w, h, pad)));
 	const f = boxOf(g, focus);
+	const fy = f ?? (b.w * k > w - pad.x * 2 ? boxOf(g, [...g.cards.values()].filter((c) => c.kind === "server").map((c) => c.id)) : null);
 	/** One axis: the view's size, the graph's start and length, the focus box's (if any), the pad. */
 	const axis = (size: number, b0: number, bl: number, f0: number | undefined, fl: number | undefined, p: number, plain: number) => {
 		if (bl * k <= size - p * 2) return size / 2 - (b0 + bl / 2) * k; // the whole graph fits this way: centred
@@ -1337,7 +1339,7 @@ export function fitView(g: Graph, w: number, h: number, pad = FIT_PAD, focus: It
 	return {
 		k,
 		x: axis(w, b.x0, b.w, f?.x0, f?.w, pad.x, pad.x - b.x0 * k),
-		y: axis(h, b.y0, b.h, f?.y0, f?.h, pad.y, h / 2 - (b.y0 + b.h / 2) * k),
+		y: axis(h, b.y0, b.h, fy?.y0, fy?.h, pad.y, h / 2 - (b.y0 + b.h / 2) * k),
 	};
 }
 
