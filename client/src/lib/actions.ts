@@ -482,6 +482,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   workStatus: showWorkStatus,
   recentChats: showRecentChats,
   findInChat: () => void app.findTick++,
+  chatMedia: () => {
+    const id = app.focusedSessionId;
+    if (id) app.openChatMedia(id);
+  },
   forkSession: () => void runCommand("fork", "last"),
   retry: () => void runCommand("retry"),
   compact: () => void runCommand("compact"),

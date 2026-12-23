@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { savedSecretMask } from "../../lib/connection-form";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import type { Component } from "svelte";
@@ -127,7 +128,7 @@
 			{:else if field.type === "number"}
 				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
 			{:else}
-				<input id={fieldId(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? "••••••••" : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
+				<input id={fieldId(field.key)} class:saved-secret={field.secret && configuredSecretSet.has(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? savedSecretMask() : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
 			{/if}
 		{/if}
 		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}

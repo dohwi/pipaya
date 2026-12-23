@@ -1,7 +1,8 @@
 /**
  * A project's own icon for the sidebar: the favicon (or logo) kept in its repository, read through a conversation that
- * works there. Nothing of it is stored: found once per app run. An icon the
- * user chose (`@shared/sidebar-icons`) goes first, and a project without either gets a letter tile.
+ * works there. Nothing of it is stored: found once per app run. Shown first: an icon the user chose
+ * (`@shared/sidebar-icons`), then the folder's own `.agents/icon.png` (re-read when it changes), then the logo found here,
+ * then a letter tile.
  */
 import { SvelteMap } from "svelte/reactivity";
 import { ICON_COLORS, type SidebarIcon } from "@shared/sidebar-icons";
@@ -98,12 +99,58 @@ export function tileOf(name: string, seed: string, custom?: SidebarIcon): { text
 
 class ProjectIcons {
 	private found = new SvelteMap<string, ProjectIcon>();
+	/** Icon files (`.agents/icon.png`): null when the folder has none, missing until the server answered */
+	private files = new SvelteMap<string, ProjectIcon | null>();
+	private bytes = new Map<string, Uint8Array>();
+	private fileAsked = new Map<string, string>();
 	private asked = new Set<string>();
 	/** One look-up at a time: the first one in a folder makes the server walk it */
 	private queue: Promise<void> = Promise.resolve();
 
 	of(key: string): ProjectIcon | undefined {
-		return this.found.get(key);
+		return this.files.get(key) ?? this.found.get(key);
+	}
+
+	/** Whether the server said this one has no icon file, so its logo is worth looking for. */
+	noFile(key: string): boolean {
+		return this.files.get(key) === null;
+	}
+
+	/** Read the icon file of the first of `dirs` that has one, once per `revision`. */
+	async loadFile(key: string, api: Pick<Api, "folderIconFile">, dirs: readonly string[], revision: number): Promise<void> {
+		const ask = [revision, ...dirs].join("\u0000");
+		if (this.fileAsked.get(key) === ask) return;
+		this.fileAsked.set(key, ask);
+		let blob: Blob | null = null;
+		try {
+			for (const dir of dirs) if ((blob = await api.folderIconFile(dir))) break;
+		} catch {
+			// an older server, a folder it may not read, or a lost connection: keep what is shown, a reconnect asks again
+			if (this.fileAsked.get(key) === ask && !this.files.has(key)) this.files.set(key, null);
+			return;
+		}
+		const data = blob && new Uint8Array(await blob.arrayBuffer());
+		if (this.fileAsked.get(key) !== ask) return; // a newer read is on its way
+		const old = this.files.get(key);
+		const had = this.bytes.get(key);
+		if (old && data && had?.length === data.length && had.every((b, i) => b === data[i])) return;
+		let icon: ProjectIcon | null = null;
+		if (blob && data) {
+			const url = URL.createObjectURL(blob);
+			try {
+				icon = { url, dark: await isDark(url) };
+			} catch {
+				URL.revokeObjectURL(url);
+			}
+			if (this.fileAsked.get(key) !== ask) {
+				if (icon) URL.revokeObjectURL(url);
+				return;
+			}
+		}
+		if (icon && data) this.bytes.set(key, data);
+		else this.bytes.delete(key);
+		this.files.set(key, icon);
+		if (old) URL.revokeObjectURL(old.url);
 	}
 
 	load(key: string, api: Api, sources: readonly IconSource[]) {

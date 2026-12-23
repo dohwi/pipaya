@@ -16,7 +16,7 @@
 	const home = untrack(() => serverId);
 	// API settings fetch a fresh catalog, even when the server link still has its startup snapshot.
 	const catalog = $derived(models ?? link?.models ?? []);
-	// The CLI's own base entry reads as "the CLI picks", as in the account's model list.
+	// The CLI's own base entry is not offered in the picker; one saved earlier still reads as "the CLI picks" on the field.
 	const eligible = $derived(endpointModels(endpoint, catalog, { includeUnavailable: true }).map(m => endpoint.profile === m.id ? { ...m, name: t("CLI 기본 모델") } : m));
 	const stored = $derived(link?.endpointDefaults?.find(d => launchKey(d) === launchKey(endpoint)));
 	const storedInfo = $derived(stored && eligible.find(m => m.id === stored.model && m.available !== false));

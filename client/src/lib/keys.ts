@@ -34,6 +34,7 @@ export type ActionId =
   | "workStatus"
   | "recentChats"
   | "findInChat"
+  | "chatMedia"
   | "forkSession"
   | "retry"
   | "compact"
@@ -252,6 +253,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("대화 안에서 찾기"),
     hint: msg("Enter 다음 · Shift+Enter 이전"),
     default: "Mod+F",
+  },
+  {
+    id: "chatMedia",
+    label: msg("미디어 모아보기"),
+    hint: msg("이 대화의 이미지와 동영상을 모아 보고, 누르면 그 위치로 이동합니다"),
+    default: "Mod+Alt+M",
   },
   {
     id: "modelPicker",
@@ -489,6 +496,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   compact: "chat",
   copyLast: "chat",
   findInChat: "chat",
+  chatMedia: "chat",
   toggleWorkExpand: "chat",
   scrollTop: "chat",
   scrollBottom: "chat",

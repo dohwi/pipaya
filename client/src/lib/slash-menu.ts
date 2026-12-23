@@ -247,16 +247,18 @@ export interface SlashScope {
 	commands: boolean;
 	/** `/skill:name` entries (the server detects them anywhere in a message, and with attachments). */
 	skills: boolean;
-	/** `/prompt:name` and `/prefix:name` entries (the server runs them at the start of a message, with trailing text or attachments). */
+	/** `/prompt:name` entries (like skills, the server detects them anywhere in a message). */
+	templates: boolean;
+	/** `/prefix:name` entries (the server runs them at the start of a message, with trailing text or attachments). */
 	startMacros: boolean;
 	/** Open the menu only when at least one row matches, so inline `/`, attached-image drafts, or typed paths like `/etc` do not show an empty menu. */
 	onlyWhenMatched: boolean;
 }
 
 export function slashScopeOf(s: { atStart: boolean; hasTrailing: boolean; attachments: number; query: string }): SlashScope {
-	if (!s.atStart) return { commands: false, skills: true, startMacros: false, onlyWhenMatched: true };
-	if (s.attachments > 0 || s.hasTrailing) return { commands: false, skills: true, startMacros: true, onlyWhenMatched: true };
-	return { commands: true, skills: true, startMacros: true, onlyWhenMatched: s.query.length > 0 };
+	if (!s.atStart) return { commands: false, skills: true, templates: true, startMacros: false, onlyWhenMatched: true };
+	if (s.attachments > 0 || s.hasTrailing) return { commands: false, skills: true, templates: true, startMacros: true, onlyWhenMatched: true };
+	return { commands: true, skills: true, templates: true, startMacros: true, onlyWhenMatched: s.query.length > 0 };
 }
 
 /** What the input is asking the menu for: nothing, a /command (or its argument), a folder for /cd, a #file or an @mention. */

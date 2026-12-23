@@ -17,6 +17,7 @@
 		lightbox: () => import("../chat/Lightbox.svelte"),
 		queue: () => import("../chat/QueueModal.svelte"),
 		sessionSettings: () => import("../agent/SessionSettingsDialog.svelte"),
+		media: () => import("../chat/ChatMediaDialog.svelte"),
 		goal: () => import("../agent/GoalDialog.svelte"),
 		filePreview: () => import("../chat/FilePreview.svelte"),
 		chatPeek: () => import("./SessionQuickModal.svelte"),
@@ -64,6 +65,9 @@
 
 {#if app.ui.sessionSettings}
 	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} />{/key}
+{/if}
+{#if app.ui.mediaDialog}
+	{#key app.ui.mediaDialog}<Lazy load={load.media} target={app.ui.mediaDialog} onclose={() => (app.ui.mediaDialog = null)} />{/key}
 {/if}
 {#if app.goalDialog}
 	{#key app.goalDialog}<Lazy load={load.goal} />{/key}

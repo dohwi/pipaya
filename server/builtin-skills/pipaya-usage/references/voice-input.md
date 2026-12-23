@@ -5,8 +5,10 @@ the app (no extension needed) and **off until it is set up**.
 
 ## Where the settings are
 
-Settings > **Voice input** (a server section: the settings belong to that server and every device sees them). The key
+Settings > **Chats** > **Voice input** (a server section: the settings belong to that server and every device sees them). The key
 is stored on the server and never sent back; the screen only says whether one is saved.
+
+An agent can change everything but the addresses and keys with `server_settings` → `voice` (`server-settings.md`). For those and for **Check connection** link to `[Voice input](pipaya://settings/voice)`.
 
 | Field | What it is |
 |---|---|

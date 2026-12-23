@@ -12,11 +12,14 @@
 	import { fadeIn, fadeOut, ms } from "../../lib/motion";
 	import { tick, untrack } from "svelte";
 	import Icon from "../ui/Icon.svelte";
+	import Spinner from "../ui/Spinner.svelte";
 	import Message from "./Message.svelte";
 	import QuestionReply from "./QuestionReply.svelte";
 	import FollowUpSuggestions from "./FollowUpSuggestions.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import type { ChatState } from "../../lib/chat.svelte";
+	import { loadBackTo, rowOfSeq } from "../../lib/chat-history";
+	import type { MessageTarget } from "../../lib/store/ui-overlay.svelte";
 	import { transcriptRows, timestampOf } from "../../lib/transcript-rows";
 	import EntryCard from "../extensions/EntryCard.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -177,6 +180,7 @@
 	// their own arrows, so a key only counts when the focus is not in one.
 	const onKeyDown = (e: KeyboardEvent) => {
 		if (e.defaultPrevented || e.ctrlKey || e.altKey) return;
+		if (hold) endHold();
 		const up = e.key === "PageUp" || e.key === "Home" || e.key === "ArrowUp" || (e.key === " " && e.shiftKey);
 		if (!up || !scroller) return;
 		const el = e.target as HTMLElement | null;
@@ -196,7 +200,7 @@
 		touching = false;
 		if (stuck && gap() > 1) pin();
 	};
-	const onPointerDown = (e: PointerEvent) => { if (e.target === scroller) dragging = true; };
+	const onPointerDown = (e: PointerEvent) => { if (e.target === scroller) { if (hold) endHold(); dragging = true; } };
 	const onPointerUp = () => { dragging = false; };
 	// Dragging the scrollbar upward also unpins.
 	function onDragScroll() {
@@ -208,21 +212,27 @@
 	 * shrinks below the row that was clicked: the box's top keeps its place on screen while the fold animates. Pinned,
 	 * following the bottom would push it up instead. Following is off for the hold, and our correction alone moves the view.
 	 */
-	let hold: { el: Element; top: number; until: number } | null = null;
+	let hold: { el: () => Element | null; top: (el: Element) => number; until: number } | null = null;
 	let holdRaf = 0;
 	function onFoldClick(e: MouseEvent) {
 		const el = (e.target as Element | null)?.closest("[data-fold-toggle]")?.closest("[data-fold]");
 		if (!el || !scroller || !scroller.contains(el)) return;
+		const top = el.getBoundingClientRect().top;
+		// the fold's transition plus a little for heights that settle a frame later
+		holdAt(() => (el.isConnected ? el : null), () => top, ms("normal") + 120);
+	}
+	function holdAt(el: () => Element | null, top: (el: Element) => number, time: number) {
+		if (!scroller) return;
 		cancelAnimationFrame(holdRaf);
 		smoothing = false;
 		stuck = false;
 		scroller.style.overflowAnchor = "none";
-		// the fold's transition plus a little for heights that settle a frame later
-		hold = { el, top: el.getBoundingClientRect().top, until: performance.now() + ms("normal") + 120 };
+		hold = { el, top, until: performance.now() + time };
 		const step = () => {
 			if (!hold || !scroller) return;
-			if (!hold.el.isConnected) return endHold();
-			const d = hold.el.getBoundingClientRect().top - hold.top;
+			const at = hold.el();
+			if (!at) return endHold();
+			const d = at.getBoundingClientRect().top - hold.top(at);
 			if (Math.abs(d) > 0.5) scroller.scrollTop += d; // the browser clamps it when a fold closes at the very end
 			lastTop = scroller.scrollTop;
 			if (performance.now() < hold.until) holdRaf = requestAnimationFrame(step);
@@ -263,6 +273,7 @@
 
 	export function toBottom(smooth = false) {
 		if (!scroller) return;
+		cameFrom = null;
 		cancelAnimationFrame(holdRaf);
 		hold = null;
 		setStuck(true);
@@ -331,6 +342,60 @@
 		const completed = chat.showLatestPrompt;
 		if (firstOpen || completed) untrack(() => restore(completed));
 	});
+
+	/** Going to a message from elsewhere (the media gallery): older pages are fetched until it is there. */
+	let jumping = $state(false);
+	let jumpRun = 0;
+	/** The gallery item the reader came here from, until they go back to it, close the offer or leave for the end. */
+	let cameFrom = $state.raw<MessageTarget | null>(null);
+	/** The picture or player drawn for this file, else the message. Asked again every frame: a placeholder is swapped for its picture. */
+	function mediaIn(row: HTMLElement, to: MessageTarget): HTMLElement {
+		const el = to.image !== undefined
+			? row.querySelectorAll<HTMLElement>(".imgs > .imgwrap")[to.image]
+			: to.path !== undefined ? row.querySelector<HTMLElement>(`[data-wd-src="${CSS.escape(to.path)}"]`) : null;
+		if (!el) return row;
+		if (el.getClientRects().length) return el;
+		return el.closest<HTMLElement>(".gallery") ?? row; // past the fourth picture of a gallery
+	}
+	async function goTo(to: MessageTarget) {
+		const run = ++jumpRun;
+		jumping = true;
+		cameFrom = null;
+		release();
+		const found = await loadBackTo(chat, to.seq, () => run === jumpRun);
+		if (run !== jumpRun) return;
+		jumping = false;
+		const row = content && rowOfSeq(content, to.seq);
+		if (!found || !row) return app.toast(t("메시지 위치를 찾지 못했습니다"), "error");
+		if (to.gallery) cameFrom = to;
+		let marked: Element | null = null;
+		// Pictures above and in the message still load after the first scroll: keep it centred until they settle.
+		holdAt(
+			() => {
+				if (!row.isConnected) return null;
+				const el = mediaIn(row, to);
+				if (el !== marked) {
+					marked = el;
+					el.animate([{ outline: "2px solid var(--accent)", outlineOffset: "-2px" }, { outline: "2px solid var(--accent)", outlineOffset: "-2px", offset: 0.6 }, { outline: "2px solid transparent", outlineOffset: "-2px" }], 1800);
+				}
+				return el;
+			},
+			(el) => {
+				const view = scroller!.getBoundingClientRect();
+				return view.top + Math.max(24, (view.height - el.getBoundingClientRect().height) / 2);
+			},
+			1500,
+		);
+	}
+	$effect(() => {
+		const to = app.ui.messageJump;
+		if (!to || to.id !== chat.id || to.serverId !== (pane.server ?? app.serverId)) return;
+		if (!chat.ready || sk.showing || held || !scroller || !content) return;
+		app.ui.messageJump = null;
+		// asked for long ago (the chat could not be opened then): do not move a reader who came back later
+		if (Date.now() - to.at < 30_000) untrack(() => void goTo(to));
+	});
+	$effect(() => () => void jumpRun++);
 
 	// The user just sent something (prompt / steer / queue): go to the bottom once, even if they had scrolled up.
 	let seenRequest = untrack(() => chat.bottomRequest);
@@ -519,6 +584,13 @@
 
 {#if chat.ready && chat.items.length > 0}<div class="fade" aria-hidden="true"></div>{/if}
 
+{#if jumping}<div class="seeking" role="status"><Spinner size={14} />{t("메시지 위치로 이동 중…")}</div>
+{:else if cameFrom}
+	<div class="seeking back" in:fadeIn out:fadeOut>
+		<button type="button" class="tap" onclick={() => { const at = cameFrom!; cameFrom = null; app.openChatMedia(chat.id, pane.server ?? app.serverId, at); }}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
+		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} title={t("닫기")}><Icon name="x" /></button>
+	</div>
+{/if}
 {#if showJump}
 	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")}>
 		<Icon name="arrow-down" />
@@ -655,6 +727,57 @@
 		}
 		.notice-row :global(.notice:has(> .action .btn) > .action .btn) {
 			width: 100%;
+		}
+	}
+	.seeking {
+		position: absolute;
+		top: 12px;
+		left: 50%;
+		translate: -50% 0;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 8px 12px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-control);
+		background: var(--bg-elev);
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		z-index: 5;
+	}
+	.back {
+		gap: 0;
+		padding: 0;
+		overflow: hidden;
+		white-space: nowrap;
+	}
+	.back button {
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		height: 36px;
+		padding: 0 12px;
+		color: var(--text);
+	}
+	.back .close {
+		width: 36px;
+		padding: 0;
+		border-left: 1px solid var(--border);
+		color: var(--text-dim);
+	}
+	.back button:focus-visible {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
+	}
+	.back :global(svg) {
+		width: 16px;
+		height: 16px;
+	}
+	@media (hover: hover) {
+		.back button:hover {
+			background: var(--bg-hover);
 		}
 	}
 	.jump {

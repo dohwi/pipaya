@@ -52,6 +52,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
 | Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
@@ -63,7 +64,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
-| Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole) |
+| Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
 
 ### `sessions.ts`
@@ -90,6 +91,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
+| Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
 | Slash commands | `lib/commands.ts` |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
 | Native desktop code | `src-tauri/src/` |

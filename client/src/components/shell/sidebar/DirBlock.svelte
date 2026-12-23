@@ -77,7 +77,7 @@
 		class:cur
 		class:over={sb.marks.over(key) || mark.over}
 		use:dropTarget={{ accepts: sb.acceptsOnDir(n, d.path), hover: sb.hover(key), drop: sb.dropOnDir(n, d.path) }}
-		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
+		use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: d.path, paths: n.paths, disabled: n.dirs.length < 2 && n.blocks.length < 2, menu: (pt) => sb.headMenuAt(pt, n, d.path, key) }}
 	>
 		{#if empty}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
@@ -88,7 +88,7 @@
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -104,7 +104,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} title={parent}>
-				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
@@ -307,6 +307,12 @@
 	/* a pinned row's mark (PinMark) is set into its icon's corner: the icon boxes are its hosts */
 	.dicon {
 		position: relative;
+	}
+	/* a project mark (picture or letter tile) is 16px, not the 14px of a line icon: the host takes its size, so the pin and its
+	   cutout land on the same corner, and gives the 2px back so the name keeps its column */
+	.dicon:has(> :global(:is(.pmark, .tile))) {
+		width: 16px;
+		margin-right: -2px;
 	}
 	.dir.over {
 		outline: 1px solid var(--accent); /* the row has no border: a drop target is outlined inside its box */

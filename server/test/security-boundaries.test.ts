@@ -226,6 +226,7 @@ describe("extension & device security boundaries", () => {
 			["POST", "/device-prefs/desk/changes/change/ack", { applied: [], skipped: [] }],
 			["GET", "/client-settings"],
 			["GET", "/sidebar/icons"],
+			["GET", "/sidebar/icon-file?dir=/x"],
 			["PUT", "/sidebar/icons", { key: "manual:x", icon: null }],
 			["GET", "/client-settings/extensions"],
 			["PUT", "/client-settings/extensionStates", { value: { "my-ext": true } }],

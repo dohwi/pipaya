@@ -2,7 +2,8 @@ import { settingsOps } from "./server-settings.ts";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import { askQuestion, QuestionManager } from "./questions.ts";
 import type { Config } from "./config.ts";
 import { Configuration } from "./configuration.ts";
@@ -694,6 +695,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	};
 	const sidebarIcons = new SidebarIcons(db, configuration.images, {
 		allowedDir: (d) => !cfg.restrictWorkspace || isInside(cfg.workspaceRoot, d),
+		allowedFile: (real) => {
+			if (!cfg.restrictWorkspace || isInside(cfg.workspaceRoot, real)) return true;
+			try {
+				return isInside(realpathSync(cfg.workspaceRoot), real);
+			} catch {
+				return false;
+			}
+		},
 		projects: () => (readSidebar().projects ?? []).map((p) => p.id),
 		onChange: () => {
 			configuration.pruneIcons();
@@ -719,7 +728,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus });
+	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus, guard, retention, scheduler, voice, failover: acpFailover, clientSettings, skills, home: opts.home });
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
 	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
@@ -870,7 +879,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	await extensions.load();
 	mcp.start();
 	// Skills, AGENTS.md and whatever extensions read from those folders live in plain files: tell open clients when they change on disk.
-	const agentsWatch = new AgentsWatcher(bus, { home: opts.home, iconDir: join(cfg.dataDir, "icons"), workdirs: () => [configuration.defaultWorkdir(), ...store.workdirs().filter((w) => w.active > 0).map((w) => w.cwd)] });
+	const agentsWatch = new AgentsWatcher(bus, { home: opts.home, iconDir: join(cfg.dataDir, "icons"), workdirs: () => [configuration.defaultWorkdir(), ...store.workdirs().filter((w) => w.active > 0).map((w) => w.cwd), ...(readSidebar().pinnedDirs ?? []).filter((d) => typeof d === "string" && isAbsolute(d))] });
 	agentsWatch.start();
 	teardown.onClose(() => agentsWatch.stop());
 	// The events table holds replay payloads, and closed sessions accumulate bulky inline toolResult images; prune both

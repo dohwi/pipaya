@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { settingsTarget } from "../src/lib/graph-detail";
 import { Window } from "happy-dom";
-import { byData, findByLabel, focusTargets } from "../src/lib/settings-focus";
+import { byData, findByLabel, flash, focusTargets } from "../src/lib/settings-focus";
 
 const custom = { id: "local", models: [{ id: "qwen" }] } as never;
 
@@ -69,5 +69,28 @@ describe("findByLabel", () => {
 		expect(findByLabel(r, "터미널 안에서도")).toBeNull();
 		expect(findByLabel(r, "")).toBeNull();
 		expect(findByLabel(r, "없는 설정")).toBeNull();
+	});
+});
+
+describe("flash", () => {
+	test("a scroll cut short is finished once the row rests, and the user's own scroll ends it", async () => {
+		const win = new Window();
+		const before = globalThis.window;
+		Object.assign(globalThis, { window: win });
+		try {
+			const el = win.document.createElement("div") as unknown as HTMLElement;
+			const calls: unknown[] = [];
+			el.scrollIntoView = (o) => void calls.push((o as ScrollIntoViewOptions).behavior);
+			flash(el);
+			await Bun.sleep(350);
+			expect(calls.length).toBeGreaterThan(1);
+			expect(calls.at(-1)).toBe("auto");
+			win.dispatchEvent(new win.Event("wheel"));
+			const n = calls.length;
+			await Bun.sleep(250);
+			expect(calls.length).toBe(n);
+		} finally {
+			Object.assign(globalThis, { window: before });
+		}
 	});
 });

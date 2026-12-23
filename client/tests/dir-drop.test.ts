@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { applyDirDrop, leaveToStandalone, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
 import type { DirBlock } from "../src/lib/nav";
-import { projectBlocks, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
+import { projectBlocks, withEmptyProjects, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
 
 const tab = (id: string) => ({ kind: "session", id, session: { id } }) as never;
 const dir = (path: string, ...ids: string[]): DirBlock => ({ path, tabs: ids.map(tab) });
@@ -764,5 +764,34 @@ describe("applyDirDrop", () => {
 				{ id: "project:/r", place: "over" },
 			),
 		).toBeNull();
+	});
+});
+
+describe("empty hand-made projects", () => {
+	const over = { projects: [{ id: "m", name: "M", dirs: ["/x", "/y"] }] };
+	const start = ["/a", "manual:m", "/b", "/c"];
+	/** Drop on a list whose project has no visible folder; returns the list as drawn afterwards. */
+	function drop(dirs: string[], order: string[], dragPath: string, at: { id: string; place: "before" | "after" | "over" }, overrides: ProjectOverrides = over) {
+		const draw = (o: readonly string[], ov: ProjectOverrides) =>
+			withEmptyProjects(projectBlocks(o.filter((p) => dirs.includes(p)).map((p) => dir(p, p)), {}, ov), ov.projects ?? [], o);
+		const res = applyDirDrop({ blocks: draw(order, overrides), dirOrder: order.filter((p) => dirs.includes(p)), repos: {}, overrides, labelOf: (p) => p, projectNameOf: (r) => r }, dragPath, at);
+		return res && shape(draw(res.dirOrder ?? order, res.overrides ?? overrides));
+	}
+	const three = ["/a", "/b", "/c"];
+	test("a folder can be put before or after one", () => {
+		expect(drop(three, start, "/c", { id: "project:manual:m", place: "before" })).toEqual(["/a", "/c", "M:manual:m[]", "/b"]);
+		expect(drop(three, start, "/a", { id: "project:manual:m", place: "after" })).toEqual(["M:manual:m[]", "/a", "/b", "/c"]);
+	});
+	test("a folder dropped on one joins it and the project keeps its place", () => {
+		expect(drop(three, start, "/c", { id: "project:manual:m", place: "over" })).toEqual(["/a", "M:manual:m[/c]", "/b"]);
+		expect(drop(three, start, "/a", { id: "project:manual:m", place: "over" })).toEqual(["M:manual:m[/a]", "/b", "/c"]);
+	});
+	test("other folders move around it", () => {
+		expect(drop(three, start, "/c", { id: "dir:/a", place: "before" })).toEqual(["/c", "/a", "M:manual:m[]", "/b"]);
+	});
+	test("pulling out the last visible folder leaves the project beside it", () => {
+		const big = { projects: [{ id: "m", name: "M", dirs: ["/b", "/x", "/y"] }] };
+		expect(drop(three, ["/a", "/b", "/c"], "/b", { id: "project:manual:m", place: "before" }, big)).toEqual(["/a", "/b", "M:manual:m[]", "/c"]);
+		expect(drop(three, ["/a", "/b", "/c"], "/b", { id: "project:manual:m", place: "after" }, big)).toEqual(["/a", "M:manual:m[]", "/b", "/c"]);
 	});
 });

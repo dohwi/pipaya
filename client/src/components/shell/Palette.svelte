@@ -3,11 +3,13 @@
 	import { modalLayer } from "../../lib/dialog";
 	import Select from "../ui/Select.svelte";
 	import { untrack } from "svelte";
-	import { ACTIVITY_LABEL, URGENCY } from "../../lib/activity";
+	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import type { PaletteChatStatus, PaletteItem } from "../../lib/store-model";
 	import { findChat, showWorkStatus, showRecentChats } from "../../lib/commands";
 	import { chatSearchMatches } from "../../lib/chat-search";
 	import Badge from "../ui/Badge.svelte";
+	import Handle from "../ui/Handle.svelte";
+	import AgentBadge from "./AgentBadge.svelte";
 	import { t } from "../../lib/i18n";
 	import { fadeIn, fadeOut, isPhone, modalIn, modalOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { sheetPull } from "../../lib/sheet";
@@ -74,13 +76,14 @@
 	});
 	const items = $derived(workStatus ? groups.flatMap((x) => x.rows) : matches);
 	const index = $derived(Math.max(0, items.findIndex((i) => i.id === selected)));
+	const activity = (it: PaletteItem): Activity => (!it.status || it.status === "closed" ? "idle" : it.status);
 	const select = (i: number) => (selected = items[i]?.id ?? null);
 
 	// The callback identifies an opening: background pages change its rows, not its query or focus.
 	$effect(() => {
 		if (!onpick) return;
 		query = "";
-		filter = untrack(() => spec?.activeOnly ? "active" : "all");
+		filter = untrack(() => workStatus ? "active" : "all");
 		selected = untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
 		queueMicrotask(() => {
 			if (!isPhone()) input?.focus();
@@ -172,7 +175,7 @@
 				{#each groups as group (group.value)}
 					{#if group.rows.length}
 						<div role="group" aria-labelledby="{uid}-{group.value}">
-							<div class="group-title" id="{uid}-{group.value}">{ACTIVITY_LABEL[group.value]} <span>{group.rows.length}</span></div>
+							<div class="group-title" id="{uid}-{group.value}"><Icon name={ACTIVITY_ICON[group.value]} />{ACTIVITY_LABEL[group.value]} <span class="cbadge tint {group.value === "idle" ? "neutral" : ACTIVITY_TONE[group.value as Activity]}">{group.rows.length}</span></div>
 							{#each group.rows as it, i (it.id)}{@render row(it, group.start + i)}{/each}
 						</div>
 					{/if}
@@ -224,11 +227,13 @@
 					{/each}
 				</svg>
 			{/if}
+			{#if it.chat}<AgentBadge id={it.chat.id} server={it.chat.server} state={activity(it)} size={16} />{/if}
 			<span class="main">
-				<span class="t">{it.title}</span>
+				{#if it.chat?.handle}<span class="name"><Handle text={it.chat.handle} state={activity(it)} /><span class="t">{it.title}</span></span>{:else}<span class="t">{it.title}</span>{/if}
 				{#if it.sub || it.when}<span class="s">{#if it.sub}<span class="mono">{it.sub}{#if it.when}{" · "}{/if}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
 			</span>
-			{#if it.tag}<Badge variant="outline" size="sm">{it.tag}</Badge>{/if}
+			<!-- under a status heading the state is said already; a tag there is only for what the heading leaves out -->
+			{#if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}
 			{#if it.current}<span class="cur"><Icon name="check" /></span>{/if}
 		</div>
 
@@ -323,12 +328,15 @@
 		}
 	}
 	.group-title {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		line-height: 18px; /* the count badge's height */
 		padding: 8px;
 		font-size: var(--fs-xs);
 		font-weight: 600;
 		color: var(--text-dim);
 	}
-	.group-title span { margin-inline-start: 4px; color: var(--text-faint); }
 	.filter, .feedback {
 		flex: none;
 		margin: 0 16px 8px;
@@ -396,6 +404,18 @@
 		align-items: baseline;
 		column-gap: 8px;
 	}
+	/* the handle and the title are one line: the title gives way first */
+	.name {
+		display: flex;
+		align-items: center;
+		gap: 6px; /* the sidebar row's gap between the handle and the title */
+		min-width: 0;
+		--handle-max: 40%;
+	}
+	.name > .t {
+		min-width: 0;
+	}
+	.main > .name,
 	.main > .t,
 	.main > .s {
 		max-width: 100%;

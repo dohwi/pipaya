@@ -126,6 +126,18 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 	);
 }
 
+/** A picture or video a conversation shows. `path`: a file on the server; `image`: position among the message's inline images. */
+export interface ChatMedia {
+	seq: number;
+	role: "user" | "assistant";
+	kind: "image" | "video";
+	mimeType: string;
+	name: string;
+	ts: number;
+	path?: string;
+	image?: number;
+}
+
 export class ApiError extends Error {
 	/** Extra fields a server sent with the error, e.g. what blocks a delete (optional). */
 	data?: Record<string, unknown>;
@@ -1017,6 +1029,18 @@ export class Api {
 		this.req<RewindResult>("POST", `/sessions/${encodeURIComponent(id)}/rewind`, body);
 	usage = (id: string) => this.req<Usage>("GET", `/sessions/${id}/usage`);
 
+	/** Pictures and videos of a conversation, newest message first; `before` continues from the last page. */
+	chatMedia = (id: string, before: number | undefined, signal: AbortSignal) =>
+		this.req<{ items: ChatMedia[]; before: number | null }>("GET", `/sessions/${encodeURIComponent(id)}/media${before !== undefined ? `?before=${before}` : ""}`, undefined, signal);
+	/** One inline image of a stored user message, as bytes. */
+	async messageImage(id: string, seq: number, index: number, signal?: AbortSignal, max?: number): Promise<Blob> {
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/messages/${seq}/images/${index}${max !== undefined ? `?max=${max}` : ""}`, {
+			signal: this.signalFor(this.combineSignals(signal, this.defaultTimeout(60_000))),
+			headers: this.authHeaders(),
+		});
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		return res.blob();
+	}
 	searchTranscript = (id: string, query: string, role: "user" | "assistant" | "toolResult" | undefined, before: number | undefined, signal: AbortSignal) =>
 		this.req<{ hits: { seq: number; role: "user" | "assistant" | "toolResult"; snippet: string }[]; before: number | null }>("POST", `/sessions/${encodeURIComponent(id)}/search`, { query, role, before }, signal);
 	messages = (id: string, after?: number) =>
@@ -1074,6 +1098,13 @@ export class Api {
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });
 	/** Icons chosen for sidebar projects and folders; a server from before them answers 404. */
 	sidebarIcons = () => this.req<{ icons: SidebarIconMap }>("GET", "/sidebar/icons");
+	/** The picture in a folder's `.agents/icon.png`; null without a usable one. A server from before it answers 404. */
+	async folderIconFile(dir: string): Promise<Blob | null> {
+		const res = await this.sendFetch(`/sidebar/icon-file?${new URLSearchParams({ dir })}`, { signal: this.signalFor(this.defaultTimeout(10_000)), headers: this.authHeaders(), cache: "no-store" });
+		if (res.status === 204) return null;
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		return res.blob();
+	}
 	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");

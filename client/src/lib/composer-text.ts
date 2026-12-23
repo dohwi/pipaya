@@ -180,9 +180,9 @@ export type ComposerPart = {
 	name?: string;
 };
 
-const MIRROR_TOKEN = /(^|\s)(#(image|file)(\d+)(?=\s|$)|#[^\s#]+|@[^\s@]+|\/skill:[^\s]+|\/[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+)(?=\s|$)/g;
+const MIRROR_TOKEN = /(^|\s)(#(image|file)(\d+)(?=\s|$)|#[^\s#]+|@[^\s@]+|\/(?:skill|prompt):[^\s]+|\/[a-z][a-z0-9-]*:[A-Za-z0-9_.-]+)(?=\s|$)/g;
 const LEADING_SLASH = /^(\s*)(\/([a-z][a-z0-9-]*))(?=\s|$)/i;
-const MIRROR_SKILL = /^\/skill:([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-])(.*)$/;
+const MIRROR_CALL = /^\/(?:skill|prompt):([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9_/-])(.*)$/;
 
 /**
  * Cut composer draft text into plain runs and known inline tokens (`#imageN`, `#fileN`, `#path`, `@name`, `/skill:name`,
@@ -229,16 +229,21 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 		let matched: ComposerPart | null = null;
 		let tail = "";
 
-		if (tok.startsWith("/") && !tok.startsWith("/skill:")) {
+		if (tok.startsWith("/prompt:")) {
+			commandSet ??= new Set(known.commands);
+			const pm = MIRROR_CALL.exec(tok);
+			if (pm && commandSet.has(`prompt:${pm[1]}`)) {
+				matched = { kind: "prompt", text: `/prompt:${pm[1]}`, name: pm[1] };
+				tail = pm[2] ?? "";
+			}
+		} else if (tok.startsWith("/") && !tok.startsWith("/skill:")) {
 			commandSet ??= new Set(known.commands);
 			const body = tok.slice(1);
 			if (commandSet.has(body)) {
-				matched = body.startsWith("prompt:")
-					? { kind: "prompt", text: tok, name: body.slice("prompt:".length) }
-					: { kind: "skill", text: tok, name: body };
+				matched = { kind: "skill", text: tok, name: body };
 			}
 		} else if (tok.startsWith("/skill:")) {
-			const sm = MIRROR_SKILL.exec(tok);
+			const sm = MIRROR_CALL.exec(tok);
 			if (sm) {
 				skillSet ??= new Set(known.skills.map((k) => k.name));
 				if (skillSet.has(sm[1]!)) {

@@ -102,6 +102,8 @@ export type RowTarget = { kind: "session"; x: { id: string; title: string; sched
 export interface RowActions {
 	renameTab(id: string, title: string): void;
 	sessionSettings?(id: string): void;
+	/** Every picture and video of the conversation */
+	media?(id: string): void;
 	copySettings?(id: string): void;
 	renameGroup(group: { id: string; name: string }): void;
 	/** Only offered for the open server (grouping opens a palette of its sessions) */
@@ -178,6 +180,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		...(target.kind === "session" && act.sessionSettings ? [{ icon: "settings", label: t("세션 설정"), title: "", run: () => act.sessionSettings!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.media ? [{ icon: "image", label: t("미디어 모아보기"), title: "", run: () => act.media!(x.id) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
@@ -304,7 +307,7 @@ export interface SidebarFoldTargets {
 	groups: string[];
 }
 
-/** Every foldable node of the reachable servers; a folder with no tabs has nothing to fold. */
+/** Every foldable node of the reachable servers; a folder with no tabs, or a project with no folders, has nothing to fold. */
 export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
 	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
 	for (const s of servers) {
@@ -316,6 +319,7 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
 				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
 			} else {
+				if (!block.dirs.length) continue;
 				out.projects.push(projectKey(s.serverId, block.root));
 				for (const d of block.dirs) {
 					if (d.tabs.length === 0) continue;
@@ -347,6 +351,7 @@ export function sidebarFoldSummary(
 				hasFoldable = true;
 				if (state.openDirs.includes(dirKey(s.serverId, block.dir.path))) anyExpanded = true;
 			} else {
+				if (!block.dirs.length) continue;
 				hasFoldable = true;
 				if (!state.folded.includes(projectKey(s.serverId, block.root))) anyExpanded = true;
 			}

@@ -17,6 +17,8 @@ export interface PaletteItem {
   tag?: string;
   keywords?: string;
   status?: PaletteChatStatus;
+  /** An open conversation: its agent's logo and `@name` lead the row in the activity colour, like its sidebar row. */
+  chat?: { server: string; id: string; handle?: string };
   /** Tree depth (indentation). */
   depth?: number;
   /** Optional normalised (0..1) pane boxes drawn as a miniature layout preview beside the title. */
@@ -26,8 +28,6 @@ export interface PaletteItem {
 }
 /** A searchable list shown over the chat; opened by commands such as /tree. */
 export interface PaletteSpec {
-  /** The sidebar opens work status with idle chats hidden. The shortcut keeps all open chats. */
-  activeOnly?: boolean;
   closeShortcut?: "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
   items: PaletteItem[];

@@ -215,6 +215,8 @@ export class ServerLink {
 	/** Icons chosen for this server's projects and folders; null until read, and on a server without them. */
 	sidebarIcons = $state.raw<SidebarIconMap | null>(null);
 	private iconsRead = 0;
+	/** Moves when folders' own icon files may have changed: files under `.agents` did, or the stream reconnected. */
+	folderIconsTick = $state(0);
 	/** The compaction, system and fallback models, kept to flag the ones that stopped working (see settings-problems). */
 	compaction = $state<CompactionSettings | null>(null);
 	systemModel = $state<SystemModelSettings | null>(null);
@@ -607,6 +609,7 @@ export class ServerLink {
 			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
 			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;
 		if (e.sessionId === null && e.type === "tool_icons_updated") this.itemIconsTick++;
+		if (e.sessionId === null && e.type === "skills_updated") this.folderIconsTick++;
 		this.hooks.event(this, e);
 	}
 
@@ -763,6 +766,7 @@ export class ServerLink {
 		else void this.lookUpRepos(this.listedPaths(), true);
 		void this.refreshModelSettings();
 		void this.refreshSidebarIcons();
+		this.folderIconsTick++;
 		void this.refreshClosedSessions();
 	}
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { savedSecretMask } from "../../lib/connection-form";
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
@@ -202,10 +203,11 @@
 		<span>{t("API 키")}</span>
 		<input
 			class="field"
+			class:saved-secret={target.hasRealtimeKey && !rtKeyTouched}
 			type="password"
 			autocomplete="off"
 			spellcheck="false"
-			placeholder={target.hasRealtimeKey && !rtKeyTouched ? t("저장된 키 사용 중") : t("sk-… (키가 없는 로컬 서버면 비워 둡니다)")}
+			placeholder={target.hasRealtimeKey && !rtKeyTouched ? savedSecretMask() : t("sk-… (키가 없는 로컬 서버면 비워 둡니다)")}
 			bind:value={rtKey}
 			oninput={() => (rtKeyTouched = true)}
 			aria-label={t("실시간 변환 API 키")}
@@ -260,10 +262,11 @@
 		<span>{t("API 키")}</span>
 		<input
 			class="field"
+			class:saved-secret={target.hasKey && !keyTouched}
 			type="password"
 			autocomplete="off"
 			spellcheck="false"
-			placeholder={target.hasKey && !keyTouched ? t("저장된 키 사용 중") : t("sk-…")}
+			placeholder={target.hasKey && !keyTouched ? savedSecretMask() : t("sk-…")}
 			bind:value={key}
 			oninput={() => (keyTouched = true)}
 			aria-label={t("변환 API 키")}

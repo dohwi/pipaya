@@ -40,7 +40,7 @@ import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -79,7 +79,7 @@ import { inWindow, routeWindow } from "./session-windows.svelte";
 import { watchWake } from "./store/wake";
 import { canScheduleSession, handoffOrSwitch, isAcpChat, isAcpProvider, isAgentLocked, needsCliChatUpdate, sameAgentFamily } from "./agent-family";
 import { AcpWarmer, needsEarlyPrepare } from "./acp-warm";
-import { UiOverlayState, type DirPickerSpec, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
+import { UiOverlayState, type DirPickerSpec, type MessageTarget, type RewindDialogTarget, type ViewerImage, type ViewerState, type SettingsTargetTab } from "./store/ui-overlay.svelte";
 import { launchConnection, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchDefault, type LaunchPrefs } from "./session-launch";
 import { applyDraftPatch, modelDefaultLevelOf, resolveDraftFallback, shouldAdoptServerDefault, startingTierOf } from "./store/draft-model";
 import { clampServiceTier } from "./service-tier";
@@ -681,6 +681,15 @@ class AppStore {
 
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
+  }
+  openChatMedia(id: string, serverId = this.serverId, at?: MessageTarget) {
+    if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id, at };
+  }
+  /** Open a conversation at one message; its message list does the scrolling once the transcript is there. */
+  async jumpToMessage(serverId: string, id: string, target: MessageTarget) {
+    this.ui.messageJump = { ...target, serverId, id, at: Date.now() };
+    // a conversation's own window already shows it
+    if (this.conversation?.session !== id) await this.openAnyOn(serverId, id);
   }
   /** Session whose goal edit dialog is open. null = closed. */
   get goalDialog(): string | null { return this.ui.goalDialog; }
@@ -2517,7 +2526,8 @@ class AppStore {
     for (const [id, dirs] of Object.entries(this.rawDirsByServer)) {
       const link = this.links[id];
       if (!link) continue;
-      out[id] = projectBlocks(dirs, link.repos, this.sidebar.overrides(id));
+      const over = this.sidebar.overrides(id);
+      out[id] = withEmptyProjects(projectBlocks(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
     }
     return out;
   });

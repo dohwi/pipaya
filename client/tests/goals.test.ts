@@ -104,7 +104,8 @@ describe("prompt recall skips automatic goal continuations", () => {
 test("activity counts describe the urgent state, not every conversation in the folder", () => {
 	const state = activitySummary(["idle", "working", "working", "done", "failed", "asking"]);
 	expect(state).toMatchObject({ state: "asking", count: 1, active: 5, counts: { working: 2, done: 1, failed: 1, idle: 1, asking: 1 } });
-	expect(activitySummary(["idle", "idle"])).toMatchObject({ state: "idle", count: 2, active: 0 });
+	expect(state.label).toBe("확인 필요 1 · 실패 1 · 작업 완료 1 · 작업 중 2 · 대기 1");
+	expect(activitySummary(["idle", "idle"])).toMatchObject({ state: "idle", count: 2, active: 0, label: "대기 2" });
 	expect(activitySummary([]).count).toBe(0);
 });
 

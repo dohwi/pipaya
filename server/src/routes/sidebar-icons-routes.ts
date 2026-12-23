@@ -12,7 +12,7 @@ const IconBody = Type.Object({
 }, { additionalProperties: false });
 const Icons = Type.Object({ icons: Type.Record(Type.String(), IconBody) });
 
-/** Icons chosen for sidebar projects and folders. Broadcasts `sidebar_icons_updated`. */
+/** Icons chosen for sidebar projects and folders (changes broadcast `sidebar_icons_updated`), and those kept in a folder's own icon file. */
 export function registerSidebarIconRoutes(server: FastifyInstance, icons: SidebarIcons): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.get("/sidebar/icons", {
@@ -25,5 +25,22 @@ export function registerSidebarIconRoutes(server: FastifyInstance, icons: Sideba
 			response: { 200: Icons, ...errors(400, 401) },
 		},
 		handler: async (req) => ({ icons: icons.set(req.body.key, req.body.icon) }),
+	});
+	app.get("/sidebar/icon-file", {
+		schema: {
+			description: "The picture in a folder's `.agents/icon.png`, at most 128px; 204 without a usable one",
+			querystring: Type.Object({ dir: Type.String({ minLength: 1, maxLength: 4096, description: "Absolute folder; for a repository, its main checkout" }) }, { additionalProperties: false }),
+			response: { ...errors(400, 401) },
+		},
+		handler: async (req, reply) => {
+			const picture = await icons.folderFile(req.query.dir);
+			reply.header("cache-control", "no-store");
+			if (!picture) return reply.code(204).send();
+			return reply
+				.header("content-type", picture.mime)
+				.header("x-content-type-options", "nosniff")
+				.header("content-security-policy", "sandbox; default-src 'none'")
+				.send(picture.data);
+		},
 	});
 }

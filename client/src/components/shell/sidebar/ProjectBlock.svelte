@@ -19,13 +19,15 @@
 	 * A project: a git repository with more than one folder listed (its main checkout and worktrees under one header, each
 	 * named by its branch), or folders the user put together by hand (`manual`, each under its own name). The header folds
 	 * the whole project; "+" starts something in the main checkout, or in a hand-made project's first folder. Right click
-	 * or a long press opens its menu (rename, undo a hand-made one).
+	 * or a long press opens its menu (rename, undo a hand-made one). A hand-made project stays listed until it is undone:
+	 * with no folder to show it is a lone header, like an empty pinned folder.
 	 */
 	let { n, root, dirs }: { n: SidebarNode; root: string; dirs: Dir[] } = $props();
 
 	const sb = getSidebarCtx();
 	const key = $derived(projectKey(n.server.id, root));
-	const folded = $derived(sb.isFolded(key));
+	const empty = $derived(dirs.length === 0);
+	const folded = $derived(empty || sb.isFolded(key));
 	const manual = $derived(isManualRoot(root));
 	const label = $derived(n.projectLabels.get(root));
 	const manualProject = $derived(label?.manual);
@@ -67,10 +69,14 @@
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
-	<div class="dir proj grabbable" class:folded class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
-		<button class="projfold" onclick={() => app.sidebar.toggleFolded(key)} aria-expanded={!folded} aria-label={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")} title={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")}>
-			<span class="chev" class:folded><Icon name="chevron-down" /></span>
-		</button>
+	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
+		{#if empty}
+			<span class="projfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
+		{:else}
+			<button class="projfold" onclick={() => app.sidebar.toggleFolded(key)} aria-expanded={!folded} aria-label={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")} title={folded ? t("프로젝트 펼치기") : t("프로젝트 접기")}>
+				<span class="chev" class:folded><Icon name="chevron-down" /></span>
+			</button>
+		{/if}
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
 				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
@@ -88,7 +94,7 @@
 				</span>
 			</div>
 		{:else}
-			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
+			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : empty ? undefined : app.sidebar.toggleFolded(key))} aria-disabled={empty ? "true" : undefined} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
 				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
@@ -167,6 +173,12 @@
 		height: 32px; /* every row is 32px tall */
 		padding-left: 4px; /* the chevron's column, as when it sat inside the toggle */
 		border-radius: var(--radius-sm);
+	}
+	.chev.hidden {
+		visibility: hidden;
+	}
+	.proj.empty .projtoggle {
+		cursor: default;
 	}
 	.projtoggle {
 		flex: 1;

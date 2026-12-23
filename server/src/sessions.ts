@@ -61,7 +61,7 @@ import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
-import { discoverTemplates, runPromptTemplate } from "./templates.ts";
+import { discoverTemplates, runPromptTemplate, TEMPLATE_CALL_PREFIX, templateCallHints } from "./templates.ts";
 
 import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue } from "./configuration.ts";
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
@@ -2259,6 +2259,7 @@ export class SessionManager {
 				if (body !== null) content.push({ type: "text", text: skillCallHint(skill, body, "<pipaya-hint>") });
 			}
 		}
+		if (!cliCommand) for (const hint of templateCallHints(input.text, cwd, this.home, HINT_OPEN, pre.template)) content.push({ type: "text", text: hint });
 		if (input.images?.length) {
 			content.push(...input.images);
 			const saved = await saveInlineImages(uploadDir, input.images);
@@ -2340,7 +2341,7 @@ export class SessionManager {
 			live.unattended = false;
 			if (!input[clientPromptKey]) live.clientPrompt = false;
 			sentText.set(message, input.text);
-			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX)) this.editableQueue.add(message);
+			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX) && !rawText.includes(TEMPLATE_CALL_PREFIX)) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
@@ -2379,7 +2380,7 @@ export class SessionManager {
 		}
 
 		if (live.running) throw conflict('session is busy; send with mode "steer" or "follow_up"');
-		this.suggester.clear(id);
+		this.suggester.park(id);
 		const first = this.store.nextSeq(id) === 0;
 		const shortTitle = autoTitle(inputTitle ?? input.text);
 		if (!fresh.titlePinned && fresh.title === "New session" && first && origin !== "goal") this.update(id, { title: shortTitle }, { automatic: true });
@@ -2430,7 +2431,7 @@ export class SessionManager {
 	}
 
 	/** `input` hooks, built-in `/prompt:` templates and `/command` handling. A swallowed message is never sent to the model. */
-	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false, signal?: AbortSignal): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string }> {
+	private async preprocess(id: string, text: string, mode: PromptMode, cwd: string, cliCommand = false, signal?: AbortSignal): Promise<{ handled: boolean; text: string; parts: { type: "text"; text: string }[]; title?: string; template?: string }> {
 		let current = text;
 		let handled = false;
 		const parts: { type: "text"; text: string }[] = [];
@@ -2454,7 +2455,7 @@ export class SessionManager {
 		if (handled) return { handled, text: current, parts, title };
 		if (cliCommand) return { handled: false, text: current, parts: withNote(), title };
 		const tpl = runPromptTemplate(current, cwd, this.home);
-		if (tpl) return { handled: false, text: tpl.prompt, parts: [...parts, { type: "text" as const, text: noteBlock(tpl.note, typed) }], title: title ?? tpl.title };
+		if (tpl) return { handled: false, text: tpl.prompt, parts: [...parts, { type: "text" as const, text: noteBlock(tpl.note, typed) }], title: title ?? tpl.title, template: tpl.title };
 		signal?.throwIfAborted();
 		const cmd = this.ext ? await raceAbort(this.ext.runCommand(id, current), signal) : undefined;
 		signal?.throwIfAborted();
@@ -2527,7 +2528,7 @@ export class SessionManager {
 		const message = queue[i];
 		if (!message || !this.editableQueue.has(message) || rows.lastIndexOf(text) !== i) return false;
 		if (replacement !== undefined) {
-			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/skill:/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
+			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
 			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
@@ -2661,7 +2662,7 @@ export class SessionManager {
 
 	private abortChat(id: string): boolean {
 		this.get(id);
-		this.suggester.clear(id, { notify: true });
+		// Suggestions are left alone: a run or compaction already hid them, and a repeated stop must not drop restored ones.
 		const stopped = this.stopPreparingAcpSends(id);
 		// Terminal transcript import is history synchronization, not a prompt. Do not discard it on Stop.
 		const live = this.live.get(id);
@@ -2906,7 +2907,7 @@ export class SessionManager {
 	 * from the event alone.
 	 */
 	private run(id: string, live: Live, mode: string, origin: RunOrigin, start: () => Promise<void>, pendingPrompt?: AgentMessage, droppedSeq?: number, recallCandidate?: RecallCandidate): void {
-		this.suggester.clear(id);
+		this.suggester.park(id);
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
 		live.running = true;
@@ -3060,6 +3061,8 @@ export class SessionManager {
 					...(keepQueue ? { queuePreserved: true } : {}),
 					...(recalledPrompt ? { recalledPrompt } : {}),
 				});
+				// After run_finished: clients ignore suggestions while running or before they roll the prompt back.
+				if (recalledPrompt) this.suggester.restore(id, this.store.nextSeq(id) - 1);
 				if (this.closing || (live.acp && (live.retireAcp || record.closed || moved || live.agent.state.model.id !== record.model || live.agent.state.model.provider !== record.provider))) {
 					this.dispose(id);
 					return;

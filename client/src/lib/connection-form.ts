@@ -56,6 +56,9 @@ export interface KeyRow {
 	uid: number;
 }
 
+/** What an untouched field shows for a saved secret, which the server never sends back: dots, then the last characters when known ("…a1b2"). */
+export const savedSecretMask = (hint = ""): string => "••••••••" + hint.replace(/^…/, "");
+
 let nextUid = 0;
 export const newKeyRow = (): KeyRow => ({ label: "", key: "", proxy: "", uid: ++nextUid });
 

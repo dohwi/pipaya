@@ -186,6 +186,7 @@
 		rowMenuEntries(targetOf(x), {
 			renameTab: (id, title) => rename.start(id, title),
 			sessionSettings: (id) => app.openSessionSettings(id),
+			media: (id) => app.openChatMedia(id),
 			copySettings: (id) => void app.startWithSettings(id),
 			renameGroup: (g) => rename.start(g.id, g.name),
 			groupWith: chooseGroup,

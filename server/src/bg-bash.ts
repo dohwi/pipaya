@@ -3,6 +3,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
 import { commandArgv, pickCommandShell } from "./command-shell.ts";
 import { truncateTailBytes } from "./spill.ts";
+import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
 
 export const BG_BASH_JOB_TOOL = "bash_job";
@@ -935,8 +936,8 @@ function formatReadResult(r: BgReadResult): string {
 const BASH_JOB_DESCRIPTION = [
 	"Manage this session's bash jobs (background:true or timed out with backgroundOnTimeout:true).",
 	"list: running and recently finished jobs.",
-	"output: latest tail, or pass offset (previous nextOffset; 0 for start) for incremental reads. waitSeconds (max 30) waits for output or completion.",
-	"wait: return status and output on completion or after waitSeconds (default 15, max 30).",
+	"output: latest tail, or read on from offset; waitSeconds waits for new output or completion.",
+	"wait: return status and output on completion or after waitSeconds (default 15).",
 	"stop: terminate process group (SIGTERM then SIGKILL); return final status and output.",
 ].join("\n");
 
@@ -949,12 +950,10 @@ export const bashJobTool: ToolDef = {
 			label: "Background bash job",
 			description: BASH_JOB_DESCRIPTION,
 			parameters: Type.Object({
-				action: Type.Union([Type.Literal("list"), Type.Literal("output"), Type.Literal("wait"), Type.Literal("stop")], {
-					description: "Action: list, output, wait, or stop",
-				}),
+				action: stringEnum(["list", "output", "wait", "stop"]),
 				id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, description: "output, wait, stop: the jobId returned by bash" })),
-				offset: Type.Optional(Type.Integer({ minimum: 0, description: "output, wait: byte offset for incremental reading (omit for tail)" })),
-				waitSeconds: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_SECONDS, description: "output, wait: max seconds to wait (0-30)" })),
+				offset: Type.Optional(Type.Integer({ minimum: 0, description: "output, wait: byte offset for incremental reads: previous nextOffset, 0 for start (omit for tail)" })),
+				waitSeconds: Type.Optional(Type.Number({ minimum: 0, maximum: MAX_WAIT_SECONDS, description: "output, wait" })),
 			}),
 			executionMode: "sequential",
 			async execute(_toolCallId, p, signal) {

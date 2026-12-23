@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { letterMark, markOf, pickIcon, tileOf } from "../src/lib/project-icons.svelte";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { letterMark, markOf, pickIcon, projectIcons, tileOf } from "../src/lib/project-icons.svelte";
 
 test("picks a plain favicon over variants, tiny sizes and unrelated files", () => {
 	expect(pickIcon(["client/public/brand/canary/favicon-64.png", "client/public/brand/stable/favicon-16.png", "client/public/brand/stable/favicon-64.png"])).toBe("client/public/brand/stable/favicon-64.png");
@@ -40,4 +40,55 @@ test("a chosen letter or colour replaces only that part of the tile", () => {
 	expect(tileOf("shop", "shop", { text: "🛒" }).plain).toBe(true);
 	expect(tileOf("shop", "shop", { text: "🛒", color: "blue" }).plain).toBe(false);
 	expect(tileOf("shop", "shop", { text: "1" }).plain).toBe(false);
+});
+
+describe("a folder's own icon file", () => {
+	const real = { Image: globalThis.Image, document: globalThis.document, create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+	let made = 0;
+	const revoked: string[] = [];
+	beforeAll(() => {
+		Object.assign(globalThis, {
+			Image: class { src = ""; decode = async () => {}; },
+			document: { createElement: () => ({ getContext: () => null }) },
+		});
+		URL.createObjectURL = () => `blob:${++made}`;
+		URL.revokeObjectURL = (u) => void revoked.push(u);
+	});
+	afterAll(() => {
+		Object.assign(globalThis, { Image: real.Image, document: real.document });
+		URL.createObjectURL = real.create;
+		URL.revokeObjectURL = real.revoke;
+	});
+	const api = (read: (dir: string) => string | null) => ({ folderIconFile: async (dir: string) => { const s = read(dir); return s === null ? null : new Blob([s]); } });
+
+	test("shown when present, replaced only when its bytes change, gone when deleted", async () => {
+		await projectIcons.loadFile("k", api(() => "one"), ["/w"], 0);
+		const first = projectIcons.of("k")!.url;
+		await projectIcons.loadFile("k", api(() => "one"), ["/w"], 1);
+		expect(projectIcons.of("k")!.url).toBe(first);
+		await projectIcons.loadFile("k", api(() => "two"), ["/w"], 2);
+		expect(projectIcons.of("k")!.url).not.toBe(first);
+		expect(revoked).toContain(first);
+		await projectIcons.loadFile("k", api(() => null), ["/w"], 3);
+		expect(projectIcons.of("k")).toBeUndefined();
+		expect(projectIcons.noFile("k")).toBe(true);
+	});
+
+	test("asks once per revision, takes the first folder that has one", async () => {
+		const asked: string[] = [];
+		const a = api((d) => { asked.push(d); return d === "/b" ? "x" : null; });
+		await projectIcons.loadFile("m", a, ["/a", "/b", "/c"], 0);
+		await projectIcons.loadFile("m", a, ["/a", "/b", "/c"], 0);
+		expect(asked).toEqual(["/a", "/b"]);
+		expect(projectIcons.of("m")).toBeDefined();
+	});
+
+	test("a failed read keeps the icon; an older server falls back to the logo search", async () => {
+		const fail = { folderIconFile: async () => { throw new Error("404"); } };
+		await projectIcons.loadFile("m", fail, ["/b"], 1);
+		expect(projectIcons.of("m")).toBeDefined();
+		expect(projectIcons.noFile("old")).toBe(false);
+		await projectIcons.loadFile("old", fail, ["/b"], 0);
+		expect(projectIcons.noFile("old")).toBe(true);
+	});
 });

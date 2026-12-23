@@ -301,6 +301,12 @@ describe("connection keys and proxy", () => {
 		expect(f.keys.map((k) => [k.id, k.label, k.hint, k.coolingUntil])).toEqual([["primary", "", "…abcd", undefined], ["k1", "B", "…efgh", 5]]);
 		expect(keysPayload(f)).toEqual([{ id: "primary", proxy: "" }, { id: "k1", label: "B", proxy: "http://h:2" }]);
 	});
+	test("a saved secret shows as dots plus its known ending", async () => {
+		const { savedSecretMask } = await import("../src/lib/connection-form");
+		expect(savedSecretMask("…9181")).toBe("••••••••9181");
+		expect(savedSecretMask("…")).toBe("••••••••"); // a short key has no ending to show
+		expect(savedSecretMask()).toBe("••••••••");
+	});
 	test("moving keys stays in range", async () => {
 		const { moveKey, newKeyRow } = await import("../src/lib/connection-form");
 		const f = filled({ keys: [{ ...newKeyRow(), label: "a" }, { ...newKeyRow(), label: "b" }, { ...newKeyRow(), label: "c" }] });

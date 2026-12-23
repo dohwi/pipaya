@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, projectHomeDir, projectLanding, rejoinGit, reorderProjectDir, setProjectWorkdir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
+import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, placeProjects, projectBlocks, projectHomeDir, projectLanding, rejoinGit, reorderProjectDir, setProjectWorkdir, subPath, tabLead, tabLeads, withEmptyProjects, type RepoMap } from "../src/lib/projects";
 import { withoutDirKeys } from "../src/lib/sidebar.svelte";
 import type { DirBlock } from "../src/lib/nav";
 
@@ -27,6 +27,32 @@ describe("projectBlocks", () => {
 		const dirs = [dir("/w/blog", "b"), dir("/w/new", "y")];
 		expect(projectBlocks(dirs, repos).every((b) => b.kind === "dir")).toBe(true);
 		expect(projectBlocks([dir("/w/app"), dir("/w/app-x")], {}).every((b) => b.kind === "dir")).toBe(true);
+	});
+});
+
+describe("hand-made projects with nothing to show", () => {
+	const m = { id: "m", name: "M", dirs: ["/x", "/y"] };
+	const names = (order: string[], open: string[], projects = [m]) =>
+		withEmptyProjects(projectBlocks(order.filter((p) => open.includes(p)).map((p) => dir(p, p)), {}, { projects }), projects, order).map((b) => (b.kind === "dir" ? b.dir.path : `${b.root}[${b.dirs.length}]`));
+	test("stay listed where their folders were, and go away once undone", () => {
+		expect(names(["/a", "/x", "/y", "/b"], ["/a", "/x", "/b"])).toEqual(["/a", "manual:m[1]", "/b"]);
+		expect(names(["/a", "/x", "/y", "/b"], ["/a", "/b"])).toEqual(["/a", "manual:m[0]", "/b"]);
+		expect(names(["/a", "/b"], ["/a", "/b"])).toEqual(["/a", "/b", "manual:m[0]"]);
+		expect(names([], [])).toEqual(["manual:m[0]"]);
+		expect(names(["/a", "/x", "/b"], ["/a", "/b"], [])).toEqual(["/a", "/b"]);
+	});
+	test("keep the drawn place when a folder that was never stored led them, or stale entries lie elsewhere", () => {
+		const order = ["/y", "/a", "/x", "/b"];
+		const blocks = projectBlocks([dir("/a", "a"), dir("/x", "x"), dir("/b", "b")], {}, { projects: [m] });
+		const placed = placeProjects(order, blocks)!;
+		expect(placed).toEqual(["/y", "/a", "manual:m", "/x", "/b"]);
+		expect(placeProjects(placed, blocks)).toBeNull();
+		expect(names(placed, ["/a", "/b"])).toEqual(["/a", "manual:m[0]", "/b"]);
+	});
+	test("projects sharing one borrowed home settle", () => {
+		const blocks = ["m", "k"].map((id) => ({ kind: "project" as const, root: `manual:${id}`, manual: true, dirs: [{ ...dir(`/w-${id}`, id), orderHome: "/h" }] }));
+		const placed = placeProjects(["/a", "/h"], blocks)!;
+		expect(placeProjects(placed, blocks)).toBeNull();
 	});
 });
 

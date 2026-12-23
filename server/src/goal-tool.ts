@@ -2,6 +2,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
 import { MAX_GOAL_OBJECTIVE } from "./shared/goals.ts";
 import type { GoalRecord } from "./goals.ts";
+import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -34,7 +35,7 @@ function formatGoal(g: GoalRecord): string {
 const DESCRIPTION = [
 	"This session's goal continues automatically across turns until met.",
 	"get: goal, status, token usage/budget and elapsed time.",
-	"create (objective, tokenBudget?): start a new goal ONLY when the user explicitly asks to set a goal and no unfinished goal exists. Set `tokenBudget` only when the user explicitly requests a token limit.",
+	"create (objective, tokenBudget?): start a new goal ONLY when the user explicitly asks to set a goal and no unfinished goal exists.",
 	"update: use `complete` ONLY after auditing every requirement against direct evidence; use `blocked` ONLY after the exact same blocking condition has repeated for at least 3 consecutive goal turns without progress; use `paused` ONLY when the user explicitly requests pausing. Resume, usage_limited, and budget_limited are controlled by the user or server.",
 ].join("\n");
 
@@ -47,16 +48,10 @@ export const goalTool: ToolDef = {
 			label: "goal",
 			description: DESCRIPTION,
 			parameters: Type.Object({
-				action: Type.Union([Type.Literal("get"), Type.Literal("create"), Type.Literal("update")], {
-					description: "Action: get, create, or update",
-				}),
+				action: stringEnum(["get", "create", "update"]),
 				objective: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_GOAL_OBJECTIVE, description: "create: what must be finished" })),
-				tokenBudget: Type.Optional(Type.Integer({ minimum: 1, description: "create: optional token budget limit (omit unless user asked)" })),
-				status: Type.Optional(
-					Type.Union([Type.Literal("complete"), Type.Literal("blocked"), Type.Literal("paused")], {
-						description: "update: complete | blocked | paused",
-					}),
-				),
+				tokenBudget: Type.Optional(Type.Integer({ minimum: 1, description: "create: only when the user explicitly requests a token limit" })),
+				status: Type.Optional(stringEnum(["complete", "blocked", "paused"], { description: "update: new status" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p) {
