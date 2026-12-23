@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { worktreeOpener } from "../../lib/workdir-picker";
-	import { findChat, showInbox } from "../../lib/commands";
+	import { findChat, showWorkStatus } from "../../lib/commands";
 	import { tick } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
@@ -36,6 +36,7 @@
 		if (e.detail === 0) void tick().then(() => document.querySelector<HTMLElement>("[data-part=sidebar] .foldbtn")?.focus({ preventScroll: true }));
 	}
 	// the bottom of the rail: the same places as the sidebar's bottom (graph view, scheduled tasks, settings), as icons
+	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · "));
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const scheduled = $derived(app.schedules.all(app.serverId));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
@@ -344,7 +345,7 @@
 	</ul>
 
 	<div class="bottom">
-		<button class="nav tap" onclick={showInbox} aria-label={t("작업 현황")} title={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+		<button class="nav tap" onclick={showWorkStatus} aria-label={t("작업 현황")} title={workTip}>
 			<Icon name="inbox" />
 			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
 		</button>

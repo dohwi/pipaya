@@ -83,7 +83,7 @@
 	$effect(() => {
 		if (!onpick) return;
 		query = "";
-		filter = untrack(() => spec?.activeOnly ? "active" : "all");
+		filter = untrack(() => workStatus ? "active" : "all");
 		selected = untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
 		queueMicrotask(() => {
 			if (!isPhone()) input?.focus();

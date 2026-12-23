@@ -476,6 +476,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("dialog", name="최근 사용 대화")).to_be_visible()
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
+            # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
+            work = page.get_by_role("dialog", name="작업 현황")
+            entry = page.get_by_role("button", name="작업 현황").first
+            expect(entry).to_have_attribute("title", re.compile(r"작업 현황 \(.+J\)"))
+            for open_work in (lambda: page.keyboard.press("Control+Alt+j"), entry.click):
+                open_work()
+                expect(work.get_by_text("작업이 있는 대화")).to_be_visible()
+                page.keyboard.press("Control+Alt+j")
+                expect(work).to_have_count(0)
 
         def b_scope_tabs():
             # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
