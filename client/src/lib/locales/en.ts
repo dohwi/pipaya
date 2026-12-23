@@ -2750,6 +2750,7 @@ export const en: Record<string, string> = {
 	"기본값은 꺼짐입니다. 공유 서버나 운영 환경처럼 더 엄격한 제한이 필요할 때 켜 두세요.": "Off by default. Turn these on for shared servers or environments that need stricter safeguards.",
 	"영문 소문자(a-z)와 숫자를 사용하고, 필요하면 하이픈(-) 하나로 구분하세요. (예: team-tools, 최대 {max}자)": "Use lowercase letters (a-z) and digits separated by single hyphens (e.g. team-tools, max {max} characters).",
 	"프롬프트 템플릿": "Prompt templates",
+	"스킬과 프롬프트 템플릿": "Skills and prompt templates",
 	"입력창에 /prompt:이름 을 입력해 자주 쓰는 프롬프트를 빠르게 불러오는 템플릿입니다.": "Reusable prompts invoked in the composer with /prompt:name.",
 	"템플릿마다 파일 하나(.md)이며, 본문의 $ARGUMENTS 자리에 뒤에 적은 내용이 들어갑니다. 같은 이름이면 프로젝트 템플릿이 우선합니다.": "One .md file per template; arguments replace $ARGUMENTS or are appended at the end. Project templates take precedence over global ones with the same name.",
 	"슬래시 메뉴에 보일 한 줄 설명입니다. 비워 두면 본문 첫 줄을 씁니다.": "One-line summary shown in the slash menu. Uses the first line of the body if empty.",

@@ -93,14 +93,15 @@ Role instructions go here.
 
 ## Prompt templates
 
-Reusable user prompts invoked in chat as `/prompt:<name> [args]`:
+Reusable user prompts invoked in chat as `/prompt:<name>`, anywhere in a message:
 
 - **Project**: `.agents/templates/<name>.md` walking from `cwd` up to the git root (nearer folder wins).
 - **Global**: `~/.agents/templates/<name>.md` (project wins over global).
 
 Format: optional YAML frontmatter (`name` defaults to filename stem, lowercase kebab-case, max 64 chars; `description` defaults to the first non-empty body line, max 1024 chars). Limits: 128 KiB per file, 200 templates max, 60,000 chars expanded.
 
-- If the template body contains `$ARGUMENTS`, it is replaced with the arguments after `/prompt:<name>`; otherwise arguments are appended after a blank line.
+- **At the start** (`/prompt:<name> [args]`): the message is replaced by the template. If the template body contains `$ARGUMENTS`, it is replaced with the arguments after `/prompt:<name>`; otherwise arguments are appended after a blank line.
+- **Elsewhere** (`fix this, then /prompt:<name>`), several allowed: the message stays as typed and each template body is attached as a hidden hint, like `/skill:name`; `$ARGUMENTS` then stands for the rest of the message. Unknown names stay plain text, and calls inside an attached body are not followed.
 - Templates are read from disk on every run (no restart or cache flush needed).
 - API: `GET /templates?cwd=`, `POST /templates`, `PUT /templates/:name`, `DELETE /templates/:name`.
 

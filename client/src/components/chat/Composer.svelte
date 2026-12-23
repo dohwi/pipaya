@@ -498,7 +498,7 @@
 	});
 	// Built-in prompt templates (`/prompt:name`) follow the skills.
 	let templateList = $state<{ name: string; description: string }[]>([]);
-	const templateMatches = $derived(slashQuery !== null && slashScope?.startMacros ? matchTemplates(templateList, slashQuery) : []);
+	const templateMatches = $derived(slashQuery !== null && slashScope?.templates ? matchTemplates(templateList, slashQuery) : []);
 	// Commands server extensions find at run time (`/prefix:name`) follow the templates.
 	type FamilyEntry = { prefix: string; label: string; name: string; description: string; args?: string };
 	let familyList = $state<FamilyEntry[]>([]);
@@ -516,7 +516,7 @@
 		return orderSlashEntries(entries, app.favSkills, inlineSkills, slashQuery ?? "").map((e) => ("command" in e ? e.command : e) as SlashItem);
 	});
 	const skillsWanted = $derived((slashQuery !== null && !!slashScope?.skills) || text.includes(`/${SKILL_PREFIX}`));
-	const templatesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/prompt:/.test(text));
+	const templatesWanted = $derived((slashQuery !== null && !!slashScope?.templates) || /(^|\s)\/prompt:/.test(text));
 	const familiesWanted = $derived((slashQuery !== null && !!slashScope?.startMacros) || /(^|\s)\/[a-z][a-z0-9-]*:/.test(text));
 	const commandsCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs);
 	const skillsCwd = $derived((pane.id ? app.session(pane.id)?.cwd : null) || app.workdirAbs);
@@ -1614,7 +1614,7 @@
 		{#if scheduling}
 			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
 		{:else if slashOpen}
-			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
+			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.
