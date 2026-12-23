@@ -854,7 +854,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerToolIconRoutes(server, {
 		dataDir: cfg.dataDir, home: opts.home, confineTo: cfg.restrictWorkspace ? cfg.workspaceRoot : undefined,
 		config: configuration, skills, mcp, extensions,
-	});
+	}, bus);
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);

@@ -12,6 +12,7 @@
 	import ListBack from "../ui/ListBack.svelte";
 	import ListGroup from "../ui/ListGroup.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
+	import ItemIconButton from "../ui/ItemIconButton.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -187,9 +188,18 @@
 		if (form) discard(form);
 		backToList();
 	}
+	/** The icon file is named after the server: a renamed one takes its picture along. Read before the rename, saved after. */
+	async function iconMove(from: string | null, to: string, servers: McpServer[]): Promise<(() => Promise<unknown>) | undefined> {
+		if (!from || from === to || !servers.some((s) => s.name === to)) return;
+		const { images, keys } = await api.toolIcons(null).catch(() => ({ images: [], keys: {} as Record<string, number> }));
+		const data = images[keys[`mcp:${from}`] ?? -1];
+		return data ? () => api.setItemIcon({ kind: "mcp", id: to, data }) : undefined;
+	}
 	async function saveForm(f: Form, servers: McpServer[]) {
 		const submitted = fingerprint(f);
+		const moveIcon = await iconMove(f.original, f.name.trim(), servers);
 		if (!(await save(servers))) return;
+		await moveIcon?.().catch(() => {}); // the rename itself is saved; only the picture stayed behind
 		// The user may have opened a different row, or even re-opened this one and typed again.
 		const kept = settingsDrafts.get<Draft>(draftKey(f.original));
 		if (kept && fingerprint(kept.value) !== submitted) return;
@@ -367,7 +377,7 @@
 			{:else if editingServer}
 				<div class="detail-card">
 					<div class="detail-head">
-						<ItemIcon {serverId} kind="mcp" id={editingServer.name} {refresh} off={!editingServer.enabled} large />
+						<ItemIconButton {serverId} kind="mcp" id={editingServer.name} {refresh} off={!editingServer.enabled} />
 						<div class="detail-ident">
 							<div class="detail-title">{@render serverTitle(editingServer)}</div>
 							<span class="detail-sub">{@render serverAddress(editingServer)}</span>
@@ -512,6 +522,7 @@
 
 {#if viewingSkill && !editingSkill}
 	<SkillViewer
+		{serverId}
 		name={viewingSkill}
 		cwd={skillList?.cwd ?? ""}
 		{api}
