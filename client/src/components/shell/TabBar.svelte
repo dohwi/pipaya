@@ -30,7 +30,7 @@
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
-	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
+	import { isScheduledDir, tabPanes, underOf, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
@@ -92,7 +92,7 @@
 	/** A tab of this strip, or a pane of one of its groups (which then steps out into a tab of its own). */
 	const takes = (id: string) => ids.includes(id) || tabs.some((x) => x.kind === "group" && tabPanes(x).includes(id));
 	/** Tabs stay in their own folder: across a project's folders only the end of the strip takes one (the end of its folder's run) */
-	const sameDir = (id: string, target: string) => dirOf(id) === dirOf(target);
+	const sameDir = (id: string, target: string) => dirOf(id) === dirOf(target) && (!ids.includes(id) || underOf(tabs, id) === underOf(tabs, target));
 	async function put(id: string, target: string | null, after: boolean) {
 		const serverId = app.serverId;
 		const path = dirOf(id);
@@ -198,6 +198,7 @@
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: x.kind === "session" && canScheduleSession(x.session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
+			listSeparately: x.kind === "session" && x.under ? (id) => void app.setListedUnder(id, null) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	function tabMenu(pt: Point, x: Tab) {

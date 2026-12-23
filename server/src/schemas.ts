@@ -72,6 +72,7 @@ const sessionFields = {
 	parentId: Nullable(Type.String()),
 	closed: Type.Boolean({ description: "Closed sessions are hidden from the active list; reopen with PATCH closed=false" }),
 	scheduled: Type.Optional(Type.Boolean({ description: "Dedicated to scheduled tasks: listed separately from regular working-directory folders while remaining active for the scheduler" })),
+	listedUnder: Type.Optional(Nullable(Type.String({ description: "Id of the session this one is listed under (peer create sets it); absent or null, or when that session is not open: list it in its own folder" }))),
 	createdAt: Type.Integer({ description: "Unix ms" }),
 	updatedAt: Type.Integer({ description: "Unix ms" }),
 };
@@ -250,6 +251,7 @@ export const PatchSessionBody = Type.Object({
 	tools: Type.Optional(Type.Array(Type.String(), { description: "Only before the first message (else 409)" })),
 	closed: Type.Optional(Type.Boolean({ description: "true closes the session (aborting any run); false resumes it" })),
 	scheduled: Type.Optional(Type.Boolean({ description: "true moves the session to the dedicated scheduled-sessions list; false returns it to its working directory" })),
+	listedUnder: Type.Optional(Nullable(Type.String({ maxLength: 80, description: "List the session under another one; null lists it in its own folder. 400 for an unknown session, itself or one listed under it" }))),
 	workDir: Type.Optional(Nullable(Type.String({ maxLength: 4096, description: "Move the session to an existing folder (absolute, relative or ~/path); null or its own cwd moves it home. 400 for invalid or disallowed folders, 409 while it runs. Its agent is told with its next message" }))),
 	muted: Type.Optional(Type.Boolean({ description: "Ignored. Per-session mute was removed; older clients may still send it (the quietPeers notification policy replaced it)", deprecated: true })),
 }, { additionalProperties: false });

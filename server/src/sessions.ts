@@ -336,7 +336,7 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId) => this.create(input, parentId),
+			create: (input, parentId) => this.create(input, parentId, { listUnderParent: true }),
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => {
@@ -1016,7 +1016,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1039,6 +1039,10 @@ export class SessionManager {
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
 		const freshName = this.peers.newName(parentId);
+		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
+		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
+		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
+		const listedUnder = opts?.clearFrom ? source?.listedUnder : maker && (makerHost && !makerHost.closed ? makerHost.id : maker.id);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -1061,6 +1065,7 @@ export class SessionManager {
 			parentId,
 			closed: false,
 			scheduled: Boolean(input.scheduled),
+			...(listedUnder ? { listedUnder } : {}),
 			createdAt: now,
 			updatedAt: now,
 		};
@@ -1068,6 +1073,7 @@ export class SessionManager {
 			const previous = this.store.createReplacement(source.id, record, freshName);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
+			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));
 		} else {
 			this.store.create(record);
 			if (independent && source && this.store.describeState(source.id).purposeAuto) {
@@ -1608,6 +1614,14 @@ export class SessionManager {
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
 		const clean: SessionPatch = { ...patch };
+		if (patch.listedUnder) {
+			const seen = new Set([id]);
+			for (let at: string | null | undefined = patch.listedUnder; at; at = this.store.get(at)?.listedUnder) {
+				if (seen.has(at)) throw badRequest("a session cannot be listed under itself");
+				seen.add(at);
+			}
+			if (!this.store.get(patch.listedUnder)) throw badRequest("listedUnder: unknown session");
+		}
 		if (patch.name !== undefined && !options?.automatic) {
 			this.peers.validateName(patch.name, current.name);
 			clean.namePinned = true;

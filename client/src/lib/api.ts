@@ -228,6 +228,8 @@ export interface PatchSessionInput {
 	accountPinned?: boolean;
 	closed?: boolean;
 	scheduled?: boolean;
+	/** List the session under another one; null: in its own folder */
+	listedUnder?: string | null;
 	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
 	workDir?: string | null;
 }

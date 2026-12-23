@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { sessionTitle } from "../../../lib/session-title";
 	import { extensions } from "../../../lib/extensions/host.svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE } from "../../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
 	import { t } from "../../../lib/i18n";
 	import { liveNext } from "../../../lib/minute-clock.svelte";
 	import { tilde } from "../../../lib/format";
 	import { workDir } from "../../../lib/nav";
+	import { nestKey } from "../../../lib/sidebar-model";
+	import { placeMark } from "../../../lib/projects";
+	import { middleCut } from "../../../lib/fit-text";
 	import { goalLabel, goalUsage } from "../../../lib/goals";
 	import { parentLabel, peerLabel } from "../../../lib/peers";
 	import type { DropOpts } from "../../../lib/dnd.svelte";
@@ -22,20 +25,26 @@
 	import RowTitle from "./RowTitle.svelte";
 	import TabRow from "./TabRow.svelte";
 
-	/** A conversation: the model's logo (it takes the state colour and a dot while working, asking, done or failed), an extension's label, its title. */
-	let { n, x, drop, member = false }: { n: SidebarNode; x: Session; drop: DropOpts; member?: boolean } = $props();
+	/** A conversation: the model's logo (it takes the state colour and a dot while working, asking, done or failed), an extension's label, its title.
+	 * `under`: listed under the one that made it, so it names the branch it works on instead of its maker. `kids`: the ones listed under it. */
+	let { n, x, drop, member = false, under = false, kids = [] }: { n: SidebarNode; x: Session; drop: DropOpts; member?: boolean; under?: boolean; kids?: readonly Session[] } = $props();
 
 	const sb = getSidebarCtx();
 	const st = $derived(sb.stateOf(n, x));
 	const label = $derived(peerLabel(x, extensions.labelOf(x.id)));
 	/** the parent mark ("made by @parent") when another open session made this one (an agent's peer create, or a fork) */
 	const parent = $derived(parentLabel(x, (id) => app.links[n.server.id]?.sessionById.get(id)));
+	const place = $derived(under ? placeMark(workDir(x), n.repos[workDir(x)], n.home) : undefined);
+	const from = $derived(under ? place : parent);
+	const foldKey = $derived(kids.length ? nestKey(x.id) : undefined);
+	const folded = $derived(!!foldKey && sb.isFolded(foldKey));
+	const kidState = $derived(mostUrgent(kids.map((k) => sb.stateOf(n, k))));
 	/** The conversation's goal: its mark is in the agent badge's corner (AgentBadge), which the pin gives up meanwhile. */
 	const goal = $derived(app.goals.of(n.server.id, x.id));
 	/** Unsent composer input in a conversation that is not the one on screen (the open one shows its own composer). */
 	const active = $derived(!app.graphOpen && !workspaceViewer.activeFile && n.current && x.id === app.activeId);
 	const drafting = $derived(!active && hasDraft(x.id, n.server.id));
-	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), drafting ? t("작성 중") : ""].filter(Boolean).join(" · "));
+	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : ""].filter(Boolean).join(" · "));
 	/** Switched-on scheduled tasks of this conversation (kept current for every live server). */
 	const sched = $derived(app.schedules.of(n.server.id, x.id));
 	const schedTip = $derived(sched.next === null ? t("예약 {n}개", { n: sched.count }) : `${t("예약 {n}개", { n: sched.count })} · ${t("다음 실행 {when}", { when: liveNext(sched.next) })}`);
@@ -45,14 +54,15 @@
 	<span class="lead"><AgentBadge id={x.id} server={n.server.id} state={st} size={16} />{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
 	{#if label}<Handle text={label.text} state={st} />{/if}
 	<RowTitle text={sessionTitle(x.title)} />
-	{#if parent}<span class="from mono"><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}
+	{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
 	{#if drafting || sched.count}<span class="marks">
 		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
 	</span>{/if}
+	{#if folded}<span class="cbadge tint {ACTIVITY_TONE[kidState]}" title={t("{n}개", { n: kids.length }) + (kidState !== "idle" ? ` · ${ACTIVITY_LABEL[kidState]}` : "")}>{kids.length}</span>{/if}
 {/snippet}
 
-<TabRow {n} {x} target={{ kind: "session", x }} {tip} {drop} {member} {body} />
+<TabRow {n} {x} target={{ kind: "session", x }} {tip} {drop} {member} {under} {foldKey} holdsOpen={kids.some((k) => k.id === app.activeId)} {body} />
 
 <style>
 	/* After the title, which gives way first (it is the one that shrinks and gets the ellipsis). A 20px box like the "+" / "⋯" buttons, pulled
@@ -94,6 +104,11 @@
 		font-size: var(--fs-2xs);
 		color: var(--text-faint);
 		line-height: 16px; /* whole-pixel line box, centred on the title's like the handle (ui/Handle) */
+	}
+	/* branches of one task start alike (settings-api, settings-ui): 9 characters with the middle cut, always whole */
+	.from.place {
+		flex: none;
+		max-width: 84px;
 	}
 	.from :global(svg) {
 		width: 12px;

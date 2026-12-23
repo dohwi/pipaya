@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { tabTree, type Tab } from "./nav";
 import type { SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -76,6 +77,8 @@ export const dirKey = (serverId: string, path: string) => `${serverId}${SEP}${pa
 /** Fold key of a project header (servers and split tabs have their own). */
 export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
 export const groupKey = (id: string) => `group${SEP}${id}`;
+/** Fold key of the conversations listed under conversation `id`. */
+export const nestKey = (id: string) => `nest${SEP}${id}`;
 export const newKey = (key: string) => `new${SEP}${key}`;
 
 import { t } from "./i18n";
@@ -127,6 +130,8 @@ export interface RowActions {
 	schedule?(id: string): void;
 	/** Move a standalone conversation between its working directory and the dedicated scheduled-sessions list (conversations only, not split members) */
 	toggleScheduled?(id: string, scheduled: boolean): void;
+	/** List a conversation that sits under another one in its own folder instead (only given for one that does) */
+	listSeparately?(id: string): void;
 	/** Pick another working tree of the conversation's repository to move it to (conversations only) */
 	moveWorkdir?(x: { id: string; title: string }): void;
 }
@@ -188,6 +193,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
+		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), title: t("이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
@@ -307,6 +313,10 @@ export interface SidebarFoldTargets {
 	groups: string[];
 }
 
+/** Split tabs, and conversations with others listed under them. */
+const tabFoldKeys = (tabs: readonly Tab[]): string[] =>
+	tabTree(tabs).flatMap(({ tab, nested }) => (tab.kind === "group" ? [groupKey(tab.id)] : nested.length ? [nestKey(tab.id)] : []));
+
 /** Every foldable node of the reachable servers; a folder with no tabs, or a project with no folders, has nothing to fold. */
 export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
 	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
@@ -317,14 +327,14 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 			if (block.kind === "dir") {
 				if (block.dir.tabs.length === 0) continue;
 				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
-				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+				out.groups.push(...tabFoldKeys(block.dir.tabs));
 			} else {
 				if (!block.dirs.length) continue;
 				out.projects.push(projectKey(s.serverId, block.root));
 				for (const d of block.dirs) {
 					if (d.tabs.length === 0) continue;
 					out.projectDirs.push(dirKey(s.serverId, d.path));
-					for (const tab of d.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+					out.groups.push(...tabFoldKeys(d.tabs));
 				}
 			}
 		}

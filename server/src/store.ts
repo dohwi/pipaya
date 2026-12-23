@@ -50,6 +50,8 @@ export interface SessionRecord {
 	closed: boolean;
 	/** Dedicated to scheduled tasks: kept active for the scheduler while separated from regular working-directory folders in the sidebar. */
 	scheduled?: boolean;
+	/** The session this one is listed under (set by `peer create`); absent = in its own folder. Display only: grants nothing. */
+	listedUnder?: string | null;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -75,6 +77,7 @@ interface SessionRow {
 	parent_id: string | null;
 	closed: number;
 	scheduled: number;
+	listed_under: string | null;
 	created_at: number;
 	updated_at: number;
 }
@@ -100,12 +103,13 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	parentId: r.parent_id,
 	closed: r.closed === 1,
 	scheduled: r.scheduled === 1,
+	...(r.listed_under ? { listedUnder: r.listed_under } : {}),
 	createdAt: r.created_at,
 	updatedAt: r.updated_at,
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "tokenBudget" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "tokenBudget" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled" | "listedUnder">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
@@ -124,6 +128,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	toolOverrides: "tool_overrides",
 	closed: "closed",
 	scheduled: "scheduled",
+	listedUnder: "listed_under",
 };
 
 interface MessageRow { seq: number; role: string; data: string; created_at: number }
@@ -266,8 +271,8 @@ export class SessionStore {
 		this.historyCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, title_pinned, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $titlePinned, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, title_pinned, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, listed_under, created_at, updated_at)
+				 VALUES ($id, $title, $titlePinned, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $under, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
@@ -289,6 +294,7 @@ export class SessionStore {
 				overrides: JSON.stringify(r.toolOverrides ?? {}),
 				parent: r.parentId,
 				scheduled: r.scheduled ? 1 : 0,
+				under: r.listedUnder ?? null,
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
@@ -308,9 +314,15 @@ export class SessionStore {
 		return this.db.transaction(() => {
 			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
 			this.create(replacement);
+			this.db.query("UPDATE sessions SET listed_under = ? WHERE listed_under = ?").run(replacement.id, sourceId);
 			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
 			return previous;
 		})();
+	}
+
+	/** Open sessions listed directly under `id`. */
+	listedUnder(id: string): SessionRecord[] {
+		return (this.db.query("SELECT * FROM sessions WHERE listed_under = ? AND closed = 0").all(id) as SessionRow[]).map(toRecord);
 	}
 
 	/** Hot path for tool dispatch: don't deserialize the full session and prompt. */
