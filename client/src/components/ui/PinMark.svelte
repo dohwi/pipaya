@@ -117,10 +117,9 @@
 		--pinmark-out: 3px;
 		--pinmark-notch: 4.2px;
 	}
-	/* the goal's notch is its ring's own outer edge (r 7.4 + 2.3 / 2 = 8.55 of 24) 0.9px wider: 4.11px on the 9px mark, and it
-	   follows the mark on a host that draws it smaller; after the tile rule, so a goal on a tile keeps the ring's outline */
+	/* the goal's notch is its ring's own round outline (r 7.4 + 2.3 / 2 = 8.55 of 24 at 9px) 0.9px wider: 4.11px */
 	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-goal)) {
-		--pinmark-notch: calc(var(--pinmark-size, 9px) * 8.55 / 24 + 0.9px);
+		--pinmark-notch: 4.11px;
 	}
 	/* The host glyph beside the mark (not the status dot) is knocked out by one circle concentric with the mark, `--pinmark-notch`
 	   in radius with a 0.25px feather: transparent inside, opaque past it. It is drawn in the layer's own coordinates (a radial
