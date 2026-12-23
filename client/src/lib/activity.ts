@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import type { IconName } from "./icons";
 import type { Session } from "./types";
 
 /**
@@ -27,6 +28,15 @@ export const ACTIVITY_TONE: Record<Activity, "neutral" | "ok" | "warn" | "danger
 	done: "ok",
 	failed: "danger",
 	idle: "neutral",
+};
+
+/** The glyph beside a state's count (the sidebar's work status, the headings of its list), so colour is never the only cue. */
+export const ACTIVITY_ICON: Record<Activity, IconName> = {
+	asking: "chat",
+	failed: "alert",
+	done: "check",
+	working: "play",
+	idle: "moon", // not the clock: that is the scheduled tasks right below the row
 };
 
 export interface ActivityView {
@@ -74,7 +84,7 @@ export function activitySummary(states: Iterable<Activity>) {
 		counts[state]++;
 		if (state !== "idle") active++;
 	}
-	const visible = URGENCY.filter(s => s !== "idle" && counts[s]);
+	const visible = URGENCY.filter(s => counts[s]);
 	const state = visible[0] ?? "idle";
 	const label = visible.map(s => `${ACTIVITY_LABEL[s]} ${counts[s]}`).join(" · ");
 	return { state, count: counts[state], active, counts, label };

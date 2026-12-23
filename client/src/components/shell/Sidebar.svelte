@@ -23,7 +23,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -830,19 +830,6 @@
 		</div>
 	</div>
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
-	<div class="inbox">
-		<button class="navbtn wide" onclick={showWorkStatus} title={workTip}>
-			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
-			<span class="salert">
-				{#each URGENCY as status}
-					{@const count = app.workSummary.counts[status]}
-					{#if status !== "idle" && count}
-						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}" aria-label="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
-					{/if}
-				{/each}
-			</span>
-		</button>
-	</div>
 	<ExtensionMount slot="sidebar.top" />
 
 	<div class="listwrap vfade">
@@ -856,6 +843,19 @@
 	<div class="bottom" data-part="sidebar.bottom">
 		<ExtensionPanels placement="sidebar" />
 		<ExtensionMount slot="sidebar.bottom" />
+		<!-- first of the bottom buttons, as in the rail -->
+		<button class="navbtn wide work" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+			<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
+			<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first -->
+			<span class="wcounts">
+				{#each URGENCY as state (state)}
+					{@const count = app.workSummary.counts[state]}
+					{#if count}
+						<span class="wcount {ACTIVITY_TONE[state]}" title="{ACTIVITY_LABEL[state]} {count}"><Icon name={ACTIVITY_ICON[state]} />{count > 99 ? "99+" : count}</span>
+					{/if}
+				{/each}
+			</span>
+		</button>
 		<button class="navbtn wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
 			<span class="sico"><Icon name="fork" /></span> {t("그래프 뷰")}
 		</button>
@@ -1120,18 +1120,63 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
-	.inbox { padding: 8px 8px 0; container-type: inline-size; }
-	@container (max-width: 232px) {
-		.inbox .navbtn { padding-right: 4px; }
-		.inbox .navbtn .salert { gap: 0; }
+	.work {
+		container-type: inline-size;
 	}
-	.inbox .salert { gap: 4px; }
-	.inbox .cbadge { margin-left: 0; }
+	.wname {
+		flex: none;
+	}
+	.wcounts {
+		flex: 1;
+		min-width: 0;
+		height: 18px;
+		overflow: hidden;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 4px;
+	}
+	.wcount {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 18px;
+		height: 18px;
+		padding: 0 4px;
+		border-radius: var(--radius-pill);
+		background: var(--bg-active);
+		color: var(--text-dim);
+		font-size: var(--fs-2xs);
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		line-height: 18px;
+	}
+	.wcount :global(svg) {
+		width: 12px;
+		height: 12px;
+		margin-right: 1px; /* optical: the glyph keeps 1.5px of its own box clear, so the digits stand about 2px off it */
+	}
+	.wcount.info { background: var(--info-soft); color: var(--info); }
+	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
+	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
+	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
+	/* short of room, the glyphs go before a count does: all five states need more than fewer do */
+	@container (max-width: 216px) {
+		.wcount :global(svg) {
+			display: none;
+		}
+	}
+	@container (max-width: 240px) {
+		.wcounts:has(> :nth-child(5)) :global(svg) {
+			display: none;
+		}
+	}
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);
 	}
-	/* the buttons at the bottom (graph view, scheduled tasks, settings) are one shape: same height, padding and glyph column.
+	/* the buttons at the bottom (work status, graph view, scheduled tasks, settings) are one shape: same height, padding and glyph column.
 	   32px rows like the list's; the 16px glyph sits 12 in, on the search magnifier's column (x 28) */
 	.navbtn {
 		display: flex;
