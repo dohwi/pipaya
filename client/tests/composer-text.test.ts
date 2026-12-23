@@ -275,6 +275,14 @@ describe("tokenizeComposer slash commands", () => {
 		expect(tokenizeComposer("/prompt:daily", known)).toEqual([{ kind: "prompt", text: "/prompt:daily", name: "daily" }]);
 		expect(tokenizeComposer("/snip:fix", known)).toEqual([{ kind: "skill", text: "/snip:fix", name: "snip:fix" }]);
 	});
+	test("/prompt:name mid-message keeps a particle outside the chip and rejects longer names", () => {
+		expect(tokenizeComposer("고치고 /prompt:daily로 정리", known)).toEqual([
+			{ kind: "text", text: "고치고 " },
+			{ kind: "prompt", text: "/prompt:daily", name: "daily" },
+			{ kind: "text", text: "로 정리" },
+		]);
+		expect(tokenizeComposer("a /prompt:daily-x /prompt:nope", known)).toEqual([{ kind: "text", text: "a /prompt:daily-x /prompt:nope" }]);
+	});
 	test("mirrorHtml marks the command", () => {
 		expect(mirrorHtml("/goal x", known)).toBe('<mark class="command">/goal</mark> x\n');
 	});

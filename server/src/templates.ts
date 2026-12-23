@@ -4,10 +4,11 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import type { MessageNote } from "./extensions/types.ts";
-import { findRepoRoot } from "./skills.ts";
+import { findRepoRoot, mentionedCalls } from "./skills.ts";
 
 /**
- * Prompt templates: reusable prompts stored as `<name>.md` and invoked with `/prompt:<name> [arguments]`.
+ * Prompt templates: reusable prompts stored as `<name>.md`. A message that starts with `/prompt:<name> [arguments]` is
+ * replaced by the expanded template; `/prompt:<name>` anywhere else keeps the message and attaches the body as a hidden hint.
  * Global: `<home>/.agents/templates`. Project: `.agents/templates` from cwd up to the repository root.
  * Optional YAML frontmatter: `description` (shown in menus; defaults to the first line of the body) and `name`.
  */
@@ -18,6 +19,9 @@ export const MAX_TEMPLATE_NAME = CATALOG_ID_MAX.template;
 export const MAX_TEMPLATE_DESCRIPTION = 1024;
 export const MAX_INLINE_TEMPLATE_CHARS = 60_000;
 export const TEMPLATE_NAME = CATALOG_ID_PATTERN;
+
+/** Prefix of a template call written in a message, e.g. `/prompt:review`. */
+export const TEMPLATE_CALL_PREFIX = "/prompt:";
 
 const FRONTMATTER = /^\uFEFF?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 
@@ -261,4 +265,18 @@ export function runPromptTemplate(
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Hidden notes for templates written inside a message (`fix this, then /prompt:review`), in order, without repeats.
+ * `expanded` is the template already expanded from the start of the message. Attached bodies are not scanned again.
+ */
+export function templateCallHints(text: string, cwd: string, home: string, openTag: string, expanded?: string): string[] {
+	if (!text.includes(TEMPLATE_CALL_PREFIX)) return [];
+	const templates = discoverTemplates(cwd, { home }).templates.filter((t) => !t.overridden && t.name !== expanded);
+	return mentionedCalls(text, "prompt", templates.map((t) => t.name)).map((name) => {
+		const body = templates.find((t) => t.name === name)!.body.trim();
+		const args = /\$ARGUMENTS\b/.test(body) ? " $ARGUMENTS in it stands for the rest of the user's message." : "";
+		return `${openTag}The user inserted the prompt template "${name}" (written as ${TEMPLATE_CALL_PREFIX}${name}). Treat its text as part of the message, at that place.${args}\n\n${limitTemplateText(body)}</pipaya-hint>`;
+	});
 }

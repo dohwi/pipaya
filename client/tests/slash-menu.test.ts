@@ -215,6 +215,7 @@ describe("which slash entries apply for the cursor and attachments", () => {
 		expect(slashScopeOf({ atStart: true, hasTrailing: false, attachments: 0, query: "" })).toEqual({
 			commands: true,
 			skills: true,
+			templates: true,
 			startMacros: true,
 			onlyWhenMatched: false,
 		});
@@ -224,6 +225,7 @@ describe("which slash entries apply for the cursor and attachments", () => {
 		expect(scope).toEqual({
 			commands: true,
 			skills: true,
+			templates: true,
 			startMacros: true,
 			onlyWhenMatched: true,
 		});
@@ -235,26 +237,30 @@ describe("which slash entries apply for the cursor and attachments", () => {
 		expect(slashScopeOf({ atStart: true, hasTrailing: true, attachments: 0, query: "" })).toEqual({
 			commands: false,
 			skills: true,
+			templates: true,
 			startMacros: true,
 			onlyWhenMatched: true,
 		});
 		expect(slashScopeOf({ atStart: true, hasTrailing: true, attachments: 0, query: "etc" })).toEqual({
 			commands: false,
 			skills: true,
+			templates: true,
 			startMacros: true,
 			onlyWhenMatched: true,
 		});
 	});
-	test("mid-message offers only inline skills and opens only on a match", () => {
+	test("mid-message offers only inline skills and templates and opens only on a match", () => {
 		expect(slashScopeOf({ atStart: false, hasTrailing: false, attachments: 0, query: "" })).toEqual({
 			commands: false,
 			skills: true,
+			templates: true,
 			startMacros: false,
 			onlyWhenMatched: true,
 		});
 		expect(slashScopeOf({ atStart: false, hasTrailing: true, attachments: 2, query: "etc" })).toEqual({
 			commands: false,
 			skills: true,
+			templates: true,
 			startMacros: false,
 			onlyWhenMatched: true,
 		});
@@ -263,6 +269,7 @@ describe("which slash entries apply for the cursor and attachments", () => {
 		expect(slashScopeOf({ atStart: true, hasTrailing: false, attachments: 1, query: "" })).toEqual({
 			commands: false,
 			skills: true,
+			templates: true,
 			startMacros: true,
 			onlyWhenMatched: true,
 		});

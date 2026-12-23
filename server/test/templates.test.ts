@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { RETIRED_EXTENSIONS } from "../src/extensions/retired.ts";
-import { discoverTemplates, expandTemplate, limitTemplateText, runPromptTemplate } from "../src/templates.ts";
+import { discoverTemplates, expandTemplate, limitTemplateText, runPromptTemplate, templateCallHints } from "../src/templates.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 describe("Prompt templates", () => {
@@ -74,6 +74,19 @@ describe("Prompt templates", () => {
 			title: "review",
 		});
 		expect(runPromptTemplate("/prompt:missing foo", sub, home)).toBeNull();
+	});
+
+	test("templateCallHints attaches templates written anywhere, once each, in order", () => {
+		const hints = (text: string, expanded?: string) => templateCallHints(text, sub, home, "<pipaya-hint>", expanded);
+		const found = hints("고치고 /prompt:standup으로 정리한 뒤\n/prompt:review, /prompt:standup");
+		expect(found).toHaveLength(2);
+		expect(found[0]).toContain("Summarize yesterday and today.");
+		expect(found[0]).not.toContain("$ARGUMENTS");
+		expect(found[1]).toContain("Web $ARGUMENTS");
+		expect(found[1]).toContain("stands for the rest of the user's message");
+		expect(hints("/prompt:review로 봐줘")).toHaveLength(1);
+		expect(hints("x /prompt:review", "review")).toEqual([]);
+		expect(hints("a/prompt:review /prompt:review-x /prompt:missing /skill:review")).toEqual([]);
 	});
 });
 
@@ -150,6 +163,14 @@ describe("templates routes & session expansion", () => {
 		expect(user).toContain("<pipaya-note>");
 		expect(user).toContain("/prompt:code-review auth.ts");
 		expect((await api("GET", `/sessions/${sid}`)).json.title).toBe("code-review");
+
+		// Mid-message: the text stays as typed and the template rides along as a hint
+		const inline = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		await api("POST", `/sessions/${inline}/messages`, { text: "Fix auth.ts, then /prompt:code-review please" });
+		await idle(inline);
+		const inlineUser = (await api("GET", `/sessions/${inline}/messages`)).json.messages.map((m: any) => m.message).find((m: any) => m.role === "user");
+		expect(inlineUser.content[0].text).toBe("Fix auth.ts, then /prompt:code-review please");
+		expect(inlineUser.content.filter((c: any) => c.text?.startsWith("<pipaya-hint>") && c.text.includes("Check $ARGUMENTS for bugs."))).toHaveLength(1);
 
 		// Unknown template passes through as typed
 		const sid2 = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
