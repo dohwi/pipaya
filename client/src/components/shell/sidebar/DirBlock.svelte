@@ -88,7 +88,7 @@
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -104,7 +104,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} title={parent}>
-				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
