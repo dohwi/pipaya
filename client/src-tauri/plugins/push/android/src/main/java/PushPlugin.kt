@@ -28,7 +28,6 @@ import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
-import app.tauri.plugin.JSArray
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import com.google.firebase.FirebaseApp
@@ -59,9 +58,6 @@ class ClearArgs {
 class AudioDuckArgs {
     var duck: Boolean = false
 }
-
-/** All clipboard images of one paste together; they cross the WebView bridge as base64 JSON. */
-private const val MAX_CLIPBOARD_BYTES = 32 * 1024 * 1024
 
 @TauriPlugin
 class PushPlugin(private val activity: Activity) : Plugin(activity) {
@@ -191,49 +187,6 @@ class PushPlugin(private val activity: Activity) : Plugin(activity) {
             } catch (_: Exception) {
                 invoke.reject("Image clipboard unavailable")
             }
-        }
-    }
-
-    /**
-     * The images on the clipboard as base64, empty when it holds none. Keyboards and WebView do not reliably turn a
-     * copied image into a paste event, so the composer asks for it. Runs only on the user's tap: Android shows a notice.
-     */
-    @Command
-    fun readImages(invoke: Invoke) {
-        thread {
-            try {
-                val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = clipboard.primaryClip
-                val images = JSArray()
-                var room = MAX_CLIPBOARD_BYTES
-                for (i in 0 until (clip?.itemCount ?: 0)) {
-                    val uri = clip?.getItemAt(i)?.uri ?: continue
-                    // Another app chose this URI: only content providers, never a path into our own files.
-                    if (uri.scheme != "content") continue
-                    val type = activity.contentResolver.getType(uri) ?: continue
-                    if (!type.startsWith("image/")) continue
-                    val bytes = activity.contentResolver.openInputStream(uri)?.use { readAtMost(it, room) }
-                        ?: throw java.io.IOException("unreadable image")
-                    room -= bytes.size
-                    images.put(JSObject().put("mimeType", type)
-                        .put("data", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)))
-                }
-                invoke.resolve(JSObject().put("images", images))
-            } catch (_: Exception) {
-                invoke.reject("Image clipboard unavailable")
-            } catch (_: OutOfMemoryError) {
-                invoke.reject("Image clipboard unavailable")
-            }
-        }
-    }
-    private fun readAtMost(input: java.io.InputStream, limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val n = input.read(buffer)
-            if (n < 0) return out.toByteArray()
-            if (out.size() + n > limit) throw java.io.IOException("image too large")
-            out.write(buffer, 0, n)
         }
     }
 
