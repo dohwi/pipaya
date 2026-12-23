@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { tokenizeComposer, type ComposerPart } from "../src/lib/composer-text";
-import { deleteRange, domMatchesParts, getEditorSelection, moveEditorEdge, needsManagedDelete, readEditorText, renderEditorDom, scrollCaretIntoView, setEditorSelection, stripDeleteFiller, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
+import { caretLineRect, deleteRange, domMatchesParts, getEditorSelection, moveEditorEdge, needsManagedDelete, readEditorText, renderEditorDom, scrollCaretIntoView, setEditorSelection, stripDeleteFiller, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
 
 let win: Window;
 let root: HTMLDivElement;
@@ -804,4 +804,56 @@ describe("composer delete", () => {
 		expect(needsManagedDelete([], 0, 0, "backward")).toBe(false);
 	});
 });
+});
+
+describe("caret line", () => {
+	const rect = (top: number, height: number, left = 0, width = 300): DOMRect =>
+		({ top, bottom: top + height, left, right: left + width, width, height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+
+	const caretAt = (node: Node, offset: number) => {
+		const sel = win.document.getSelection()!;
+		const r = win.document.createRange();
+		r.setStart(node, offset);
+		r.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(r);
+	};
+
+	test("an empty last line is that line, not the whole grown editor", () => {
+		renderEditorDom(root, tokenizeComposer("one\ntwo\n", known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		root.getBoundingClientRect = () => rect(500, 220);
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 316, configurable: true }); // 12 + 300 + 4: three 24px lines
+		// caret on the empty line before the sentinel <br> (children: text, br, text, br, sentinel)
+		caretAt(root, root.childNodes.length - 1);
+		const line = caretLineRect(root)!;
+		expect(line.bottom - line.top).toBe(24); // one line, not the editor's 220px
+		expect(line.top).toBe(500 + 316 - 4 - 24); // the last line of the content box, above the bottom padding
+	});
+
+	test("a caret right after a chip sits on the chip's line, not the editor's box", () => {
+		renderEditorDom(root, tokenizeComposer("one @D1", known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		root.getBoundingClientRect = () => rect(500, 120);
+		const chip = root.querySelector<HTMLElement>("[data-token]")!;
+		chip.getBoundingClientRect = () => rect(566, 20); // the third line, 12 + 2*24 under the box's top
+		caretAt(root, root.childNodes.length);
+		const line = caretLineRect(root)!;
+		expect(line.top).toBe(566);
+		expect(line.bottom).toBe(586);
+	});
+
+	test("a caret outside the editor has no line", () => {
+		renderEditorDom(root, tokenizeComposer("text", known));
+		const outside = win.document.createElement("div");
+		outside.textContent = "elsewhere";
+		win.document.body.appendChild(outside);
+		caretAt(outside.firstChild!, 0);
+		expect(caretLineRect(root)).toBeNull();
+	});
 });

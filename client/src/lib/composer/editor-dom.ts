@@ -911,6 +911,39 @@ function measureCaretBounds(
 	return null;
 }
 
+/** The vertical edges of the caret's own line, in CSS px, from the measurement `scrollCaretIntoView` uses. */
+export interface CaretLineRect {
+	top: number;
+	bottom: number;
+}
+
+/**
+ * The line box the caret sits in, inside `root`'s visible box. Reading the Selection's own client rects is not enough: a
+ * collapsed range reports none on an empty last line (before the sentinel `<br>`) and a chip's box beside a chip, so the
+ * caret is resolved to a node and measured like `scrollCaretIntoView` does. `null` when the selection is elsewhere.
+ */
+export function caretLineRect(root: HTMLElement): CaretLineRect | null {
+	const sel = root.ownerDocument.getSelection();
+	if (!sel || sel.rangeCount === 0) return null;
+	const range = sel.getRangeAt(0);
+	if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+	const view = root.ownerDocument.defaultView;
+	const cs = view ? view.getComputedStyle(root) : null;
+	const padTop = Number.parseFloat(cs?.paddingTop ?? "") || 0;
+	const padBottom = Number.parseFloat(cs?.paddingBottom ?? "") || 0;
+	const borderTop = Number.parseFloat(cs?.borderTopWidth ?? "") || 0;
+	const borderBottom = Number.parseFloat(cs?.borderBottomWidth ?? "") || 0;
+	const lineHeight = Number.parseFloat(cs?.lineHeight ?? "") || 24;
+	const r = root.getBoundingClientRect();
+	if (r.height <= 0) return null;
+	const layoutH = root.clientHeight + borderTop + borderBottom;
+	const rawScale = layoutH > 0 ? r.height / layoutH : 1;
+	const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+	const caret = measureCaretBounds(root, range.startContainer, range.startOffset, r.top + borderTop * scale, padTop, padBottom, lineHeight, scale);
+	if (!caret) return null;
+	return { top: caret.top, bottom: caret.bottom };
+}
+
 /**
  * Keep the active caret (or an explicit plain-text `focusPos`) inside `root`'s visible scrollport with its top/bottom
  * padding preserved, and account for visualViewport occlusion (e.g. iOS soft keyboard shrinking visualViewport without

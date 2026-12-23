@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { t } from "../../lib/i18n";
 	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
@@ -179,7 +180,7 @@
 						{#if menu}
 							<!-- The menu container only routes arrow/Esc keys to its menuitem buttons. -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="menu" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={menuKey} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
+							<div class="menu" role="menu" tabindex="-1" bind:this={menuEl} use:composerPopup={{ anchor: "bar", want: 150 }} onkeydown={menuKey} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onsteer)}>
 									<span class="ico bolt"><Icon name="bolt" /></span><span class="lbl">{t("끼워 넣기")}</span><span class="desc">{acpChat ? t("현재 답변이 중단될 수 있음") : t("지금 답변 중에 전달")}</span>
 								</button>
@@ -432,8 +433,10 @@
 	.menu {
 		position: absolute;
 		inset-inline: -1px; /* over the box's own 1px border, so both outlines share one line */
-		bottom: calc(100% + 9px); /* 8px clear of that border */
-		overflow: hidden;
+		bottom: calc(100% + 9px); /* 8px clear of that border, until `composerPopup` places it over the input */
+		overflow-x: hidden;
+		overflow-y: auto; /* three rows fit the room almost anywhere; a tighter screen scrolls them */
+		overscroll-behavior: contain;
 		background: var(--bg-elev);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--composer-radius, var(--radius));
