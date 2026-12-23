@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { builtinSkillIcon, type ItemKind } from "../../lib/item-icons";
 	import { itemIcons } from "../../lib/item-icon-source.svelte";
+	import { autoTile } from "../../lib/icon-gallery";
 	import Icon, { type IconName } from "./Icon.svelte";
+	import IconTile from "./IconTile.svelte";
 
-	let { serverId, kind, id, builtin = false, cwd, refresh, catalogIcon, off = false, large = false, placeholder }: {
+	let { serverId, kind, id, builtin = false, cwd, refresh, catalogIcon, off = false, large = false, automatic = false, placeholder }: {
 		serverId: string | null;
 		kind: ItemKind;
 		id: string;
@@ -13,12 +15,14 @@
 		catalogIcon?: string;
 		off?: boolean;
 		large?: boolean;
+		/** Leave out the item's own icon file: what it shows without one */
+		automatic?: boolean;
 		placeholder?: import("svelte").Snippet;
 	} = $props();
 
-	const fallback: Record<ItemKind, IconName> = { role: "bot", skill: "skill", mcp: "plug", client: "widgets", server: "widgets" };
+	const fallback: Partial<Record<ItemKind, IconName>> = { client: "widgets", server: "widgets" };
 	const icons = itemIcons(() => ({ serverId, cwd: kind === "role" || kind === "skill" ? cwd : null }), () => refresh);
-	const src = $derived(icons().get(`${kind}:${id}`) ?? (builtin && kind === "skill" ? builtinSkillIcon(id) : undefined));
+	const src = $derived((automatic ? undefined : icons().get(`${kind}:${id}`)) ?? (builtin && kind === "skill" ? builtinSkillIcon(id) : undefined));
 	let failedCatalogIcon = $state<string>();
 	let broken = $state<string>();
 </script>
@@ -30,8 +34,11 @@
 		<img src={catalogIcon} alt="" loading="lazy" crossorigin="anonymous" referrerpolicy="no-referrer" onerror={() => (failedCatalogIcon = catalogIcon)} />
 	{:else if placeholder}
 		{@render placeholder()}
-	{:else}
+	{:else if fallback[kind]}
 		<Icon name={fallback[kind]} />
+	{:else}
+		<!-- a role is `<scope>/<name>` -->
+		<IconTile tile={autoTile(id.slice(id.indexOf("/") + 1))} size={large ? 40 : 28} />
 	{/if}
 </span>
 
@@ -43,6 +50,6 @@
 	}
 	.large { width: 40px; height: 40px; }
 	img { width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
-	.item-icon :global(svg:not([data-brand])) { width: 20px; height: 20px; }
+	.item-icon > :global(svg:not([data-brand])) { width: 20px; height: 20px; }
 	.off { filter: grayscale(1); opacity: 0.65; }
 </style>

@@ -1,6 +1,6 @@
 # Icons for lists, tool calls and sidebar folders
 
-Icons are optional. Register the item normally, then put a PNG on the **pipaya server**, not on the viewing device or a remote MCP host. No frontmatter field, URL or database edit is needed.
+Icons are optional: without one, lists show a default that fits the name. The user can also choose one in the app by opening an MCP server, skill or subagent role and clicking its icon; that writes (or, for "Auto", removes) the same file as below. To do it yourself, register the item normally, then put a PNG on the **pipaya server**, not on the viewing device or a remote MCP host. No frontmatter field, URL or database edit is needed.
 
 ## Choose the file
 
@@ -35,4 +35,4 @@ When designing an icon, follow the user’s brief. Otherwise, match the style of
 2. Create missing parent directories and copy the image to the chosen path. Preserve an existing icon unless replacing it was requested. When moving or renaming an item, move or rename its icon too.
 3. Refresh the list or reopen the app in the target workspace. Check the item or expand a tool group to see individual calls. Mixed groups keep their summary glyph. Existing conversations use the current image.
 
-If the default glyph remains, check the active definition, exact filename, server read access and PNG limits. The workspace catalog also has a **2 MiB** total image budget. On servers supporting icons, inspect just the `keys` of `GET /tool-icons?cwd=<URL-encoded absolute working directory>` (see [API access](server-settings.md)); look for `skill:review`, `role:review` or `mcp:search`. Index `0` is valid. Do not print the base64 `images` array.
+If the default icon remains, check the active definition, exact filename, server read access and PNG limits. The workspace catalog also has a **2 MiB** total image budget. On servers supporting icons, inspect just the `keys` of `GET /tool-icons?cwd=<URL-encoded absolute working directory>` (see [API access](server-settings.md)); look for `skill:review`, `role:review` or `mcp:search`. Index `0` is valid. Do not print the base64 `images` array.

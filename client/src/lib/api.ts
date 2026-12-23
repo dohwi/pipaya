@@ -962,6 +962,8 @@ export class Api {
 	deleteSkill = (name: string, cwd: string, expectedPath: string) =>
 		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
 	toolIcons = (cwd?: string | null) => this.req<import("./item-icons").IconCatalog>("GET", `/tool-icons${cwd === null ? "?scope=server" : cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
+	/** Save (base64 PNG) or remove (null) the icon file of an MCP server, skill or role. A server from before it answers 404. */
+	setItemIcon = (body: { kind: "mcp" | "skill" | "role"; id: string; cwd?: string; data: string | null }) => this.req<{ ok: boolean }>("PUT", "/tool-icons", body);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);
