@@ -2,7 +2,7 @@
 	import { t } from "../../lib/i18n";
 	import { timeOfDay } from "../../lib/format";
 	import { errorText, type Api } from "../../lib/api";
-	import { moveKey, newKeyRow, type Form, type KeyRow } from "../../lib/connection-form";
+	import { moveKey, newKeyRow, savedSecretMask, type Form, type KeyRow } from "../../lib/connection-form";
 	import type { ProxyCheckResult } from "../../lib/types";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -94,7 +94,7 @@
 							<input class="field" bind:value={k.label} placeholder={t("예: 개인 키")} autocomplete="off" />
 						</FormField>
 						<FormField label={k.id ? t("API 키 (바꿀 때만 입력)") : t("API 키")}>
-							<input class="field mono" type="password" bind:value={k.key} placeholder={k.hint ?? t("API 키")} autocomplete="off" autocapitalize="off" spellcheck="false" />
+							<input class="field mono" class:saved-secret={!!k.id} type="password" bind:value={k.key} placeholder={k.id ? savedSecretMask(k.hint) : t("API 키")} autocomplete="off" autocapitalize="off" spellcheck="false" />
 						</FormField>
 					</div>
 					<FormField label={t("이 키의 프록시")} hint={t("비워 두면 연결의 프록시를 씁니다.")}>

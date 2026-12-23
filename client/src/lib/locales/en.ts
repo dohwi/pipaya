@@ -2547,7 +2547,6 @@ export const en: Record<string, string> = {
 	"변환 모델": "Transcription model",
 	"언어 (선택)": "Language (optional)",
 	"변환 언어": "Transcription language",
-	"저장된 키 사용 중": "Using the saved key",
 	"변환 API 키": "Transcription API key",
 	"키는 서버에만 저장되고 다시 표시되지 않습니다. 비우고 저장하면 키를 지웁니다.": "The key is stored on the server only and never shown again. Save it empty to remove it.",
 	"연결 확인": "Check connection",
