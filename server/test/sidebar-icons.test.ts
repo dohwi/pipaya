@@ -136,3 +136,38 @@ test("the tool only takes pictures from its own folder or repository, and no SVG
 	expect(await tool({ action: "set_icon", dir: lone, image: "../logo.png" })).toMatchObject({ error: false });
 	expect((await icons())[lone].image).toMatch(/^img:/);
 });
+
+test("a folder's .agents/icon.png is served small, follows edits, and never leaves the workspace or carries SVG", async () => {
+	const read = (d: string) => app.server.inject({ method: "GET", url: `/sidebar/icon-file?dir=${encodeURIComponent(d)}`, headers: { authorization: "Bearer t" } });
+	const file = join(lone, ".agents", "icon.png");
+	expect((await read(lone)).statusCode).toBe(204);
+	mkdirSync(join(lone, ".agents"));
+	writeFileSync(file, PNG);
+	const ok = await read(lone);
+	expect(ok.statusCode).toBe(200);
+	expect(ok.headers["content-type"]).toBe("image/png");
+	expect(await icons()).toEqual({}); // nothing is stored as a chosen icon
+	writeFileSync(file, "<svg xmlns='http://www.w3.org/2000/svg'><script>1</script></svg>");
+	expect((await read(lone)).statusCode).toBe(204);
+	rmSync(file);
+	mkdirSync(file);
+	expect((await read(lone)).statusCode).toBe(204);
+	rmSync(file, { recursive: true });
+	for (const bad of ["rel", `${ws}/../ws/lone`]) expect((await read(bad)).statusCode).toBe(400);
+	const outside = join(dir, "outside.png");
+	writeFileSync(outside, PNG);
+	symlinkSync(outside, file);
+	expect((await read(lone)).statusCode).toBe(200);
+	await app.close();
+	cfg.restrictWorkspace = true;
+	await start();
+	try {
+		expect((await read(lone)).statusCode).toBe(204);
+		expect((await read(dir)).statusCode).toBe(400);
+	} finally {
+		await app.close();
+		delete cfg.restrictWorkspace;
+		await start();
+		rmSync(join(lone, ".agents"), { recursive: true });
+	}
+});

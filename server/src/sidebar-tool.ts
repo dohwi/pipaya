@@ -111,7 +111,7 @@ const DESCRIPTION = [
 	"ungroup: separate dirs, including from git grouping. Manual projects stay listed when idle until dissolved, and dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
 	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
 	"set_workdir: starting path for a manual project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
-	"set_icon: for project (id/name or git root) or dir. Give image (PNG/JPEG/WebP file in this session's folder or repository), or text (one letter/emoji) and/or color; a text or color left out keeps its value. reset_icon: back to the automatic logo or initial. Folders listed inside a git project keep their branch icon.",
+	"set_icon: for project (id/name or git root) or dir. Give image (PNG/JPEG/WebP file in this session's folder or repository), or text (one letter/emoji) and/or color; a text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
 	TAB_PIN_HINT, SIDEBAR_POLICY,
 ].join("\n");
 

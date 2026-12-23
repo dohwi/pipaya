@@ -9,7 +9,7 @@ export const en: Record<string, string> = {
 	"글자·이모지": "Letter or emoji",
 	"글자나 이모지 하나": "One letter or emoji",
 	"비워 두면 이름의 첫 글자를 씁니다": "Leave empty to use the first letter of the name",
-	"저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다": "Uses the logo in the repository, or the first letter of the name",
+	"폴더의 .agents/icon.png나 저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다": "Uses the folder's .agents/icon.png or the logo in the repository, or the first letter of the name",
 	"이미지 고르기": "Choose image",
 	"다른 이미지 고르기": "Choose another image",
 	"PNG·JPEG·WebP, 정사각형에 가까울수록 좋습니다.": "PNG, JPEG or WebP, ideally close to square.",

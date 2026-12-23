@@ -2,12 +2,13 @@ import { existsSync, lstatSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { EventBus } from "./events.ts";
+import { repoOf } from "./git-info.ts";
 import { findRepoRoot } from "./skills.ts";
 
 /**
  * Watches the folders skills, AGENTS.md and extension files are read from (`~/.agents`, and `.agents` / `.pi`
  * from each known working directory up to its repository root) and publishes `skills_updated` when something
- * in them changes, so open clients re-read skills, extension commands and the footer counts without a reload.
+ * in them changes, so open clients re-read skills, extension commands, folder icons and the footer counts without a reload.
  * The set of watched folders is re-evaluated periodically, so a folder created later is picked up too.
  */
 export class AgentsWatcher {
@@ -18,6 +19,7 @@ export class AgentsWatcher {
 	private icons?: FSWatcher;
 	private iconTimer?: ReturnType<typeof setTimeout>;
 	private scannedIcons = false;
+	private scanned = false;
 
 	constructor(
 		private bus: EventBus,
@@ -44,6 +46,9 @@ export class AgentsWatcher {
 		const out = new Set<string>([join(this.opts.home ?? homedir(), ".agents")]);
 		for (const cwd of this.opts.workdirs()) {
 			const repo = findRepoRoot(cwd);
+			// a worktree shows the icon file of its main checkout
+			const main = repoOf(cwd, this.opts.home)?.root;
+			if (main) out.add(join(main, ".agents"));
 			for (let dir = cwd; ; dir = dirname(dir)) {
 				out.add(join(dir, ".agents"));
 				out.add(join(dir, ".pi"));
@@ -94,7 +99,8 @@ export class AgentsWatcher {
 			} catch { /* unreadable or limit reached: retried on the next rescan */ }
 		}
 		// A folder that appeared since the last scan may already hold files.
-		if (added && this.timer !== null) this.changed();
+		if (added && this.scanned) this.changed();
+		this.scanned = true;
 	}
 
 	private changed(): void {

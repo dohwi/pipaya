@@ -72,6 +72,16 @@ describe("AgentsWatcher", () => {
 		expect(f.events.length).toBeGreaterThan(n);
 	});
 
+	test("the first file of a new .agents folder is announced without a second edit", async () => {
+		const f = setup();
+		await sleep(150);
+		expect(f.events).toHaveLength(0);
+		mkdirSync(join(f.cwd, ".agents"));
+		writeFileSync(join(f.cwd, ".agents", "icon.png"), "x");
+		await sleep(400);
+		expect(f.events.length).toBeGreaterThan(0);
+	});
+
 	test("bursts are debounced into one event", async () => {
 		const f = setup();
 		await sleep(100);

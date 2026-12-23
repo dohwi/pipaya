@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { constants, existsSync, readdirSync, statSync } from "node:fs";
 import { open, realpath } from "node:fs/promises";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { badRequest } from "./errors.ts";
 import { resizeImage } from "./image-resize.ts";
 import { checkPicture, type ModelIcons } from "./model-icons.ts";
@@ -13,6 +13,8 @@ export const MAX_SIDEBAR_ICONS = 500;
 /** A picture an agent points at; it is shrunk before it is stored. */
 const MAX_SOURCE_BYTES = 10 * 1024 * 1024;
 const ICON_PX = 128;
+/** The icon a folder brings along, next to its skills and roles. Shown unless the user chose another one. */
+export const FOLDER_ICON_FILE = join(".agents", "icon.png");
 
 /** Gone for good: its parent still lists other things. An empty parent may be a disk that is not mounted now. */
 function removed(path: string): boolean {
@@ -24,17 +26,24 @@ function removed(path: string): boolean {
 	}
 }
 
+export interface Picture {
+	mime: string;
+	data: Buffer;
+}
+
 /**
  * Icons chosen for sidebar projects and folders. Kept apart from the `sidebar` client setting, which clients replace as
  * a whole: an app from before icons would erase them. Each entry is written alone, by the app and the `sidebar` tool alike.
  */
 export class SidebarIcons {
 	private projects: Set<string>;
+	/** Shrunk icon files by real path, so an unchanged one is decoded once. */
+	private files = new Map<string, { version: string; picture: Picture | null }>();
 
 	constructor(
 		private db: Database,
 		private images: ModelIcons,
-		private opts: { allowedDir: (dir: string) => boolean; onChange: () => void; projects: () => readonly string[] },
+		private opts: { allowedDir: (dir: string) => boolean; allowedFile: (real: string) => boolean; onChange: () => void; projects: () => readonly string[] },
 	) {
 		this.projects = new Set(opts.projects());
 		const all = this.read();
@@ -107,6 +116,27 @@ export class SidebarIcons {
 		const real = await realpath(file).catch(() => null);
 		if (!real) throw badRequest("image file not found");
 		if (!inside(real)) throw badRequest("the image must be inside this session's working folder or its repository");
+		return this.images.add((await this.shrink(real)).data);
+	}
+
+	/** The picture in `dir`'s own icon file; null without one, or when it is not a usable picture. */
+	async folderFile(dir: string): Promise<Picture | null> {
+		if (!isAbsolute(dir) || resolve(dir) !== dir) throw badRequest("dir must be an absolute folder path");
+		if (!this.opts.allowedDir(dir)) throw badRequest("the folder is outside the workspace this server allows");
+		const real = await realpath(join(dir, FOLDER_ICON_FILE)).catch(() => null);
+		if (!real || !this.opts.allowedFile(real)) return null;
+		const st = statSync(real, { throwIfNoEntry: false });
+		if (!st?.isFile()) return null;
+		const version = `${st.mtimeMs}-${st.ctimeMs}-${st.ino}-${st.size}`;
+		const known = this.files.get(real);
+		if (known?.version === version) return known.picture;
+		const picture = await this.shrink(real).catch(() => null);
+		if (this.files.size >= MAX_SIDEBAR_ICONS) this.files.clear();
+		this.files.set(real, { version, picture });
+		return picture;
+	}
+
+	private async shrink(real: string): Promise<Picture> {
 		const fh = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 		let data: Buffer;
 		try {
@@ -120,6 +150,6 @@ export class SidebarIcons {
 		checkPicture(data);
 		const small = await resizeImage(data, { maxWidth: ICON_PX, maxHeight: ICON_PX, maxBytes: 256 * 1024 });
 		if (!small) throw badRequest("the image cannot be read");
-		return this.images.add(Buffer.from(small.data, "base64"));
+		return { mime: small.mimeType, data: Buffer.from(small.data, "base64") };
 	}
 }
