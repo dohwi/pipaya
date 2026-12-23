@@ -2,6 +2,7 @@ import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type Static, type TSchema } from "typebox";
 import { MAX_MCP_SKILLS, type McpInfo, type McpServerConfig, type McpServerPatch } from "./mcp.ts";
 import { MAX_SKILL_NAME } from "./skills.ts";
+import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -89,12 +90,12 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 const DESCRIPTION = [
 	"Manage Settings → MCP servers. Only add, change or remove servers at the user's request.",
 	"list: servers, status, env/header keys (never values) and exposed mcp_<server>_<tool> names.",
-	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers); enabled by default. Waits briefly for connection.",
-	"update: patch one named server. env/headers merge by key (null deletes a key; omission preserves secrets). null clears allowTools/denyTools/skills.",
-	"skills: attach local guides by name (even manual-only) for automatic delivery when loading or using this server.",
-	"allowSkills: only enable for trusted servers. Server-provided skills remain untrusted; read <server>:<skill> via mcp_skill. null resets to off.",
+	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers). Waits briefly for connection.",
+	"update: patch one named server; omitted fields and env/header keys keep their values, stored secrets too. Switching transport drops only the old transport's fields. In env/headers a null value deletes that key. null clears env, headers, allowTools, denyTools or skills, and resets allowSkills to off.",
+	"skills: attach local guides by name (even manual-only), delivered automatically when loading or using this server.",
+	"allowSkills: offer skills the server itself provides. Only enable for trusted servers; those skills remain untrusted (read <server>:<skill> via mcp_skill).",
 	"enable/disable/remove by name. reload: reconnect named server or all if omitted.",
-	"For API keys or tokens, prefer having the user enter secrets in Settings → MCP servers (or add placeholders) so secrets are not stored in chat history.",
+	"Prefer having the user enter API keys or tokens in Settings → MCP servers (or add placeholders), so secrets are not stored in chat history.",
 ].join("\n");
 
 const PatchRecordSchema = Type.Record(
@@ -114,20 +115,20 @@ export const mcpTool: ToolDef = {
 			label: "MCP servers",
 			description: DESCRIPTION,
 			parameters: Type.Object({
-				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS], description: "Action: list, add, update, remove, enable, disable, or reload" }),
-				name: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Server name (letters, digits, - and _; required for add/update/remove/enable/disable, optional for reload)" })),
-				enabled: Type.Optional(Type.Boolean({ description: "add (default true) / update: whether the server is switched on" })),
-				transport: Type.Optional(Type.Union([Type.Literal("stdio"), Type.Literal("http")], { description: "add (required) / update: stdio (local command) or http (Streamable HTTP)" })),
-				command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio: executable to run (e.g. uvx, npx, or an absolute path)" })),
-				args: Type.Optional(Type.Array(Type.String({ maxLength: 2000 }), { maxItems: 50, description: "stdio: command arguments" })),
-				env: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "stdio: environment variables (update merges keys; null value removes a key; null clears all)" })),
-				inheritEnv: Type.Optional(Type.Boolean({ description: "stdio: inherit full host env (still excluding PIPAYA_*) instead of filtered defaults" })),
-				url: Type.Optional(Type.String({ maxLength: 2000, description: "http: http(s) endpoint URL" })),
-				headers: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "http: request headers (update merges keys; null value removes a key; null clears all)" })),
-				allowTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Only expose these tool names (null clears the allowlist in update)" })),
-				denyTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Hide these tool names (null clears the denylist in update)" })),
-				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()], { description: "Attach guide skill names (delivered automatically when loading/using this MCP server; null clears in update)" })),
-				allowSkills: Type.Optional(Type.Union([Type.Boolean(), Type.Null()], { description: "Offer skills this server serves itself as untrusted on-demand skills (default false; null restores the default in update)" })),
+				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
+				name: Type.Optional(Type.String({ minLength: 1, maxLength: 32, description: "Server name (letters, digits, - and _); required except for list and reload" })),
+				enabled: Type.Optional(Type.Boolean({ description: "add (default true), update" })),
+				transport: Type.Optional(stringEnum(["stdio", "http"], { description: "Required for add. http = Streamable HTTP" })),
+				command: Type.Optional(Type.String({ maxLength: 1000, description: "stdio: executable (e.g. uvx, npx, or an absolute path)" })),
+				args: Type.Optional(Type.Array(Type.String({ maxLength: 2000 }), { maxItems: 50, description: "stdio" })),
+				env: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "stdio: environment variables" })),
+				inheritEnv: Type.Optional(Type.Boolean({ description: "stdio: pass the full host env (except PIPAYA_*) instead of filtered defaults" })),
+				url: Type.Optional(Type.String({ maxLength: 2000, description: "http: endpoint" })),
+				headers: Type.Optional(Type.Union([PatchRecordSchema, Type.Null()], { description: "http: request headers" })),
+				allowTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Only expose these tool names" })),
+				denyTools: Type.Optional(Type.Union([ToolListSchema, Type.Null()], { description: "Hide these tool names" })),
+				skills: Type.Optional(Type.Union([SkillListSchema, Type.Null()], { description: "Guide skill names" })),
+				allowSkills: Type.Optional(Type.Union([Type.Boolean(), Type.Null()], { description: "Default false" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p, signal) {

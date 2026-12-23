@@ -106,12 +106,12 @@ export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): st
 
 const DESCRIPTION = [
 	"Sidebar changes appear immediately on all clients. Paths: absolute, ~ or relative to cwd.",
-	"show: manual projects (name, id, folders, workdir), git project names, pins, folder labels and order.",
+	"show: hand-made projects (name, id, folders, workdir), git project names, pins, folder labels, order and chosen icons.",
 	"group: move dirs from any previous projects into project (id/name) or create one (2+ dirs; name defaults to first folder).",
-	"ungroup: separate dirs, including from git grouping. Manual projects stay listed when idle until dissolved, and dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
+	"ungroup: separate dirs, including from git grouping. rejoin: restore automatic git grouping. dissolve: undo a hand-made project (it stays listed when idle until then, and dissolves by itself below two folders).",
 	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
-	"set_workdir: starting path for a manual project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
-	"set_icon: for project (id/name or git root) or dir. Give image (PNG/JPEG/WebP file in this session's folder or repository), or text (one letter/emoji) and/or color; a text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
+	"set_workdir: starting path for a hand-made project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
+	"set_icon (project or dir): image, or text and/or color; a text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
 	TAB_PIN_HINT, SIDEBAR_POLICY,
 ].join("\n");
 
@@ -131,9 +131,9 @@ export const sidebarTool: ToolDef = {
 				project: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "group, dissolve, rename, set_workdir, set_icon, reset_icon: a hand-made project's id or name (rename and icons also take a git repository root path)" })),
 				name: Type.Optional(Type.String({ maxLength: MAX_NAME, description: "group: the new project's name; rename: the new name" })),
 				path: Type.Optional(Type.String({ maxLength: 4096, description: "set_workdir: the folder; omit to clear" })),
-				image: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "set_icon: picture file" })),
+				image: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "set_icon: PNG/JPEG/WebP file in this session's folder or repository" })),
 				text: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "set_icon: one letter or emoji" })),
-				color: Type.Optional(Type.Unsafe<string>({ type: "string", enum: [...ICON_COLOR_NAMES], description: "set_icon: tile colour" })),
+				color: Type.Optional(Type.Unsafe<string>({ type: "string", enum: [...ICON_COLOR_NAMES], description: "set_icon: tile color" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p, signal) {

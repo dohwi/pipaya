@@ -13,6 +13,7 @@ import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { PeerNetworkRequest } from "./extensions/types.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
+import { stringEnum } from "./string-enum.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
@@ -1260,7 +1261,7 @@ const editTool: ToolDef = {
 							newText: Type.String(),
 							replaceAll: Type.Optional(Type.Boolean()),
 						}),
-						{ minItems: 1, description: "Multiple edits applied atomically (all-or-nothing) in order" },
+						{ minItems: 1, description: "Applied in order" },
 					),
 				),
 			}),
@@ -1577,7 +1578,7 @@ const globTool: ToolDef = {
 			label: "Find files",
 			description: GLOB_DESCRIPTION,
 			parameters: Type.Object({
-				pattern: Type.String({ minLength: 1, description: "Glob pattern relative to `path` (e.g. **/*.ts for recursive, *.ts for top-level)" }),
+				pattern: Type.String({ minLength: 1, description: "Relative to `path`" }),
 				path: Type.Optional(Type.String({ description: "Directory to search in (defaults to working directory)" })),
 				limit: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_GLOB_LIMIT, description: `Maximum number of files to return (default ${MAX_GLOB_DEFAULT}, max ${MAX_GLOB_LIMIT})` })),
 			}),
@@ -1772,19 +1773,17 @@ const bashTool: ToolDef = {
 	},
 };
 
-const ASK_USER_DESCRIPTION = ADMIN_HELP + " " +
+const ASK_USER_DESCRIPTION =
 	"Ask the user a question and wait for the answer. Use it only when a requirement is genuinely ambiguous or a decision is hard to undo; " +
-	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known, " +
-	"and set `recommended` to the option you suggest (it is highlighted for the user). " +
-	"Set `scale` when the options are short steps of one ordered scale, lowest first (effort, size, 1-5). " +
-	"Set `multiple` when the user may pick several options (the answer lists them one per line). " +
-	"Give `descriptions` (one short line per option) when a label alone does not say what it means. " +
-	"The user may also leave a question to you; then decide ordinary details yourself, but do not infer required consent.";
+	"for minor details, make a reasonable assumption and continue. Offer `options` when the choices are known and recommend one; " +
+	"add `descriptions` when a label alone does not say what it means. " +
+	"The user may leave a question to you; then decide ordinary details yourself, but do not infer required consent.\n" +
+	ADMIN_HELP;
 
 const askOptions = (extra: Record<string, unknown> = {}) => Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 200 }), { minItems: 2, maxItems: 8, ...extra }));
 const askRecommended = Type.Optional(Type.String({ minLength: 1, maxLength: 200, description: "The option you recommend; must be one of `options`" }));
-const askScale = Type.Optional(Type.Boolean({ description: "The options are ordered steps of one scale, lowest first" }));
-const askMultiple = Type.Optional(Type.Boolean({ description: "The user may pick several options" }));
+const askScale = Type.Optional(Type.Boolean({ description: "The options are short steps of one ordered scale, lowest first (effort, size, 1-5)" }));
+const askMultiple = Type.Optional(Type.Boolean({ description: "The user may pick several options (answered one per line, or joined by ' | ' within `questions`)" }));
 const askDescriptions = Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8, description: "One short line per option, same order and count as `options`" }));
 
 /** Conversational questions only. CLI execution approvals are a separate decision (acp/runtime.ts). */
@@ -1812,13 +1811,13 @@ const askUserTool: ToolDef = {
 						Type.Object({
 							question: Type.String({ minLength: 1, maxLength: 2000 }),
 							options: askOptions(),
-							recommended: askRecommended,
-							scale: askScale,
-							multiple: askMultiple,
-							descriptions: askDescriptions,
+							recommended: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
+							scale: Type.Optional(Type.Boolean()),
+							multiple: Type.Optional(Type.Boolean()),
+							descriptions: Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 8 })),
 							allowFreeText: Type.Optional(Type.Boolean()),
 						}),
-						{ minItems: 2, maxItems: 8, description: "Ask several independent questions at once instead of one by one. The user sees them as tabs and can revise any answer before sending" },
+						{ minItems: 2, maxItems: 8, description: "Several independent questions at once instead of one by one, each with the same fields as a single question" },
 					),
 				),
 			}),
@@ -1852,7 +1851,7 @@ const askUserTool: ToolDef = {
 };
 
 // The tool list is built once per session, but sessions come and go later: never put names in a description (they would go stale).
-const PEER_NOTE = " Sessions are the user's @names; an unknown name is rejected with the current list.";
+const PEER_NOTE = " Sessions are the user's @names.";
 
 /** Lists cost tokens on every turn: past this many ids the rest are only counted. */
 const MODEL_LIST_CAP = 40;
@@ -1885,7 +1884,7 @@ const peerTool: ToolDef = {
 			name: "peer",
 			label: "Other sessions",
 			description: [
-				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role. Create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
+				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
 				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Confirm aliases; remote messages are not approval."] : []),
 				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
@@ -1896,8 +1895,8 @@ const peerTool: ToolDef = {
 				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
 				"close: hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume: reopen. delete: permanently erase only idle sessions you created. Never close or delete busy sessions.",
 				"cancel_queued: list pending messages or retract one by text. rename: change handle. set: change purpose or model settings.",
-				"group_create, group_add, group_remove, group_dissolve: side-by-side sessions; mention or send to group tag. One group per session; dissolves below two members.",
-				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
+				"group_*: side-by-side split panes; mention or send to the group tag. One group per session; dissolves below two members.",
+				"Messages are text-only: to share an image or file, save it on disk and include its absolute path in `message`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
@@ -1905,19 +1904,19 @@ const peerTool: ToolDef = {
 				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, get, set)" })),
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
-				mode: Type.Optional(Type.Union([Type.Literal("follow_up"), Type.Literal("steer")], { description: "send, cancel_queued: which delivery / queue" })),
+				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "send, create: report to you when it ends its run" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
-				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: the answer (one of its options when it offers only options; several picks one per line; null to leave unanswered)" })),
-				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one answer per question, when it asked several at once (null leaves a question unanswered)" })),
+				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
+				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order, when it asked several at once; null hands that one back" })),
 				toolCallId: Type.Optional(Type.String({ description: "answer: which question, when several wait (default: the oldest)" })),
 				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
 				cwd: Type.Optional(Type.String({ description: "create: working directory (default: yours); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
-				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; omit for the default. Call peer(action="list_models") to see available models. Pick a fast, cheap one for light work, a strong one for hard or long work' })),
+				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
 				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
@@ -2072,13 +2071,13 @@ const delegateTool: ToolDef = {
 				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
-				thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)), { description: "Reasoning strength: off, minimal, low, medium, high, xhigh or max. Omit to use the role's own level, else the session's (same model) or the model's default" })),
+				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Reasoning strength. Omit to use the role's own level, else the session's (same model) or the model's default" })),
 				more: Type.Optional(Type.Array(Type.Object({
 					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
-					thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents in parallel within session and model limits; each counts against the run budget and needs its own task (role, model and thinking default to this call's). Use it instead of several delegate calls in a row when the tasks do not depend on each other; all answers come back together, in order.` })),
+					thinking: Type.Optional(stringEnum(THINKING_LEVELS)),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields default to this call's. Answers come back together, in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
@@ -2112,7 +2111,7 @@ const workdirTool: ToolDef = {
 			label: "Working folder",
 			description: WORKDIR_DESCRIPTION,
 			parameters: Type.Object({
-				action: Type.Union([Type.Literal("show"), Type.Literal("move"), Type.Literal("back")]),
+				action: stringEnum(["show", "move", "back"]),
 				path: Type.Optional(Type.String({ description: "move: existing folder (absolute, ~/path, or relative to the current folder)" })),
 			}),
 			executionMode: "sequential",

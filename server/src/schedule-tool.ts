@@ -75,7 +75,7 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 const DESCRIPTION = [
 	"Schedule prompts only when the user requests later or recurring work. Times are server-local unless `at` includes an offset. Busy or closed targets skip due runs; nothing queues.",
 	"list: this session's tasks, timing, next/last runs and server time; all:true includes every session.",
-	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session, another one (session: @name) or a new dedicated chat (newChat:true, same folder and model; it does not see this conversation). Write self-contained instructions for your future self: it sees the conversation but cannot ask for clarification.",
+	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session, another one (session: @name) or a new dedicated chat (newChat:true, same folder and model). Write self-contained instructions: the run sees only its target's conversation, and nobody may be there to clarify.",
 	"update/delete: only tasks owned or created by this session. Keep the schedule type (one-time or repeating); enabled:false pauses.",
 	"run: send now, consuming a one-time task. Refused if the target is busy, including this session during your run.",
 ].join("\n");
@@ -101,11 +101,11 @@ export const scheduleTool: ToolDef = {
 				prompt: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_PROMPT, description: "create, update: the message that will be sent" })),
 				title: Type.Optional(Type.String({ maxLength: MAX_TITLE, description: "create, update: a short name the user sees in the list" })),
 				at: Type.Optional(Type.String({ maxLength: 40, description: "create, update (one-time): when, ISO 8601, e.g. 2026-11-15T09:00 (server local) or 2026-11-15T09:00+09:00" })),
-				inMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 60 * 24 * 366, description: "create, update (one-time): minutes from now, instead of `at`" })),
+				inMinutes: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: 60 * 24 * 366, description: "create, update (one-time): minutes from now" })),
 				everyMinutes: Type.Optional(Type.Integer({ minimum: MIN_EVERY_MS / 60_000, maximum: 30 * 24 * 60, description: "create, update (repeating): minutes between runs" })),
-				enabled: Type.Optional(Type.Boolean({ description: "update: false pauses the task, true switches it on again" })),
-				session: Type.Optional(Type.String({ maxLength: 60, description: "create: send to this other session (@name) instead of this one" })),
-				newChat: Type.Optional(Type.Boolean({ description: "create: send to a new chat kept for scheduled tasks instead of this session; not with `session`" })),
+				enabled: Type.Optional(Type.Boolean({ description: "update: false pauses, true resumes" })),
+				session: Type.Optional(Type.String({ maxLength: 60, description: "create: another session (@name)" })),
+				newChat: Type.Optional(Type.Boolean({ description: "create: a new chat kept for this task; not with `session`" })),
 				all: Type.Optional(Type.Boolean({ description: "list: every task on the server, not only this session's" })),
 			}),
 			async execute(_id, p) {
