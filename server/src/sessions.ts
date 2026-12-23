@@ -40,6 +40,7 @@ import { SCHEDULE_TOOL } from "./schedule-tool.ts";
 import { SIDEBAR_TOOL, type SidebarOps } from "./sidebar-tool.ts";
 import { DEVICE_PREFS_TOOL, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { repoOf } from "./git-info.ts";
+import { folderIconKey } from "./shared/sidebar-icons.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
 import { sameName, SESSION_NAME_RE } from "./member-names.ts";
@@ -380,7 +381,7 @@ export class SessionManager {
 	}
 
 	/** The shared sidebar setting for the `sidebar` tool, wired by the app once the client settings store exists. */
-	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "allowedDir">;
+	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">;
 
 	serverSettings?: SettingsOps;
 	private devicePrefsStore?: DevicePrefsOps;
@@ -388,7 +389,7 @@ export class SessionManager {
 		this.devicePrefsStore = ops;
 	}
 
-	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "allowedDir">): void {
+	setSidebar(ops: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">): void {
 		this.sidebarStore = ops;
 	}
 
@@ -532,7 +533,13 @@ export class SessionManager {
 			read: () => s.read(),
 			write: (v) => s.write(v),
 			tab: (name, pinned, signal) => this.sidebarTab(self, name, pinned, signal),
+			icons: s.icons,
 			repoRoot: (dir) => repoOf(dir)?.root ?? null,
+			folderIconKey: (dir) => folderIconKey(dir, repoOf(dir)),
+			pictureAllowed: (here, real) => {
+				const root = repoOf(here)?.root;
+				return (isInside(here, real) || (!!root && isInside(root, real))) && (!restrict || isInside(this.cfg.workspaceRoot, real));
+			},
 			allowedDir: restrict ? (dir) => isInside(this.cfg.workspaceRoot, dir) : undefined,
 		};
 	}

@@ -259,7 +259,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		case "sidebar": {
 			const tail = (p: string) => p.replace(/\/+$/, "").split("/").pop() ?? p;
 			const dirs = Array.isArray(args.dirs) ? args.dirs.map((d) => tail(str(d))).filter(Boolean).join(", ") : "";
-			return clip([str(args.action), peerHandle(args.session), str(args.project), str(args.name), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
+			return clip([str(args.action), peerHandle(args.session), str(args.project), str(args.name), str(args.text), str(args.color), tail(str(args.image)), dirs || tail(str(args.dir || args.path))].filter(Boolean).join(" · "), 90);
 		}
 		default:
 			return summarizeGenericArgs(args);

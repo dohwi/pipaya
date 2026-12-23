@@ -664,6 +664,11 @@ export const EVENTS: EventDef[] = [
 		data: Type.Object({ key: Type.String(), updatedAt: Type.Integer(), origin: Type.Optional(Type.String()) }),
 	},
 	{
+		type: "sidebar_icons_updated", persisted: true,
+		description: "An icon of a sidebar project or folder changed (sessionId is null; refetch GET /sidebar/icons)",
+		data: Type.Object({}),
+	},
+	{
 		type: "device_prefs_requested", persisted: false,
 		description: "An agent asked one device to change its own preferences (sessionId is null). That device fetches GET /device-prefs/:deviceId/changes, applies them and acknowledges; every other device ignores it. Live only",
 		data: Type.Object({ deviceId: Type.String(), id: Type.String() }),

@@ -77,6 +77,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 | `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall from `<dataDir>/extensions` and reload |
 | `GET` / `PUT` | `/extensions/:id/settings` | Shared settings of one extension (client or server). `PUT` takes `{ settings: {...}, at?, origin?, keys? }`; `GET /extensions/settings` lists all |
 | `GET` / `PUT` | `/client-settings/:key` | App settings shared by every device of this server; `PUT` takes `{ value, at?, origin? }` and replaces the whole value (read it first). Keys: `favModels` (`"<provider>\u0000<model>"` strings), `favDirs` (absolute paths), `favSkills` (`/` menu keys), `notificationPolicy` (`{ escalateMinutes: 0\|1\|2\|3\|5\|10\|15\|30\|60, quietPeers: boolean }`: minutes before an unread PC notification is also pushed to the phone; `quietPeers` silences agent-to-agent runs), `sidebar` (prefer the `sidebar` tool), `extensions` / `extensionStates` (client extensions; prefer the Extensions screen). Every open app follows a change at once |
+| `GET` / `PUT` | `/sidebar/icons` | Chosen icons of sidebar projects and folders, kept apart from `sidebar`. `PUT` takes `{ key, icon }`: `key` is a folder path, repository root or `manual:<project id>`; `icon` is `{ image: "img:<id>" }`, `{ text?, color? }` or `null` for the automatic one. Prefer the `sidebar` tool |
 
 ## Agent CLI accounts, notifications, groups, languages
 

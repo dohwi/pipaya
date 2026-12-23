@@ -1949,6 +1949,7 @@ class AppStore {
         void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }
     }
+    if (e.type === "sidebar_icons_updated") void link.refreshSidebarIcons();
     if (e.type === "acp_usage_updated") usageChanged(link.api, (e.data as { profileId?: string } | undefined)?.profileId);
     if (e.type === "configuration_updated" && (e.data as { scope?: string } | undefined)?.scope === "acp") {
       void link.refreshLaunchProfiles(true);
