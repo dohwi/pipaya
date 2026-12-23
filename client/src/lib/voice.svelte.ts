@@ -13,7 +13,7 @@ import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
 import { swallowClick } from "./press-menu";
 import { mediaDuck } from "./media-duck";
-import { REC_START_MS } from "./sound";
+import { REC_START_MS, routeSettleMs } from "./sound";
 import { capturePcm, PhraseList, realtimeSocketUrl, type RealtimeMessage } from "./voice-realtime";
 import {
 	AVAILABILITY_TEXT, MAX_RECORD_MS, MAX_UPLOAD_BYTES, MIN_RECORD_MS, FAILURE_TEXT, failureHasFix, failureTone, isConfigFailure, micAvailability, micFailure, pickMimeType, upstreamDetail,
@@ -247,8 +247,12 @@ class VoiceStore extends VoiceRemote {
 		// The microphone is open: say so, and start recording once the cue has rung, so it is not in the recording.
 		// The cue follows the notification sound setting (off: no cue, no wait).
 		if (app.prefs.soundOn && !this.stopRequested) {
-			app.prefs.cue("recStart");
-			await new Promise((resolve) => setTimeout(resolve, REC_START_MS));
+			const settle = routeSettleMs();
+			if (settle) await new Promise((resolve) => setTimeout(resolve, settle));
+			if (!this.stopRequested) {
+				app.prefs.cue("recStart");
+				await new Promise((resolve) => setTimeout(resolve, REC_START_MS));
+			}
 		}
 		this.opening = false;
 		// let go (or cancelled) while the permission prompt or the cue was up: nothing of what was meant to be said got recorded
@@ -453,6 +457,15 @@ class VoiceStore extends VoiceRemote {
 		this.releaseStream();
 	}
 
+	/** The "stopped" cue, once the audio route has settled; skipped if the next recording has already begun by then. */
+	private cueStop() {
+		const settle = routeSettleMs();
+		if (!settle) return app.prefs.cue("recStop");
+		setTimeout(() => {
+			if (!this.busy) app.prefs.cue("recStop");
+		}, settle);
+	}
+
 	/** Stops recording; what was recorded is transcribed and inserted into the composer it started from. */
 	stop() {
 		if (this.opening) this.stopRequested = true;
@@ -465,7 +478,7 @@ class VoiceStore extends VoiceRemote {
 			this.stopCapture?.();
 			this.stopCapture = null;
 			this.releaseStream();
-			app.prefs.cue("recStop");
+			this.cueStop();
 			const socket = this.socket;
 			if (!socket) return this.endRealtime();
 			if (socket.readyState === WebSocket.CONNECTING) {
@@ -491,7 +504,7 @@ class VoiceStore extends VoiceRemote {
 		this.recorder = null;
 		if (duration < MIN_RECORD_MS) {
 			this.discard(recorder);
-			app.prefs.cue("recStop");
+			this.cueStop();
 			this.fail("tooShort");
 			return;
 		}
@@ -500,7 +513,7 @@ class VoiceStore extends VoiceRemote {
 		} finally {
 			void mediaDuck.release();
 		}
-		app.prefs.cue("recStop"); // after the recorder stopped, so the cue is not in the recording
+		this.cueStop(); // after the recorder stopped, so the cue is not in the recording
 	}
 
 	/** Throws the recording away (the pill's cancel). Realtime: the phrases already in the composer stay, the rest is dropped. */
@@ -509,7 +522,7 @@ class VoiceStore extends VoiceRemote {
 		if (!this.recording) return;
 		if (this.activeMode === "realtime" || this.socket) {
 			this.endRealtime();
-			app.prefs.cue("recStop");
+			this.cueStop();
 			return;
 		}
 		this.recording = false;
@@ -519,7 +532,7 @@ class VoiceStore extends VoiceRemote {
 		const recorder = this.recorder;
 		this.recorder = null;
 		this.discard(recorder);
-		app.prefs.cue("recStop");
+		this.cueStop();
 	}
 
 	/**

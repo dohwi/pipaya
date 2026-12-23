@@ -2,7 +2,7 @@
  * Device preferences: theme, notification sound, keyboard shortcuts. Kept on this device only (localStorage + durable
  * mirror); a settings file or backup carries them through `capture` / `apply`.
  */
-import { MAX_VOLUME, play, volumeGain, type Cue } from "./sound";
+import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
 import { ACTIONS, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
 import { syncSystemBars, syncWindowTheme } from "./native-push";
@@ -253,7 +253,7 @@ export class Preferences {
   setSound(on: boolean) {
     this.soundOn = on;
     write(K.sound, on);
-    if (on) play("done", volumeGain(this.soundVolume)); // preview, and unlocks audio from this very click
+    if (on) void preview("done", volumeGain(this.soundVolume)); // preview, and unlocks audio from this very click
   }
 
   setSoundVolume(percent: number) {
