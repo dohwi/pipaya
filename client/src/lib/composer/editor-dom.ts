@@ -294,6 +294,127 @@ export function setEditorSelection(root: HTMLElement, start: number, end = start
 	sel.addRange(range);
 }
 
+/** Which way a Backspace (Backspace / Delete) removes text. */
+export type DeleteDirection = "backward" | "forward";
+
+/** The draft string a part list spells out. */
+function partsText(parts: readonly ComposerPart[]): string {
+	let text = "";
+	for (const part of parts) text += part.text;
+	return text;
+}
+
+/** `[start, end)` plain-text ranges of the token chips in `parts`, in draft order. */
+function tokenSpans(parts: readonly ComposerPart[]): Array<{ start: number; end: number }> {
+	const spans: Array<{ start: number; end: number }> = [];
+	let at = 0;
+	for (const part of parts) {
+		const end = at + part.text.length;
+		if (part.kind !== "text" && end > at) spans.push({ start: at, end });
+		at = end;
+	}
+	return spans;
+}
+
+function segmenter(): Intl.Segmenter | null {
+	return typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+}
+
+/** The grapheme before `caret`, or the one after it; a code point when `Intl.Segmenter` is missing. */
+function graphemeAt(text: string, caret: number, dir: DeleteDirection): { start: number; end: number } {
+	const at = Math.max(0, Math.min(caret, text.length));
+	if (dir === "forward") {
+		if (at >= text.length) return { start: at, end: at };
+		const seg = segmenter();
+		if (!seg) return { start: at, end: stepCharEnd(text, at) };
+		for (const s of seg.segment(text.slice(at))) return { start: at, end: at + s.segment.length };
+		return { start: at, end: stepCharEnd(text, at) };
+	}
+	if (at <= 0) return { start: 0, end: 0 };
+	if (text.charCodeAt(at - 1) < 0x80) return { start: at - 1, end: at }; // an ASCII character is always a whole grapheme
+	const seg = segmenter();
+	if (!seg) return { start: snapCharStart(text, at - 1), end: at };
+	// Only the clusters near the caret matter; a window keeps a long draft cheap to edit.
+	const from = Math.max(0, at - 64);
+	let start = from;
+	for (const s of seg.segment(text.slice(from, at))) start = from + s.index;
+	return { start: start === from && from > 0 ? snapCharStart(text, at - 1) : start, end: at };
+}
+
+/**
+ * The draft after a Backspace / Delete at `[start, end]` (plain-text offsets into `parts`), never touching a chip in
+ * halves: a caret inside or beside a token on the deleted side removes that whole token, a selection is widened to the
+ * tokens it partly covers, everything else removes one grapheme. `null` when there is nothing to delete.
+ */
+export function deleteRange(
+	parts: readonly ComposerPart[],
+	start: number,
+	end: number,
+	dir: DeleteDirection,
+): { text: string; caret: number } | null {
+	const text = partsText(parts);
+	const from = Math.max(0, Math.min(start, text.length));
+	const to = Math.max(from, Math.min(end, text.length));
+	if (from !== to) {
+		let lo = from;
+		let hi = to;
+		for (const span of tokenSpans(parts)) {
+			if (span.start < to && span.end > from) {
+				lo = Math.min(lo, span.start);
+				hi = Math.max(hi, span.end);
+			}
+		}
+		return { text: text.slice(0, lo) + text.slice(hi), caret: lo };
+	}
+	const hit = tokenSpans(parts).find((span) => (dir === "backward" ? span.start < from && from <= span.end : span.start <= from && from < span.end));
+	if (hit) return { text: text.slice(0, hit.start) + text.slice(hit.end), caret: hit.start };
+	const step = graphemeAt(text, from, dir);
+	if (step.start === step.end) return null;
+	return { text: text.slice(0, step.start) + text.slice(step.end), caret: step.start };
+}
+
+/**
+ * Whether a Backspace / Delete is unsafe to leave to the browser: it cuts or steps over a chip, leaves the caret right
+ * against one, or empties the draft (whose last line box the browser keeps as a stray `<br>`, so the placeholder never
+ * comes back). Ordinary typing away from chips returns false and keeps the browser's own undo.
+ */
+export function needsManagedDelete(parts: readonly ComposerPart[], start: number, end: number, dir: DeleteDirection): boolean {
+	const text = partsText(parts);
+	const from = Math.max(0, Math.min(start, text.length));
+	const to = Math.max(from, Math.min(end, text.length));
+	const spans = tokenSpans(parts);
+	const next = deleteRange(parts, from, to, dir);
+	if (!next) return false;
+	if (from !== to) {
+		if (spans.some((span) => span.start < to && span.end > from)) return true;
+	} else if (spans.some((span) => (dir === "backward" ? span.start < from && from <= span.end : span.start <= from && from < span.end))) {
+		return true;
+	}
+	if (next.text === "") return true;
+	// A chip that keeps its place (its end at the new caret) or slides up to it (its start where the deleted text ended).
+	return spans.some((span) => span.end === next.caret || span.start === next.caret || span.start === to);
+}
+
+/**
+ * A deletion never adds text, so a trailing `"\n"` that no single removed range explains is the browser's filler `<br>`
+ * (it deletes the last character and leaves the empty line behind). `"a\nb"` → `"a\n"` removes `"b"` and survives.
+ */
+export function stripDeleteFiller(before: string, after: string): string {
+	if (!after.endsWith("\n")) return after;
+	const without = after.slice(0, -1);
+	if (removesOneRange(before, after) || !removesOneRange(before, without)) return after;
+	return without;
+}
+
+/** Whether `after` is `before` with exactly one contiguous range removed (the empty result included). */
+function removesOneRange(before: string, after: string): boolean {
+	const removed = before.length - after.length;
+	if (removed < 0) return false;
+	let shared = 0;
+	while (shared < after.length && before.charCodeAt(shared) === after.charCodeAt(shared)) shared += 1;
+	return before.startsWith(after.slice(shared), shared + removed);
+}
+
 /** Plain-text offset right before or right after a rendered token chip inside `root`. */
 export function tokenBoundaryOffset(root: HTMLElement, chip: HTMLElement, side: "before" | "after"): number {
 	const parent = chip.parentNode;
@@ -788,6 +909,39 @@ function measureCaretBounds(
 		return { top, bottom: top + scaledLine, height: scaledLine };
 	}
 	return null;
+}
+
+/** The vertical edges of the caret's own line, in CSS px, from the measurement `scrollCaretIntoView` uses. */
+export interface CaretLineRect {
+	top: number;
+	bottom: number;
+}
+
+/**
+ * The line box the caret sits in, inside `root`'s visible box. Reading the Selection's own client rects is not enough: a
+ * collapsed range reports none on an empty last line (before the sentinel `<br>`) and a chip's box beside a chip, so the
+ * caret is resolved to a node and measured like `scrollCaretIntoView` does. `null` when the selection is elsewhere.
+ */
+export function caretLineRect(root: HTMLElement): CaretLineRect | null {
+	const sel = root.ownerDocument.getSelection();
+	if (!sel || sel.rangeCount === 0) return null;
+	const range = sel.getRangeAt(0);
+	if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+	const view = root.ownerDocument.defaultView;
+	const cs = view ? view.getComputedStyle(root) : null;
+	const padTop = Number.parseFloat(cs?.paddingTop ?? "") || 0;
+	const padBottom = Number.parseFloat(cs?.paddingBottom ?? "") || 0;
+	const borderTop = Number.parseFloat(cs?.borderTopWidth ?? "") || 0;
+	const borderBottom = Number.parseFloat(cs?.borderBottomWidth ?? "") || 0;
+	const lineHeight = Number.parseFloat(cs?.lineHeight ?? "") || 24;
+	const r = root.getBoundingClientRect();
+	if (r.height <= 0) return null;
+	const layoutH = root.clientHeight + borderTop + borderBottom;
+	const rawScale = layoutH > 0 ? r.height / layoutH : 1;
+	const scale = Number.isFinite(rawScale) && rawScale > 0 ? rawScale : 1;
+	const caret = measureCaretBounds(root, range.startContainer, range.startOffset, r.top + borderTop * scale, padTop, padBottom, lineHeight, scale);
+	if (!caret) return null;
+	return { top: caret.top, bottom: caret.bottom };
 }
 
 /**

@@ -16,6 +16,7 @@
 <script lang="ts">
 	import { tick } from "svelte";
 	import Icon from "./Icon.svelte";
+	import { popupEdge } from "../../lib/composer/popup-anchor";
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { anchorShifted, hoverMenuZone } from "../../lib/row-menu";
@@ -41,12 +42,15 @@
 		if (above) {
 			const edge = above.getBoundingClientRect();
 			const look = getComputedStyle(above);
+			// Over a one-line input the menu keeps its place above the box, like the slash menu; a tall input leaves from the
+			// row that holds the trigger, so the menu is not cut off by the top of the pane.
+			const top = popupEdge(edge.top, r.top);
 			// 40px rows without gaps, 4px padding and a 1px border on both sides; 8px clear, like the slash menu.
-			const height = Math.min(items.length * 40 + 10, edge.top - 16);
+			const height = Math.min(items.length * 40 + 10, top - 16);
 			return {
 				width: edge.width,
 				left: edge.left,
-				top: edge.top - 8 - height,
+				top: top - 8 - height,
 				height,
 				radius: look.borderTopLeftRadius,
 				line: look.getPropertyValue("--composer-line"),

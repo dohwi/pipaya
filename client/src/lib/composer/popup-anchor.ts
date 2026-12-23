@@ -4,24 +4,27 @@
  * and may cover the text, instead of climbing above the whole box and being cut off by the pane.
  */
 
+import { caretLineRect } from "./editor-dom";
+
 export type PopupSide = "above" | "below";
 
 export interface PopupSpot {
 	side: PopupSide;
-	/** CSS offset from the box's padding box, when the popup opens above it. */
+	/** CSS offset from the box's padding box (the popup's `position: absolute` origin), when the popup opens above it. */
 	bottom?: number;
-	/** CSS offset from the box's padding box, when the popup opens below its anchor. */
+	/** That same offset, when the popup opens below its anchor. */
 	top?: number;
+	/** Room the popup may use: the free space, never offered under `MIN_HEIGHT` (it scrolls there). */
 	maxHeight: number;
 }
 
 export interface PopupQuery {
-	/** Box edges and anchor edges, in layout px (see `composerPopup` for the conversion). */
+	/** Box and anchor edges, in layout px (see `composerPopup` for the conversion from measured CSS px). */
 	boxTop: number;
 	boxBottom: number;
 	anchorTop: number;
 	anchorBottom: number;
-	/** Free room above and below, in layout px. */
+	/** Free room above and below the box, in layout px. */
 	clipTop: number;
 	clipBottom: number;
 	/** Room the popup would like above its anchor; 0 = not measured yet, asks for the most we would flip for. */
@@ -49,85 +52,45 @@ export function placePopup({ boxTop, boxBottom, anchorTop, anchorBottom, clipTop
 	const edge = popupEdge(boxTop, anchorTop);
 	const above = edge - GAP - (clipTop + GAP);
 	const below = clipBottom - GAP - (anchorBottom + GAP);
-	const need = Math.min(want || WANT_CAP, WANT_CAP);
-	if (above < need && below > above) {
+	if (above < Math.min(want || WANT_CAP, WANT_CAP) && below > above) {
+		// The floor is a minimum the popup may keep and then scroll in; `below` is the room it actually has.
 		return { side: "below", top: anchorBottom + GAP - boxTop - BORDER, maxHeight: Math.max(MIN_HEIGHT, below) };
 	}
 	return { side: "above", bottom: boxBottom - edge + GAP - BORDER, maxHeight: Math.max(MIN_HEIGHT, above) };
 }
 
-export interface PopupRect {
+/** The vertical edges a popup hangs from. */
+interface PopupEdge {
 	top: number;
 	bottom: number;
-	left: number;
-	right: number;
 }
 
-const rectOf = (el: Element): PopupRect => {
+const edgeOf = (el: Element): PopupEdge => {
 	const r = el.getBoundingClientRect();
-	return { top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+	return { top: r.top, bottom: r.bottom };
 };
 
 /** The line the caret is on, clamped to the editor's visible box; null when the selection is elsewhere. */
-export function caretRect(editor: HTMLElement): PopupRect | null {
-	const sel = typeof window === "undefined" ? null : window.getSelection?.();
-	if (!sel || !sel.rangeCount) return null;
-	const range = sel.getRangeAt(0);
-	if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return null;
-	const line = range.collapsed ? caretLine(range) : lineRect(range);
+export function caretRect(editor: HTMLElement): PopupEdge | null {
+	const line = caretLineRect(editor);
 	if (!line) return null;
 	const box = editor.getBoundingClientRect();
 	const top = Math.min(Math.max(line.top, box.top), box.bottom);
-	const bottom = Math.min(Math.max(line.bottom, top), box.bottom);
-	return { top, bottom, left: line.left, right: line.right };
-}
-
-function lineRect(range: Range): PopupRect | null {
-	const first = range.getClientRects()[0];
-	if (first?.height) return first;
-	const box = range.getBoundingClientRect();
-	return box.height ? box : null;
-}
-
-/** A collapsed range has no box of its own: read the character beside the caret, else the element it sits in. */
-function caretLine(range: Range): PopupRect | null {
-	const own = range.getClientRects()[0];
-	if (own?.height) return own;
-	const node = range.startContainer;
-	if (node.nodeType === 3) {
-		const len = (node as Text).length;
-		const at = range.startOffset;
-		const near = charRect(node, at, Math.min(at + 1, len)) ?? charRect(node, Math.max(at - 1, 0), at);
-		if (near) return near;
-	}
-	const el = node.nodeType === 1 ? (node as Element) : node.parentElement;
-	if (!el) return null;
-	const box = el.getBoundingClientRect();
-	if (box.height) return { top: box.top, bottom: box.bottom, left: box.left, right: box.right };
-	const child = el.getClientRects()[0];
-	return child?.height ? child : null;
-}
-
-function charRect(node: Node, from: number, to: number): PopupRect | null {
-	if (from < 0 || to <= from) return null;
-	const probe = node.ownerDocument?.createRange();
-	if (!probe) return null;
-	probe.setStart(node, from);
-	probe.setEnd(node, to);
-	const r = probe.getClientRects()[0];
-	return r?.height ? r : null;
+	return { top, bottom: Math.min(Math.max(line.bottom, top), box.bottom) };
 }
 
 export interface ComposerPopupOptions {
 	/** "caret": the line the caret is on; "bar": the composer's toolbar (its bottom row when there is none). */
 	anchor: "caret" | "bar";
-	/** Room the popup would like, in layout px; 0 asks for the node's own scroll height. */
+	/** Room the popup would like, in layout px; 0 asks for the node's own content height. */
 	want: number;
 }
 
 /**
  * Svelte action: hangs the node from the place it belongs to inside the composer box and caps it to the room there.
- * Positions are published as CSS px in the box's own (scaled) layout, so a UI zoom needs no extra step.
+ * Measured rects are divided by the UI zoom (`scale`) to reach the box's layout px, which is what a `position: absolute`
+ * offset inside it means; a UI zoom scales the result back to where it belongs. Each popup keeps its own cap through
+ * `--popup-cap`, and the room it may use comes through `--popup-room`.
  */
 export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) {
 	let opts = options;
@@ -154,38 +117,47 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 			anchorBottom: anchor.bottom / scale,
 			clipTop: clip.top / scale,
 			clipBottom: clip.bottom / scale,
-			want: opts.want,
+			// an unmeasured popup asks for its own content height, which is in the box's layout px like `offsetWidth`
+			want: opts.want || node.scrollHeight,
 		});
-		node.style.setProperty("--popup-room", `${Math.round(spot.maxHeight)}px`);
+		// Offsets stay in the box's layout px: a UI zoom scales them with the popup, as it does the box.
+		const room = `${Math.round(spot.maxHeight)}px`;
+		const bottom = spot.side === "above" ? `${Math.round(spot.bottom ?? 0)}px` : "auto";
+		const top = spot.side === "below" ? `${Math.round(spot.top ?? 0)}px` : "auto";
+		// Written only when they change: our own resize must not feed the observer that scheduled this pass.
+		if (node.style.getPropertyValue("--popup-room") !== room) node.style.setProperty("--popup-room", room);
 		// each popup keeps its own cap (e.g. the slash menu's 40dvh) through --popup-cap
-		node.style.maxHeight = "min(var(--popup-room, 100vh), var(--popup-cap, 100vh))";
-		node.style.bottom = spot.side === "above" ? `${Math.round(spot.bottom ?? 0)}px` : "auto";
-		node.style.top = spot.side === "below" ? `${Math.round(spot.top ?? 0)}px` : "auto";
+		const cap = "min(var(--popup-room, 100vh), var(--popup-cap, 100vh))";
+		if (node.style.maxHeight !== cap) node.style.maxHeight = cap;
+		if (node.style.bottom !== bottom) node.style.bottom = bottom;
+		if (node.style.top !== top) node.style.top = top;
 	}
 
-	function anchorRect(box: HTMLElement, r: DOMRect, scale: number): PopupRect {
+	function anchorRect(box: HTMLElement, r: DOMRect, scale: number): PopupEdge {
 		if (opts.anchor === "caret") {
 			const editor = box.querySelector<HTMLElement>("[data-composer]");
 			const caret = editor ? caretRect(editor) : null;
 			if (caret) return caret;
-			if (editor) return rectOf(editor);
+			if (editor) return edgeOf(editor);
 		}
 		const bar = box.querySelector<HTMLElement>('[data-part="composer.bar"]');
-		if (bar) return rectOf(bar);
+		if (bar) return edgeOf(bar);
 		// no toolbar to hang from: the box's bottom row, as tall as one
-		return { top: r.bottom - 40 * scale, bottom: r.bottom, left: r.left, right: r.right };
+		return { top: r.bottom - 40 * scale, bottom: r.bottom };
 	}
 
 	function start() {
 		const box = node.offsetParent as HTMLElement | null;
 		const seen = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(queue);
+		seen?.observe(node); // the content height `want: 0` reads, and its own capped size
 		if (box) {
 			seen?.observe(box);
+			const editor = box.querySelector<HTMLElement>("[data-composer]");
+			editor?.addEventListener("scroll", queue, { passive: true });
+			if (editor) seen?.observe(editor); // the caret's own line moves when the input grows
 			const pane = box.parentElement?.parentElement;
 			if (pane) seen?.observe(pane);
 		}
-		const editor = box?.querySelector<HTMLElement>("[data-composer]");
-		editor?.addEventListener("scroll", queue, { passive: true });
 		const onSelect = () => {
 			if (opts.anchor === "caret") queue();
 		};
@@ -196,7 +168,7 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 		vv?.addEventListener("scroll", queue);
 		stop = () => {
 			seen?.disconnect();
-			editor?.removeEventListener("scroll", queue);
+			box?.querySelector<HTMLElement>("[data-composer]")?.removeEventListener("scroll", queue);
 			document.removeEventListener("selectionchange", onSelect);
 			removeEventListener("resize", queue);
 			vv?.removeEventListener("resize", queue);

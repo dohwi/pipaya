@@ -2,13 +2,17 @@
 	import { caretOnFirstVisualLine, caretOnLastVisualLine } from "../../lib/caret-line";
 	import type { ComposerPart } from "../../lib/composer-text";
 	import {
+		type DeleteDirection,
+		deleteRange,
 		domMatchesParts,
 		getEditorSelection,
 		moveEditorEdge,
+		needsManagedDelete,
 		readEditorText,
 		renderEditorDom,
 		scrollCaretIntoView,
 		setEditorSelection,
+		stripDeleteFiller,
 		tokenBoundaryOffset,
 		type WrapAffinity,
 	} from "../../lib/composer/editor-dom";
@@ -272,11 +276,49 @@
 		return el;
 	}
 
-	function handleInput() {
+	/**
+	 * Backspace / Delete: the browser cannot step over a `contenteditable=false` chip, and it answers an empty draft with a
+	 * filler `<br>` (which reads back as a stray newline and hides the placeholder). Remove the chip, grapheme or selection
+	 * ourselves where that would happen; ordinary typing keeps the browser's own edit and undo. Android keyboards report
+	 * keyCode 229, so this hooks `beforeinput` rather than a key.
+	 */
+	function handleBeforeInput(event: Event) {
+		const e = event as InputEvent;
+		if (readonly || composing || e.isComposing || !e.cancelable) return;
+		const dir: DeleteDirection | null = e.inputType === "deleteContentBackward" ? "backward" : e.inputType === "deleteContentForward" ? "forward" : null;
+		if (!dir || !el) return;
+		const sel = getEditorSelection(el);
+		if (!sel || !needsManagedDelete(parts, sel.start, sel.end, dir)) return;
+		const next = deleteRange(parts, sel.start, sel.end, dir);
+		if (!next) return;
+		e.preventDefault();
+		wrapAffinity = null;
+		pendingSelection = { start: next.caret, end: next.caret };
+		pendingScrollOffset = next.caret;
+		if (next.text === text) {
+			// An unchanged draft still reconciles once, which wipes whatever the browser already left in the DOM.
+			reconcileSeq += 1;
+		} else {
+			text = next.text;
+		}
+		oninput?.();
+	}
+
+	function handleInput(event: Event) {
+		const e = event as InputEvent;
 		if (!el) return;
 		wrapAffinity = null;
 		pendingScrollOffset = null;
-		text = readEditorText(el);
+		const raw = readEditorText(el);
+		// A deletion never adds text: a filler <br> left behind would read back as a newline and keep the empty last line.
+		const clean = e.inputType?.startsWith("delete") ? stripDeleteFiller(text, raw) : raw;
+		text = clean;
+		// A dropped filler line leaves the DOM one <br> longer than the draft, so the chip nodes are redrawn to match it.
+		// Never during a composition (Hangul): the reconcile effect does it when `text` differs and the IME is done.
+		if (clean !== raw && !composing) {
+			reconcileSeq += 1;
+			renderEditorDom(el, parts);
+		}
 		scrollCaretIntoView(el);
 		oninput?.();
 	}
@@ -389,6 +431,7 @@
 	{...ariaAttrs}
 	tabindex={readonly ? -1 : 0}
 	onkeydown={handleKeyDown}
+	onbeforeinput={handleBeforeInput}
 	oninput={handleInput}
 	onkeyup={onkeyup}
 	onclick={onclick}

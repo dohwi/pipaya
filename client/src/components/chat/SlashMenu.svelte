@@ -3,6 +3,7 @@
 	import { verticalFade } from "../../lib/edge-fade";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
+	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import type { MenuRow } from "../../lib/slash-menu";
 	import { ACTIVITY_TONE, type Activity } from "../../lib/activity";
 	let {
@@ -39,7 +40,7 @@
 	});
 </script>
 
-<div class="menu vfade" in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
+<div class="menu vfade" use:composerPopup={{ anchor: "caret", want: 300 }} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
 <div class="scroller" id={listId} role="listbox" aria-label={t(label)} bind:this={listEl} use:verticalFade>
 	{#each items as item, i (item.id)}
 		{#if item.group && item.group !== items[i - 1]?.group}
@@ -108,8 +109,9 @@
 	.menu {
 		position: absolute;
 		inset-inline: -1px; /* over the box's own 1px border, so both outlines share one line */
-		bottom: calc(100% + 9px); /* 8px clear of that border */
-		max-height: min(300px, calc(var(--dvh) * 0.40));
+		bottom: calc(100% + 9px); /* 8px clear of that border, until `composerPopup` places it */
+		--popup-cap: min(300px, calc(var(--dvh) * 0.40)); /* at most 300px or 40% of the viewport */
+		max-height: min(var(--popup-cap), var(--popup-room, 100vh)); /* the room it has where it opens */
 		overflow: hidden;
 		background: var(--bg-elev);
 		border: 1px solid var(--border-strong);
