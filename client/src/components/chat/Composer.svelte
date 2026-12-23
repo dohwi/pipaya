@@ -1463,11 +1463,11 @@
 		if (current()) attachWorkspacePath(path, dir);
 	}
 
-	let inputBox: HTMLDivElement;
+	let inputBox = $state<HTMLDivElement>();
 	function fileTarget(e: DragEvent) {
 		const types = e.dataTransfer?.types;
 		if (!types?.includes("Files") && !types?.includes(WORKSPACE_FILE_MIME)) return false;
-		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox.contains(e.target)) return false;
+		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox?.contains(e.target)) return false;
 		const session = app.session(pane.id);
 		if (types.includes(WORKSPACE_FILE_MIME) && session && workDir(session) !== workspaceViewer.workDir) return false;
 		// Suggestion menus live inside the box in the DOM but float outside its visible bounds.
@@ -1496,7 +1496,7 @@
 		}
 	}}
 	ondragleave={(e) => {
-		if (!(e.relatedTarget instanceof Node && inputBox.contains(e.relatedTarget))) dragging = false;
+		if (!(e.relatedTarget instanceof Node && inputBox?.contains(e.relatedTarget))) dragging = false;
 	}}
 	onblur={() => (dragging = false)}
 	ondragend={() => (dragging = false)}

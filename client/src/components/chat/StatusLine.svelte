@@ -427,6 +427,8 @@
 	}
 	/* One row that scrolls sideways instead of wrapping: wrapping makes the composer jump when an item appears (`safe` keeps the first item reachable). */
 	.statusline[data-layout="scroll"] {
+		padding-bottom: 4px; /* room for an item's focus ring inside the clip, taken back by the margin */
+		margin-bottom: -4px;
 		flex-wrap: nowrap;
 		justify-content: safe center;
 		overflow-x: auto;
@@ -483,6 +485,8 @@
 			padding: 4px 16px 0;
 		}
 		.statusline[data-layout="auto"] {
+			padding-bottom: 4px; /* the focus ring's room, as in the scroll layout */
+			margin-bottom: -4px;
 			flex-wrap: nowrap;
 			justify-content: safe center;
 			overflow-x: auto;

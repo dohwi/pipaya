@@ -262,10 +262,11 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		padding: 12px 8px 4px 16px; /* the 32px close button's 16px glyph is 8px from its edge: 8 + 8 = 16, the search box's right edge */
 	}
 	.ttl {
+		flex: 1; /* the icon buttons stay together at the right, beside the close button */
+		min-width: 0;
 		font-size: var(--fs-sm);
 		line-height: 20px; /* whole pixels: 1.55 made the head 20.14 and the list under it sat on a fraction */
 		font-weight: 600;

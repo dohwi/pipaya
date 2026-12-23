@@ -1439,7 +1439,7 @@
 		flex: none;
 		margin-right: -9.5px; /* the 19px glyph's right edge lands on the 16px gutter (DESIGN.md 5) */
 	}
-	.head :global(.iconbtn.gclose:focus-visible) {
+	.head :global(.iconbtn:focus-visible) {
 		outline-offset: -2px;
 	}
 

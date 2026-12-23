@@ -820,6 +820,17 @@ describe("helpers", () => {
 		const small = buildGraph([server("a", [session("s1"), session("s2")], { states: { s2: "working" } })]);
 		expect(fitView(small, 4000, 3000, FIT_PAD, focusCards(small))).toEqual(fitView(small, 4000, 3000));
 	});
+	test("fitView: too wide and too tall with nothing at work opens on the servers, not on an empty middle", () => {
+		// one model holds nearly all the chats, so the server sits far from the graph's middle
+		const g = buildGraph([server("a", [session("first"), ...Array.from({ length: 40 }, (_, i) => session(`s${i}`, { model: "m2" }))])]);
+		const w = 390, h = 800;
+		const v = fitView(g, w, h, FIT_PAD, focusCards(g));
+		expect(v.k).toBe(FIT_MIN);
+		const c = [...g.cards.values()].find((x) => x.kind === "server")!;
+		expect(v.x + (c.x - c.w / 2) * v.k).toBeGreaterThanOrEqual(0);
+		expect(v.y + (c.y - c.h / 2) * v.k).toBeGreaterThanOrEqual(0);
+		expect(v.y + (c.y + c.h / 2) * v.k).toBeLessThanOrEqual(h);
+	});
 	test("edgeTip: where a call's chevron sits and which way it points", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 50, w: 100 } as never;
 		expect(edgeTip(a, b)).toEqual({ x: 248, y: 50, dir: 1 });
