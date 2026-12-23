@@ -25,6 +25,14 @@ describe("enterPlan", () => {
 		expect(plan({ isCommand: false, running: false })).toBe("send");
 		expect(plan({ isCommand: false, running: true })).toBe("steer");
 	});
+	test("the schedule shortcut works idle and mid-run, in both send-key modes, and is deferred mid-composition", () => {
+		const key = { combo: "Mod+Shift+Enter", scheduleCombo: "Mod+Shift+Enter", shift: true };
+		expect(plan(key)).toBe("schedule");
+		expect(plan({ ...key, running: true })).toBe("schedule");
+		expect(plan({ ...key, sendKey: "mod-enter" })).toBe("schedule");
+		expect(plan({ ...key, scheduleCombo: "" })).toBe("newline");
+		expect(shouldDeferEnter({ running: false, queueCombo: undefined, ...key })).toBe(true);
+	});
 	test("the queue shortcut wins over a command while running", () => {
 		expect(plan({ running: true, combo: "Alt+Enter", isCommand: true })).toBe("queue");
 	});

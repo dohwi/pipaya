@@ -5,7 +5,7 @@
 
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
-	import { errorText } from "../../lib/api";
+	import { ApiError, errorText } from "../../lib/api";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { tick, untrack } from "svelte";
@@ -21,21 +21,25 @@
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
-	import type { ImageBlock } from "../../lib/types";
+	import type { ImageBlock, ScheduleInput } from "../../lib/types";
 	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
 	import { workDir } from "../../lib/nav";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
-	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
-	import { isAcpChat, isAcpProvider } from "../../lib/agent-family";
+	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
+	import ScheduleSheet from "./ScheduleSheet.svelte";
+	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
+	import { whenLabel } from "../../lib/schedule-send";
+	import { cadence, MAX_PROMPT, MAX_TASKS } from "../../lib/schedules";
 	import UploadProgress from "./UploadProgress.svelte";
 	import VoiceInput from "./VoiceInput.svelte";
 	import VoiceRecording from "./VoiceRecording.svelte";
@@ -1006,6 +1010,94 @@
 			void untrack(() => during(kind));
 		}
 	});
+
+	// ── Send later: the sheet picks the time, a task is made from the draft (the same tasks as in settings) ──
+	/** Open sheet: whether the message is typed in it, and what the conversation already had scheduled. */
+	let scheduling = $state<{ ask: boolean; key: string | null; known: ReadonlySet<string>; attempt: ScheduleAttempt } | null>(null);
+	const canSchedule = $derived(app.schedules.supported(app.serverId) && app.net === "online" && !pane.readonly && (!pane.id || canScheduleSession(app.session(pane.id))));
+	const scheduleBlocked = $derived(
+		attached.any ? t("첨부 파일은 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.")
+		: parseSlash(text) ? t("명령은 예약할 수 없습니다. 메시지를 입력하세요.") : null);
+	function openSchedule() {
+		if (scheduling || attachLoading || paneSending || sending || composerReadonly) return;
+		if (attachFailed) return missingAttachments();
+		if (!canSchedule) return void app.toast(app.net !== "online" ? t("서버에 연결되어 있지 않습니다") : t("이 대화에서는 예약할 수 없습니다. 서버를 업데이트하세요."), "info", pane.id);
+		scheduling = { ask: !hasInput, key: pane.id, known: new Set(scheduled.map((s) => s.id)), attempt: {} };
+	}
+	function closeSchedule(message = "") {
+		if (scheduling?.ask && message.trim() && !text.trim() && scheduling.key === pane.id) setAfterSend(message);
+		scheduling = null;
+	}
+	let lastScheduleTick = app.scheduleSendTick;
+	$effect(() => {
+		const tick = app.scheduleSendTick;
+		if (tick === lastScheduleTick) return;
+		lastScheduleTick = tick;
+		if (pane.focused) untrack(openSchedule);
+	});
+	$effect(() => {
+		if (scheduling && scheduling.key !== pane.id) scheduling = null;
+	});
+
+	function scheduleError(e: unknown): string {
+		if (e instanceof ApiError && e.status === 400) {
+			if (e.message.includes("must be in the future")) return t("서버 시각으로는 이미 지난 때입니다. 더 뒤로 정하세요.");
+			if (e.message.startsWith("at most ")) return t("예약 작업은 {n}개까지 만들 수 있습니다. 예약 작업 목록에서 정리하세요.", { n: MAX_TASKS });
+		}
+		return errorText(e);
+	}
+	/** Makes the task. Returns why it could not; the draft is cleared only once the server has it. */
+	async function scheduleDraft(time: Pick<ScheduleInput, "kind" | "runAt" | "everyMs">, message: string): Promise<string | null> {
+		const open = scheduling;
+		const api = app.api;
+		const serverId = app.serverId;
+		if (!open || !api || !serverId || submitBusy) return null;
+		if (app.net !== "online") return t("서버에 연결되어 있지 않습니다");
+		if (open.ask && parseSlash(message)) return t("명령은 예약할 수 없습니다. 메시지를 입력하세요.");
+		if (!open.key && !app.draft.model) return t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요.");
+		submitBusy = true;
+		try {
+			if (open.ask) {
+				text = message;
+				await tick();
+			}
+			const newChat = open.key ? null : app.newChatInput();
+			const out = await prepare();
+			if (!out) return t("보내지 못했습니다. 메시지를 확인하세요.");
+			const prompt = promptInputText(out.body, out.verbatim);
+			if (prompt.length > MAX_PROMPT) return t("프롬프트는 {n}자까지 쓸 수 있습니다.", { n: MAX_PROMPT });
+			const typed = out.replyBody ?? out.body;
+			const chatTitle = typed.trim().split(/\r?\n/, 1)[0]!.slice(0, 60);
+			const task = await createScheduledTask(
+				api,
+				newChat ? { newChat: { ...newChat, title: chatTitle, ...(app.scheduledSupported(serverId) ? { scheduled: true } : {}) } } : { sessionId: open.key! },
+				{ prompt, ...time },
+				{ attempt: open.attempt, known: open.known, onchat: (chat) => app.addScheduledChat(serverId, chat) },
+			);
+			clearSent(out);
+			if (scheduling === open) scheduling = null;
+			app.schedulesTick++;
+			app.toast(time.kind === "once" ? t("{when}에 보내도록 예약했습니다", { when: whenLabel(time.runAt!, Date.now()) }) : t("{every} 보내도록 예약했습니다", { every: cadence(task) }), "ok", open.key, {
+				label: t("되돌리기"),
+				run: () => void (async () => {
+					// A task that already ran is history: its chat stays.
+					const ran = (await api.schedules(task.sessionId)).schedules.some((s) => s.id === task.id && s.lastRunAt !== null);
+					if (ran) return;
+					await api.deleteSchedule(task.id);
+					if (newChat) await api.deleteSession(task.sessionId);
+					if (pane.id === open.key && !text.trim() && !attached.any) {
+						setAfterSend(out.domAtSend);
+						reply = out.replyAtSend;
+					}
+				})().catch((e) => app.toast(errorText(e), "error", open.key)),
+			});
+			return null;
+		} catch (e) {
+			return scheduleError(e);
+		} finally {
+			submitBusy = false;
+		}
+	}
 	const sendKeyLabel = $derived(app.prefs.sendKey === "mod-enter" ? formatCombo("Mod+Enter") : "Enter");
 	const rawQueueCombo = $derived(app.prefs.bindings.queueMessage ?? "");
 	const altComboUsable = $derived(
@@ -1107,13 +1199,13 @@
 			return;
 		}
 		if (e.key !== "Enter") return;
-		// Phones: Enter inserts a newline, the buttons send. Desktop: Enter sends.
-		if (isTouch()) return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+		// Phones: Enter inserts a newline, the buttons send (a keyboard on a tablet still has the schedule shortcut). Desktop: Enter sends.
+		if (isTouch() && (combo === "Enter" || combo !== app.prefs.bindings.scheduleMessage)) return;
 		if (ime.composing || e.isComposing || e.keyCode === 229) {
 			// IME (Korean etc.): this Enter only commits the last syllable. Remember it and send once that syllable is in the
 			// input, so the user does not have to press Enter twice (skipping combinations that only insert a newline).
-			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {
+			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, scheduleCombo: app.prefs.bindings.scheduleMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {
 				ime.deferEnter(combo);
 				// With no real input method (a synthetic key, some remote-desktop and virtual-keyboard paths) this Enter is what
 				// ends the composition: release it right away rather than waiting for a `compositionend` that will never come.
@@ -1170,6 +1262,7 @@
 			running,
 			combo,
 			queueCombo: app.prefs.bindings.queueMessage,
+			scheduleCombo: app.prefs.bindings.scheduleMessage,
 			shift: e ? e.shiftKey : combo.split("+").includes("Shift"),
 			isCommand: !!parsed,
 			sendKey: app.prefs.sendKey,
@@ -1177,7 +1270,8 @@
 		});
 		if (plan === "newline") return;
 		e?.preventDefault();
-		if (plan === "queue") void during("queue");
+		if (plan === "schedule") openSchedule();
+		else if (plan === "queue") void during("queue");
 		else if (plan === "command") void runSlash(parsed!.cmd, parsed!.arg);
 		else if (plan === "steer") void during("steer");
 		else void submit();
@@ -1517,7 +1611,9 @@
 				{/if}
 			</div>
 		{/if}
-		{#if slashOpen}
+		{#if scheduling}
+			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
+		{:else if slashOpen}
 			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
@@ -1615,6 +1711,7 @@
 				onstop={() => app.abort(pane.id)}
 				folded={voice.visible && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
+				onschedule={canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
 		</div>

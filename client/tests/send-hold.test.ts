@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createSendHoldController, isTouchHoldPointer, parseHoldToQueue, STEER_HOLD_MS } from "../src/lib/send-hold";
+import { createSendHoldController, isHoldPointer, parseHoldToQueue, STEER_HOLD_MS } from "../src/lib/send-hold";
 
 interface FakeTimers {
 	nextId: number;
@@ -47,14 +47,11 @@ describe("parseHoldToQueue", () => {
 	});
 });
 
-describe("isTouchHoldPointer", () => {
-	test("allows only primary-button touch or pen presses and rejects mouse/right-click on hybrid devices", () => {
-		expect(isTouchHoldPointer({ pointerType: "touch", button: 0 })).toBe(true);
-		expect(isTouchHoldPointer({ pointerType: "pen", button: 0 })).toBe(true);
-		expect(isTouchHoldPointer({ pointerType: "mouse", button: 0 })).toBe(false);
-		expect(isTouchHoldPointer({ pointerType: "mouse", button: 2 })).toBe(false);
-		expect(isTouchHoldPointer({ pointerType: "touch", button: 2 })).toBe(false);
-		expect(isTouchHoldPointer({})).toBe(false);
+describe("isHoldPointer", () => {
+	test("allows a primary press with a finger, pen or mouse and rejects any other button", () => {
+		expect(isHoldPointer({ button: 0 })).toBe(true);
+		expect(isHoldPointer({ button: 2 })).toBe(false);
+		expect(isHoldPointer({})).toBe(false);
 	});
 });
 

@@ -81,6 +81,7 @@ export class UiOverlayState {
   /** Cross-component reactive ticks (incremented to signal observers without tight coupling). */
   modelPickerTick = $state(0);
   queueSendTick = $state(0);
+  scheduleSendTick = $state(0);
   findTick = $state(0);
   configTick = $state(0);
   voiceTick = $state(0);

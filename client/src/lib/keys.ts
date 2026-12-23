@@ -65,6 +65,7 @@ export type ActionId =
   | "stop"
   | "steer"
   | "queueMessage"
+  | "scheduleMessage"
   | "cancelQueue"
   | "settings"
   | "openGraph"
@@ -333,6 +334,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     default: "Alt+Enter",
   },
   {
+    id: "scheduleMessage",
+    label: msg("예약 전송"),
+    hint: msg("입력한 메시지를 정한 시각에 한 번 또는 반복해서 보냅니다"),
+    default: "Mod+Shift+Enter",
+  },
+  {
     id: "cancelQueue",
     label: msg("대기열 / 끼워 넣기 취소"),
     hint: msg("전달 대기 중인 메시지 목록을 열어 하나씩 뺍니다"),
@@ -488,6 +495,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   stop: "chat",
   steer: "chat",
   queueMessage: "chat",
+  scheduleMessage: "chat",
   cancelQueue: "chat",
 };
 

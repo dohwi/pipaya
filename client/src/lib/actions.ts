@@ -528,6 +528,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   steer: () => {}, // fixed to Enter: handled by the composer itself
   renameTab: () => {}, // fixed to F2: handled by whatever has focus (row, pane title, chip, header), see RENAME_KEY
   queueMessage: () => void app.queueSendTick++,
+  scheduleMessage: () => void app.scheduleSendTick++,
   cancelQueue: () => app.openQueue(),
   settings: () => {
     if (app.settingsOpen) app.settingsOpen = false;

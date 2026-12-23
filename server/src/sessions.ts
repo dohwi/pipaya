@@ -924,8 +924,22 @@ export class SessionManager {
 		};
 		return {
 			list: (all) => s.list(all ? undefined : selfId),
-			create: ({ session, title, prompt, runAt, everyMs }) =>
-				s.create({ sessionId: target(session), title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true }),
+			create: async ({ session, newChat, title, prompt, runAt, everyMs }) => {
+				const add = (sessionId: string) =>
+					s.create({ sessionId, title, prompt, ...(runAt !== undefined ? { kind: "once", runAt } : { kind: "interval", everyMs }) }, { createdBySessionId: selfId, byAgent: true });
+				if (!newChat) return add(target(session));
+				const own = this.get(selfId);
+				const { provider, model, thinkingLevel, serviceTier, accountPinned } = own;
+				const name = title?.trim() || prompt.trim().split(/\r?\n/, 1)[0]!.slice(0, 60);
+				// a child of the caller, so its tool restrictions carry over
+				const chat = await this.create({ title: name, cwd: workDirOf(own), provider, model, thinkingLevel, serviceTier, accountPinned, scheduled: true }, selfId);
+				try {
+					return add(chat.id);
+				} catch (e) {
+					this.delete(chat.id); // a chat that never got its task is of no use
+					throw e;
+				}
+			},
 			update: (id, patch) => s.update(id, patch, { byAgent: true }),
 			delete: (id) => {
 				const t = s.get(id);
