@@ -316,8 +316,12 @@
 		// A dropped filler line leaves the DOM one <br> longer than the draft, so the chip nodes are redrawn to match it.
 		// Never during a composition (Hangul): the reconcile effect does it when `text` differs and the IME is done.
 		if (clean !== raw && !composing) {
+			// Redrawing drops the caret to the start, where the next Backspace has nothing to delete: put it back.
+			const caret = Math.min(getEditorSelection(el)?.start ?? clean.length, clean.length);
+			pendingSelection = { start: caret, end: caret };
 			reconcileSeq += 1;
 			renderEditorDom(el, parts);
+			setEditorSelection(el, caret);
 		}
 		scrollCaretIntoView(el);
 		oninput?.();
@@ -363,7 +367,8 @@
 	function handleCompositionEnd(e: CompositionEvent) {
 		composing = false;
 		if (el) {
-			text = readEditorText(el);
+			// `input` already stored the composed text, so a newline that only shows up now is the filler of a syllable deleted mid-composition.
+			text = stripDeleteFiller(text, readEditorText(el));
 			scrollCaretIntoView(el);
 		}
 		oncompositionend?.(e);
