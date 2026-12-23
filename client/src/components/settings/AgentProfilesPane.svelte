@@ -85,7 +85,7 @@
 				if (loadOrder.acceptRead(mine)) list = { id, data };
 			})
 			.catch((e) => {
-				if (loadOrder.acceptRead(mine)) error = errorText(e);
+				if (loadOrder.acceptRead(mine)) error = e instanceof ApiError && e.status === 404 ? t("CLI 계정을 관리하려면 서버를 업데이트하세요.") : errorText(e);
 			});
 		return () => loadOrder.invalidate();
 	});
@@ -351,7 +351,10 @@
 
 	const showModel = (p: AcpProfile, value: string, on: boolean) => edit(p, { hiddenModels: withModelShown(p.hiddenModels, value, on) });
 
-	/** The model whose settings sheet is open: its CLI value (`default` = the account's own entry), name and offer. */
+	/** Drops the strength and speed saved for the account's own entry (no model chosen), which has no row of its own. */
+	const clearBaseOptions = (p: AcpProfile) => edit(p, { modelOptions: withModelOptions(p.modelOptions, "default", {}, capsFor(p, p.models.base)) });
+
+	/** The model whose settings sheet is open: its CLI value, name and offer. */
 	let sheet = $state<{ profile: string; value: string; cliName: string; description?: string; caps: AcpModelCaps } | null>(null);
 	const sheetProfile = $derived(sheet ? all?.find((p) => p.id === sheet!.profile) : undefined);
 	function openModelSheet(next: { profile: string; value: string; cliName: string; description?: string; caps: AcpModelCaps }) {
@@ -532,8 +535,8 @@
 											{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
 											{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
 											{:else if signing}<Badge tone="info">{t("로그인 중…")}</Badge>
+											{:else if p.setup.fault && p.enabled}<Badge tone="danger">{t("CLI 연결 오류")}</Badge>
 											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
-											{:else if p.setup.fault}<Badge tone="danger">{t("오류")}</Badge>
 											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>
 											{:else if !p.enabled}<Badge>{t("사용 안 함")}</Badge>
 											{:else if login === "ready"}<Badge tone="ok">{t("사용 가능")}</Badge>
@@ -541,6 +544,11 @@
 										</div>
 										<Switch checked={p.enabled} disabled={busy} onchange={(on) => toggle(p, on)} label={p.label} />
 									</div>
+									{#if p.setup.fault && p.enabled && p.setup.installed && !p.setup.installing && !signing}
+										<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
+											{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
+										</Notice>
+									{/if}
 									{#if p.setup.pending && p.setup.loggedIn !== true}<p class="note">{t("5분 안에 로그인하지 않으면 이 계정은 사라집니다.")}</p>{/if}
 									<!-- how the account goes out and whether switching may pick it: only when either is not the default -->
 									{#if p.proxy || p.autoSwitch === false || (agentFailover?.enabled && g.profiles.length > 1)}
@@ -598,11 +606,6 @@
 											{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
 										</div>
 									{:else}
-										{#if p.setup.fault}
-											<Notice tone="danger" size="sm" onretry={checking[p.id] ? undefined : () => check(p)}>
-												{t("{name}에 연결하지 못했습니다: {error}", { name: p.agentName, error: p.setup.fault.message })}
-											</Notice>
-										{/if}
 										{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
 										<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 										{#if p.setup.loggedIn === true || p.models.list.length}
@@ -611,19 +614,20 @@
 												{#snippet head()}
 													<span class="msummary">
 														{#if p.models.loading && !p.models.list.length}<Spinner size={12} tone="muted" label={t("모델 목록을 불러오는 중")} /> {t("모델 목록을 불러오는 중")}
-														{:else}{t("모델 {n}개", { n: p.models.list.filter((m) => !m.hidden).length + 1 })}{#if p.models.list.some((m) => m.hidden)}<span class="gone">{t("꺼짐 {n}개", { n: p.models.list.filter((m) => m.hidden).length })}</span>{/if}{/if}
+														{:else}{t("모델 {n}개", { n: p.models.list.filter((m) => !m.hidden).length })}{#if p.models.list.some((m) => m.hidden)}<span class="gone">{t("꺼짐 {n}개", { n: p.models.list.filter((m) => m.hidden).length })}</span>{/if}{/if}
 													</span>
 												{/snippet}
 												{#if p.models.list.length}
-													<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 이 계정의 기본 모델은 늘 나옵니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.")}</p>
-													{@const baseCaps = capsFor(p, p.models.base)}
-													{@const baseOpts = p.modelOptions?.default}
+													<p class="note">{t("끈 모델은 모델 선택에 나오지 않습니다. 모델마다 이름과 새 대화의 강도·속도를 정할 수 있습니다.")}</p>
+													{@const baseChoice = choiceLine(p.modelOptions?.default)}
+													{#if baseChoice}
+														<!-- saved by an older version for chats started without a model: still applied, so it can be cleared here -->
+														<div class="row">
+															<span class="note">{t("모델을 정하지 않은 새 대화: {choice}", { choice: baseChoice })}</span>
+															<Button size="sm" variant="ghost" disabled={busy} onclick={() => clearBaseOptions(p)}>{t("기본값으로")}</Button>
+														</div>
+													{/if}
 													<ul class="mlist">
-														<li class="mrow">
-															<span class="mname">{t("기본 모델 (CLI가 선택)")}<span class="mdesc">{offerLine(baseCaps)}</span>{#if choiceLine(baseOpts)}<span class="mchoice">{choiceLine(baseOpts)}</span>{/if}</span>
-															<IconButton size="sm" icon="settings" label={t("{name} 설정", { name: t("기본 모델 (CLI가 선택)") })} disabled={busy} onclick={() => openModelSheet({ profile: p.id, value: "default", cliName: p.models.defaultModel?.name ?? t("기본 모델 (CLI가 선택)"), caps: baseCaps })} />
-															<Switch checked disabled label={t("기본 모델 (CLI가 선택)")} onchange={() => {}} />
-														</li>
 														{#each p.models.list as m (m.id)}
 															{@const caps = capsFor(p, m)}
 															{@const o = p.modelOptions?.[m.value]}

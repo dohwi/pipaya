@@ -32,10 +32,10 @@ function formatGoal(g: GoalRecord): string {
 }
 
 const DESCRIPTION = [
-	"Manage this session's persistent goal (automatic turn-by-turn continuation until the objective is met). Pick `action`:",
-	"get: read the current session goal, status, token usage/budget, and elapsed time.",
+	"This session's goal continues automatically across turns until met.",
+	"get: goal, status, token usage/budget and elapsed time.",
 	"create (objective, tokenBudget?): start a new goal ONLY when the user explicitly asks to set a goal and no unfinished goal exists. Set `tokenBudget` only when the user explicitly requests a token limit.",
-	"update (status: complete | blocked | paused): update the current goal's status. Use `complete` ONLY after auditing every requirement against direct evidence; use `blocked` ONLY after the exact same blocking condition has repeated for at least 3 consecutive goal turns without progress; use `paused` ONLY when the user explicitly requests pausing. Resume, usage_limited, and budget_limited are controlled by the user or server.",
+	"update: use `complete` ONLY after auditing every requirement against direct evidence; use `blocked` ONLY after the exact same blocking condition has repeated for at least 3 consecutive goal turns without progress; use `paused` ONLY when the user explicitly requests pausing. Resume, usage_limited, and budget_limited are controlled by the user or server.",
 ].join("\n");
 
 export const goalTool: ToolDef = {

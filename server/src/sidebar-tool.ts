@@ -14,7 +14,8 @@ import {
 	setProjectWorkdir,
 	type ManualProject,
 } from "./shared/sidebar-projects.ts";
-import { SIDEBAR_POLICY } from "./peer-sidebar.ts";
+import { SIDEBAR_POLICY, TAB_PIN_HINT } from "./peer-sidebar.ts";
+import { ICON_COLOR_NAMES, type IconColor, type SidebarIcon, type SidebarIconMap } from "./shared/sidebar-icons.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -24,7 +25,7 @@ import type { ToolDef } from "./tools.ts";
  */
 
 export const SIDEBAR_TOOL = "sidebar";
-const ACTIONS = ["show", "group", "ungroup", "rejoin", "dissolve", "rename", "set_workdir", "pin", "unpin", "order"] as const;
+const ACTIONS = ["show", "show_tab", "pin_tab", "unpin_tab", "group", "ungroup", "rejoin", "dissolve", "rename", "set_workdir", "set_icon", "reset_icon", "pin", "unpin", "order"] as const;
 type Action = (typeof ACTIONS)[number];
 
 /** The stored `sidebar` setting, as far as this tool reads and writes it (other fields are carried through untouched). */
@@ -43,8 +44,19 @@ export interface SidebarValue {
 /** What the tool may ask of the server; the session manager wires it to the client settings store. */
 export interface SidebarOps {
 	read(): SidebarValue;
+	tab?(session: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string>;
 	/** Store the whole value and tell every client. Synchronous with `read`, so one edit cannot interleave with another. */
 	write(value: SidebarValue): void;
+	/** Chosen icons, stored apart from the arrangement. */
+	icons: {
+		list(): SidebarIconMap;
+		set(key: string, icon: SidebarIcon | null): SidebarIconMap;
+		addFile(file: string, inside: (real: string) => boolean): Promise<string>;
+	};
+	/** Whether a picture (its real path) lies in the working folder `here` or its repository, and may be read. */
+	pictureAllowed(here: string, real: string): boolean;
+	/** What the icon of folder `dir` is stored under. */
+	folderIconKey(dir: string): string;
 	/** The repository root holding `dir` (its main working tree), or null outside one. */
 	repoRoot(dir: string): string | null;
 	/** Whether the server lets sessions work in `dir` (workspace confinement); missing = everywhere. */
@@ -71,7 +83,7 @@ function findProject(list: readonly ManualProject[], ref: string): ManualProject
 	return hit;
 }
 
-export function describeSidebar(v: SidebarValue): string {
+export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): string {
 	const lines: string[] = [];
 	const projects = cleanManualProjects(v.projects ?? []);
 	lines.push(projects.length ? `Hand-made projects (${projects.length}):` : "Hand-made projects: none");
@@ -83,23 +95,26 @@ export function describeSidebar(v: SidebarValue): string {
 	const dirNames = Object.entries(v.dirNames ?? {});
 	if (dirNames.length) lines.push(`Folder names:\n${dirNames.map(([d, n]) => `- ${d} → ${n}`).join("\n")}`);
 	if (v.dirOrder?.length) lines.push(`Folder order (first ${Math.min(20, v.dirOrder.length)} of ${v.dirOrder.length}):\n- ${v.dirOrder.slice(0, 20).join("\n- ")}`);
+	const chosen = Object.entries(icons);
+	if (chosen.length) lines.push(`Chosen icons (others are automatic):\n${chosen.map(([k, i]) => `- ${k} → ${i.image ? "image" : [i.text, i.color].filter(Boolean).join(" ")}`).join("\n")}`);
 	lines.push("Folders in one git repository (its checkout and worktrees) are grouped automatically; hand-made projects win over that.");
 	return lines.join("\n");
 }
 
 const DESCRIPTION = [
-	"Arrange the sidebar the user sees (the same edits the user makes by hand; every open client shows them at once). Folders are absolute paths (~ and paths relative to the working folder are accepted). Pick `action`; each uses only the parameters named here.",
-	"show: hand-made projects (name, id, folders, workdir), git project names, pinned and named folders, folder order.",
-	"group (dirs, name?, project?): put folders into a hand-made project shown under one header. With `project` (its id or name) they join that project; otherwise a new project holding `dirs` (at least two) is made, named `name` (default: the first folder's name). A folder leaves any project it was in.",
-	"ungroup (dirs): take folders out of their project (a hand-made project left with fewer than two folders goes away; a folder of a git repository stands on its own). rejoin (dirs): return folders to their git repository's automatic project. dissolve (project): undo a hand-made project.",
-	"rename (project | dir, name): name a hand-made project (id or name), a git project (`project` = its repository root path) or a folder (`dir`); a blank name for a git project or folder goes back to the default label.",
-	"set_workdir (project, path?): the folder a hand-made project's new chat / terminal starts in; omit `path` to clear. pin / unpin (dirs): keep a folder listed even with nothing open in it. order (dirs): list these folders first, in this order.",
-	SIDEBAR_POLICY,
+	"Sidebar changes appear immediately on all clients. Paths: absolute, ~ or relative to cwd.",
+	"show: manual projects (name, id, folders, workdir), git project names, pins, folder labels and order.",
+	"group: move dirs from any previous projects into project (id/name) or create one (2+ dirs; name defaults to first folder).",
+	"ungroup: separate dirs, including from git grouping. Manual projects dissolve below two folders. rejoin: restore automatic git grouping. dissolve: undo a manual project.",
+	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
+	"set_workdir: starting path for a manual project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
+	"set_icon: for project (id/name or git root) or dir. Give image (PNG/JPEG/WebP file in this session's folder or repository), or text (one letter/emoji) and/or color; a text or color left out keeps its value. reset_icon: back to the automatic logo or initial. Folders listed inside a git project keep their branch icon.",
+	TAB_PIN_HINT, SIDEBAR_POLICY,
 ].join("\n");
 
 export const sidebarTool: ToolDef = {
 	name: SIDEBAR_TOOL,
-	description: "Arrange the sidebar: group folders into projects, ungroup, rename, pin, reorder.",
+	description: "Arrange the sidebar: group folders into projects, ungroup, rename, set icons, pin, reorder.",
 	create(cwd, _roots, ctx) {
 		return defineTool({
 			name: SIDEBAR_TOOL,
@@ -107,17 +122,26 @@ export const sidebarTool: ToolDef = {
 			description: DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
+				session: Type.Optional(Type.String({ minLength: 1, maxLength: 61, description: "show_tab, pin_tab, unpin_tab: local session handle" })),
 				dirs: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 4096 }), { maxItems: 100, description: "group, ungroup, rejoin, pin, unpin, order: folders" })),
-				dir: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "rename: the folder to name" })),
-				project: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "group, dissolve, rename, set_workdir: a hand-made project's id or name (rename also takes a git repository root path)" })),
+				dir: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "rename, set_icon, reset_icon: the folder" })),
+				project: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "group, dissolve, rename, set_workdir, set_icon, reset_icon: a hand-made project's id or name (rename and icons also take a git repository root path)" })),
 				name: Type.Optional(Type.String({ maxLength: MAX_NAME, description: "group: the new project's name; rename: the new name" })),
 				path: Type.Optional(Type.String({ maxLength: 4096, description: "set_workdir: the folder; omit to clear" })),
+				image: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "set_icon: picture file" })),
+				text: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "set_icon: one letter or emoji" })),
+				color: Type.Optional(Type.Unsafe<string>({ type: "string", enum: [...ICON_COLOR_NAMES], description: "set_icon: tile colour" })),
 			}),
 			executionMode: "sequential",
-			async execute(_id, p) {
+			async execute(_id, p, signal) {
 				const ops = ctx?.sidebar;
 				if (!ops) throw new Error("the sidebar cannot be changed from this session");
 				const a: Action = p.action;
+				if (a === "show_tab" || a === "pin_tab" || a === "unpin_tab") {
+					if (!ops.tab || !p.session || Object.keys(p).some(k => k !== "action" && k !== "session")) throw new Error(`sidebar ${a} needs only a local session handle`);
+					return text(await ops.tab(p.session, a === "show_tab" ? undefined : a === "pin_tab", signal), { action: a });
+				}
+				if (p.session !== undefined) throw new Error("use show_tab, pin_tab or unpin_tab for a session");
 				const here = ctx?.getCwd?.() ?? cwd;
 				const dir = (raw: string, mustExist: boolean) => {
 					const d = normDir(here, raw);
@@ -146,11 +170,11 @@ export const sidebarTool: ToolDef = {
 				const over = { projects: cleanManualProjects(v.projects ?? []), ungrouped: [...(v.ungrouped ?? [])] };
 				const save = (next: SidebarValue, msg: string) => {
 					ops.write(next);
-					return text(`${msg}\n\n${describeSidebar(next)}`, { action: a });
+					return text(`${msg}\n\n${describeSidebar(next, ops.icons.list())}`, { action: a });
 				};
 				switch (a) {
 					case "show":
-						return text(describeSidebar(v), { action: a });
+						return text(describeSidebar(v, ops.icons.list()), { action: a });
 					case "group": {
 						if (p.project) {
 							const target = findProject(over.projects, p.project);
@@ -202,6 +226,33 @@ export const sidebarTool: ToolDef = {
 						const target = findProject(over.projects, needProject());
 						const wd = p.path?.trim() ? dir(p.path, true) : null;
 						return save({ ...v, ...setProjectWorkdir(over, target.id, wd) }, wd ? `Project "${target.name}" starts new chats in ${wd}.` : `Project "${target.name}" starts new chats in its first folder.`);
+					}
+					case "set_icon":
+					case "reset_icon": {
+						const ref = p.project?.trim() ?? "";
+						if (!p.dir === !ref) throw new Error(`sidebar ${a} needs either \`dir\` or \`project\``);
+						let key: string;
+						if (p.dir) key = ops.folderIconKey(dir(p.dir, a === "set_icon"));
+						else if (isAbsolute(ref) || ref.startsWith("~")) {
+							const at = dir(ref, false);
+							const root = ops.repoRoot(at);
+							if (!root && a === "set_icon") throw new Error(`${at} is not in a git repository (use \`dir\` for a folder)`);
+							key = root ?? at;
+						} else key = manualRoot(findProject(over.projects, ref).id);
+						let icon: SidebarIcon | null = null;
+						if (a === "set_icon") {
+							if (p.image) {
+								if (p.text || p.color) throw new Error("give either `image` or `text`/`color`");
+								icon = { image: await ops.icons.addFile(normDir(here, p.image), (real) => ops.pictureAllowed(here, real)) };
+								signal?.throwIfAborted();
+							} else {
+								if (!p.text && !p.color) throw new Error("sidebar set_icon needs `image`, `text` or `color`");
+								const { image: _, ...tile } = ops.icons.list()[key] ?? {};
+								icon = { ...tile, ...(p.text ? { text: p.text } : {}), ...(p.color ? { color: p.color as IconColor } : {}) };
+							}
+						}
+						const icons = ops.icons.set(key, icon);
+						return text(`${icon ? "Icon set" : "Automatic icon restored"} for ${key}.\n\n${describeSidebar(ops.read(), icons)}`, { action: a });
 					}
 					case "pin":
 					case "unpin": {

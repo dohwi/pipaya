@@ -1,8 +1,8 @@
 diff --git a/dist/agent-loop.js b/dist/agent-loop.js
-index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b10917fed6592 100644
+index 32b3f10b97069f507dd376ff2257968abe19c145..8b79462e4d9a0967331a2cdafcc16490456a65e2 100644
 --- a/dist/agent-loop.js
 +++ b/dist/agent-loop.js
-@@ -46,19 +46,17 @@ export function agentLoopContinue(context, config, signal, streamFn) {
+@@ -46,19 +46,17 @@
      return stream;
  }
  export async function runAgentLoop(prompts, context, config, emit, signal, streamFn) {
@@ -28,7 +28,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
      return newMessages;
  }
  export async function runAgentLoopContinue(context, config, emit, signal, streamFn) {
-@@ -78,21 +76,36 @@ export async function runAgentLoopContinue(context, config, emit, signal, stream
+@@ -78,21 +76,36 @@
  function createAgentStream() {
      return new EventStream((event) => event.type === "agent_end", (event) => (event.type === "agent_end" ? event.messages : []));
  }
@@ -71,7 +71,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
              let preparedMessages = [];
              if (lastCompletedTurn) {
                  const nextTurnSnapshot = await config.prepareNextTurn?.(lastCompletedTurn);
-@@ -117,33 +130,70 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+@@ -117,33 +130,70 @@
                  }
                  await emit({ type: "turn_start" });
              }
@@ -81,6 +81,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
 -                await emit({ type: "message_end", message });
 -                currentContext.messages.push(message);
 -                newMessages.push(message);
+-            }
 +            // If an announced prompt expired, prefer steering over follow-ups, including steering
 +            // accepted by listeners while turn_start was awaiting completion.
 +            const takeNext = async () => {
@@ -91,23 +92,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
 +                pendingMessages = validMessages(pendingMessages, check);
 +                if (!pendingMessages.length)
 +                    pendingMessages = await takeNext();
-             }
--            pendingMessages = [];
--            const requestUpdate = await config.prepareRequest?.({
--                context: currentContext,
--                model: config.model,
--                thinkingLevel: config.reasoning ?? "off",
--            }, signal);
--            if (requestUpdate) {
--                currentContext = requestUpdate.context ?? currentContext;
--                config = {
--                    ...config,
--                    model: requestUpdate.model ?? config.model,
--                    reasoning: requestUpdate.thinkingLevel === undefined
--                        ? config.reasoning
--                        : requestUpdate.thinkingLevel === "off"
--                            ? undefined
--                            : requestUpdate.thinkingLevel,
++            }
 +            let message;
 +            while (pendingMessages.length || hasMoreToolCalls || contextOnly) {
 +                const incoming = declareToolChanges(currentContext, [...preparedMessages, ...pendingMessages]);
@@ -118,7 +103,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
 +                        await emit({ type: "message_end", message: item });
 +                        newMessages.push(item);
 +                    }
-                 };
++                };
 +                let requestContext = currentContext;
 +                if (conditional?.length) {
 +                    requestContext = { ...currentContext, messages: [...currentContext.messages, ...incoming] };
@@ -155,18 +140,35 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
 +                pendingMessages = validMessages(pendingMessages, check);
 +                if (!pendingMessages.length)
 +                    pendingMessages = await takeNext();
-             }
--            // Stream assistant response
--            const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
++            }
 +            if (!message)
 +                break;
 +            explicitContinuation = false;
 +            contextOnly = false;
-+            pendingMessages = [];
+             pendingMessages = [];
+-            const requestUpdate = await config.prepareRequest?.({
+-                context: currentContext,
+-                model: config.model,
+-                thinkingLevel: config.reasoning ?? "off",
+-            }, signal);
+-            if (requestUpdate) {
+-                currentContext = requestUpdate.context ?? currentContext;
+-                config = {
+-                    ...config,
+-                    model: requestUpdate.model ?? config.model,
+-                    reasoning: requestUpdate.thinkingLevel === undefined
+-                        ? config.reasoning
+-                        : requestUpdate.thinkingLevel === "off"
+-                            ? undefined
+-                            : requestUpdate.thinkingLevel,
+-                };
+-            }
+-            // Stream assistant response
+-            const message = await streamAssistantResponse(currentContext, config, signal, emit, streamFunction);
              newMessages.push(message);
              if (message.stopReason === "error" || message.stopReason === "aborted") {
                  lastCompletedTurn = {
-@@ -189,21 +239,17 @@ async function runLoop(initialContext, newMessages, initialConfig, signal, emit,
+@@ -189,21 +239,17 @@
              }
              explicitContinuation = decision?.action === "continue";
              pendingMessages = (await config.getSteeringMessages?.()) || [];
@@ -190,7 +192,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
              continue;
          }
          // No more messages, exit
-@@ -262,7 +308,7 @@ function withToolChanges(message, { toolsAdded, toolsRemoved }) {
+@@ -262,7 +308,7 @@
   * Stream an assistant response from the LLM.
   * This is where AgentMessage[] gets transformed to Message[] for the LLM.
   */
@@ -199,7 +201,7 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
      // Apply context transform if configured (AgentMessage[] → AgentMessage[])
      let messages = context.messages;
      if (config.transformContext) {
-@@ -273,12 +319,19 @@ async function streamAssistantResponse(context, config, signal, emit, streamFunc
+@@ -273,12 +319,19 @@
      const llmContext = normalizeContext({ messages: llmMessages });
      // Resolve API key (important for expiring tokens)
      const resolvedApiKey = (config.getApiKey ? await config.getApiKey(config.model.provider) : undefined) || config.apiKey;
@@ -221,19 +223,19 @@ index cf5c4200c557dc8aac150c0903e21f64e24ccea1..4b664a9a15dbaaf19362c852222b1091
      const result = async () => Object.assign(await response.result(), { thinkingLevel: config.reasoning ?? "off" });
      let partialMessage = null;
 diff --git a/dist/agent.d.ts b/dist/agent.d.ts
-index 0147d05470d36019e0db0bf236fa0046f384a9a3..fd40055ab5955fce7aeb901d4d85000ef7a98eeb 100644
+index 60a724800b971b8b69c1b9b191930ac8e90becec..b5b4c98a60d4c24df3da5a14a80a2780f0b120ef 100644
 --- a/dist/agent.d.ts
 +++ b/dist/agent.d.ts
-@@ -17,6 +17,7 @@ export interface AgentOptions {
-     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+@@ -18,6 +18,7 @@
+     missingToolError?: AgentLoopConfig["missingToolError"];
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
 +    filterQueuedMessage?: (message: AgentMessage) => boolean | undefined;
      prepareNextTurn?: (signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
      prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
      steeringMode?: QueueMode;
-@@ -54,6 +55,7 @@ export declare class Agent {
-     afterToolCall?: (context: AfterToolCallContext, signal?: AbortSignal) => Promise<AfterToolCallResult | undefined>;
+@@ -58,6 +59,7 @@
+     missingToolError?: AgentLoopConfig["missingToolError"];
      finishTurn?: FinishTurn;
      prepareRequest?: PrepareRequest;
 +    filterQueuedMessage?: (message: AgentMessage) => boolean | undefined;
@@ -241,27 +243,27 @@ index 0147d05470d36019e0db0bf236fa0046f384a9a3..fd40055ab5955fce7aeb901d4d85000e
      prepareNextTurnWithContext?: (context: PrepareNextTurnContext, signal?: AbortSignal) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
      private activeRun?;
 diff --git a/dist/agent.js b/dist/agent.js
-index e34d91afe7aa539ffff9f886352b02f23a1a51ea..ec1dbc6b9f9eda7934db8be4079e324ed968bc9e 100644
+index 14f0ff6eeb0ae10565f2d86241d4aedd50e017ee..20316127ae206b6e73a77b41050c1420f1d28367 100644
 --- a/dist/agent.js
 +++ b/dist/agent.js
-@@ -106,6 +106,7 @@ export class Agent {
-     afterToolCall;
+@@ -108,6 +108,7 @@
+     missingToolError;
      finishTurn;
      prepareRequest;
 +    filterQueuedMessage;
      prepareNextTurn;
      prepareNextTurnWithContext;
      activeRun;
-@@ -136,6 +137,7 @@ export class Agent {
-         this.afterToolCall = runtimeOptions.afterToolCall;
+@@ -139,6 +140,7 @@
+         this.missingToolError = runtimeOptions.missingToolError;
          this.finishTurn = runtimeOptions.finishTurn;
          this.prepareRequest = runtimeOptions.prepareRequest;
 +        this.filterQueuedMessage = runtimeOptions.filterQueuedMessage;
          this.prepareNextTurn = runtimeOptions.prepareNextTurn;
          this.prepareNextTurnWithContext = runtimeOptions.prepareNextTurnWithContext;
          this.steeringQueue = new PendingMessageQueue(runtimeOptions.steeringMode ?? "one-at-a-time");
-@@ -321,6 +323,7 @@ export class Agent {
-             afterToolCall: this.afterToolCall,
+@@ -325,6 +327,7 @@
+             missingToolError: this.missingToolError,
              finishTurn: this.finishTurn,
              prepareRequest: this.prepareRequest,
 +            filterQueuedMessage: this.filterQueuedMessage,
@@ -269,10 +271,10 @@ index e34d91afe7aa539ffff9f886352b02f23a1a51ea..ec1dbc6b9f9eda7934db8be4079e324e
                  ? async (context) => {
                      if (this.prepareNextTurnWithContext) {
 diff --git a/dist/types.d.ts b/dist/types.d.ts
-index 755596931fb25f42b9921af432a39e2bbd9dabb6..6e87fe7fa59fb353f7a1604c9864d401ac5a652e 100644
+index fc4b45c47701c0b59c8765d630a8952cc04147e6..b020483eb086eb7eeca4c890af8293d5b127e936 100644
 --- a/dist/types.d.ts
 +++ b/dist/types.d.ts
-@@ -14,7 +14,10 @@ import type { Static } from "@earendil-works/pi-schema";
+@@ -14,7 +14,10 @@
   * - Failures must be encoded in the returned stream via protocol events and a
   *   final AssistantMessage with stopReason "error" or "aborted" and errorMessage.
   */
@@ -284,7 +286,7 @@ index 755596931fb25f42b9921af432a39e2bbd9dabb6..6e87fe7fa59fb353f7a1604c9864d401
  /**
   * Configuration for how tool calls from a single assistant message are executed.
   *
-@@ -229,6 +232,8 @@ export interface AgentLoopConfig extends SimpleStreamOptions {
+@@ -229,6 +232,8 @@
       * replace the runtime values for this and later requests in the run. This hook does not poll queues.
       */
      prepareRequest?: PrepareRequest;

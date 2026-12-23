@@ -55,9 +55,9 @@ export function dirsState(dirs: readonly DirBlock[], state: States): Activity {
 	return URGENCY.find((a) => ids.some((id) => (state[id] ?? "idle") === a)) ?? "idle";
 }
 
-/** How many panes (each member of a split group counts) have something going on; idle ones are not counted. */
-export const dirsCount = (dirs: readonly DirBlock[], state: States): number =>
-	dirs.reduce((n, d) => n + d.tabs.reduce((k, x) => k + tabPanes(x).filter((id) => (state[id] ?? "idle") !== "idle").length, 0), 0);
+/** The count matches the most urgent colour, just as it does on a folded folder. No marker at rest. */
+export const dirsCount = (dirs: readonly DirBlock[], state: States, shown = dirsState(dirs, state)): number =>
+	shown === "idle" ? 0 : dirs.reduce((n, d) => n + d.tabs.reduce((k, x) => k + tabPanes(x).filter(id => state[id] === shown).length, 0), 0);
 
 /** All panes of the folders, idle or not (zero: nothing to open). */
 export const dirsTotal = (dirs: readonly DirBlock[]): number => dirs.reduce((n, d) => n + dirPaneCount(d), 0);

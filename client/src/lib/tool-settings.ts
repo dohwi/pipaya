@@ -6,7 +6,7 @@ const builtInGroups = [
 	{ id: "collaboration", label: msg("협업"), names: ["peer", "delegate", "ask_user"] },
 	{ id: "automation", label: msg("자동화"), names: ["schedule", "goal"] },
 	{ id: "connections", label: msg("연결 도구"), names: ["mcp", "mcp_skill", "generate_image"] },
-	{ id: "app", label: msg("앱 도구"), names: ["sidebar", "app_settings"] },
+	{ id: "app", label: msg("앱 도구"), names: ["sidebar", "app_settings", "server_settings"] },
 ];
 
 // Labels are for scanning; the old full descriptions remain as tooltips and search terms.
@@ -22,13 +22,14 @@ const toolCopy = new Map<string, readonly [label: string, tooltip: string]>([
 	["workdir", [msg("작업 폴더 이동"), msg("작업 폴더 확인·이동 (workdir)")]],
 	["peer", [msg("다른 세션 관리"), msg("다른 대화와 소통·관리: 메시지·읽기·목록·생성·중지·답변·그룹 (peer)")]],
 	["delegate", [msg("서브에이전트 위임"), msg("일회성 서브에이전트에게 작업 위임 (delegate)")]],
-	["ask_user", [msg("사용자에게 질문"), msg("끄면 일반 질문은 생략하고 필요한 동의만 채팅으로 확인합니다. CLI 요청은 건별로 자동 승인하며 1회 승인 옵션이 없으면 거절합니다 (ask_user)")]],
+	["ask_user", [msg("사용자에게 질문"), msg("끄면 일반 질문은 생략하고 필요한 동의만 채팅으로 확인합니다. CLI 실행 승인은 별개입니다 (ask_user)")]],
 	["schedule", [msg("예약 작업"), msg("예약 작업 만들기·변경·삭제 (schedule)")]],
 	["goal", [msg("세션 목표"), msg("세션 목표 조회·설정·완료 판정 (goal)")]],
 	["mcp", [msg("MCP 서버 관리"), msg("MCP 서버 조회·추가·변경·삭제 (mcp)")]],
 	["mcp_skill", [msg("MCP 스킬 읽기"), msg("MCP 서버가 제공하는 스킬 읽기 (mcp_skill)")]],
 	["generate_image", [msg("이미지 생성"), msg("이미지 생성 (generate_image)")]],
 	["sidebar", [msg("사이드바 정리"), msg("사이드바 정리: 폴더를 프로젝트로 묶기·풀기·이름·고정·순서 (sidebar)")]],
+	["server_settings", [msg("서버 설정 변경"), msg("모델·CLI 모델 표시·압축·기본 폴더 조회 및 변경 (server_settings)")]],
 	["app_settings", [msg("앱 설정 변경"), msg("기기에 저장된 앱 설정 조회·변경: 테마·언어·확대·소리·단축키·터미널·하단 표시줄 (app_settings)")]],
 ]);
 

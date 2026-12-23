@@ -786,6 +786,15 @@ describe("helpers", () => {
 		expect(fitView(g, 300, 300).x).toBe(FIT_PAD.x);
 		expect(fitView(buildGraph([]), 800, 600)).toEqual({ k: 1, x: FIT_PAD.x, y: FIT_PAD.y });
 	});
+	test("fitView: a height-limited graph clears the floating toolbar", () => {
+		const g = buildGraph([server("a", Array.from({ length: 10 }, (_, i) => session(`s${i}`)))]);
+		const h = 800;
+		const v = fitView(g, 4000, h);
+		expect(v.k).toBeGreaterThan(FIT_MIN);
+		expect(v.k).toBeLessThan(1);
+		const bottom = Math.max(...[...g.cards.values()].map((c) => v.y + (c.y + c.h / 2) * v.k));
+		expect(h - 16 - 42 - bottom).toBeGreaterThanOrEqual(12);
+	});
 	test("fitView: a graph that does not fit opens on the chats at work, never past its own ends", () => {
 		const many = Array.from({ length: 40 }, (_, i) => session(`s${i}`));
 		const g = buildGraph([server("a", many, { states: { s30: "working", s31: "asking" } })]);
@@ -810,6 +819,17 @@ describe("helpers", () => {
 		// a graph that fits keeps the whole of it centred, whatever is at work
 		const small = buildGraph([server("a", [session("s1"), session("s2")], { states: { s2: "working" } })]);
 		expect(fitView(small, 4000, 3000, FIT_PAD, focusCards(small))).toEqual(fitView(small, 4000, 3000));
+	});
+	test("fitView: too wide and too tall with nothing at work opens on the servers, not on an empty middle", () => {
+		// one model holds nearly all the chats, so the server sits far from the graph's middle
+		const g = buildGraph([server("a", [session("first"), ...Array.from({ length: 40 }, (_, i) => session(`s${i}`, { model: "m2" }))])]);
+		const w = 390, h = 800;
+		const v = fitView(g, w, h, FIT_PAD, focusCards(g));
+		expect(v.k).toBe(FIT_MIN);
+		const c = [...g.cards.values()].find((x) => x.kind === "server")!;
+		expect(v.x + (c.x - c.w / 2) * v.k).toBeGreaterThanOrEqual(0);
+		expect(v.y + (c.y - c.h / 2) * v.k).toBeGreaterThanOrEqual(0);
+		expect(v.y + (c.y + c.h / 2) * v.k).toBeLessThanOrEqual(h);
 	});
 	test("edgeTip: where a call's chevron sits and which way it points", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 50, w: 100 } as never;

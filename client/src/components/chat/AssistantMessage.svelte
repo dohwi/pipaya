@@ -142,7 +142,7 @@
 				</ToolCard>
 				{#each seg.children as child (child.id)}
 					{#if chat?.tools[child.id]?.state === "awaiting_input" && chat.tools[child.id]?.question}
-						<QuestionReply id={child.id} {paneId} question={chat.tools[child.id]!.question!} />
+						{#key chat.tools[child.id]!.question!.requestedAt}<QuestionReply id={child.id} {paneId} question={chat.tools[child.id]!.question!} />{/key}
 					{/if}
 				{/each}
 			{:else}

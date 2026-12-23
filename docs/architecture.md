@@ -1,0 +1,121 @@
+# Architecture
+
+How the pipaya server and client fit together, and where to make a change. This is a map: details live in the code and in the documents linked below.
+
+## Overview
+
+```
+client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶ server (Bun, Fastify)
+                              ◀── SSE: events ───────────────────────  │
+                                                                       ├─ SQLite (sessions, messages, events, settings)
+                                                                       ├─ pi agent loop ──▶ model APIs
+                                                                       ├─ agent CLIs over ACP (child processes)
+                                                                       └─ MCP servers, server extensions
+```
+
+- The server owns all state and work. A run goes on when every client is closed.
+- Clients show state and send commands. Several can be connected at once, so a change made on one must reach the others through an event.
+- The server serves no UI. The desktop app bundles its own copy of it ([desktop.md](desktop.md)).
+- The core stays small. A feature for one purpose belongs in an extension (`server/builtin-skills/pipaya-*-extensions`).
+
+## One message, end to end
+
+1. The composer calls `POST /sessions/:id/messages`.
+2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
+3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
+4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI.
+5. Agent events reach `onAgentEvent()`. Streaming text goes out as `message_update`. A finished message is saved with `store.appendMessage()` and then published as `message_end`.
+6. After a failure, `run()` tries the recoveries in order: smaller images, another CLI account, compaction, fallback model. CLI chats use only the account switch.
+7. `run_finished` is published and the queue continues.
+8. In the client, `ServerLink` receives each event, the store updates lists and badges, and `ChatState.apply()` updates the open transcript.
+
+A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
+
+## Events
+
+`EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.
+
+- **Persisted** events have an increasing `id` and are replayed after a reconnect (`?after=` or `Last-Event-ID`). They are kept for 24 hours; messages are stored separately.
+- **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
+- On first load the client reads a snapshot, then subscribes from the event id that came with it. After a drop it resumes from its last id and calls `catchUp()` for what a replay cannot carry.
+
+To add an event, add its name to `server/src/shared/events.ts`. `EventSource` delivers only names registered there. Then handle it in the client and decide what happens to a client that missed it.
+
+## Server (`server/src/`)
+
+| To change | Start at |
+|---|---|
+| Startup, wiring, shutdown order | `index.ts`, `app.ts` |
+| An endpoint | `routes/`, with its schema in `schemas.ts` |
+| Sessions, runs, queue, recovery | `sessions.ts` |
+| Reading and writing sessions and messages | `store.ts` |
+| Schema and migrations | `db.ts` ([database.md](database.md)) |
+| Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
+| Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Environment of child processes | `child-env.ts` |
+| Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
+| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
+| Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
+| Agent CLIs | `acp/` ([acp-internals.md](acp-internals.md)) |
+| Subagents | `subagents.ts` ([delegate.md](delegate.md)) |
+| Messages between sessions | `peers.ts`, `peer-batches.ts`, `peer-inbox.ts` |
+| Schedules and goals | `scheduler.ts`, `goals.ts` |
+| MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
+| Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
+| Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
+| Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole) |
+| Code shared with the client | `shared/` (no server dependencies) |
+
+### `sessions.ts`
+
+It is large because it coordinates everything around a run. The main entry points:
+
+| Method | Role |
+|---|---|
+| `send` → `sendInnerBody` | Accept, queue or start a message |
+| `run` | One run from start to `run_finished`, with recoveries |
+| `onAgentEvent` | Store and publish what the agent does |
+| `ensureLive` / `ensureAcpLive` | Build the in-memory session (`Live`) |
+| `toolContext` | What the built-in tools may use |
+| `abort`, `dispose`, `shutdown` | Stop and clean up |
+
+Put new logic that can stand alone in its own module and call it from here, as `goals.ts` and `session-describer.ts` do. After every `await`, assume the session may have been closed, stopped or changed, and read it again.
+
+## Client (`client/src/`)
+
+| To change | Start at |
+|---|---|
+| REST calls and the event stream | `lib/api.ts` |
+| Connection, snapshot, reconnect | `lib/server-link.svelte.ts` |
+| App state and actions | `lib/store.svelte.ts`, `lib/store/` |
+| Lists and badges after an event | `lib/store/event-handler.ts` |
+| The open transcript | `lib/chat.svelte.ts` |
+| Slash commands | `lib/commands.ts` |
+| Screens | `components/<area>/`; shared parts in `components/ui/` |
+| Native desktop code | `src-tauri/src/` |
+
+Rules without UI state go in plain `.ts` files with their own tests. Folder roles: [client/README.md](../client/README.md#layout). Look and spacing: [design-system.md](design-system.md). Text: [i18n.md](i18n.md).
+
+## Module boundaries
+
+`server/test/module-boundaries.test.ts` checks which way modules may import each other:
+
+- No import cycles. Type-only and dynamic imports do not count.
+- Routes translate HTTP and leave the database to the modules they call. Only `app.ts` imports routes, so logic a route shares with the rest of the server goes in its own module.
+- `server/src/shared/` imports nothing outside itself, and it is the only server code the client imports.
+- The client's `lib/` does not import components. The one exception, `lib/extensions/kit.ts`, hands components to extensions.
+
+When it fails, move the shared part to a module both sides can import instead of adding an exception.
+
+## Compatibility
+
+Client and server are updated separately, so either can be the older one. Adding a field or route is fine, but the client must cope when it is missing. Raise `PROTOCOL_VERSION` (`shared/protocol.ts`) only for a change an older peer cannot handle.
+
+## Checklist for a new feature
+
+1. Can an extension do it? If not, can the core offer something general?
+2. Is the state stored, and does it survive a restart?
+3. Do other connected clients learn about it, also after a reconnect?
+4. Does it work for both normal and CLI chats, or is it clearly unavailable in one?
+5. Are paired devices and extensions allowed to call the new route? See `auth-policy.ts`.
+6. Are the tests and the affected documents updated?

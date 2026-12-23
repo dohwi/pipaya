@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { findChat, showInbox } from "../../lib/commands";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import { onDestroy, tick, untrack } from "svelte";
@@ -22,7 +23,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
-	import { activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -31,7 +32,7 @@
 	import { verticalFade } from "../../lib/edge-fade";
 	import { chooseGroup } from "../../lib/group-picker";
 	import { chooseGroupLayout } from "../../lib/layout-picker";
-	import { chooseWorkdir } from "../../lib/workdir-picker";
+	import { chooseWorkdir, worktreeOpener } from "../../lib/workdir-picker";
 	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
@@ -47,6 +48,9 @@
 	import { isTerminalId, platformName } from "../../lib/terminal";
 	import { indexFolderLabels, indexProjectLabels } from "../../lib/sidebar-labels";
 	import { setSidebarCtx, type MenuTarget, type SidebarNode } from "../../lib/sidebar-ctx";
+	import Lazy from "../ui/Lazy.svelte";
+	import { folderIconKey } from "@shared/sidebar-icons";
+	import { markOf } from "../../lib/project-icons.svelte";
 	import ServerBlock from "./sidebar/ServerBlock.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
 	/** The drawer's own close button: focus goes back to the header's menu button that opened it */
@@ -126,7 +130,7 @@
 	/** Activity of a session, from its own server's live state. */
 	const stateOfId = (n: Node, id: string): Activity => {
 		const d = app.links[n.server.id]?.data;
-		return d ? activityOf(d, id) : "idle";
+		return d ? activityOf(d, id, n.server.id) : "idle";
 	};
 	const stateOf = (n: Node, x: Session): Activity => stateOfId(n, x.id);
 
@@ -545,6 +549,7 @@
 		return {
 			renameTab: (id, title) => startRename(id, title, sid),
 			sessionSettings: (id) => app.openSessionSettings(id, sid),
+			copySettings: (id) => void app.startWithSettings(id, sid),
 			renameGroup: (g) => startGroupRename(g as Group, sid),
 			groupWith: n.current ? chooseGroup : undefined,
 			closeSession: (id) => void app.close(id, false, sid),
@@ -621,6 +626,7 @@
 					})
 				: null;
 		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
+			openWorktree: dir ? worktreeOpener(n.server.id, n.dirs.filter(d => d.path === path)) : undefined,
 			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
@@ -628,6 +634,10 @@
 			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
 			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
 			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
+			// a git project's folders show their branch, not an icon
+			setIcon: path !== null && canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
+				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
+				: undefined,
 			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
 			joinProject: path !== null ? () => pickProject(n.server.id, path) : undefined,
 			setProjectWorkdir: path !== null && manualId && manualHome !== path ? () => setManualProjectWorkdir(n.server.id, manualId, path) : undefined,
@@ -644,6 +654,12 @@
 		rowMenu?.openAt(pt, id, items);
 		return () => menuId === id && rowMenu?.close();
 	}
+	/** The project or folder whose icon is being chosen. */
+	let iconEdit = $state<{ server: string; key: string; title: string; face: { id: string; name: string; seed: string } } | null>(null);
+	const loadIconDialog = () => import("./sidebar/IconDialog.svelte");
+	const givenName = (n: Node) => (p: string) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p);
+	/** Icons are kept by the server: nothing to offer on one from before them, or while it cannot be reached. */
+	const canSetIcon = (n: Node) => n.state === "online" && !!app.links[n.server.id]?.sidebarIcons;
 	/** The project folder `path` is listed in, if any. */
 	const projectOf = (n: Node, path: string) => {
 		const b = n.blocks.find((x) => x.kind === "project" && x.dirs.some((d) => d.path === path));
@@ -707,11 +723,18 @@
 		const anyOpen = keys.some((k) => !isDirFolded(k, true));
 		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
 		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
+			openWorktree: !manual && block?.kind === "project" ? worktreeOpener(n.server.id, block.dirs) : undefined,
 			prepareChat: () => app.prepareChat(n.server.id, workdir),
 			chat: () => app.openIn(n.server.id, { workdir }),
 			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
 			toggle: () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
+			setIcon: canSetIcon(n)
+				? () => {
+						const name = projectName(n, root);
+						iconEdit = { server: n.server.id, key: root, title: name, face: manual ? { id: root, name, seed: name } : markOf(root, root, n.home, givenName(n)) };
+					}
+				: undefined,
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
 			workdirHint: manual && home && home !== "." ? pretty(n, home) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(n.server.id, dissolveProject(app.sidebar.overrides(n.server.id), root.slice("manual:".length))) : undefined,
@@ -810,12 +833,26 @@
 		<Wordmark size={16} />
 		<!-- folds the sidebar into the rail; on a phone it closes the drawer instead (it had no visible way out but the scrim) -->
 		<div class="brandactions">
+			<IconButton icon="search" label={t("대화 찾기")} title={app.prefs.bindings.findChat ? `${t("대화 찾기")} (${formatCombo(app.prefs.bindings.findChat)})` : t("대화 찾기")} onclick={() => { app.sidebar.open = false; findChat(); }} />
 			{#if viewport.narrow}
 				<IconButton icon="x" label={t("사이드바 닫기")} title={t("사이드바 닫기") + hint} class="foldbtn" onclick={closeDrawer} />
 			{:else}
 				<IconButton icon="sidebar" label={t("사이드바 접기")} title={t("사이드바 접기") + hint} class="foldbtn" onclick={foldSidebar} />
 			{/if}
 		</div>
+	</div>
+	<div class="inbox">
+		<button class="navbtn wide" onclick={showInbox} title={app.workSummary.label || t("모든 서버의 열린 대화를 작업 상태별로 봅니다")}>
+			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
+			<span class="salert">
+				{#each URGENCY as status}
+					{@const count = app.workSummary.counts[status]}
+					{#if status !== "idle" && count}
+						<span class="cbadge tint {ACTIVITY_TONE[status]}" title="{ACTIVITY_LABEL[status]} {count}" aria-label="{ACTIVITY_LABEL[status]} {count}">{count > 99 ? "99+" : count}</span>
+					{/if}
+				{/each}
+			</span>
+		</button>
 	</div>
 	<ExtensionMount slot="sidebar.top" />
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
@@ -850,6 +887,7 @@
 </aside>
 
 <RowMenu bind:this={rowMenu} bind:open={menuId} />
+{#if iconEdit}<Lazy load={loadIconDialog} {...iconEdit} onclose={() => (iconEdit = null)} />{/if}
 
 <style>
 	.side {
@@ -1094,6 +1132,13 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
+	.inbox { padding: 8px 8px 0; container-type: inline-size; }
+	@container (max-width: 232px) {
+		.inbox .navbtn { padding-right: 4px; }
+		.inbox .navbtn .salert { gap: 0; }
+	}
+	.inbox .salert { gap: 4px; }
+	.inbox .cbadge { margin-left: 0; }
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);

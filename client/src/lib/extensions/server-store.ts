@@ -6,6 +6,7 @@ import { adoptServerValue, PendingWrites, splitSettings, WriteClock, keepUnowned
 import { clone, identify, plain, within } from "./host-values";
 import { LocalizedError, t } from "../i18n";
 import type { Api } from "../api";
+import { notificationRules } from "../notification-rules";
 
 /** Same key the open server's list lives under (`ExtensionHost`), so both always read and write the one stored list. */
 export const SERVER_LIST_KEY = "pipaya.extensions.v1";
@@ -185,9 +186,10 @@ export class ServerExtensionStore {
 		const id = pkg.manifest.id;
 		const old = this.installed.find((e) => e.package.manifest.id === id);
 		if (old) {
-			const was = old.enabled;
+			const was = old.enabled, before = old.package;
 			old.package = pkg; old.enabled = false;
 			if (was && !opts?.keepState && !this.devicePaused(id)) this.choose(id, false);
+			if (was && !opts?.keepState) this.revokeRules(before);
 		} else {
 			if (this.installed.length + this.unreadable.length >= MAX_ENTRIES) throw new LocalizedError(t("확장은 최대 50개까지 설치할 수 있습니다"));
 			const remote = pkg.manifest.settingsScope !== "local" ? plain(this.remote[id]) : undefined;
@@ -205,13 +207,23 @@ export class ServerExtensionStore {
 		e.enabled = on && !this.devicePaused(id);
 		this.choose(id, on);
 		this.save();
+		if (!on) this.revokeRules(e.package);
+	}
+
+	/** The server keeps sending an extension's notifications until told to stop. Offline, that is remembered and sent later. */
+	private revokeRules(pkg: ExtensionPackage) {
+		if (!pkg.manifest.permissions.includes("system-notifications")) return;
+		const api = this.o.api();
+		// in a promise: storage that is full must not fail the switch itself
+		if (api) void Promise.resolve().then(() => notificationRules.revoke(api, pkg.manifest.id)).catch(() => {});
 	}
 
 	/** Remove the package; `keepSettings` false also deletes its settings on THIS server. */
 	async remove(id: string, opts: { keepSettings: boolean }) {
-		this.find(id);
+		const gone = this.find(id);
 		this.installed = this.installed.filter((e) => e.package.manifest.id !== id);
 		this.save();
+		this.revokeRules(gone.package);
 		this.o.changed("extensions");
 		if (Object.hasOwn(this.wanted, id)) { delete this.wanted[id]; this.o.changed("extensionStates"); }
 		if (opts.keepSettings === false) await this.deleteRemote(id);

@@ -116,6 +116,26 @@ describe("external link schemes in markdown", () => {
 		expect(good).toContain('href="https://example.com"');
 		expect(good).toContain('data-file="out/report.pdf"');
 	});
+
+	test("absolute server paths open in the app like relative ones, with their line numbers", () => {
+		const cases: [string, string, string | null][] = [
+			["/home/u/app-topic/docs/a.md", "/home/u/app-topic/docs/a.md", null],
+			["/home/u/src/a.ts#L42", "/home/u/src/a.ts", "42"],
+			["/home/u/src/a.ts:7", "/home/u/src/a.ts", "7"],
+			["file:///home/u/my%20notes.md", "/home/u/my notes.md", null],
+			["C:/work/a.md", "C:/work/a.md", null],
+		];
+		for (const [href, path, line] of cases) {
+			const host = dom.document.createElement("div");
+			host.innerHTML = renderMarkdown(`[open](${href})`);
+			const a = host.querySelector("a.wd-file");
+			expect(a?.getAttribute("data-file"), href).toBe(path);
+			expect(a?.getAttribute("data-line") ?? null, href).toBe(line);
+			expect(a?.getAttribute("href"), href).toBe("#");
+			expect(a?.hasAttribute("data-ext"), href).toBe(false);
+		}
+		expect(renderMarkdown("[x](//evil.example/a.md)")).not.toContain("data-file");
+	});
 });
 
 test("incremental DOM matches whole sanitized frames through block and link changes", async () => {

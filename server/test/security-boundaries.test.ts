@@ -225,6 +225,8 @@ describe("extension & device security boundaries", () => {
 			["GET", "/device-prefs/desk/changes"],
 			["POST", "/device-prefs/desk/changes/change/ack", { applied: [], skipped: [] }],
 			["GET", "/client-settings"],
+			["GET", "/sidebar/icons"],
+			["PUT", "/sidebar/icons", { key: "manual:x", icon: null }],
 			["GET", "/client-settings/extensions"],
 			["PUT", "/client-settings/extensionStates", { value: { "my-ext": true } }],
 			["POST", "/pairing"],
@@ -246,6 +248,7 @@ describe("extension & device security boundaries", () => {
 			["GET", "/sessions/any-id/files?path=/etc/hostname"],
 			["GET", "/sessions/any-id/workspace/file?path=README.md"],
 			["PUT", "/sessions/any-id/workspace/file", { path: "a.txt", content: "x" }],
+			["POST", "/sessions/any-id/workspace/entry", { action: "delete", path: "a.txt", workDir: "/" }],
 			["GET", "/fs/dirs"],
 			["GET", "/skills/demo/source"],
 			["PUT", "/skills/demo/source", { description: "d", manualOnly: false, body: "x" }],
@@ -273,6 +276,8 @@ describe("extension & device security boundaries", () => {
 			expect((await req("PATCH", "/sessions/any-id", { ext: "my-ext", body })).status).toBe(403);
 		}
 		expect((await req("POST", "/sessions/any-id/clear", { ext: "my-ext" })).status).toBe(403);
+		expect((await req("POST", "/sessions/any-id/copy-settings", { ext: "my-ext" })).status).toBe(403);
+		expect((await req("POST", "/sessions/any-id/queue/change", { ext: "my-ext" })).status).toBe(403);
 
 		// X-Pipaya-Extension-Rpc is accepted ONLY for POST /server-extensions/:ext/methods/:method and tags caller.extension
 		const rpcWho = await req("POST", "/server-extensions/sec-pkg/methods/whoami", { rpcExt: "companion-ext", body: {} });

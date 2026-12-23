@@ -17,7 +17,7 @@
 	 * model was not read yet (`known` false) the account-wide strengths stand in and the speed row stays away.
 	 */
 	let { value, cliName, description, caps, options, busy = false, error = "", onsave, onclose }: {
-		/** The CLI's model value; `default` is the account's own entry (its name is the account's: no alias). */
+		/** The CLI's model value. */
 		value: string;
 		cliName: string;
 		description?: string;
@@ -30,7 +30,6 @@
 		onclose: () => void;
 	} = $props();
 
-	const own = $derived(value !== "default");
 	// a draft of the saved settings, taken once (the caller remounts the sheet per model): Save sends it, closing drops it
 	const start = untrack(() => ({
 		name: options.name ?? "",
@@ -42,27 +41,23 @@
 	let tier = $state(start.tier);
 
 	function save() {
-		void onsave({ ...(own && name.trim() ? { name: name.trim() } : {}), ...(level !== "auto" ? { defaultThinkingLevel: level } : {}), ...(tier !== "auto" ? { defaultServiceTier: tier } : {}) });
+		void onsave({ ...(name.trim() ? { name: name.trim() } : {}), ...(level !== "auto" ? { defaultThinkingLevel: level } : {}), ...(tier !== "auto" ? { defaultServiceTier: tier } : {}) });
 	}
 </script>
 
-<Modal {onclose} title={own ? (options.name || cliName) : t("이 계정의 기본 모델")} width="m" layer={4} portal dismissible={!busy}>
+<Modal {onclose} title={options.name || cliName} width="m" layer={4} portal dismissible={!busy}>
 	<DialogBody gap>
 		<section class="fsec">
 			<div class="meta">
 				<span class="cli">{cliName}</span>
-				{#if own}<code class="value">{value}</code>{/if}
+				<code class="value">{value}</code>
 			</div>
 			{#if description}<p class="hint">{description}</p>{/if}
-			{#if own}
-				<label class="field-row">
-					<span class="section-label">{t("표시 이름")}</span>
-					<input class="field" bind:value={name} maxlength={80} placeholder={cliName} autocomplete="off" disabled={busy} />
-					<small class="hint">{t("모델 선택과 대화에 이 이름으로 나옵니다. 비우면 CLI의 이름을 씁니다.")}</small>
-				</label>
-			{:else}
-				<p class="hint">{t("CLI가 그때그때 고르는 모델입니다. 이름은 계정 이름을 따릅니다.")}</p>
-			{/if}
+			<label class="field-row">
+				<span class="section-label">{t("표시 이름")}</span>
+				<input class="field" bind:value={name} maxlength={80} placeholder={cliName} autocomplete="off" disabled={busy} />
+				<small class="hint">{t("모델 선택과 대화에 이 이름으로 나옵니다. 비우면 CLI의 이름을 씁니다.")}</small>
+			</label>
 		</section>
 
 		<section class="fsec">

@@ -3,6 +3,7 @@ import { DEFAULT_BINDINGS } from "../src/lib/keys";
 import {
 	isAltNavImeBypass,
 	isNavAction,
+	isStepAction,
 	isNavShortcutEvent,
 	NavChain,
 	shouldEdgeNavYield,
@@ -37,6 +38,16 @@ describe("NavChain", () => {
 		c.clear();
 		expect(c.active).toBe(false);
 	});
+});
+
+test("only tab, row and workspace steps can auto-repeat, not history or destructive actions", () => {
+	for (const id of ["prevTab", "nextTab", "prevRow", "nextRow", "prevWorkspace", "nextWorkspace"] as const) {
+		expect(isStepAction(id)).toBe(true);
+		expect(isNavAction(id)).toBe(true);
+	}
+	for (const id of ["navBack", "navForward", "lastSession", "nextAttention", "closeSession", "newChat", "voiceInput"] as const) {
+		expect(isStepAction(id)).toBe(false);
+	}
 });
 
 describe("isNavAction & startsNavChord", () => {

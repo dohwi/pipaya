@@ -12,7 +12,7 @@ import { parseFrontmatter } from "./skills.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 /** Subagents running at the same time for one session. */
-export const MAX_CONCURRENT_SUBAGENTS = 4;
+export const MAX_CONCURRENT_SUBAGENTS = 6;
 /** `delegate` calls in one run of the parent (the counter is reset when a new run starts). */
 export const MAX_DELEGATES_PER_RUN = 12;
 /** Model calls a subagent may use when its definition says nothing, and the most a definition may ask for. */
@@ -70,10 +70,10 @@ export async function runDelegateWithinDeadline(
 		parentSignal?.removeEventListener("abort", cancel);
 	}
 }
-/** Tools a subagent never gets, whatever its definition lists: it must not delegate again (depth 1), ask the user, reach other sessions, schedule prompts, mutate session goals/workdir, reconfigure MCP servers, or generate images. */
+/** Tools a subagent never gets, whatever its definition lists: it must not delegate again (depth 1), ask the user, reach other sessions, schedule prompts, mutate session goals/workdir, reconfigure MCP servers or server settings, or generate images. */
 const FORBIDDEN = (n: string) =>
 	n === "delegate" || n === "ask_user" || n === "peer" || n.startsWith("peer_") || n === "schedule"
-	|| n === "goal" || n === "mcp" || n === "workdir" || n === "generate_image";
+	|| n === "goal" || n === "server_settings" || n === "mcp" || n === "workdir" || n === "generate_image";
 export const DEFAULT_SUBAGENT_TOOLS = ["read", "grep", "glob", "ls"];
 
 export interface SubagentDef {

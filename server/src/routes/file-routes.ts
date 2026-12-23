@@ -1,15 +1,13 @@
 import type { FastifyInstance } from "fastify";
-import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, dirname, extname } from "node:path";
+import { readFile, stat } from "node:fs/promises";
 import Type from "typebox";
 import { badRequest, HttpError, notFound } from "../errors.ts";
 import { previewImage } from "../image-resize.ts";
-import { HINT_OPEN } from "../peers.ts";
 import { errors } from "../schemas.ts";
 import { safePath } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
+import { MAX_FILE_BYTES, mimeOf } from "../uploads.ts";
 
 /** Files larger than this are streamed directly from disk instead of buffered whole into RAM. */
 const STREAM_MIN_BYTES = 256 * 1024;
@@ -33,13 +31,6 @@ export function parseByteRange(header: string | undefined, size: number): { star
 	return { start, end };
 }
 
-/** Where files the user attaches land, relative to the session's working directory. */
-export const UPLOAD_DIR = ".pipaya/uploads";
-export const MAX_FILE_BYTES = 50 * 1024 * 1024;
-export const MAX_FILES = 8;
-/** One message may carry this many bytes of files in total. */
-export const MAX_FILES_TOTAL = 100 * 1024 * 1024;
-
 /** Images larger than this are downscaled when requested with `?max=` for fast inline preview. */
 const PREVIEW_MIN_BYTES = 100 * 1024;
 const PREVIEW_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/bmp"]);
@@ -48,111 +39,6 @@ const PREVIEW_CACHE_MAX_BYTES = 24 * 1024 * 1024;
 const PREVIEW_CACHE_MAX_RAW_FALLBACK_BYTES = 4 * 1024 * 1024;
 // Always revalidate with ETag (`If-None-Match` -> 304) so overwriting a file at the same path never serves a stale preview.
 const FILE_CACHE_CONTROL = "private, no-cache";
-
-const MIME: Record<string, string> = {
-	png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp", avif: "image/avif",
-	svg: "image/svg+xml", pdf: "application/pdf", json: "application/json", csv: "text/csv", md: "text/markdown", markdown: "text/markdown",
-	txt: "text/plain", log: "text/plain", html: "text/plain", htm: "text/plain", css: "text/css", js: "text/plain", ts: "text/plain",
-	xml: "text/plain", yaml: "text/plain", yml: "text/plain", zip: "application/zip",
-	tsv: "text/tab-separated-values", mp3: "audio/mpeg", wav: "audio/wav", ogg: "audio/ogg", oga: "audio/ogg", m4a: "audio/mp4", aac: "audio/aac",
-	flac: "audio/flac", opus: "audio/ogg", mp4: "video/mp4", m4v: "video/mp4", webm: "video/webm", ogv: "video/ogg", mov: "video/quicktime",
-};
-export const mimeOf = (file: string) => MIME[extname(file).slice(1).toLowerCase()] ?? "application/octet-stream";
-
-/** A name that is safe as one path segment: no separators and no spaces (so a `@path` mention stays one token). */
-export function safeName(raw: string): string {
-	const base = basename(raw.replace(/\\/g, "/")).replace(/[^\p{L}\p{N}._-]/gu, "_").replace(/^\.+/, "_");
-	return (base || "file").slice(-120);
-}
-
-export interface SavedFile { path: string; name: string; size: number; mimeType: string }
-
-/** Write the files a user attached into the session's working directory and say where they went. */
-export async function saveUploads(cwd: string, files: { name: string; data: string }[]): Promise<SavedFile[]> {
-	const decoded = files.map((f) => ({ name: safeName(f.name), bytes: Buffer.from(f.data, "base64") }));
-	let total = 0;
-	for (const f of decoded) {
-		if (f.bytes.length > MAX_FILE_BYTES) throw new HttpError(413, "too_large", `${f.name} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB`);
-		total += f.bytes.length;
-	}
-	if (total > MAX_FILES_TOTAL) throw new HttpError(413, "too_large", `files in one message may total ${MAX_FILES_TOTAL / 1024 / 1024} MB`);
-	const out: SavedFile[] = [];
-	for (const f of decoded) {
-		const path = `${UPLOAD_DIR}/${randomUUID().slice(0, 6)}-${f.name}`;
-		let abs: string;
-		try { abs = safePath(cwd, path); } catch (e) { throw badRequest((e as Error).message); }
-		await mkdir(dirname(abs), { recursive: true });
-		await writeFile(abs, f.bytes);
-		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path) });
-	}
-	return out;
-}
-
-export const FILES_OPEN = "<pipaya-files>";
-/**
- * The text block that tells the model where attachments went. The client reads the JSON back to draw file cards. Each
- * file is listed with its `#fileN` token (attachment order, 1-based): the message text names files that way.
- */
-export function filesNote(saved: SavedFile[]): string {
-	const list = saved.map((f, i) => `- #file${i + 1}: ${f.path} (${f.mimeType}, ${f.size} bytes)`).join("\n");
-	return `${FILES_OPEN}${JSON.stringify(saved)}</pipaya-files>\nThe user attached these files (saved in the working directory; #fileN in the message refers to them):\n${list}`;
-}
-
-const INLINE_IMAGE_EXT = new Map<string, string>([
-	["image/png", "png"],
-	["image/jpeg", "jpg"],
-	["image/gif", "gif"],
-	["image/webp", "webp"],
-	["image/bmp", "bmp"],
-	["image/avif", "avif"],
-]);
-
-const canonicalInlineMime = (raw: unknown): string => {
-	const norm = typeof raw === "string" ? raw.trim().toLowerCase() : "";
-	return INLINE_IMAGE_EXT.has(norm) ? norm : "application/octet-stream";
-};
-
-export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string; /** 1-based position among the message's images (`#imageN`) */ n?: number }
-
-/**
- * Persist user inline images under `.pipaya/uploads/` so the agent has on-disk paths (e.g. for sharing with
- * another session via `peer(action=send/create)`). Failures on individual items are skipped so inline delivery
- * to the model is never broken by malformed payloads, oversized images, or an unwritable cwd.
- */
-export async function saveInlineImages(
-	cwd: string,
-	images: { data: string; mimeType: string }[],
-): Promise<SavedInlineImage[]> {
-	if (!cwd || !images.length) return [];
-	const out: SavedInlineImage[] = [];
-	let total = 0;
-	for (let i = 0; i < images.length; i++) {
-		try {
-			const img = images[i];
-			if (!img || typeof img.data !== "string") continue;
-			const bytes = Buffer.from(img.data, "base64");
-			if (bytes.length === 0 || bytes.length > MAX_FILE_BYTES || total + bytes.length > MAX_FILES_TOTAL) continue;
-			const mimeType = canonicalInlineMime(img.mimeType);
-			const ext = INLINE_IMAGE_EXT.get(mimeType) ?? "img";
-			const relPath = `${UPLOAD_DIR}/${randomUUID().slice(0, 6)}-image-${i + 1}.${ext}`;
-			const absPath = safePath(cwd, relPath);
-			await mkdir(dirname(absPath), { recursive: true });
-			await writeFile(absPath, bytes);
-			total += bytes.length;
-			out.push({ path: relPath, absPath, size: bytes.length, mimeType, n: i + 1 });
-		} catch {
-			// Skip malformed, oversized, or unwritable items without breaking inline image delivery.
-		}
-	}
-	return out;
-}
-
-/** Hidden `<pipaya-hint>` block exposing saved inline image absolute paths to the model. */
-export function inlineImagesHint(saved: SavedInlineImage[]): string {
-	if (!saved.length) return "";
-	const list = saved.map((img) => `- ${img.n ? `#image${img.n}: ` : ""}${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes)`).join("\n");
-	return `${HINT_OPEN}The user's inline images were also saved on disk (#imageN in the message is the Nth attached image; pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
-}
 
 export const FileQuery = Type.Object({
 	location: Type.Optional(Type.Literal("1")),

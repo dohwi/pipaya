@@ -1,7 +1,7 @@
 /**
- * Long-press state machine for the composer's running-state send button on touch devices.
+ * Long-press state machine for the composer's send button: idle it opens the schedule sheet, mid-run the send chooser.
  *
- * Tap fires `onPrimary`. Holding for `STEER_HOLD_MS` either opens the steer/queue chooser (`holdToQueue = false`)
+ * Tap fires `onPrimary`. Holding for `STEER_HOLD_MS` either opens the chooser or sheet (`holdToQueue = false`)
  * or queues directly (`holdToQueue = true`), and suppresses the trailing click event on lift.
  */
 export const STEER_HOLD_MS = 380;
@@ -10,15 +10,15 @@ export function parseHoldToQueue(raw: unknown): boolean {
 	return raw === true;
 }
 
-/** Only primary-button touch or pen presses may start the long-press hold (blocks mouse clicks / right-clicks on hybrid devices). */
-export function isTouchHoldPointer(e: { pointerType?: string; button?: number }): boolean {
-	return (e.pointerType === "touch" || e.pointerType === "pen") && e.button === 0;
+/** Only a primary-button press (finger, pen or left mouse button) may start the long-press hold; a right-click never does. */
+export function isHoldPointer(e: { button?: number }): boolean {
+	return e.button === 0;
 }
 
 export interface SendHoldOptions {
-	/** Whether a long-press is currently permitted (coarse pointer, running, has input, online, not sending). */
+	/** Whether a long-press is currently permitted (something to open, online, not sending). */
 	canHold: () => boolean;
-	/** True = long-press queues directly; false = long-press opens the steer/queue menu. */
+	/** True = long-press queues directly; false = long-press opens the menu or sheet. */
 	holdToQueue: () => boolean;
 	onOpenMenu: () => void;
 	onDirectQueue: () => void;

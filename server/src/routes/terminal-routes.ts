@@ -3,9 +3,6 @@ import { IdParams, Ok, errors } from "../schemas.ts";
 import { CreateTerminalBody, PatchTerminalBody, TerminalList, TerminalSchema, TerminalSupport, type TerminalManager } from "../terminals.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
-/** Path of a terminal's I/O socket; the auth hook lets browsers pass the token as ?token= here. */
-export const TERMINAL_SOCKET = /^\/terminals\/[^/]+\/ws$/;
-
 /**
  * REST for terminals, plus one WebSocket per attached view:
  *
@@ -66,7 +63,7 @@ export function registerTerminalRoutes(server: FastifyInstance, terminals: Termi
 			socket.close(4404, "terminal not found");
 			return;
 		}
-		socket.send(JSON.stringify({ type: "hello", terminal: attached.info }));
+		socket.send(JSON.stringify({ type: "hello", terminal: attached.info, replay: attached.replay && attached.scrollback.length > 0 }));
 		if (attached.scrollback.length) sendBinary(attached.scrollback);
 
 		socket.on("message", (raw: Buffer, isBinary: boolean) => {

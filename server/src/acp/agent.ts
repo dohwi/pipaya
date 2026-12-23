@@ -191,6 +191,13 @@ export class AcpAgent {
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
+	/** Owner preference belongs to a single RPC connection, never to the long-lived chat. */
+	private approval: "ask" | "deny" | "once" = "ask";
+	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval : "ask"; }
+	setCliApproval(value: "ask" | "deny" | "once") {
+		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
+		this.approval = value;
+	}
 	private modeOption?: string;
 	/** The CLI's own permission mode, and its separate plan switch (Codex `collaboration_mode`) when it has one. */
 	private permissionMode: string | null = null;
@@ -227,6 +234,8 @@ export class AcpAgent {
 	/** Context for a new account, sent with its first non-expired prompt but not stored in the transcript. */
 	handoffOnNextPrompt?: (message: AgentMessage) => string;
 	restoreOnNextPrompt?: { permission: string | null; current: string | null };
+	/** After a permanent move: only a user mode selection or a successful safe resume clears the fence. */
+	homeModeChecked?: () => void;
 	private async restoreModes() {
 		const required = this.restoreOnNextPrompt;
 		if (!required) return;
@@ -400,11 +409,18 @@ export class AcpAgent {
 		return { modes, currentMode: shown };
 	}
 	private changingMode?: Promise<void>;
+	get preparing() { return !!this.connecting || !!this.choosing || !!this.changingMode; }
 	async setMode(modeId: string): Promise<void> {
 		// Don't issue a setup request behind a prompt that could be waiting for user input.
 		if (this.state.isStreaming || this.changingMode) throw conflict("wait for the current CLI operation to finish before changing mode");
 		this.changingMode = this.applyMode(modeId);
-		try { await this.changingMode; } finally { this.changingMode = undefined; }
+		try {
+			await this.changingMode;
+			if (this.homeModeChecked) {
+				this.homeModeChecked();
+				this.homeModeChecked = this.restoreOnNextPrompt = undefined;
+			}
+		} finally { this.changingMode = undefined; }
 	}
 	private async applyMode(modeId: string): Promise<void> {
 		const rpc = this.rpc;
@@ -732,6 +748,7 @@ export class AcpAgent {
 		return fresh;
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
+		this.approval = "ask";
 		// A failed/cancelled connection can have a subprocess still winding down.
 		if (this.rpc) await this.rpc.close();
 		await this.opts.beforeStart?.();
@@ -958,6 +975,11 @@ export class AcpAgent {
 			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
 			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
 			await this.restoreModes(); this.controller!.signal.throwIfAborted();
+			if (this.homeModeChecked) {
+				if (isElevatedMode(this.permissionMode ?? "") || isElevatedMode(this.acpState?.currentMode ?? "")) throw new Error("review the elevated CLI mode after changing the working folder");
+				this.homeModeChecked();
+				this.homeModeChecked = undefined;
+			}
 			if (notice) {
 				if (skipQuestionNotice(message)) return;
 				start();

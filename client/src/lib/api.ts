@@ -1,4 +1,5 @@
 import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
+import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
 import type { DelegateRun } from "./graph";
 import type { CatalogInfo, CompactionSettings, CompactionSettingsInfo, DefaultModelSelection, FallbackModelSettings, FallbackModelSettingsInfo, ImageModelSettings, ImageModelSettingsInfo, RetentionInfo, RetentionSettings, Goal, GoalInput, GoalPatch, Schedule, ScheduleInput, SchedulePatch, SystemModelSettings, SystemModelSettingsInfo, SystemPromptInfo,
@@ -97,8 +98,8 @@ export function isExtensionForbiddenClientPath(method: string, rawPath: string):
 		path.startsWith("/mcp/") ||
 		(path === "/guard" && m !== "GET") ||
 		(path.startsWith("/acp/") && !((path === "/acp/profiles" || path === "/acp/usage") && m === "GET")) ||
-		/^\/sessions\/[^/]+\/clear$/.test(path) ||
-		/^\/sessions\/[^/]+\/acp\/mode$/.test(path) ||
+		/^\/sessions\/[^/]+\/(?:clear|copy-settings|queue\/change)$/.test(path) ||
+		/^\/sessions\/[^/]+\/acp\/(?:mode|approval)$/.test(path) ||
 		/^\/sessions\/[^/]+\/questions\//.test(path) ||
 		/^\/sessions\/[^/]+\/files$/.test(path) ||
 		/^\/sessions\/[^/]+\/workspace\//.test(path) ||
@@ -267,6 +268,7 @@ export function sendTimeoutMs(
 }
 
 export interface SendOptions {
+	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
 	clientRequestId?: string;
 	/** Cancels the in-flight send/upload (rejects with `AbortError`). */
@@ -366,6 +368,9 @@ export type CheckedFileResult =
 	| { status: "not_modified"; etag: string | null }
 	| { status: "ok"; blob: Blob; etag: string | null; localPath?: string };
 
+export interface TrashEntry { id: string; path: string; dir: boolean; time: number }
+export interface EntryInfo { version: string; dir: boolean; size: number; modified: number }
+
 export class Api {
 	constructor(
 		private conn: Connection,
@@ -446,7 +451,14 @@ export class Api {
 			body: body !== undefined ? JSON.stringify(body) : undefined,
 		});
 		if (res.status === 204) return undefined as T;
-		const text = await res.text();
+		let text: string;
+		try {
+			text = await res.text();
+		} catch (e) {
+			// The connection dropped or timed out after the headers: the same failure as one before them.
+			if ((e as Error).name === "AbortError") throw e;
+			throw new ApiError(0, "network", t("서버에 연결할 수 없습니다"));
+		}
 		let json: unknown;
 		try {
 			json = text ? JSON.parse(text) : undefined;
@@ -736,9 +748,9 @@ export class Api {
 
 	/* ---------- device preferences an agent may change (theme, shortcuts, ...) ---------- */
 	reportDevicePrefs = (deviceId: string, report: import("./device-prefs").DevicePrefsReport) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("PUT", `/device-prefs/${encodeURIComponent(deviceId)}`, report, AbortSignal.timeout(5000));
 	pendingDevicePrefs = (deviceId: string) =>
-		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
+		this.req<{ pending: (import("@shared/device-prefs").DevicePrefChange & { id: string; quiet?: boolean })[] }>("GET", `/device-prefs/${encodeURIComponent(deviceId)}/changes`, undefined, AbortSignal.timeout(5000));
 	ackDevicePrefs = (deviceId: string, id: string, result: { applied: string[]; skipped: { key: string; reason: string }[] }) =>
 		this.req<{ ok: boolean }>("POST", `/device-prefs/${encodeURIComponent(deviceId)}/changes/${encodeURIComponent(id)}/ack`, result, AbortSignal.timeout(5000));
 
@@ -758,12 +770,12 @@ export class Api {
 		at: number,
 		origin: string,
 		signal?: AbortSignal,
-		extra?: { mergeProjectNames?: boolean; createOnly?: boolean },
+		extra?: { mergeProjectNames?: boolean },
 	) =>
 		this.req<{ value: unknown; updatedAt: number; applied: boolean }>(
 			"PUT",
 			`/client-settings/${encodeURIComponent(key)}`,
-			{ value, at, origin, ...extra },
+			extra?.mergeProjectNames ? { value, at, origin, mergeProjectNames: true } : { value, at, origin },
 			signal,
 		);
 
@@ -865,7 +877,8 @@ export class Api {
 	deleteGoal = (sessionId: string) => this.req<{ ok: boolean }>("DELETE", `/sessions/${encodeURIComponent(sessionId)}/goal`);
 	retention = () => this.req<RetentionInfo>("GET", "/retention");
 	setRetention = (settings: RetentionSettings) => this.req<RetentionInfo>("PUT", "/retention", settings);
-	runRetention = () => this.req<{ deleted: number }>("POST", "/retention/run", undefined, undefined, 60_000);
+	retentionPreview = () => this.req<import("./types").RetentionPreview>("GET", "/retention/preview");
+	runRetention = ({ settings, items }: import("./types").RetentionPreview) => this.req<{ deleted: number }>("POST", "/retention/run-reviewed", { settings, ids: items.map(i => i.id) }, undefined, 60_000);
 	imageModelSettings = () => this.req<ImageModelSettingsInfo>("GET", "/image-model");
 	setImageModelSettings = (settings: ImageModelSettings) => this.req<ImageModelSettingsInfo>("PUT", "/image-model", settings);
 	systemModelSettings = () => this.req<SystemModelSettingsInfo>("GET", "/system-model");
@@ -899,6 +912,7 @@ export class Api {
 	}
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
 	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
+	copySettings = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/copy-settings`);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
 	sessionContext = (id: string, signal?: AbortSignal, opts?: { breakdown?: boolean }) =>
@@ -946,6 +960,7 @@ export class Api {
 	/** Plan limits of the subscriptions signed in through the pi SDK (`agent` is the provider id). A server from before it answers 404. */
 	providerUsage = (refresh = false) => this.req<{ quotas: AccountLimits[] }>("GET", refresh ? "/providers/usage?refresh=1" : "/providers/usage", undefined, undefined, 30_000).then(result => result.quotas);
 	acpProfiles = (signal?: AbortSignal) => this.req<AcpProfilesInfo>("GET", "/acp/profiles", undefined, signal);
+	cliApproval = (id: string, policy?: "ask" | "deny" | "once") => this.req<{ policy: "ask" | "deny" | "once" }>(policy ? "PUT" : "GET", `/sessions/${encodeURIComponent(id)}/acp/approval`, policy ? { policy } : undefined);
 	setAcpMode = (id: string, modeId: string) => this.req<{ ok: true }>("POST", `/sessions/${encodeURIComponent(id)}/acp/mode`, { modeId });
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
@@ -1002,6 +1017,8 @@ export class Api {
 		this.req<RewindResult>("POST", `/sessions/${encodeURIComponent(id)}/rewind`, body);
 	usage = (id: string) => this.req<Usage>("GET", `/sessions/${id}/usage`);
 
+	searchTranscript = (id: string, query: string, role: "user" | "assistant" | "toolResult" | undefined, before: number | undefined, signal: AbortSignal) =>
+		this.req<{ hits: { seq: number; role: "user" | "assistant" | "toolResult"; snippet: string }[]; before: number | null }>("POST", `/sessions/${encodeURIComponent(id)}/search`, { query, role, before }, signal);
 	messages = (id: string, after?: number) =>
 		this.req<{ messages: StoredMessage[] }>(
 			"GET",
@@ -1037,6 +1054,7 @@ export class Api {
 			...(images?.length ? { images } : {}),
 			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media, mediaTarget: f.mediaTarget } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
+			...(opts?.interactive ? { interactive: true } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);
 		if (opts?.onProgress && typeof XMLHttpRequest !== "undefined") {
@@ -1054,6 +1072,9 @@ export class Api {
 	};
 	/** Upload an image (base64) to use as a model icon; returns the value for a model's `icon`. */
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });
+	/** Icons chosen for sidebar projects and folders; a server from before them answers 404. */
+	sidebarIcons = () => this.req<{ icons: SidebarIconMap }>("GET", "/sidebar/icons");
+	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */
@@ -1104,6 +1125,8 @@ export class Api {
 		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag"), ...(localPath ? { localPath } : {}) };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
+	changeQueued = (id: string, mode: "steer" | "follow_up", text: string, patch: { replacement: string } | { swap: string } | { target: "steer" | "follow_up" }) =>
+		this.req<{ changed: boolean }>("POST", `/sessions/${id}/queue/change`, { mode, text, ...patch });
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
@@ -1123,6 +1146,9 @@ export class Api {
 	/* ---------- session groups ---------- */
 	groups = () => this.req<{ groups: Group[] }>("GET", "/groups").then((r) => r.groups);
 	createGroup = (input: { name?: string; layout: Group["layout"]; autoName?: boolean }) => this.req<Group>("POST", "/groups", input);
+	/** Never fall back to patchGroup/createGroup: older servers cannot guarantee conditional restoration. */
+	restoreGroupPane = (id: string, sessionId: string, closedAt: number) =>
+		this.req<Group>("POST", `/groups/${encodeURIComponent(id)}/restore`, { sessionId, closedAt }, undefined, 2500);
 	patchGroup = (id: string, patch: { name?: string; layout?: Group["layout"] }) =>
 		this.req<Group>("PATCH", `/groups/${id}`, patch);
 	deleteGroup = (id: string) => this.req<{ ok: boolean }>("DELETE", `/groups/${id}`);
@@ -1140,8 +1166,8 @@ export class Api {
 	questions = (sessionId?: string) =>
 		this.req<{ questions: Question[] }>("GET", sessionId ? `/questions?sessionId=${encodeURIComponent(sessionId)}` : "/questions").then((r) => r.questions).catch(() => [] as Question[]);
 	/** null (alone or in the list): the user leaves that question to the agent. */
-	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[]) =>
-		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer } : { answer });
+	answer = (sessionId: string, toolCallId: string, answer: string | null | (string | null)[], requestedAt?: number) =>
+		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer, requestedAt } : { answer, requestedAt });
 
 	/** Ephemeral `/btw` side question: streams text deltas over SSE without mutating session history. */
 	async btw(id: string, question: string, handlers: BtwStreamHandlers, signal?: AbortSignal): Promise<void> {
@@ -1196,7 +1222,9 @@ export class Api {
 		const qs = params.toString();
 		return this.req<{
 			workDir: string;
+			entryActions?: boolean;
 			dir: string;
+			dirExists?: boolean;
 			isRepo: boolean;
 			branch: string | null;
 			head?: string | null;
@@ -1217,11 +1245,24 @@ export class Api {
 		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
 	}
 
-	workspaceSaveFile(sessionId: string, path: string, content: string, signal?: AbortSignal) {
-		return this.req<{ path: string; size: number; lineCount: number }>(
+	workspaceStat(sessionId: string, workDir: string, path: string) {
+		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path });
+	}
+
+	workspaceTrash(sessionId: string, workDir: string) {
+		return this.req<{ entries: TrashEntry[] }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "trash", path: "" });
+	}
+
+	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string } = {}) {
+		return this.req<{ item?: TrashEntry }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action, path, ...opts });
+	}
+
+	/** `version` (from the read): the server refuses the save when the file on disk is no longer that one. */
+	workspaceSaveFile(sessionId: string, path: string, content: string, version?: string, signal?: AbortSignal) {
+		return this.req<{ path: string; size: number; lineCount: number; version?: string }>(
 			"PUT",
 			`/sessions/${encodeURIComponent(sessionId)}/workspace/file`,
-			{ path, content },
+			{ path, content, ...(version ? { version } : {}) },
 			signal,
 		);
 	}

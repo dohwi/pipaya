@@ -1,20 +1,28 @@
 # Server settings and HTTP API
 
-Use this reference when the user asks you to inspect or change pipaya server settings that do not live in plain files (`AGENTS.md`, `skills/`, `subagents/`, `templates/`) or have a dedicated built-in tool (`mcp`, `schedule`, `goal`, `sidebar`, `app_settings`). Settings kept on each device (theme, shortcuts, language, zoom, terminal, ...) are in `app-settings.md`.
+## Preferred: `server_settings` (no credentials)
 
-## Calling the local server safely
+Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). For direct navigation see the link list in `SKILL.md`.
 
-- **Address**: commands the agent runs get `PIPAYA_URL` (the server's own loopback address, e.g. `http://127.0.0.1:8787`; the desktop app picks its own port) and `PIPAYA_TOKEN_FILE` (path of the token file; unset when the server's token came from the `PIPAYA_TOKEN` environment variable, then ask the user for a paired-device token instead). Fall back to `http://127.0.0.1:8787` and `~/.pipaya/token` only when they are missing (an older server).
-- **Never print or log the token.** Load it inside the same shell command:
+| Section | `values` for `set` |
+|---|---|
+| `cli` | `{profile, value, hidden}` for **one** exact account and CLI model. See `agent-cli.md`. |
+| `defaults` | `{model: {provider, model, thinkingLevel?, serviceTier?}}` for new chats; `{model:null}` resets. |
+| `endpoint` | `{provider, profile?, model, thinkingLevel?, serviceTier?}` for one connection. CLI needs `profile`. `model:null` resets it. |
+| `system` | Any of `model`, `tasks` (individual flags), `refreshEvery`. Changing the helper may start background title generation. |
+| `fallback`, `image` | `{model: {provider, model}}` or `{model:null}` to turn off. Fallback also accepts `thinkingLevel` inside the model. |
+| `roles` | `{role, model: {provider, model}}` or `{role, model:null}` for one named slot, not a subagent file. |
+| `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`. Not CLI compaction. |
+| `workdir` | `{path: absolute existing directory}` for new chats, `null` for startup default. Not `workdir` → `move` for this session. |
+| `tools` | Read only. Use `[Agent tools](pipaya://settings/tools)` for permissions. |
 
-```sh
-TOKEN="$(< "${PIPAYA_TOKEN_FILE:-$HOME/.pipaya/token}")"; URL="${PIPAYA_URL:-http://127.0.0.1:8787}"
-curl -sS -H "Authorization: Bearer $TOKEN" "$URL/configuration"
-```
+If a saved helper or compaction model has disappeared, even an unrelated patch can fail validation. Report the stale selection; do not clear or replace it without permission. Model choices replace the whole selection: keep compatible fields when changing only one. `system` and `compaction` take `{provider, model, thinkingLevel?}` or `null` (off / session model). Use `peer` → `list_models` for available chat IDs, not as a list of hidden CLI models. Do not guess account IDs or change other settings to make a request pass.
 
-For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always read the current value with `GET` first so you preserve existing fields when a `PUT` replaces an object.
+## HTTP reference for authorized integrations
 
-- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, mutating agent CLI routes (`/acp/*`, see `agent-cli.md`), and `/server/update`.
+These routes describe server behavior, not extra privileges. Use only an already authorized, policy-permitted integration. If unavailable, use the relevant Settings link; never search for tokens, retry against another server, bypass a disabled tool or edit the database. For a replacement `PUT`, read first and preserve unrelated fields.
+
+- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, provider configuration writes, guard changes, mutating agent CLI routes (`/acp/*`, see `agent-cli.md`), and `/server/update`.
 - **Secrets hygiene**: never put real API keys or tokens in tool call arguments or chat messages (they are recorded in the transcript). When adding a provider or voice key, configure non-secret fields or guide the user to enter the key in Settings.
 
 ## Core configuration and models
@@ -28,7 +36,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 | `PUT` | `/configuration/endpoint-default` | `{ provider, profile?, model: string \| null, thinkingLevel?, serviceTier? }` — the model a connection (or agent CLI account: `profile` required for `acp-*` providers, refused for others) starts on when picked; `model: null` resets |
 | `PUT` | `/configuration/workdir` | `{ path: string \| null }` — default working directory for new sessions: an existing absolute directory (1–4096 chars), `null` resets to `PIPAYA_WORKSPACE` |
 | `GET` / `PUT` | `/configuration/system-prompt` | `{ prompt: string \| null }` (≤ 100000 chars) — base system prompt for new sessions; `null` or `""` restores the built-in one. `GET` returns `{ saved, effective, fallback }` |
-| `PUT` | `/configuration/tools` | `{ disabled: string[] }` — the whole list of tools off by default: `glob`, `ask_user`, `peer`, `delegate`, `schedule`, `goal`, `mcp`, `sidebar`, `app_settings`, plus switchable tools like `generate_image`. Locked tools (`read`, `write`, `edit`, `ls`, `grep`, `bash`, `workdir`) and unknown names return `400`. Read `GET /configuration` → `tools` first and send the full list |
+| `PUT` | `/configuration/tools` | `{ disabled: string[] }` — the whole list of tools off by default: `glob`, `ask_user`, `peer`, `delegate`, `schedule`, `goal`, `mcp`, `sidebar`, `app_settings`, `server_settings`, plus switchable tools like `generate_image`. Locked tools (`read`, `write`, `edit`, `ls`, `grep`, `bash`, `workdir`) and unknown names return `400`. Read `GET /configuration` → `tools` first and send the full list |
 | `PATCH` | `/sessions/:id` | `{ toolOverrides: { ask_user: false, peer: true, delegate: null } }` — pin switchable tools off/on for just this chat, or use `null` to follow the server again. `{ toolOverrides: {} }` resets all tools. In the app right-click a tab or chat → Session settings. `/clear` keeps these choices. With `ask_user` explicitly off, skip clarifications and request required consent in chat only in interactive user runs, subject to stricter rules. Turning off `ask_user` also automatically approves individual CLI requests once, or denies them if no plain one-time option exists. |
 | `PUT` | `/configuration/delegate` | `{ roles?: "defined" \| "any", policy: "defined" \| "allowlist" \| "any", models: string[] (≤ 50, each 3–200 chars), maxConcurrent: 1–8, maxCalls: 1–50, maxTurns: 1–50 }` (integers) |
 | `GET` / `PUT` | `/system-model` | `{ model: { provider, model, thinkingLevel? } \| null, tasks?: { sessionTitle?, sessionPurpose?, sessionName?, groupName?, followUpSuggestions? }, refreshEvery?: 0–100, prompts? }` — helper model for session titles, purpose, `@name`, group names and follow-up suggestions; `refreshEvery` re-checks title/purpose every N user messages (`0` = off). Omitted task flags and `prompts` keep their values |
@@ -69,6 +77,7 @@ For writes, pass `-X PUT -H "Content-Type: application/json" -d '{...}'`. Always
 | `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall from `<dataDir>/extensions` and reload |
 | `GET` / `PUT` | `/extensions/:id/settings` | Shared settings of one extension (client or server). `PUT` takes `{ settings: {...}, at?, origin?, keys? }`; `GET /extensions/settings` lists all |
 | `GET` / `PUT` | `/client-settings/:key` | App settings shared by every device of this server; `PUT` takes `{ value, at?, origin? }` and replaces the whole value (read it first). Keys: `favModels` (`"<provider>\u0000<model>"` strings), `favDirs` (absolute paths), `favSkills` (`/` menu keys), `notificationPolicy` (`{ escalateMinutes: 0\|1\|2\|3\|5\|10\|15\|30\|60, quietPeers: boolean }`: minutes before an unread PC notification is also pushed to the phone; `quietPeers` silences agent-to-agent runs), `sidebar` (prefer the `sidebar` tool), `extensions` / `extensionStates` (client extensions; prefer the Extensions screen). Every open app follows a change at once |
+| `GET` / `PUT` | `/sidebar/icons` | Chosen icons of sidebar projects and folders, kept apart from `sidebar`. `PUT` takes `{ key, icon }`: `key` is a folder path, repository root or `manual:<project id>`; `icon` is `{ image: "img:<id>" }`, `{ text?, color? }` or `null` for the automatic one. Prefer the `sidebar` tool |
 
 ## Agent CLI accounts, notifications, groups, languages
 

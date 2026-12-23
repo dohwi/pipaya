@@ -2,6 +2,7 @@
 import { groupHandle, groupTag, isLocalGroupTag } from "@shared/peer-handles";
 import { t } from "./i18n";
 import { workDir } from "./nav";
+import { sessionTitle } from "./session-title";
 import { panesOf } from "./layout";
 import type { Group, Session } from "./types";
 import { matchRank, NO_MATCH, rankBy } from "./text-match";
@@ -164,7 +165,7 @@ export function peerLabel(s: Pick<Session, "name" | "purpose"> | undefined, extr
 export function parentLabel(s: Pick<Session, "parentId"> | undefined, byId: (id: string) => Pick<Session, "name" | "title"> | undefined): { text: string; title: string } | undefined {
 	const p = s?.parentId ? byId(s.parentId) : undefined;
 	if (!p) return undefined;
-	const who = p.name ? `@${p.name}` : p.title;
+	const who = p.name ? `@${p.name}` : sessionTitle(p.title);
 	return { text: who, title: t("{who}가 만든 대화", { who }) };
 }
 
@@ -184,7 +185,7 @@ export function peerMentions(sessions: readonly Session[], groups: readonly Grou
 	for (const s of live) {
 		if (s.id === self) continue;
 		const dir = workDir(s).split(/[\\/]/).slice(-2).join("/");
-		items.push({ insert: `@${s.name}`, desc: [s.purpose || s.title, dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
+		items.push({ insert: `@${s.name}`, desc: [s.purpose || sessionTitle(s.title), dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
 	}
 	return items;
 }

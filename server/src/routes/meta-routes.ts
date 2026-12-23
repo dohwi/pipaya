@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import type { Configuration } from "../configuration.ts";
 import type { DeviceTokens } from "../device-tokens.ts";
+import { HttpError } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { ExtensionHost } from "../extensions/host.ts";
 import type { HttpAuthContext } from "../http-hooks.ts";
@@ -51,8 +52,12 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 	// A browser cannot send the Authorization header on EventSource/WebSocket: it asks for a one-time ticket here and
 	// puts that in the URL instead of the token.
 	app.post("/stream-tickets", {
-		schema: { response: { 200: Type.Object({ ticket: Type.String(), expiresAt: Type.Integer() }), ...S.errors(401) } },
-		handler: async (req) => streamTickets.issue({ device: auth.deviceOf.get(req.raw) ?? null }),
+		schema: { response: { 200: Type.Object({ ticket: Type.String(), expiresAt: Type.Integer() }), ...S.errors(401, 403) } },
+		handler: async (req) => {
+			// Stream tickets identify a browser or paired device, never an automated caller.
+			if (req.headers["x-pipaya-automated"] || auth.extensionCallerOf.has(req.raw)) throw new HttpError(403, "forbidden", "interactive client required");
+			return streamTickets.issue({ device: auth.deviceOf.get(req.raw) ?? null });
+		},
 	});
 
 	app.get("/server/update", {

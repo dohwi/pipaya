@@ -76,7 +76,7 @@ describe("inline image and media deduplication", () => {
 		}
 	});
 
-	test("local absolute and file:// paths deduplicate without emitting a second wd-img or external link", () => {
+	test("local absolute and file:// paths deduplicate: one wd-img, and the plain link opens the same file in the app", () => {
 		for (const src of [
 			"![a](/tmp/a.png)\n\n[open](file:///tmp/a.png)",
 			"[open](file:///tmp/a.png)\n\n![a](/tmp/a.png)",
@@ -84,8 +84,9 @@ describe("inline image and media deduplication", () => {
 			const root = parseHtml(renderMarkdown(src));
 			expect(root.querySelectorAll("span.wd-img"), src).toHaveLength(1);
 			expect(root.querySelector("span.wd-img")?.getAttribute("data-wd-src")).toBe("/tmp/a.png");
-			expect(root.querySelectorAll("a"), src).toHaveLength(0);
-			expect(root.textContent).toContain("open");
+			const links = [...root.querySelectorAll("a")];
+			expect(links.map((a) => [a.className, a.getAttribute("data-file"), a.hasAttribute("data-ext")]), src).toEqual([["wd-file", "/tmp/a.png", false]]);
+			expect(links[0]?.textContent).toBe("open");
 		}
 	});
 
@@ -161,4 +162,16 @@ describe("inline image and media deduplication", () => {
 		expect(links[1]?.querySelector(".wd-lbl")?.textContent).toBe("report.pdf");
 		expect(links[2]?.querySelector(".wd-lbl code")?.textContent).toBe("src/a.ts");
 	});
+});
+
+test("settings links are navigation only, not external URLs or workspace files", () => {
+	for (const tab of ["keys", "acp:agy", "defaults", "voice", "guard"]) {
+		const href = `pipaya://settings/${tab}`;
+		const root = parseHtml(renderMarkdown(`[**Open**](${href})`));
+		expect(root.querySelector('a[href="#"]')?.getAttribute("data-settings")).toBe(href);
+		expect(root.querySelector("[data-ext],[data-file]")).toBeNull();
+	}
+	for (const path of ["keys?set=x", "keys#foo", "../keys", "unknown", "acp:other", "keys/", "%6beys"]) {
+		expect(parseHtml(renderMarkdown(`[Go](pipaya://settings/${path})`)).querySelector("a")).toBeNull();
+	}
 });

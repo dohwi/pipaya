@@ -33,6 +33,7 @@
 		empty,
 		after,
 		footerStart,
+		doneLabel,
 	}: {
 		title: string;
 		closeShortcut?: ActionId;
@@ -52,6 +53,8 @@
 		after?: Snippet;
 		/** the footer's left side (e.g. "manage connections") */
 		footerStart?: Snippet;
+		/** An explicit finish action for pickers that save changes as they happen. */
+		doneLabel?: string;
 	} = $props();
 
 	const phone = isPhone();
@@ -107,7 +110,7 @@
 		{@render after?.()}
 	</div>
 	<DialogFooter rule compact safe start={footerStart}>
-		<Button size="sm" onclick={onclose}>{t("닫기")}</Button>
+		<Button size="sm" variant={doneLabel ? "primary" : "default"} onclick={onclose}>{doneLabel ?? t("닫기")}</Button>
 	</DialogFooter>
 </Modal>
 

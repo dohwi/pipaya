@@ -110,6 +110,28 @@ describe("go", () => {
 });
 
 describe("typing", () => {
+	test("home paths and hidden folders are verified without requiring a slash", async () => {
+		const fs = tree();
+		fs["/home"].dirs.push(".pipaya");
+		fs["/home/.pipaya"] = { parent: "/home", dirs: [] };
+		const s = source(fs); const b = new DirBrowser(() => s.src, 5);
+		await b.go("/home/alpha");
+		b.typed = "~/.pipaya"; b.typedChanged();
+		expect(b.confirmedPath).toBeNull();
+		await wait(30);
+		expect(s.calls.at(-1)).toEqual({ path: "/home", hidden: true });
+		expect(b.submit(false)).toEqual({ confirm: "/home/.pipaya" });
+		b.typed = "~/.pip"; b.typedChanged();
+		expect(b.confirmedPath).toBeNull();
+		expect(b.tab()).toBe(true);
+		await wait(10);
+		expect(b.confirmedPath).toBe("/home/.pipaya");
+		b.typed = "~/.pipaya"; b.typedChanged();
+		expect(b.confirmedPath).toBe("/home/.pipaya");
+		b.typed = "~"; b.typedChanged(); await wait(30);
+		expect(b.confirmedPath).toBe("/home");
+		expect(b.hidden).toBe(false);
+	});
 	test("an absolute path is listed after a pause, a relative one never", async () => {
 		const s = source(); const b = new DirBrowser(() => s.src, 5);
 		await b.go("/home");
@@ -211,7 +233,8 @@ describe("submit", () => {
 		const s = source(); const b = new DirBrowser(() => s.src, 10);
 		await b.go("/home");
 		b.typed = "/home/alpha"; b.typedChanged();
-		expect(b.confirmedPath).toBeNull();
+		expect(b.confirmedPath).toBe("/home/alpha");
+		b.active = 0;
 		b.submit(false);
 		expect(b.confirmedPath).toBeNull();
 		await wait(35);
@@ -231,12 +254,11 @@ describe("submit", () => {
 		b.submit(false); await wait(5);
 		expect(b.listing?.path).toBe("/home/alpha");
 	});
-	test("opens the exact match of what is typed, or the only match", async () => {
+	test("confirms an exact path without a slash but only opens a partial match", async () => {
 		const s = source(); const b = new DirBrowser(() => s.src, 5);
 		await b.go("/home");
 		b.typed = "/home/beta";
-		b.submit(false); await wait(5);
-		expect(b.listing?.path).toBe("/home/beta");
+		expect(b.submit(false)).toEqual({ confirm: "/home/beta" });
 		await b.go("/home");
 		b.typed = "/home/be";
 		b.submit(false); await wait(5);

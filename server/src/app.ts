@@ -1,3 +1,4 @@
+import { settingsOps } from "./server-settings.ts";
 import cors from "@fastify/cors";
 import Fastify, { type FastifyInstance } from "fastify";
 import { randomBytes } from "node:crypto";
@@ -49,6 +50,9 @@ import { ExtensionSettings } from "./extension-settings.ts";
 import { registerExtensionSettingsRoutes } from "./routes/extension-settings-routes.ts";
 import { ClientSettings } from "./client-settings.ts";
 import type { SidebarValue } from "./sidebar-tool.ts";
+import { isInside } from "./tools.ts";
+import { SidebarIcons } from "./sidebar-icons.ts";
+import { registerSidebarIconRoutes } from "./routes/sidebar-icons-routes.ts";
 import { registerClientSettingsRoutes } from "./routes/client-settings-routes.ts";
 import { registerDevicePrefsRoutes } from "./routes/device-prefs-routes.ts";
 import { DevicePrefsStore } from "./device-prefs.ts";
@@ -477,6 +481,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(id) => (isTerminalId(id) ? terminals.has(id) : store.get(id) !== undefined),
 		() => store.allNames(),
 		(id) => !isTerminalId(id) && Boolean(store.get(id)?.scheduled),
+		(id) => !isTerminalId(id) && Boolean(store.get(id)?.closed),
 	);
 	groups.evictWhere(isTerminalId);
 	sessions.setGroupSource(() => groups.list().map((g) => ({ name: g.name, sessionIds: panesOf(g.layout).filter((id) => !isTerminalId(id)) })));
@@ -520,6 +525,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		delegatedDevices,
 	});
 	const { deviceOf, publicAuthed, extensionCallerOf } = auth;
+	const owner = (raw: object) => !deviceOf.has(raw) && !extensionCallerOf.has(raw);
 
 	// `pi.api.request`: an extension calls the REST API in-process with the admin token (or delegated device/extension rights via `as`),
 	// through the same hooks, schemas, body limits and handlers as a client's request. Streams never end, so they are refused.
@@ -551,6 +557,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 					method, url, signal: signal ?? AbortSignal.timeout(30_000),
 					headers: {
 						authorization: `Bearer ${bearer}`,
+						"x-pipaya-automated": "1",
 						...(asDevice === undefined && asExtension === undefined ? { "x-pipaya-internal": internalToken } : {}),
 						...(asExtension !== undefined ? { [EXTENSION_CALLER_HEADER]: asExtension } : {}),
 						...(body !== undefined ? { "content-type": "application/json" } : {}),
@@ -617,6 +624,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
 		extensionCallerOf,
+		owner,
 	});
 	await registerExtensionHttpRoutes(server, extensions, (raw) => ({ device: deviceOf.get(raw) ?? null, authenticated: publicAuthed.has(raw) }));
 	registerServerExtensionRoutes(
@@ -655,7 +663,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	});
 	bus.subscribe((e) => { if (e.type === "session_deleted") scheduler.onSessionDeleted((e.data as { id: string }).id); });
 	// the owner's own token, not a paired device's nor a sandboxed extension's (see the route's note)
-	registerSchedulerRoutes(server, scheduler, (raw) => deviceOf.get(raw) == null && !extensionCallerOf.has(raw));
+	registerSchedulerRoutes(server, scheduler, owner);
 	sessions.setScheduler(scheduler);
 	const goals = new GoalManager(
 		db,
@@ -680,17 +688,30 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	bus.subscribe((e) => { if (e.type === "session_deleted") goals.onSessionDeleted((e.data as { id: string }).id); });
 	registerGoalRoutes(server, goals);
 	sessions.setGoals(goals);
-	sessions.setSidebar({
-		read: () => {
-			const v = clientSettings.get("sidebar")?.value;
-			return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+	const readSidebar = (): SidebarValue => {
+		const v = clientSettings.get("sidebar")?.value;
+		return v && typeof v === "object" && !Array.isArray(v) ? (v as SidebarValue) : {};
+	};
+	const sidebarIcons = new SidebarIcons(db, configuration.images, {
+		allowedDir: (d) => !cfg.restrictWorkspace || isInside(cfg.workspaceRoot, d),
+		projects: () => (readSidebar().projects ?? []).map((p) => p.id),
+		onChange: () => {
+			configuration.pruneIcons();
+			bus.publish(null, "sidebar_icons_updated", {});
 		},
+	});
+	configuration.otherImages = () => sidebarIcons.pictures();
+	bus.subscribe((e) => { if (e.type === "client_settings_updated" && (e.data as { key?: string }).key === "sidebar") sidebarIcons.projectsChanged(); });
+	registerSidebarIconRoutes(server, sidebarIcons);
+	sessions.setSidebar({
+		icons: sidebarIcons,
+		read: readSidebar,
 		write: (value) => {
 			const res = clientSettings.put("sidebar", value, undefined);
 			if (res.applied) bus.publish(null, "client_settings_updated", { key: "sidebar", updatedAt: res.updatedAt, origin: "agent" });
 		},
 	});
-	registerSystemModelRoutes(
+	const applySystem = registerSystemModelRoutes(
 		server,
 		systemModel,
 		bus,
@@ -698,6 +719,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
+	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus });
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
 	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
@@ -799,7 +821,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		}
 	});
 	registerFileRoutes(server, sessionDirs, (id, path) => sessionMedia.resolve(id, path));
-	registerWorkspaceViewerRoutes(server, { store, isRewinding: (id) => sessions.isRewinding(id) });
+	registerWorkspaceViewerRoutes(server, { dataDir: cfg.dataDir, store, isRewinding: (id) => sessions.isRewinding(id) });
 	// A group the client named by default gets a better name from the system model, unless someone renamed it meanwhile.
 	const groupNameAbort = new AbortController();
 	const pendingGroupNames = new Set<Promise<void>>();
@@ -839,7 +861,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerClientSettingsRoutes(server, clientSettings, bus);
 	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens);
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
-	await registerWebSocket(server, { bus, sessions, questions }, opts.websocket);
+	await registerWebSocket(server, { bus, sessions, questions, owner }, opts.websocket);
 	registerTerminalRoutes(server, terminals);
 	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).

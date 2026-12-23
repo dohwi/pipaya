@@ -5,6 +5,8 @@ description: Read when writing, installing, debugging or changing pipaya server 
 
 # Pipaya server extensions
 
+**New extensions:** Offer to create a list icon for new items without one. Ask once for the whole batch, never on routine edits or when the user has already said yes or no. If questions are disabled, finish the task and mention the option briefly in the completion message instead. Only [create and install icons](../pipaya-usage/references/icons.md) on request.
+
 A server extension is a `.ts`/`.js` file (or a folder with `index.ts`, or a `package.json` with `"pipaya": { "extensions": ["./a.ts"] }`) that default-exports `(pi) => { ... }`. It runs **inside the server process with the server's full privileges**: it can read any file the server can, run commands and see every credential. Only install code you trust. That is why `POST /server-extensions/reload` needs the admin token, and why a paired phone can call extension methods but never reload or install anything.
 
 For new marketplace IDs, use lowercase ASCII letters and digits with single hyphens between groups (e.g. `team-tools`, max 80 characters). Use `pipaya.title` for the display label. Keep existing file, folder and package IDs unchanged.
@@ -104,6 +106,7 @@ Need more than routes (a WebSocket server, another port, a Python service)? The 
 4. **Replacing a built-in tool replaces its safety checks.** If you override `read`/`write`/`edit`/`bash`, call the original from `pi.builtinTool(name, ctx.cwd)` (which keeps its path checks) unless you deliberately reimplement them.
 5. **Unload cleanly.** Providers and bus listeners you register are removed on reload; timers and file handles you open are yours to close in an `extension_unload` handler.
 6. **Test with a real server.** `server/test/server-extensions.test.ts` shows how: write the extension to a temp dir, `buildApp(cfg, { extensionDirs: [dir] })`, drive it through the HTTP API with the echo upstream in `test/support/openai-upstream.ts`.
+7. **Small core, open extensions (microkernel).** The server provides mechanism, the extension sets policy. Do not add a route, setting, event or id check for one extension. Use the hooks, `pi.api`, routes, methods and panels above first; if they fall short, add a small `pi` API that at least two different extensions could use, and test it with a made-up extension. Full rule: `CONTRIBUTING.md` in the app repository.
 
 ## Client side
 

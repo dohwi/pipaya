@@ -149,7 +149,7 @@
 					placeholder={t("대화 모델 그대로 사용")}
 					disabled={setting.busy}
 					label={t("컨텍스트 압축 모델")}
-					onpick={(c) => void setting.save({ ...s, model: c })}
+					onpick={(c) => setting.save({ ...s, model: c })}
 				/>
 			</div>
 		</div>

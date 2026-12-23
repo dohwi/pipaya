@@ -1,6 +1,7 @@
 import { untrack } from "svelte";
 import { Api, ApiError, errorText, type EventSubscription, isUnsupportedRoute } from "./api";
 import type { RepoInfo } from "./projects";
+import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import { workDir } from "./nav";
 import { compat, isClientTooOld, type ServerVersions } from "./protocol";
 import { t } from "./i18n";
@@ -57,6 +58,9 @@ const STREAM_PROBE_TIMEOUT_MS = 2_500;
 const WAKE_PROBE_MS = 400;
 const OPEN_GRACE_MS = 1_500;
 const WAKE_RETRY_MS = 200;
+
+/** How long reading one unlisted session may take: a notice about it waits for this. */
+const SESSION_LOOKUP_MS = 4_000;
 
 /**
  * Longest wait between two tries at a server that does not answer. A tailnet that comes back (VPN reconnected, phone off
@@ -127,7 +131,16 @@ export class ServerLink {
 	private rawModels = $state<ModelInfo[]>([]);
 	/** The catalog with each agent CLI account named after its account ("<CLI> - me@x.com"), never its internal id. */
 	get models(): ModelInfo[] { return this.namedModels; }
-	set models(models: ModelInfo[]) { this.rawModels = models; }
+	set models(models: ModelInfo[]) { this.publishModels(++this.modelRead, models); }
+	private modelRead = 0;
+	private publishedRead = 0;
+	private publishedCatalog = 0;
+	// Newest successful request wins, regardless of completion order or which picker started it.
+	private publishModels(read: number, models: ModelInfo[]) {
+		if (read <= this.publishedRead) return;
+		this.publishedRead = read;
+		this.rawModels = models;
+	}
 	private namedModels = $derived(accountNamedModels(this.rawModels, this.launchProfiles));
 	/** Models indexed by `provider\0id` so badges and the graph view do not scan the catalog per session. */
 	modelByKey: Map<string, ModelInfo> = $derived(new Map(this.models.map((m) => [`${m.provider}\u0000${m.id}`, m] as const)));
@@ -199,6 +212,9 @@ export class ServerLink {
 	/** Custom connections indexed by id for O(1) endpoint lookups. */
 	customProviderById: Map<string, CustomProvider> = $derived(new Map(this.customProviders.map((p) => [p.id, p] as const)));
 	terminalSupport = $state<TerminalSupport | null>(null);
+	/** Icons chosen for this server's projects and folders; null until read, and on a server without them. */
+	sidebarIcons = $state.raw<SidebarIconMap | null>(null);
+	private iconsRead = 0;
 	/** The compaction, system and fallback models, kept to flag the ones that stopped working (see settings-problems). */
 	compaction = $state<CompactionSettings | null>(null);
 	systemModel = $state<SystemModelSettings | null>(null);
@@ -550,7 +566,40 @@ export class ServerLink {
 	private activityRevision = 0;
 	private terminalRevision = 0;
 
+	/** Reads of sessions the lists do not hold, by id; a deletion drops its entry so a late reply cannot bring the row back. */
+	private lookups = new Map<string, Promise<"found" | "gone" | "unknown">>();
+
+	private knows(id: string): boolean {
+		return this.sessionById.has(id) || this.closedSessionById.has(id);
+	}
+
+	/**
+	 * Make sure the lists hold session `id`, reading it when they do not: only the newest open sessions are listed, and one
+	 * created between the list read and the event cursor is in neither. "gone" = deleted, "unknown" = could not be read.
+	 */
+	findSession(id: string): Promise<"found" | "gone" | "unknown"> {
+		if (this.knows(id)) return Promise.resolve("found");
+		const pending = this.lookups.get(id);
+		if (pending) return pending;
+		const lookup: Promise<"found" | "gone" | "unknown"> = this.boundedApi(SESSION_LOOKUP_MS).getSession(id).then((detail) => {
+			if (this.stopped) return "unknown";
+			if (this.knows(id)) return "found"; // an event or a sync brought it meanwhile, and is newer
+			if (this.lookups.get(id) !== lookup) return "gone";
+			const { status: _status, usage: _usage, context: _context, compaction: _compaction, chat: _chat, ...session } = detail;
+			if (session.closed) this.data.closedSessions.unshift(session);
+			else this.data.sessions.unshift(session);
+			return "found";
+		}).catch((e) => (e instanceof ApiError && e.status === 404 ? "gone" as const : "unknown" as const)).finally(() => {
+			if (this.lookups.get(id) === lookup) this.lookups.delete(id);
+		});
+		this.lookups.set(id, lookup);
+		return lookup;
+	}
+
 	private receive(e: PipayaEvent): void {
+		if (e.type === "session_deleted") this.lookups.delete((e.data as { id: string }).id);
+		// A chat missing from the lists started working: list it now, so its row and its notice have a title.
+		else if (e.type === "run_started" && e.sessionId && this.listed) void this.findSession(e.sessionId);
 		if (e.id > this.cursor) this.cursor = e.id;
 		// A live transition can race a snapshot even when it is not persisted (id = 0).
 		if (e.type.startsWith("terminal_")) this.terminalRevision++;
@@ -713,6 +762,7 @@ export class ServerLink {
 		if (recovered) void this.catchUp(); // also refreshes repos
 		else void this.lookUpRepos(this.listedPaths(), true);
 		void this.refreshModelSettings();
+		void this.refreshSidebarIcons();
 		void this.refreshClosedSessions();
 	}
 
@@ -793,6 +843,7 @@ export class ServerLink {
 			this.followLists();
 
 			// Wave 2: model/provider catalog (4 requests, cleanly within HTTP/1.1's socket budget and its own deadline).
+			const read = ++this.modelRead;
 			const catalogReq = Promise.all([
 				api.models(),
 				api.providers(),
@@ -806,14 +857,17 @@ export class ServerLink {
 				() => new ApiError(0, "network", t("서버에 연결할 수 없습니다")),
 			);
 			if (token !== this.token) return;
-			this.models = models;
-			this.providers = providers;
+			this.publishModels(read, models);
 			this.tools = tools.tools;
-			this.serverDefault = config?.effectiveDefaults ?? null;
-			this.endpointDefaults = config?.endpointDefaults;
-			this.customProviders = config?.providers ?? [];
-			this.workdirInfo = config?.workdir ?? null;
-			this.toolsInfo = config?.tools ?? null;
+			if (read > this.publishedCatalog) {
+				this.publishedCatalog = read;
+				this.providers = providers;
+				this.serverDefault = config?.effectiveDefaults ?? null;
+				this.endpointDefaults = config?.endpointDefaults;
+				this.customProviders = config?.providers ?? [];
+				this.workdirInfo = config?.workdir ?? null;
+				this.toolsInfo = config?.tools ?? null;
+			}
 			this.loaded = true;
 			// Where a reopened stream resumes from: the newest event id the server has, so a wake does not replay the
 			// whole history (it did: 1.7s of re-rendering in one frame).
@@ -868,13 +922,27 @@ export class ServerLink {
 		}
 	}
 
+	/** Keep the open picker usable while fetching. Never replace a newer catalog or a reconnected link. */
+	async refreshPickerModels(): Promise<void> {
+		const token = this.token, read = ++this.modelRead;
+		try {
+			const models = await this.boundedApi(10_000).models();
+			if (token === this.token) this.publishModels(read, models);
+		} catch {
+			// Keep the last successful list; retry on the next open.
+		}
+	}
+
 	/** Reread providers, models and the server's defaults. False when the server could not be reached. */
 	async refreshCatalog(): Promise<boolean> {
+		const token = this.token, read = ++this.modelRead;
 		const api = this.boundedApi(10_000);
 		try {
 			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(() => null)]);
+			if (token !== this.token || read <= this.publishedCatalog) return false;
+			this.publishedCatalog = read;
 			this.providers = providers;
-			this.models = models;
+			this.publishModels(read, models);
 			this.serverDefault = config?.effectiveDefaults ?? null;
 			this.endpointDefaults = config?.endpointDefaults;
 			if (config) this.customProviders = config.providers;
@@ -898,6 +966,23 @@ export class ServerLink {
 		this.compaction = c?.settings ?? null;
 		this.systemModel = s?.settings ?? null;
 		this.fallbackModel = f?.settings ?? null;
+	}
+
+	async refreshSidebarIcons(): Promise<void> {
+		const read = ++this.iconsRead;
+		try {
+			const { icons } = await this.boundedApi(10_000).sidebarIcons();
+			if (read === this.iconsRead) this.sidebarIcons = icons;
+		} catch (e) {
+			if (read === this.iconsRead && isUnsupportedRoute(e)) this.sidebarIcons = null;
+		}
+	}
+
+	/** Choose the icon stored under `key`; null goes back to the automatic one. */
+	async setSidebarIcon(key: string, icon: SidebarIcon | null): Promise<void> {
+		const { icons } = await this.api.setSidebarIcon(key, icon);
+		this.iconsRead++; // a read that started before this write is out of date
+		this.sidebarIcons = icons;
 	}
 
 	async refreshWorkspace(): Promise<void> {

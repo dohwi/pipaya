@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { worktreeOpener } from "../../lib/workdir-picker";
+	import { findChat, showInbox } from "../../lib/commands";
 	import { tick } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
@@ -69,7 +71,7 @@
 			if (!railServerVisible(conn, blocks.length + (scheduled ? 1 : 0))) return [];
 			const ov = app.links[server.id]?.data;
 			const state: Record<string, Activity> = {};
-			if (ov) for (const x of ov.sessions ?? []) state[x.id] = activityOf(ov, x.id);
+			if (ov) for (const x of ov.sessions ?? []) state[x.id] = activityOf(ov, x.id, server.id);
 			return [{ server, current: server.id === app.serverId, blocks, scheduled, state }];
 		}),
 	);
@@ -153,6 +155,7 @@
 				: null;
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
+				openWorktree: worktreeOpener(sid, [d]),
 				prepareChat: () => app.prepareChat(sid, workdir),
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
@@ -204,6 +207,7 @@
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
 		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
 		const items = projectMenuEntries(os(sec), false, {
+			openWorktree: manual ? undefined : worktreeOpener(sid, b.dirs),
 			prepareChat: () => app.prepareChat(sid, workdir),
 			chat: () => app.openIn(sid, { workdir }),
 			terminal: () => app.openIn(sid, { workdir, terminal: true }),
@@ -224,7 +228,7 @@
 {#snippet dirBtn(sec: Section, d: DirBlock, member: boolean, m: { git: boolean; shown: boolean })}
 	{@const lbl = member ? memberLabel(d.path, home(sec), { git: m.git, repos: repos(sec), customName: app.sidebar.dirName(sec.server.id, d.path) }) : dirLabel(d.path, home(sec), app.sidebar.dirName(sec.server.id, d.path))}
 	{@const st = dirsState([d], sec.state)}
-	{@const n = dirsCount([d], sec.state)}
+	{@const n = dirsCount([d], sec.state, st)}
 	{@const empty = !d.tabs.length}
 	{@const cur = member ? memberActive(viewOf(sec), d.path, m.shown) : dirActive(viewOf(sec), d.path)}
 	<button
@@ -252,7 +256,7 @@
 	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
-	{@const pcount = dirsCount(b.dirs, sec.state)}
+	{@const pcount = dirsCount(b.dirs, sec.state, st)}
 	{@const shown = projectShown(sv, sec.server.id, b.root, b.dirs)}
 	{@const shownPath = manual ? "" : tilde(gitDisplayRoot(b.root, b.dirs, repos(sec)), home(sec))}
 	{@const ptitle = `${lbl.name}${shownPath && shownPath !== lbl.name ? ` · ${shownPath}` : ""}${total ? ` · ${t("탭 모두 보기")}` : ""}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
@@ -320,7 +324,7 @@
 			{#if sec.scheduled}
 				{@const d = sec.scheduled}
 				{@const st = dirsState([d], sec.state)}
-				{@const cnt = dirsCount([d], sec.state)}
+				{@const cnt = dirsCount([d], sec.state, st)}
 				{@const cur = dirActive(viewOf(sec), d.path)}
 				<li>
 					<button
@@ -340,6 +344,11 @@
 	</ul>
 
 	<div class="bottom">
+		<button class="nav tap" onclick={showInbox} aria-label={t("작업 현황")} title={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+			<Icon name="inbox" />
+			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
+		</button>
+		<button class="nav tap" onclick={findChat} aria-label={t("대화 찾기")} title={t("대화 찾기")}><Icon name="search" /></button>
 		<!-- the graph view is a place of its own: while it is open, its button is the selected one (no folder is) -->
 		<button class="nav tap" class:on={app.graphOpen} onclick={() => app.toggleGraph()} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined} title={graphTip}><Icon name="fork" /></button>
 		{#if schedulesShown}

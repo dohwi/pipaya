@@ -16,13 +16,21 @@ import {
  * auto-focused composer/terminal), native text-editing shortcuts and terminal focus stay out of the way so
  * rapid navigation never snags mid-way on a draft or terminal tab.
  */
-export const NAV_ACTIONS: ReadonlySet<ActionId> = new Set([
+const STEP_ACTIONS: ReadonlySet<ActionId> = new Set([
   "prevRow",
   "nextRow",
   "prevWorkspace",
   "nextWorkspace",
   "prevTab",
   "nextTab",
+]);
+
+export function isStepAction(id: ActionId): boolean {
+  return STEP_ACTIONS.has(id);
+}
+
+export const NAV_ACTIONS: ReadonlySet<ActionId> = new Set([
+  ...STEP_ACTIONS,
   "navBack",
   "navForward",
   "lastSession",

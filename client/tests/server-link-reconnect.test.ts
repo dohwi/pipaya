@@ -69,6 +69,64 @@ describe("foreground recovery", () => {
 		return { link, state, api, streams, cursors, ready, finish: (live: boolean) => complete(live), counts: () => ({ probes, closed, activityReads }) };
 	}
 
+	test("a slower catalog read cannot hide models from a later picker open", async () => {
+		const { link, api } = setup();
+		const reads: ((rows: { id: string }[]) => void)[] = [];
+		Object.assign(api, { models: () => new Promise(resolve => reads.push(resolve)) });
+		try {
+			for (const first of [0, 1]) {
+				reads.length = 0;
+				const pending = [link.refreshPickerModels(), link.refreshPickerModels()];
+				for (const i of [first, 1 - first]) {
+					reads[i]!([{ id: i ? "deepseek" : "old" }]);
+					await pending[i];
+				}
+				expect(link.models[0]?.id).toBe("deepseek");
+			}
+		} finally { link.stop(); }
+	});
+
+	test("a late settings refresh cannot roll back the model list or the endpoint default", async () => {
+		const { link, api, state } = setup();
+		const reads: ((rows: { id: string }[]) => void)[] = [];
+		let name = "old";
+		Object.assign(api, {
+			models: () => new Promise(resolve => reads.push(resolve)),
+			providers: async () => [{ id: name }],
+			configuration: async () => ({ endpointDefaults: [{ model: name }] }),
+		});
+		state.refreshModelSettings = async () => {};
+		try {
+			const old = link.refreshCatalog();
+			name = "new";
+			const current = link.refreshCatalog();
+			const picker = link.refreshPickerModels();
+			reads[2]!([{ id: "deepseek" }]);
+			await picker;
+			reads[1]!([{ id: "new" }]);
+			expect(await current).toBe(true);
+			reads[0]!([{ id: "old" }]);
+			expect(await old).toBe(false);
+			expect(link.models[0]?.id).toBe("deepseek");
+			expect(link.providers[0]?.id).toBe("new");
+			expect(link.endpointDefaults?.[0]?.model).toBe("new");
+		} finally { link.stop(); }
+	});
+
+	test("failed picker reads keep the catalog and late replies after stop are ignored", async () => {
+		const { link, api } = setup();
+		Object.assign(api, { models: async () => [{ id: "deepseek" }] });
+		await link.refreshPickerModels();
+		Object.assign(api, { models: async () => { throw new Error("offline"); } });
+		await link.refreshPickerModels();
+		expect(link.models[0]?.id).toBe("deepseek");
+		Object.assign(api, { models: async () => [] });
+		const pending = link.refreshPickerModels();
+		link.stop();
+		await pending;
+		expect(link.models[0]?.id).toBe("deepseek");
+	});
+
 	test("short and long returns share a probe, preserve a live stream and cause zero catch-up reads", async () => {
 		const { link, finish, counts, cursors, ready } = setup();
 		try {
@@ -105,6 +163,40 @@ describe("foreground recovery", () => {
 			expect(link.itemIconsTick).toBe(2);
 			expect(other.itemIconsTick).toBe(0);
 		} finally { link.stop(); other.stop(); }
+	});
+
+	test("a session missing from the lists is read once, and a deletion or failure adds no row", async () => {
+		const { link, state, api } = setup();
+		let reads = 0;
+		let reply!: (row: object) => void;
+		Object.assign(api, { getSession: () => { reads++; return new Promise((resolve) => { reply = resolve; }); } });
+		state.listed = true;
+		try {
+			state.receive({ id: 0, sessionId: "x", type: "run_started", data: {} });
+			const found = link.findSession("x");
+			expect(reads).toBe(1);
+			reply({ id: "x", title: "Real title", closed: false, status: { running: true }, usage: {} });
+			expect(await found).toBe("found");
+			expect(link.sessionById.get("x")?.title).toBe("Real title");
+			expect("status" in link.sessionById.get("x")!).toBe(false);
+			expect(await link.findSession("x")).toBe("found");
+			expect(reads).toBe(1);
+
+			const closed = link.findSession("c");
+			reply({ id: "c", title: "Closed", closed: true });
+			expect(await closed).toBe("found");
+			expect(link.closedSessionById.get("c")?.title).toBe("Closed");
+
+			const deleted = link.findSession("d");
+			state.receive({ id: 0, sessionId: null, type: "session_deleted", data: { id: "d" } });
+			reply({ id: "d", title: "Late", closed: false });
+			expect(await deleted).toBe("gone");
+			expect(link.sessionById.has("d")).toBe(false);
+
+			Object.assign(api, { getSession: async () => { throw new Error("offline"); } });
+			expect(await link.findSession("e")).toBe("unknown");
+			expect(link.sessionById.size).toBe(1);
+		} finally { link.stop(); }
 	});
 
 	test("a half-open socket replays once from the last id, and creating a chat during catch-up does not reset the link", async () => {

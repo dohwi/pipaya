@@ -1,4 +1,3 @@
-import { PORTABLE_KEYS, type PortableKey } from "@shared/portable-prefs";
 /**
  * Settings that belong to a SERVER: every client connected to that server shows the same value.
  * This engine keeps one local copy per server in step with `GET/PUT /client-settings/:key`:
@@ -11,8 +10,8 @@ import { PORTABLE_KEYS, type PortableKey } from "@shared/portable-prefs";
  * It knows nothing about Svelte or the stores: the owner supplies one adapter per key.
  */
 
-export type SyncKey = "favModels" | "favDirs" | "favSkills" | "extensions" | "extensionStates" | "notificationPolicy" | "sidebar" | PortableKey;
-export const SYNC_KEYS: readonly SyncKey[] = ["favModels", "favDirs", "favSkills", "extensions", "extensionStates", "notificationPolicy", "sidebar", ...PORTABLE_KEYS];
+export type SyncKey = "favModels" | "favDirs" | "favSkills" | "extensions" | "extensionStates" | "notificationPolicy" | "sidebar";
+export const SYNC_KEYS: readonly SyncKey[] = ["favModels", "favDirs", "favSkills", "extensions", "extensionStates", "notificationPolicy", "sidebar"];
 
 export interface SyncAdapter {
 	/** The local value to upload, or `undefined` when there is nothing worth uploading on first contact. Pass `includeEmpty = true` when pushing a deletion over an already-synced server record. */
@@ -28,7 +27,7 @@ export interface SyncAdapter {
 	/** When true, defer `push()` until initial `pull()` has completed so legacy migration merges remote state before any PUT. */
 	deferPush?(): boolean;
 	/** Optional extra options passed on PUT (e.g. atomic `mergeProjectNames` during legacy upgrade migration). */
-	putExtra?(): { mergeProjectNames?: boolean; createOnly?: boolean } | undefined;
+	putExtra?(): { mergeProjectNames?: boolean } | undefined;
 	/** Called after a PUT finishes (`applied` true/false) so one-shot migration flags can clear. */
 	onPutSettled?(applied: boolean, serverValue: unknown): void;
 	/** Called only after a `fallback` retry succeeds on the server. */
@@ -52,7 +51,7 @@ export interface SyncApi {
 		at: number,
 		origin: string,
 		signal?: AbortSignal,
-		extra?: { mergeProjectNames?: boolean; createOnly?: boolean },
+		extra?: { mergeProjectNames?: boolean },
 	): Promise<WrittenSetting>;
 }
 
@@ -71,11 +70,6 @@ interface Meta {
 	dirty: boolean;
 	base: number;
 	pendingTieSent?: unknown;
-}
-
-/** Local defaults (or edits while joining offline) must not replace an existing group before our first read. */
-function joiningGroup(key: SyncKey, m: Meta) {
-	return !m.base && PORTABLE_KEYS.includes(key as PortableKey);
 }
 
 export interface SyncOptions {
@@ -262,7 +256,7 @@ export class ServerSettingsSync {
 			if ((!this.keyPulled.has(key) && a.deferPush?.()) || this.pendingTie.has(key)) return;
 			const hadRemote = m.base > 0 || this.known[key] !== undefined;
 			const value = a.read(hadRemote);
-			const extra = !hadRemote && joiningGroup(key, m) ? { createOnly: true } : a.putExtra?.();
+			const extra = a.putExtra?.();
 			if (
 				!extra?.mergeProjectNames &&
 				(value === undefined || same(value, this.known[key] === undefined ? undefined : JSON.parse(this.known[key]!)))
@@ -500,7 +494,7 @@ export class ServerSettingsSync {
 			const curM = this.meta[key];
 			this.keyPulled.add(key);
 			if (curM?.dirty) {
-				if (curM.at >= remote.updatedAt && !joiningGroup(key, curM)) {
+				if (curM.at >= remote.updatedAt) {
 					if (remote.updatedAt >= curM.base) {
 						this.known[key] = JSON.stringify(remote.value);
 						this.sseSeq.set(key, (this.sseSeq.get(key) ?? 0) + 1);
@@ -603,7 +597,7 @@ export class ServerSettingsSync {
 			this.needsRefetch.delete(key);
 			if (remote && (!curM || remote.updatedAt >= curM.at)) this.known[key] = JSON.stringify(remote.value);
 			if (curM?.dirty) {
-				if (remote && (remote.updatedAt > curM.at || joiningGroup(key, curM))) {
+				if (remote && remote.updatedAt > curM.at) {
 					clearTimeout(this.timers.get(key));
 					this.timers.delete(key);
 					this.applyRemote(key, remote.value, remote.updatedAt);
@@ -711,7 +705,7 @@ export class ServerSettingsSync {
 			}
 			const curM = this.meta[k];
 			this.keyPulled.add(k);
-			if (curM?.dirty && curM.at >= remote.updatedAt && !joiningGroup(k, curM)) {
+			if (curM?.dirty && curM.at >= remote.updatedAt) {
 				// Keep `known` and `base` fresh with what the server actually holds so a local revert still uploads and
 				// an older in-flight initial `pull()` cannot later feed a stale snapshot into `beforeDirtyPush`.
 				if (remote.updatedAt >= curM.base) {

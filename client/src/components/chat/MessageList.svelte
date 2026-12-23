@@ -502,7 +502,7 @@
 					</svelte:boundary>
 				</div>
 			{/each}
-			{#each chat.unattachedQuestions as q (q.id)}
+			{#each chat.unattachedQuestions as q (`${q.id}:${q.question.requestedAt}`)}
 				<QuestionReply id={q.id} paneId={pane.id} question={q.question} />
 			{/each}
 			{#if chat.acp?.bridgeWarning}

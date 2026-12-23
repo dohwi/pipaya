@@ -1,3 +1,4 @@
+import { SERVER_SETTINGS_TOOL, SETTINGS_HELP } from "../server-settings-tool.ts";
 import { ADMIN_HELP } from "../admin-handoff.ts";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -5,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isLoopback } from "../auth-throttle.ts";
-import { PEER_PROJECT_HINT, SIDEBAR_POLICY } from "../peer-sidebar.ts";
+import { PEER_PROJECT_HINT, PEER_SETTINGS_HINT, SIDEBAR_POLICY, TAB_PIN_HINT } from "../peer-sidebar.ts";
 import type { AcpMcpServer } from "./agent.ts";
 import type { Wire } from "./rpc.ts";
 
@@ -172,13 +173,14 @@ export class AcpBridge {
 
 export const ACP_BRIDGE_TOOLS: ReadonlyMap<string, string> = new Map([
 	["workdir", "Show this session’s working directory and worktrees, or request a move/back. Native commands keep their cwd until this run finishes; use absolute paths for work before then."],
-	["peer", `Message, inspect, or manage other sessions (@names). ${PEER_PROJECT_HINT}`],
-	["delegate", "Give a self-contained task to a one-off subagent and wait for its report. For several independent tasks, make ONE call and put the others in `more`: they run at the same time (separate delegate calls run one after another)."],
+	["peer", `Coordinate ongoing work, isolation or takeover across sessions (@names). Prefer delegate for one-shot results. ${PEER_SETTINGS_HINT} ${PEER_PROJECT_HINT}`],
+	["delegate", "Prefer a one-off subagent for self-contained work, including bounded edits with a configured editing role. Shared working directory: assign disjoint files and verify changes. For several independent tasks, make ONE call and put the others in `more`: they run in parallel within configured limits."],
 	["schedule", "Manage scheduled prompts. Only schedule work the user requested."],
 	["goal", "Read or update the session goal. Create only on explicit request; complete only after verification."],
 	["generate_image", "Generate or edit an image and save it in the workspace."],
-	["sidebar", `Arrange the sidebar the user sees: group folders into projects, ungroup, rename, pin, reorder. ${SIDEBAR_POLICY}`],
-	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Only change what the user asked for."],
+	["sidebar", `Arrange the sidebar the user sees: group folders into projects, ungroup, rename, set icons, pin, reorder. ${TAB_PIN_HINT} ${SIDEBAR_POLICY}`],
+	[SERVER_SETTINGS_TOOL, SETTINGS_HELP],
+	["app_settings", "Read or change the user's app settings kept on their device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer, input behaviour). Use show before set; keybindings maps action ids to combos, empty string to unbind or null to reset. Only change what the user asked for."],
 	["ask_user", "Ask the user about an important ambiguity or irreversible decision and wait for the answer. " + ADMIN_HELP],
 ]);
 

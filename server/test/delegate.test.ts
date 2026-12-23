@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
-import { buildTools, modelList } from "../src/tools.ts";
+import { DEFAULT_DELEGATE_POLICY } from "../src/configuration.ts";
+import { buildTools, DELEGATE_BATCH, modelList } from "../src/tools.ts";
 import { readFileSync } from "node:fs";
 import { chooseModel, DEFAULT_SUBAGENT_TURNS, DelegateLimits, freeRole, subagentUsage, listSubagents, loadSubagents, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
@@ -20,7 +21,7 @@ describe("loadSubagents", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
 			const home = join(root, "home"), cwd = join(root, "proj");
-			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user]\nmaxTurns: 7");
+			def(join(home, ".agents", "subagents"), "explore", "description: finds things\nmodel: p/m\nthinking: medium\ntools: [read, grep, delegate, peer_send, ask_user, server_settings]\nmaxTurns: 7");
 			def(join(home, ".agents", "subagents"), "runner", "description: runs");
 			def(join(cwd, ".agents", "subagents"), "explore", "description: project explore\nmaxTurns: 999");
 			const defs = loadSubagents(cwd, home);
@@ -134,6 +135,15 @@ describe("subagent switches", () => {
 });
 
 describe("DelegateLimits", () => {
+	test("the default session fits a full batch; free roles stay read-only", () => {
+		expect(DEFAULT_DELEGATE_POLICY.maxConcurrent).toBe(DELEGATE_BATCH);
+		const limits = new DelegateLimits();
+		const release = Array.from({ length: DELEGATE_BATCH }, () => limits.acquire("s"));
+		expect(() => limits.acquire("s")).toThrow(/at most 6 subagents/);
+		for (const done of release) done();
+		expect(freeRole("coder").tools).toEqual(["read", "grep", "glob", "ls"]);
+	});
+
 	test("caps concurrent subagents and calls per run with conflict errors, and a new run starts over", () => {
 		const l = new DelegateLimits({ calls: 4, running: 2 });
 		const a = l.acquire("s"), b = l.acquire("s");
@@ -294,6 +304,7 @@ describe("delegate tool", () => {
 		expect(sub() - before).toBe(3);
 		expect(out).not.toContain("at the same time; wait for one to finish");
 		await api("PUT", "/configuration/delegate", { policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		expect((await api("GET", "/configuration")).json.tools.delegate.maxConcurrent).toBe(4);
 	});
 
 	test("GET /delegates lists each subagent of a `more` call on its own, with its own model", async () => {
@@ -337,7 +348,7 @@ describe("delegate tool", () => {
 
 	test("a subagent thinks at its role's level, else the session's on the same model, else the chosen model's default", async () => {
 		const think = { ...ECHO_MODEL, id: "think-model", reasoning: true };
-		await api("PUT", "/configuration/providers/think", { ...echoProviderBody(upstream.baseUrl, "Think"), models: [{ ...think, defaultThinkingLevel: "high" }, { ...think, id: "plain-think" }] });
+		await api("PUT", "/configuration/providers/think", { ...echoProviderBody(upstream.baseUrl, "Think"), models: [{ ...think, defaultThinkingLevel: "high" }, { ...think, id: "plain-think" }, { ...think, id: "managed-think", thinkingLevels: ["low", "medium", "high"] }] });
 		await api("PUT", "/configuration/delegate", { roles: "any", policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
 		def(join(dir, "home", ".agents", "subagents"), "pinned", "thinking: minimal\ntools: [read]\nmaxTurns: 2");
 		const level = async (id: string, args: object) => {
@@ -354,6 +365,8 @@ describe("delegate tool", () => {
 		expect(await level(other, { role: "pinned", task: "e", model: "think/think-model", thinking: "high" })).toBe("high"); // explicit thinking beats the role
 		expect(await level(other, { role: "pinned", task: "f", model: "think/think-model", thinking: "off" })).toBe("off"); // explicit "off" beats the role
 		expect(await level(id, { role: "anysubagent", task: "g", model: "think/plain-think", thinking: "xhigh" })).toBe("xhigh"); // explicit model + thinking
+		expect(await level(other, { role: "pinned", task: "role-minimal", model: "think/managed-think" })).toBe("low");
+		expect(await level(other, { role: "pinned", task: "explicit-off", model: "think/managed-think", thinking: "off" })).toBe("low");
 		expect(await call(other, { role: "pinned", task: "bad1", thinking: "invalid" })).toMatch(/thinking|Validation failed/i);
 		expect(await call(other, { role: "pinned", task: "bad2", thinking: "" })).toMatch(/thinking|Validation failed/i);
 		await api("PUT", "/configuration/delegate", { roles: "defined", policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
@@ -704,7 +717,7 @@ describe("delegate tool", () => {
 	});
 });
 
-test("zero-output recovery does not send chat or delegate work to a hidden fallback", async () => {
+test("zero-output recovery respects hidden fallbacks and the visible fallback effort", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pipaya-hidden-fallback-"));
 	def(join(dir, "home", ".agents", "subagents"), "explore", "tools: [read]");
 	const task = "delegate zero output";
@@ -750,13 +763,30 @@ test("zero-output recovery does not send chat or delegate work to a hidden fallb
 		const result = parent.find((m) => m.role === "toolResult" && m.toolName === "delegate");
 		expect(result?.isError).toBe(true);
 		expect(JSON.stringify(result?.content)).toContain("zero output");
+
+		// Once visible, a fallback uses its own allowed effort rather than the primary model's off.
+		registry.isModelHidden = isModelHidden;
+		expect((await api("PUT", "/configuration/providers/fallback", {
+			...echoProviderBody(fallback.baseUrl), models: [{ ...ECHO_MODEL, reasoning: true, thinkingLevels: ["low", "high"] }],
+		})).statusCode).toBe(200);
+		expect((await api("PUT", "/fallback-model", { model: { provider: "fallback", model: ECHO_MODEL.id, thinkingLevel: "off" } })).statusCode).toBe(200);
+		const stream = registry.models.streamSimple;
+		const levels: unknown[] = [];
+		registry.models.streamSimple = (model, ctx, options) => {
+			if (model.provider === "fallback") levels.push(options?.reasoning);
+			return stream(model, ctx, options);
+		};
+		try {
+			await run(`!delegate ${JSON.stringify({ role: "explore", task })}`);
+			expect(levels).toEqual(["low"]);
+		} finally { registry.models.streamSimple = stream; }
 	} finally {
 		await app.close();
 		primary.stop();
 		fallback.stop();
 		rmSync(dir, { recursive: true, force: true });
 	}
-}, { timeout: 20_000 });
+}, { timeout: 35_000 });
 
 describe("delegate usage in the session totals", () => {
 	test("the subagent's tokens are added to the calling session", async () => {

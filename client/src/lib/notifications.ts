@@ -94,8 +94,10 @@ function privateTitle(kind: NotificationSpec["kind"], test: boolean) {
 const DEVICE = "pipaya.notification.device";
 const newDeviceId = () => typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : uid();
 function deviceId() {
-  let id = sessionStorage.getItem(DEVICE);
-  if (!id) { id = newDeviceId(); sessionStorage.setItem(DEVICE, id); }
+  const id = sessionStorage.getItem(DEVICE) || newDeviceId();
+  // "Duplicate tab" copies sessionStorage: the id is only kept there while the page is away (see init), so a copy of a live
+  // tab gets its own.
+  sessionStorage.removeItem(DEVICE);
   return id;
 }
 /** Presence is per window; durable push identity is supplied by a native adapter. */
@@ -123,7 +125,7 @@ export class NotificationClient {
   private revokedOn = new Set<Api>();
   /** The other saved servers: they are reported to (never "looked at") and their notices are shown too. */
   private others = new Set<Api>();
-  /** Which server a session of a notice shown from a background server lives on, for the click. */
+  /** Which server the session of a shown notice lives on, for the click (the server in view may have changed by then). */
   private home = new Map<string, Api>();
   private visible: () => string[] = () => [];
   private active: () => string | null = () => null;
@@ -135,7 +137,16 @@ export class NotificationClient {
   private cleanup: (() => void)[] = [];
   private navigate: (sessionId: string, api?: Api) => void = () => {};
   private pendingSession: string | null = null;
-  private openSession(sid: string) { if (this.api) this.navigate(sid, this.home.get(sid)); else this.pendingSession = sid; }
+  /** Kept only until the saved servers are known; which of them has the session is then up to `navigate`. */
+  private openSession(sid: string) {
+    if (this.api || this.others.size) this.navigate(sid, this.home.get(sid));
+    else this.pendingSession = sid;
+  }
+  private flushPending() {
+    const sid = this.pendingSession;
+    this.pendingSession = null;
+    if (sid) this.openSession(sid);
+  }
   /** Forget cached server routing for a deleted session. */
   forgetSession(sid: string) {
     if (!sid) return;
@@ -164,12 +175,14 @@ export class NotificationClient {
     const hide = () => {
       if (this.pageHidden) return;
       this.pageHidden = true;
+      if (!native) sessionStorage.setItem(DEVICE, this.id);
       clearTimeout(this.timer);
       void this.heartbeat();
     };
     const show = () => {
       if (!this.pageHidden) return;
       this.pageHidden = false;
+      if (!native) sessionStorage.removeItem(DEVICE);
       update();
     };
     const previewChanged = (e: StorageEvent) => { if (e.key === PREVIEWS || e.key === null) update(); };
@@ -211,7 +224,7 @@ export class NotificationClient {
     this.api = api; this.providers = []; if (api) this.revokedOn.delete(api);
     if (api) {
       notificationRules.retry(api);
-      if (this.pendingSession) { const sid = this.pendingSession; this.pendingSession = null; this.navigate(sid); }
+      this.flushPending();
       void api.notificationStatus().then(status => { if (this.api === api) this.providers = status.providers; }).catch(() => {});
       void this.heartbeat();
     }
@@ -221,6 +234,8 @@ export class NotificationClient {
     this.others = new Set(apis);
     for (const a of this.revokedOn) if (!this.others.has(a) && a !== this.api) this.revokedOn.delete(a);
     void this.heartbeat();
+    // Not inside the caller: it is still in the middle of setting up its servers.
+    if (this.pendingSession && this.others.size) queueMicrotask(() => this.flushPending());
   }
   async permission(): Promise<NotificationStatus["permission"]> {
     if (isTauri()) {
@@ -353,8 +368,7 @@ export class NotificationClient {
     this.seen.add(payload.id); if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value!);
     const inView = from === this.api;
     if (!isTest && inView && attended()) { await from?.notificationReceived(payload.id).catch(() => {}); return; }
-    if (!inView && from && payload.sessionId) this.home.set(payload.sessionId, from);
-    else if (payload.sessionId) this.home.delete(payload.sessionId);
+    if (from && payload.sessionId) this.home.set(payload.sessionId, from);
     if (await this.permission() !== "granted") { this.pendingTest?.({ ok: false, detail: "permission" }); return; }
     // Also guard against older servers, other tabs changing the setting and messages already in flight.
     const text = () => this.previews ? { title: payload.title, body: payload.body } : { title: privateTitle(payload.kind, isTest), body: undefined };

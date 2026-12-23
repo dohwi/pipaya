@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import { hintOnce } from "../../lib/touch-hints";
-	import { createSendHoldController, isTouchHoldPointer } from "../../lib/send-hold";
+	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
@@ -32,6 +31,7 @@
 		folded = false,
 		holdToQueue = false,
 		isCommand = false,
+		onschedule,
 	}: {
 		compacting: boolean;
 		running: boolean;
@@ -56,12 +56,14 @@
 		holdToQueue?: boolean;
 		/** The draft is a slash command: the send button runs it. */
 		isCommand?: boolean;
+		/** Opens the schedule sheet (hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
+		onschedule?: () => void;
 	} = $props();
 
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
 	const fold = $derived(folded && mode === "idle");
 
-	// The primary circle follows the send key. Touch hides only the secondary action, never the chooser.
+	// The primary circle follows the send key. Both actions also work with a single tap.
 	const directQueue = $derived(holdToQueue && !queueFirst);
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
@@ -72,37 +74,22 @@
 	let primaryBtn = $state<HTMLButtonElement | null>(null);
 	const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const hold = createSendHoldController({
-		canHold: () => coarse() && mode === "running" && hasInput && online && !sending,
-		holdToQueue: () => directQueue,
+		canHold: () => online && !sending && (mode === "running" ? hasInput : mode === "idle" && !!onschedule),
+		holdToQueue: () => mode === "running" && directQueue && coarse(),
 		vibrate: () => navigator.vibrate?.(10),
 		onOpenMenu: () => {
-			menu = true;
+			if (mode === "idle") onschedule?.();
+			else menu = true;
 		},
 		onDirectQueue: () => {
 			menu = false;
 			onqueue();
 		},
-		onPrimary: () => {
-			if (queueFirst) {
-				onqueue();
-				if (coarse()) hintOnce("queue-hold", t("대기열 버튼을 길게 누르면 끼워 넣기를 선택할 수 있습니다"));
-				return;
-			}
-			onsteer();
-			// touch: the queue choice hides behind a long press, which nothing on screen shows; say it once
-			if (coarse()) {
-				hintOnce(
-					"steer-hold",
-					holdToQueue
-						? t("끼워 넣기 버튼을 길게 누르면 바로 대기열에 넣습니다")
-						: t("끼워 넣기 버튼을 길게 누르면 대기열에 넣을 수도 있습니다"),
-				);
-			}
-		},
+		onPrimary: () => mode === "idle" ? canSend && onsend() : queueFirst ? onqueue() : onsteer(),
 	});
 
 	function pressStart(e: PointerEvent) {
-		if (!isTouchHoldPointer(e)) return;
+		if (!isHoldPointer(e)) return;
 		hold.start();
 	}
 	function pressEnd() {
@@ -160,10 +147,10 @@
 		};
 	});
 	$effect(() => {
-		if (mode !== "running" || !hasInput || !online || sending) {
+		if (!online || sending || (mode === "running" ? isCommand || !hasInput : mode !== "idle")) {
 			hold.cancel();
 			menu = false;
-		} else if (directQueue) {
+		} else if (mode !== "running") {
 			menu = false;
 		}
 	});
@@ -181,7 +168,9 @@
 				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} title={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
 			{:else if mode === "running"}
 				<div class="stack">
-					{#if hasInput}
+					{#if isCommand}
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={t("명령 실행")}><Icon name="send" /></button>
+					{:else if hasInput}
 					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
 						<Icon name={queueFirst ? "bolt" : "list"} />
@@ -197,6 +186,11 @@
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onqueue)}>
 									<span class="ico"><Icon name="list" /></span><span class="lbl">{t("대기열")}</span><span class="desc">{t("작업이 끝난 뒤 실행")}</span>
 								</button>
+								{#if onschedule}
+									<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onschedule)}>
+										<span class="ico"><Icon name="clock" /></span><span class="lbl">{t("예약하기")}</span><span class="desc">{t("정한 시각에 실행")}</span>
+									</button>
+								{/if}
 							</div>
 						{/if}
 						<button
@@ -215,6 +209,7 @@
 							title={queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
+							<span class="action-name">{queueFirst ? t("작업 후 보내기") : t("끼워 넣기")}</span>
 						</button>
 					</div>
 					{/if}
@@ -222,7 +217,11 @@
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
-					<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
+					<!-- not `disabled` while empty: holding it still opens the schedule sheet -->
+					<button class="send tap" class:on={canSend} disabled={!canSend && !(onschedule && online && !sending)} aria-disabled={!canSend || undefined}
+						onpointerdown={pressStart} onpointerup={pressEnd} onpointerleave={pressEnd} onpointercancel={pressEnd}
+						oncontextmenu={(e) => coarse() && e.preventDefault()} onclick={primaryClick}
+						aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>
 				</div>
@@ -294,6 +293,8 @@
 			color var(--motion-fast) var(--ease-std),
 			transform var(--motion-fast) var(--ease);
 		flex: none;
+		-webkit-touch-callout: none;
+		user-select: none;
 	}
 	.send.on {
 		background: var(--accent);
@@ -431,12 +432,12 @@
 	/* no positioned ancestor here on purpose: the menu anchors to the composer box, like the slash menu */
 	.menu {
 		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: calc(100% + 6px);
+		inset-inline: -1px; /* over the box's own 1px border, so both outlines share one line */
+		bottom: calc(100% + 9px); /* 8px clear of that border */
+		overflow: hidden;
 		background: var(--bg-elev);
 		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
+		border-radius: var(--composer-radius, var(--radius));
 		box-shadow: var(--shadow-overlay);
 		padding: 4px 0;
 		z-index: var(--z-popover);
@@ -447,12 +448,15 @@
 		gap: 12px;
 		width: 100%;
 		min-height: 40px;
-		padding: 4px 12px;
+		padding: 4px var(--composer-line, 16px);
 		line-height: 20px;
 		text-align: left;
 	}
 	.opt:active {
 		background: var(--bg-active);
+	}
+	.opt:focus-visible {
+		outline-offset: -2px; /* the row fills the menu, which clips */
 	}
 	@media (hover: hover) {
 		.opt:hover {
@@ -485,11 +489,10 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	/* Touch: the secondary action folds into the long-press menu */
-	@media (pointer: coarse) {
-		.stack .mode.secondary {
-			display: none;
-		}
+	.action-name { display: none; }
+	@container (min-width: 640px) {
+		.stack .mode.primary { display: flex; align-items: center; gap: 4px; padding: 0 12px; width: auto; border-radius: var(--radius); }
+		.action-name { display: inline; font-size: var(--fs-sm); }
 	}
 	@container (max-width: 340px) {
 		.slot {

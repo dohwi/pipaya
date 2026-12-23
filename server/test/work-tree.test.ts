@@ -97,16 +97,16 @@ describe("working trees", () => {
 			{ path: viaLinkMain, branch: "main", home: true },
 			{ path: wt, branch: "feat/x", home: false },
 		]);
-		expect(resolveMove(viaLinkMain, join(viaLinkMain, "client"))).toBeNull();
+		expect(resolveMove(viaLinkMain, main)).toBeNull();
 	});
-	test("resolveMove names the other working tree's top, null for its own, and refuses anything else", () => {
-		expect(resolveMove(main, join(wt, "server/src"))).toBe(wt);
-		expect(resolveMove(main, join(main, "client"))).toBeNull();
+	test("resolveMove keeps exact permitted folders and returns null for home", () => {
+		expect(resolveMove(main, join(wt, "server/src"))).toBe(join(wt, "server/src"));
+		expect(resolveMove(main, join(main, "client"))).toBe(join(main, "client"));
 		expect(resolveMove(wt, main)).toBe(main);
-		expect(() => resolveMove(main, other)).toThrow(/not a working tree of this session's repository.*app-x \(feat\/x\)/);
-		expect(() => resolveMove(main, plain)).toThrow(/not a working tree/);
+		expect(resolveMove(main, other)).toBe(other);
+		expect(resolveMove(main, plain)).toBe(plain);
 		expect(() => resolveMove(main, join(dir, "nowhere"))).toThrow(/is not a folder/);
-		expect(() => resolveMove(plain, main)).toThrow(/not in a git repository/);
+		expect(resolveMove(plain, plain)).toBeNull();
 		expect(() => resolveMove(main, wt, () => false)).toThrow(/outside the workspace/);
 	});
 	test("stayHint speaks only of another working tree of the same repository", () => {
@@ -161,7 +161,7 @@ describe("moving a session between working trees", () => {
 
 	beforeAll(async () => {
 		upstream = startEchoUpstream();
-		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "api.db"), token: TOKEN, workspaceRoot: dir, logLevel: "silent" }, { strictResponses: true, extensionDirs: [] });
+		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "api.db"), token: TOKEN, workspaceRoot: dir, logLevel: "silent" }, { strictResponses: true, extensionDirs: [], home: dir });
 		await app.server.listen({ host: "127.0.0.1", port: 0 });
 		base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
 		expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
@@ -194,13 +194,45 @@ describe("moving a session between working trees", () => {
 		expect(await res.text()).toBe("hi");
 		const { json: fork } = await api("POST", `/sessions/${s.id}/fork`, {});
 		expect(fork.activeDir).toBe(wt);
-		await run(s.id, `!workdir {"action":"move","path":"${other}"}`);
-		expect(await lastToolText(s.id)).toContain("not a working tree of this session's repository");
+		await run(s.id, `!workdir {"action":"move","path":"~/missing"}`);
+		expect(await lastToolText(s.id)).toContain("is not a folder");
 		expect(await activeDir(s.id)).toBe(wt);
 		await run(s.id, '!workdir {"action":"back"}');
 		expect(await activeDir(s.id)).toBeNull();
 		await run(s.id, "!bash pwd");
 		expect(await lastToolText(s.id)).toStartWith(main);
+	});
+
+	test("home shorthand moves to a hidden folder with or without a slash", async () => {
+		const dest = join(dir, ".pipaya");
+		mkdirSync(dest, { recursive: true });
+		const { json: s } = await api("POST", "/sessions", { cwd: plain });
+		await run(s.id, '!workdir {"action":"move","path":"~/.pipaya"}');
+		expect(await activeDir(s.id)).toBe(dest);
+		expect((await api("GET", `/sessions/${s.id}/workdirs`)).json.workdirs).toMatchObject([{ path: plain, home: true }, { path: dest, current: true }]);
+		await run(s.id, '!workdir {"action":"back"}');
+		expect(await activeDir(s.id)).toBeNull();
+		expect((await api("PATCH", `/sessions/${s.id}`, { workDir: "~/.pipaya/" })).json.activeDir).toBe(dest);
+	});
+
+	test("copy settings and clear inherit only an existing worktree without moving the source", async () => {
+		const target = join(dir, "copy-target");
+		addWorktree(target, "feat/copy-target");
+		const { json: s } = await api("POST", "/sessions", { cwd: main });
+		const path = `/sessions/${s.id}`;
+		expect((await api("PATCH", path, { workDir: target })).json.activeDir).toBe(target);
+		expect((await api("POST", `${path}/copy-settings`)).json.activeDir).toBe(target);
+		rmSync(target, { recursive: true });
+		writeFileSync(target, "not a folder");
+		expect((await api("POST", `${path}/copy-settings`)).status).toBe(400);
+		rmSync(target);
+		for (const action of ["copy-settings", "clear"]) {
+			const result = await api("POST", `${path}/${action}`);
+			expect(result.status).toBe(201);
+			expect(result.json.cwd).toBe(main);
+			expect(await activeDir(result.json.id)).toBeNull();
+			expect(await activeDir(s.id)).toBe(target);
+		}
 	});
 
 	test("a cleared chat starts in its previous working tree before the first prompt", async () => {
@@ -220,7 +252,7 @@ describe("moving a session between working trees", () => {
 			{ path: main, branch: "main", home: true, current: true },
 			{ path: wt, branch: "feat/x", home: false, current: false },
 		]);
-		expect((await api("PATCH", `/sessions/${s.id}`, { workDir: other })).status).toBe(400);
+		expect((await api("PATCH", `/sessions/${s.id}`, { workDir: "~/missing" })).status).toBe(400);
 		const moved = await api("PATCH", `/sessions/${s.id}`, { workDir: wt });
 		expect(moved.status).toBe(200);
 		expect(moved.json.activeDir).toBe(wt);

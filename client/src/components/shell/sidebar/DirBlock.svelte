@@ -2,7 +2,7 @@
 	import { folderFold } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { dropTarget } from "../../../lib/dnd.svelte";
@@ -18,6 +18,9 @@
 	import GroupBlock from "./GroupBlock.svelte";
 	import ListButton from "./ListButton.svelte";
 	import NewButton from "./NewButton.svelte";
+	import ProjectMark from "./ProjectMark.svelte";
+	import { folderIcon } from "@shared/sidebar-icons";
+	import { markOf } from "../../../lib/project-icons.svelte";
 	import SessionRow from "./SessionRow.svelte";
 	import TerminalRow from "./TerminalRow.svelte";
 
@@ -43,6 +46,8 @@
 	const mark = $derived(sb.marks.blockMark(`dir:${d.path}`, n.server.id));
 	const pinned = $derived(app.sidebar.isPinned(n.server.id, d.path));
 	const label = $derived(sb.shortLabel(n, d.path));
+	const face = $derived(markOf(d.path, n.repos[d.path]?.root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
+	const custom = $derived(folderIcon(app.links[n.server.id]?.sidebarIcons ?? {}, d.path, n.repos[d.path]));
 	const parent = $derived(sb.pretty(n, d.path));
 	const usesBranch = $derived(Boolean(branch && !app.sidebar.dirName(n.server.id, d.path)));
 	/** What shows dim after the name: the path above it, without the part the name already says */
@@ -56,7 +61,7 @@
 	const twin = $derived(peerAboves.length > 0);
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	/** The most urgent state among the folder's tabs: tints the count while folded */
-	const dstate = $derived(mostUrgent(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
+	const dstate = $derived(activitySummary(d.tabs.flatMap((x) => tabPanes(x)).map((id) => sb.stateOfId(n, id))));
 	const dcount = $derived(dirPaneCount(d));
 	/** No tabs inside: keep the chevron's column for alignment, but hide the arrow and never mount an empty fold block */
 	const empty = $derived(d.tabs.length === 0);
@@ -83,7 +88,7 @@
 		{/if}
 		{#if sb.dirRename.is(key)}
 			<div class="dirtoggle">
-				<span class="dicon">{#if branch}<Icon name="fork" />{:else}<Icon name="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -99,7 +104,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} title={parent}>
-				<span class="dicon">{#if branch}<Icon name="fork" />{:else}<Icon name="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
+				<span class="dicon">{#if inProject === "git"}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
@@ -120,10 +125,10 @@
 						{/if}
 					{/if}
 				</span>
-				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate]}" title={t("{n}개", { n: dcount }) + (dstate !== "idle" ? ` · ${ACTIVITY_LABEL[dstate]}` : "")}>{dcount}</span>{/if}
+				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" title={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>{/if}
 			</button>
 		{/if}
-		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("삭제된 대화 목록")} tip={t("이 폴더의 삭제된 대화 목록")} />
+		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />
 		<NewButton {n} workdir={asWorkdir(d.path, n.root)} {key} name={parent} tip={t("이 폴더에서 새 대화 또는 터미널")} />
 	</div>
 	{#if !folded && !empty}

@@ -313,6 +313,13 @@ describe("manual project workdir menu entries", () => {
 		entry.run();
 		expect(ran).toBe(true);
 	});
+	test("both menus offer the icon only when it can be set", () => {
+		for (const entries of [headMenuEntries, projectMenuEntries]) {
+			expect(entries(undefined, false, base).some((e) => e.icon === "image")).toBe(false);
+			expect(entries(undefined, false, { ...base, setIcon: () => {} }).some((e) => e.icon === "image")).toBe(true);
+		}
+	});
+
 	test("projectMenuEntries includes setWorkdir with workdirHint tooltip when supplied", () => {
 		expect(projectMenuEntries(undefined, false, base).some((e) => e.icon === "folder")).toBe(false);
 		let ran = false;

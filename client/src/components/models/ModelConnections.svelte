@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -9,6 +10,8 @@
 	import { PROBLEM_ROLE_LABEL, type ProblemRole } from "../../lib/settings-problems";
 	import { Api, errorText } from "../../lib/api";
 	import ProviderCard from "./ProviderCard.svelte";
+	import { launchPreview } from "../settings/launch-preview";
+	import { modelConnectionTab } from "../../lib/settings-search";
 	import ConnectionForm, { localPresets } from "./ConnectionForm.svelte";
 	import CompactionSection from "./CompactionSection.svelte";
 	import SystemModelSection from "./SystemModelSection.svelte";
@@ -19,7 +22,7 @@
 	import { takesTier, tierLabel } from "../../lib/service-tier";
 	import { modelDisplayName } from "../../lib/model-name";
 	import { isAcpProvider } from "../../lib/agent-family";
-	import { fetchNamedModels } from "../../lib/session-launch";
+	import { fetchNamedModels, resolveLaunch } from "../../lib/session-launch";
 	import { flash } from "../../lib/settings-focus";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import type {
@@ -41,8 +44,8 @@
 	const showDefaults = $derived(part !== "connections");
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const problems = $derived(app.problemsOf(serverId));
-	/** Agent CLI accounts whose CLI is broken: listed with the problems, fixed (or retried) on the CLI's own tab. */
-	const cliFaults = $derived(app.cliFaultsOf(serverId));
+	const link = $derived(app.links[serverId]);
+	const defaultResult = $derived(link && resolveLaunch({ default: "server" }, link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults));
 	/** A problem's row jumps to the broken field so it can be fixed without hunting for it. */
 	const sections: Record<Exclude<ProblemRole, "default"> | ProblemRole, HTMLElement | undefined> = $state({ default: undefined, compaction: undefined, system: undefined, fallback: undefined });
 	function goto(role: ProblemRole) {
@@ -121,7 +124,7 @@
 
 	/** After any change: refresh this view, and the app's own model list when it is the open server. */
 	async function reload() {
-		await load(serverId);
+		await load(serverId, true);
 		if (serverId === app.serverId) await app.refreshProviders();
 	}
 
@@ -141,18 +144,24 @@
 	/** The shown model's connection exists but has no usable key (its models are then missing from the list). */
 	const shownNoKey = $derived(Boolean(shownModel) && providerList.some((p) => p.id === shownModel!.provider && !p.configured));
 
+	/** The screen is rebuilt per server. A choice still queued when it closes must not follow the prop to the next one. */
+	const home = untrack(() => serverId);
 	/** Save a new default. The reasoning strength only travels with a model that has reasoning. */
 	async function saveDefault(next: DefaultModelSelection | null) {
-		const a = api();
-		if (!a) return;
+		const s = app.servers.find((x) => x.id === home);
+		if (!s) return false;
+		const a = new Api({ baseUrl: s.baseUrl, token: s.token });
 		busy = true;
 		try {
 			const r = await a.setDefaultModel(next);
 			if (cfg) cfg = { ...cfg, ...r };
 			// The open server's new chats follow the default at once (the same refresh a provider change does).
-			if (serverId === app.serverId) await app.refreshProviders();
+			if (home === app.serverId) await app.refreshProviders();
+			else await app.links[home]?.refreshCatalog();
+			return true;
 		} catch (e) {
 			app.toast(t("기본 모델을 바꾸지 못했습니다: {error}", { error: errorText(e) }), "error");
+			return false;
 		} finally {
 			busy = false;
 		}
@@ -162,8 +171,9 @@
 		if (c && shownModel?.provider === c.provider && shownModel.model === c.model && saved?.serviceTier === undefined && c.serviceTier === (shownInfo?.defaultServiceTier ?? null)) {
 			// Changing only thinking must not pin a previously inherited per-model speed.
 			const { serviceTier: _tier, ...inherited } = c;
-			void saveDefault(inherited);
-		} else void saveDefault(c);
+			return saveDefault(inherited);
+		}
+		return saveDefault(c);
 	}
 
 	/* ---------- provider actions ---------- */
@@ -273,16 +283,15 @@
 		<Notice tone="danger" onretry={() => load(serverId)}>{loadError}</Notice>
 	{:else if cfg}
 		{@const shownProblems = showDefaults ? problems : []}
-		{@const shownFaults = showConnections ? cliFaults : []}
-		{#if shownProblems.length || shownFaults.length}
+		{#if shownProblems.length}
 			<Notice tone="danger">
-				<strong>{t("설정 문제 {n}", { n: shownProblems.length + shownFaults.length })}</strong>
+				<strong>{t("설정 문제 {n}", { n: shownProblems.length })}</strong>
 				<ul class="problems">
 					{#each shownProblems as p (p.role)}
-						<li><button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button>{#if p.kind === "no-key" && part === "defaults"} <button type="button" class="tap" onclick={() => app.openSettings("api", serverId)}>{t("키 설정")}</button>{/if}</li>
-					{/each}
-					{#each shownFaults as f (f.id)}
-						<li><button type="button" class="jump" onclick={() => app.openSettings(`acp:${f.agent}`, serverId)}>{f.agentName}: {t("CLI에 연결하지 못함")}</button></li>
+						<li>
+							<button type="button" class="jump" onclick={() => goto(p.role)}>{t(PROBLEM_ROLE_LABEL[p.role])}: {modelDisplayName(models, p.model.provider, p.model.model)} — {p.kind === "no-key" ? t("연결에 키가 없음") : t("모델을 찾을 수 없음")}</button>
+							<button type="button" class="tap" onclick={() => app.openSettings(modelConnectionTab(p.model.provider, providerList), serverId)}>{t("연결 관리")}</button>
+						</li>
 					{/each}
 				</ul>
 			</Notice>
@@ -299,6 +308,7 @@
 					{#each cfg.providers as p (p.id)}
 						<div class="provwrap" animate:reflow in:rowIn out:rowOut>
 							<ProviderCard
+								models={chatModels}
 								{serverId}
 								{p}
 								conn={server ? { baseUrl: server.baseUrl, token: server.token } : null}
@@ -320,7 +330,7 @@
 			{/if}
 
 			{#if !form}
-				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("연결 추가")}</Button>
+				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("API 연결 추가")}</Button>
 			{/if}
 		</section>
 		{/if}
@@ -328,6 +338,10 @@
 		{#if showDefaults}
 		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
+			<p class="hint note">{t("이 서버에서 시작하는 새 대화에만 적용됩니다. 직접 고른 연결이나 이 기기의 기본 연결이 있으면 그 연결의 기본 모델이 우선합니다.")}</p>
+			{#if link && !link.loadingLaunchProfiles && !busy}
+				<p class="hint note" aria-live="polite">{defaultResult ? t("서버 설정에 따른 시작 결과: {model}", { model: launchPreview(defaultResult, link.models, link.launchChoices) }) : t("현재 새 대화에 사용할 수 있는 모델이 없습니다.")}</p>
+			{/if}
 			<ServerModelField
 				{serverId}
 				models={chatModels}
@@ -381,7 +395,7 @@
 				locals={localPresets}
 				taken={new Set(cfg.providers.map((x) => x.id))}
 				onclose={() => (picking = false)}
-				onchange={() => { accountsTick++; void load(serverId); }}
+				onchange={() => { accountsTick++; void load(serverId, true); }}
 				onsaved={() => { picking = false; void reload(); }}
 			/>
 		{/if}

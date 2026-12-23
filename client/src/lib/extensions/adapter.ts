@@ -62,9 +62,12 @@ export function createExtensionHostAdapter(): HostAdapter {
     panes: paneAdapter(app),
     workspace: workspaceAdapter(app, {
       names: () => COMMANDS.map((c) => c.name),
-      run: (name, arg) => runCommand(name, arg),
+      run: async (name, arg) => {
+        await runCommand(name, arg);
+      },
     }),
     dialog: (request) => app.extensionRequests.ask(request),
+    cancelDialogs: (owner) => app.extensionRequests.cancelOwner(owner),
     dark: () => app.prefs.resolvedDark,
     reservedCommands: () => COMMANDS.map((c) => c.name),
     connection: () => app.conn,
@@ -80,7 +83,7 @@ export function createExtensionHostAdapter(): HostAdapter {
       applyBackground: (document) => app.applyBackgroundConfiguration(document),
       backup: () => app.backupConfiguration(),
       restore: (value) => app.restoreConfiguration(value),
-      confirm: (message) => app.extensionRequests.confirm(message),
+      confirm: (message, owner) => app.extensionRequests.confirm(message, owner),
     },
   };
 }

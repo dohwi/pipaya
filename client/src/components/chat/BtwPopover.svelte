@@ -132,10 +132,11 @@
 					{#if entry.streaming}
 						{t("응답 생성 중 · 대화 기록에 저장되지 않습니다")}
 					{:else if entry.stopped}
-						{t("응답 중지됨 · 대화 기록에 저장되지 않습니다 · Esc 닫기")}
+						{t("응답 중지됨 · 대화 기록에 저장되지 않습니다")}
 					{:else}
-						{t("대화 기록에 저장되지 않습니다 · Esc 닫기")}
+						{t("대화 기록에 저장되지 않습니다")}
 					{/if}
+					{#if !entry.streaming}<span class="esc"> · {t("Esc 닫기")}</span>{/if}
 				</span>
 			</footer>
 		</aside>
@@ -147,7 +148,10 @@
 		position: absolute;
 		left: 0;
 		right: 0;
+		top: 8px;
 		bottom: 8px;
+		display: flex;
+		align-items: flex-end;
 		z-index: var(--z-popover);
 		padding: 0 16px;
 		pointer-events: none;
@@ -164,7 +168,7 @@
 		box-shadow: var(--shadow-overlay);
 		display: flex;
 		flex-direction: column;
-		max-height: min(calc(var(--dvh) * 0.48), 420px);
+		max-height: min(100%, calc(var(--dvh) * 0.48), 420px);
 		overflow: hidden;
 	}
 
@@ -233,12 +237,20 @@
 		color: var(--text-faint);
 	}
 
+	@media (pointer: coarse) {
+		.esc { display: none; }
+		.btw-actions :global(.iconbtn.sm) {
+			width: 44px;
+			height: 44px;
+		}
+	}
+
 	@container (max-width: 480px) {
 		.btw-layer {
 			padding: 0 12px;
 		}
 		.btw-card {
-			max-height: min(calc(var(--dvh) * 0.56), 380px);
+			max-height: min(100%, calc(var(--dvh) * 0.56), 380px);
 		}
 		.btw-head {
 			padding: 8px 12px;

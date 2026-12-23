@@ -5,6 +5,8 @@ description: Read before building a pipaya client extension or changing its Svel
 
 # Pipaya client extensions
 
+**New extensions:** Offer to create a list icon for new items without one. Ask once for the whole batch, never on routine edits or when the user has already said yes or no. If questions are disabled, finish the task and mention the option briefly in the completion message instead. Only [create and install icons](../pipaya-usage/references/icons.md) on request.
+
 Client extensions (SDK v1) run in a sandboxed Worker and can only send **validated data**; the host renders everything. The one exception is the opt-in **trusted UI** (`ui-style`, `ui-components`, see `references/trusted-ui.md`): CSS and Svelte components that run in the app itself, behind their own permissions and a danger notice. The policy is **capability by consent**: an extension may get any power the app has (any URL with `network`, your own networks with `network-local`, the server's whole API with `server-api`, links, clipboard), each behind its own permission and consent sentence, while the host keeps the token out of its hands and cancels pending work when the extension unloads. Server extensions are separate (`pipaya-server-extensions`); the `server` permission bridges the two.
 
 The docs are in `references/` next to this file. Source paths in them (`src/lib/extensions/...`, `src/components/...`, `tests/...`, `examples/extensions/...`) are relative to the client root, the directory containing `src/lib/extensions/` (normally `<repo>/client`). If you cannot find it, ask the user instead of guessing.
@@ -28,7 +30,7 @@ The docs are in `references/` next to this file. Source paths in them (`src/lib/
 6. **Keep recovery paths**: safe mode, `?extensions=off`, boot-interruption detection, unreadable-entry cards.
 7. **Show the source**: the app labels which extension a screen comes from.
 8. **Design tokens only** (`src/app.css`). UI copy is Korean source strings through `t()`/`msg()` with English in `src/lib/locales/en.ts`.
-9. **No node or component for one extension's look.** The core offers generic nodes, `ui-style` hooks and `ui-components` slots. Ring gauges, usage popovers and branded cards belong in the extension that wants it. A test (`extensions-generic`) enforces it.
+9. **Small core, open extensions (microkernel).** The app provides mechanism, the extension sets policy. Do not add a feature, setting, event or component for one extension, even under a neutral name. Use the existing SDK first; if it falls short, add a small API that at least two different extensions could use. The core offers generic nodes, `ui-style` hooks and `ui-components` slots. Ring gauges, usage popovers and branded cards belong in the extension that wants them. The `extensions-generic` test catches names and known looks; review covers the rest. Full rule: `CONTRIBUTING.md` in the app repository.
 10. **An extension's own page is for its owner only.** `extension.settings`, `extension.page.top` and a settings field's `component` (`OWNED_PAGE_NAMES`) render only for the extension whose page it is (for a server extension, its `pipaya.companion`). A server extension's live status is its declarative `pi.ui.setPanel` page (`pipaya-server-extensions`), with optional consent-based Svelte enhancements. See `references/trusted-ui.md`.
 11. **Modal `<dialog>` content is in the top layer**: popovers over it attach inside the open dialog, not `<body>`.
 

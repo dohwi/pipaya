@@ -1,5 +1,5 @@
 import { nameSegs, tilde } from "./format";
-import { projectKey, type SidebarBlock } from "./projects";
+import type { SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
 
@@ -73,13 +73,15 @@ export const asWorkdir = (path: string, root: string | undefined) => (path === r
 /** Separator that cannot occur in a path or id, for keys that combine two of them. */
 export const SEP = "\u0000";
 export const dirKey = (serverId: string, path: string) => `${serverId}${SEP}${path}`;
+/** Fold key of a project header (servers and split tabs have their own). */
+export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
 export const groupKey = (id: string) => `group${SEP}${id}`;
 export const newKey = (key: string) => `new${SEP}${key}`;
 
 import { t } from "./i18n";
 
 /** The icons a row's menu uses (a subset of the app's icon names, so no component import is needed here). */
-export type MenuIcon = "settings" | "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork" | "bot";
+export type MenuIcon = "settings" | "clock" | "columns" | "folder" | "group-open" | "pencil" | "x" | "unlink" | "chat" | "terminal" | "copy" | "chevron-down" | "chevron-right" | "pin" | "repo" | "fork" | "bot" | "image";
 
 /** One entry of a row's "more" menu. */
 export interface MenuEntry {
@@ -100,6 +102,7 @@ export type RowTarget = { kind: "session"; x: { id: string; title: string; sched
 export interface RowActions {
 	renameTab(id: string, title: string): void;
 	sessionSettings?(id: string): void;
+	copySettings?(id: string): void;
 	renameGroup(group: { id: string; name: string }): void;
 	/** Only offered for the open server (grouping opens a palette of its sessions) */
 	groupWith?(tab: { id: string; title: string }): void;
@@ -175,13 +178,14 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		...(target.kind === "session" && act.sessionSettings ? [{ icon: "settings", label: t("세션 설정"), title: "", run: () => act.sessionSettings!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
 		// a pane is already grouped: it changes groups by dragging, or by leaving first
 		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
-		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: t("이 대화가 같은 저장소의 다른 worktree에서 작업합니다"), run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
@@ -190,6 +194,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 
 /** What the "+" of a server or folder does: start a conversation or a terminal, both in that place on that server. */
 export interface NewActions {
+	openWorktree?(): void;
 	prepareChat?(): void;
 	chat(): void;
 	terminal(): void;
@@ -205,6 +210,7 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 	];
 }
 
@@ -219,6 +225,8 @@ export interface HeadActions extends NewActions {
 	pinned?: boolean;
 	/** Rename the folder in place (any folder) */
 	rename?(): void;
+	/** Choose its icon (a server that keeps icons) */
+	setIcon?(): void;
 	/** Put the folder in a project with other folders (a picker) */
 	joinProject?(): void;
 	/** Make this folder the main working folder of its hand-made project */
@@ -235,6 +243,7 @@ export function headMenuEntries(os: string | undefined, folded: boolean, act: He
 		...newMenuEntries(os, act),
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
+		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
 		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
 		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
 		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
@@ -249,6 +258,8 @@ export interface ProjectActions extends NewActions {
 	toggle?(): void;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
+	/** Choose its icon (a server that keeps icons) */
+	setIcon?(): void;
 	/** Change the main working folder of a hand-made project */
 	setWorkdir?(): void;
 	/** Formatted current main working folder shown as tooltip for `setWorkdir` */
@@ -267,6 +278,7 @@ export function projectMenuEntries(os: string | undefined, folded: boolean, act:
 	return [
 		...newMenuEntries(os, act),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
+		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
 		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),

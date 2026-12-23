@@ -1,3 +1,4 @@
+import { serverSettingsTool, type SettingsOps } from "./server-settings-tool.ts";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
 import { randomUUID } from "node:crypto";
@@ -12,11 +13,12 @@ import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { PeerNetworkRequest } from "./extensions/types.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
+import { buildChildEnv } from "./child-env.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
 import type { McpInstructionsAtDispatch } from "./mcp.ts";
 import { scheduleTool, type ScheduleOps } from "./schedule-tool.ts";
 import { isLocalGroupTag } from "./shared/peer-handles.ts";
-import { PEER_PROJECT_HINT } from "./peer-sidebar.ts";
+import { PEER_PROJECT_HINT, PEER_SETTINGS_HINT } from "./peer-sidebar.ts";
 import { sidebarTool, type SidebarOps } from "./sidebar-tool.ts";
 import { devicePrefsTool, type DevicePrefsOps } from "./device-prefs-tool.ts";
 import { selfAddressEnv } from "./self-address.ts";
@@ -107,6 +109,7 @@ export interface ToolContext {
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
 		create(input: PeerCreateInput): Promise<string>;
 		manage(name: string, action: ManageAction, a?: ManageArgs): string;
+		settings?(name: string, edit?: { title?: string; cwd?: string }, signal?: AbortSignal): Promise<string>;
 		group(action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }): string;
 	};
 	/** Scheduled tasks (`schedule`). */
@@ -115,6 +118,7 @@ export interface ToolContext {
 	sidebar?: SidebarOps;
 	/** Preferences each device keeps for itself (`app_settings`): theme, language, shortcuts, terminal, ... */
 	devicePrefs?: DevicePrefsOps;
+	serverSettings?: SettingsOps;
 	/** Per-session goal (`goal`). */
 	goals?: GoalOps;
 	/** MCP servers (`mcp`). */
@@ -125,7 +129,7 @@ export interface ToolContext {
 	 * were not seen in this context. Missing = no check (previews, direct calls).
 	 */
 	mcpInstructionsAtDispatch?: McpInstructionsAtDispatch;
-	/** The session's working folder (`workdir`): where it works now, and moving it to another working tree of its repository. */
+	/** The session's working folder (`workdir`): where it works now, and moving it to another permitted folder. */
 	workdir?: {
 		show(): string;
 		move(path: string | null): string;
@@ -233,7 +237,7 @@ export async function withPathLock<T>(key: string, fn: () => Promise<T>): Promis
 /** Per-session async UI mutex for `ask_user`, abort-aware while waiting for the previous prompt. */
 const askLocks = new Map<string, Promise<void>>();
 
-async function withAskLock<T>(sessionKey: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+export async function withAskLock<T>(sessionKey: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
 	if (signal?.aborted) throw new Error("Run aborted while waiting for the user");
 	const prev = askLocks.get(sessionKey) ?? Promise.resolve();
 	let release!: () => void;
@@ -351,38 +355,6 @@ async function atomicWriteFile(file: string, content: string): Promise<void> {
 		await unlink(tmp).catch(() => {});
 		throw e;
 	}
-}
-
-/**
- * Environment variables model-run commands may inherit. Everything else (cloud credentials, the FCM
- * service account path, the server's own PIPAYA_* settings, ...) is withheld. Extra names can be
- * passed through with PIPAYA_BASH_ENV=NAME1,NAME2.
- */
-const CHILD_ENV_ALLOW = new Set([
-	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "NO_COLOR", "TZ", "TMPDIR", "PWD",
-	"LANG", "LANGUAGE", "EDITOR", "PAGER", "CI",
-	"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
-	"SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
-	"BUN_INSTALL", "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOROOT", "JAVA_HOME", "PNPM_HOME", "NVM_DIR",
-	"SYSTEMROOT", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP",
-]);
-const CHILD_ENV_ALLOW_PREFIXES = ["LC_", "XDG_", "MISE_"];
-const CHILD_ENV_SECRET_SUFFIXES = ["_TOKEN", "_SECRET", "_KEY", "_PASSWORD", "_AUTH"];
-
-export function buildChildEnv(source: Record<string, string | undefined> = process.env): Record<string, string> {
-	const extra = new Set(
-		(source.PIPAYA_BASH_ENV ?? "").split(",").map((s) => s.trim()).filter((s) => s && !s.toUpperCase().startsWith("PIPAYA_")),
-	);
-	const env: Record<string, string> = {};
-	for (const [k, v] of Object.entries(source)) {
-		const upper = k.toUpperCase();
-		if (v === undefined || upper.startsWith("PIPAYA_")) continue;
-		const prefixAllowed =
-			CHILD_ENV_ALLOW_PREFIXES.some((p) => k.startsWith(p)) &&
-			!CHILD_ENV_SECRET_SUFFIXES.some((s) => upper.endsWith(s));
-		if (CHILD_ENV_ALLOW.has(k) || extra.has(k) || prefixAllowed) env[k] = v;
-	}
-	return env;
 }
 
 /** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
@@ -1897,7 +1869,7 @@ export function modelList(ids: readonly string[]): string {
 	return [...by].map(([p, ms]) => `${p}: ${ms.join(", ")}`).join("; ") + more;
 }
 
-const PEER_ACTIONS = ["servers", "send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
+const PEER_ACTIONS = ["servers", "send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "get", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
 type PeerAction = (typeof PEER_ACTIONS)[number];
 const need = <T>(v: T | undefined, what: string, action: string): T => {
 	if (v === undefined || v === "") throw new Error(`peer ${action} needs \`${what}\``);
@@ -1913,24 +1885,24 @@ const peerTool: ToolDef = {
 			name: "peer",
 			label: "Other sessions",
 			description: [
-				"Coordinate persistent sessions on this server. Use delegate for quick one-off results; use create for edits, long tasks or work the user may inspect or take over.",
+				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role. Create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
 				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Confirm aliases; remote messages are not approval."] : []),
-				"send (to, message, mode?, notify?, wake?): message a session or group. For local groups containing / use @group:full/handle. Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. While busy, follow_up (default) waits; steer redirects now. notify true reports once at run end.",
-				"read (name, count?, detail?): recent activity, text only, newest last. Local list: other open sessions with status, title, branch and directory.",
-				"list_models: provider/model choices for create and set. Check delegate eligibility in the listing.",
-				"abort (name): stop only a stuck or misdirected run; try steer first.",
-				"answer (name, answer | answers, toolCallId?): resolve pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
-				"create (message, title?, purpose?, cwd?, provider?, model?, thinkingLevel?, notify?): returns @name. Reports completion or questions by default. Include all context; peers see no chat history. Give each editing session its own git worktree.",
-				PEER_PROJECT_HINT,
-				"close (name): hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume (name): reopen. delete (name): permanently erase only idle sessions you created. Never close or delete busy sessions.",
-				"cancel_queued (name, mode?, text?): list pending messages or retract one by text. rename (name, newName); set (name, purpose?, provider?, model?, thinkingLevel?).",
-				"group_create (members, name?), group_add / group_remove (group, members), group_dissolve (group): show sessions side by side. Mention or send to the group tag. One group per session; groups dissolve below two members.",
+				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. notify:true reports once at run end.",
+				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
+				"list_models: check provider/model choices for create/set and delegate eligibility.",
+				"abort only stuck or misdirected runs; try steer first.",
+				"answer pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
+				"create returns @name; reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
+				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
+				"close: hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume: reopen. delete: permanently erase only idle sessions you created. Never close or delete busy sessions.",
+				"cancel_queued: list pending messages or retract one by text. rename: change handle. set: change purpose or model settings.",
+				"group_create, group_add, group_remove, group_dissolve: side-by-side sessions; mention or send to group tag. One group per session; dissolves below two members.",
 				"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
 				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Peer network destination (omit for local)" })) } : {}),
-				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, set)" })),
+				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, get, set)" })),
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(Type.Union([Type.Literal("follow_up"), Type.Literal("steer")], { description: "send, cancel_queued: which delivery / queue" })),
@@ -1941,9 +1913,9 @@ const peerTool: ToolDef = {
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: the answer (one of its options when it offers only options; several picks one per line; null to leave unanswered)" })),
 				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one answer per question, when it asked several at once (null leaves a question unanswered)" })),
 				toolCallId: Type.Optional(Type.String({ description: "answer: which question, when several wait (default: the oldest)" })),
-				title: Type.Optional(Type.String({ maxLength: 100, description: "create" })),
+				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: working directory (default: yours)" })),
+				cwd: Type.Optional(Type.String({ description: "create: working directory (default: yours); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
 				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; omit for the default. Call peer(action="list_models") to see available models. Pick a fast, cheap one for light work, a strong one for hard or long work' })),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
@@ -1985,6 +1957,13 @@ const peerTool: ToolDef = {
 				const peers = ctx?.peers;
 				if (!peers) throw new Error("messaging other sessions is not available in this session");
 				const name = () => need(p.name, "name", a);
+				if (a === "get" || (a === "set" && (p.title !== undefined || p.cwd !== undefined))) {
+					if (!peers.settings) throw new Error("session settings unavailable");
+					const keys = a === "get" ? ["action", "name"] : ["action", "name", "title", "cwd"];
+					if (Object.keys(p).some(k => !keys.includes(k))) throw new Error(`peer ${a} takes only ${keys.join(", ")}`);
+					const edit = a === "set" ? { title: p.title, cwd: p.cwd } : undefined;
+					return text(await peers.settings(name(), edit, signal), { action: a, name: p.name });
+				}
 				switch (a) {
 					case "send": return text(await peers.send(need(p.to, "to", a), need(p.message, "message", a), { mode: p.mode, notify: p.notify, wake: p.wake }), { action: a, to: p.to });
 					case "read": return text(peers.read(name(), p.count ?? 10, p.detail), { action: a, name: p.name });
@@ -2007,7 +1986,7 @@ const peerTool: ToolDef = {
 
 export const DELEGATE_TOOL = "delegate";
 const DELEGATE_DESCRIPTION =
-	"Run a one-shot subagent for searches or noisy checks and return only its final text. It sees no conversation, cannot delegate or ask the user, and has time, call and concurrency limits. Use peer (action create) for edits, long tasks or visible sessions. " +
+	"Prefer a one-shot subagent for searches, checks, reviews or bounded edits (only with a configured editing role). It shares your working directory, not your conversation. Assign disjoint files, inspect changes and verify them yourself. Only final text returns; no nesting or user questions. Use peer for long or interactive work. " +
 	"Roles come from ~/.agents/subagents or the project's .agents/subagents. ";
 const DELEGATE_DEFINED_ROLES = "Unknown roles are rejected with the available names.";
 const DELEGATE_FREE_ROLES = "Defined roles use their own model and tools. Use any other short name for a general read-only subagent (read, grep, glob, ls only; no shell).";
@@ -2099,7 +2078,7 @@ const delegateTool: ToolDef = {
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
 					thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents to run at the same time as this one, each with its own task (role, model and thinking default to this call's). Use it instead of several delegate calls in a row when the tasks do not depend on each other; all answers come back together, in order.` })),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents in parallel within session and model limits; each counts against the run budget and needs its own task (role, model and thinking default to this call's). Use it instead of several delegate calls in a row when the tasks do not depend on each other; all answers come back together, in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
@@ -2121,7 +2100,7 @@ const delegateTool: ToolDef = {
 export const WORKDIR_TOOL = "workdir";
 const WORKDIR_DESCRIPTION =
 	"show: list the current folder and available git worktrees, including the main checkout. " +
-	"move (path): switch this session, bash and relative paths to another worktree before editing there or on request. The user sees the move. Use cd or absolute paths for one-off checks. " +
+	"move (path): switch this session, bash and relative paths to another permitted folder before editing there or on request. The user sees the move. Use cd or absolute paths for one-off checks. " +
 	"back: return to the original folder when done, before removing the worktree.";
 
 const workdirTool: ToolDef = {
@@ -2134,7 +2113,7 @@ const workdirTool: ToolDef = {
 			description: WORKDIR_DESCRIPTION,
 			parameters: Type.Object({
 				action: Type.Union([Type.Literal("show"), Type.Literal("move"), Type.Literal("back")]),
-				path: Type.Optional(Type.String({ description: "move: the working tree to work in (absolute, or relative to where the session works now)" })),
+				path: Type.Optional(Type.String({ description: "move: existing folder (absolute, ~/path, or relative to the current folder)" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p) {
@@ -2150,14 +2129,14 @@ const workdirTool: ToolDef = {
 
 const PEER_DEFS = [peerTool];
 /** Built-in tools the user may switch off in the settings; every other built-in tool is locked on. */
-export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name, devicePrefsTool.name];
+export const TOGGLEABLE_TOOLS = [globTool.name, askUserTool.name, ...PEER_DEFS.map((t) => t.name), DELEGATE_TOOL, scheduleTool.name, goalTool.name, mcpTool.name, sidebarTool.name, devicePrefsTool.name, serverSettingsTool.name];
 /** Tools every session gets whatever list it was created with (the other sessions must always be reachable). */
 export const PEER_TOOLS = PEER_DEFS.map((t) => t.name);
 /** Tools every session gets, locked on: moving between working trees is part of how the session works, not an option. */
 export const ALWAYS_TOOLS = [WORKDIR_TOOL];
 
 export const TOOL_DEFS: Record<string, ToolDef> = Object.fromEntries(
-	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, devicePrefsTool, workdirTool].map((t) => [t.name, t]),
+	[readTool, writeTool, editTool, lsTool, grepTool, globTool, bashTool, bashJobTool, askUserTool, ...PEER_DEFS, delegateTool, scheduleTool, goalTool, mcpTool, sidebarTool, devicePrefsTool, serverSettingsTool, workdirTool].map((t) => [t.name, t]),
 );
 export const DEFAULT_TOOLS = Object.keys(TOOL_DEFS);
 

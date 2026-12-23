@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onWindowFullscreen } from "../../lib/actions";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
@@ -6,6 +7,7 @@
 	import { routeWindow, watchWindows } from "../../lib/session-windows.svelte";
 	import { flushDrafts } from "../../lib/composer/draft-flush";
 	import { K } from "../../lib/persist";
+	import { osDrawsClose } from "../../lib/tauri";
 	import { loadServers } from "../../lib/store-model";
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import Notice from "../ui/Notice.svelte";
@@ -25,7 +27,7 @@
 		const stop = watchWindows(undefined, prepareDock);
 		const disconnect = app.attachConversation(route.server, route.session);
 		const sync = (e: StorageEvent) => {
-			if (e.key === K.theme) app.prefs.reload();
+			if (e.key === K.theme || e.key === K.keys) app.prefs.reload();
 			if (e.key === K.servers || !e.key) {
 				const current = loadServers().find(s => s.id === route.server);
 				if (!current || current.baseUrl !== app.link?.conn.baseUrl || current.token !== app.link?.conn.token) void routeWindow("close", route);
@@ -52,6 +54,8 @@
 		if (!await routeWindow("dock", route)) app.toast(t("메인 창에서 대화를 열지 못했습니다"), "error");
 	}
 </script>
+
+<svelte:window onkeydown={onWindowFullscreen} />
 <svelte:head><title>{title} · pipaya</title></svelte:head>
 <main>
 	<header>
@@ -59,7 +63,7 @@
 		{#if session?.name}<span class="mono">@{session.name}</span>{/if}
 		<strong>{title}</strong>
 		<IconButton icon="arrow-left" label={t("메인 창으로 가져오기")} disabled={app.sending} onclick={dock} />
-		<IconButton icon="x" label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />
+		{#if !osDrawsClose()}<IconButton icon="x" label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />{/if}
 	</header>
 	{#if app.continuedIn}
 		{@const destination = app.continuedIn}

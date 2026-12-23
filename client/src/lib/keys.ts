@@ -31,6 +31,8 @@ export type ActionId =
   | "lastSession"
   | "nextAttention"
   | "findChat"
+  | "workStatus"
+  | "recentChats"
   | "findInChat"
   | "forkSession"
   | "retry"
@@ -63,6 +65,7 @@ export type ActionId =
   | "stop"
   | "steer"
   | "queueMessage"
+  | "scheduleMessage"
   | "cancelQueue"
   | "settings"
   | "openGraph"
@@ -126,7 +129,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "renameTab",
     label: msg("이름 바꾸기"),
-    hint: msg("사이드바 행, 탭, 창 제목, 위쪽 제목 중 마지막으로 클릭한 곳의 이름을 바꿉니다. 터미널 안에서는 셸이 F2를 받습니다"),
+    hint: msg("파일 탐색기의 파일, 사이드바 행, 탭, 창 제목, 위쪽 제목 중 마지막으로 클릭한 곳의 이름을 바꿉니다. 터미널 안에서는 셸이 F2를 받습니다"),
     default: RENAME_KEY,
     fixed: true,
   },
@@ -156,8 +159,8 @@ const BASE: Omit<ActionDef, "group">[] = [
   },
   {
     id: "reopenSession",
-    label: msg("닫은 대화 다시 열기"),
-    hint: msg("최근에 닫은 대화부터 차례로 하나씩 다시 엽니다"),
+    label: msg("방금 닫은 대화 다시 열기"),
+    hint: msg("최근에 닫은 대화를 다시 엽니다. 기록이 없으면 닫은 대화 목록을 표시합니다"),
     default: "Mod+Shift+T",
   },
   {
@@ -229,8 +232,20 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "findChat",
     label: msg("대화 찾기"),
-    hint: msg("닫은 대화를 포함해 모든 대화를 제목과 폴더로 찾아 엽니다"),
+    hint: msg("모든 서버의 대화를 제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델과 상태로 찾아 엽니다"),
     default: "Mod+K",
+  },
+  {
+    id: "workStatus",
+    label: msg("작업 현황"),
+    hint: msg("모든 서버의 열린 대화를 작업 상태별로 봅니다"),
+    default: "Mod+Alt+J",
+  },
+  {
+    id: "recentChats",
+    label: msg("최근 사용 대화"),
+    hint: msg("최근에 본 대화를 모아 빠르게 전환합니다. 뒤로 가기 기록과는 별개입니다"),
+    default: "Mod+Alt+K",
   },
   {
     id: "findInChat",
@@ -317,6 +332,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("작업 중 다른 방식으로 전송"),
     hint: msg("기본이 대기열이면 끼워 넣고, 끼워 넣기이면 대기열에 추가합니다"),
     default: "Alt+Enter",
+  },
+  {
+    id: "scheduleMessage",
+    label: msg("예약 전송"),
+    hint: msg("입력한 메시지를 정한 시각에 한 번 또는 반복해서 보냅니다"),
+    default: "Mod+Shift+Enter",
   },
   {
     id: "cancelQueue",
@@ -444,6 +465,8 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   lastSession: "nav",
   nextAttention: "nav",
   findChat: "nav",
+  workStatus: "nav",
+  recentChats: "nav",
   modelPicker: "model",
   cycleModel: "model",
   cycleThinking: "model",
@@ -472,6 +495,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   stop: "chat",
   steer: "chat",
   queueMessage: "chat",
+  scheduleMessage: "chat",
   cancelQueue: "chat",
 };
 

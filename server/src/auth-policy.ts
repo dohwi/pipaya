@@ -1,5 +1,5 @@
 import { ACP_BRIDGE_PATH } from "./acp/bridge.ts";
-import { TERMINAL_SOCKET } from "./routes/terminal-routes.ts";
+import { TERMINAL_SOCKET } from "./terminals.ts";
 import { REALTIME_SOCKET } from "./voice-realtime.ts";
 
 /** Paths reachable without the access token (the one-time pairing code is the credential). */
@@ -35,6 +35,7 @@ export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/configuration/providers/:id/refresh" && method === "POST") ||
 	(path === "/configuration/discover" && method === "POST") ||
 	// agent profiles pick which agent CLI the server starts and the folder that holds its login
+	path === "/sessions/:id/acp/approval" ||
 	(path === "/sessions/:id/acp/mode" && method === "POST") ||
 	((path === "/acp/profiles" || path === "/acp/settings" || path === "/acp/compaction" || path === "/acp/failover") && method === "PUT") ||
 	// an account's outbound address and its place in automatic switching are the owner's
@@ -60,6 +61,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	isAdminOnlyRoute(method, path) ||
 	path === PUBLIC_PAIRING_PATH ||
 	path === ACP_BRIDGE_PATH ||
+	path === "/ws" ||
 	path === "/x/*" ||
 	path.startsWith("/x/") ||
 	path === "/extensions/settings" ||
@@ -69,6 +71,7 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/tool-icons" ||
 	path === "/device-prefs" ||
 	path.startsWith("/device-prefs/") ||
+	path === "/sidebar/icons" ||
 	path === "/client-settings" ||
 	path === "/client-settings/:key" ||
 	path.startsWith("/client-settings/") ||
@@ -86,6 +89,8 @@ export const isExtensionForbiddenRoute = (method: string, path: string): boolean
 	path === "/sessions/:id/acp/mode" ||
 	path === "/sessions/:id/acp/warm" ||
 	path === "/sessions/:id/clear" ||
+	path === "/sessions/:id/copy-settings" ||
+	path === "/sessions/:id/queue/change" ||
 	path === "/sessions/:id/questions/:toolCallId" ||
 	/^\/sessions\/[^/]+\/questions\//.test(path) ||
 	path === "/sessions/:id/files" ||

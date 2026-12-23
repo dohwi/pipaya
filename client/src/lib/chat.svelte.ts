@@ -1,9 +1,11 @@
 import { parseQueued, parseRetrying, type QueuedState, type RetryState } from "./retry-state";
 import { errorText, ApiError, type Api, type StoredMessage } from "./api";
 import { uid } from "./format";
+import { learnTokens, SpeedMeter } from "./output-speed";
 import { applyQueueEvent, deliveredIndex } from "./queue";
 import { LocalizedError, msg, t } from "./i18n";
 import type {
+	Session,
 	AcpState,
 	AgentMessage,
 	AssistantBlock,
@@ -15,6 +17,7 @@ import type {
 	ContextUsage,
 	EntryItem,
 	PipayaEvent,
+	SessionDetail,
 	FileRef,
 	MessageNote,
 	ImageBlock,
@@ -32,6 +35,7 @@ import type {
  * user took it back out of the queue (the input takes it without the "stopped" notice).
  */
 export type Outgoing = {
+	interactive?: boolean;
 	text: string;
 	images: ImageBlock[];
 	files: UploadFile[];
@@ -125,6 +129,8 @@ function assistantFields(m: AssistantMessage) {
 		requestedTier: m.requestedTier,
 		servedTier: m.servedTier,
 		durationMs: m.durationMs,
+		outputMs: m.outputMs,
+		visibleMs: m.visibleMs,
 		tokens: m.usage?.totalTokens,
 		usage: m.usage,
 		ts: m.timestamp,
@@ -246,6 +252,10 @@ export class ChatState {
 		if (!this.dropped.length) return;
 		this.restored.push(...this.dropped.splice(0).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)));
 	}
+	/** Local input that only this transcript owns must outlive the ordinary cache. */
+	get hasLocalInput(): boolean {
+		return !!(this.held.length || this.restored.length || this.dropped.length);
+	}
 	/** Hand what waited behind a compaction back to the input: it was stopped, so it must not go out on its own. */
 	restoreHeld(): void {
 		if (this.held.length) this.restored.push(...this.held.splice(0));
@@ -298,6 +308,8 @@ export class ChatState {
 	usage = $state<Usage | null>(null);
 	context = $state<ContextUsage | undefined>(undefined);
 	acp = $state.raw<AcpState | undefined>(undefined);
+	/** This chat's own model and options as last read, for when the session list does not hold it. */
+	selection = $state.raw<Pick<Session, "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned"> | undefined>(undefined);
 	// Shared by all ACP status reads and events; a late snapshot cannot undo either.
 	private acpRevision = 0;
 	compaction = $state<{ supported: boolean; autoEnabled: boolean } | null>(null);
@@ -348,6 +360,7 @@ export class ChatState {
 		const acpRevision = ++this.acpRevision;
 		try {
 			const detail = await this.api.getSession(this.id);
+			if (refreshToken === this.contextRefreshToken) this.selection = detail;
 			if (this.usageRevision === usageRevision && detail.usage) this.usage = detail.usage;
 			if (revision !== this.contextRevision || refreshToken !== this.contextRefreshToken) return;
 			this.context = detail.context;
@@ -368,6 +381,7 @@ export class ChatState {
 	}
 	/** seq of the oldest message loaded; anything below it is still on the server. */
 	private firstSeq = 0;
+	get historyStart(): number { return this.firstSeq; }
 	/** Older messages exist on the server than the ones loaded (only the newest page is fetched on open). */
 	hasEarlier = $state(false);
 	loadingEarlier = $state(false);
@@ -409,8 +423,13 @@ export class ChatState {
 	}
 
 	/** Fetch the page before the oldest loaded message and put it in front. */
-	async loadEarlier(beforeInsert?: () => void): Promise<void> {
-		if (!this.hasEarlier || this.loadingEarlier || this.syncing) return;
+	private loadingPage?: Promise<void>;
+	loadEarlier(beforeInsert?: () => void): Promise<void> {
+		if (this.loadingEarlier && this.loadingPage) return this.loadingPage;
+		if (!this.hasEarlier || this.syncing) return Promise.resolve();
+		return this.loadingPage = this.insertEarlier(beforeInsert);
+	}
+	private async insertEarlier(beforeInsert?: () => void): Promise<void> {
 		const earlierToken = this.earlierToken;
 		this.loadingEarlier = true;
 		try {
@@ -442,11 +461,27 @@ export class ChatState {
 	private token = 0;
 	/** Separate generation counter for earlier-page pagination/prefetch so rollback invalidates pagination without breaking an in-flight `load()`. */
 	private earlierToken = 0;
+	// A queue swap is not idempotent. A snapshot may include events still buffered here or in transit.
+	private queueCursor = 0;
+	private queueSnapshot(st: SessionDetail["status"]) {
+		this.queueCursor = st.queueCursor ?? 0;
+		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+	}
+	private queueEvent(e: PipayaEvent, type: string = e.type, data = e.data) {
+		if (e.id > 0 && e.id <= this.queueCursor) return;
+		if (e.id > 0) this.queueCursor = e.id;
+		this.queued = applyQueueEvent(this.queued, type, data);
+	}
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
 	private streamRev = 0;
 	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
 	private streamStartedAt?: number;
+	/** Estimated output speed (tokens/s) of the reply being written; null until there is enough of it. */
+	liveSpeed = $state<number | null>(null);
+	private meter = new SpeedMeter();
+	private meterModel: { provider?: string; model?: string } = {};
+	private speedAt = 0;
 	private suggestionsRev = 0;
 	/** Rewind IDs already applied at their true SSE stream barrier (`session_rewound`). */
 	private sseAppliedRewindIds = new Set<string>();
@@ -544,6 +579,7 @@ export class ChatState {
 			const partial = st.streamingMessage as AssistantMessage | null;
 			if (st.running && partial && partial.role === "assistant") {
 				this.streamStartedAt = partial.timestamp;
+				this.startMeter(partial);
 				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
 			}
 
@@ -565,6 +601,8 @@ export class ChatState {
 					}
 				}
 			}
+			// Calibrate the live speed with what this model wrote before.
+			for (const { message } of msgs.slice(-40)) if (message.role === "assistant") learnTokens(assistantFields(message));
 			this.lastSeq = msgs.length ? msgs[msgs.length - 1]!.seq : -1;
 			this.firstSeq = msgs.length ? msgs[0]!.seq : 0;
 			// A page can be longer than asked: it reaches back to the prompt of the reply it starts in. A server from before
@@ -573,8 +611,12 @@ export class ChatState {
 			this.earlierFailed = false;
 			this.running = st.running;
 			this.settled = !st.running;
+			// Whatever ended these while the stream was down is not replayed after a full read.
+			this.retrying = null;
+			this.waitingSlot = null;
 			// Joined mid-run: the best guess for its start is the last prompt.
 			this.runStartedAt = st.running ? (this.runStartedAt ?? [...items].reverse().find((i) => i.kind === "user")?.ts ?? Date.now()) : null;
+			this.selection = detail;
 			this.usage = detail.usage;
 			this.usageRevision++;
 			this.context = detail.context;
@@ -582,7 +624,7 @@ export class ChatState {
 			this.serverCompacting = st.compacting ?? false;
 			this.contextRevision++;
 			if (this.acpRevision === acpRevision) this.acp = st.acp;
-			this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+			this.queueSnapshot(st);
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
 					? st.followUpSuggestions.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -643,6 +685,7 @@ export class ChatState {
 	async catchUp(): Promise<void> {
 		if (!this.ready || this.syncing) return;
 		const token = this.token;
+		const startQueue = this.queued;
 		const startRunRev = this.runRev;
 		const startStreamRev = this.streamRev;
 		const startSuggestionsRev = this.suggestionsRev;
@@ -657,6 +700,7 @@ export class ChatState {
 		}
 		if (token !== this.token || !this.ready) return;
 		const st = detail.status;
+		this.selection = detail;
 		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
@@ -680,7 +724,7 @@ export class ChatState {
 		this.context = detail.context;
 		this.compaction = detail.compaction ?? null;
 		this.loadedAt = Date.now();
-		this.queued = (st.queuedMessages ?? []).map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+		if (st.queueCursor !== undefined ? st.queueCursor >= this.queueCursor : this.queued === startQueue) this.queueSnapshot(st);
 		if (this.runRev === startRunRev && this.streamRev === startStreamRev && this.suggestionsRev === startSuggestionsRev) {
 			this.suggestions =
 				!st.running && !st.compacting && st.pendingQuestions === 0 && Array.isArray(st.followUpSuggestions)
@@ -706,6 +750,7 @@ export class ChatState {
 
 	/** Put the server's partial reply in place of the one on screen, keeping the item (and its place) when there is one. */
 	private catchUpStream(partial: AssistantMessage): void {
+		this.startMeter(partial);
 		this.streamStartedAt = partial.timestamp;
 		const blocks = blocksOf(partial);
 		const item = this.streamItem();
@@ -1015,6 +1060,22 @@ export class ChatState {
 		return true;
 	}
 
+	private startMeter(m?: { provider?: string; model?: string }): void {
+		this.meter.reset();
+		this.liveSpeed = null;
+		this.speedAt = 0;
+		if (m?.model) this.meterModel = { provider: m.provider, model: m.model };
+	}
+
+	private measure(ts: number, ev: StreamDelta): void {
+		if (!ev.delta || !ts || (ev.type !== "text_delta" && ev.type !== "thinking_delta" && ev.type !== "toolcall_delta")) return;
+		this.meter.add(ts, ev.type === "thinking_delta" ? "thinking" : "visible", ev.delta);
+		// Four times a second: quick enough to follow, slow enough to read.
+		if (ts - this.speedAt < 250) return;
+		this.speedAt = ts;
+		this.liveSpeed = this.meter.rate(this.meterModel);
+	}
+
 	private ensureStream(startedAt?: number): AssistantItem {
 		let item = this.streamItem();
 		if (!item) {
@@ -1174,12 +1235,13 @@ export class ChatState {
 				this.settled = true;
 				this.stopped = d.status === "aborted";
 				this.runStartedAt = null;
+				this.startMeter();
 				const s = this.streamItem();
 				if (s) s.streaming = false;
 				for (const run of Object.values(this.tools)) {
 					if (run.state === "running" || run.state === "awaiting_input" || run.state === "pending") run.state = "skipped";
 				}
-				this.queued = applyQueueEvent(this.queued, "run_finished", d);
+				this.queueEvent(e);
 				const recalled = d.recalledPrompt as { text?: string; fromSeq?: number | null } | undefined;
 				const ownPrompt = this.activePrompt;
 				const requestedAbort = this.abortRequested;
@@ -1229,20 +1291,30 @@ export class ChatState {
 				this.streamRev++;
 				this.retrying = null;
 				this.waitingSlot = null;
-				if (d.message?.role === "assistant") this.ensureStream(d.message.timestamp);
+				if (d.message?.role === "assistant") {
+					this.startMeter(d.message);
+					this.ensureStream(d.message.timestamp);
+				}
 				break;
 
 			case "message_update":
 				this.streamRev++;
 				this.applyDelta(this.ensureStream(), d.event as StreamDelta);
+				this.measure(e.ts, d.event as StreamDelta);
 				break;
 
+			case "queue_changed": {
+				const own = this.mine.find(m => m.text === d.text);
+				if (own && typeof d.replacement === "string") { own.text = d.replacement; own.reply = null; own.replyBody = undefined; }
+				this.queueEvent(e);
+				break;
+			}
 			case "message_queued":
-				this.queued = applyQueueEvent(this.queued, e.type, d);
+				this.queueEvent(e);
 				break;
 
 			case "message_dequeued": {
-				this.queued = applyQueueEvent(this.queued, e.type, d);
+				this.queueEvent(e);
 				const i = this.mine.findIndex((m) => m.text === d.text);
 				if (i < 0) break;
 				const [m] = this.mine.splice(i, 1);
@@ -1272,6 +1344,10 @@ export class ChatState {
 					break;
 				}
 				this.lastSeq = seq;
+				if (d.usage) {
+					this.usageRevision++;
+					this.usage = d.usage;
+				}
 				if (this.suggestions.length > 0) this.clearSuggestions();
 				this.contextRevision++;
 				// Newly appended inputs/tool results are not reflected in the previous measurement, but blanking it
@@ -1281,7 +1357,7 @@ export class ChatState {
 				}
 				if (m.role === "user") {
 					if (!this.running) this.settled = false;
-					this.queued = applyQueueEvent(this.queued, "delivered", { text: textOf(m.content) });
+					this.queueEvent(e, "delivered", { text: textOf(m.content) });
 					const mi = deliveredIndex(this.mine.map((x) => ({ mode: "", text: x.text })), textOf(m.content));
 					if (mi >= 0) {
 						const [delivered] = this.mine.splice(mi, 1);
@@ -1311,6 +1387,8 @@ export class ChatState {
 					const tail = this.items[index];
 					const s = tail?.kind === "assistant" && tail.seq === null ? tail : null;
 					const fields = assistantFields(m);
+					learnTokens(fields);
+					this.startMeter();
 					const item = s ? index : this.items.length;
 					if (s) Object.assign(s, fields, { seq, streaming: false });
 					else this.items.push({ kind: "assistant", key: `m${seq}`, seq, streaming: false, fresh: true, ...fields });
@@ -1343,7 +1421,7 @@ export class ChatState {
 					...this.tools[d.toolCallId],
 					output: "",
 					state: "awaiting_input",
-					question: { question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
+					question: { requestedAt: d.requestedAt, question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
 				};
 				break;
 

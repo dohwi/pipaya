@@ -310,11 +310,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 field = picker.get_by_label("경로", exact=True)
                 expect(field).not_to_have_value("")
                 field.fill(str(path))
+                # A verified exact path can now be confirmed without adding a trailing slash.
+                expect(picker.get_by_role("button", name="여기서 시작")).to_be_enabled()
                 field.press("Enter")
-                expect(field).to_have_value(str(path) + os.sep)
-                # Wait beyond the live search debounce: it must not restore the parent listing.
-                page.wait_for_timeout(250)
-                picker.get_by_role("button", name="여기서 시작").click()
+                expect(picker).to_have_count(0)
                 expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
 
             composer().fill("root only")
@@ -343,6 +342,25 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+        def b_settings_link():
+            composer().fill("[단축키 열기](pipaya://settings/keys)")
+            page.get_by_role("button", name="보내기", exact=True).click()
+            link = page.locator('[data-part="message.assistant"] a[data-settings]').last
+            expect(link).to_be_visible()
+            expect(page.get_by_role("dialog", name="설정")).to_have_count(0)
+            link.click()
+            dialog = page.get_by_role("dialog", name="설정")
+            expect(dialog.get_by_role("tab", name="단축키", selected=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+
+        def updated_models(route, *, available=True):
+            response = route.fetch()
+            body = response.json()
+            echo = next(m for m in body["models"] if m["provider"] == "echo")
+            body["models"].append({**echo, "available": available, "id": "deepseek-4.1-flash", "name": "DeepSeek 4.1 Flash"})
+            route.fulfill(response=response, json=body)
+
         def b_shortcut_toggles():
             dialog = page.get_by_role("dialog")
             for key, name in [("Control+Shift+a", re.compile("탭 .*개 모두 보기")), ("Control+k", "대화 찾기"),
@@ -354,14 +372,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 expect(composer()).to_be_visible()
                 if name == "설정":
                     settings = page.get_by_role("dialog", name="설정")
+                    settings.get_by_role("tab", name="대화 관리", exact=True).click()
+                    expect(settings.get_by_role("switch", name="오래된 대화 자동 삭제")).to_be_visible()
+                    settings.get_by_role("tab", name="백업", exact=True).click()
+                    expect(settings.get_by_role("tab", name="항목별 백업")).to_be_visible()
+                    settings.get_by_role("tab", name="기기 설정 이전").click()
                     settings.get_by_role("tab", name="모델", exact=True).click()
                     row = settings.get_by_role("tablist", name="모델 세부 구역")
                     # The agent CLIs share one tab between API and PI SDK.
-                    defaults_tab = row.get_by_role("tab", name="일반", exact=True)
+                    defaults_tab = row.get_by_role("tab", name="기본 모델", exact=True)
                     cli_tab = row.get_by_role("tab", name="CLI", exact=True)
                     api_tab = row.get_by_role("tab", name="API", exact=True)
                     expect(cli_tab).to_be_visible()
-                    expect(row.get_by_role("tab")).to_have_text(["일반", "API", "CLI", "PI SDK"])
+                    expect(row.get_by_role("tab")).to_have_text(["기본 모델", "API", "CLI", "PI SDK"])
                     # The first sub-tab holds the server-wide model choices (they take any model, not only API ones).
                     expect(defaults_tab).to_have_attribute("aria-selected", "true")
                     expect(settings.get_by_role("tablist", name="CLI 선택")).to_have_count(0)
@@ -391,10 +414,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(add_dlg.get_by_role("button", name="Antigravity")).to_be_visible()
                     page.keyboard.press("Escape")
                     expect(add_dlg).to_have_count(0)
+                    # The API pane reads newer models than the server link had at startup.
+                    page.route("**/models?configured=true", lambda route: updated_models(route), times=1)
                     api_tab.click()
                     expect(api_tab).to_have_attribute("aria-selected", "true")
                     # The API tab keeps only the connections; the default model is on its own tab.
-                    expect(settings.get_by_role("button", name="연결 추가", exact=True)).to_be_visible()
+                    expect(settings.get_by_role("button", name="API 연결 추가", exact=True)).to_be_visible()
+                    card = settings.locator('[data-provider="echo"]')
+                    card.get_by_role("button", name="이 연결의 기본 모델", exact=True).click()
+                    endpoint = page.get_by_role("dialog", name="이 연결의 기본 모델")
+                    expect(endpoint.get_by_text("DeepSeek 4.1 Flash", exact=True)).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(endpoint).to_have_count(0)
                     expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
                     cli_tab.click()
                     expect(cli_tab).to_have_attribute("aria-selected", "true")
@@ -429,9 +460,22 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             find = page.get_by_role("textbox", name="대화에서 찾기")
             expect(find).to_be_focused()
             find.fill("hello")
+            page.get_by_role("button", name="전체 기록 검색").click()
+            page.get_by_role("button", name="내 메시지", exact=True).click()
+            hit = page.locator(".find + .results .hit").first
+            expect(hit).to_contain_text("hello")
+            hit.click()
+            expect(hit).to_have_count(0)
             page.keyboard.press("Control+f")
             expect(find).to_have_count(0)
             expect(composer()).to_be_focused()
+            page.keyboard.press("Control+k")
+            finder = page.get_by_role("dialog", name="대화 찾기")
+            finder.get_by_role("button", name="작업 현황").click()
+            page.get_by_role("dialog", name="작업 현황").get_by_role("button", name="최근 사용 대화").click()
+            expect(page.get_by_role("dialog", name="최근 사용 대화")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
 
         def b_scope_tabs():
             # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
@@ -442,6 +486,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
+            page.get_by_role("button", name="부가 항목 더보기").click()
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
                 page.get_by_role("button", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)
@@ -466,13 +511,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().focus()
             page.keyboard.press("Control+ArrowUp")
             palette = page.get_by_role("dialog", name="대화 찾기")
-            expect(palette.get_by_role("combobox")).to_be_focused()
+            expect(palette.locator('input[role="combobox"]')).to_be_focused()
             page.keyboard.press("Control+ArrowUp")
             expect(palette).to_have_count(0)
             for from_list in [False, True]:
+                page.route("**/models?configured=true", lambda route: updated_models(route, available=from_list), times=1)
                 page.keyboard.press("Control+ArrowDown")
                 picker = page.get_by_role("dialog", name="모델 선택")
                 expect(picker.get_by_role("textbox")).to_be_focused()
+                deepseek = picker.locator(".pk-opt").filter(has_text="DeepSeek 4.1 Flash")
+                expect(deepseek).to_have_attribute("aria-disabled", "false" if from_list else "true")
                 if from_list:
                     page.keyboard.press("ArrowDown")  # an unmodified arrow still navigates
                     expect(picker.locator(".pk-opt:focus")).to_have_count(1)
@@ -506,8 +554,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(last).to_be_focused()
             many.get_by_role("button", name="1").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            page.get_by_role("tab", name="1. 강도").click()
+            page.get_by_role("tab", name="2. 포함 범위").click()
+            expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            page.get_by_role("button", name="2개 선택 완료").click()
             with page.expect_request(lambda r: r.method == "POST" and "/questions/" in r.url) as req:
-                page.get_by_role("button", name="2개 선택 완료").click()
+                page.get_by_role("button", name="답변 2개 보내기").click()
             assert req.value.post_data_json["answers"] == ["medium", "1\n3"]
             expect(composer()).to_be_visible()
 
@@ -529,6 +581,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(queue).to_be_focused()
             selected = queue.get_by_role("option", selected=True)
             expect(selected).to_contain_text("queue first")
+            # Force HTTP before SSE: acknowledge a swap, then perform it through the disposable server.
+            swaps = []
+            def defer_swap(route):
+                swaps.append((route.request.url.split("/sessions/")[-1].split("/")[0], route.request.post_data_json))
+                route.fulfill(status=200, json={"changed": True}, headers={"Access-Control-Allow-Origin": "*"})
+            page.route("**/queue/change", defer_swap, times=1)
+            with page.expect_response("**/queue/change"):
+                page.keyboard.press("Control+ArrowDown")
+            sid, change = swaps[0]
+            assert api.call("POST", f"/sessions/{sid}/queue/change", change)["changed"]
+            expect(queue.get_by_role("option").first).to_contain_text("queue second")
+            expect(selected).to_contain_text("queue first")
+            page.keyboard.press("Control+ArrowUp")
+            expect(queue.get_by_role("option").first).to_contain_text("queue first")
+            expect(selected).to_contain_text("queue first")
             page.keyboard.press("ArrowDown")
             expect(selected).to_contain_text("queue second")
             page.keyboard.press("ArrowUp")
@@ -539,12 +606,39 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.down("Enter")
             expect(queue.get_by_role("option")).to_have_count(3)
             page.keyboard.up("Enter")
+            expect(page.get_by_role("dialog", name="대기열 2")).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(queue).to_be_focused()
+            page.keyboard.press("Delete")
             expect(dialog).to_have_count(0)
             expect(running_input).to_have_attribute("data-value", "queue second")
             expect(running_input).to_be_focused()
             expect(waiting.get_by_role("listitem")).to_have_count(2)
             expect(waiting.get_by_text("queue second")).to_have_count(0)
 
+            waiting.get_by_text("queue third").click()
+            expect(dialog.get_by_role("button", name="아래로", exact=True)).to_be_disabled()
+            dialog.get_by_role("button", name="위로", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(waiting.get_by_role("listitem").first).to_contain_text("queue third")
+            waiting.get_by_text("queue third").click()
+            expect(dialog.get_by_role("button", name="위로", exact=True)).to_be_disabled()
+            dialog.get_by_role("button", name="아래로", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(waiting.get_by_role("listitem").first).to_contain_text("queue first")
+            waiting.get_by_text("queue third").click()
+            dialog.get_by_role("button", name="수정", exact=True).click()
+            dialog.get_by_role("textbox", name="수정").fill("discard me")
+            dialog.get_by_role("button", name="닫기", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(running_input).to_have_attribute("data-value", "queue second")
+            waiting.get_by_text("queue third").click()
+            dialog.get_by_role("button", name="수정", exact=True).click()
+            dialog.get_by_role("textbox", name="수정").fill("queue edited")
+            dialog.get_by_role("button", name="저장", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(waiting).to_contain_text("queue edited")
+            expect(running_input).to_have_attribute("data-value", "queue second")
             # Pointer users can still preview the full text and remove it without returning to the list.
             waiting.get_by_text("queue first").click()
             expect(page.get_by_role("dialog", name="대기열 1")).to_be_visible()
@@ -552,7 +646,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(dialog).to_have_count(0)
             expect(running_input).to_have_attribute("data-value", "queue first\nqueue second")
             expect(waiting.get_by_role("listitem")).to_have_count(1)
-            expect(waiting).to_contain_text("queue third")
+            expect(waiting).to_contain_text("queue edited")
+            # An edit that loses its row goes back to the right input, never onto the wire.
+            waiting.get_by_text("queue edited").click()
+            dialog.get_by_role("button", name="수정", exact=True).click()
+            dialog.get_by_role("textbox", name="수정").fill("draft only")
+            assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "follow_up", "text": "queue edited"})["cancelled"]
+            dialog.get_by_role("button", name="입력창에 넣기", exact=True).click()
+            expect(dialog).to_have_count(0)
+            expect(running_input).to_have_attribute("data-value", "draft only\nqueue first\nqueue second")
+            assert not api.call("GET", f"/sessions/{sid}/status")["queuedMessages"]
             page.get_by_role("button", name="중지", exact=True).click()
             expect(composer()).to_be_visible()
             composer().fill("")
@@ -704,7 +807,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.wait_for_timeout(250)
             check_centered_input()
             assert abs(box.bounding_box()["y"] - first_y) <= 1, "new session composer jumped"
-            page.locator('input[type="file"]').set_input_files([str(png), str(note)])
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([str(png), str(note)])
             thumb = page.get_by_role("button", name="dot.png 크게 보기")
             chip = page.get_by_role("button", name="note.txt 미리보기")
             expect(thumb).to_be_visible()
@@ -741,7 +844,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             # The optimistic chip has no path. It must become usable when this exact
             # send is confirmed, without a tab switch or history reload.
-            page.locator('input[type="file"]').set_input_files([
+            page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                 {"name": "example.ps1", "mimeType": "application/octet-stream", "buffer": b'Write-Output "example"'},
                 {"name": "empty.unknown", "mimeType": "application/octet-stream", "buffer": b""},
             ])
@@ -783,7 +886,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 }""", [w, h]))
 
             def upload(images):
-                page.locator('input[type="file"]').set_input_files([
+                page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files([
                     {"name": name, "mimeType": "image/png", "buffer": data} for name, data in images
                 ])
                 for name, _ in images:
@@ -1133,7 +1236,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 editor = child.locator('[data-part="composer"] [contenteditable="true"]').first
                 expect(editor).to_have_attribute("data-value", "/clear")
                 editor.fill("changed in separate window")
-                child.locator('input[type="file"]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
+                child.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files({"name":"note.txt", "mimeType":"text/plain", "buffer":b"draft"})
                 expect(child.locator(".filechip")).to_have_count(1)
                 with child.expect_event("close"):
                     child.get_by_role("button", name="메인 창으로 가져오기").click()
@@ -1154,7 +1257,22 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("menu")).to_have_count(0)
             page.locator('[data-part="header.title"]').click(button="right")
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
-            page.keyboard.press("Escape")
+            page.get_by_role("menuitem", name="세션 설정", exact=True).click()
+            prefs = page.get_by_role("dialog", name="세션 설정")
+            note = prefs.get_by_role("textbox", name=re.compile("개인 메모"))
+            note.fill("private local note")
+            prefs.get_by_role("button", name="저장", exact=True).click()
+            expect(prefs).to_have_count(0)
+            page.locator('[data-part="header.title"]').click(button="right")
+            page.get_by_role("menuitem", name="세션 설정", exact=True).click()
+            expect(note).to_have_value("private local note")
+            prefs.get_by_role("button", name="취소").click()
+            expect(prefs).to_have_count(0)
+            page.locator('[data-part="header.title"]').click(button="right")
+            # Right-click does not move keyboard focus out of the restored draft.
+            action = page.get_by_role("menuitem", name="이 설정으로 새 대화")
+            expect(action).to_be_visible()
+            action.press("Escape")
             expect(page.get_by_role("menu")).to_have_count(0)
             page.locator(f'[data-tab="{original}"]').click()
 
@@ -1348,6 +1466,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             settings.get_by_role("button", name="뒤로", exact=True).tap()
             pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="내 설정").tap()
+            settings.get_by_role("tab", name="입력", exact=True).tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")
             font.fill("Smoke Mono")
@@ -1726,10 +1845,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
-            step("b1b. choose a queued message with arrows and remove it with Enter", b_queue_shortcut)
+            step("b1b. choose a queued message with arrows and preview with Enter and remove with Delete", b_queue_shortcut)
             step("b1c. scale answers wait for confirmation and keep multiple picks", b_scale_answers)
             step("b0. double Enter sends once and keeps what was typed meanwhile", b0_send_race)
             step("b0a. replacement survives an early ACK and undo does not revive deleted text", b0_edit_before_ack)

@@ -1,3 +1,4 @@
+import { searchTranscript } from "../transcript-search.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -9,7 +10,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import type { SessionManager } from "../sessions.ts";
+import { clientPromptKey, interactivePromptKey, type SessionManager } from "../sessions.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -27,6 +28,7 @@ export interface SessionRoutesDeps {
 	corsPolicy: CorsPolicy;
 	imageBodyLimit: number;
 	extensionCallerOf?: WeakMap<object, string>;
+	owner: (raw: object) => boolean;
 }
 
 /** Workspace, session lifecycle, messaging, compaction, context, and ask_user question routes. */
@@ -183,7 +185,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.get("/sessions/:id/workdirs", {
 		schema: {
-			description: "The working trees (main checkout, git worktrees) of the session's repository it may be moved to (PATCH workDir), its own first; empty outside a repository",
+			description: "Suggested working folders (original folder, git worktrees and current folder), original first",
 			params: S.IdParams,
 			response: {
 				200: Type.Object({
@@ -207,6 +209,15 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.delete(req.params.id);
 			return reply.status(204).send();
 		},
+	});
+	const approval = Type.Object({ policy: Type.Union([Type.Literal("ask"), Type.Literal("deny"), Type.Literal("once")]) });
+	app.get("/sessions/:id/acp/approval", {
+		schema: { params: S.IdParams, response: { 200: approval, ...S.errors(401, 403, 404, 409) } },
+		handler: async req => sessions.cliApproval(req.params.id),
+	});
+	app.put("/sessions/:id/acp/approval", {
+		schema: { params: S.IdParams, body: approval, response: { 200: approval, ...S.errors(400, 401, 403, 404, 409) } },
+		handler: async req => sessions.cliApproval(req.params.id, req.body.policy),
 	});
 	app.post("/sessions/:id/acp/mode", {
 		schema: { params: S.IdParams, body: Type.Object({ modeId: Type.String({ minLength: 1 }) }), response: { 200: Type.Object({ ok: Type.Literal(true) }), ...S.errors(400, 401, 403, 404, 409) } },
@@ -239,6 +250,14 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, response: { 200: Type.Object({ aborted: Type.Boolean() }), ...S.errors(401, 404) } },
 		handler: async (req) => ({ aborted: await sessions.abortAndWait(req.params.id) }),
 	});
+	app.post("/sessions/:id/queue/change", {
+		schema: { params: S.IdParams, body: Type.Object({
+			mode: Type.Union([Type.Literal("steer"), Type.Literal("follow_up")]), text: Type.String({ maxLength: 1_000_000 }),
+			replacement: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000_000 })), swap: Type.Optional(Type.String({ maxLength: 1_000_000 })),
+			target: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("follow_up")])),
+		}), response: { 200: Type.Object({ changed: Type.Boolean() }), ...S.errors(400, 401, 404) } },
+		handler: async ({ params, body, headers }) => ({ changed: !headers["x-pipaya-automated"] && sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
+	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
 		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred) }),
@@ -249,6 +268,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			sessions.retry(req.params.id);
 			return reply.status(202).send({ accepted: "retry" });
 		},
+	});
+	app.post("/sessions/:id/copy-settings", {
+		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		handler: async (req, reply) => reply.status(201).send(await sessions.copySettings(req.params.id)),
 	});
 	app.post("/sessions/:id/clear", {
 		schema: { params: S.IdParams, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
@@ -278,7 +301,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			return reply.status(202).send(await sessions.send(req.params.id, { text, mode, command, images, files, clientRequestId }));
+			const client = !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"];
+			return reply.status(202).send(await sessions.send(req.params.id, {
+				text, mode, command, images, files, clientRequestId,
+				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+			}));
 		},
 	});
 	app.post("/sessions/:id/btw", {
@@ -373,6 +400,19 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			}
 		},
 	});
+	const searchRole = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.Literal("toolResult")]);
+	app.post("/sessions/:id/search", {
+		schema: {
+			params: S.IdParams,
+			body: Type.Object({ query: Type.String({ minLength: 1, maxLength: 512 }), role: Type.Optional(searchRole), before: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			response: { 200: Type.Object({ hits: Type.Array(Type.Object({ seq: Type.Integer(), role: searchRole, snippet: Type.String() })), before: Type.Union([Type.Integer(), Type.Null()]) }), ...S.errors(400, 401, 404) },
+		},
+		handler: async (req, reply) => {
+			sessions.get(req.params.id);
+			const { query, role, before } = req.body;
+			return searchTranscript(store, req.params.id, query, role, before, () => reply.raw.destroyed);
+		},
+	});
 	app.get("/sessions/:id/messages", {
 		schema: { params: S.IdParams, querystring: S.MessagesQuery, response: { 200: S.MessageList, ...S.errors(400, 401, 404) } },
 		handler: async (req) => {
@@ -405,7 +445,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req) => {
 			const { id, toolCallId } = req.params;
 			sessions.get(id);
-			const r = questions.answer(id, toolCallId, req.body, "client");
+			const automated = extensionCallerOf?.has(req.raw) || req.headers["x-pipaya-automated"];
+			const r = questions.answer(id, toolCallId, req.body, automated ? "automation" : deps.owner(req.raw) ? "owner" : "client");
 			if (r === "not_found") throw notFound("pending question");
 			if (r === "invalid") throw badRequest("the answer is empty or not one of the options");
 			return { ok: true };

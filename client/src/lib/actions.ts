@@ -4,7 +4,7 @@ import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 import { isTauri } from "./tauri";
-import { findChat, runCommand } from "./commands";
+import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
 import { paneToward, panesOf, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
@@ -14,6 +14,7 @@ import { appTakesKey } from "./terminal";
 import {
   isAltNavImeBypass,
   isNavAction,
+  isStepAction,
   isNavShortcutEvent,
   navChain,
 } from "./nav-focus";
@@ -55,7 +56,17 @@ import { t } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
 
-const enqueueModelCycle = createSerialQueue();
+const modelCycles = createSerialQueue();
+// Capture the target at keydown, but read its latest choice only after previous saves finish.
+function enqueueModelCycle(task: (id: string | null) => Promise<void>) {
+  const id = app.focusedSessionId;
+  const link = app.link;
+  return modelCycles(async () => {
+    if (app.link !== link || (id ? !app.session(id) : app.focusedSessionId !== null)) return;
+    await task(id);
+  });
+}
+
 /** Step to the next entry (wrapping), or the first entry when `current` is not in the list. */
 function next<T>(
   list: readonly T[],
@@ -66,7 +77,7 @@ function next<T>(
 }
 
 function cycleModel() {
-  return enqueueModelCycle(async () => {
+  return enqueueModelCycle(async (id) => {
     // Only the starred models, in the order they were starred
     const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
     const openPicker = { label: t("모델 선택"), run: () => { app.modelPickerTick++; } };
@@ -77,7 +88,7 @@ function cycleModel() {
         undefined,
         openPicker,
       );
-    const e = app.effective;
+    const e = app.effectiveOf(id);
     // a chat on an account's model is on that model's "any account" star too
     const cur = starred.findIndex(
       (x) => x.provider === e.provider && (x.id === e.model || (!!x.acpAuto && !!e.model && cliValue(x.id) === cliValue(e.model))),
@@ -89,19 +100,20 @@ function cycleModel() {
     // A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
     // clamped to a strength the target actually supports.
     const lvl = startingThinkingLevel(m);
-    await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) });
+    await app.chooseChatModel({ provider: m.provider, model: m.id, ...(lvl ? { thinkingLevel: lvl } : {}) }, id);
   });
 }
 
 function cycleThinking() {
-  return enqueueModelCycle(async () => {
-    const model = app.effectiveModel;
+  return enqueueModelCycle(async (id) => {
+    const model = app.effectiveModelOf(id);
     if (!model?.reasoning)
-      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", app.activeId);
+      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
     // Only the strengths this model accepts.
     const own = availableThinkingLevels(model);
-    const l = next(own, (x) => x === app.effective.thinkingLevel);
-    if (l) await app.chooseChatModel({ thinkingLevel: l });
+    const level = app.effectiveOf(id).thinkingLevel;
+    const l = next(own, (x) => x === level);
+    if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
   });
 }
 
@@ -354,6 +366,18 @@ function scrollTo(where: "top" | "bottom") {
   if (el) el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight, behavior: "smooth" });
 }
 
+/** Detached windows share fullscreen, not the main window's session shortcuts. */
+export function onWindowFullscreen(e: KeyboardEvent) {
+  if (e.defaultPrevented || e.isComposing || e.getModifierState?.("AltGraph")) return;
+  const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+  if (combo !== app.prefs.bindings.fullscreen || !combo) return;
+  const target = e.target as HTMLElement | null;
+  if (isBareCombo(combo) && typingTarget(e)) return;
+  if (yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })) return;
+  e.preventDefault();
+  if (!e.repeat) void toggleFullscreen();
+}
+
 /** The desktop app switches its window; a browser uses the Fullscreen API. */
 async function toggleFullscreen() {
   try {
@@ -433,6 +457,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
       workspaceViewer.closeFile(workspaceViewer.activeFile);
       return;
     }
+    if (app.graphOpen) return; // the chat behind the graph is not on screen
     void app.closeActive();
   },
   reopenSession: () => {
@@ -453,12 +478,14 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   },
   lastSession,
   nextAttention,
-  findChat: () => void findChat(),
+  findChat,
+  workStatus: showWorkStatus,
+  recentChats: showRecentChats,
   findInChat: () => void app.findTick++,
-  forkSession: () => runCommand("fork", "last"),
-  retry: () => runCommand("retry"),
-  compact: () => runCommand("compact"),
-  copyLast: () => runCommand("copy"),
+  forkSession: () => void runCommand("fork", "last"),
+  retry: () => void runCommand("retry"),
+  compact: () => void runCommand("compact"),
+  copyLast: () => void runCommand("copy"),
   toggleWorkExpand: () => {
     const on = !app.prefs.expandWork;
     app.prefs.setExpandWork(on);
@@ -481,7 +508,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   zoomPane,
   toggleFull,
   arrangePanes,
-  workdir: () => runCommand("cd"),
+  workdir: () => void runCommand("cd"),
   skills: () => app.openSkills(),
   toggleSound: () => app.prefs.setSound(!app.prefs.soundOn),
   // A tap: start recording, or stop a recording the tap started. A longer press is the hold path below.
@@ -501,6 +528,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   steer: () => {}, // fixed to Enter: handled by the composer itself
   renameTab: () => {}, // fixed to F2: handled by whatever has focus (row, pane title, chip, header), see RENAME_KEY
   queueMessage: () => void app.queueSendTick++,
+  scheduleMessage: () => void app.scheduleSendTick++,
   cancelQueue: () => app.openQueue(),
   settings: () => {
     if (app.settingsOpen) app.settingsOpen = false;
@@ -522,7 +550,9 @@ export function runAction(id: ActionId, fromKey = false) {
 
 /** Plain keys currently held, by physical code. Cleared on blur so a missed keyup cannot stick. */
 const held = new Set<string>();
-let fired = false;
+// Only repeat a single-key step that the app actually handled. A held arrow must
+// never start a different shortcut when a modifier changes or focus moves.
+let repeatStep: { combo: string; id: ActionId } | null = null;
 
 const MODIFIER_CODE = /^(Control|Shift|Alt|Meta|OS|AltGraph|CapsLock|Fn)/;
 
@@ -629,7 +659,6 @@ export function onShortcutCapture(e: KeyboardEvent) {
     navChain.clear();
     return;
   }
-  fired = true;
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
     if (id) runAction(id, true);
@@ -672,6 +701,8 @@ export function onShortcut(e: KeyboardEvent) {
     // An open dialog or menu (a row's or chip's context menu) takes this Esc to close itself: it must not also shrink
     // the zoomed pane or stop the agent behind it.
     const overlayOpen = !!document.querySelector(OVERLAY_SELECTOR);
+    // An open drawer closes itself on this Esc, and the graph covers the chat: nothing behind them may react.
+    if (!overlayOpen && (app.graphOpen || (viewport.narrow && (app.sidebar.open || app.filesOpen)))) return;
     // A zoomed pane shrinks back first; the next Esc is the usual "stop the agent". A rename field's Esc only cancels it.
     if (app.zoomId && escapeShouldUnzoom({ overlayOpen, target: e.target as HTMLElement | null })) {
       e.preventDefault();
@@ -720,9 +751,9 @@ export function onShortcut(e: KeyboardEvent) {
     return;
   }
   // A shortcut the app took from a terminal is a fresh press: a keyup the terminal swallowed must not leave stale
-  // held keys / "fired" state that makes it silently do nothing now and then.
+  // held keys / repeat state that makes it silently do nothing now and then.
   if (fromTerminal && !e.repeat) clearHeldKeys();
-  if (!e.repeat) fired = false;
+  if (!e.repeat) repeatStep = null;
   const key = keyName(e.code);
   held.add(key);
   // A held key repeats: the extension hold that owns it also keeps the browser from typing a character (Alt+K on macOS) each time.
@@ -732,7 +763,15 @@ export function onShortcut(e: KeyboardEvent) {
   }
   // A held voice key repeats while it records: in a text field each repeat would type its character.
   if (e.repeat && voiceAnywhere) e.preventDefault();
-  if (e.repeat || fired) return;
+  if (e.repeat) {
+    if (!repeatStep || !navChain.active) return;
+    const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [key]);
+    if (combo === repeatStep.combo && app.prefs.bindings[repeatStep.id] === combo) {
+      e.preventDefault();
+      runAction(repeatStep.id, true);
+    }
+    return;
+  }
   const mods = { mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey };
   const target = e.target as HTMLElement | null;
   const yieldsToInput = (combo: string, id?: ActionId) =>
@@ -761,7 +800,6 @@ export function onShortcut(e: KeyboardEvent) {
       if (own && !composing(e)) {
         if (yieldsToInput(combo)) return;
         e.preventDefault();
-        fired = true;
         extensions.pressShortcut(own).catch(extensionShortcutFailed);
         return;
       }
@@ -774,7 +812,7 @@ export function onShortcut(e: KeyboardEvent) {
       chord.prefix = prefix;
       if (id) armPrefixAction(id);
     } else {
-      fired = true;
+      if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
         if (voice.ready || voice.busy) voiceKeyPress.down();
@@ -786,7 +824,6 @@ export function onShortcut(e: KeyboardEvent) {
   // history when unbound, without disturbing macOS Option+Arrow word navigation or terminal shells.
   if (!isMac && !fromTerminal && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "ArrowLeft" || e.code === "ArrowRight")) {
     e.preventDefault();
-    fired = true;
     navChain.mark();
     handleNavGesture(e.code === "ArrowLeft" ? "back" : "forward");
   }
@@ -822,16 +859,17 @@ export function onShortcutUp(e: KeyboardEvent) {
   if (MODIFIER_CODE.test(e.code)) {
     // macOS sends no keyup for other keys while ⌘ is down, so letting go of ⌘ is the only chance to forget them.
     if (e.key === "Meta") held.clear();
+    repeatStep = null;
     return;
   }
   held.delete(keyName(e.code));
-  if (!held.size) fired = false;
+  repeatStep = null;
 }
 
 /** The window lost focus: forget held keys and any half-typed shortcut. */
 export function clearHeldKeys() {
   held.clear();
-  fired = false;
+  repeatStep = null;
 }
 /** The window lost the keyboard: the keyup of whatever was down will never arrive. */
 export function resetKeyboard() {

@@ -169,12 +169,10 @@
 			{@render item(x)}
 		{/each}
 	{/if}
-	{#if groups.last.length}
-		{#if server}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
-		{#each groups.last as x (x.id)}
-			{@render item(x)}
-		{/each}
-	{/if}
+	{#if groups.last.length}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
+	{#each groups.last as x (x.id)}
+		{@render item(x)}
+	{/each}
 </div>
 </div>
 

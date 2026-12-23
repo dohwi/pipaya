@@ -1,5 +1,5 @@
 import { httpOrigin } from "./http";
-import { hasExternalCssResource } from "./style";
+import { ASSET_REF, hasExternalCssResource } from "./style";
 import { t } from "../i18n";
 import { matches } from "../regex";
 
@@ -59,8 +59,6 @@ export const ASSET_TYPES = Object.freeze([
 ] as const);
 const ASSET_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const ASSET_URL = /^data:([a-z0-9.+/-]+);base64,[A-Za-z0-9+/]*={0,2}$/;
-/** `asset("name")` / `asset('name')` / `asset(name)` in a stylesheet. */
-export const ASSET_REF = /asset\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"')]*))\s*\)/g;
 export interface ComponentMount { slot: UISlot; component: string; order?: number }
 
 /** Color tokens: a hex color or a numeric `rgb()/rgba()`. */

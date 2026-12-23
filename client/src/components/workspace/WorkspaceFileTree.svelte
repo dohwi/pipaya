@@ -1,15 +1,23 @@
 <script lang="ts">
+	import { errorText, type TrashEntry } from "../../lib/api";
+	import { copyText } from "../../lib/clipboard";
+	import { openContextMenu, type MenuItem } from "../../lib/context-menu";
+	import { saveFile } from "../../lib/save-file";
+	import { absolute, childOf, duplicateName, leafOf, parentOf, snapshot, treeError, under, uploadContent, type TreeScope, type TreeSource } from "../../lib/tree-actions";
+	import { contextAt, pressMenu, type Point } from "../../lib/press-menu";
+	import InlineRenameField from "../ui/InlineRenameField.svelte";
+	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import { tick, untrack } from "svelte";
 	import { splitFilePath } from "../../lib/files";
-	import { tilde } from "../../lib/format";
+	import { formatBytes, tilde } from "../../lib/format";
 	import { localeTag, t } from "../../lib/i18n";
-	import { formatCombo, OVERLAY_SELECTOR } from "../../lib/keys";
+	import { formatCombo, OVERLAY_SELECTOR, RENAME_KEY } from "../../lib/keys";
 	import { workDir } from "../../lib/nav";
 	import { leafName, parentPath } from "../../lib/sidebar-model";
 	import { app } from "../../lib/store.svelte";
 	import { EdgeResizeController, RAIL_W } from "../../lib/shell/sidebar-resize.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
-	import { formatCompactCount, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
+	import { formatCompactCount, startWorkspaceDrag } from "../../lib/workspace-edits";
 	import { workspaceViewer, type WorkspaceEntry } from "../../lib/workspace-viewer.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -126,8 +134,8 @@
 	]);
 
 	function refreshNow() {
-		void workspaceViewer.refreshTree({ preserveOpenDirs: true });
 		if (activeWorkDir) app.link?.refreshRepos([activeWorkDir]);
+		return workspaceViewer.refreshTree({ preserveOpenDirs: true });
 	}
 
 	// Refresh open drawer when the window/tab returns to the foreground (e.g. after switching branches in an external terminal).
@@ -175,6 +183,421 @@
 		}
 	}
 
+	type Draft = TreeScope & { action: "create" | "mkdir" | "rename" | "delete" | "rmdir"; path: string; dir: boolean; version?: Promise<string | null>; targets?: TreeSource[] };
+	type Transfer = TreeScope & { cut: boolean; sources: TreeSource[] };
+	let pending = $state.raw<Draft | null>(null);
+	let name = $state("");
+	let busy = $state(false);
+	let failure = $state("");
+	let clipboard = $state.raw<Transfer | null>(null);
+	let drag: (() => Promise<Transfer | null>) | null = null;
+	let selected = $state<string[]>([]);
+	$effect(() => { const active = workspaceViewer.activeFile; selected = active ? [active] : []; });
+	let anchor = "";
+	let hidden = $state(true);
+	let pins = $state<string[]>([]);
+	let dropPath = $state<string | null>(null);
+	let uploadInput: HTMLInputElement;
+	let uploadTarget: (TreeScope & { path: string }) | null = null;
+	const pinKey = $derived(`pipaya.filePins:${app.serverId ?? app.api?.baseUrl}:${activeWorkDir}`);
+	const deleting = $derived(pending?.action === "delete" || pending?.action === "rmdir");
+	const creating = $derived(pending?.action === "create" || pending?.action === "mkdir");
+	const inlinePath = $derived(pending && !deleting && !creating && open ? pending.path : null);
+	const collecting = $derived(pending && creating ? pending.path : null);
+
+	function scope(): TreeScope | null {
+		return app.api && sessionId && activeWorkDir ? { api: app.api, sid: sessionId, root: activeWorkDir } : null;
+	}
+	function current(target: TreeScope) {
+		return target.api === app.api && target.sid === sessionId && target.root === activeWorkDir;
+	}
+	function report(e: unknown) { app.toast(treeError(e), "error"); }
+	function editing(path: string) {
+		return !!workspaceViewer.editingPath && under(workspaceViewer.editingPath, path);
+	}
+	$effect(() => {
+		const key = pinKey;
+		try {
+			const stored = JSON.parse(localStorage.getItem(key) ?? "[]");
+			pins = Array.isArray(stored) ? stored.filter((v) => typeof v === "string") : [];
+		} catch { pins = []; }
+	});
+	function savePins(paths: string[]) {
+		pins = paths;
+		try { localStorage.setItem(pinKey, JSON.stringify(paths)); } catch { /* memory only */ }
+	}
+	function visible(entries: WorkspaceEntry[]) {
+		const rows = hidden ? entries : entries.filter((e) => !e.name.startsWith("."));
+		return pins.length ? [...rows].sort((a, b) => Number(pins.includes(b.path)) - Number(pins.includes(a.path))) : rows;
+	}
+	$effect(() => {
+		if (pending && (!current(pending) || (!open && !deleting))) pending = null;
+		if (clipboard && !current(clipboard)) clipboard = null;
+	});
+	$effect(() => {
+		void sessionId; void activeWorkDir; void workspaceViewer.filter; void workspaceViewer.search; void app.api;
+		selected = []; anchor = ""; drag = null; dropPath = null;
+	});
+	function rows() { return Array.from(drawerEl?.querySelectorAll<HTMLButtonElement>("button[data-file]") ?? []); }
+	function row(path: string) { return rows().find((b) => b.dataset.file === path); }
+	function select(e: MouseEvent & { currentTarget: HTMLButtonElement }, path: string, dir = false, diff = false) {
+		e.currentTarget.focus({ preventScroll: true });
+		if (!dir && !diff && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+			const files = rows().filter((b) => b.dataset.dir !== "true").map((b) => b.dataset.file!);
+			if (e.shiftKey && files.includes(anchor)) {
+				const a = files.indexOf(anchor), b = files.indexOf(path);
+				selected = files.slice(Math.min(a, b), Math.max(a, b) + 1);
+			} else {
+				selected = selected.includes(path) ? selected.filter((p) => p !== path) : [...selected, path];
+				anchor = path;
+			}
+			return;
+		}
+		anchor = path;
+		selected = dir || diff ? [] : [path];
+		if (dir) void workspaceViewer.toggleDir(path);
+		else void pickFile(path, diff ? "diff" : undefined);
+	}
+	function pathsFor(path: string) {
+		return selected.includes(path) && selected.length > 1 ? selected.filter((p) => row(p)) : [path];
+	}
+	async function reveal(path: string, folder = false) {
+		const s = scope();
+		if (!s) return;
+		workspaceViewer.setSearch("");
+		workspaceViewer.filter = "all";
+		if (path.split("/").some((p) => p.startsWith("."))) hidden = true;
+		const parts = (folder ? path : parentOf(path)).split("/").filter(Boolean);
+		let dir = "";
+		for (const part of parts) {
+			dir = childOf(dir, part);
+			if (!workspaceViewer.expandedDirs[dir]) await workspaceViewer.toggleDir(dir);
+			if (!current(s)) return;
+		}
+		await tick();
+		if (!folder && current(s)) {
+			const el = row(path);
+			el?.scrollIntoView({ block: "nearest" });
+			el?.focus({ preventScroll: true });
+		}
+	}
+	async function refreshAfter(s: TreeScope) {
+		if (!current(s)) return;
+		selected = [];
+		await Promise.all([refreshNow(), workspaceViewer.search.trim() ? workspaceViewer.runSearch(workspaceViewer.search) : undefined]);
+	}
+	function remap(path: string, next: string) {
+		workspaceViewer.renameTab(path, next);
+		savePins(pins.map((p) => under(p, path) ? next + p.slice(path.length) : p));
+	}
+	async function begin(action: Draft["action"], path: string, dir: boolean) {
+		const s = scope();
+		if (!s || busy || !workspaceViewer.entryActions) return;
+		if (pending && !deleting) pending = null;
+		failure = "";
+		name = action === "rename" ? leafOf(path) : "";
+		if (action === "delete" || action === "rmdir") {
+			const transfer = await capture(path, dir, true);
+			if (transfer && current(s) && !busy) pending = { ...s, action, path, dir, targets: transfer.sources };
+		} else if (action === "rename") {
+			if (editing(path)) return report(new Error(t("편집을 마친 뒤 다시 시도하세요.")));
+			const version: Promise<string | null> = snapshot(s, path, dir).then((info) => info.version).catch((e) => {
+				if (current(s) && pending?.version === version) { pending = null; report(e); }
+				return null;
+			});
+			pending = { ...s, path, action, dir, version };
+		} else {
+			await reveal(path, true);
+			if (current(s) && open) pending = { ...s, path, action, dir: action === "mkdir" };
+		}
+	}
+	function cancelRename(path: string) {
+		if (busy || pending?.path !== path) return;
+		pending = null;
+		void tick().then(() => row(path)?.focus({ preventScroll: true }));
+	}
+	async function submit() {
+		const draft = pending;
+		if (!draft || busy || !current(draft)) return;
+		const { action, path, sid, root, api } = draft;
+		const leaf = name.trim();
+		if (!deleting && (!leaf || (action === "rename" && leaf === leafOf(path)))) return cancelRename(path);
+		if (!deleting && (/[\\/:]/.test(leaf) || leaf.endsWith(".") || leaf.toLowerCase() === ".git")) {
+			failure = t("올바른 이름을 입력하세요.");
+			return;
+		}
+		busy = true;
+		try {
+			if (draft.targets) {
+				const unsaved = (p: string) => editing(p) || workspaceViewer.hasDraft(p);
+				if (draft.targets.some((src) => unsaved(src.path))) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+				for (const src of [...draft.targets]) {
+					if (!current(draft)) return;
+					if (unsaved(src.path)) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+					const { item } = await api.workspaceEntry(sid, root, action, src.path, { version: src.version });
+					if (!current(draft)) return;
+					workspaceViewer.closeFile(src.path);
+					draft.targets.shift();
+					if (src.dir) delete workspaceViewer.expandedDirs[src.path];
+					if (item) app.toast(t("휴지통으로 이동: {path}", { path: src.path }), "ok", undefined, { label: t("실행 취소"), run: () => restore(draft, item) });
+				}
+			} else if (action === "rename") {
+				const version = await draft.version;
+				if (!version || !current(draft) || pending !== draft) return;
+				if (editing(path)) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+				await api.workspaceEntry(sid, root, action, path, { name: leaf, version });
+				if (current(draft)) remap(path, childOf(parentOf(path), leaf));
+			} else {
+				await api.workspaceEntry(sid, root, action, childOf(path, leaf));
+				if (leaf.startsWith(".")) hidden = true;
+			}
+			if (pending === draft) pending = null;
+			await refreshAfter(draft);
+			if (current(draft) && document.activeElement === document.body && !draft.targets) {
+				row(childOf(action === "rename" ? parentOf(path) : path, leaf))?.focus({ preventScroll: true });
+			}
+		} catch (e) {
+			if (pending === draft) failure = treeError(e);
+			if (draft.targets) {
+				if (pending === draft) pending = { ...draft, targets: [...draft.targets] };
+				void refreshAfter(draft);
+			}
+		} finally { busy = false; }
+	}
+
+	async function capture(path: string, dir: boolean, cut: boolean): Promise<Transfer | null> {
+		const s = scope();
+		if (!s || !workspaceViewer.entryActions) return null;
+		try {
+			const paths = pathsFor(path);
+			const sources: TreeSource[] = [];
+			for (let i = 0; i < paths.length; i += 8) {
+				if (!current(s)) return null;
+				sources.push(...await Promise.all(paths.slice(i, i + 8).map(async (p) => ({ path: p, dir, version: (await snapshot(s, p, dir)).version }))));
+			}
+			return current(s) ? { ...s, cut, sources } : null;
+		} catch (e) { report(e); return null; }
+	}
+	async function remember(path: string, dir: boolean, cut: boolean) {
+		clipboard = await capture(path, dir, cut);
+		if (clipboard) app.toast(cut ? t("잘라내기: 붙여넣을 폴더를 선택하세요.") : t("복사: 붙여넣을 폴더를 선택하세요."), "info");
+	}
+	async function paste(transfer: Transfer | null, folder: string) {
+		if (!transfer || !current(transfer) || busy) return;
+		const { api, sid, root, cut, sources } = transfer;
+		busy = true;
+		try {
+			for (const src of sources) {
+				if (!current(transfer)) return;
+				if (cut && editing(src.path)) throw new Error(t("편집을 마친 뒤 다시 시도하세요."));
+				let dest = childOf(folder, leafOf(src.path));
+				if (cut && dest === src.path) continue;
+				const duplicate = !cut && dest === src.path;
+				for (let n = 1; ; n++) {
+					if (duplicate) dest = duplicateName(src.path, n);
+					try {
+						await api.workspaceEntry(sid, root, cut ? "move" : "copy", src.path, { name: dest, version: src.version });
+						break;
+					} catch (e) {
+						if (!duplicate || n >= 50 || !current(transfer) || errorText(e) !== "name already exists") throw e;
+					}
+				}
+				if (cut && current(transfer)) {
+					remap(src.path, dest);
+					if (clipboard === transfer) transfer.sources = transfer.sources.filter((p) => p !== src);
+				}
+			}
+			if (cut && transfer === clipboard) clipboard = null;
+			if (current(transfer)) await reveal(folder, true);
+		} catch (e) { report(e); }
+		finally { busy = false; await refreshAfter(transfer); }
+	}
+	async function restore(s: TreeScope, item: TrashEntry) {
+		if (!current(s) || busy) return;
+		busy = true;
+		try {
+			await s.api.workspaceEntry(s.sid, s.root, "restore", item.path, { name: item.id });
+			await refreshAfter(s);
+			if (current(s)) await reveal(item.path);
+		} catch (e) { report(e); } finally { busy = false; }
+	}
+	async function trash(s: TreeScope, pt?: Point) {
+		try {
+			const { entries } = await s.api.workspaceTrash(s.sid, s.root);
+			if (!current(s)) return;
+			if (!entries.length) return app.toast(t("휴지통이 비어 있습니다."), "info");
+			if (!pt) return restore(s, entries[0]!);
+			openContextMenu(pt, "workspace:trash", entries.map((item) => ({
+				icon: "undo", label: `${t("복원")} · ${item.path}`, title: `${item.path} · ${new Date(item.time).toLocaleString(localeTag())}`,
+				run: () => restore(s, item),
+			})));
+		} catch (e) { report(e); }
+	}
+	async function upload(files: File[], dest: TreeScope & { path: string }) {
+		if (busy || !current(dest)) return;
+		busy = true;
+		try {
+			for (const file of files) {
+				const content = await uploadContent(file);
+				if (!current(dest)) return;
+				await dest.api.workspaceEntry(dest.sid, dest.root, "upload", childOf(dest.path, file.name), { content });
+			}
+			if (current(dest)) await reveal(dest.path, true);
+		} catch (e) { report(e); } finally { busy = false; await refreshAfter(dest); }
+	}
+	function fileKey(e: KeyboardEvent, path: string, missing = false, dir = false) {
+		const s = scope();
+		if (!s || e.defaultPrevented || e.isComposing || e.altKey || e.shiftKey || document.querySelector(OVERLAY_SELECTOR)) return;
+		const mod = e.ctrlKey || e.metaKey;
+		const key = mod ? e.code : e.key;
+		if (!mod && key.startsWith("Arrow")) {
+			const list = rows();
+			const i = list.indexOf(e.currentTarget as HTMLButtonElement);
+			if (key === "ArrowLeft" && (!dir || !workspaceViewer.expandedDirs[path])) row(parentOf(path))?.focus();
+			else if (dir && (key === "ArrowLeft" || key === "ArrowRight" && !workspaceViewer.expandedDirs[path])) void workspaceViewer.toggleDir(path);
+			else if (key !== "ArrowRight" || dir) list[i + (key === "ArrowUp" ? -1 : 1)]?.focus();
+		} else if (!missing && workspaceViewer.entryActions && !e.repeat) {
+			if (key === RENAME_KEY) void begin("rename", path, dir);
+			else if (key === "Delete") void begin(dir ? "rmdir" : "delete", path, dir);
+			else if (mod && key === "KeyC" && !dir) void remember(path, false, false);
+			else if (mod && key === "KeyX") void remember(path, dir, true);
+			else if (mod && key === "KeyV" && clipboard) void paste(clipboard, dir ? path : parentOf(path));
+			else if (mod && key === "KeyD" && !dir) void capture(path, false, false).then((source) => paste(source, parentOf(path)));
+			else if (mod && key === "KeyZ") void trash(s);
+			else if (key === "Escape" && selected.length) selected = [];
+			else return;
+		} else if (key !== RENAME_KEY) return;
+		e.preventDefault();
+		e.stopPropagation();
+	}
+	function menu(pt: Point, path: string, dir: boolean, missing = false) {
+		const s = scope();
+		if (!s) return;
+		const { api, sid, root } = s;
+		const main: MenuItem[] = [];
+		const extra: MenuItem[] = [];
+		const action = (items: MenuItem[]) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
+			items.push({ icon, label, title: "", run: () => {
+				void Promise.resolve().then(() => current(s) ? run() : undefined).catch(report);
+			} });
+		};
+		const add = action(main);
+		const more = action(extra);
+		const can = workspaceViewer.entryActions && !missing;
+		const multi = !!path && pathsFor(path).length > 1;
+		const copy = async (relative: boolean) => {
+			const value = pathsFor(path).map((p) => relative ? p : absolute(root, p)).join("\n");
+			if (await copyText(value)) app.toast(t("{name}을(를) 복사했습니다", { name: value }), "ok");
+			else app.toast(t("복사하지 못했습니다"), "error");
+		};
+
+		// A normal click already opens files and toggles folders. Keep explicit file mode
+		// available for changed files, where clicking the row opens a diff instead.
+		if (can && dir) {
+			add("file", t("새 파일"), () => begin("create", path, false));
+			add("folder", t("새 폴더"), () => begin("mkdir", path, true));
+			if (!path) add("plus", t("파일 업로드"), chooseUpload);
+		}
+		function chooseUpload() {
+			uploadTarget = { api, sid, root, path };
+			uploadInput.click();
+		}
+		if (can && path && !multi) add("edit", t("이름 바꾸기"), async () => {
+			if (!open) { app.filesOpen = true; await tick(); await reveal(path); }
+			if (current(s)) await begin("rename", path, dir);
+		});
+		if (can && path && !dir) {
+			add("copy", t("파일 복사"), () => remember(path, false, false));
+			add("scissors", t("잘라내기"), () => remember(path, false, true));
+		}
+		if (can && clipboard) add("clip", t("붙여넣기"), () => paste(clipboard, dir ? path : parentOf(path)));
+		if (path) add("link", t("경로 복사"), () => copy(false));
+		if (!path) {
+			const active = workspaceViewer.activeFile;
+			if (active) add("target", t("현재 파일 찾기"), () => reveal(active));
+			if (Object.values(workspaceViewer.expandedDirs).some(Boolean)) add("chevrons-down-up", t("모두 접기"), () => {
+				workspaceViewer.expandedDirs = {};
+				selected = [];
+			});
+			if (can) add("trash", t("휴지통"), () => trash(s, pt));
+			more("file", hidden ? t("숨김 파일 숨기기") : t("숨김 파일 표시"), () => hidden = !hidden);
+			more("link", t("경로 복사"), () => copy(false));
+		} else {
+			if (can && dir) {
+				more("plus", t("파일 업로드"), chooseUpload);
+				more("scissors", t("잘라내기"), () => remember(path, true, true));
+			}
+			if (can && !dir) more("plus", t("파일 복제"), async () => paste(await capture(path, false, false), parentOf(path)));
+			more("link", t("상대 경로 복사"), () => copy(true));
+		}
+		if (dir) more("terminal", t("여기서 터미널 열기"), () => app.openTerminal(absolute(root, path)));
+		if (path && !multi) {
+			const changed = !dir && workspaceViewer.changeFor(path);
+			if (changed && !missing) more("file", t("열기"), () => pickFile(path, "file"));
+			if (!dir && (changed || workspaceViewer.isRepo)) more("list", t("변경 내역 보기"), () => pickFile(path, "diff"));
+			if (!missing) {
+				if (workspaceViewer.search.trim() || workspaceViewer.filter === "changed") more("target", t("파일 위치 열기"), () => reveal(path));
+				more("pin", pins.includes(path) ? t("고정 해제") : t("상단 고정"), () => savePins(pins.includes(path) ? pins.filter((p) => p !== path) : [...pins, path]));
+				if (!dir) more("download", t("파일 다운로드"), async () => saveFile(await api.fetchFile(sid, path), leafOf(path)));
+				if (can) more("info", dir ? t("폴더 정보") : t("파일 정보"), async () => {
+					const stat = await snapshot(s, path, dir);
+					if (current(s)) app.toast([leafOf(path), dir ? t("폴더") : formatBytes(stat.size), new Date(stat.modified).toLocaleString(localeTag())].join(" · "), "info");
+				});
+			}
+		}
+
+		// Reuse the anchored menu rather than stacking popovers on narrow screens.
+		const id = `workspace:${path}`;
+		if (main.length + extra.length <= 6) main.push(...extra);
+		else {
+			const back: MenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => {
+				if (current(s)) openContextMenu(pt, id, main);
+			} };
+			add("more", t("더 보기"), () => openContextMenu(pt, `${id}:more`, [back, ...extra]));
+		}
+		if (path && can) add("trash", dir ? t("빈 폴더 삭제") : t("삭제"), () => begin(dir ? "rmdir" : "delete", path, dir));
+		openContextMenu(pt, id, main);
+	}
+
+	function listEvents(el: HTMLElement) {
+		function context(e: MouseEvent) {
+			if (!(e.target as Element)?.closest("button, input, .renaming")) contextAt(e, el, (pt) => menu(pt, "", true));
+		}
+		function destination(e: DragEvent) {
+			const node = (e.target as HTMLElement).closest<HTMLElement>("[data-file]");
+			return !node ? "" : node.dataset.dir ? node.dataset.file! : parentOf(node.dataset.file!);
+		}
+		function over(e: DragEvent) {
+			if (!workspaceViewer.entryActions || !e.dataTransfer || (!drag && !e.dataTransfer.types.includes("Files"))) return;
+			e.preventDefault();
+			e.stopPropagation();
+			dropPath = destination(e);
+			e.dataTransfer.dropEffect = drag ? "move" : "copy";
+		}
+		function leave(e: DragEvent) { if (!el.contains(e.relatedTarget as Node | null)) dropPath = null; }
+		function end() { drag = null; dropPath = null; }
+		function drop(e: DragEvent) {
+			const s = scope();
+			if (!s || !workspaceViewer.entryActions || !e.dataTransfer) return;
+			const dest = destination(e);
+			const files = Array.from(e.dataTransfer.files);
+			if (!drag && !files.length) return;
+			e.preventDefault();
+			e.stopPropagation();
+			if (drag) void drag().then((source) => paste(source, dest));
+			else void upload(files, { ...s, path: dest });
+			end();
+		}
+		const controller = new AbortController();
+		const opts = { signal: controller.signal };
+		el.addEventListener("contextmenu", context, opts);
+		el.addEventListener("dragover", over, opts);
+		el.addEventListener("dragleave", leave, opts);
+		el.addEventListener("drop", drop, opts);
+		window.addEventListener("dragend", end, opts);
+		return { destroy: () => controller.abort() };
+	}
+
 	function statusClass(status: string): string {
 		if (status === "A" || status === "?") return "st-add";
 		if (status === "D" || status === "U") return "st-del";
@@ -183,60 +606,112 @@
 
 	function startFileDrag(e: DragEvent, path: string, dir: boolean) {
 		if (!e.dataTransfer) return;
-		e.dataTransfer.setData(WORKSPACE_FILE_MIME, JSON.stringify({ path, dir }));
-		e.dataTransfer.setData("text/plain", dir ? `${path}/` : path);
-		e.dataTransfer.effectAllowed = "copy";
+		startWorkspaceDrag(e, path, dir);
+		e.dataTransfer.effectAllowed = "copyMove";
+		// Chat/terminal drops use the existing MIME payload; only tree drops need a mutation snapshot.
+		const s = scope();
+		drag = () => s && current(s) ? capture(path, dir, true) : Promise.resolve(null);
 	}
 
 	const scrimOpacity = $derived(swipe !== null ? swipe / drawerWidth : undefined);
 </script>
 
+{#snippet renameRow(path: string, padding: number, dirLabel?: string)}
+	<div class="trow on renaming" style:padding-left="{padding}px">
+		<span class="fico"><FileIcon name={name || leafOf(path)} dir={!!pending?.dir} /></span>
+		<div class="tstack">
+			<InlineRenameField variant="inline" filename={!pending?.dir} stopKeys readonly={busy} value={name} ariaLabel={creating ? t("이름") : t("이름 바꾸기")}
+				oninput={(v) => { name = v; failure = ""; }}
+				oncommit={() => { if (pending?.path === path && !deleting) void submit(); }} oncancel={() => cancelRename(path)} />
+			{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
+			{#if failure}<Notice tone="danger" size="sm">{failure}</Notice>{/if}
+		</div>
+	</div>
+{/snippet}
+
 {#snippet treeNodes(entries: WorkspaceEntry[], depth: number)}
-	{#each entries as entry (entry.path)}
+	{#each visible(entries) as entry (entry.path)}
 		{@const ch = !entry.dir ? workspaceViewer.changeFor(entry.path) : undefined}
 		{@const recent = !entry.dir && workspaceViewer.isRecent(entry.path)}
 		{@const dirDirty = entry.dir && workspaceViewer.dirHasChanges(entry.path)}
-		{#if entry.dir}
+		{#if entry.dir && inlinePath === entry.path}
+			{@render renameRow(entry.path, 28 + depth * 16)}
+		{:else if entry.dir}
 			{@const isOpen = !!workspaceViewer.expandedDirs[entry.path]}
 			<button
 				type="button"
 				class="trow dir wide"
+				data-file={entry.path}
+				data-dir="true"
+				class:on={dropPath === entry.path}
+				onkeydown={(e) => fileKey(e, entry.path, false, true)}
 				draggable="true"
+				use:pressMenu={(pt) => menu(pt, entry.path, true)}
 				ondragstart={(e) => startFileDrag(e, entry.path, true)}
 				style:padding-left="{12 + depth * 16}px"
-				onclick={() => workspaceViewer.toggleDir(entry.path)}
+				onclick={(e) => select(e, entry.path, true)}
 				title={entry.path}
 			>
 				<span class="chev" class:open={isOpen}><Icon name="chevron-right" /></span>
 				<span class="fico"><FileIcon name={entry.name} dir open={isOpen} /></span>
-				<span class="tname">{entry.name}</span>
+				<span class="tname">{entry.name}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
 				{#if dirDirty}<span class="dot" aria-label={t("변경 있음")}></span>{/if}
 			</button>
 			{#if isOpen}
+				{#if collecting === entry.path}{@render renameRow(entry.path, 44 + depth * 16)}{/if}
 				{@render treeNodes(workspaceViewer.dirEntries[entry.path] ?? [], depth + 1)}
 			{/if}
 		{:else}
-			<button
-				type="button"
-				class="trow file wide"
-				draggable="true"
-				ondragstart={(e) => startFileDrag(e, entry.path, false)}
-				class:on={workspaceViewer.activeFile === entry.path}
-				class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
-				class:recent
-				style:padding-left="{28 + depth * 16}px"
-				onclick={() => pickFile(entry.path)}
-				title={entry.path}
-			>
-				<span class="fico"><FileIcon name={entry.name} /></span>
-				<span class="tname">{entry.name}</span>
-				{#if ch}
-					<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
-				{/if}
-			</button>
+			{#if inlinePath === entry.path}
+				{@render renameRow(entry.path, 28 + depth * 16)}
+			{:else}
+				<button
+					type="button"
+					class="trow file wide"
+					data-file={entry.path}
+					onkeydown={(e) => fileKey(e, entry.path)}
+					draggable="true"
+					use:pressMenu={(pt) => menu(pt, entry.path, false)}
+					ondragstart={(e) => startFileDrag(e, entry.path, false)}
+					class:on={selected.length ? selected.includes(entry.path) : workspaceViewer.activeFile === entry.path}
+					class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
+					class:recent
+					style:padding-left="{28 + depth * 16}px"
+					onclick={(e) => select(e, entry.path)}
+					title={entry.path}
+				>
+					<span class="fico"><FileIcon name={entry.name} /></span>
+					<span class="tname">{entry.name}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
+					{#if ch}
+						<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
+					{/if}
+				</button>
+			{/if}
 		{/if}
 	{/each}
 {/snippet}
+
+<input hidden type="file" multiple bind:this={uploadInput} onchange={() => {
+	if (uploadTarget && uploadInput.files) void upload(Array.from(uploadInput.files), uploadTarget);
+	uploadInput.value = "";
+}} />
+
+{#if pending && deleting}
+	<ConfirmDialog
+		id="workspace-entry"
+		title={pending.action === "rmdir" ? t("빈 폴더를 삭제할까요?") : t("파일을 삭제할까요?")}
+		description={pending.targets?.map((src) => src.path).join(", ") ?? pending.path}
+		icon="trash" tone="danger" {busy}
+		oncancel={() => pending = null}
+		actions={[
+			{ label: t("삭제"), variant: "danger", focus: false, onclick: submit },
+			{ label: t("취소"), focus: true, onclick: () => pending = null },
+		]}
+	>
+		{#if failure}<Notice tone="danger" size="sm">{failure}</Notice>
+		{:else}<Notice size="sm">{t("휴지통으로 이동하며 나중에 복원할 수 있습니다.")}</Notice>{/if}
+	</ConfirmDialog>
+{/if}
 
 <!-- Mobile scrim backdrop: fades in with the right drawer, tapping outside dismisses cleanly -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -323,6 +798,9 @@
 				<button
 					type="button"
 					class="rfile tap"
+					draggable={ch?.status !== "D"}
+					ondragstart={(e) => startWorkspaceDrag(e, item.path)}
+					use:pressMenu={(pt) => menu(pt, item.path, false, ch?.status === "D")}
 					class:active={isCur}
 					onclick={() => pickFile(item.path, ch ? "diff" : undefined)}
 					title={ch && (ch.additions > 0 || ch.deletions > 0)
@@ -341,7 +819,7 @@
 	</div>
 
 	<div class="ftree-in" inert={!open}>
-	<header class="head">
+	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
 			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
@@ -355,6 +833,12 @@
 			{/if}
 		</div>
 		<div class="hact">
+			{#if sessionId && activeWorkDir}
+				<IconButton icon="more" label={t("파일 탐색기 옵션")} onclick={(e) => {
+					const rect = e.currentTarget.getBoundingClientRect();
+					menu({ x: rect.left, y: rect.bottom, key: !e.detail }, "", true);
+				}} />
+			{/if}
 			<IconButton icon="retry" label={t("새로고침")} onclick={refreshNow} />
 			{#if viewport.narrow}
 				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} onclick={() => (app.filesOpen = false)} />
@@ -387,7 +871,8 @@
 			/>
 		</div>
 
-		<div class="tlist">
+		<div class="tlist" use:listEvents>
+			{#if collecting === ""}{@render renameRow("", 28)}{/if}
 			{#if workspaceViewer.treeError}
 				<div class="pad-sm">
 					<Notice tone="danger" size="sm" onretry={() => workspaceViewer.refreshTree()}>{workspaceViewer.treeError}</Notice>
@@ -396,31 +881,38 @@
 				{#if workspaceViewer.searchEntries.length === 0}
 					<div class="pad-sm"><EmptyState compact>{t("일치하는 파일이 없습니다.")}</EmptyState></div>
 				{:else}
-					{#each workspaceViewer.searchEntries as entry (entry.path)}
+					{#each visible(workspaceViewer.searchEntries) as entry (entry.path)}
 						{#if !entry.dir}
 							{@const ch = workspaceViewer.changeFor(entry.path)}
 							{@const parts = splitFilePath(entry.path)}
 							{@const baseLabel = parts?.base ?? entry.name}
 							{@const dirLabel = parts?.dir.replace(/\/$/, "") ?? ""}
-							<button
-								type="button"
-								class="trow file search-row wide"
-								class:has-dir={!!dirLabel}
-								draggable="true"
-								ondragstart={(e) => startFileDrag(e, entry.path, false)}
-								class:on={workspaceViewer.activeFile === entry.path}
-								class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
-								class:recent={workspaceViewer.isRecent(entry.path)}
-								onclick={() => pickFile(entry.path)}
-								title={entry.path}
-							>
-								<span class="fico"><FileIcon name={baseLabel} /></span>
-								<span class="tstack">
-									<span class="tbase mono">{baseLabel}</span>
-									{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
-								</span>
-								{#if ch}<span class="st mono {statusClass(ch.status)}">{ch.status}</span>{/if}
-							</button>
+							{#if inlinePath === entry.path}
+								{@render renameRow(entry.path, 12, dirLabel)}
+							{:else}
+								<button
+									type="button"
+									class="trow file search-row wide"
+									class:has-dir={!!dirLabel}
+									data-file={entry.path}
+									onkeydown={(e) => fileKey(e, entry.path)}
+									draggable="true"
+									use:pressMenu={(pt) => menu(pt, entry.path, false)}
+									ondragstart={(e) => startFileDrag(e, entry.path, false)}
+									class:on={selected.length ? selected.includes(entry.path) : workspaceViewer.activeFile === entry.path}
+									class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
+									class:recent={workspaceViewer.isRecent(entry.path)}
+									onclick={(e) => select(e, entry.path)}
+									title={entry.path}
+								>
+									<span class="fico"><FileIcon name={baseLabel} /></span>
+									<span class="tstack">
+										<span class="tbase mono">{baseLabel}</span>
+										{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
+									</span>
+									{#if ch}<span class="st mono {statusClass(ch.status)}">{ch.status}</span>{/if}
+								</button>
+							{/if}
 						{/if}
 					{/each}
 				{/if}
@@ -438,40 +930,47 @@
 						{@const parts = splitFilePath(ch.path)}
 						{@const baseLabel = parts?.base ?? ch.path.split("/").pop() ?? ch.path}
 						{@const dirLabel = parts?.dir.replace(/\/$/, "") ?? ""}
-						<button
-							type="button"
-							class="trow file changed-row wide"
-							class:has-dir={!!dirLabel}
-							draggable="true"
-							ondragstart={(e) => startFileDrag(e, ch.path, false)}
-							class:on={workspaceViewer.activeFile === ch.path}
-							class:opened={workspaceViewer.openFiles.includes(ch.path) && workspaceViewer.activeFile !== ch.path}
-							class:recent={workspaceViewer.isRecent(ch.path) || ch.pending}
-							onclick={() => pickFile(ch.path, "diff")}
-							title={ch.additions > 0 || ch.deletions > 0
-								? `${ch.path} (+${ch.additions.toLocaleString(localeTag())} -${ch.deletions.toLocaleString(localeTag())})`
-								: ch.path}
-						>
-							<span class="fico"><FileIcon name={baseLabel} /></span>
-							<span class="tstack">
-								<span class="tbase mono">{baseLabel}</span>
-								{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
-							</span>
-							{#if ch.pending}
-								<span class="pend">{t("수정 중")}</span>
-							{:else}
-								<span class="cstat mono">
-									{#if ch.additions > 0}<span class="add">+{formatCompactCount(ch.additions)}</span>{/if}
-									{#if ch.deletions > 0}<span class="del">-{formatCompactCount(ch.deletions)}</span>{/if}
+						{#if inlinePath === ch.path}
+							{@render renameRow(ch.path, 12, dirLabel)}
+						{:else}
+							<button
+								type="button"
+								class="trow file changed-row wide"
+								class:has-dir={!!dirLabel}
+								data-file={ch.path}
+								onkeydown={(e) => fileKey(e, ch.path, ch.status === "D")}
+								draggable="true"
+								use:pressMenu={(pt) => menu(pt, ch.path, false, ch.status === "D")}
+								ondragstart={(e) => startFileDrag(e, ch.path, false)}
+								class:on={workspaceViewer.activeFile === ch.path}
+								class:opened={workspaceViewer.openFiles.includes(ch.path) && workspaceViewer.activeFile !== ch.path}
+								class:recent={workspaceViewer.isRecent(ch.path) || ch.pending}
+								onclick={(e) => select(e, ch.path, false, true)}
+								title={ch.additions > 0 || ch.deletions > 0
+									? `${ch.path} (+${ch.additions.toLocaleString(localeTag())} -${ch.deletions.toLocaleString(localeTag())})`
+									: ch.path}
+							>
+								<span class="fico"><FileIcon name={baseLabel} /></span>
+								<span class="tstack">
+									<span class="tbase mono">{baseLabel}</span>
+									{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
 								</span>
-							{/if}
-							<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
-						</button>
+								{#if ch.pending}
+									<span class="pend">{t("수정 중")}</span>
+								{:else}
+									<span class="cstat mono">
+										{#if ch.additions > 0}<span class="add">+{formatCompactCount(ch.additions)}</span>{/if}
+										{#if ch.deletions > 0}<span class="del">-{formatCompactCount(ch.deletions)}</span>{/if}
+									</span>
+								{/if}
+								<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
+							</button>
+						{/if}
 					{/each}
 				{/if}
 			{:else if workspaceViewer.treeLoading && workspaceViewer.rootEntries.length === 0}
 				<div class="pad-sm"><EmptyState loading compact>{t("파일 목록을 불러오는 중…")}</EmptyState></div>
-			{:else if workspaceViewer.rootEntries.length === 0}
+			{:else if visible(workspaceViewer.rootEntries).length === 0 && collecting !== ""}
 				<div class="pad-sm"><EmptyState compact>{t("표시할 파일이 없습니다.")}</EmptyState></div>
 			{:else}
 				{@render treeNodes(workspaceViewer.rootEntries, 0)}
@@ -927,6 +1426,15 @@
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	.renaming {
+		cursor: default;
+		padding-block: 0;
+	}
+	.renaming :global(.inline-rename.inline) {
+		flex: none;
+		width: 100%;
+		font-size: inherit;
 	}
 	.trow.on {
 		background: var(--bg-active);

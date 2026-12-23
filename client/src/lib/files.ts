@@ -1,7 +1,7 @@
 import { uid } from "./format";
 import type { UploadFile } from "./types";
 
-/** Matches the server (server/src/file-routes.ts) */
+/** Matches the server (server/src/uploads.ts) */
 export const MAX_FILES = 8;
 export const MAX_FILE_BYTES = 50 * 1024 * 1024;
 export const MAX_FILES_TOTAL = 100 * 1024 * 1024;
@@ -12,12 +12,13 @@ export interface FileDraft extends UploadFile {
 	preview?: string;
 }
 
-export type PreviewKind = "image" | "pdf" | "audio" | "video" | "markdown" | "html" | "table" | "text" | "other";
+export type PreviewKind = "asset" | "image" | "pdf" | "audio" | "video" | "markdown" | "html" | "table" | "text" | "other";
 
 const TEXT_EXT = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|ini|xml|html?|css|[cm]?[jt]sx?|svelte|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sh|bash|zsh|fish|cmd|bat|ps1|psm1|psd1|sql|diff|patch|env)$/i;
 
 export function previewKind(name: string, mimeType = ""): PreviewKind {
-	if (/^image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)$/.test(mimeType) || /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i.test(name)) return "image";
+	if (/\.(glb|gltf|obj|stl|blend|ttf|otf|woff2?)$/i.test(name)) return "asset";
+	if (/^image\/(png|jpe?g|gif|webp|bmp|avif|svg\+xml)$/.test(mimeType) || /\.(png|jpe?g|gif|webp|bmp|avif|svg|ico)$/i.test(name)) return "image";
 	if (mimeType === "application/pdf" || /\.pdf$/i.test(name)) return "pdf";
 	if (/^audio\//.test(mimeType) || /\.(mp3|wav|ogg|oga|m4a|aac|flac|opus)$/i.test(name)) return "audio";
 	if (/^video\/(mp4|webm|ogg|quicktime)$/.test(mimeType) || /\.(mp4|m4v|webm|ogv|mov)$/i.test(name)) return "video";
@@ -193,10 +194,10 @@ export function splitFileRef(raw: string): ParsedFileRef {
 	return { path: raw };
 }
 
-/** Parse a markdown workdir link (`./src/a.ts#L42-L50`, `src/a.ts:42`, `src/a.ts?v=1`) into a clean path + optional line range. */
+/** Parse a markdown file link, relative or absolute on the server (`./src/a.ts#L42-L50`, `src/a.ts:42`, `src/a.ts?v=1`) into a clean path + optional line range. */
 export function fileRefOfHref(href: string): ParsedFileRef {
 	const hash = /#L(\d+)(?:-L?(\d+))?$/i.exec(href);
-	const base = splitFileRef(cleanWorkdirPath(href));
+	const base = splitFileRef(filePathOf(href));
 	if (base.line || !hash) return base;
 	const line = validLine(hash[1]);
 	const end = validLine(hash[2]);
@@ -212,7 +213,7 @@ const CODE_FILE_EXT =
 	/\.(?:[cm]?[jt]sx?|svelte|vue|astro|py|rb|go|rs|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|php|sh|bash|zsh|fish|sql|html?|css|scss|less|jsonc?|ya?ml|toml|ini|conf|cfg|xml|svg|md|markdown|txt|csv|tsv|log|diff|patch|env|prisma|graphql|gql|proto|tf|hcl|png|jpe?g|gif|webp|pdf|mp3|mp4|wav|webm|mov)$/i;
 
 /**
- * True when an inline `<code>` span's sole text is unambiguously a relative file path (has `/`, known extension,
+ * True when an inline `<code>` span's sole text is unambiguously a relative file path (has `/`, known extension or trailing slash,
  * no whitespace, no scheme, no `..`, no globs/domains, optional `:line(-end)?` or `#L42(-L50)?`). Rejects versions
  * (`model-v5.5`), domains (`github.com/a/b.md`), globs (`src/*.ts`), branch names (`feat/foo`), property access
  * (`console.log`), CSS selectors (`.vfade`), and absolute paths (`/etc/passwd`).
@@ -226,7 +227,8 @@ export function parseInlineCodeFilePath(raw: string): ParsedFileRef | null {
 	// Reject bare domain-like prefixes such as `github.com/org/repo.md`, while still allowing dot-dirs like `.github/...`.
 	const firstSeg = ref.path.slice(0, ref.path.indexOf("/"));
 	if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(firstSeg)) return null;
-	if (!CODE_FILE_EXT.test(ref.path)) return null;
+	if (ref.path.endsWith("/")) return /^[\p{L}\p{N}._+@/-]+$/u.test(ref.path) && !ref.path.includes("//") ? ref : null;
+	if (!CODE_FILE_EXT.test(ref.path) && previewKind(ref.path) === "other") return null;
 	return ref;
 }
 

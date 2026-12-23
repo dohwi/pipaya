@@ -21,6 +21,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { listDetail } from "../../lib/dialog";
 	import { Api, ApiError, errorText } from "../../lib/api";
+	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
 	import { t } from "../../lib/i18n";
 	import { fullTime, shortDate, tilde } from "../../lib/format";
@@ -45,6 +46,7 @@
 		type EveryUnit,
 	} from "../../lib/schedules";
 	import { livePast, liveNext } from "../../lib/minute-clock.svelte";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import type { Schedule, Session } from "../../lib/types";
 
@@ -60,7 +62,7 @@
 		return s ? new Api({ baseUrl: s.baseUrl, token: s.token }) : null;
 	});
 	const link = $derived(app.links[serverId]);
-	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫힌 대화"). */
+	/** Active conversations of this server (a closed one cannot get a new task; its old tasks show as "닫은 대화"). */
 	const sessions = $derived<Session[]>(link?.data.sessions ?? []);
 	const eligible = $derived(sessions.filter(canScheduleSession));
 	const sessionOf = (id: string) => sessions.find((x) => x.id === id);
@@ -185,6 +187,8 @@
 	// a half-filled schedule survives leaving the section or Settings
 	keepDraft(() => `schedule:${serverId}`, () => form, (f) => (form = f));
 	let formError = $state("");
+	/** What earlier tries of this new task left on the server (see createScheduledTask). */
+	let attempt: ScheduleAttempt = {};
 	/** A neutral line above a form that is not wrong yet (scheduling a past task again). */
 	let formNote = $state("");
 
@@ -199,6 +203,7 @@
 			: (app.activeId && canScheduleSession(sessionOf(app.activeId)) ? app.activeId : (eligible[0]?.id ?? ""));
 		const target = sessionId && canScheduleSession(sessionOf(sessionId)) ? sessionId : fallback;
 		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
+		attempt = {};
 		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: 1, unit: "hour", revive: false };
 		formError = "";
 		formNote = "";
@@ -282,38 +287,14 @@
 					...(f.revive ? { enabled: true } : {}),
 				});
 			}
-			let targetId = f.sessionId;
-			let createdId: string | null = null;
-			if (creatingDedicated) {
-				const fallbackTitle = prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || t("예약 전용 대화");
-				const cwd = f.cwd.trim();
-				const created = await a.createSession({
-					title: title ?? fallbackTitle,
-					...(cwd ? { cwd } : {}),
-					scheduled: true,
-				});
-				if (typeof created.scheduled !== "boolean") {
-					app.markScheduledUnsupported(serverId);
-					app.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
-				}
-				targetId = created.id;
-				createdId = created.id;
-				const l = app.links[serverId];
-				if (l && !l.data.sessions.some((x) => x.id === created.id)) l.data.sessions.unshift(created);
-			}
-			try {
-				return await a.createSchedule({
-					sessionId: targetId,
-					title,
-					prompt,
-					kind: f.kind,
-					...(f.kind === "once" ? { runAt } : { everyMs: every }),
-				});
-			} catch (err) {
-				// Avoid leaving behind an empty dedicated session if creating the schedule itself failed.
-				if (createdId) await a.deleteSession(createdId).catch(() => {});
-				throw err;
-			}
+			const cwd = f.cwd.trim();
+			const chatTitle = title ?? (prompt.trim().split(/\r?\n/, 1)[0]?.slice(0, 60) || t("예약 전용 대화"));
+			return createScheduledTask(
+				a,
+				creatingDedicated ? { newChat: { title: chatTitle, ...(cwd ? { cwd } : {}), scheduled: true } } : { sessionId: f.sessionId },
+				{ title, prompt, kind: f.kind, ...(f.kind === "once" ? { runAt } : { everyMs: every }) },
+				{ attempt, known: new Set(list?.map((x) => x.id)), onchat: (chat) => app.addScheduledChat(serverId, chat) },
+			);
 		});
 		if (ok) form = null;
 		else {
@@ -336,14 +317,18 @@
 	 * "되돌리기". The bar lives in the pane, not in a global toast: the settings dialog covers the toast strip.
 	 */
 	const UNDO_MS = 5000;
-	type Pending = { key: number; ids: string[]; text: string; timer: ReturnType<typeof setTimeout> };
+	type Pending = { key: number; ids: string[]; text: string; timer: ReturnType<typeof setTimeout>; sent?: boolean };
 	let pendingDeletes = $state<Pending[]>([]);
 	const hidden = $derived(pendingDeletes.flatMap((d) => d.ids));
-	const lastDelete = $derived(pendingDeletes.at(-1) ?? null);
+	const lastDelete = $derived(pendingDeletes.filter((d) => !d.sent).at(-1) ?? null);
 	let seq = 0;
 
 	async function commit(d: Pending) {
+		if (d.sent) return;
 		clearTimeout(d.timer);
+		// Past this point it cannot be undone: the bar goes, the rows stay hidden.
+		d.sent = true;
+		pendingDeletes = pendingDeletes.map((x) => (x.key === d.key ? { ...x, sent: true } : x));
 		const failed: string[] = [];
 		const a = api;
 		if (a) for (const id of d.ids) await a.deleteSchedule(id).catch(() => failed.push(id));
@@ -370,14 +355,13 @@
 
 	const sessionLabel = (id: string) => {
 		const s = sessionOf(id);
-		if (!s) return t("닫힌 대화");
-		return `${s.title}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
+		if (!s) return t("닫은 대화");
+		return `${sessionTitle(s.title)}${s.name ? ` · @${s.name}` : ""}${s.scheduled ? ` · ${t("예약 전용")}` : ""}`;
 	};
 	function openTarget(sessionId: string) {
 		app.schedulesDialog = false;
 		app.settingsOpen = false;
-		if (serverId === app.serverId) void app.openSession(sessionId);
-		else void app.openIn(serverId, { session: sessionId });
+		void app.openAnyOn(serverId, sessionId);
 	}
 	/** The time field of a task being scheduled again: it is the one thing to fill in, often below the fold. */
 	const focusWhen = (node: HTMLElement, on: boolean) => {
@@ -471,7 +455,7 @@
 							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							<p class="desc">{s.prompt}</p>
 							<p class="meta">
-								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{" · "}
+								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{" · "}
 								{#if s.enabled && s.nextRunAt}<span title={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
 								{:else}{t("꺼져 있음")}{/if}
 								{#if s.lastRunAt}{" · "}<span title={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
@@ -525,7 +509,7 @@
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
 									<p class="meta">
-										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫힌 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
+										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
 										{#if historyDays > 0}
 											{#if s.lastRunAt}<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
 											{:else}{t("{day}에 지워짐", { day: shortDate(purgeAt(s, historyKeepMs)) })}{/if}

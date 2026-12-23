@@ -35,7 +35,7 @@
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
-	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
+	import { startWorkspaceDrag } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 
 	/**
@@ -186,6 +186,7 @@
 		rowMenuEntries(targetOf(x), {
 			renameTab: (id, title) => rename.start(id, title),
 			sessionSettings: (id) => app.openSessionSettings(id),
+			copySettings: (id) => void app.startWithSettings(id),
 			renameGroup: (g) => rename.start(g.id, g.name),
 			groupWith: chooseGroup,
 			arrangeGroup: (id) => chooseGroupLayout(id),
@@ -348,7 +349,22 @@
 						use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 						use:dropTarget={groupTarget(x)}
 					>
-						<SessionStrip tab={x} />
+						{#if rename.is(x.id)}
+							<InlineRenameField
+								variant="tab"
+								value={rename.draft}
+								maxlength={100}
+								ariaLabel={t("이름 바꾸기")}
+								oninput={(v) => (rename.draft = v)}
+								oncommit={commitRename}
+								oncancel={() => rename.cancel()}
+								stopClick
+								stopPointer
+								stopKeys
+							/>
+						{:else}
+							<SessionStrip tab={x} />
+						{/if}
 					</div>
 				{:else}
 					{@render tabItem(x, on, st)}
@@ -368,12 +384,7 @@
 					class:on
 					data-file-tab={fp}
 					draggable="true"
-					ondragstart={(e) => {
-						if (!e.dataTransfer) return;
-						e.dataTransfer.setData(WORKSPACE_FILE_MIME, JSON.stringify({ path: fp, dir: false }));
-						e.dataTransfer.setData("text/plain", fp);
-						e.dataTransfer.effectAllowed = "copy";
-					}}
+					ondragstart={(e) => startWorkspaceDrag(e, fp)}
 					role="tab"
 					tabindex={on ? 0 : -1}
 					aria-selected={on}

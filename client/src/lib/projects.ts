@@ -4,12 +4,13 @@
  * and a single folder without a workdir move, stay plain folder rows. The server says which repository a folder is in
  * (`POST /fs/repos`, read from `.git` without starting git); a server from before that lists every folder on its own.
  */
-import { dirSessions, type DirBlock } from "./nav";
+import { dirSessions, tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
-import { SEP, shortName } from "./sidebar-model";
+import { shortName } from "./sidebar-model";
 import { cleanManualProjects, isManualRoot, manualRoot, type ManualProject, type ProjectOverrides } from "@shared/sidebar-projects";
 
 export * from "@shared/sidebar-projects";
+export { projectKey } from "./sidebar-model";
 
 export interface RepoInfo {
 	/** The repository's main working tree: one value for the main checkout and every worktree of it */
@@ -55,8 +56,19 @@ export function homeRepoRootOfDir(d: DirBlock, repos: RepoMap): string | null {
 	return null;
 }
 
-/** Fold key of a project header (servers and split tabs have their own; see sidebar-model). */
-export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
+/** Return to the last live pane in a project. A regrouped tab can move to another folder, and
+ * the same pane id on a different server is never a match. Do not reorder the folders themselves. */
+export function projectLanding(dirs: readonly DirBlock[], server: string, recent: readonly { server: string; id: string }[]) {
+	const byPane = new Map<string, DirBlock>();
+	for (const d of dirs) for (const tab of d.tabs) for (const id of tabPanes(tab)) byPane.set(id, d);
+	for (const visit of recent) {
+		if (visit.server !== server) continue;
+		const dir = byPane.get(visit.id);
+		if (dir) return { dir, pane: visit.id };
+	}
+	const first = dirs.find(d => d.tabs.length);
+	return first ? { dir: first, pane: undefined } : null;
+}
 
 /** A symlinked main checkout keeps the path the user sees (its first folder) rather than the canonical root. */
 export function gitDisplayRoot(root: string, dirs: readonly DirBlock[], repos: RepoMap): string {

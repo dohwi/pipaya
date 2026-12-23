@@ -5,7 +5,7 @@
 
 <script lang="ts">
 	import Button from "../ui/Button.svelte";
-	import { errorText } from "../../lib/api";
+	import { ApiError, errorText } from "../../lib/api";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { tick, untrack } from "svelte";
@@ -21,19 +21,25 @@
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
 	import { htmlImages, pastedMessage, shiftImageTokens } from "../../lib/rich-copy";
-	import type { ImageBlock } from "../../lib/types";
+	import type { ImageBlock, ScheduleInput } from "../../lib/types";
 	import { baseName, fileRejection, MAX_IMAGES, previewKind, uploadFileToDraft } from "../../lib/files";
-	import { WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
-	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { workDir } from "../../lib/nav";
+	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
+	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
+	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
-	import { isAcpChat } from "../../lib/agent-family";
+	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
 	import SendControls from "./SendControls.svelte";
+	import ScheduleSheet from "./ScheduleSheet.svelte";
+	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
+	import { whenLabel } from "../../lib/schedule-send";
+	import { cadence, MAX_PROMPT, MAX_TASKS } from "../../lib/schedules";
 	import UploadProgress from "./UploadProgress.svelte";
 	import VoiceInput from "./VoiceInput.svelte";
 	import VoiceRecording from "./VoiceRecording.svelte";
@@ -44,7 +50,7 @@
 	import SlashMenu from "./SlashMenu.svelte";
 	import { cdArgOf, cdCompletion, cdHint, cdRowsOf, cdTab } from "../../lib/workdir-path";
 	import { allCommands, argumentSuggestions, argumentValuesOf, commandText, isUnavailableInAcpChat, matchCommands, matchFamilyEntries, matchSkills, matchTemplates, parseSlash, SKILL_PREFIX, type SlashCommand } from "../../lib/commands";
-	import { needsEarlyPrepare } from "../../lib/acp-warm";
+	import { composerWarmTimers } from "../../lib/acp-warm";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -112,18 +118,19 @@
 		if (!pane.focused || app.net !== "online" || !app.sessionsLoaded) return;
 		const id = pane.id;
 		const choice = id ? app.session(id) : app.draft;
-		if (!choice?.model || !needsEarlyPrepare(choice.provider)) return;
+		if (!choice?.model || !isAcpProvider(choice.provider)) return;
 		const sid = app.serverId, cwd = app.workdir;
 		const prepare = () => {
 			if (document.visibilityState !== "visible" || app.isSending(id)) return;
 			if (id) app.warmChat(id);
 			else app.prepareChat(sid, cwd, "draft");
 		};
-		const timer = setTimeout(prepare, 100);
+		// A short draft may receive no more input after a folder switch or a paste.
+		const cancel = composerWarmTimers(prepare, !id && !!text.trim());
 		window.addEventListener("focus", prepare);
 		document.addEventListener("visibilitychange", prepare);
 		return () => {
-			clearTimeout(timer);
+			cancel();
 			window.removeEventListener("focus", prepare);
 			document.removeEventListener("visibilitychange", prepare);
 		};
@@ -201,7 +208,7 @@
 	const signature = () => JSON.stringify([text, reply?.text, reply?.who]);
 	const SAVE_DELAY_MS = 300;
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
-	function saveNow() {
+	function saveNow(movedRevision?: string) {
 		clearTimeout(saveTimer);
 		saveTimer = undefined;
 		if (draftKey === undefined || isDraftForgotten(storageKey)) return false;
@@ -209,7 +216,7 @@
 		const sig = attachLoading ? attachSaved : attachmentsSignature(attached.images, attached.files);
 		if (current === lastSaved && sig === attachSaved) return true;
 		const changeFiles = sig !== attachSaved;
-		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig)) return false;
+		if (!saveDraft(storageKey, text, reply, sig === "|" ? "" : sig, movedRevision)) return false;
 		lastSaved = current;
 		attachSaved = sig;
 		revision = loadDraft(storageKey)?.revision;
@@ -221,7 +228,7 @@
 		void text;
 		void reply;
 		clearTimeout(saveTimer);
-		saveTimer = setTimeout(saveNow, SAVE_DELAY_MS);
+		saveTimer = setTimeout(() => saveNow(), SAVE_DELAY_MS);
 		return () => clearTimeout(saveTimer);
 	});
 	$effect(() => {
@@ -235,17 +242,18 @@
 			if (!await files || !unchanged()) return false;
 			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
 		});
-		window.addEventListener("pagehide", saveNow);
+		const leaving = () => void saveNow();
+		window.addEventListener("pagehide", leaving);
 		document.addEventListener("visibilitychange", hidden);
 		return () => {
 			unregister();
-			window.removeEventListener("pagehide", saveNow);
+			window.removeEventListener("pagehide", leaving);
 			document.removeEventListener("visibilitychange", hidden);
 		};
 	});
 	$effect(() => {
 		const sig = attachmentsSignature(attached.images, attached.files);
-		if (!attachLoading && sig !== attachSaved) untrack(saveNow);
+		if (!attachLoading && sig !== attachSaved) untrack(() => saveNow());
 	});
 	function reportLive() {
 		if (!draftKey) return;
@@ -687,12 +695,26 @@
 			setText(`${commandText(cmd)} `);
 			return;
 		}
+		const typed = text, key = storageKey;
+		// A command that failed gives its argument back, unless something else is in the input by now.
+		const giveBack = () => {
+			if (!arg.trim()) return;
+			if (draftKey === undefined || storageKey !== key) {
+				// Another chat is open here by now: it waits in the draft of the one it was typed in.
+				if (!isDraftForgotten(key) && !freshDraft(key)) saveDraft(key, typed, null);
+				return;
+			}
+			if (text || ime.composing) return;
+			text = typed;
+			caret = typed.length;
+		};
 		text = "";
 		caret = 0;
 		slashDismissed = false;
 		try {
-			await cmd.run(arg);
+			if (await cmd.run(arg) === false) giveBack();
 		} catch (e) {
+			giveBack();
 			app.toast(t("{cmd} 실패: {error}", { cmd: commandText(cmd), error: errorText(e) }), "error", pane.id);
 		}
 	}
@@ -778,7 +800,7 @@
 
 	/** Resolve against the final editor value, not an accumulated suffix or the 300 ms
 	 * autosave snapshot. A new chat stashes the source input before switching panes. */
-	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; reply: typeof reply }, created?: string) {
+	function clearSent(out: { server: typeof pane.server; key: string | null; storage: string; attachmentIds: string; revision?: string; domAtSend: string; scope: DraftScope; replyAtSend: typeof reply }, created?: string) {
 		const same = draftScope === out.scope && pane.id === out.key && storageKey === out.storage;
 		const moved = created && pane.id === created && out.key === null && out.server === pane.server;
 		const current = freshDraft(out.storage);
@@ -789,7 +811,7 @@
 		if (same) {
 			// Don't consume new files or a different reply added while the request was pending.
 			if (attachmentsSignature(attached.images, attached.files) !== out.attachmentIds ||
-				reply?.text !== out.reply?.text || reply?.who !== out.reply?.who) return;
+				reply?.text !== out.replyAtSend?.text || reply?.who !== out.replyAtSend?.who) return;
 			const next = typedAfter(editor?.currentText() ?? text, out.domAtSend);
 			deleteMemoryDraft(out.storage);
 			attached.clear();
@@ -809,6 +831,29 @@
 		if (!consumeDraft(out.storage, current?.revision)) return;
 		releaseMemoryDraft(out.storage);
 		if (out.attachmentIds !== "|") void saveAttachments(out.storage, [], []);
+	}
+
+	/** The first message of a new chat failed after its session was made: the input moves along, so a retry goes to that session. */
+	function moveUnsent(out: Parameters<typeof requestSig>[0], created: string, requestId: string) {
+		if (!editor || pane.id !== created || draftKey !== created || text || attached.any || reply || attachFailed) return;
+		// The new session's own draft is still being looked up: move in once that is done.
+		if (attachLoading) return void afterLoad.push(() => moveUnsent(out, created, requestId));
+		const kept = drafts.get(out.storage);
+		if (!kept || kept.revision !== freshDraft(out.storage)?.revision) return;
+		text = kept.text;
+		caret = text.length;
+		reply = kept.reply;
+		attached.load(kept.attachments, kept.files);
+		// The same request id, also after a reload (it is made from the revision): the server may have taken the message
+		// although its answer was lost.
+		const saved = saveNow(kept.revision === out.revision ? kept.revision : undefined);
+		retryKey = { sig: requestSig({ ...out, storage: storageKey, revision: saved ? revision : undefined }), id: requestId };
+		deleteMemoryDraft(out.storage); // its previews are shown here now
+		// The old copy goes only once this one is stored, files included.
+		if (saved) void fileWrite.then((ok) => {
+			if (!ok || !consumeDraft(out.storage, kept.revision)) return;
+			if (kept.attachments.length || kept.files.length) void saveAttachments(out.storage, [], []);
+		});
 	}
 
 	/** Put `next` in the input and leave the caret at its end. */
@@ -861,6 +906,8 @@
 			verbatim: cliCommand || (!!acp && !replyCopy && preserveCliIndentation(acp.commands, filtered.text)),
 			body: (replyCopy ? makeQuote(replyCopy.text, replyCopy.who) : "") + filtered.text,
 			reply: replyCopy,
+			// A CLI command goes out without the quote, which is still what the input held.
+			replyAtSend: reply ? { ...reply } : null,
 			replyBody: replyCopy ? filtered.text : undefined,
 			images: attached.images.map((a) => ({ type: "image" as const, data: a.data, mimeType: a.mimeType })),
 			fileIds,
@@ -876,8 +923,11 @@
 	 * again without changing the text/attachments, the server recognizes the retry and returns 202 without re-running.
 	 */
 	let retryKey: { sig: string; id: string } | null = null;
-	function requestIdFor(out: { key: string | null; storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
-		const sig = `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
+	function requestSig(out: { storage: string; revision?: string; body: string; images: { data: string }[]; fileIds: string[]; files: { media?: "audio" | "video"; mediaTarget?: string }[] }): string {
+		return `${out.storage}\0${out.revision ?? ""}\0${out.body}\0${out.images.map((i) => i.data.length).join(",")}\0${out.files.map((f, i) => `${out.fileIds[i]}:${f.media ?? ""}:${f.mediaTarget ?? ""}`).join(",")}`;
+	}
+	function requestIdFor(out: Parameters<typeof requestSig>[0]): string {
+		const sig = requestSig(out);
 		if (retryKey?.sig === sig) return retryKey.id;
 		const id = out.revision && !retryKey ? `draft-${out.revision}` : typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
 			? crypto.randomUUID()
@@ -886,7 +936,7 @@
 		return id;
 	}
 
-	async function submit() {
+	async function submit(interactive = true) {
 		// A second Enter while the first is in flight would send the same text twice. The short window before the request is
 		// registered stays silent (the input empties itself when that send returns); a slow upload stays registered for
 		// seconds, and there the Enter is answered instead of doing nothing while the input seems stuck.
@@ -904,11 +954,13 @@
 			const reqId = requestIdFor(out);
 			let recalled = false;
 			let created: string | undefined;
-			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; })) {
+			if (await app.send(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, () => { recalled = true; }, out.verbatim, id => { created = id; }, interactive)) {
 				retryKey = null;
 				clearSent(out, created);
 			} else if (recalled) {
 				retryKey = null;
+			} else if (created) {
+				moveUnsent(out, created, reqId);
 			}
 		} finally {
 			submitBusy = false;
@@ -935,8 +987,8 @@
 			let recalled = false;
 			const onRecalled = () => { recalled = true; };
 			const ok = await (kind === "steer"
-				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim)
-				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim));
+				? app.steer(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim, true)
+				: app.queue(out.body, out.images, out.key, out.files, reqId, out.reply, out.replyBody, onRecalled, out.verbatim, true));
 			if (ok) {
 				retryKey = null;
 				clearSent(out);
@@ -958,6 +1010,94 @@
 			void untrack(() => during(kind));
 		}
 	});
+
+	// ── Send later: the sheet picks the time, a task is made from the draft (the same tasks as in settings) ──
+	/** Open sheet: whether the message is typed in it, and what the conversation already had scheduled. */
+	let scheduling = $state<{ ask: boolean; key: string | null; known: ReadonlySet<string>; attempt: ScheduleAttempt } | null>(null);
+	const canSchedule = $derived(app.schedules.supported(app.serverId) && app.net === "online" && !pane.readonly && (!pane.id || canScheduleSession(app.session(pane.id))));
+	const scheduleBlocked = $derived(
+		attached.any ? t("첨부 파일은 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.")
+		: parseSlash(text) ? t("명령은 예약할 수 없습니다. 메시지를 입력하세요.") : null);
+	function openSchedule() {
+		if (scheduling || attachLoading || paneSending || sending || composerReadonly) return;
+		if (attachFailed) return missingAttachments();
+		if (!canSchedule) return void app.toast(app.net !== "online" ? t("서버에 연결되어 있지 않습니다") : t("이 대화에서는 예약할 수 없습니다. 서버를 업데이트하세요."), "info", pane.id);
+		scheduling = { ask: !hasInput, key: pane.id, known: new Set(scheduled.map((s) => s.id)), attempt: {} };
+	}
+	function closeSchedule(message = "") {
+		if (scheduling?.ask && message.trim() && !text.trim() && scheduling.key === pane.id) setAfterSend(message);
+		scheduling = null;
+	}
+	let lastScheduleTick = app.scheduleSendTick;
+	$effect(() => {
+		const tick = app.scheduleSendTick;
+		if (tick === lastScheduleTick) return;
+		lastScheduleTick = tick;
+		if (pane.focused) untrack(openSchedule);
+	});
+	$effect(() => {
+		if (scheduling && scheduling.key !== pane.id) scheduling = null;
+	});
+
+	function scheduleError(e: unknown): string {
+		if (e instanceof ApiError && e.status === 400) {
+			if (e.message.includes("must be in the future")) return t("서버 시각으로는 이미 지난 때입니다. 더 뒤로 정하세요.");
+			if (e.message.startsWith("at most ")) return t("예약 작업은 {n}개까지 만들 수 있습니다. 예약 작업 목록에서 정리하세요.", { n: MAX_TASKS });
+		}
+		return errorText(e);
+	}
+	/** Makes the task. Returns why it could not; the draft is cleared only once the server has it. */
+	async function scheduleDraft(time: Pick<ScheduleInput, "kind" | "runAt" | "everyMs">, message: string): Promise<string | null> {
+		const open = scheduling;
+		const api = app.api;
+		const serverId = app.serverId;
+		if (!open || !api || !serverId || submitBusy) return null;
+		if (app.net !== "online") return t("서버에 연결되어 있지 않습니다");
+		if (open.ask && parseSlash(message)) return t("명령은 예약할 수 없습니다. 메시지를 입력하세요.");
+		if (!open.key && !app.draft.model) return t("사용할 수 있는 모델이 없습니다. 모델 선택창에서 연결을 추가하세요.");
+		submitBusy = true;
+		try {
+			if (open.ask) {
+				text = message;
+				await tick();
+			}
+			const newChat = open.key ? null : app.newChatInput();
+			const out = await prepare();
+			if (!out) return t("보내지 못했습니다. 메시지를 확인하세요.");
+			const prompt = promptInputText(out.body, out.verbatim);
+			if (prompt.length > MAX_PROMPT) return t("프롬프트는 {n}자까지 쓸 수 있습니다.", { n: MAX_PROMPT });
+			const typed = out.replyBody ?? out.body;
+			const chatTitle = typed.trim().split(/\r?\n/, 1)[0]!.slice(0, 60);
+			const task = await createScheduledTask(
+				api,
+				newChat ? { newChat: { ...newChat, title: chatTitle, ...(app.scheduledSupported(serverId) ? { scheduled: true } : {}) } } : { sessionId: open.key! },
+				{ prompt, ...time },
+				{ attempt: open.attempt, known: open.known, onchat: (chat) => app.addScheduledChat(serverId, chat) },
+			);
+			clearSent(out);
+			if (scheduling === open) scheduling = null;
+			app.schedulesTick++;
+			app.toast(time.kind === "once" ? t("{when}에 보내도록 예약했습니다", { when: whenLabel(time.runAt!, Date.now()) }) : t("{every} 보내도록 예약했습니다", { every: cadence(task) }), "ok", open.key, {
+				label: t("되돌리기"),
+				run: () => void (async () => {
+					// A task that already ran is history: its chat stays.
+					const ran = (await api.schedules(task.sessionId)).schedules.some((s) => s.id === task.id && s.lastRunAt !== null);
+					if (ran) return;
+					await api.deleteSchedule(task.id);
+					if (newChat) await api.deleteSession(task.sessionId);
+					if (pane.id === open.key && !text.trim() && !attached.any) {
+						setAfterSend(out.domAtSend);
+						reply = out.replyAtSend;
+					}
+				})().catch((e) => app.toast(errorText(e), "error", open.key)),
+			});
+			return null;
+		} catch (e) {
+			return scheduleError(e);
+		} finally {
+			submitBusy = false;
+		}
+	}
 	const sendKeyLabel = $derived(app.prefs.sendKey === "mod-enter" ? formatCombo("Mod+Enter") : "Enter");
 	const rawQueueCombo = $derived(app.prefs.bindings.queueMessage ?? "");
 	const altComboUsable = $derived(
@@ -1059,13 +1199,13 @@
 			return;
 		}
 		if (e.key !== "Enter") return;
-		// Phones: Enter inserts a newline, the buttons send. Desktop: Enter sends.
-		if (isTouch()) return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+		// Phones: Enter inserts a newline, the buttons send (a keyboard on a tablet still has the schedule shortcut). Desktop: Enter sends.
+		if (isTouch() && (combo === "Enter" || combo !== app.prefs.bindings.scheduleMessage)) return;
 		if (ime.composing || e.isComposing || e.keyCode === 229) {
 			// IME (Korean etc.): this Enter only commits the last syllable. Remember it and send once that syllable is in the
 			// input, so the user does not have to press Enter twice (skipping combinations that only insert a newline).
-			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {
+			if (shouldDeferEnter({ running, combo, queueCombo: app.prefs.bindings.queueMessage, scheduleCombo: app.prefs.bindings.scheduleMessage, shift: e.shiftKey, sendKey: app.prefs.sendKey })) {
 				ime.deferEnter(combo);
 				// With no real input method (a synthetic key, some remote-desktop and virtual-keyboard paths) this Enter is what
 				// ends the composition: release it right away rather than waiting for a `compositionend` that will never come.
@@ -1107,12 +1247,22 @@
 	function enterAction(e: KeyboardEvent | null, combo: string) {
 		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
 		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
-		if (!e) editor?.dropLastNewline();
+		if (!e) {
+			editor?.dropLastNewline();
+			// The menu was open under the composition ("@한글"): this Enter picks its row, as it does for Latin text.
+			if (slashOpen) {
+				const index = Math.min(slashIndex, menuItems.length - 1);
+				const act = menuKey("Enter", { index, count: menuItems.length, kind: menuKind, shift: combo.split("+").includes("Shift"), touch: isTouch() });
+				if (act?.do === "pick") return void pickRecommendation(index);
+				if (act?.do === "enter-folder" && enterCd()) return;
+			}
+		}
 		const parsed = parseSlash(text);
 		const plan = enterPlan({
 			running,
 			combo,
 			queueCombo: app.prefs.bindings.queueMessage,
+			scheduleCombo: app.prefs.bindings.scheduleMessage,
 			shift: e ? e.shiftKey : combo.split("+").includes("Shift"),
 			isCommand: !!parsed,
 			sendKey: app.prefs.sendKey,
@@ -1120,7 +1270,8 @@
 		});
 		if (plan === "newline") return;
 		e?.preventDefault();
-		if (plan === "queue") void during("queue");
+		if (plan === "schedule") openSchedule();
+		else if (plan === "queue") void during("queue");
 		else if (plan === "command") void runSlash(parsed!.cmd, parsed!.arg);
 		else if (plan === "steer") void during("steer");
 		else void submit();
@@ -1386,16 +1537,7 @@
 		});
 	}
 
-	async function onDropWorkspaceFile(raw: string) {
-		let parsed: { path?: string; dir?: boolean };
-		try {
-			parsed = JSON.parse(raw) as { path?: string; dir?: boolean };
-		} catch {
-			return;
-		}
-		const path = typeof parsed.path === "string" ? parsed.path.trim() : "";
-		if (!path) return;
-		const dir = !!parsed.dir;
+	async function onDropWorkspaceFile(path: string, dir: boolean) {
 		const scope = draftScope, api = app.api, id = pane.id;
 		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
@@ -1415,54 +1557,53 @@
 		if (current()) attachWorkspacePath(path, dir);
 	}
 
+	let inputBox = $state<HTMLDivElement>();
+	function fileTarget(e: DragEvent) {
+		const types = e.dataTransfer?.types;
+		if (!types?.includes("Files") && !types?.includes(WORKSPACE_FILE_MIME)) return false;
+		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox?.contains(e.target)) return false;
+		const session = app.session(pane.id);
+		if (types.includes(WORKSPACE_FILE_MIME) && session && workDir(session) !== workspaceViewer.workDir) return false;
+		// Suggestion menus live inside the box in the DOM but float outside its visible bounds.
+		const r = inputBox.getBoundingClientRect();
+		return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+	}
 	function onDrop(e: DragEvent) {
-		if (!pane.focused) return;
-		if (capturePhase) {
-			e.preventDefault();
-			dragging = false;
-			return;
-		}
-		const wsRaw = e.dataTransfer?.getData(WORKSPACE_FILE_MIME);
-		if (wsRaw) {
-			e.preventDefault();
-			dragging = false;
-			void onDropWorkspaceFile(wsRaw);
-			return;
-		}
-		e.preventDefault();
 		dragging = false;
-		if (e.dataTransfer?.files?.length) addPicked(e.dataTransfer.files);
+		if (!fileTarget(e)) return;
+		e.preventDefault();
+		const data = e.dataTransfer!;
+		if (data.types.includes(WORKSPACE_FILE_MIME)) {
+			const item = workspaceDrop(data.getData(WORKSPACE_FILE_MIME));
+			if (item) void onDropWorkspaceFile(item.path, item.dir);
+		} else if (data.files.length) addPicked(data.files);
 	}
 </script>
 
 <svelte:window
 	onkeydown={onWindowKey}
 	ondragover={(e) => {
-		if (
-			pane.focused &&
-			(e.dataTransfer?.types.includes("Files") || e.dataTransfer?.types.includes(WORKSPACE_FILE_MIME))
-		) {
+		dragging = !!fileTarget(e);
+		if (dragging) {
 			e.preventDefault();
-			dragging = !capturePhase;
+			e.dataTransfer!.dropEffect = "copy";
 		}
 	}}
 	ondragleave={(e) => {
-		if (!e.relatedTarget) dragging = false;
+		if (!(e.relatedTarget instanceof Node && inputBox?.contains(e.relatedTarget))) dragging = false;
 	}}
-	ondragend={() => {
-		dragging = false;
-	}}
+	onblur={() => (dragging = false)}
+	ondragend={() => (dragging = false)}
 	ondrop={onDrop}
 />
-
-{#if dragging}<DropZone />{/if}
 
 <div class="wrap" class:centered data-part="composer">
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
-	<div class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
+		{#if dragging}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
 				{#if sessionDropOver && draggedSessionName}
@@ -1470,7 +1611,9 @@
 				{/if}
 			</div>
 		{/if}
-		{#if slashOpen}
+		{#if scheduling}
+			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
+		{:else if slashOpen}
 			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
@@ -1507,6 +1650,7 @@
 			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
 			onpaste={onPaste}
 			oncompositionstart={() => ime.start()}
+			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
 </div>
@@ -1529,7 +1673,7 @@
 			{#if canTakePhoto || showAudio}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
-				<RowMenu above bind:this={attachmentMenu} bind:open={attachmentOpen} />
+				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
@@ -1540,12 +1684,14 @@
 				{/key}
 			{/if}
 
-			<ModelPicker />
+			{#key app.link}
+				{#key pane.id}<ModelPicker />{/key}
+			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />
 
-			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: submit, stop: () => app.abort(pane.id) }}>
+			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
 				isCommand={isSlashCommand}
 				{compacting}
@@ -1554,7 +1700,7 @@
 				{hasInput}
 				sending={paneSending}
 				online={app.net === "online"}
-				onsend={submit}
+				onsend={() => void submit()}
 				onqueue={() => during("queue")}
 				{queueKey}
 				queueFirst={runningEnter === "queue"}
@@ -1565,6 +1711,7 @@
 				onstop={() => app.abort(pane.id)}
 				folded={voice.visible && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
+				onschedule={canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
 		</div>
@@ -1595,14 +1742,17 @@
 	.box {
 		position: relative;
 		border: 1px solid var(--border-strong);
-		border-radius: calc(var(--radius-panel) * 1.375); /* 22 at the default 16: a step rounder than a panel; a theme's --radius-panel scales it (0 = square) */
+		/* what opens from the box (slash, send and attach menus) shares its edges, corners and text line */
+		--composer-line: 16px;
+		--composer-radius: calc(var(--radius-panel) * 1.375);
+		border-radius: var(--composer-radius); /* 22 at the default 16: a step rounder than a panel; a theme's --radius-panel scales it (0 = square) */
 		background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
 		transition:
 			border-color var(--motion-fast) var(--ease-std),
 			opacity var(--motion-fast) var(--ease-std);
 	}
 	.wrap.centered { max-width: 672px; /* 640px editor plus the two 16px gutters */ }
-	.centered .box { border-radius: var(--radius-panel); }
+	.centered .box { --composer-radius: var(--radius-panel); }
 	.centered .field-wrap :global(.editor) { min-height: 68px; }
 	@media (max-height: 480px) {
 		.centered .field-wrap :global(.editor) { min-height: 40px; }
@@ -1688,7 +1838,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 8px 8px 7px; /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
 	}
 	.capture-status {
 		min-width: 0;
@@ -1710,13 +1860,14 @@
 		}
 		.bar {
 			gap: 4px;
-			padding: 4px 4px 4px 3px; /* narrow pane: the same rule, glyph on the 13px text line */
+			padding: 4px 4px 4px calc(var(--composer-line) - 9px); /* the same rule: the glyph stays on the text line */
 			min-width: 0;
 		}
 	}
 	@container (max-width: 420px) {
 		.box {
-			border-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
+			--composer-line: 12px;
+			--composer-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
 		}
 		.prompt-hint {
 			top: 8px;

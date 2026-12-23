@@ -153,6 +153,17 @@ describe("ClosedSessionStack", () => {
 	});
 });
 
+test("retains the prior pin across hydration and a transient restore", () => {
+	const state = new Map<string, string>();
+	const storage = { getItem: (key: string) => state.get(key) ?? null, setItem: (key: string, value: string) => { state.set(key, value); } };
+	const entry = { server: "s", session: "chat", pinned: true } as const;
+	new ClosedSessionStack({ storage }).push(entry);
+	const restored = new ClosedSessionStack({ storage });
+	expect(restored.get("s", "chat")).toEqual(entry);
+	restored.restore(restored.pop()!);
+	expect(restored.pop()).toEqual(entry);
+});
+
 describe("reopenLastClosedSession", () => {
 	test("reopens closed sessions one by one across servers in LIFO order", async () => {
 		const stack = new ClosedSessionStack({ storage: null });

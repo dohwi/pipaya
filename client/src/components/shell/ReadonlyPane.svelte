@@ -59,7 +59,7 @@
 			<Icon name={closed ? "clock" : "server"} />
 			<span>
 				{#if closed}
-					{t("닫힌 대화입니다 · 읽기 전용으로 보고 있습니다")}
+					{t("닫은 대화입니다 · 읽기 전용으로 보고 있습니다")}
 				{:else}
 					{t("{server} 서버의 대화 · 읽기 전용으로 보고 있습니다", { server: serverName })}
 				{/if}

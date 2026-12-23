@@ -25,6 +25,14 @@ describe("enterPlan", () => {
 		expect(plan({ isCommand: false, running: false })).toBe("send");
 		expect(plan({ isCommand: false, running: true })).toBe("steer");
 	});
+	test("the schedule shortcut works idle and mid-run, in both send-key modes, and is deferred mid-composition", () => {
+		const key = { combo: "Mod+Shift+Enter", scheduleCombo: "Mod+Shift+Enter", shift: true };
+		expect(plan(key)).toBe("schedule");
+		expect(plan({ ...key, running: true })).toBe("schedule");
+		expect(plan({ ...key, sendKey: "mod-enter" })).toBe("schedule");
+		expect(plan({ ...key, scheduleCombo: "" })).toBe("newline");
+		expect(shouldDeferEnter({ running: false, queueCombo: undefined, ...key })).toBe(true);
+	});
 	test("the queue shortcut wins over a command while running", () => {
 		expect(plan({ running: true, combo: "Alt+Enter", isCommand: true })).toBe("queue");
 	});
@@ -90,14 +98,33 @@ describe("Ime", () => {
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});
-	test("a commit that is already in the input acts on compositionend", () => {
+	test("an Enter that confirms a conversion is used up by it", () => {
 		const ime = new Ime();
 		ime.start();
 		ime.deferEnter("Enter");
-		// a cancelled / confirmed composition with no Hangul syllable: the text is in already
-		expect(ime.end("日本")).toBe("Enter");
+		expect(ime.end("日本")).toBeNull();
+		expect(ime.waiting).toBe(false);
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
+	});
+	test("a conversion Enter reported after compositionend, or before it by the timer, never sends", () => {
+		const ime = new Ime();
+		ime.start();
+		ime.update("日本");
+		ime.end("日本");
+		ime.deferEnter("Enter"); // WebKit: the keydown comes last
+		expect(ime.waiting).toBe(false);
+		ime.start();
+		ime.update("日本");
+		ime.deferEnter("Enter");
+		expect(ime.release()).toBeNull(); // the timer came before compositionend
+		expect(ime.end("日本")).toBeNull();
+		expect(ime.waiting).toBe(false);
+		ime.start();
+		ime.update("한");
+		ime.end("한");
+		ime.deferEnter("Enter"); // Hangul in the same order still sends
+		expect(ime.release()).toBe("Enter");
 	});
 	test("no deferred Enter, or nothing committed, acts on nothing", () => {
 		const ime = new Ime();

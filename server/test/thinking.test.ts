@@ -16,6 +16,13 @@ describe("thinking levels", () => {
 		expect(reasoningOption("high", model)).toEqual({ reasoning: "high" });
 	});
 
+	test("sparse provider maps keep the provider default rather than inferring an effort", () => {
+		const model = { reasoning: true, thinkingLevelMap: { off: null, xhigh: "xhigh" } } as any;
+		expect(reasoningOption(undefined, model)).toEqual({});
+		expect(reasoningOption("off", model)).toEqual({});
+		expect(reasoningOption("xhigh", model)).toEqual({ reasoning: "xhigh" });
+	});
+
 	test("covers every strength the engine knows, in its order", () => {
 		// A new level upstream (an "ultra", say) makes this fail: add it here and in the client's THINKING_LEVELS.
 		expect([...THINKING_LEVELS]).toEqual([...MODEL_THINKING_LEVELS]);

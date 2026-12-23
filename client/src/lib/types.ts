@@ -73,6 +73,10 @@ export interface RetentionSettings {
 	/** Only closed sessions; active ones are kept however old */
 	onlyClosed: boolean;
 }
+export interface RetentionPreview {
+	settings: RetentionSettings;
+	items: { id: string; title: string; closed: boolean; updatedAt: number }[];
+}
 export interface RetentionInfo {
 	settings: RetentionSettings;
 	defaults: RetentionSettings;
@@ -611,6 +615,7 @@ export interface SessionDetail extends Session {
 		streamingMessage: unknown;
 		queued: boolean;
 		/** Absent on servers from before this field. */
+		queueCursor?: number;
 		queuedMessages?: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 		lastError: string | null;
 		/** System-model suggested follow-up prompts for the latest completed reply (absent when none or on older servers). */
@@ -1026,10 +1031,15 @@ export interface AssistantMessage {
 	 *  had already tried tools (then it was not re-run automatically). */
 	pipayaLimit?: { resetsAt?: number; ranTools?: true };
 	durationMs?: number;
+	/** First to last piece of output, and the same from the first piece of answer or tool call (absent from older servers). */
+	outputMs?: number;
+	visibleMs?: number;
 	timestamp: number;
 	usage?: {
 		input: number;
 		output: number;
+		/** Part of `output` spent on thinking, when the provider says. */
+		reasoning?: number;
 		totalTokens: number;
 		cacheRead?: number;
 		cacheWrite?: number;
@@ -1098,7 +1108,7 @@ export interface ToolRun {
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
-	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission">;
+	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission"> & Partial<Pick<Question, "requestedAt">>;
 }
 
 export interface UserItem {
@@ -1164,6 +1174,8 @@ export interface AssistantItem {
 	requestedTier?: ServiceTier;
 	servedTier?: ServiceTier;
 	durationMs?: number;
+	outputMs?: number;
+	visibleMs?: number;
 	tokens?: number;
 	usage?: AssistantMessage["usage"];
 	ts: number;

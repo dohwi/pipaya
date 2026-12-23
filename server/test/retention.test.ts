@@ -50,6 +50,19 @@ describe("Retention", () => {
 		expect(removed).toEqual(["closed-old"]);
 	});
 
+	test("manual cleanup checks the exact reviewed targets, not just the count", () => {
+		const { r, add, removed, store } = setup();
+		add("one", 40, true);
+		const settings = r.set({ enabled: true, days: 30, onlyClosed: true });
+		const ids = r.preview(NOW).items.map(i => i.id);
+		expect(ids).toEqual(["one"]);
+		store.delete("one"); add("two", 42, true);
+		expect(() => r.run(NOW, { settings, ids })).toThrow("targets changed");
+		expect(() => r.run(NOW, { settings: { ...settings, onlyClosed: false }, ids: ["two"] })).toThrow("targets changed");
+		expect(removed).toEqual([]);
+		expect(r.run(NOW, { settings, ids: ["two"] })).toBe(1);
+	});
+
 	test("pages through more than one page of sessions", () => {
 		const { r, add } = setup();
 		for (let i = 0; i < 1203; i++) add(`s${i}`, 31 + i / 10000);

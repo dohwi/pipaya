@@ -1,9 +1,8 @@
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import type { EventBus } from "./events.ts";
-import { repoOf } from "./git-info.ts";
 import type { SessionRecord, SessionStore } from "./store.ts";
-import { isGone, movedNote, placeText, resolveMove, stayHint, touchedDir, workDirOf, workTargets } from "./work-tree.ts";
+import { absolute, isGone, movedNote, placeText, resolveMove, stayHint, touchedDir, workDirOf, workTargets } from "./work-tree.ts";
 
 export interface SessionWorkdirsDeps {
 	store: SessionStore;
@@ -38,7 +37,7 @@ export class SessionWorkdirs {
 	}
 
 	/**
-	 * Moves the session to another working tree of its repository (`target`), or home (null). Shared by the agent's
+	 * Moves the session to another permitted folder (`target`), or home (null). Shared by the agent's
 	 * `workdir` tool and the user (PATCH workDir). The tools follow from the next turn of a run, or the next run. A user
 	 * move leaves a note the agent sees with its next message; the agent's own move is reported in its tool result.
 	 */
@@ -58,7 +57,7 @@ export class SessionWorkdirs {
 	destination(rec: SessionRecord, target: string | null): string | null {
 		try {
 			if (!this.deps.allowedDir(rec.cwd)) throw new Error("the session home is outside the workspace");
-			return target === null ? null : resolveMove(rec.cwd, isAbsolute(target) ? resolve(target) : resolve(workDirOf(rec), target), this.deps.allowedDir, this.deps.allowedMeta);
+			return target === null ? null : resolveMove(rec.cwd, absolute(target, workDirOf(rec), this.deps.home), this.deps.allowedDir);
 		} catch (e) {
 			throw badRequest((e as Error).message);
 		}
@@ -72,6 +71,11 @@ export class SessionWorkdirs {
 	/** A fresh transcript in a linked worktree still needs the initial location hint. */
 	noteInitialDir(rec: SessionRecord): void {
 		if (rec.activeDir) this.pendingNotes.set(rec.id, movedNote(rec.cwd, rec.cwd, rec.activeDir, "user", this.deps.allowedMeta));
+	}
+
+	/** Supersede any old worktree hint; relative paths in earlier turns belonged to a different home. */
+	noteHome(id: string, cwd: string): void {
+		this.pendingNotes.set(id, `[pipaya] This session's home changed permanently to ${JSON.stringify(cwd)}. No files moved. Use the new folder's instructions and recheck paths before editing.`);
 	}
 
 	/** Takes the pending move note for the session, if any. */
@@ -89,8 +93,14 @@ export class SessionWorkdirs {
 	/** The working trees the session may move to, its own first, with the one it works in now marked. */
 	list(id: string): { path: string; branch: string | null; home: boolean; current: boolean }[] {
 		const rec = this.deps.getSession(id);
-		const here = resolve(rec.activeDir ?? repoOf(rec.cwd, undefined, this.deps.allowedMeta)?.top ?? rec.cwd);
-		return workTargets(rec.cwd, this.deps.allowedDir, this.deps.allowedMeta).map((t) => ({ ...t, current: resolve(t.path) === here }));
+		const here = resolve(workDirOf(rec));
+		const targets = workTargets(rec.cwd, this.deps.allowedDir, this.deps.allowedMeta);
+		if (!targets.some(t => t.path === rec.cwd)) {
+			for (const t of targets) t.home = false;
+			targets.unshift({ path: rec.cwd, branch: null, home: true });
+		}
+		if (rec.activeDir && !targets.some(t => t.path === here)) targets.push({ path: here, branch: null, home: false });
+		return targets.map(t => ({ ...t, current: resolve(t.path) === here }));
 	}
 
 	/** What the `workdir` tool shows: where the session works and where it can go. */
@@ -99,9 +109,7 @@ export class SessionWorkdirs {
 		const here = workDirOf(rec);
 		const targets = this.list(id);
 		const lines = [`Works in ${placeText(here, this.deps.allowedMeta)}${rec.activeDir ? ` (its own folder is ${rec.cwd})` : " (its own folder)"}.`];
-		if (targets.length > 1) lines.push("Working trees of its repository:", ...targets.map((t) => `- ${t.path}${t.branch ? ` (${t.branch})` : ""}${t.home ? " [own]" : ""}${t.current ? " [here]" : ""}`));
-		else if (!targets.length) lines.push("Its folder is not in a git repository: there is nowhere to move.");
-		else lines.push("Its repository has no other worktree yet (git worktree add ../<name> makes one).");
+		lines.push("Move to an existing folder (absolute, relative or ~/path). Shortcuts:", ...targets.map((t) => `- ${t.path}${t.branch ? ` (${t.branch})` : ""}${t.home ? " [own]" : ""}${t.current ? " [here]" : ""}`));
 		return lines.join("\n");
 	}
 

@@ -4,6 +4,7 @@
 	import { t } from "../../lib/i18n";
 	import type { IconName } from "../../lib/icons";
 	import { surfaceIn, surfaceOut, swipeOut } from "../../lib/motion";
+	import { sessionTitle } from "../../lib/session-title";
 	import { app } from "../../lib/store.svelte";
 	import { layoutToastStack, STACK_DEFAULT_HEIGHT } from "../../lib/toast-stack";
 	import { swipeAxis, swipeOpacity, swipeRelease } from "../../lib/toast-swipe";
@@ -26,7 +27,7 @@
 	 * Renders both standard toasts and agent completion/failure notices in one unified stack.
 	 * Each card is at least as wide as the chat composer (`--content-w`, clamped to the pane/device width) and grows
 	 * up to the available width for longer messages. Multiple items stack into a compact deck with 8px peeks; hovering
-	 * (desktop), tapping once (touch), or focusing expands the deck, reveals clamped multi-line text in full, and pauses
+	 * (desktop), tapping the cards behind (touch), or focusing expands the deck, reveals clamped multi-line text in full, and pauses
 	 * auto-dismiss countdowns while reading.
 	 */
 	let {
@@ -166,6 +167,7 @@
 	function onSwipeDown(entry: DeckEntry, e: PointerEvent) {
 		// a new primary press always starts over: a gesture whose pointerup never came cannot block the next one
 		if (!e.isPrimary || e.button !== 0) return;
+		swallowUntil = 0; // nor may the click an earlier swipe never sent cost this press its own
 		drag = null;
 		track = { id: entry.item.id, x: e.clientX, y: e.clientY, t: e.timeStamp, vx: 0, axis: null, pointer: e.pointerId };
 	}
@@ -235,16 +237,14 @@
 			if (msg && msg.scrollHeight > msg.clientHeight + 1) pinned = true;
 		}
 	}
+	/** Only the front card of a folded deck takes clicks, so this is always the notice being read: open it on the first tap. */
 	function onNoticeClick(n: Notice, e: MouseEvent) {
-		if (ordered.length > 1 && !expanded) {
-			pinned = true;
-			return;
-		}
 		app.feedback.dismissNotice(n.id);
 		app.openNoticeSession(n.sid, n.server, e.ctrlKey || e.metaKey, n.tone);
 	}
 	function noticeTitle(n: Notice): string {
-		return app.sessionAny(n.sid, n.server ?? app.serverId ?? undefined)?.title || t("대화");
+		const s = app.sessionAny(n.sid, n.server ?? app.serverId ?? undefined);
+		return s ? sessionTitle(s.title) : t("제목 없음");
 	}
 	function noticeCardTone(tone: Notice["tone"]): Toast["tone"] {
 		if (tone === "failed") return "error";
@@ -293,7 +293,9 @@
 	onfocusout={onFocusOut}
 >
 	{#if expanded || ordered.length > 1}
-		<div class="hit" style:width={stackW ? `${stackW}px` : null} aria-hidden="true"></div>
+		<!-- the edges of the cards behind: a tap there unfolds the deck -->
+		<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+		<div class="hit" onclick={() => { if (!expanded) pinned = true; }} style:width={stackW ? `${stackW}px` : null} aria-hidden="true"></div>
 	{/if}
 	{#each ordered as entry (entry.item.id)}
 		{@const slot = slotById.get(entry.item.id)}

@@ -36,6 +36,12 @@ describe("Api.scoped", () => {
 		const err = await api.health(AbortSignal.timeout(50)).catch((e: Error) => e.name);
 		expect(err).toBe("TimeoutError");
 	});
+	test("a connection lost while the answer is being read is a network ApiError", async () => {
+		const cut = Bun.listen({ port: 0, hostname: "127.0.0.1", socket: { data(s) { s.write("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"); s.flush(); setTimeout(() => s.terminate(), 20); } } });
+		const err = await new Api({ baseUrl: `http://127.0.0.1:${cut.port}`, token: "t" }).groups().catch((e) => e);
+		cut.stop(true);
+		expect(err).toMatchObject({ status: 0, code: "network" });
+	});
 	test("a scope already cancelled sends nothing", async () => {
 		const ctl = new AbortController();
 		ctl.abort();

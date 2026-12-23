@@ -233,7 +233,7 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
-	test("agy: disabling questions rejects cached ask_user calls but permits CLI actions once", async () => {
+	test("agy: disabling questions rejects cached ask_user calls but still asks for CLI permission", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		const path = `/sessions/${id}`;
 		const turn = async (text: string) => {
@@ -250,7 +250,13 @@ describe("skills and instructions in each profile's folder", () => {
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
 			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
-			expect(await turn("ask permission")).toBe("yes");
+			const pending = turn("ask permission");
+			const questions = async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions;
+			await until(async () => (await questions()).length === 1, "CLI permission");
+			const [q] = await questions();
+			expect(q.permission).toBe(true);
+			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			expect(await pending).toBe("yes");
 			expect(await turn("bridge guidance")).toBe("no hint");
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: true } })).status).toBe(200);
 			expect(await turn("bridge guidance")).toContain("Only ask via pipaya's ask_user");
@@ -278,11 +284,49 @@ describe("skills and instructions in each profile's folder", () => {
 					expect(answer).toContain("pipaya's schedule and goal for schedules and goals, never a CLI-native scheduler");
 					expect(answer).toContain("Only ask via pipaya's ask_user when listed");
 					expect(answer).toContain("Native subagents");
+					expect(answer).toContain("Relative links open from the session's current working directory");
 				}
 			}
 			expect(readFileSync(file, "utf8")).toBe(source);
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
+
+	test("peer set from a hosted CLI requires a client decision and reopens the target CLI without losing review mode", async () => {
+		const own = join(ws, "admin-own"), folder = join(ws, "admin-next");
+		mkdirSync(own); mkdirSync(folder);
+		const make = async () => (await api("POST", "/sessions", { cwd: own, provider: "acp-claude", model: "claude1" })).json;
+		const boss = await make(), target = await make();
+		const turn = async (text: string) => {
+			await api("POST", `/sessions/${target.id}/messages`, { text });
+			await until(() => !app.sessions.isRunning(target.id), "CLI turn");
+			return (await api("GET", `/sessions/${target.id}/messages`)).json.messages.at(-1).message;
+		};
+		try {
+			expect(JSON.parse((await turn("working folder")).content[0].text).cwd).toBe(own);
+			await app.sessions.setAcpMode(target.id, "review");
+			app.sessions.update(boss.id, { toolOverrides: { ask_user: false } });
+			const title = app.sessions.get(target.id).title;
+			const text = `call pipaya peer ${JSON.stringify({ action: "set", name: target.name, cwd: folder, title: "Moved CLI" })}`;
+			await api("POST", `/sessions/${boss.id}/messages`, { text });
+			await until(() => !app.sessions.isRunning(boss.id), "disabled questions block the move");
+			expect(app.sessions.get(target.id)).toMatchObject({ cwd: own, title });
+			app.sessions.update(boss.id, { toolOverrides: { ask_user: true } });
+			await api("POST", `/sessions/${boss.id}/messages`, { text });
+			const q = await until(async () => (await api("GET", `/questions?sessionId=${boss.id}`)).json.questions[0], "client confirmation");
+			expect(q.question).toContain(folder);
+			expect(app.sessions.get(target.id).cwd).toBe(own);
+			expect((await api("POST", `/sessions/${boss.id}/questions/${q.toolCallId}`, { answer: "변경 승인" })).status).toBe(200);
+			await until(() => !app.sessions.isRunning(boss.id), "bridge return");
+			expect(app.sessions.get(target.id)).toMatchObject({ cwd: folder, title: "Moved CLI", activeDir: null });
+			writeFileSync(join(folder, ".fake-refuse-load"), "");
+			expect((await turn("working folder")).errorMessage).toContain("could not reopen");
+			unlinkSync(join(folder, ".fake-refuse-load"));
+			expect(JSON.parse((await turn("working folder")).content[0].text)).toEqual({ openedBy: "load", cwd: folder, openedCwd: folder });
+			expect((await turn("report mode")).content[0].text).toBe("review");
+		} finally {
+			for (const { id } of [boss, target]) { await app.sessions.abortAndWait(id); await api("DELETE", `/sessions/${id}`); }
+		}
+	}, 25000);
 
 	for (const [agent, model] of [["agy", "agy1"], ["codex", "codex1"], ["claude", "claude1"]]) test(`${agent}: workdir, sidebar and resumed CLI agree`, async () => {
 		const own = join(ws, `own-${agent}`), tree = join(ws, `feature-${agent}`), meta = join(own, ".git/worktrees/feature");
@@ -301,7 +345,7 @@ describe("skills and instructions in each profile's folder", () => {
 		try {
 			expect(JSON.parse((await run("working folder")).content[0].text)).toEqual({ openedBy: "new", cwd: own, openedCwd: own });
 			expect((await run('call pipaya workdir {"action":"show"}')).content[0].text).toContain(tree);
-			expect((await run(`call pipaya workdir ${JSON.stringify({ action: "move", path: ws })}`)).content[0].text).toContain("ERROR");
+			expect((await run(`call pipaya workdir ${JSON.stringify({ action: "move", path: join(ws, "missing-folder") })}`)).content[0].text).toContain("ERROR");
 			expect(await location()).toBeNull();
 			const hold = `hold call pipaya workdir ${JSON.stringify({ action: "move", path: tree })}`;
 			await api("POST", `/sessions/${id}/messages`, { text: hold });

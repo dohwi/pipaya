@@ -9,9 +9,8 @@ import type { Api } from "./api";
  * Update flow for the installed app.
  *  - Windows / macOS: Tauri updater. The bundle is verified against the public key in tauri.conf.json, installed,
  *    and the app restarts. Nothing is installed without the user pressing the button.
- *  - Android: the APK is downloaded inside the app (with a progress bar) and handed to the system installer, which
- *    still asks the user to confirm: Android never lets an app install itself silently. If anything in the native
- *    side fails, the APK link is opened in the browser instead, as before.
+ *  - Android: after the user requests an update, Android 12+ can install it without another prompt.
+ *    The system may still require confirmation. Older versions open the APK viewer directly.
  *  - iOS and the browser: nothing to update from here.
  *
  * "Update the server too": when the connected server can update itself (see server-update.svelte.ts) and the user agrees,
@@ -122,7 +121,7 @@ class Updater {
 		return this.apkUrl && this.apkUrl.startsWith(DOWNLOAD_PREFIX) ? this.apkUrl : `${DOWNLOAD_PREFIX}${APK_NAME}`;
 	}
 
-	/** Android: download inside the app, then open the system installer. */
+	/** Android: download inside the app, then request installation. */
 	private async installAndroid(): Promise<void> {
 		const { invoke } = await import("@tauri-apps/api/core");
 		this.phase = "downloading";
@@ -135,6 +134,8 @@ class Updater {
 				if (s.state === "error") throw new Error(s.error || "download failed");
 				if (s.total > 0) this.progress = Math.min(1, s.done / s.total);
 				if (s.state === "done") break;
+				if (s.state === "installing") { this.phase = "available"; return; }
+				if (i === 20 * 60 * 10 - 1) throw new Error("download timeout");
 				await new Promise((r) => setTimeout(r, 300));
 			}
 			this.progress = 1;
@@ -146,16 +147,21 @@ class Updater {
 		}
 	}
 
-	/** Opens the system installer. The first time, Android asks the user to allow installs from this app; then try again. */
+	/** Requests installation. The first time, Android asks the user to allow installs from this app; then try again. */
 	private async openInstaller(invoke: typeof import("@tauri-apps/api/core").invoke): Promise<void> {
-		const r = await invoke<{ needsPermission?: boolean }>("plugin:pipaya-push|install_apk");
+		const r = await invoke<{ needsPermission?: boolean; failed?: boolean }>("plugin:pipaya-push|install_apk");
+		if (r?.failed) {
+			this.error = t("업데이트를 설치하지 못했습니다");
+			this.phase = "available";
+			return;
+		}
 		if (r?.needsPermission) {
 			// the settings page is open; when the user comes back with the switch on, install again
 			this.phase = "ready-install";
 			this.waitForReturn(invoke);
 			return;
 		}
-		// the installer is on screen; the app is replaced when the user confirms, so there is nothing more to do here
+		// Cancelled, or handed off to the legacy installer.
 		this.phase = "available";
 	}
 
@@ -163,6 +169,7 @@ class Updater {
 		const again = async () => {
 			if (document.visibilityState !== "visible") return;
 			document.removeEventListener("visibilitychange", again);
+			this.phase = "downloading";
 			try { await this.openInstaller(invoke); } catch { this.phase = "available"; await openExternal(this.apkLink()); }
 		};
 		document.addEventListener("visibilitychange", again);
@@ -186,7 +193,7 @@ class Updater {
 		this.serverStep = outcome === "updated" ? "updated" : outcome === "pending" ? "pending" : serverUpdater.error ? "failed" : "skipped";
 	}
 
-	/** Desktop: download, verify, install, restart. Android: download in the app and open the system installer. */
+	/** Desktop: download, verify, install, restart. Android: download in the app and request installation. */
 	async install(): Promise<void> {
 		if (this.phase !== "available") return;
 		await this.updateServerFirst();

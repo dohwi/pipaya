@@ -1,4 +1,5 @@
 import { normalizeContext, type Model } from "@earendil-works/pi-ai";
+import { streamSimple as messages } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as completions } from "@earendil-works/pi-ai/api/openai-completions";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -6,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { loadConfig, type Config } from "../src/config.ts";
+import { reasoningOption } from "../src/models.ts";
 import { DEFAULT_SYSTEM_PROMPT } from "../src/session-types.ts";
 import { EXTENSION_CALLER_HEADER } from "../src/auth-policy.ts";
 
@@ -131,6 +133,30 @@ describe("settings", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	test("saved OpenAI and Azure models remain available to session and endpoint defaults", async () => {
+		const registry = app.sessions["registry"].models;
+		for (const provider of ["openai", "azure"]) {
+			for (const model of ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-5-pro", "o3", "o3-pro"]) {
+				const ref = { provider, model };
+				expect(registry.getModel(provider, model)).toMatchObject({ id: model, provider, api: provider === "azure" ? "azure-openai-responses" : "openai-responses" });
+				expect((await api("PUT", "/configuration/defaults", ref)).body.effectiveDefaults).toEqual(ref);
+			}
+			const ref = { provider, model: "o3-pro" };
+			expect((await api("PUT", `/providers/${provider}/credential`, { key: "test-fixture" })).status).toBe(200);
+			try {
+				expect((await api("PUT", "/configuration/endpoint-default", ref)).body.endpointDefaults).toContainEqual(ref);
+				const rows = (await api("GET", `/models?provider=${provider}`)).body.models;
+				expect(rows.filter((m: Model<any>) => m.id === ref.model)).toMatchObject([{ provider, configured: true, available: true }]);
+				expect(registry.getModelsOfType("chat", provider).filter(m => m.id === ref.model)).toHaveLength(1);
+			} finally {
+				await api("PUT", "/configuration/endpoint-default", { provider, model: null });
+				await api("DELETE", `/providers/${provider}/credential`);
+			}
+			expect(registry.getModel(provider, "gpt-5-unlisted")).toBeUndefined();
+		}
+		expect((await api("PUT", "/configuration/defaults", null)).status).toBe(200);
+	});
+
 	test("validates endpoint, provider IDs, duplicate models and limits", async () => {
 		for (const baseUrl of ["file:///etc/passwd", "http://user:secret@host/v1", "https://host/v1?key=secret", "not-url"]) {
 			expect((await api("PUT", "/configuration/providers/invalid", { ...body(), baseUrl })).status).toBe(400);
@@ -139,8 +165,10 @@ describe("settings", () => {
 		const openai = await api("PUT", "/configuration/providers/openai", body());
 		expect(openai.status).toBe(200);
 		expect(openai.body.id).toBe("openai");
+		expect(app.sessions["registry"].models.getModel("openai", "gpt-5")).toBeUndefined();
 		expect((await api("GET", "/models?provider=openai")).body.models.map((m: any) => m.id)).toEqual(["test-model"]);
 		expect((await api("DELETE", "/configuration/providers/openai")).status).toBe(200);
+		expect(app.sessions["registry"].models.getModel("openai", "gpt-5")?.id).toBe("gpt-5");
 		expect((await api("GET", "/models?provider=openai")).body.models.map((m: any) => m.id)).not.toContain("test-model"); // the built-in provider is back
 		expect((await api("PUT", "/configuration/providers/Bad id", body())).status).toBe(400);
 		expect((await api("PUT", "/configuration/providers/invalid", { ...body(), models: [body().models[0], body().models[0]] })).status).toBe(400);
@@ -340,6 +368,62 @@ const levelsOf = async (id: string) => (await api("GET", `/models?provider=${id}
 
 describe("reasoning strengths of a custom model", () => {
 	const reasoning = (extra: object) => ({ ...body(), models: [{ id: "unknown-model-xyz", contextWindow: 8192, maxTokens: 1024, reasoning: true, vision: false, ...extra }] });
+
+	test("native Claude 5.6 Messages use managed effort even with a custom provider, without changing Chat aliases", async () => {
+		const provider = "lv-messages", path = `/configuration/providers/${provider}`;
+		const save = (id: string, extra = {}) => api("PUT", path, { ...reasoning({ id, catalogId: null, ...extra }), api: "anthropic-messages" });
+		for (const id of ["claude-opus-5-6", "claude-sonnet-5-6"]) {
+			expect((await save(id, { defaultThinkingLevel: "off" })).status).toBe(400);
+			const saved = await save(id, { defaultThinkingLevel: "xhigh" });
+			expect(saved.status).toBe(200);
+			expect(saved.body.models[0].thinkingSource.levels).toEqual(["low", "medium", "high", "xhigh", "max"]);
+			const model = app.sessions["registry"].models.getModel(provider, id)! as Model<"anthropic-messages">;
+			expect(model).toMatchObject({ provider, baseUrl, contextWindow: 8192, maxTokens: 1024 });
+			let wire: any;
+			await messages(model, normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }), {
+				apiKey: "fixture", maxRetries: 0, reasoning: "xhigh", temperature: 1,
+				fetch: (async (_, init) => { wire = JSON.parse(String(init?.body)); return new Response(null, { status: 400 }); }) as typeof fetch,
+			}).result();
+			expect(wire.thinking).toMatchObject({ type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } });
+			expect(wire.thinking.budget_tokens).toBeUndefined();
+			expect(wire.temperature).toBeUndefined();
+			expect(wire.messages.at(-1).output_config.effort).toBe("xhigh");
+			for (const strength of [undefined, "off", "minimal", "low", "max"] as const) {
+				await messages(model, normalizeContext({ messages: [{ role: "user", content: "hello", timestamp: 1 }] }), {
+					apiKey: "fixture", maxRetries: 0, ...reasoningOption(strength, model),
+					fetch: (async (_, init) => { wire = JSON.parse(String(init?.body)); return new Response(null, { status: 400 }); }) as typeof fetch,
+				}).result();
+				expect(wire.messages.at(-1).output_config.effort).toBe(strength === "max" ? "max" : "low");
+			}
+			expect((await api("POST", "/configuration/test", { provider, model: id })).body.ok).toBe(true);
+			expect(requests.at(-1)!.body.messages.at(-1).output_config.effort).toBe("low");
+			expect((await api("POST", "/llm/complete", { provider, model: id, input: "hello" })).body.text).toBe("OK");
+			expect(requests.at(-1)!.body.messages.at(-1).output_config.effort).toBe("low");
+			const system = app.sessions["systemModel"]!;
+			const prev = system.get();
+			try {
+				system.set({ model: { provider, model: id } });
+				expect(await system.complete("system", "title", 32)).toBe("OK");
+				expect(requests.at(-1)!.body.messages.at(-1).output_config.effort).toBe("low");
+			} finally { system.set(prev); }
+			const session = await app.sessions.create({ provider, model: id, thinkingLevel: "high" });
+			try {
+				for (const text of ["first", "second", "third"]) {
+					await app.sessions.send(session.id, { text });
+					await app.sessions.idle();
+				}
+				expect(requests.at(-1)!.body.messages.at(-1).output_config.effort).toBe("high");
+				expect((await api("POST", `/sessions/${session.id}/compact`, {})).status).toBe(200);
+				expect(requests.at(-1)!.body.messages.at(-1).output_config.effort).toBe("low");
+			} finally { await api("DELETE", `/sessions/${session.id}`); }
+			expect((await save(id, { thinkingLevels: ["off", "low", "max"] })).body.models[0].thinkingSource.levels).toEqual(["low", "max"]);
+		}
+		for (const id of ["claude-opus-5.6", "claude-sonnet-5.6", "claude-opus-5-6"]) {
+			expect((await api("PUT", path, reasoning({ id, catalogId: null, thinkingLevels: ["off", "high"] }))).status).toBe(200);
+			expect(await levelsOf(provider)).toEqual(["off", "high"]);
+			expect(app.sessions["registry"].models.getModel(provider, id)?.compat).toBeUndefined();
+		}
+	});
 
 	test("not set: the default off..high", async () => {
 		expect((await api("PUT", "/configuration/providers/lv-auto", reasoning({}))).status).toBe(200);

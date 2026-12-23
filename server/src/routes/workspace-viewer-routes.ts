@@ -1,11 +1,14 @@
-import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readSync, realpathSync, writeSync } from "node:fs";
+import { registerWorkspaceEntry } from "./workspace-entry.ts";
+import { createHash } from "node:crypto";
+import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { badRequest, conflict, notFound } from "../errors.ts";
 import { applyGitHunk, type HunkAction } from "../git-hunk.ts";
 import type { SessionStore } from "../store.ts";
-import { buildChildEnv, withPathLock } from "../tools.ts";
+import { buildChildEnv } from "../child-env.ts";
+import { withPathLock } from "../tools.ts";
 import { workDirOf } from "../work-tree.ts";
 
 export interface DiffLine {
@@ -79,6 +82,9 @@ function realWithTail(p: string): string {
 		if (real) return join(real, ...tail.reverse());
 	}
 }
+
+/** What a save compares, to not overwrite a file that changed since it was read. */
+const versionOf = (buf: Uint8Array): string => createHash("sha256").update(buf).digest("hex");
 
 /** Write UTF-8 text without following a final symlink component (mitigates TOCTOU symlink swaps). */
 function writeFileNoFollow(absPath: string, content: string): void {
@@ -315,11 +321,11 @@ function mapStatus(x: string, y: string): WorkspaceChange["status"] {
 	return "M";
 }
 
-function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry[]; truncated: boolean } {
+function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry[]; truncated: boolean } | null {
 	const absDir = safeInsideRoot(root, relDir);
-	if (!absDir || !existsSync(absDir)) return { entries: [], truncated: false };
+	if (!absDir || !existsSync(absDir)) return null;
 	const st = lstatSync(absDir);
-	if (!st.isDirectory()) return { entries: [], truncated: false };
+	if (!st.isDirectory()) return null;
 	const prefix = relDir.replace(/^\/+|\/+$/g, "");
 	const dirents = readdirSync(absDir, { withFileTypes: true });
 	const entries: WorkspaceEntry[] = [];
@@ -484,7 +490,7 @@ async function inspectGitChanges(workDir: string): Promise<{ isRepo: boolean; re
 
 export function registerWorkspaceViewerRoutes(
 	server: FastifyInstance,
-	deps: { store: SessionStore; isRewinding?: (sessionId: string) => boolean },
+	deps: { dataDir: string; store: SessionStore; isRewinding?: (sessionId: string) => boolean },
 ): void {
 	const { store, isRewinding } = deps;
 
@@ -527,13 +533,15 @@ export function registerWorkspaceViewerRoutes(
 		]);
 
 		return {
+			entryActions: true,
 			workDir: root,
 			dir: normalizedDir,
 			isRepo: git.isRepo,
 			branch: git.branch,
 			head: git.head,
-			entries: listing.entries,
-			truncated: listing.truncated,
+			dirExists: listing !== null,
+			entries: listing?.entries ?? [],
+			truncated: listing?.truncated ?? false,
 			changes: git.changes,
 		};
 	});
@@ -558,8 +566,10 @@ export function registerWorkspaceViewerRoutes(
 		}
 		const content = buf.toString("utf-8");
 		const lineCount = content ? content.split(/\r?\n/).length : 0;
-		return { path, content, binary: false, truncated, size, lineCount };
+		return { path, content, binary: false, truncated, size, lineCount, ...(truncated ? {} : { version: versionOf(buf) }) };
 	});
+
+	registerWorkspaceEntry(server, workDirFor, deps.dataDir, isRewinding);
 
 	server.put("/sessions/:id/workspace/file", {
 		schema: {
@@ -567,11 +577,12 @@ export function registerWorkspaceViewerRoutes(
 			body: Type.Object({
 				path: Type.String({ minLength: 1 }),
 				content: Type.String(),
+				version: Type.Optional(Type.String()),
 			}),
 		},
 	}, async (req) => {
 		const { id } = req.params as { id: string };
-		const { path, content } = req.body as { path: string; content: string };
+		const { path, content, version } = req.body as { path: string; content: string; version?: string };
 		const root = workDirFor(id);
 		if (isRewinding?.(id)) throw conflict("cannot modify files while the session is rewinding");
 		const abs = safeInsideRoot(root, path);
@@ -598,10 +609,13 @@ export function registerWorkspaceViewerRoutes(
 			}
 			const st = lstatSafe(lockedRealAbs);
 			if (st && !st.isFile()) throw badRequest("not a regular file");
+			if (st && version && versionOf(readFileSync(lockedRealAbs)) !== version) {
+				throw conflict("the file changed on disk", { reason: "file_changed" });
+			}
 			writeFileNoFollow(lockedRealAbs, content);
 			const size = Buffer.byteLength(content, "utf-8");
 			const lineCount = content ? content.split(/\r?\n/).length : 0;
-			return { path, size, lineCount };
+			return { path, size, lineCount, version: versionOf(Buffer.from(content, "utf-8")) };
 		});
 	});
 

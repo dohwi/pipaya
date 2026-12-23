@@ -2,7 +2,7 @@
 	import { collapseIn, collapseOut } from "../../../lib/motion";
 	import { tail, tailKeepLast, twinParentCandidates } from "../../../lib/fit-text";
 	import { t } from "../../../lib/i18n";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, mostUrgent } from "../../../lib/activity";
+	import { ACTIVITY_TONE, activitySummary } from "../../../lib/activity";
 	import { dirPaneCount, tabPanes, type DirBlock as Dir } from "../../../lib/nav";
 	import { app } from "../../../lib/store.svelte";
 	import { gitDisplayRoot, isManualRoot, projectHomeDir, projectKey } from "../../../lib/projects";
@@ -12,6 +12,8 @@
 	import InlineRenameField from "../../ui/InlineRenameField.svelte";
 	import DirBlockView from "./DirBlock.svelte";
 	import NewButton from "./NewButton.svelte";
+	import ProjectMark from "./ProjectMark.svelte";
+	import { markOf } from "../../../lib/project-icons.svelte";
 
 	/**
 	 * A project: a git repository with more than one folder listed (its main checkout and worktrees under one header, each
@@ -32,6 +34,9 @@
 	/** Keep a symlinked main checkout's user-facing path when available, falling back to canonical `root`. */
 	const displayRoot = $derived(manual ? root : gitDisplayRoot(root, dirs, n.repos));
 	const name = $derived(label?.name ?? "");
+	/** The same mark the repository's folder had while it was listed alone; a hand-made project has its name's letter, never one member's logo */
+	const face = $derived(manual ? { id: root, name, seed: name } : markOf(root, root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
+	const custom = $derived(app.links[n.server.id]?.sidebarIcons?.[root]);
 	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the git repo's main checkout. */
 	const home = $derived(
 		projectHomeDir({
@@ -50,7 +55,7 @@
 	const twinHints = $derived(twin && above ? twinParentCandidates(above, peerAboves) : []);
 	const workdir = $derived(asWorkdir(home, n.root));
 	const total = $derived(dirs.reduce((k, d) => k + dirPaneCount(d), 0));
-	const pstate = $derived(mostUrgent(dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))));
+	const pstate = $derived(activitySummary(dirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).map((id) => sb.stateOfId(n, id))));
 	/** One of its folders is the open one: the header reads as current, like a folder's */
 	const cur = $derived(!app.graphOpen && n.current && dirs.some((d) => d.path === (app.activeTab?.dir.path ?? app.workdirAbs)));
 	/** The tab bar lists the whole project (its name was clicked) */
@@ -68,7 +73,7 @@
 		</button>
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><Icon name="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -84,7 +89,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><Icon name="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if above}
@@ -95,7 +100,7 @@
 						{/if}
 					{/if}
 				</span>
-				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate]}" title={t("{n}개", { n: total }) + (pstate !== "idle" ? ` · ${ACTIVITY_LABEL[pstate]}` : "")}>{total}</span>{/if}
+				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" title={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 			</button>
 		{/if}
 		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />

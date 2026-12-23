@@ -1,0 +1,90 @@
+# Agent CLI internals (ACP)
+
+How `server/src/acp/` runs a chat on an official agent CLI (Claude Code, Codex, Antigravity). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
+
+## The idea
+
+A normal chat runs on pi's agent loop inside the server. A CLI chat runs on the CLI's own loop in a child process, and pipaya talks to it over the Agent Client Protocol (NDJSON over stdio).
+
+`AcpAgent` offers the part of pi's `Agent` interface that `SessionManager` uses and emits the same events. Storage, SSE and the apps therefore mostly do not care which kind of chat it is. In `sessions.ts`, `live.acp` is set only for CLI chats.
+
+The CLI owns its context, retries and model calls. pipaya's compaction, overflow recovery and fallback model do not apply to it.
+
+## Names
+
+| Name | Meaning |
+|---|---|
+| kind | `claude`, `codex` or `agy` (`shared/cli-kinds.ts`) |
+| profile | One account: a CLI bound to its own config folder |
+| provider | `acp-<kind>` |
+| model id | `<profile>` or `<profile>/<CLI model>` |
+
+## Files
+
+| Area | Files |
+|---|---|
+| Process and protocol | `rpc.ts` (transport), `agent.ts` (`AcpAgent`), `runtime.ts` (builds the agent, permission questions), `standby.ts` (short-lived warm process) |
+| Accounts | `profiles.ts` (`AGENT_SPECS`, launch commands), `account.ts`, `login.ts`, `tools.ts` (installs and updates CLIs), `provision.ts` (links skills and instructions) |
+| pipaya's tools in the CLI | `bridge.ts`, `bridge-proxy.ts`, `routes/acp-bridge-routes.ts` |
+| Transcript | `transcript.ts` (maps updates to pi messages), `native-tools.ts` (per-CLI tool quirks), `live-state.ts` |
+| Continuity | `session-ids.ts` (resume), `failover.ts` (account switching) |
+| Models and limits | `catalog.ts`, `quota.ts`, `refresh.ts` (background reads) |
+| Subagents | `delegate.ts`, `delegate-agy.ts`, `delegate-capability.ts` |
+| Retired terminal mode | `legacy-tty.ts`, `claude-transcript.ts` |
+
+## Life of a CLI chat
+
+1. `SessionManager.ensureAcpLive()` creates the live state and calls `attachAcpAgent()`.
+2. `AcpBridge.open()` issues a lease for this live session.
+3. `createAcpAgent()` resolves the profile and its launch command, then starts the CLI.
+4. If `acp_sessions` holds a CLI session id, the CLI reopens that conversation. Otherwise it starts a new one.
+5. Session updates become pi events and go through `onAgentEvent()`, like any other chat.
+6. `live.unsubscribe()` revokes the lease and ends the process. This happens on close, delete, idle eviction, shutdown and account or model changes.
+
+A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
+
+## The bridge
+
+The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an MCP server.
+
+- The CLI starts the server binary again with `--acp-bridge-proxy <lease file>`. `index.ts` handles that flag before loading the rest of the server.
+- The lease file (mode 0600) holds the URL and a random bearer token. Only its path appears in the process arguments; never put the token there.
+- A lease belongs to one live session, not to the stored chat. Opening a new one revokes the old one. At most 8 calls run at once.
+- CLIs do not get pipaya's default system prompt. Rules they also need, such as how to link files (`FILE_LINK_GUIDE`), are added to `bridgeInstructions` in `runtime.ts`.
+- Identify a tool by its structured fields, never by its display title. Each CLI reports MCP calls differently: see `codexMcpInput` and `agyMcpInput`.
+
+## Account switching
+
+`failover.ts` decides whether to switch and to whom; `SessionManager.recoverOnOtherAccount()` does it.
+
+- Off by default, and set per CLI. The order of accounts in the settings is their priority.
+- A chat whose account was picked by hand (`accountPinned`) is not moved.
+- A turn that already tried a tool is not repeated: whether the tool took effect is unknown.
+- The next account does not know the conversation, so recent transcript is sent with the prompt.
+- One run never returns to an account it already tried.
+
+## Subagents on a CLI
+
+Here the CLI is used **for inference only**. pipaya's loop runs the tools, under the role's allowlist, hooks and command guard. The CLI's own tools must stay disabled; if that cannot be guaranteed, the run must fail. The version and platform checks in `delegate-agy.ts` exist for this reason, so do not relax them without testing the real CLI. Limits and roles: [delegate.md](delegate.md).
+
+## Rules
+
+- Do not read, store or log a CLI's tokens. Login, limits and refresh go through the CLI itself.
+- Do not modify the CLI or overwrite files in a profile that pipaya did not create (`.pipaya-managed.json` lists what it did).
+- Start processes with a cleaned environment (`agentEnv`), so the server's API keys do not sign the CLI in as someone else.
+- Mask secrets in CLI error output before showing it (`redactSecrets`).
+- On Windows, keep the preload in `tools.ts` and `windowsHide: true`.
+
+## Adding a CLI
+
+1. Add the kind to `shared/cli-kinds.ts` and to the places that list kinds explicitly: `AcpAgentKind` in `agent.ts`, `ACP_FAILOVER_KINDS` and the schemas in `failover.ts`, and the compaction schema in `profiles.ts`.
+2. Describe it in `AGENT_SPECS`: command, profile environment, variables to scrub, login, compaction switches.
+3. Add installation in `tools.ts` and the skill and instruction paths in `agentLayout()` (`provision.ts`).
+4. Add its limit reader (`quota.ts`, `quotaCommandOf` in `profiles.ts`) and its failure wording (`failover.ts`).
+5. Map its tool calls in `transcript.ts`, `native-tools.ts` and `bridge.ts`.
+6. Leave subagent use off in `delegate-capability.ts` until its own tools can be blocked.
+7. In the client, check `acp-profiles.ts`, `brand.ts` and `limit-strip.ts`.
+8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy)"' server/src client/src`.
+9. Test with the real CLI: login, a chat with a tool call, a permission question, stop, resume after a server restart, and a spent limit if you can.
+
+The automated tests are `server/test/acp-*.test.ts`.

@@ -99,9 +99,10 @@ describe("notice navigation & actionable feedback", () => {
 		}
 	});
 
-	test("SessionsPanel announces clickable notice for single restore and offers jump action for bulk restore", async () => {
+	test("SessionsPanel opens a single selection directly and offers jump action for bulk restore", async () => {
 		const src = await Bun.file("src/components/agent/SessionsPanel.svelte").text();
-		expect(src).toContain('app.feedback.announce(restored[0]!.id, "restored", serverId)');
+		expect(src).toContain("if (ids.length === 1) return open(ids[0]!);");
+		expect(src).toContain("if (await app.resume(id, serverId))");
 		expect(src).toContain('t("최근 대화 열기")');
 		expect(src).toContain('app.openNoticeSession(latest.id, serverId, false, "restored")');
 	});

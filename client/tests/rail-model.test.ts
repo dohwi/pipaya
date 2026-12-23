@@ -104,11 +104,11 @@ describe("activity", () => {
 		expect(dirsState([dir("/1", sess("c")), dir("/2")], state)).toBe("idle");
 		expect(dirsState([dir("/1", sess("zzz"))], state)).toBe("idle");
 	});
-	test("pane counts include every split member and terminal tabs; idle ones do not count", () => {
+	test("pane totals include split and terminal panes; badges count only the most urgent state", () => {
 		const d = dir("/1", group("g", ["a", "b", "c"]), sess("d"), term("t1"));
-		expect(dirsCount([d], state)).toBe(3);
+		expect(dirsCount([d], state)).toBe(1);
 		expect(dirsTotal([d])).toBe(5);
-		expect(dirsCount([d, dir("/2", sess("a"))], state)).toBe(4);
+		expect(dirsCount([d, dir("/2", sess("f"))], { ...state, f: "asking" })).toBe(2);
 		expect(dirsCount([dir("/x")], state)).toBe(0);
 	});
 });

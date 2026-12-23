@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, projectHomeDir, rejoinGit, reorderProjectDir, setProjectWorkdir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
+import { branchLabel, cleanManualProjects, dissolveProject, flattenBlocks, joinProject, leaveProject, projectBlocks, projectHomeDir, projectLanding, rejoinGit, reorderProjectDir, setProjectWorkdir, subPath, tabLead, tabLeads, type RepoMap } from "../src/lib/projects";
 import { withoutDirKeys } from "../src/lib/sidebar.svelte";
 import type { DirBlock } from "../src/lib/nav";
 
@@ -489,4 +489,16 @@ describe("manual project workdir", () => {
 		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "/root" })).toBe("/root");
 		expect(projectHomeDir({ root: "manual:1", dirs: [dir("/a"), dir("/b")], repos: {}, manualDirs: ["/a", "/b"], manualWorkdir: "   " })).toBe("/a");
 	});
+});
+
+test("project landing skips closed panes and other servers and restores a pane in a regrouped tab", () => {
+	const dirs = [dir("/empty"), dir("/repo", "main"), dir("/feature", "second")];
+	dirs[2]!.tabs.push({ kind: "group", id: "split", members: [{ id: "a" }, { id: "b" }] } as never);
+	const before = structuredClone(dirs);
+	expect(projectLanding(dirs, "s", [
+		{ server: "elsewhere", id: "main" }, { server: "s", id: "closed" }, { server: "s", id: "b" }, { server: "s", id: "main" },
+	])).toEqual({ dir: dirs[2]!, pane: "b" });
+	expect(projectLanding(dirs, "s", [])?.dir).toBe(dirs[1]!);
+	expect(projectLanding([dir("/empty")], "s", [])).toBeNull();
+	expect(dirs).toEqual(before);
 });

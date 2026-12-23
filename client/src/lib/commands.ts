@@ -1,7 +1,10 @@
 import { nonCacheTokens } from "@shared/token-budget";
 import { chatModelOptions } from "./chat-model-options";
 import { isAcpChat } from "./agent-family";
-import { modelArgument } from "./model-name";
+import { modelArgument, modelDisplayName, providerDisplayName } from "./model-name";
+import { ACTIVITY_LABEL, activityOf } from "./activity";
+import { workDir } from "./nav";
+import type { PaletteItem, PaletteSpec } from "./store-model";
 import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
 import { app } from "./store.svelte";
@@ -39,7 +42,8 @@ export interface SlashCommand {
 	argumentEmpty?: string;
 	/** The argument may also be free text (`/goal <objective>`): no menu while nothing matches. */
 	argumentFree?: boolean;
-	run(arg: string): void | Promise<void>;
+	/** `false`: it did not do what was asked (and said so), so the input keeps the argument. */
+	run(arg: string): void | false | Promise<void | false>;
 }
 
 export const COMMAND_PREFIX = "/";
@@ -68,38 +72,118 @@ function sessionRows(list: Session[], opts: { current?: string; showClosed?: boo
 	}));
 }
 
-export async function resume() {
-	const list = await app.listClosed();
+export function resume() {
+	if (app.serverId) app.openSessions(app.serverId);
+}
+
+function chatPaletteItem(server: string, s: Session, when = s.updatedAt): PaletteItem {
+	const link = app.links[server];
+	const serverName = link ? app.serverLabel(link.server) : "";
+	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
+	const folder = workDir(s);
+	const project = app.projectNameOfFolder(server, folder);
+	const statusOf = () => {
+		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
+		return link ? activityOf(link.data, s.id, server) : "idle";
+	};
+	return {
+		id: `${server}:${s.id}`,
+		title: sessionTitle(s.title),
+		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
+		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
+		when,
+		get status() { return statusOf(); },
+		get tag() { const st = statusOf(); return st === "closed" ? t("닫힘") : st !== "idle" ? ACTIVITY_LABEL[st] : s.scheduled ? t("예약 전용") : undefined; },
+		current: s.id === app.activeId && server === app.serverId,
+		get dim() { return statusOf() === "closed"; },
+	};
+}
+
+/** Show cached chats immediately, then fill in history from each server without stealing focus. */
+export function findChat() {
+	const links = Object.values(app.links);
+	const ids = new Map<string, { server: string; session: Session }>();
+	const rows = () => [...ids.values()].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+		.map(({ server, session }) => chatPaletteItem(server, session));
+	const put = (server: string, sessions: Session[]) => {
+		for (const session of sessions) ids.set(`${server}:${session.id}`, { server, session });
+	};
+	for (const link of links) put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	const onpick: PaletteSpec["onpick"] = (item) => {
+		const target = ids.get(item.id);
+		if (target) void app.openAnyOn(target.server, target.session.id, target.session.closed);
+	};
+	let pending = links.length;
+	let incomplete = false;
+	const update = () => {
+		app.palette = {
+			closeShortcut: "findChat",
+			title: t("대화 찾기"),
+			empty: msg("대화가 없습니다"),
+			items: rows(),
+			onpick,
+			loading: pending > 0,
+			incomplete,
+		};
+	};
+	update();
+	for (const link of links) void link.api.allSessions().then((sessions) => {
+		if (app.palette?.onpick !== onpick || app.links[link.id] !== link) return;
+		put(link.id, sessions);
+		// Prefer live open/closed membership when events race the pagination.
+		put(link.id, [...link.data.closedSessions, ...link.data.sessions]);
+	}).catch(() => { incomplete = true; }).finally(() => {
+		pending--;
+		if (app.palette?.onpick === onpick) update();
+	});
+}
+
+/** A live dashboard of active chats; the palette groups rows by their current state. */
+export function showWorkStatus() {
+	openWorkList(false);
+}
+
+export function showInbox() {
+	app.sidebar.open = false;
+	openWorkList(true);
+}
+
+function openWorkList(activeOnly: boolean) {
 	app.palette = {
-		title: t("닫은 대화 다시 열기"),
-		empty: msg("닫은 대화가 없습니다"),
-		items: sessionRows(list),
-		onpick: (it) => void app.resume(it.id),
-		ondelete: async (it) => {
-			const ok = await app.remove(it.id);
-			if (ok) {
-				app.toast(t("대화를 영구 삭제했습니다"));
-				if (app.palette) {
-					app.palette = {
-						...app.palette,
-						items: app.palette.items.filter((x) => x.id !== it.id),
-					};
-				}
-			}
+		closeShortcut: "workStatus",
+		activeOnly,
+		get incomplete() { return app.servers.some(s => !app.links[s.id]?.online || app.links[s.id]?.cached); },
+		title: t("작업 현황"),
+		empty: msg("열린 대화가 없습니다"),
+		get items() {
+			return [...app.workChats].sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+				.map(({ server, session }) => chatPaletteItem(server, session));
+		},
+		onpick: (item) => {
+			const target = app.workChats.find(({ server, session }) => `${server}:${session.id}` === item.id);
+			if (!target) return;
+			if (app.zoomId && app.zoomId !== target.session.id) app.zoomId = null;
+			void app.openAnyOn(target.server, target.session.id, false);
 		},
 	};
 }
 
-/** Every conversation, open and closed, newest first: type to filter by title or folder, pick to open it. */
-export async function findChat() {
-	const all = await app.listAll();
-	all.sort((a, b) => b.updatedAt - a.updatedAt);
+/** MRU is distinct from Back/Forward and ignores terminal panes and background updates. */
+export function showRecentChats() {
+	const targets = new Map<string, { server: string; session: Session; at: number }>(app.recentChats.flatMap(({ server, id, at }) => {
+		const session = app.links[server]?.sessionById.get(id);
+		return session && !(id === app.activeId && server === app.serverId)
+			? [[`${server}:${id}`, { server, session, at }] as const] : [];
+	}));
 	app.palette = {
-		closeShortcut: "findChat",
-		title: t("대화 찾기"),
-		empty: msg("대화가 없습니다"),
-		items: sessionRows(all, { current: app.activeId ?? undefined, showClosed: true }),
-		onpick: (it) => void app.openAny(it.id),
+		closeShortcut: "recentChats",
+		title: t("최근 사용 대화"),
+		empty: msg("최근에 본 다른 대화가 없습니다"),
+		items: [...targets.values()].map(({ server, session, at }) => chatPaletteItem(server, session, at)),
+		onpick: (item) => {
+			const target = targets.get(item.id);
+			if (target && app.links[target.server]?.sessionById.has(target.session.id)) void app.openAnyOn(target.server, target.session.id, false);
+		},
 	};
 }
 
@@ -295,13 +379,14 @@ const DEFINITIONS: SlashCommand[] = [
 			const api = app.api;
 			if (!id || !serverId || !api) return;
 			const arg = a.trim();
+			const newGoal = !!arg && !["edit", "pause", "resume", "clear"].includes(arg);
 			const seen = app.goals.of(serverId, id);
 			try {
 				const g = await readGoal(api, id);
-				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return;
+				if (app.api !== api || app.serverId !== serverId || focusedId() !== id) return newGoal ? false : undefined;
 				// A newer server event may have populated the book while this request was pending.
 				const now = app.goals.of(serverId, id);
-				if (!sameGoal(now, seen) && !sameGoal(now, g)) return void app.openGoal(id);
+				if (!sameGoal(now, seen) && !sameGoal(now, g)) { app.openGoal(id); return false; }
 				app.goals.patch(serverId, id, g);
 				if (!arg || arg === "edit") return void app.openGoal(id);
 				if (arg === "pause" || arg === "resume" || arg === "clear") {
@@ -319,12 +404,13 @@ const DEFINITIONS: SlashCommand[] = [
 					return void app.toast(arg === "clear" ? t("목표를 지웠습니다") : arg === "pause" ? t("목표를 일시정지했습니다") : t("목표를 다시 이어 갑니다"), "ok", id);
 				}
 				// `/goal <text>`: a new goal starts at once; one that is still open is edited in the dialog so it is not overwritten silently.
-				if ((g && g.status !== "complete") || (seen && !sameGoal(seen, g))) return void app.openGoal(id);
+				if ((g && g.status !== "complete") || (seen && !sameGoal(seen, g))) { app.openGoal(id); return false; }
 				const saved = await api.putGoal(id, { objective: arg });
 				app.goals.patch(serverId, id, saved);
 				app.toast(t("목표를 정했습니다. 끝날 때까지 이어서 작업합니다"), "ok", id);
 			} catch (e) {
 				app.toast(errorText(e), "error", id);
+				return false;
 			}
 		},
 	},
@@ -392,7 +478,7 @@ const DEFINITIONS: SlashCommand[] = [
 		run: () => {
 			const s = app.session(focusedId());
 			if (!s) return;
-			pickList(t("정말 삭제할까요? 복구할 수 없습니다"), [{ id: "no", title: t("취소") }, { id: "yes", title: t("삭제: {title}", { title: s.title }), sub: dirLabel(s.cwd) }], (id) => {
+			pickList(t("정말 삭제할까요? 복구할 수 없습니다"), [{ id: "no", title: t("취소") }, { id: "yes", title: t("삭제: {title}", { title: sessionTitle(s.title) }), sub: dirLabel(s.cwd) }], (id) => {
 				if (id === "yes") void app.remove(s.id).then((ok) => ok && app.toast(t("대화를 삭제했습니다")));
 			});
 		},
@@ -423,7 +509,7 @@ export const COMMANDS: SlashCommand[] = DEFAULT_ORDER.map((name) => {
 });
 
 /** Run a built-in command by name, as a shortcut would: with its "needs an open chat" rule applied. */
-export function runCommand(name: string, arg = ""): void | Promise<void> {
+export function runCommand(name: string, arg = ""): void | false | Promise<void | false> {
 	const cmd = COMMANDS.find((c) => c.name === name);
 	if (!cmd) return;
 	if (cmd.needsChat && !focusedId()) return void app.toast(t("열려 있는 대화가 없습니다"), "error");

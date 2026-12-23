@@ -1,9 +1,11 @@
+import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
 import { keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
 import {
   Api,
   ApiError,
+  type CreateSessionInput,
   errorText,
   isUnsupportedRoute,
   normalizeUrl,
@@ -34,8 +36,11 @@ import { ServerLink, type NetState as LinkNet } from "./server-link.svelte";
 import { applyLinkEvent, applyLiveEvent } from "./server-link-model";
 import { dropListCache } from "./list-cache";
 import { viewport } from "./viewport.svelte";
+import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-placement";
+import { readRecentChats } from "./recent-chats";
+import { projectLabel } from "./rail-model";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, projectBlocks, projectKey, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -48,7 +53,7 @@ import { IdleExtensionStores } from "./idle-extension-stores.svelte";
 import { ServerExtensionFeed } from "./server-extension-feed.svelte";
 import type { PairingLink } from "./pairing";
 import { CloseGuard } from "./close-guard.svelte";
-import { ClosedSessionStack, reopenLastClosedSession } from "./closed-sessions";
+import { ClosedSessionStack, reopenLastClosedSession, type ClosedSessionEntry } from "./closed-sessions";
 import { decideCloseHold, SessionCloseGuard, type CloseHoldInfo } from "./session-close-guard.svelte";
 import { sessionTitle } from "./session-title";
 import { PairingFlow } from "./pairing-flow.svelte";
@@ -60,13 +65,12 @@ import { configureUiEnv } from "./ui-env.svelte";
 import { groupNameFor } from "./group-name";
 import { buildMentionIndex, planMentionAction, type MentionIndex, type MentionTarget, type PeekTarget, type RemoteMentionSource } from "./peers";
 import { resolveSessionOpen } from "./ux-prefs";
-import { activityOf, mostUrgent, type Activity } from "./activity";
+import { activityOf, activitySummary, mostUrgent, type Activity } from "./activity";
 import { parseConfiguration, type ConfigurationDocument } from "./extensions/configuration";
 import { rehydrateSettingsFromDurable } from "./durable-storage";
 import { readChoices, updateChoice } from "./composer/next-connections";
 import { hasDraft, initDraftState, refreshDraftState } from "./composer/draft-state.svelte";
 import { K, read, remove, write } from "./persist";
-import { PortableLink } from "./portable-link.svelte";
 import { Preferences } from "./prefs.svelte";
 import { DevicePrefsLink } from "./device-prefs.svelte";
 import { ServerPrefs, serverPrefKeys, type NotificationPolicy } from "./server-prefs.svelte";
@@ -89,6 +93,7 @@ import { ScheduleBook } from "./schedule-book.svelte";
 import { GoalBook } from "./goal-book.svelte";
 import { setGoalActivity } from "./activity";
 import { goalActivity } from "./goals";
+import { unowned } from "./unowned.svelte";
 import { isTerminalId, type TerminalInfo, type TerminalSupport } from "./terminal";
 import type {
   Group,
@@ -297,6 +302,8 @@ class AppStore {
   /** Bumped by the "queue message" shortcut: the focused composer queues its input. */
   get queueSendTick(): number { return this.ui.queueSendTick; }
   set queueSendTick(v: number) { this.ui.queueSendTick = v; }
+  get scheduleSendTick(): number { return this.ui.scheduleSendTick; }
+  set scheduleSendTick(v: number) { this.ui.scheduleSendTick = v; }
   /** Bumped by the "find in chat" shortcut; the focused pane opens its search bar. */
   get findTick(): number { return this.ui.findTick; }
   set findTick(v: number) { this.ui.findTick = v; }
@@ -328,6 +335,17 @@ class AppStore {
     this.previousId = this.activeId;
     this.previousServer = this.serverId;
   }
+  /** Open chats ordered by actual visits, independent of the Back/Forward cursor. */
+  recentChats = $state.raw<{ server: string; id: string; at: number }[]>(readRecentChats(read("pipaya.recentChats", [])));
+
+  private recordChatVisit(id: string) {
+    const server = this.serverId;
+    if (!server || !this.link?.sessionById.has(id)) return;
+    const next = [{ server, id, at: Date.now() }, ...this.recentChats.filter((x) => x.server !== server || x.id !== id)].slice(0, 50);
+    this.recentChats = next;
+    write("pipaya.recentChats", next);
+  }
+
   /** Transcripts of every session on screen: the focused one, plus all panes of the open group. */
   chats = $state.raw<Record<string, ChatState>>({});
   /** Session groups of the open server: named split-window layouts, stored on the server. */
@@ -586,7 +604,6 @@ class AppStore {
 
   /** Theme, sound and shortcuts of this device. */
   readonly prefs = new Preferences();
-  readonly portable = new PortableLink(this.prefs, () => notifications.id);
   /** Reports this device's own preferences to every server and applies a change an agent queued for it. */
   readonly devicePrefs = new DevicePrefsLink(
     {
@@ -645,6 +662,23 @@ class AppStore {
   /** Bumped by `goals_updated` and server reconnects (GoalBook itself follows every server directly). */
   get goalsTick(): number { return this.ui.goalsTick; }
   set goalsTick(v: number) { this.ui.goalsTick = v; }
+  async startWithSettings(id: string, serverId = this.serverId) {
+    const link = serverId && this.links[serverId];
+    if (!link || !link.sessionById.has(id)) return;
+    const key = `copy:${serverId}\0${id}`;
+    if (this.clearing.has(key)) return;
+    this.clearing.add(key);
+    try {
+      const made = await link.api.copySettings(id);
+      if (this.links[link.id] !== link) return;
+      if (!link.data.sessions.some(s => s.id === made.id)) link.data.sessions.unshift(made);
+      await this.openAnyOn(link.id, made.id, false);
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("새 대화를 만들지 못했습니다"));
+    } finally { this.clearing.delete(key); }
+  }
+
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
@@ -1143,9 +1177,10 @@ class AppStore {
     return "picker";
   }
 
-  private enqueueSessionConfig<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  private enqueueSessionConfig(queueKey: string, task: () => Promise<boolean>): Promise<boolean> {
+    const link = this.link;
     const prev = this.configureQueues.get(queueKey) ?? Promise.resolve();
-    const next = prev.then(task);
+    const next = prev.then(() => this.link === link ? task() : false);
     const settled = next.catch(() => {}).finally(() => {
       if (this.configureQueues.get(queueKey) === settled) this.configureQueues.delete(queueKey);
     });
@@ -1162,7 +1197,7 @@ class AppStore {
 
   private async chooseChatModelNow(patch: Partial<Draft>, id: string): Promise<boolean> {
     const source = this.session(id);
-    if (!source || !this.link) return this.configureNow(patch, id);
+    if (!source || !this.link) return false;
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
     // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
@@ -1205,7 +1240,9 @@ class AppStore {
     const raw: Draft = pending
       ? pending.choice
       : (() => {
-          const s = this.session(id);
+          if (!id || isTerminalId(id)) return this.draft;
+          // A chat can be open while the list does not hold it. Never show the new-chat draft as its model.
+          const s = this.sessionAny(id) ?? this.chatOf(id)?.selection;
           return s
             ? {
                 provider: s.provider,
@@ -1214,7 +1251,7 @@ class AppStore {
                 serviceTier: s.serviceTier,
                 ...(s.accountPinned ? { accountPinned: true } : {}),
               }
-            : this.draft;
+            : { provider: "", model: "", thinkingLevel: normalizeThinking(undefined) };
         })();
     const model = this.models.find((m) => m.provider === raw.provider && m.id === raw.model);
     const thinkingLevel = clampThinkingLevel(raw.thinkingLevel, model);
@@ -1338,7 +1375,7 @@ class AppStore {
     return ok;
   }
 
-  /** A secondary window owns one pane, not main-window navigation, device sync or notification delivery. */
+  /** A secondary window owns one pane, not main-window navigation, device reporting or notification delivery. */
   attachConversation(server: string, id: string): () => void {
     this.prefs.init();
     const conn = loadServers().find(s => s.id === server);
@@ -1348,7 +1385,7 @@ class AppStore {
     this.serverId = server;
     this.activeId = id;
     this.serverPrefs.load(server);
-    const link = new ServerLink(conn, {
+    const link = unowned(() => new ServerLink(conn, {
       ready: (l) => {
         this.syncServerBooks(l, true);
         this.schedulesTick++;
@@ -1376,7 +1413,7 @@ class AppStore {
         if (e.type === "run_finished") void chat.loadCheckpoints();
         if (e.type === "compaction_finished" || e.type === "compaction_failed") void this.flushHeld(chat);
       },
-    });
+    }));
     this.links = { [server]: link };
     link.start();
     const stopChoices = this.watchChoices();
@@ -1413,6 +1450,7 @@ class AppStore {
     });
     this.prefs.init();
     this.devicePrefs.watch();
+    for (const l of Object.values(this.links)) if (l.online) this.devicePrefs.attach(l.id, l.api);
     // Session @names are language-neutral codenames, so switching the UI language never renames anything.
     // Client extensions hear the change too (they may keep text in it).
     let language = getLang();
@@ -1429,7 +1467,7 @@ class AppStore {
     if (first) this.openServer(first.id);
     void this.ensureLocalServer();
     const dispose = () => {
-      this.portable.stop();
+      this.devicePrefs.dispose();
       stopLang();
       stopChoices();
       stopWake();
@@ -1594,6 +1632,8 @@ class AppStore {
     for (const key of Object.keys(this.nextConnections)) if (key.startsWith(`${id}\0`)) this.forgetNext(key);
     this.sessionClosing.cancelServer(id);
     this.closedHistory.forgetServer(id);
+    this.feedback.dismissServerNotices(id);
+    forgetServerNotes(id);
     // Discard any idle extension editor before syncLinks() so it does not flush settings-sync back into localStorage.
     this.idleExtensions.discard(id);
     this.sidebarSyncs.get(id)?.dispose();
@@ -1628,11 +1668,6 @@ class AppStore {
     else this.closeServer();
   }
 
-  connectPreferences() {
-    const target = this.servers.find((s) => s.id === this.portable.choice?.id);
-    this.portable.connect(target, target ? this.links[target.id]?.api : undefined);
-  }
-
   /** Make `links` match the saved servers: a link for each, rebuilt when its address or token changed, dropped when it is gone. */
   private syncLinks() {
     const next: Record<string, ServerLink> = {};
@@ -1652,7 +1687,7 @@ class AppStore {
         this.sidebarSyncs.delete(s.id);
       }
       this.dropParkedChats(s.id); // they read through the old connection
-      const link = new ServerLink(s, {
+      const link = unowned(() => new ServerLink(s, {
         mobile: ["android", "ios"].includes(notificationPlatform()),
         catchUpChats: (l) => {
           if (l === this.link) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
@@ -1666,10 +1701,7 @@ class AppStore {
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
           this.goalsTick++;
-          if (this.links[l.id] === l) {
-            this.devicePrefs.attach(l.id, l.api);
-            this.portable.ready(l.api);
-          }
+          if (this.stopInit && this.links[l.id] === l) this.devicePrefs.attach(l.id, l.api);
           if (!warm) {
             if (this.links[l.id] === l) this.startSidebarSync(l.api, l.id, l.versions?.version);
             this.mcpTick++;
@@ -1689,7 +1721,7 @@ class AppStore {
           const manual = (this.sidebar.projects[l.id] ?? []).flatMap((p) => p.dirs);
           return manual.length ? [...new Set([...pinned, ...manual])] : pinned;
         },
-      });
+      }));
       next[s.id] = link;
       changed = true;
       link.start();
@@ -1707,7 +1739,6 @@ class AppStore {
       changed = true;
     }
     if (changed) this.links = next;
-    this.connectPreferences();
     notifications.track(Object.values(next).map((l) => l.api));
   }
 
@@ -1717,7 +1748,7 @@ class AppStore {
   }
 
   /** Put a server in view: its conversations open here, and its lists (already live) are shown at once. */
-  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string } }) {
+  openServer(id: string, force = false, pending?: { terminal?: string | null; chat?: { cwd?: string }; session?: string }) {
     const target = this.servers.find((s) => s.id === id);
     if (!target) return;
     if (!force && this.serverId === id && this.net !== "idle") return;
@@ -1725,8 +1756,10 @@ class AppStore {
     if (this.serverId && this.serverId !== id) this.rememberPrevious();
     // Clear any deferred new-chat/terminal requested for a previous server that never finished connecting.
     this.pendingTerminal = pending?.terminal ?? null;
+    this.pendingRestoreFocus = undefined;
     this.chatLaunch = undefined;
     this.pendingChat = pending?.chat ?? null;
+    this.pendingJump = pending?.session ? { id: pending.session } : undefined;
     this.syncLinks();
     this.attachToken++;
     const nextUrl = this.servers.find((s) => s.id === id)?.baseUrl ?? null;
@@ -1769,8 +1802,7 @@ class AppStore {
     const want = read<string | null>(this.activeKey, null);
     const back = !!(want && parked[want]?.ready && link?.loaded && this.shows(want));
     this.activeId = back ? want : null;
-    if (!back) for (const chat of Object.values(parked)) chat.dispose();
-    this.chats = back ? parked : {};
+    this.chats = back ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
@@ -1780,6 +1812,7 @@ class AppStore {
   private closeServer() {
     this.chatLaunch = undefined;
     this.attachToken++;
+    this.pendingJump = undefined;
     this.pendingChat = null;
     this.pendingTerminal = null;
     const hadOpen = this.openedFor !== null;
@@ -1809,12 +1842,13 @@ class AppStore {
       if (to.session) void this.showInMain(serverId, to.session);
       return;
     }
+    this.noticeJump = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
     this.ui.closeChatPeek();
     if (serverId !== this.serverId || this.net === "idle") {
       // A terminal or new chat asked for on another server opens once that server is connected (see attach).
-      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined };
+      const pending = { terminal: to.terminal ? (to.workdir ?? ".") : null, chat: !to.session && !to.terminal ? { cwd: to.workdir } : undefined, session: to.session };
       if (to.workdir !== undefined)
         write(`${K.workdir}.${serverId}`, to.workdir);
       if (to.session) write(`${K.active}.${serverId}`, to.session);
@@ -1827,6 +1861,7 @@ class AppStore {
       this.openServer(serverId, true, pending);
       return;
     }
+    this.pendingJump = undefined;
     this.pendingChat = null;
     this.pendingTerminal = null;
     if (to.session) void this.openSession(to.session);
@@ -1843,6 +1878,10 @@ class AppStore {
 
   /** A new chat to start as soon as the server being switched to is connected */
   private pendingChat: { cwd?: string } | null = null;
+  /** The chat asked for on the server being switched to. Unlike a restored one, it is looked up when the lists do not hold it. */
+  private pendingJump?: { id: string };
+  /** The notification click still looking for its server; any later navigation drops it. */
+  private noticeJump?: symbol;
   /** Only the latest navigation may take focus when a slow create finally returns. */
   private chatLaunch?: symbol;
   private folderLaunch?: { launch: symbol; source: string };
@@ -1871,16 +1910,33 @@ class AppStore {
     else if (e.type === "goals_updated") this.goals.follow(link.id, link.api, { retry });
   }
 
+  /** Show a notice about a session. One the lists do not hold is read first, so the notice can name it. */
+  private announce(link: ServerLink, sid: string, tone: Notice["tone"]) {
+    if (this.sessionAny(sid, link.id)) return this.feedback.announce(sid, tone, link.id);
+    void link.findSession(sid).then((result) => {
+      if (result === "gone" || this.links[link.id] !== link) return;
+      // What it says may have stopped being news during the read.
+      if (link.id === this.serverId && sid === this.activeId) return;
+      if (tone === "asking" ? !link.data.awaiting[sid] : link.data.running[sid]) return;
+      this.feedback.announce(sid, tone, link.id);
+    });
+  }
+
   private cueBackground(link: ServerLink, e: PipayaEvent) {
     cueBackgroundEvent(link, e, {
       cue: (kind) => this.prefs.cue(kind),
-      announce: (sid, kind, serverId) => this.feedback.announce(sid, kind, serverId),
+      announce: (sid, kind) => this.announce(link, sid, kind),
       isGoalActive: (sid) => this.goals.isFresh(link.id) && this.goals.of(link.id, sid)?.status === "active",
     });
   }
 
   /** A server's event arrived: the one in view reacts in full, the others just keep their lists and activity current. */
   private onLinkEvent(link: ServerLink, e: PipayaEvent) {
+    if (e.type === "group_created" || e.type === "group_updated" || e.type === "group_deleted") {
+      for (const pending of this.pendingPaneRestores) {
+        if (pending.link === link && pending.id === e.data.id) pending.changed = true;
+      }
+    }
     // Server extension pages, schedules and goals follow every server's events whether or not it is the open one.
     this.serverExtensionFeed.onEvent(link.id, e.type, e.data);
     applyLiveEvent(link.data, e);
@@ -1889,11 +1945,11 @@ class AppStore {
     if (e.type === "device_prefs_requested") this.devicePrefs.onEvent(link.id, e.data as { deviceId?: unknown; id?: unknown });
     else if (e.type === "client_settings_updated") {
       const data = e.data as { key?: unknown; updatedAt?: unknown; origin?: unknown };
-      this.portable.event(link.api, data);
       if (data.key === "sidebar") {
         void this.sidebarSyncs.get(link.id)?.onEvent(data).catch(() => {});
       }
     }
+    if (e.type === "sidebar_icons_updated") void link.refreshSidebarIcons();
     if (e.type === "acp_usage_updated") usageChanged(link.api, (e.data as { profileId?: string } | undefined)?.profileId);
     if (e.type === "configuration_updated" && (e.data as { scope?: string } | undefined)?.scope === "acp") {
       void link.refreshLaunchProfiles(true);
@@ -1911,6 +1967,7 @@ class AppStore {
       void notifications.receive(data.deviceId, data.notification, link.api).catch(() => {});
     } else if (e.type === "device_revoked") notifications.revoked((e.data as { deviceId: string }).deviceId, link.api);
     this.cueBackground(link, e);
+    if (e.type === "session_updated" && link.sessionById.get(e.data.id)?.cwd !== e.data.cwd) void link.refreshWorkspace();
     applyLinkEvent(link.data, e, () => { void link.refreshActivity(); });
     if (e.type === "question_resolved" && e.sessionId && !link.data.awaiting[e.sessionId]) {
       this.feedback.dismissSessionNotices(e.sessionId, link.id, ["asking"]);
@@ -1950,17 +2007,42 @@ class AppStore {
       this.pendingChat = null;
       void this.startChat(undefined, launch);
     }
+    // The server may have been updated while it was away: ask again what it supports.
+    if (!warm && this.scheduledUnsupported[link.id]) {
+      const { [link.id]: _old, ...rest } = this.scheduledUnsupported;
+      this.scheduledUnsupported = rest;
+    }
+    if (warm && this.staleGroups.has(link.id)) void this.refreshGroups(link.id);
     // Restore (or refresh) the open conversation. A warm reconnect keeps what is on screen: the replayed events already
     // brought it up to date, and a reload would rebuild the whole transcript under the reader.
     const want = this.activeId ?? read<string | null>(this.activeKey, null);
     const had = Object.keys(this.chats);
     // Restoring what was open is not the user opening something: the tree stays as they folded it.
     let restoring: Promise<void> | undefined;
-    if (!launch) {
+    const jump = this.pendingJump;
+    if (jump && this.shows(jump.id)) this.pendingJump = undefined;
+    if (!launch && jump && this.pendingJump === jump) void this.openUnlisted(link, jump);
+    else if (!launch) {
       if (warm) {
         if (want && !this.chats[want] && this.shows(want)) restoring = this.openSession(want, false, false);
       } else if (want && this.shows(want)) restoring = this.openSession(want, true, false);
       else if (this.activeId) this.newChat();
+    }
+    // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
+    for (const id of had) {
+      const chat = this.chats[id];
+      if (!chat || this.visibleIds.includes(id)) continue;
+      if (!chat.hasLocalInput && !this.isSending(id)) {
+        // Nothing of the user's is in it: drop it, so opening it reads the turns it missed.
+        if (!warm && id !== this.liveChatPeekId) {
+          chat.dispose();
+          const { [id]: _missed, ...rest } = this.chats;
+          this.chats = rest;
+        }
+        continue;
+      }
+      if (!warm) void this.ensureChat(id, true);
+      else if (chat.held.length) void chat.catchUp();
     }
     void this.refreshServerExtensions(undefined, { skipTools: !warm });
     void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
@@ -1979,6 +2061,58 @@ class AppStore {
     this.goals.ensure(link.id, api, { retry });
     notifications.connect(api);
     if (!warm || serverUpdater.pending) void serverUpdater.check(api, link.id, false, serverUpdater.pending);
+  }
+
+  /** Finish a jump to a chat the lists do not hold (old, closed, or just created): read it, then open it or say why not. */
+  private async openUnlisted(link: ServerLink, jump: { id: string }) {
+    const { id } = jump;
+    const result = isTerminalId(id) ? "gone" : await link.findSession(id);
+    // Another attach finished it, or the user went elsewhere meanwhile.
+    if (this.pendingJump !== jump || this.link !== link) return;
+    this.pendingJump = undefined;
+    if (result === "found") {
+      if (link.sessionById.has(id)) await this.openSession(id);
+      else await this.resume(id, link.id);
+    } else this.jumpFailed(result, () => void this.openAnyOn(link.id, id));
+  }
+
+  private jumpFailed(why: "gone" | "unknown", retry: () => void) {
+    if (why === "gone") this.toast(t("대화를 찾을 수 없습니다."), "error");
+    else this.toast(t("대화를 열지 못했습니다"), "error", undefined, { label: t("다시 시도"), run: retry });
+  }
+
+  /**
+   * Open the chat of a clicked OS notification. A push does not say which server sent it, and a click can come before
+   * anything is connected, so without `serverId` every saved server is asked for the chat.
+   */
+  async openFromNotification(id: string, serverId?: string | null): Promise<void> {
+    const request = this.noticeJump = Symbol();
+    const from = this.serverId;
+    const target = serverId ?? await this.locateSession(id);
+    if (this.noticeJump !== request || (from && this.serverId !== from)) return;
+    this.noticeJump = undefined;
+    if (target === "gone" || target === "unknown") return this.jumpFailed(target, () => void this.openFromNotification(id));
+    // Its lists are still being read and would replace what is opened now: open it once they are in (see attach).
+    if (target === this.serverId && !this.links[target]?.loaded) {
+      write(this.activeKey, id);
+      this.openServer(target, true, { session: id });
+    } else await this.openAnyOn(target, id);
+  }
+
+  /** The saved server that has session `id`; "gone" when all of them answered no, "unknown" when one could not be asked. */
+  private async locateSession(id: string): Promise<string> {
+    const links = Object.values(this.links);
+    const known = links.find((l) => l.sessionById.has(id) || l.closedSessionById.has(id)) ?? (links.length === 1 ? links[0] : undefined);
+    if (known) return known.id;
+    return new Promise((resolve) => {
+      void Promise.all(links.map(async (l) => {
+        let result = await l.findSession(id);
+        // A phone just woken by the tap may not have its network yet.
+        if (result === "unknown" && !l.loaded && await l.waitForLoaded(10_000)) result = await l.findSession(id);
+        if (result === "found") resolve(l.id);
+        return result;
+      })).then((all) => resolve(all.includes("unknown") ? "unknown" : "gone"));
+    });
   }
 
   /** The user is looking at this window right now (so a sound or badge would only be noise). */
@@ -2070,7 +2204,7 @@ class AppStore {
         onSessionDeleted: (id) => { if (this.serverId) this.cleanupDeletedSession(this.serverId, id, true); },
         onGroupDeleted: (id) => { if (this.serverId) this.cleanupDeletedGroup(this.serverId, id, true); },
         cue: (kind) => this.prefs.cue(kind),
-        announce: (sid, kind) => this.feedback.announce(sid, kind, this.serverId ?? undefined),
+        announce: (sid, kind) => this.announce(link, sid, kind),
         dismissNotice: (sid, tones) => this.feedback.dismissSessionNotices(sid, this.serverId ?? undefined, tones),
         bumpSkills: () => { this.skillsTick++; },
         bumpMcp: () => { this.mcpTick++; },
@@ -2262,6 +2396,16 @@ class AppStore {
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
 
+  /** A cold switch can discard cached history, but not an unsent message or returned draft. */
+  private keepLocalInput(parked: Record<string, ChatState>): Record<string, ChatState> {
+    const kept: Record<string, ChatState> = {};
+    for (const [id, chat] of Object.entries(parked)) {
+      if (chat.hasLocalInput || this.isSending(id)) kept[id] = chat;
+      else chat.dispose();
+    }
+    return kept;
+  }
+
   private dropParkedChats(id: string) {
     for (const chat of Object.values(this.parkedChats[id] ?? {})) chat.dispose();
     delete this.parkedChats[id];
@@ -2392,6 +2536,24 @@ class AppStore {
     });
   }
 
+  /** Sidebar project label for search; includes known closed-only folders in manual projects. */
+  projectNameOfFolder(serverId: string, path: string): string | undefined {
+    const link = this.links[serverId];
+    if (!link) return;
+    const overrides = this.sidebar.overrides(serverId);
+    const blocks = this.blocksByServer[serverId] ?? [];
+    const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
+    if (block?.kind === "project") {
+      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+        customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
+    }
+    const manual = overrides.projects?.find((p) => p.dirs.includes(path));
+    if (manual) return manual.name;
+    if (overrides.ungrouped?.includes(path)) return;
+    const root = link.repos[path]?.root;
+    if (root) return projectLabel({ root, dirs: [], repos: link.repos, home: link.workspace?.home, customName: this.sidebar.projectName(serverId, root) }).name;
+  }
+
   /** `serverId`: only that server's card (its header's fold-all button); omitted: every server (the shortcuts). */
   sidebarFoldSummary(serverId?: string) {
     return sidebarFoldSummary(this.sidebarFoldServers(serverId), this.sidebar);
@@ -2430,6 +2592,12 @@ class AppStore {
     for (const [id, blocks] of Object.entries(this.blocksByServer)) out[id] = flattenBlocks(blocks);
     return out;
   });
+
+  /** The inbox and the work-status palette share live membership, never cached marks from an offline server. */
+  workChats = $derived.by(() => Object.values(this.links).flatMap(link =>
+    link.online && !link.cached ? link.data.sessions.filter(s => !s.closed).map(session => ({ server: link.id, session })) : [],
+  ));
+  workSummary = $derived.by(() => activitySummary(this.workChats.map(({ server, session }) => activityOf(this.links[server]!.data, session.id, server))));
 
   /** Dedicated scheduled-task sessions per server, kept outside regular working-directory folders (null when none). */
   scheduledDirByServer: Record<string, DirBlock | null> = $derived.by(() => {
@@ -2520,16 +2688,17 @@ class AppStore {
 
   /**
    * Show a whole project in the strip: the tabs of all its folders together. Stays on the open tab when it is already in
-   * the project, else opens the tab last used in its first folder that has one.
+   * the project, else returns to its last visited conversation (first non-empty folder as fallback).
    */
   openProject(serverId: string, root: string) {
     const own = this.projectDirs(serverId, root);
-    const first = own?.find((d) => d.tabs.length);
-    if (!own || !first) return;
+    const landing = own && projectLanding(own, serverId, this.recentChats);
+    if (!own || !landing) return;
     if (this.graphOpen) this.graphOpen = false;
     this.tabProject = { serverId, root };
     if (serverId === this.serverId && this.activeTab && own.some((d) => d.path === this.activeTab!.dir.path)) return;
-    this.showDir(serverId, first.path);
+    if (landing.pane) this.openIn(serverId, { session: landing.pane });
+    else this.showDir(serverId, landing.dir.path);
   }
 
   /** Show a folder: the tab last used in it, else its first one. `serverId` other than the open one switches server. */
@@ -2620,7 +2789,7 @@ class AppStore {
     return true;
   }
 
-  /** Unpin a closed session so resuming it later starts unpinned, and drop its manual graph pin. */
+  /** Drop a closed session’s visible pin; local closes record it for restoration in closedHistory. */
   cleanupClosedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
     this.feedback.dismissSessionNotices(id, serverId);
@@ -2634,6 +2803,7 @@ class AppStore {
   /** Drop every persisted and in-memory trace of a permanently deleted session. */
   cleanupDeletedSession(serverId: string, id: string, remote = false): boolean {
     if (!serverId || !id) return false;
+    saveSessionNote(serverId, id, "");
     this.forgetNext(this.sendKey(serverId, id));
     this.feedback.dismissSessionNotices(id, serverId);
     this.sessionClosing.cancelTarget(serverId, id);
@@ -2705,6 +2875,9 @@ class AppStore {
     // Snapshot shared sidebar membership before the HTTP call so if SSE cleans it silently first, the requester still syncs once.
     const hadPin = this.sidebar.isTabPinned(sid, id);
     const hadShared = this.sidebar.hasSharedTab(sid, id);
+    const scheduled = this.scheduledDirByServer[sid];
+    const dirs = this.dirsByServer[sid] ?? [];
+    const placement = capturePlacement(scheduled ? [...dirs, scheduled] : dirs, id, (tabId) => this.sidebar.isTabPinned(sid, tabId));
     try {
       const closed = await api.closeSession(id);
       if (this.links[sid] !== link) return;
@@ -2713,7 +2886,8 @@ class AppStore {
       link.data.closedSessions = closed
         ? [closed, ...link.data.closedSessions.filter((x) => x.id !== id)]
         : link.data.closedSessions.filter((x) => x.id !== id);
-      if (closed) this.closedHistory.push({ server: sid, session: closed.id });
+      if (closed && placement?.group) placement.closedAt = closed.updatedAt;
+      if (closed) this.closedHistory.push({ server: sid, session: closed.id, placement, ...(hadPin ? { pinned: true } : {}) });
       else this.closedHistory.remove(sid, id);
       link.data.running[id] = false;
       delete link.data.compacting[id];
@@ -2797,8 +2971,17 @@ class AppStore {
     else if (this.activeId) await this.close(this.activeId);
   }
 
+  /** A delayed restore still belongs in the sidebar, but newer navigation wins focus. */
+  private pendingRestoreFocus?: symbol;
+  private restoreFocusGuard() {
+    const request = this.pendingRestoreFocus = Symbol();
+    const server = this.serverId, active = this.activeId, launch = this.chatLaunch;
+    return () => this.pendingRestoreFocus === request && this.serverId === server && this.activeId === active && this.chatLaunch === launch;
+  }
+
   /** Reopen the most recently closed session (LIFO, across servers), focusing it without replacing a split pane. */
   reopenLastClosed(): Promise<boolean> {
+    const current = this.restoreFocusGuard();
     const run = this.reopenQueue.then(() =>
       reopenLastClosedSession(this.closedHistory, {
         hasServer: (sid) => !!this.links[sid],
@@ -2816,18 +2999,8 @@ class AppStore {
         },
         onReopened: async (entry, { link, session }) => {
           if (this.links[entry.server] !== link) return;
-          link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== session.id);
-          const idx = link.data.sessions.findIndex((x) => x.id === session.id);
-          if (idx >= 0) link.data.sessions.splice(idx, 1);
-          link.data.sessions.unshift(session);
-          this.zoomId = null;
-          if (entry.server === this.serverId && this.net !== "idle") {
-            this.ui.closePeek();
-            await this.openSession(session.id, true);
-          } else {
-            this.openIn(entry.server, { session: session.id });
-          }
-          void link.refreshWorkspace();
+          await this.acceptRestored(link, session, entry);
+          if (this.links[entry.server] === link && current() && link.sessionById.has(session.id)) this.focusRestored(link, session.id);
         },
         onError: (entry, err) => {
           const link = this.links[entry.server];
@@ -2835,7 +3008,10 @@ class AppStore {
           this.fail(err, t("다시 열지 못했습니다"));
         },
         onEmpty: () => {
-          this.toast(t("다시 열 대화가 없습니다"), "info");
+          if (!current()) return;
+          const sid = this.serverId;
+          if (sid) this.openSessions(sid);
+          else this.toast(t("다시 열 대화가 없습니다"), "info");
         },
       }).catch((err) => {
         this.fail(err, t("다시 열지 못했습니다"));
@@ -2849,27 +3025,85 @@ class AppStore {
     return run;
   }
 
+  private restoreTabPlacement(serverId: string, tab: string, place: ClosedPlacement) {
+    const dir = isScheduledDir(place.folder) ? this.scheduledDirByServer[serverId] : this.dirsByServer[serverId]?.find((d) => d.path === place.folder);
+    if (!dir) return;
+    const pinned = this.sidebar.isTabPinned(serverId, tab);
+    const visible = dir.tabs.filter((x) => this.sidebar.isTabPinned(serverId, x.id) === pinned).map((x) => x.id);
+    const order = restoredOrder(visible, tab, place);
+    if (order) this.sidebar.placeTabs(serverId, order);
+  }
+
+  /** A create followed by a delete during the POST must not look like an unchanged missing group. */
+  private pendingPaneRestores = new Set<{ link: ServerLink; id: string; changed: boolean }>();
+
+  private async acceptRestored(link: ServerLink, session: Session, entry?: ClosedSessionEntry) {
+    this.closedHistory.remove(link.id, session.id);
+    link.data.closedSessions = link.data.closedSessions.filter((s) => s.id !== session.id);
+    const idx = link.data.sessions.findIndex((s) => s.id === session.id);
+    if (idx >= 0) link.data.sessions[idx] = session;
+    else link.data.sessions.unshift(session);
+    if (entry?.pinned && !this.sidebar.isTabPinned(link.id, session.id)) this.sidebar.toggleTabPinned(link.id, session.id);
+    const place = entry?.placement;
+    if (!place) return;
+    if (!place.group) return this.restoreTabPlacement(link.id, session.id, place);
+    if (place.closedAt === undefined) return;
+    const groupId = place.group;
+    const saving = () => this.layoutSaveBusy.has(`${link.id}\u0000${groupId}`);
+    if (saving()) return;
+    const before = link.data.groups.find((g) => g.id === groupId);
+    // The chat was already reopened. A conflict, restart or older server must leave it usable as a lone tab.
+    const pending = { link, id: groupId, changed: false };
+    this.pendingPaneRestores.add(pending);
+    const restored = await link.api.restoreGroupPane(groupId, session.id, place.closedAt)
+      .catch(() => null).finally(() => this.pendingPaneRestores.delete(pending));
+    if (!restored || this.links[link.id] !== link || saving() || !link.sessionById.has(session.id)) return;
+    const index = link.data.groups.findIndex((g) => g.id === groupId);
+    const current = link.data.groups[index];
+    // Never replay a stale HTTP response over a newer SSE update or a local drag.
+    if (!pending.changed && current === before) {
+      if (index >= 0) link.data.groups[index] = restored;
+      else link.data.groups.push(restored);
+    } else if (!current || current.updatedAt !== restored.updatedAt || !layoutHas(current.layout, session.id)) return;
+    if (!place.dissolved) return; // A surviving group retains any changes to its pin and order.
+    this.sidebar.pin(link.id, [], [], { [groupId]: place.folder });
+    if (place.groupPinned && !this.sidebar.isTabPinned(link.id, groupId)) this.sidebar.toggleTabPinned(link.id, groupId);
+    this.restoreTabPlacement(link.id, groupId, place);
+  }
+
+  private focusRestored(link: ServerLink, id: string) {
+    this.zoomId = null;
+    this.graphOpen = false;
+    this.ui.closePeek();
+    if (link.id === this.serverId && this.net !== "idle") void this.openSession(id, true);
+    else this.openIn(link.id, { session: id });
+    void link.refreshWorkspace();
+  }
+
+  /** Restore to the sidebar, optionally focusing the chat without replacing any split pane. */
+  async restoreClosed(serverId: string, id: string, focus = false): Promise<Session | undefined> {
+    const link = this.links[serverId];
+    if (!link) return;
+    const current = focus ? this.restoreFocusGuard() : undefined;
+    // Capture before PATCH: its SSE event can clear the undo entry before the response arrives.
+    const entry = this.closedHistory.get(serverId, id);
+    const session = await link.api.patchSession(id, { closed: false });
+    if (this.links[serverId] !== link) return;
+    await this.acceptRestored(link, session, entry);
+    if (this.links[serverId] !== link) return;
+    if (current?.() && link.sessionById.has(id)) this.focusRestored(link, id);
+    return session;
+  }
+
   /** Reopen a closed session and show it. */
-  async resume(id: string): Promise<boolean> {
-    if (!this.api) return false;
-    const sid = this.serverId;
-    // Resumed from inside a group: the session takes the focused pane's place instead of opening outside the group.
-    const from = this.activeId;
-    const g = from ? this.groupOf(from) : undefined;
+  async resume(id: string, serverId = this.serverId): Promise<boolean> {
+    if (!serverId) return false;
+    if (this.conversation) return this.showInMain(serverId, id);
     try {
-      const s = await this.api.patchSession(id, { closed: false });
-      if (sid) this.closedHistory.remove(sid, id);
-      const i = this.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) this.sessions.splice(i, 1);
-      this.sessions.unshift(s);
-      this.closedSessions = this.closedSessions.filter((x) => x.id !== id);
-      if (g && from && from !== id && !layoutHas(g.layout, id)) {
-        await this.saveLayout(g.id, replaceSession(g.layout, from, id));
-        void this.refreshGroups();
-      }
-      await this.openSession(id, true);
-      return true;
+      return !!await this.restoreClosed(serverId, id, true);
     } catch (e) {
+      const link = this.links[serverId];
+      if (link) this.probeIfNetwork(link, e);
       this.fail(e, t("다시 열지 못했습니다"));
       return false;
     }
@@ -2877,36 +3111,23 @@ class AppStore {
 
   /** Open a session whether it is active or closed (closed ones are resumed first). */
   async openAny(id: string) {
-    if (this.conversation) {
-      await this.showInMain(this.conversation.server, id);
-      return;
-    }
-    if (this.sessions.some((s) => s.id === id)) await this.openSession(id);
-    else await this.resume(id);
+    if (this.serverId) await this.openAnyOn(this.serverId, id);
   }
 
   /** Open an active or closed session on a specific server, resuming it first if closed. */
-  async openAnyOn(serverId: string, id: string) {
+  async openAnyOn(serverId: string, id: string, closed?: boolean) {
     if (this.conversation) {
       await this.showInMain(serverId, id);
       return;
     }
-    if (serverId === this.serverId) return this.openAny(id);
     const link = this.links[serverId];
     if (!link) return;
-    if (!link.sessionById.has(id) && link.closedSessionById.has(id)) {
-      try {
-        const s = await link.api.patchSession(id, { closed: false });
-        this.closedHistory.remove(serverId, id);
-        link.data.closedSessions = link.data.closedSessions.filter((x) => x.id !== id);
-        if (!link.data.sessions.some((x) => x.id === id)) link.data.sessions.unshift(s);
-      } catch (e) {
-        this.probeIfNetwork(link, e);
-        this.fail(e, t("다시 열지 못했습니다"));
-        return;
-      }
+    if (!link.sessionById.has(id) && (link.closedSessionById.has(id) || (closed ?? serverId === this.serverId))) {
+      await this.resume(id, serverId);
+      return;
     }
-    this.openIn(serverId, { session: id });
+    if (serverId === this.serverId) await this.openSession(id);
+    else this.openIn(serverId, { session: id });
   }
 
   async listClosed(): Promise<Session[]> {
@@ -2922,6 +3143,9 @@ class AppStore {
 
   newChat() {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
+    this.pendingRestoreFocus = undefined;
+    this.pendingJump = undefined;
+    this.noticeJump = undefined;
     this.chatLaunch = undefined;
     this.graphOpen = false;
     this.ui.closePeek();
@@ -3052,6 +3276,8 @@ class AppStore {
 
   /** `/new` and the shortcut use the same launch default, but keep the focused session's effective cwd. */
   async newChatInPane(): Promise<void> {
+    this.pendingJump = undefined;
+    this.noticeJump = undefined;
     this.pendingChat = null;
     const from = this.session(this.focusedSessionId);
     return this.startChat(undefined, { cwd: from ? workDir(from) : undefined });
@@ -3169,13 +3395,22 @@ class AppStore {
       return;
     }
     const completed = this.unread[id] && activityOf(this, id) === "done";
-    if (reveal || this.activeId !== id) this.chatLaunch = undefined;
+    if (reveal) this.noticeJump = undefined;
+    if (reveal || this.activeId !== id) {
+      this.pendingJump = undefined;
+      this.chatLaunch = undefined;
+      this.pendingRestoreFocus = undefined;
+    }
     this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
+    if (reveal) this.recordChatVisit(id);
     if (!force && this.activeId === id && (this.chats[id] || isTerminalId(id))) {
       // already open: only make sure its row can be seen (it may sit under a fold the user made since)
-      if (reveal) this.revealRow(id);
+      if (reveal) {
+        this.revealRow(id);
+        if (workspaceViewer.activeFile) workspaceViewer.deactivateFile(); // a file covers the chat that was asked for
+      }
       this.sidebar.open = false;
       return;
     }
@@ -3302,7 +3537,7 @@ class AppStore {
       .slice(0, KEEP_CHATS);
     const kept = new Set([...keep, ...spare]);
     for (const id of this.chatUsed.keys()) if (!kept.has(id)) this.chatUsed.delete(id);
-    const stale = Object.keys(this.chats).filter((id) => !kept.has(id));
+    const stale = Object.keys(this.chats).filter((id) => !kept.has(id) && !this.chats[id]?.hasLocalInput && !this.isSending(id));
     // A cached transcript coming back on screen shows at once; while the event stream stayed online it only needs a
     // lightweight catchUp() (status/context/usage) instead of reloading up to 5000 messages on every tab switch.
     for (const id of ids) {
@@ -3358,6 +3593,19 @@ class AppStore {
     this.feedback.toast(text, tone, sid, action, icon);
   }
 
+  /** What the new-chat screen is set to: its folder, model and options. */
+  newChatInput(): CreateSessionInput {
+    const d = this.draft;
+    return {
+      cwd: this.workdir === "." ? undefined : this.workdir,
+      provider: d.provider,
+      model: d.model,
+      thinkingLevel: normalizeThinking(d.thinkingLevel),
+      serviceTier: d.serviceTier,
+      ...(d.accountPinned ? { accountPinned: true } : {}),
+    };
+  }
+
   /** Report that no usable model is configured and offer a direct jump to model connections. */
   private toastNoModel() {
     this.toast(
@@ -3411,6 +3659,7 @@ class AppStore {
     onRecalled?: () => void,
     verbatim = false,
     onCreated?: (session: string) => void,
+    interactive = false,
   ): Promise<boolean> {
     const link = this.link;
     const api = link?.api;
@@ -3474,14 +3723,7 @@ class AppStore {
           return false;
         }
         this.preparingChat = undefined;
-        const s = await api.createSession({
-          cwd: this.workdir === "." ? undefined : this.workdir,
-          provider: d.provider,
-          model: d.model,
-          thinkingLevel: normalizeThinking(d.thinkingLevel),
-          serviceTier: d.serviceTier,
-          ...(d.accountPinned ? { accountPinned: true } : {}),
-        });
+        const s = await api.createSession(this.newChatInput());
         if (tx.abort.signal.aborted) return false;
         // Switched servers while createSession was slow: do not attach the old server's session to the new server.
         if (this.api !== api || this.link !== link) return false;
@@ -3525,7 +3767,7 @@ class AppStore {
 
       // During a compaction the model context is being rewritten: wait in the queue and go out right after it.
       if (chat.compacting && !chat.running) {
-        chat.held.push({ text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
+        chat.held.push({ interactive, text, images, files, at: Date.now(), ...(reply ? { reply, replyBody } : {}) });
         chat.requestBottom();
         return true;
       }
@@ -3540,7 +3782,7 @@ class AppStore {
       chat.requestBottom();
       try {
         await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-          ...(clientRequestId ? { clientRequestId } : {}),
+          ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
@@ -3593,12 +3835,14 @@ class AppStore {
    * (a failed send, a stop meanwhile) goes back to the input instead of being lost.
    */
   private async flushHeld(chat: ChatState): Promise<void> {
-    if (chat.compacting || !chat.held.length) return;
+    if (chat.compacting || !chat.held.length || this.chatOf(chat.id) !== chat) return;
     const list = chat.held.splice(0);
     for (const [i, h] of list.entries()) {
+      // Never forward a parked batch through a different server, even if it has the same session id.
+      if (this.chatOf(chat.id) !== chat) return void chat.restored.push(...list.slice(i));
       const ok = i === 0
-        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody)
-        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody);
+        ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
+        : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
       if (!ok) return void chat.restored.push(...list.slice(i));
     }
   }
@@ -3620,9 +3864,10 @@ class AppStore {
     replyBody?: string,
     onRecalled?: () => void,
     verbatim = false,
+    interactive = false,
   ): Promise<boolean> {
     if (!this.canSendFromWindow(to)) return false;
-    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+    if (this.nextConnection(to)) return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
     const chat = this.chatOf(to);
     const link = this.link;
     const api = link?.api;
@@ -3642,7 +3887,7 @@ class AppStore {
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
-        ...(clientRequestId ? { clientRequestId } : {}),
+        ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
         signal: tx.abort.signal,
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
@@ -3667,7 +3912,8 @@ class AppStore {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
-        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+        if (this.link !== link || this.chatOf(to) !== chat) return false;
+        return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
       this.fail(e, failMsg, chat.id);
@@ -3677,10 +3923,10 @@ class AppStore {
     }
   }
 
-  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
-  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false) =>
-    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim);
+  steer = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("steer", text, images, t("끼워 넣지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
+  queue = (text: string, images: ImageBlock[] = [], to = this.activeId, files: UploadFile[] = [], clientRequestId?: string, reply?: { text: string; who?: string } | null, replyBody?: string, onRecalled?: () => void, verbatim = false, interactive = false) =>
+    this.during("follow_up", text, images, t("대기열에 추가하지 못했습니다"), to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, interactive);
 
   /** Open a file preview (null = closed) */
   filePreview = $state<{ sessionId: string; file: FileRef } | null>(null);
@@ -3743,9 +3989,9 @@ class AppStore {
       if (own) {
         // Cancelled in time, and sent from here: back to the input with its pictures and files, to edit or re-send.
         chat.restored.push({ ...own, byHand: true });
-      } else if (chat.id === this.activeId) {
-        // A message from elsewhere (a peer, another device): only its text is known (without the server's hint blocks).
-        this.prefill = queuedShown(item.text);
+      } else {
+        // A peer's message has no local attachments. Return it only to the original composer, even after a switch.
+        chat.restored.push({ text: queuedShown(item.text), images: [], files: [], byHand: true });
       }
       return true;
     } catch (e) {
@@ -3845,21 +4091,23 @@ class AppStore {
     return this.send(t("이어서 작성해 주세요. 앞부분은 다시 쓰지 말고 끊긴 곳부터 바로 시작해 주세요."), [], id);
   }
 
-  async answerQuestion(toolCallId: string, answer: string | null | (string | null)[], id = this.activeId) {
+  async answerQuestion(toolCallId: string, answer: string | null | (string | null)[], id = this.activeId, requestedAt?: number) {
     const link = this.link;
     const chat = this.chatOf(id);
-    if (!link || !chat) return;
+    if (!link || !chat) return false;
     try {
-      await link.api.answer(chat.id, toolCallId, answer);
+      await link.api.answer(chat.id, toolCallId, answer, requestedAt);
+      return true;
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("답변을 보내지 못했습니다"), this.serverId === link.id ? chat.id : null);
       void chat.load();
+      return false;
     }
   }
 
   /**
-   * Move a conversation to another working tree of its repository (`dir`; its own folder brings it home): its agent
+   * Move a conversation to another folder (`dir`; its own folder brings it home): its agent
    * works there from its next message, and the sidebar lists it there. The toast offers to move it back.
    */
   async moveWorkdir(id: string, dir: string, undo = true, serverId?: string | null): Promise<boolean> {
@@ -3900,6 +4148,16 @@ class AppStore {
   /** Record that a server does not support `Session.scheduled` so UI entry points stay hidden for it. */
   markScheduledUnsupported(serverId: string) {
     this.scheduledUnsupported = { ...this.scheduledUnsupported, [serverId]: true };
+  }
+
+  /** List a chat just made for a scheduled task before the server's event does, and notice a server too old to mark it as one. */
+  addScheduledChat(serverId: string, chat: Session) {
+    if (typeof chat.scheduled !== "boolean") {
+      this.markScheduledUnsupported(serverId);
+      this.toast(t("서버를 업데이트하면 예약 전용 대화를 사용할 수 있습니다"), "info");
+    }
+    const data = this.links[serverId]?.data;
+    if (data && !data.sessions.some((x) => x.id === chat.id)) data.sessions.unshift(chat);
   }
 
   /**
@@ -4082,6 +4340,9 @@ class AppStore {
     return saved ? preset : null;
   }
 
+  /** Servers whose groups on screen may hold a layout that was never saved: read again on the next reconnect. */
+  private staleGroups = new Set<string>();
+
   async refreshGroups(serverId?: string | null): Promise<void> {
     const link = this.linkOf(serverId);
     if (!link) return;
@@ -4089,8 +4350,9 @@ class AppStore {
     try {
       const groups = await link.api.groups();
       if (this.links[sid] === link) link.data.groups = groups;
+      this.staleGroups.delete(sid);
     } catch {
-      /* the next sync retries */
+      this.staleGroups.add(sid); // the next reconnect retries
     }
   }
 
@@ -4099,7 +4361,8 @@ class AppStore {
    * otherwise the two sessions become a new group on the spot. A session is in one group only, so dropping moves it.
    */
   async dropSession(id: string, target: string, zone: Zone, focus = true): Promise<void> {
-    if (!this.api || id === target) return;
+    const link = this.link;
+    if (!link || id === target) return;
     if (this.session(id)?.scheduled || this.session(target)?.scheduled) return;
     const g = this.groupOf(target);
     if (g) {
@@ -4109,8 +4372,8 @@ class AppStore {
     } else {
       await this.createGroup(pair(target, id, zone));
     }
-    void this.refreshGroups(); // the session may have left another group, which can have dissolved
-    if (focus) void this.openSession(id);
+    void this.refreshGroups(link.id); // the session may have left another group, which can have dissolved
+    if (focus && this.link === link) void this.openSession(id);
   }
 
   /**
@@ -4118,7 +4381,7 @@ class AppStore {
    * id, or null when it could not be made. `focus: false` leaves the focus where it is (for programmatic callers).
    */
   async splitPane(target: string, zone: Zone, focus = true): Promise<string | null> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     const from = this.session(target) ?? this.terminal(target);
     if (!api || !from) return null;
     if ("scheduled" in from && from.scheduled) {
@@ -4141,7 +4404,7 @@ class AppStore {
         thinkingLevel: base?.thinkingLevel ?? normalizeThinking(d.thinkingLevel),
         serviceTier: base ? base.serviceTier : d.serviceTier,
       });
-      if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+      if (!this.addMade(link, made)) return null;
       await this.dropSession(made.id, target, zone, focus);
       return made.id;
     } catch (e) {
@@ -4156,7 +4419,7 @@ class AppStore {
    * chat, with the same model settings; it takes focus.
    */
   async splitActive(zone: Zone): Promise<void> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     if (!api) return;
     const term = this.terminal(this.activeId);
     if (term) return this.splitWithNewChat(term.id, term.cwd, zone);
@@ -4177,7 +4440,7 @@ class AppStore {
       } catch (e) {
         return this.fail(e, t("새 대화를 만들지 못했습니다"));
       }
-      if (!this.sessions.some((x) => x.id === from!.id)) this.sessions.unshift(from);
+      if (!this.addMade(link, from)) return;
     }
     const g = this.groupOf(from.id);
     if (!this.guardGroupLimit(g)) return;
@@ -4193,7 +4456,7 @@ class AppStore {
     } catch (e) {
       return this.fail(e, t("새 대화를 만들지 못했습니다"));
     }
-    if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+    if (!this.addMade(link, made)) return;
     await this.dropSession(made.id, from.id, zone);
   }
 
@@ -4202,7 +4465,8 @@ class AppStore {
    * Groups are made this way, one drag at a time, rather than created empty and filled.
    */
   async groupWith(id: string, other: string): Promise<void> {
-    if (!this.api || id === other) return;
+    const link = this.link;
+    if (!link || id === other) return;
     if (this.session(id)?.scheduled || this.session(other)?.scheduled) return;
     const g = this.groupOf(other);
     if (g) {
@@ -4212,7 +4476,7 @@ class AppStore {
       const made = await this.createGroup(pair(other, id, "right"));
       if (!made) return;
     }
-    void this.openSession(id);
+    if (this.link === link) void this.openSession(id);
   }
 
   /* ---------- terminals ---------- */
@@ -4222,7 +4486,7 @@ class AppStore {
    * directory, else a path. `beside`: put it next to that pane (grouping them) instead of on its own.
    */
   async openTerminal(workdir?: string, beside?: { target: string; zone: Zone; focus?: boolean }): Promise<TerminalInfo | null> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     if (!api) return null;
     if (this.terminalSupport && !this.terminalSupport.enabled) {
       this.toast(t("이 서버는 터미널이 꺼져 있습니다 (PIPAYA_TERMINAL=0)"), "error");
@@ -4241,7 +4505,8 @@ class AppStore {
       else this.fail(e, t("터미널을 열지 못했습니다"));
       return null;
     }
-    if (!this.terminals.some((x) => x.id === made.id)) this.terminals.push(made);
+    if (link && !link.data.terminals.some((x) => x.id === made.id)) link.data.terminals.push(made);
+    if (this.link !== link) return made; // another server was opened meanwhile: leave its view alone
     if (beside) await this.dropSession(made.id, beside.target, beside.zone, beside.focus ?? true);
     else await this.openSession(made.id);
     return made;
@@ -4256,15 +4521,21 @@ class AppStore {
   }
 
   /** Split a terminal pane with a brand-new conversation working in the same folder. */
+  /** List a session just made on `link`. False when another server was opened meanwhile: its view must be left alone. */
+  private addMade(link: ServerLink | null | undefined, made: Session): boolean {
+    if (link && !link.data.sessions.some((x) => x.id === made.id)) link.data.sessions.unshift(made);
+    return !!link && this.link === link;
+  }
+
   private async splitWithNewChat(target: string, cwd: string, zone: Zone): Promise<void> {
-    const api = this.api;
+    const api = this.api, link = this.link;
     const d = this.draft;
     if (!api) return;
     if (!d.model) return void this.toastNoModel();
     if (!this.guardGroupLimit(this.groupOf(target))) return;
     try {
       const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier, ...(d.accountPinned ? { accountPinned: true } : {}) });
-      if (!this.sessions.some((x) => x.id === made.id)) this.sessions.unshift(made);
+      if (!this.addMade(link, made)) return;
       await this.dropSession(made.id, target, zone);
     } catch (e) {
       this.fail(e, t("새 대화를 만들지 못했습니다"));
@@ -4419,7 +4690,7 @@ class AppStore {
   }
 
   /** Branch `id` into a new chat holding the history up to and including `atSeq`. */
-  async fork(id: string, atSeq?: number): Promise<boolean> {
+  async fork(id: string, atSeq?: number, onOpened?: () => void): Promise<boolean> {
     const link = this.link;
     if (!link) return false;
     const sid = link.id;
@@ -4434,7 +4705,11 @@ class AppStore {
       if (g && !layoutHas(g.layout, s.id) && this.guardGroupLimit(g, s.id)) {
         await this.dropSession(s.id, id, "right");
       }
-      if (this.serverId === sid) await this.openSession(s.id, true);
+      if (this.serverId === sid) {
+        const opening = this.openSession(s.id, true);
+        onOpened?.();
+        await opening;
+      }
       this.toast(t("새 대화로 분기했습니다"), "ok", s.id, {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, id),
@@ -4450,8 +4725,13 @@ class AppStore {
   /** Branch from just before the user message at `seq` and put its text back in the input to rewrite. */
   async branchEdit(id: string, seq: number, text: string) {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
-    const ok = seq > 0 ? await this.fork(id, seq - 1) : (this.newChat(), true);
-    if (ok) this.prefill = text;
+    // Handed over as the branch opens: after a later await the user may be in another chat or on another server.
+    const fill = () => { this.prefill = text; };
+    if (seq > 0) await this.fork(id, seq - 1, fill);
+    else {
+      this.newChat();
+      fill();
+    }
   }
 
   /** Open the file-checkpoint rewind dialog for user turn `turnSeq`. */
@@ -4560,9 +4840,11 @@ class AppStore {
     const link = this.link;
     const cur = this.session(id);
     if (!cur || !link) {
+      // A missing or disconnected session is not a new-chat draft.
+      if (id !== null) return false;
       this.updateDraft(patch);
       // an agent CLI runs in its own terminal: picking one for a new chat opens it right away (there is no composer)
-      if (!id && this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
+      if (this.api && (patch.provider !== undefined || patch.model !== undefined) && isAcpProvider(this.draft.provider) && this.draft.model) await this.startChat({ ...this.draft });
       return true;
     }
     // A conversation with messages is bound to its agent: another family continues automatically on the next message.
@@ -4589,6 +4871,7 @@ class AppStore {
         };
       return true;
     } catch (e) {
+      if (this.link !== link || !this.session(id)) return false;
       if (to && isAgentLocked(e)) {
         this.queueNextConnection(cur.id, normalizedPatch);
         return true;
@@ -4701,8 +4984,8 @@ class AppStore {
 export const app = new AppStore();
 // Mirror desktop client state once shortly after boot so a sibling canary can pick it up immediately.
 if (typeof setTimeout === "function") setTimeout(() => app.scheduleClientStateMirror(), 2000);
-setGoalActivity((id) => {
-  const g = app.goals.bySessionId(id, app.serverId);
+setGoalActivity((id, server) => {
+  const g = server ? app.goals.of(server, id) : app.goals.bySessionId(id, app.serverId);
   return g ? goalActivity(g.status) : null;
 });
 

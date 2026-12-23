@@ -58,6 +58,7 @@ export function toLocalInput(ms: number): string {
 export function cadence(s: Pick<Schedule, "kind" | "everyMs">): string {
 	if (s.kind === "once" || s.everyMs === null) return t("한 번");
 	const e = splitEvery(s.everyMs);
+	if (e.unit === "minute" && e.amount > 60) return t("{h}시간 {m}분마다", { h: Math.floor(e.amount / 60), m: e.amount % 60 });
 	return e.unit === "day" ? t("{n}일마다", { n: e.amount }) : e.unit === "hour" ? t("{n}시간마다", { n: e.amount }) : t("{n}분마다", { n: e.amount });
 }
 
@@ -70,7 +71,7 @@ export function resultOf(s: Pick<Schedule, "lastStatus" | "enabled" | "failCount
 	switch (status) {
 		case "ok": return { label: t("보냄"), tone: "ok" };
 		case "skipped_busy": return { label: t("실행 중이라 건너뜀"), tone: "warn" };
-		case "skipped_closed": return { label: t("닫힌 대화라 건너뜀"), tone: "warn" };
+		case "skipped_closed": return { label: t("닫은 대화라 건너뜀"), tone: "warn" };
 		case "skipped_expired": return { label: t("시간이 지나 건너뜀"), tone: "warn" };
 		case "error": return { label: s.enabled ? t("실패 {n}회", { n: s.failCount }) : t("실패로 꺼짐"), tone: "danger" };
 	}

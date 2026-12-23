@@ -170,8 +170,11 @@ export function loadDraft(key: string): SavedDraft | null {
 	return Object.hasOwn(all(), key) ? all()[key]! : null;
 }
 
-/** Save (or, when there is nothing worth keeping, forget) the draft of `key`. Writes only when something changed. */
-export function saveDraft(key: string, text: string, reply: SavedDraft["reply"], attachments = ""): boolean {
+/**
+ * Save (or, when there is nothing worth keeping, forget) the draft of `key`. Writes only when something changed.
+ * `revision`: the draft moved here from another key and keeps its name, which a retried send is recognized by.
+ */
+export function saveDraft(key: string, text: string, reply: SavedDraft["reply"], attachments = "", revision?: string): boolean {
 	if (text.length > MAX_CHARS) return false;
 	const map = readMap();
 	if (!map) return false;
@@ -183,7 +186,7 @@ export function saveDraft(key: string, text: string, reply: SavedDraft["reply"],
 	} else {
 		const sameFiles = (prev?.attachments ?? "") === attachments;
 		if (prev && prev.text === text && prev.reply?.text === reply?.text && prev.reply?.who === reply?.who && sameFiles) return true;
-		map[key] = { text, reply, at: Date.now(), revision: uid(), ...(attachments && { attachments }),
+		map[key] = { text, reply, at: Date.now(), revision: revision ?? uid(), ...(attachments && { attachments }),
 			...(sameFiles && prev?.legacyFiles !== undefined && { legacyFiles: prev.legacyFiles }) };
 	}
 	return commit(map, key);

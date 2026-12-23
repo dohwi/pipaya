@@ -19,13 +19,54 @@ function context(): AudioContext | null {
 	return ctx;
 }
 
-/** Call once; unlocks audio on the first tap/key so later cues (from background events) can play. */
-export function armSound() {
+/** Starts the output if it is not running. iOS reports `interrupted` (not `suspended`) after a call or another app took the audio. */
+async function wake(): Promise<void> {
+	const c = context();
+	if (!c || c.state === "running" || c.state === "closed") return;
+	await c.resume().catch(() => {});
+}
+
+const isTouch = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
+
+/**
+ * How long to leave the output alone after the microphone opens or closes, in ms. A phone may switch between its media
+ * and call audio routes then, and a cue played into the switch can crackle. Desktops need no wait.
+ */
+export const routeSettleMs = () => (isTouch() ? 150 : 0);
+
+/**
+ * Call once; unlocks audio on the first tap/key so later cues (from background events) can play. With the sound setting
+ * off no output is opened at all. On a phone the output is replaced when the app comes back to the front: the OS may
+ * have stalled the old one, and waking it on the tap that opens the microphone can crackle. It is replaced on return,
+ * not closed on leaving, so cues can still play in the background.
+ */
+export function armSound(enabled: () => boolean) {
 	const unlock = () => {
-		const c = context();
-		if (c?.state === "suspended") void c.resume().catch(() => {});
+		if (enabled()) void wake();
 	};
 	for (const ev of ["pointerdown", "keydown", "touchend"]) window.addEventListener(ev, unlock, { passive: true });
+	let left = false;
+	document.addEventListener("visibilitychange", () => {
+		if (document.visibilityState === "hidden") {
+			left = true;
+			return;
+		}
+		if (!left) return;
+		left = false;
+		if (!ctx || !isTouch()) return;
+		const old = ctx;
+		ctx = null;
+		master = null;
+		void old.close().catch(() => {});
+		unlock();
+	});
+}
+
+/** Plays the cue for the user's own click even when the output was not open yet; dropped if it cannot start promptly. */
+export async function preview(cue: Cue, volume = 1) {
+	const asked = performance.now();
+	await wake();
+	if (performance.now() - asked < 500) play(cue, volume);
 }
 
 // [frequency Hz, start s, duration s, peak gain]

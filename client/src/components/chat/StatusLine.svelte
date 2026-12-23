@@ -9,6 +9,7 @@
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
 	import { visibleFooter } from "../../lib/footer-prefs";
+	import { measuredSpeed } from "../../lib/output-speed";
 	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
 
 	const pane = getPane();
@@ -219,7 +220,21 @@
 	const sessionCost = $derived(totals.cost ?? 0);
 	const costLabel = $derived(formatCost(sessionCost));
 
-	const tps = $derived(last?.durationMs && last.usage && last.usage.output > 0 ? last.usage.output / (last.durationMs / 1000) : null);
+	// While a reply is written: an estimate. Then the measured speed of the latest reply long enough to tell. Agent CLIs
+	// report no token counts, so there is nothing to check an estimate against and none is shown.
+	const live = $derived(chat?.running && !chat.acp ? chat.liveSpeed : null);
+	const measured = $derived.by(() => {
+		for (let i = calls.length - 1; i >= 0; i--) {
+			const n = measuredSpeed(calls[i]!);
+			if (n !== null) return n;
+		}
+		return null;
+	});
+	// Replies stored by an older server only have their total time, wait included.
+	const overall = $derived(last?.durationMs && last.outputMs === undefined && last.usage?.output ? last.usage.output / (last.durationMs / 1000) : null);
+	const tps = $derived(live ?? measured ?? overall);
+	const lastPrompt = $derived(last?.usage ? last.usage.input + (last.usage.cacheRead ?? 0) + (last.usage.cacheWrite ?? 0) : 0);
+	const lastHit = $derived(lastPrompt > 0 ? ((last!.usage!.cacheRead ?? 0) / lastPrompt) * 100 : null);
 
 	// Elapsed time of the current run, ticking once a second while the agent works.
 	let now = $state(Date.now());
@@ -236,12 +251,12 @@
 	const visible = $derived(visibleFooter(footer));
 	// Whether any folded count item exists at all (otherwise the "more" button would open nothing).
 	const hasMore = $derived(
-		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
+		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 && !mcpHere.failed)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
 	);
 
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
-	const hitLevel = $derived(cacheLevel(hit, calls.length));
+	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
 	const tpsLevel = $derived(speedLevel(tps));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
@@ -262,7 +277,7 @@
 	const hitTip = $derived(
 		hit === null
 			? t("캐시 적중률 · 응답 후 표시됩니다")
-			: [t("캐시 적중률 {n}%", { n: pct(hit) }), t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) })].join("\n"),
+			: [t("캐시 적중률 {n}%", { n: pct(hit) }), t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) }), lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) })].filter(Boolean).join("\n"),
 	);
 	const costTip = $derived(
 		costLabel
@@ -277,7 +292,15 @@
 				].join("\n")
 			: "",
 	);
-	const tpsTip = $derived(tps === null ? t("출력 속도 · 응답 후 표시됩니다") : t("출력 속도 {n} 토큰/초 (마지막 응답)", { n: tps.toFixed(1) }));
+	const tpsTip = $derived(
+		tps === null
+			? t("출력 속도 · 응답 후 표시됩니다")
+			: live !== null
+				? t("출력 속도 약 {n} 토큰/초 (작성 중 추정, 생각 포함)", { n: tps.toFixed(1) })
+				: measured !== null
+					? t("출력 속도 {n} 토큰/초 (최근 응답, 첫 토큰 대기 제외)", { n: tps.toFixed(1) })
+					: t("출력 속도 {n} 토큰/초 (마지막 응답, 대기 시간 포함)", { n: tps.toFixed(1) }),
+	);
 	const speed = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
 </script>
 
@@ -301,7 +324,7 @@
 			{/if}
 		{:else if id === "mcp"}
 			{#if mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)}
-				<StatusItem more icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
+				<StatusItem more={!mcpHere.failed} icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
 			{/if}
 		{:else if id === "roles"}
 			{#if rolesHere && rolesCount > 0}
@@ -317,7 +340,7 @@
 			{/if}
 		{:else if id === "context"}
 			<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
-			<StatusItem level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
+			<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
 				{#snippet mark()}
 					<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
 						<circle cx="9" cy="9" r="7" class="track" />
@@ -331,9 +354,9 @@
 				<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 			{/if}
 		{:else if id === "cache"}
-			<StatusItem icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
-			<StatusItem icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
 		{/if}
 	{/each}
 	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
@@ -341,7 +364,7 @@
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
-		<SessionContext sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
+		<SessionContext statistics={[hitTip, tpsTip]} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
 	{/key}
 {/if}
 
@@ -404,6 +427,8 @@
 	}
 	/* One row that scrolls sideways instead of wrapping: wrapping makes the composer jump when an item appears (`safe` keeps the first item reachable). */
 	.statusline[data-layout="scroll"] {
+		padding-bottom: 4px; /* room for an item's focus ring inside the clip, taken back by the margin */
+		margin-bottom: -4px;
 		flex-wrap: nowrap;
 		justify-content: safe center;
 		overflow-x: auto;
@@ -421,6 +446,8 @@
 	}
 	/* narrow pane: tighter spacing, and one row only. Wrapping made the composer jump when a status was added; what does not
 	   fit scrolls sideways instead (`safe` keeps the first item reachable when the row overflows). */
+	.statusline[data-layout="auto"][data-expanded="false"] :global(.more) { display: none; }
+	.statusline[data-layout="auto"] .morebtn { display: inline-flex; align-items: center; justify-content: center; }
 	@container (max-width: 600px) {
 		.statusline :global(.more) {
 			display: none;
@@ -458,6 +485,8 @@
 			padding: 4px 16px 0;
 		}
 		.statusline[data-layout="auto"] {
+			padding-bottom: 4px; /* the focus ring's room, as in the scroll layout */
+			margin-bottom: -4px;
 			flex-wrap: nowrap;
 			justify-content: safe center;
 			overflow-x: auto;

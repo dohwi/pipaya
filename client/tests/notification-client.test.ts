@@ -235,6 +235,22 @@ describe("notification client", () => {
     c.stop();
   });
 
+  test("a click while switching servers keeps the notice's own server, and one before any server is known waits", async () => {
+    const c = new NotificationClient(); const open = fakeApi(), other = fakeApi();
+    const opened: { sid: string; api?: unknown }[] = [];
+    c.init(() => [], (sid, api) => void opened.push({ sid, api }));
+    (c as any).openSession("early"); expect(opened).toEqual([]);
+    c.track([open.api, other.api]); expect(opened).toEqual([]);
+    await Promise.resolve(); expect(opened.splice(0)).toEqual([{ sid: "early", api: undefined }]);
+    c.connect(open.api); await c.setEnabled(true);
+    await c.receive(c.id, payload("v1", { sessionId: "mine" }));
+    await c.receive(c.id, payload("v2", { sessionId: "theirs" }), other.api);
+    c.connect(null); shown[1]!.click!();
+    c.connect(other.api); shown[0]!.click!();
+    expect(opened).toEqual([{ sid: "theirs", api: other.api }, { sid: "mine", api: open.api }]);
+    c.stop();
+  });
+
   test("presence goes to every tracked server, and only the one in view is looked at", async () => {
     const c = new NotificationClient(); const open = fakeApi(), other = fakeApi();
     c.connect(open.api); c.track([open.api, other.api]); await c.setEnabled(true);

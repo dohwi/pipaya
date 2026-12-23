@@ -4,13 +4,22 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
-import { buildEditHunk, buildFullFileDiff, canUseWorkingTreeHighlight, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, splitHighlightedHtml } from "../src/lib/workspace-edits";
+import { workspaceDrop, buildEditHunk, buildFullFileDiff, canUseWorkingTreeHighlight, deriveLatestTurnEdits, formatCompactCount, formatLineSpec, restoreEol, splitHighlightedHtml } from "../src/lib/workspace-edits";
 import type { ChatState } from "../src/lib/chat.svelte";
 import type { WorkspaceViewerStore as WorkspaceViewerStoreType } from "../src/lib/workspace-viewer.svelte";
 
 function fakeChat(items: ChatState["items"], tools: ChatState["tools"] = {}): ChatState {
 	return { items, tools } as unknown as ChatState;
 }
+
+describe("restoreEol", () => {
+	it("keeps CRLF, untouched mixed breaks and LF files as they were", () => {
+		expect(restoreEol("a\r\nb\r\n", "a\nB\nnew\n")).toBe("a\r\nB\r\nnew\r\n");
+		expect(restoreEol("a\nb\r\nc\r\nd\n", "a\nb\nX\nd\n")).toBe("a\nb\r\nX\r\nd\n");
+		expect(restoreEol("a\r\nb\r\nc", "c")).toBe("c");
+		expect(restoreEol("a\nb", "a\nx\nb")).toBe("a\nx\nb");
+	});
+});
 
 describe("workspace-viewer recent edits", () => {
 	it("returns no changes for an empty session", () => {
@@ -252,6 +261,32 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		if (tmpDir) await rm(tmpDir, { recursive: true, force: true });
 	});
 
+	it("keeps tab order and focus after renames and closes the deleted tab", () => {
+		const store = new WorkspaceViewerStore();
+		store.openFiles = ["a", "b", "c"];
+		store.activeFile = "b";
+		store.renameTab("a", "first");
+		expect(store.activeFile).toBe("b");
+		store.renameTab("b", "second");
+		expect(store.activeFile).toBe("second");
+		expect(store.selectedPath).toBe("second");
+		expect(store.openFiles).toEqual(["first", "second", "c"]);
+		store.closeFile("second");
+		expect(store.activeFile).toBe("c");
+		expect(store.openFiles).toEqual(["first", "c"]);
+	});
+
+	it("moves nested tabs and expanded folders without touching siblings with a shared prefix", () => {
+		const store = new WorkspaceViewerStore();
+		store.openFiles = ["src/a.ts", "src/lib/b.ts", "src-old/c.ts"];
+		store.activeFile = "src/lib/b.ts";
+		store.expandedDirs = { src: true, "src/lib": true, "src-old": true };
+		store.renameTab("src", "app");
+		expect(store.activeFile).toBe("app/lib/b.ts");
+		expect(store.openFiles).toEqual(["app/a.ts", "app/lib/b.ts", "src-old/c.ts"]);
+		expect(store.expandedDirs).toEqual({ app: true, "app/lib": true, "src-old": true });
+	});
+
 	it("hydrates initialRepo hint on bind, updates detached HEAD, notifies onMeta, and clears stale state on dir switch or initial error", async () => {
 		const store = new WorkspaceViewerStore();
 		const metas: { workDir: string; isRepo: boolean; branch: string | null }[] = [];
@@ -331,6 +366,96 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		older.resolve({ entries: [] });
 		await load;
 		expect(store.dirEntries.src?.[0]?.name).toBe("3.ts");
+	});
+
+	it("keeps chat active for a split, reuses its tab and clears the split on close or navigation", async () => {
+		const store = new WorkspaceViewerStore();
+		const api = { baseUrl: "http://split.test", workspaceFile: async () => ({ path: "a.ts", content: "" }) } as never;
+		store.bind(api, "s", "/repo");
+		await store.openFile("a.ts", undefined, "left");
+		expect(store.activeFile).toBeNull();
+		expect(store.selectedPath).toBe("a.ts");
+		expect(store.splitEdge).toBe("left");
+		const draft = { base: "", text: "work in progress" };
+		store.drafts.set(store.draftKey, draft);
+		store.bind(api, "peer", "/repo");
+		expect(store.splitEdge).toBe("left");
+		expect(store.drafts.get(store.draftKey)).toBe(draft);
+		await store.activateFile("a.ts");
+		expect(store.splitEdge).toBeNull();
+		expect(store.activeFile).toBe("a.ts");
+		await store.openFile("a.ts", undefined, "bottom");
+		expect(store.openFiles).toEqual(["a.ts"]);
+		store.closeFile("a.ts");
+		expect(store.splitEdge).toBeNull();
+		await store.openFile("a.ts", undefined, "right");
+		store.bind(api, "other", "/other");
+		expect(store.splitEdge).toBeNull();
+		await store.openFile("a.ts");
+		expect(store.drafts.has(store.draftKey)).toBe(false);
+		store.forgetServer("http://split.test");
+		expect(store.drafts.size).toBe(0);
+	});
+
+	it("a rename carries unsaved text along, and a re-opened folder is read again", async () => {
+		const store = new WorkspaceViewerStore();
+		let reads = 0;
+		const api = { baseUrl: "http://rename.test", workspaceFile: async (_: string, path: string) => ({ path, content: "" }),
+			workspaceTree: async () => ({ workDir: "/repo", isRepo: false, branch: null, entries: [{ name: `${++reads}`, path: `src/${reads}`, dir: false }] }) } as never;
+		store.bind(api, "s", "/repo");
+		await store.openFile("src/a.ts");
+		const draft = { base: "", text: "unsaved" };
+		store.drafts.set(store.draftKey, draft);
+		await store.openFile("b.ts");
+		expect(store.hasDraft("src")).toBe(true);
+		expect(store.hasDraft("sr")).toBe(false);
+		store.renameTab("src", "lib");
+		expect(store.hasDraft("src")).toBe(false);
+		await store.activateFile("lib/a.ts");
+		expect(store.drafts.get(store.draftKey)).toBe(draft);
+		await store.toggleDir("src");
+		const first = store.dirEntries.src?.[0]?.name;
+		await store.toggleDir("src");
+		await store.toggleDir("src");
+		expect(store.dirEntries.src?.[0]?.name).not.toBe(first);
+	});
+
+	it("a slow earlier pick does not clear the diff of the file picked after it", async () => {
+		const store = new WorkspaceViewerStore();
+		const slow = Promise.withResolvers<unknown>();
+		const api = { baseUrl: "http://pick.test",
+			workspaceFile: (_: string, path: string) => path === "a.ts" ? slow.promise : Promise.resolve({ path, content: "b" }),
+			workspaceDiff: async (_: string, path: string) => ({ path, hunks: [{}] }) } as never;
+		store.bind(api, "s", "/repo");
+		store.isRepo = true;
+		const a = store.selectFile("a.ts");
+		await store.selectFile("b.ts", "diff");
+		expect(store.diffData?.path).toBe("b.ts");
+		slow.resolve({ path: "a.ts", content: "a" });
+		await a;
+		expect(store.diffData?.path).toBe("b.ts");
+	});
+
+	it("distinguishes folder drops and ignores malformed workspace data", () => {
+		for (const raw of ["{", "null", "{}", '{"path":4}', '{"path":" "}']) expect(workspaceDrop(raw)).toBeNull();
+		expect(workspaceDrop('{"path":"src","dir":true}')).toEqual({ path: "src", dir: true });
+		expect(workspaceDrop('{"path":"a.ts"}')).toEqual({ path: "a.ts", dir: false });
+	});
+
+	it("keeps a docked file visible through tree renames and clears it after moving it to trash", async () => {
+		const store = new WorkspaceViewerStore();
+		const api = { baseUrl: "http://split.test", workspaceFile: async (_id: string, path: string) => ({ path, content: path }) } as never;
+		store.bind(api, "s", "/repo");
+		await store.openFile("src/a.ts", undefined, "right");
+		store.renameTab("src", "lib");
+		await Promise.resolve();
+		expect(store.activeFile).toBeNull();
+		expect(store.splitEdge).toBe("right");
+		expect(store.selectedPath).toBe("lib/a.ts");
+		expect(store.fileData?.path).toBe("lib/a.ts");
+		store.closeFile("lib/a.ts");
+		expect(store.splitEdge).toBeNull();
+		expect(store.selectedPath).toBeNull();
 	});
 
 	it("skips hidden listings on navigation and edit bursts, catches up once on open and keeps open files live", async () => {

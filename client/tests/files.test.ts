@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 
 // The server's extension -> type table, read as text: importing server/src would need the server's dependencies, which the client job does not install.
-const serverSource = readFileSync(new URL("../../server/src/routes/file-routes.ts", import.meta.url), "utf8");
+const serverSource = readFileSync(new URL("../../server/src/uploads.ts", import.meta.url), "utf8");
 const MIME: Record<string, string> = Object.fromEntries(
 	[...(/const MIME: Record<string, string> = \{([\s\S]*?)\n\};/.exec(serverSource)?.[1] ?? "").matchAll(/([a-z0-9]+): "([^"]+)"/g)].map((m) => [m[1]!, m[2]!]),
 );
@@ -54,7 +54,8 @@ describe("previews", () => {
 	});
 	test("every supported extension gets its kind, with the type the server really sends", () => {
 		const cases: Record<string, string[]> = {
-			image: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"],
+			asset: ["glb", "gltf", "obj", "stl", "blend", "ttf", "otf", "woff", "woff2"],
+			image: ["ico", "png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "svg"],
 			pdf: ["pdf"],
 			audio: ["mp3", "wav", "ogg", "oga", "m4a", "aac", "flac", "opus"],
 			video: ["mp4", "m4v", "webm", "ogv", "mov"],
@@ -130,6 +131,7 @@ describe("previews", () => {
 		expect(parseInlineCodeFilePath("client/src/lib/markdown.ts")).toEqual({ path: "client/src/lib/markdown.ts" });
 		expect(parseInlineCodeFilePath("client/src/lib/markdown.ts:42-50")).toEqual({ path: "client/src/lib/markdown.ts", line: 42, endLine: 50 });
 		expect(parseInlineCodeFilePath("./scripts/ui-lint.py#L10")).toEqual({ path: "scripts/ui-lint.py", line: 10 });
+		expect(parseInlineCodeFilePath("3d/gem.glb")).toEqual({ path: "3d/gem.glb" });
 		expect(parseInlineCodeFilePath(".github/workflows/ci.yml")).toEqual({ path: ".github/workflows/ci.yml" });
 		for (const bad of [
 			"",

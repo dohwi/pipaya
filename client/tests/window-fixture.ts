@@ -48,7 +48,14 @@ async function conversation() {
 	const ctx = app as any;
 	ctx.prefs.init = ctx.toast = ctx.warmChat = () => {};
 	ctx.showInMain = async (...args: unknown[]) => { routes.push(args); return false; };
-	const end = app.attachConversation("b", "s");
+	// The link outlives the component that made it: everything below runs after that component is gone.
+	const { owned } = await import("./owned.svelte");
+	const { value: end, leave } = owned(() => {
+		const stop = app.attachConversation("b", "s");
+		assert.equal(app.session("s"), undefined); // read once while alive, so a frozen lookup would keep this answer
+		return stop;
+	});
+	leave();
 	const link = ctx.link;
 	link.api = {
 		tailMessages: async (id: string) => {
@@ -77,6 +84,70 @@ async function conversation() {
 	await tick();
 	const emit = (sessionId: string | null, type: string) => link.hooks.event(link, { type, sessionId, data: {}, ts: 5, id: 2 });
 	assert.equal(app.chat?.ready, true);
+	// A closed chat must not redirect a queued selection into the new-chat draft.
+	const draft = { ...app.draft };
+	const gone = app.chooseChatModel({ thinkingLevel: "max" }, "other");
+	link.data.sessions = [source];
+	assert.equal(await gone, false);
+	assert.equal(await app.configure({ thinkingLevel: "max" }, "other"), false);
+	assert.deepEqual({ ...app.draft }, draft);
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
+	const switched = app.chooseChatModel({ thinkingLevel: "max" }, "s");
+	app.serverId = "a";
+	assert.equal(await switched, false);
+	assert.deepEqual({ ...app.draft }, draft);
+	app.serverId = "b";
+	// An existing chat never borrows the new-chat draft, even while its list entry is missing.
+	const savedDraft = app.draft;
+	app.draft = { ...savedDraft, provider: "p", model: "new-default", thinkingLevel: "high" };
+	assert.equal(app.effectiveOf("s").model, "m");
+	link.data.sessions = [];
+	assert.equal(app.effectiveOf("s").model, "m");
+	assert.equal(app.effectiveOf("s").thinkingLevel, "medium");
+	assert.equal(app.effectiveOf("unknown").model, "");
+	assert.equal(app.effectiveOf(null).model, "new-default");
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
+	app.draft = savedDraft;
+	// Extension settings may await a rename before sending the model patch.
+	const { paneAdapter } = await import("../src/lib/extensions/panes");
+	const adapter = paneAdapter({
+		link, shows: () => true, session: () => source, models: [],
+		async rename() { this.link = {}; },
+		async configure() { writes.push("wrong server"); return true; },
+	} as any);
+	await assert.rejects(adapter.configure("s", { title: "x", thinkingLevel: "max" }));
+	assert.deepEqual(writes, []);
+	// Queue both shortcuts behind a slow save, then give a different composer focus.
+	const { runAction } = await import("../src/lib/actions");
+	const patch = link.api.patchSession;
+	const calls: unknown[] = [];
+	let resume!: () => void;
+	const held = new Promise<void>(resolve => { resume = resolve; });
+	link.api.patchSession = async (id: string, change: object) => {
+		calls.push([id, change]);
+		await held;
+		return { ...app.session(id), ...change };
+	};
+	link.models = ["m", "n"].map(id => ({ id, provider: "p", reasoning: true, configured: true }));
+	ctx.serverPrefs.favModels = ["p\0m", "p\0n"];
+	const conversation = app.conversation;
+	app.conversation = null;
+	runAction("cycleThinking");
+	await tick();
+	assert.equal(calls.length, 1);
+	runAction("cycleThinking");
+	runAction("cycleModel");
+	app.activeId = "other";
+	resume();
+	await tick();
+	assert.deepEqual(calls, [["s", { thinkingLevel: "high" }], ["s", { thinkingLevel: "xhigh" }], ["s", { provider: "p", model: "n", thinkingLevel: "medium" }]]);
+	assert.equal(app.session("other")?.thinkingLevel, "medium");
+	app.activeId = "s";
+	app.conversation = conversation;
+	link.api.patchSession = patch;
+	link.models = [];
+	ctx.serverPrefs.favModels = [];
+	link.data.sessions = [source, { ...source, id: "other", name: "other" }];
 	// W1: neither a preview nor an open (even the same session id on another server) moves the command target.
 	app.openMention({ kind: "session", id: "other" }, { direct: false });
 	app.openMention({ kind: "session", server: "a", id: "s" }, { direct: true });
@@ -175,12 +246,93 @@ async function conversation() {
 	loadFailed = false;
 	await app.ensureChat("s", true);
 	assert.equal(app.chat?.loadError, "");
+	// A finished chat the lists do not hold is read first, so its notice names it; a deleted one gives no notice.
+	const read = link.api.getSession;
+	link.api.getSession = async (id: string) => {
+		if (id === "deleted") throw new ApiError(404, "not_found", "gone");
+		if (id === "offline") throw new Error("offline");
+		return { ...source, id, title: "Unlisted title", status: {}, usage: {} };
+	};
+	for (const id of ["unlisted", "deleted", "offline", "again"]) {
+		ctx.announce(link, id, "done");
+		if (id === "again") link.data.running.again = true; // a new run started while it was read
+	}
+	assert.equal(app.feedback.notices.length, 0);
+	await tick();
+	assert.deepEqual(app.feedback.notices.map(n => n.sid).sort(), ["offline", "unlisted"]);
+	assert.equal(app.sessionAny("unlisted", "b")?.title, "Unlisted title");
+	app.feedback.dismissServerNotices("a");
+	assert.equal(app.feedback.notices.length, 2);
+	app.feedback.dismissServerNotices("b");
+	assert.equal(app.feedback.notices.length, 0);
+	link.api.getSession = read;
 	// Clear from a live preview in the main window cannot clear the active chat underneath it either.
 	ctx.conversation = null;
 	app.chatPeek = { server: "b", session: "other" };
 	assert(parseSlash("/clear")?.cmd.disabledReason);
 	await app.clearChatInPane();
 	assert.equal(writes.length, 1);
+	app.chatPeek = null;
+	const linkB = link;
+	link.data.running = {};
+	ctx.links = { ...ctx.links, a: new ServerLink({ id: "a", baseUrl: "https://a.invalid", name: "a", token: "" }, link.hooks) };
+	// What was asked for on one server must not touch the view of the one opened before the answer came.
+	const away = async (work: () => Promise<unknown>) => {
+		app.serverId = "b";
+		app.activeId = "s";
+		const running = work();
+		app.serverId = "a";
+		app.activeId = null;
+		await running;
+		assert.equal(app.activeId, null);
+		assert.equal(app.prefill, null);
+		assert.equal(ctx.links.a.data.sessions.length, 0);
+		assert.equal(ctx.links.a.data.terminals.length, 0);
+		app.serverId = "b";
+		app.activeId = "s";
+	};
+	Object.assign(link.api, {
+		createSession: async () => { await tick(); return { ...source, id: "made" }; },
+		createTerminal: async () => { await tick(); return { id: "term", cwd: "/", title: "t" }; },
+		forkSession: async () => { await tick(); return { ...source, id: "branch" }; },
+		createGroup: async (g: object) => { await tick(); return { id: "g", name: "g", ...g }; },
+		groups: async () => linkB.data.groups,
+	});
+	await away(() => app.splitPane("s", "right"));
+	assert(link.sessionById.has("made"));
+	await away(() => app.openTerminal());
+	assert(link.data.terminals.some((x: { id: string }) => x.id === "term"));
+	await away(() => app.branchEdit("s", 3, "rewrite me"));
+	assert(link.sessionById.has("branch"));
+	await away(() => app.groupWith("s", "other"));
+	// The same branch without leaving hands the text to the new chat.
+	await app.branchEdit("s", 3, "rewrite me");
+	assert.equal(app.activeId, "branch");
+	assert.equal(app.prefill, "rewrite me");
+	app.prefill = null;
+	// A push does not name its server: the saved one that has the chat is opened.
+	const opened: unknown[] = [], openAny = app.openAny, openAnyOn = app.openAnyOn;
+	app.openAny = async (id: string) => { opened.push(id); };
+	app.openAnyOn = (async (server: string, id: string) => { opened.push([server, id]); }) as typeof app.openAnyOn;
+	app.serverId = "a";
+	await app.openFromNotification("other");
+	ctx.links.a.api = { getSession: async () => { throw new ApiError(404, "not_found", "no"); } };
+	await app.openFromNotification("far");
+	app.serverId = "b";
+	await app.openFromNotification("s");
+	assert.deepEqual(opened, [["b", "other"], ["b", "far"], ["b", "s"]]);
+	Object.assign(app, { openAny, openAnyOn });
+	// A cold reconnect drops idle transcripts that missed turns; one holding the user's input stays.
+	app.activeId = "s";
+	link.data.groups = [];
+	await app.ensureChat("s", true);
+	await app.ensureChat("other");
+	await app.ensureChat("made");
+	app.chatOf("made")!.held.push({ text: "waiting", images: [], files: [], at: 1 } as never);
+	void ctx.attach(link, false);
+	await tick();
+	assert.equal(app.chatOf("other"), null);
+	assert(app.chatOf("made") && app.chatOf("s"));
 	end();
 }
 

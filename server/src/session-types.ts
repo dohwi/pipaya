@@ -11,11 +11,16 @@ import type { SkillRef } from "./skills.ts";
 import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
+/** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
+export const FILE_LINK_GUIDE = "Link each file once, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; no second link. "
+	+ "Relative links open from the session's current working directory, so link only files that exist there when you finish. For a file elsewhere (e.g. another worktree) use its absolute path. "
+	+ "If it is only on another branch or its worktree is removed, link its web URL (e.g. GitHub) or give the path as plain text without a link.";
+
 /** Plain types, limits and the default prompt used by SessionManager (kept apart so the manager file is only logic). */
-export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant in a sandboxed working directory. Paths are relative to it. Use tools to inspect and edit files and run commands. Be concise and work in small, verifiable steps.
-Before editing in another git worktree, move this session there with the workdir tool. Move back when done. For one-off checks, use absolute paths or cd instead.
-During long tasks, give occasional one-line updates between tool calls: progress, rough counts and next step. Use plain language; do not narrate every call.
-Attachments are listed in the message and saved in the working directory. Save deliverables there too. Link each file once by relative path, e.g. [report.pdf](out/report.pdf) or ![chart](out/chart.png). Images render inline; do not add a second link.`;
+export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant. Paths are relative to the sandboxed working directory. Use tools to inspect/edit files and run commands. Be concise; work in small, verifiable steps.
+Before editing another git worktree, move this session there with the workdir tool and move back when done. For one-off checks, use absolute paths or cd.
+During long tasks, give occasional plain one-line updates between tool calls (progress, rough counts, next step). Do not narrate every call.
+Attachments listed in the message are saved in the working directory. Save deliverables there too. ${FILE_LINK_GUIDE}`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
 /**
@@ -65,6 +70,8 @@ export interface SessionStatus {
 	/** Partial assistant message for late-joining clients. */
 	streamingMessage: AgentMessage | null;
 	queued: boolean;
+	/** Persisted events up through this id are already reflected in queuedMessages. */
+	queueCursor: number;
 	/** Texts still waiting in the steer / follow-up queues, so a client that reloads can show them again. */
 	queuedMessages: { mode: "steer" | "follow_up"; text: string; deferred?: boolean }[];
 	lastError: string | null;
@@ -115,12 +122,16 @@ export interface Live {
 	nextSeq: number;
 	/** UTF-16 positions within the current assistant message, before transport batching. */
 	streamOffsets?: Map<number, number>;
+	/** When the current assistant message's output began, its answer or tool call began, and its last piece came (monotonic ms). */
+	streamTiming?: { first: number; visible?: number; last: number };
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
 	running: boolean;
 	runStartedAt: number;
 	/** Who the current run is for. */
 	origin: RunOrigin;
+	/** Only an interactive client prompt can initiate a session management confirmation. */
+	clientPrompt?: boolean;
 	/**
 	 * The run is the scheduler's prompt of an owner-made task and nothing has joined it yet: an agent CLI's tool approvals
 	 * are answered without a person (see `ownerScheduledKey`). Cleared when a run starts and when anything joins it.

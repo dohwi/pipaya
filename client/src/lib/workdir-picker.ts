@@ -1,13 +1,60 @@
 import { app } from "./store.svelte";
 import { msg, t } from "./i18n";
+import { sessionTitle } from "./session-title";
 import { tilde } from "./format";
 import { errorText } from "./api";
+import { dirSessions, workDir, type DirBlock } from "./nav";
+import { asWorkdir } from "./sidebar-model";
+import { workdirKey } from "./workdir-path";
+import type { PaletteSpec } from "./store-model";
 
-/**
- * Pick the working tree (the main checkout or a git worktree of the same repository) a conversation should work in.
- * The server lists them; the one it works in now is marked. Touch and keyboard reach this from the row's menu;
- * dragging the row onto a folder of the same project does the same (see Sidebar).
- */
+/** Opening an existing working tree is navigation, not a move of the current conversation. */
+export function worktreeOpener(serverId: string, dirs: readonly DirBlock[]) {
+	const link = app.links[serverId];
+	if (!link?.online) return;
+	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s)) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
+	if (!session) return;
+	const existing = (path: string) => app.dirsByServer[serverId]?.find(d => workdirKey(d.path) === workdirKey(path));
+	return () => {
+		const spec: PaletteSpec = {
+			title: t("워크트리 열기"), empty: msg("선택할 폴더가 없습니다"), loading: true, items: [],
+			onpick: async ({ id }) => {
+				if (app.links[serverId] !== link || !link.online) return;
+				const dir = existing(id);
+				if (dir?.tabs.length) return app.openDir(serverId, dir.path);
+				// An ordinary new chat may create its working folder. Do not recreate a vanished checkout.
+				const server = app.serverId, active = app.activeId;
+				try {
+					await link.api.listDirs(id);
+					if (app.links[serverId] !== link || !link.online || app.serverId !== server || app.activeId !== active || app.palette) return;
+					const opened = existing(id);
+					if (opened?.tabs.length) return app.openDir(serverId, opened.path);
+					app.openIn(serverId, { workdir: asWorkdir(id, link.workspace?.root) });
+				} catch (e) { app.toast(errorText(e), "error"); }
+			},
+		};
+		app.sidebar.open = false;
+		app.palette = spec;
+		void link.api.sessionWorkdirs(session.id).then(({ workdirs }) => {
+			if (app.palette !== spec || app.links[serverId] !== link) return;
+			const items = workdirs.map(w => {
+				const dir = existing(w.path);
+				return {
+					id: w.path, title: app.sidebar.dirName(serverId, dir?.path ?? w.path) ?? w.branch ?? w.path.split(/[\\/]/).pop() ?? w.path,
+					sub: tilde(w.path, link.workspace?.home), current: !!dir && app.serverId === serverId && app.tabDir?.path === dir.path,
+					tag: dir?.tabs.length ? undefined : t("새 대화"),
+				};
+			});
+			app.palette = { ...spec, loading: false, items };
+		}).catch(e => {
+			if (app.palette !== spec) return;
+			app.palette = null;
+			app.toast(`${t("작업 폴더 목록을 불러오지 못했습니다")}: ${errorText(e)}`, "error");
+		});
+	};
+}
+
+/** Worktree shortcuts plus a server-side folder browser for any other destination. */
 export async function chooseWorkdir(x: { id: string; title: string }, serverId?: string | null): Promise<void> {
 	const sid = serverId ?? app.serverId;
 	const link = sid ? app.links[sid] : null;
@@ -20,16 +67,25 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		return;
 	}
 	const home = link.workspace?.home;
+	const title = t("'{title}'의 작업 폴더", { title: sessionTitle(x.title) });
+	const move = (path: string) => void app.moveWorkdir(x.id, path, true, link.id);
+	const browse = () => {
+		app.customDirPicker = {
+			serverId: link.id, title, initialPath: list.find(w => w.current)?.path,
+			confirmLabel: t("작업 폴더 옮기기"), onpick: move,
+		};
+	};
+	if (list.length < 2) return browse();
 	app.palette = {
-		title: t("'{title}'의 작업 폴더", { title: x.title }),
-		empty: msg("옮길 수 있는 worktree가 없습니다. 같은 저장소의 다른 worktree로만 옮길 수 있습니다"),
-		items: list.map((w) => ({
+		title,
+		empty: msg("선택할 폴더가 없습니다"),
+		items: [...list.map((w) => ({
 			id: w.path,
 			title: w.branch ?? w.path.split(/[\\/]/).filter(Boolean).pop() ?? w.path,
 			sub: tilde(w.path, home),
 			tag: w.home ? t("원래 폴더") : undefined,
 			current: w.current,
-		})),
-		onpick: (it) => void app.moveWorkdir(x.id, it.id, true, link.id),
+		})), { id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") }],
+		onpick: (it) => it.id === "__browse__" ? browse() : move(it.id),
 	};
 }
