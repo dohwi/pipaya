@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { findChat, showInbox } from "../../lib/commands";
+	import { findChat, showWorkStatus } from "../../lib/commands";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPanels from "../extensions/ExtensionPanels.svelte";
 	import { onDestroy, tick, untrack } from "svelte";
@@ -814,6 +814,7 @@
 	const problems = $derived(app.problemCount);
 	/** Scheduled tasks of the open server: the button shows for any server that has the feature, even with none (so it can be found). */
 	const scheduled = $derived(app.schedules.all(app.serverId));
+	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · "));
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : t("다음 실행: {when}", { when: liveNext(scheduled.next) }));
@@ -843,7 +844,7 @@
 	</div>
 	{#if app.prefs.limitStrip !== "off" && viewport.phone}<LimitStrip place="sidebar" />{/if}
 	<div class="inbox">
-		<button class="navbtn wide" onclick={showInbox} title={app.workSummary.label || t("모든 서버의 열린 대화를 작업 상태별로 봅니다")}>
+		<button class="navbtn wide" onclick={showWorkStatus} title={workTip}>
 			<span class="sico"><Icon name="inbox" /></span> {t("작업 현황")}
 			<span class="salert">
 				{#each URGENCY as status}

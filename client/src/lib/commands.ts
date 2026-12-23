@@ -138,20 +138,11 @@ export function findChat() {
 	});
 }
 
-/** A live dashboard of active chats; the palette groups rows by their current state. */
+/** A live dashboard of open chats, the same from every entry point; the palette groups rows by state and hides idle ones at first. */
 export function showWorkStatus() {
-	openWorkList(false);
-}
-
-export function showInbox() {
 	app.sidebar.open = false;
-	openWorkList(true);
-}
-
-function openWorkList(activeOnly: boolean) {
 	app.palette = {
 		closeShortcut: "workStatus",
-		activeOnly,
 		get incomplete() { return app.servers.some(s => !app.links[s.id]?.online || app.links[s.id]?.cached); },
 		title: t("작업 현황"),
 		empty: msg("열린 대화가 없습니다"),
