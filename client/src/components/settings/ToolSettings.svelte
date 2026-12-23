@@ -155,7 +155,8 @@
 		defined: t("역할 파일로 정의된 역할만 씁니다. 다른 이름은 거절됩니다"),
 		any: t("파일 없는 이름도 허용합니다. 그 서브에이전트는 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다"),
 	};
-	const nums = (xs: number[]) => xs.map((n) => ({ value: n, label: String(n) }));
+	/** The choices, with the saved value among them even when an agent or the API set one in between. */
+	const nums = (xs: number[], saved: number) => [...new Set([...xs, saved])].sort((a, b) => a - b).map((n) => ({ value: n, label: String(n) }));
 
 	function saveDelegate(patch: Partial<DelegatePolicy>) {
 		const cur = shown?.tools?.delegate;
@@ -259,14 +260,19 @@
 		{/if}
 		{#if delegateError}<span class="hint danger">{delegateError}</span>{/if}
 		<SettingRow label={t("동시에 실행할 서브에이전트")} hint={t("한 대화에서 동시에 돌 수 있는 수")}>
-			<Select size="sm" width="96px" label={t("동시에 실행할 서브에이전트")} value={d.maxConcurrent} options={nums([1, 2, 3, 4, 6, 8])} onchange={(n) => saveDelegate({ maxConcurrent: n })} />
+			<Select size="sm" width="96px" label={t("동시에 실행할 서브에이전트")} value={d.maxConcurrent} options={nums([1, 2, 3, 4, 6, 8], d.maxConcurrent)} onchange={(n) => saveDelegate({ maxConcurrent: n })} />
 		</SettingRow>
 		<SettingRow label={t("실행당 위임 횟수")} hint={t("에이전트가 한 번 일하는 동안 부를 수 있는 횟수")}>
-			<Select size="sm" width="96px" label={t("실행당 위임 횟수")} value={d.maxCalls} options={nums([4, 8, 12, 20, 30, 50])} onchange={(n) => saveDelegate({ maxCalls: n })} />
+			<Select size="sm" width="96px" label={t("실행당 위임 횟수")} value={d.maxCalls} options={nums([12, 20, 30, 50, 100, 200], d.maxCalls)} onchange={(n) => saveDelegate({ maxCalls: n })} />
 		</SettingRow>
 		<SettingRow label={t("서브에이전트 최대 모델 호출")} hint={t("역할 파일이 더 크게 적어도 이 값을 넘지 않습니다")}>
-			<Select size="sm" width="96px" label={t("서브에이전트 최대 모델 호출")} value={d.maxTurns} options={nums([5, 10, 15, 20, 30, 50])} onchange={(n) => saveDelegate({ maxTurns: n })} />
+			<Select size="sm" width="96px" label={t("서브에이전트 최대 모델 호출")} value={d.maxTurns} options={nums([12, 20, 30, 50, 100, 200], d.maxTurns)} onchange={(n) => saveDelegate({ maxTurns: n })} />
 		</SettingRow>
+		{#if d.maxMinutes !== undefined}
+			<SettingRow label={t("서브에이전트 제한 시간")} hint={t("시간이 다 되면 멈추고 그때까지의 결과를 알립니다")}>
+				<Select size="sm" width="96px" label={t("서브에이전트 제한 시간")} value={d.maxMinutes} options={nums([5, 10, 15, 30, 60, 120, 240], d.maxMinutes).map((o) => ({ ...o, label: t("{n}분", { n: o.value }) }))} onchange={(n) => saveDelegate({ maxMinutes: n })} />
+			</SettingRow>
+		{/if}
 	</section>
 
 	<section class="set-group" data-focus="roles">

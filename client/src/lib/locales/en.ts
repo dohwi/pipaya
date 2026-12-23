@@ -1354,6 +1354,8 @@ export const en: Record<string, string> = {
 	"에이전트가 한 번 일하는 동안 부를 수 있는 횟수": "How often an agent may delegate while it works once",
 	"서브에이전트 최대 모델 호출": "Subagent model calls, at most",
 	"역할 파일이 더 크게 적어도 이 값을 넘지 않습니다": "A larger value in a role file is capped to this",
+	"서브에이전트 제한 시간": "Subagent time limit",
+	"시간이 다 되면 멈추고 그때까지의 결과를 알립니다": "When time runs out it stops and reports what it has",
 	"기본 작업": "Basic tasks",
 	"항상 켜짐": "Always on",
 	"협업": "Collaboration",

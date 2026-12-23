@@ -97,7 +97,7 @@
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 12, prompt: "" };
+		form = { original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 30, prompt: "" };
 	}
 	function edit(r: SubagentInfo) {
 		error = "";
@@ -111,7 +111,7 @@
 	const toggleTool = (name: string) => {
 		if (form) form.tools = form.tools.includes(name) ? form.tools.filter((x) => x !== name) : [...form.tools, name];
 	};
-	const turnOptions = (n: number) => [...new Set([3, 5, 8, 12, 16, 20, 30, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: String(v) }));
+	const turnOptions = (n: number) => [...new Set([5, 12, 20, 30, 50, 100, 200, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: String(v) }));
 
 	async function run(job: (a: Api) => Promise<SubagentList>): Promise<boolean> {
 		const a = api;
