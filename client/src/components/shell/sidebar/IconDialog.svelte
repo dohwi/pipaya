@@ -75,7 +75,7 @@
 				<Segmented label={t("아이콘")} value={kind} options={[{ id: "auto", label: t("자동") }, { id: "tile", label: t("글자·이모지") }, { id: "image", label: t("이미지") }]} onchange={(k) => (kind = k)} />
 			</div>
 			{#if kind === "auto"}
-				<p class="note">{t("저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다")}</p>
+				<p class="note">{t("폴더의 .agents/icon.png나 저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다")}</p>
 			{:else if kind === "tile"}
 				<FormField label={t("글자나 이모지 하나")} hint={t("비워 두면 이름의 첫 글자를 씁니다")}>
 					<input class="field" bind:value={text} maxlength={40} aria-invalid={badText} autocomplete="off" />

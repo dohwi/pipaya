@@ -1098,6 +1098,13 @@ export class Api {
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });
 	/** Icons chosen for sidebar projects and folders; a server from before them answers 404. */
 	sidebarIcons = () => this.req<{ icons: SidebarIconMap }>("GET", "/sidebar/icons");
+	/** The picture in a folder's `.agents/icon.png`; null without a usable one. A server from before it answers 404. */
+	async folderIconFile(dir: string): Promise<Blob | null> {
+		const res = await this.sendFetch(`/sidebar/icon-file?${new URLSearchParams({ dir })}`, { signal: this.signalFor(this.defaultTimeout(10_000)), headers: this.authHeaders(), cache: "no-store" });
+		if (res.status === 204) return null;
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		return res.blob();
+	}
 	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");

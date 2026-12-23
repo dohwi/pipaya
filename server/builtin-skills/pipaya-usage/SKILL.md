@@ -13,7 +13,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 |---|---|
 | `AGENTS.md`, skills, subagent roles (`subagents/`), prompt templates (`templates/`) | `references/agents-md.md` |
 | MCP servers: adding, updating, removing, troubleshooting stdio/http | `references/mcp.md` |
-| Add, replace or troubleshoot icons for skills, MCP servers, subagents, extensions and built-in tools | `references/icons.md` |
+| Add, replace or troubleshoot icons for sidebar folders and projects, skills, MCP servers, subagents, extensions and built-in tools | `references/icons.md` |
 | Server settings & HTTP API: models, system prompt, tools, delegate policy, compaction, guard, retention, notifications, shared app settings, extensions | `references/server-settings.md` |
 | App settings kept on each device: theme, language, zoom, sounds, **keyboard shortcuts**, terminal, footer, send key, new-chat default | `references/app-settings.md` |
 | Agent CLI sessions (Claude Code, Codex, Antigravity): accounts, models, usage limits, what works on them | `references/agent-cli.md` |
@@ -25,7 +25,7 @@ Use the local built-ins, not a database edit or replacement chat. Read `pipaya-p
 
 An existing allowed absolute `cwd` becomes home even across repositories, clears `activeDir`, and changes where future runs and schedules read instructions. It moves **no files**. `workdir` temporarily switches the current session within one repository. `sidebar rename` labels folders/projects; `sidebar set_workdir` sets a project default. For a standalone session tab use `sidebar(action="show_tab", session="reviewer")`, then `pin_tab` or `unpin_tab` with the same `session`, then verify `pinned` with `show_tab`. Folder pins use `dirs` instead.
 
-Icons: `sidebar(action="set_icon", dir="/work/shop", text="🛒", color="green")`, or `project="<id, name or git root>"` instead of `dir`, or `image="logo.png"` (PNG, JPEG or WebP inside the session's folder or repository; no SVG) instead of `text`/`color`. `reset_icon` restores the automatic logo or initial, and `show` lists the chosen icons.
+Folder and project icons: put a square PNG at `<folder>/.agents/icon.png` (a repository's main checkout) and it shows by itself; see [icons](references/icons.md). For a letter, emoji, colour or hand-made project use `sidebar(action="set_icon", dir="/work/shop", text="🛒", color="green")`, or `project="<id, name or git root>"` instead of `dir`, or `image="logo.png"` (PNG, JPEG or WebP inside the session's folder or repository; no SVG) instead of `text`/`color`. A chosen icon wins over the file. `reset_icon` restores the automatic one (file, logo or initial), and `show` lists the chosen icons.
 
 Use a direct interactive user turn. A home change requires enabled questions and explicit server owner approval; a requested title or tab pin alone does not need another question. Never approve on the user's behalf or bypass a disabled/missing tool. Stop on refusal or cancellation. If a CLI cannot reopen its saved conversation in the new home, report it and do not silently replace it.
 
