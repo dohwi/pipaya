@@ -78,11 +78,13 @@
 		width: 9px;
 		height: 9px;
 	}
+	/* solid: at 9px an outlined pin's hollow is under a pixel wide and breaks into specks on a 1x screen */
 	.k-pin :global(svg) {
-		stroke-width: 2.3;
+		fill: currentColor;
+		stroke-width: 1.6;
 		transform: rotate(35deg);
 	}
-	/* the goal: the ring at the pin's 2.3 stroke and a filled 2.6-unit centre, matching the pin's visual weight at 9px */
+	/* the goal: a ring at a 2.3 stroke and a filled 2.6-unit centre, close to the pin's visual weight at 9px */
 	.k-goal .ring {
 		fill: none;
 		stroke: currentColor;
@@ -101,7 +103,8 @@
 	   image is 13px and holds the 9px mark box at 2..11 with 2px of margin for the widened outline; it sits so the mark box ends
 	   --pinmark-out past the glyph's corner, exactly over the mark: 13px at right/bottom (-2px - --pinmark-out). The glyph is its
 	   own mask box, so this holds for 14, 16 and 24px icons. Everything else of the glyph stays (plain fill minus the cut).
-	    pin   the pin's path stroked at 2.3 + 2 x 0.9 / 0.375 = 7.1 in the 24-unit space (scaled 0.375 to 9px), slanted 35deg
+	    pin   the pin's path stroked at 7.1 (its own 1.6 and about 1px of air all round) in the 24-unit space (scaled 0.375 to 9px), slanted 35deg, plus the corner
+	          outside it, so no sliver of the glyph is left between the pin and the glyph's edge
 	    goal  the ring's outer edge (r 7.4 + 2.3 / 2 = 8.55) widened by 0.9px: a disc of 8.55 + 2.4 = 10.95 units, 4.11px at 9px
 	   The host list is spelled out: a bare `:has(> .pinmark)` has every element as its subject, so each DOM change anywhere
 	   (a streamed reply, a row's state flip) made the browser re-test the whole page for it. The hosts are the icon boxes of
@@ -117,9 +120,13 @@
 			linear-gradient(#000, #000),
 			var(--pinmark-cut) right var(--pinmark-pos) bottom var(--pinmark-pos) / 13px 13px no-repeat;
 		mask-composite: exclude;
+		/* clipped to a rounded host (a letter tile), each layer gets its own soft edge and the two no longer cancel there: a
+		   faint arc of the tile stayed in the cut corner */
+		-webkit-mask-clip: no-clip;
+		mask-clip: no-clip;
 	}
 	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-pin)) > :global(:not(.pinmark, .pin)) {
-		--pinmark-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath transform='translate(2 2) scale(.375) rotate(35 12 12)' d='M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7' stroke='%23000' stroke-width='7.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+		--pinmark-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath transform='translate(2 2) scale(.375) rotate(35 12 12)' d='M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7' stroke='%23000' stroke-width='7.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8 3h5v10H4z'/%3E%3C/svg%3E");
 	}
 	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-goal)) > :global(:not(.pinmark, .pin)) {
 		--pinmark-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Ccircle cx='6.5' cy='6.5' r='4.11'/%3E%3C/svg%3E");
