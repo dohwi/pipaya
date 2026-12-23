@@ -106,6 +106,7 @@ Need more than routes (a WebSocket server, another port, a Python service)? The 
 4. **Replacing a built-in tool replaces its safety checks.** If you override `read`/`write`/`edit`/`bash`, call the original from `pi.builtinTool(name, ctx.cwd)` (which keeps its path checks) unless you deliberately reimplement them.
 5. **Unload cleanly.** Providers and bus listeners you register are removed on reload; timers and file handles you open are yours to close in an `extension_unload` handler.
 6. **Test with a real server.** `server/test/server-extensions.test.ts` shows how: write the extension to a temp dir, `buildApp(cfg, { extensionDirs: [dir] })`, drive it through the HTTP API with the echo upstream in `test/support/openai-upstream.ts`.
+7. **Small core, open extensions (microkernel).** The server provides mechanism, the extension sets policy. Do not add a route, setting, event or id check for one extension. Use the hooks, `pi.api`, routes, methods and panels above first; if they fall short, add a small `pi` API that at least two different extensions could use, and test it with a made-up extension. Full rule: `CONTRIBUTING.md` in the app repository.
 
 ## Client side
 
