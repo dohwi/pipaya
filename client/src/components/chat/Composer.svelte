@@ -1577,7 +1577,7 @@
 			{#if canTakePhoto || showAudio}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
-				<RowMenu above bind:this={attachmentMenu} bind:open={attachmentOpen} />
+				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
 				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
@@ -1645,14 +1645,17 @@
 	.box {
 		position: relative;
 		border: 1px solid var(--border-strong);
-		border-radius: calc(var(--radius-panel) * 1.375); /* 22 at the default 16: a step rounder than a panel; a theme's --radius-panel scales it (0 = square) */
+		/* what opens from the box (slash, send and attach menus) shares its edges, corners and text line */
+		--composer-line: 16px;
+		--composer-radius: calc(var(--radius-panel) * 1.375);
+		border-radius: var(--composer-radius); /* 22 at the default 16: a step rounder than a panel; a theme's --radius-panel scales it (0 = square) */
 		background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
 		transition:
 			border-color var(--motion-fast) var(--ease-std),
 			opacity var(--motion-fast) var(--ease-std);
 	}
 	.wrap.centered { max-width: 672px; /* 640px editor plus the two 16px gutters */ }
-	.centered .box { border-radius: var(--radius-panel); }
+	.centered .box { --composer-radius: var(--radius-panel); }
 	.centered .field-wrap :global(.editor) { min-height: 68px; }
 	@media (max-height: 480px) {
 		.centered .field-wrap :global(.editor) { min-height: 40px; }
@@ -1738,7 +1741,7 @@
 		display: flex;
 		align-items: center;
 		gap: 4px;
-		padding: 4px 8px 8px 7px; /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
 	}
 	.capture-status {
 		min-width: 0;
@@ -1760,13 +1763,14 @@
 		}
 		.bar {
 			gap: 4px;
-			padding: 4px 4px 4px 3px; /* narrow pane: the same rule, glyph on the 13px text line */
+			padding: 4px 4px 4px calc(var(--composer-line) - 9px); /* the same rule: the glyph stays on the text line */
 			min-width: 0;
 		}
 	}
 	@container (max-width: 420px) {
 		.box {
-			border-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
+			--composer-line: 12px;
+			--composer-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
 		}
 		.prompt-hint {
 			top: 8px;

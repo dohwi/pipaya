@@ -417,12 +417,12 @@
 	/* no positioned ancestor here on purpose: the menu anchors to the composer box, like the slash menu */
 	.menu {
 		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: calc(100% + 6px);
+		inset-inline: -1px; /* over the box's own 1px border, so both outlines share one line */
+		bottom: calc(100% + 9px); /* 8px clear of that border */
+		overflow: hidden;
 		background: var(--bg-elev);
 		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
+		border-radius: var(--composer-radius, var(--radius));
 		box-shadow: var(--shadow-overlay);
 		padding: 4px 0;
 		z-index: var(--z-popover);
@@ -433,7 +433,7 @@
 		gap: 12px;
 		width: 100%;
 		min-height: 40px;
-		padding: 4px 12px;
+		padding: 4px var(--composer-line, 16px);
 		line-height: 20px;
 		text-align: left;
 	}

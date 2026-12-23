@@ -107,14 +107,13 @@
 	.cmd[aria-disabled="true"] { color: var(--text-faint); cursor: default; }
 	.menu {
 		position: absolute;
-		left: 0;
-		right: 0;
-		bottom: calc(100% + 8px);
+		inset-inline: -1px; /* over the box's own 1px border, so both outlines share one line */
+		bottom: calc(100% + 9px); /* 8px clear of that border */
 		max-height: min(300px, calc(var(--dvh) * 0.40));
 		overflow: hidden;
 		background: var(--bg-elev);
 		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
+		border-radius: var(--composer-radius, var(--radius));
 		box-shadow: var(--shadow-overlay);
 		z-index: var(--z-popover);
 		--fade-bg: var(--bg-elev);
@@ -131,7 +130,7 @@
 	.head {
 		line-height: 20px;
 		margin-top: 4px;
-		padding: 8px 15px 4px; /* 1px menu border + 15 = the composer text line (16 + the composer box's own 1px border) */
+		padding: 8px var(--composer-line, 16px) 4px; /* the composer's text line */
 		border-top: 1px solid var(--border);
 		font-size: var(--fs-2xs);
 		font-weight: 600;
@@ -158,7 +157,7 @@
 		gap: 12px;
 		align-self: stretch;
 		min-height: 36px;
-		padding: 4px 15px; /* 15 + the menu's 1px border = the composer text line, like .head */
+		padding: 4px var(--composer-line, 16px); /* the composer's text line, like .head */
 		line-height: 20px;
 		text-align: left;
 		align-items: center;
@@ -171,7 +170,7 @@
 		flex: none;
 		display: flex;
 		align-items: center;
-		margin-right: 7px; /* 1px menu border + 7 + half the 28px star button = the 16px glyph centred 22px from the edge */
+		margin-right: calc(var(--composer-line, 16px) - 6px); /* the 16px glyph in its 28px button ends on the text line */
 	}
 	.mv,
 	.pin {
@@ -273,12 +272,12 @@
 			font-size: var(--fs-xs);
 		}
 	}
-	/* in a narrow pane the composer's text line is 12px in: the menu follows it (11 + its 1px border) */
+	/* in a narrow pane the composer's text line is 12px in: the menu follows it */
 	@container (max-width: 420px) {
-		.head { padding-left: 11px; padding-right: 11px; }
-		.cmd { padding-left: 11px; padding-right: 11px; } /* same line as .head */
+		.head { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); }
+		.cmd { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
 		.row:has(.acts) .cmd { padding-right: 4px; }
 		.acts { margin-right: 4px; }
-		.none { padding-left: 11px; padding-right: 11px; } /* same line as .head */
+		.none { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
 	}
 </style>
