@@ -517,6 +517,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             original = page.evaluate("localStorage.getItem('pipaya.keys')")
             page.evaluate("v => localStorage.setItem('pipaya.keys', JSON.stringify({...JSON.parse(v), findChat:'Mod+ArrowUp', modelPicker:'Mod+ArrowDown'}))", original)
             page.reload()
+            # The composer starts as a new chat; restoring the open one remounts the picker, so wait for its transcript.
+            expect(page.get_by_text("Echo: hello smoke", exact=True).first).to_be_visible()
             composer().focus()
             page.keyboard.press("Control+ArrowUp")
             palette = page.get_by_role("dialog", name="대화 찾기")
@@ -602,10 +604,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert api.call("POST", f"/sessions/{sid}/queue/change", change)["changed"]
             expect(queue.get_by_role("option").first).to_contain_text("queue second")
             expect(selected).to_contain_text("queue first")
-            page.keyboard.press("Control+ArrowUp")
+            # The other way round: the live update lands while the reply is still out. Arrows must keep working.
+            held = []
+            page.route("**/queue/change", lambda route: held.append(route), times=1)
+            with page.expect_request("**/queue/change"):
+                page.keyboard.press("Control+ArrowUp")
+            assert api.call("POST", f"/sessions/{sid}/queue/change", held[0].request.post_data_json)["changed"]
             expect(queue.get_by_role("option").first).to_contain_text("queue first")
             expect(selected).to_contain_text("queue first")
             page.keyboard.press("ArrowDown")
+            expect(selected).to_contain_text("queue second")
+            with page.expect_response("**/queue/change"):
+                held[0].fulfill(status=200, json={"changed": True}, headers={"Access-Control-Allow-Origin": "*"})
             expect(selected).to_contain_text("queue second")
             page.keyboard.press("ArrowUp")
             expect(selected).to_contain_text("queue first")

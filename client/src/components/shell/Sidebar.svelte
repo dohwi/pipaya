@@ -41,7 +41,7 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, isScheduledDir, orderWithHomes, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, orderWithHomes, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { dissolveProject, flattenBlocks, isManualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
 	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
@@ -271,16 +271,19 @@
 	 */
 	const acrossPins = (n: Node, d: DirBlock, x: string, carried: string | null) =>
 		!!carried && d.tabs.some((t) => t.id === carried) && app.sidebar.isTabPinned(n.server.id, carried) !== app.sidebar.isTabPinned(n.server.id, x);
+	/** Tabs are ordered among those listed under the same conversation (or none): a drop elsewhere would be sorted straight back. */
+	const acrossNest = (d: DirBlock, x: string, carried: string | null) =>
+		!!carried && d.tabs.some((t) => t.id === carried) && underOf(d.tabs, carried) !== underOf(d.tabs, x);
 	/** The slot right before / after the carried tab is where it already is: no gap there, letting go does nothing. */
 	const inPlace = (d: DirBlock, x: string, carried: string | null, edge: "before" | "after") => {
-		const ids = d.tabs.map((t) => t.id);
+		const ids = d.tabs.filter((t) => underOf(d.tabs, t.id) === underOf(d.tabs, x)).map((t) => t.id);
 		const i = carried ? ids.indexOf(carried) : -1;
 		const j = ids.indexOf(x);
 		return i >= 0 && j >= 0 && (edge === "before" ? j === i + 1 : j === i - 1);
 	};
 	const tabHover = (n: Node, d: DirBlock, x: Tab) => (pt: { x: number; y: number } | null) => {
 		const raw = pt ? reorderEdge(d, x.id, pt) : null;
-		const blocked = !!raw && (acrossPins(n, d, x.id, drag.id) || inPlace(d, x.id, drag.id, raw));
+		const blocked = !!raw && (acrossPins(n, d, x.id, drag.id) || acrossNest(d, x.id, drag.id) || inPlace(d, x.id, drag.id, raw));
 		const edge = blocked ? null : raw;
 		marks.setTab(x.id, edge);
 		const carriedScheduled = Boolean(drag.id && app.session(drag.id)?.scheduled);
@@ -291,7 +294,7 @@
 		// drag.id is already cleared when drop runs, so pass the dropped id explicitly
 		const edge = reorderEdge(d, x.id, pt, id);
 		marks.tab = null;
-		if (edge && (acrossPins(n, d, x.id, id) || inPlace(d, x.id, id, edge))) return;
+		if (edge && (acrossPins(n, d, x.id, id) || acrossNest(d, x.id, id) || inPlace(d, x.id, id, edge))) return;
 		if (edge) {
 			if (!d.tabs.some((t) => t.id === id)) await app.leaveGroup(id); // a pane steps out of its group into a tab
 			const now = app.allDirs.find((y) => y.path === d.path)?.tabs.map((t) => t.id) ?? d.tabs.map((t) => t.id);
@@ -564,6 +567,7 @@
 			isPinned: (id) => app.sidebar.isTabPinned(sid, id),
 			schedule: n.current && canScheduleSession(session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: (session?.scheduled || canScheduleSession(session)) && app.scheduledSupported(sid) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled, true, sid) : undefined,
+			listSeparately: app.isNested(target.kind === "session" ? target.x.id : null, sid) ? (id) => void app.setListedUnder(id, null, true, sid) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x, sid),
 		};
 	};

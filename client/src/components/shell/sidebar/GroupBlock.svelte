@@ -5,6 +5,7 @@
 	import { isTerminalId, type TerminalInfo } from "../../../lib/terminal";
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import type { DropOpts } from "../../../lib/dnd.svelte";
+	import type { Tab } from "../../../lib/nav";
 	import type { Group, Session } from "../../../lib/types";
 	import GroupRow from "./GroupRow.svelte";
 	import SessionRow from "./SessionRow.svelte";
@@ -12,15 +13,16 @@
 
 	/**
 	 * A split tab in a folder: its header row and, unless folded, its panes on a tree line. Something dropped on a pane
-	 * joins the group.
+	 * joins the group. `nested`: conversations made by one of its panes, listed after them.
 	 */
-	let { n, g, members, drop }: { n: SidebarNode; g: Group; members: (Session | TerminalInfo)[]; drop: DropOpts } = $props();
+	let { n, g, members, drop, nested = [], dropOf }: { n: SidebarNode; g: Group; members: (Session | TerminalInfo)[]; drop: DropOpts; nested?: readonly Tab[]; dropOf: (x: Tab) => DropOpts } = $props();
 
+	const kids = $derived(nested.flatMap((x) => (x.kind === "session" ? [x] : [])));
 	const sb = getSidebarCtx();
 </script>
 
 <div class="grp" class:over={sb.marks.over(g.id)}>
-	<GroupRow {n} {g} {members} {drop} />
+	<GroupRow {n} {g} members={kids.length ? [...members, ...kids.map((x) => x.session)] : members} {drop} />
 	{#if !sb.isFolded(groupKey(g.id))}
 		<div class="members fold" in:collapseIn out:collapseOut use:treePath={{ row: ".item.active", lead: 2 }}>
 			{#each members as m (m.id)}
@@ -30,6 +32,7 @@
 					<SessionRow {n} x={m as Session} drop={sb.memberTarget(n, m)} member />
 				{/if}
 			{/each}
+			{#each kids as x (x.id)}<SessionRow {n} x={x.session} drop={dropOf(x)} under />{/each}
 		</div>
 	{/if}
 </div>

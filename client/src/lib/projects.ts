@@ -6,7 +6,7 @@
  */
 import { dirSessions, tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
-import { shortName } from "./sidebar-model";
+import { leafName, shortName } from "./sidebar-model";
 import { cleanManualProjects, isManualRoot, manualRoot, type ManualProject, type ProjectOverrides } from "@shared/sidebar-projects";
 
 export * from "@shared/sidebar-projects";
@@ -401,3 +401,11 @@ export function tabLeads(
 	return out;
 }
 
+/** Where a conversation listed under another one works, short: its branch without the `feat/` part, or its folder outside git. The title has it in full. */
+export function placeMark(path: string, repo: RepoInfo | null | undefined, home?: string): { icon: "fork" | "folder"; text: string; title: string } {
+	const full = tilde(path, home);
+	if (!repo?.branch) return { icon: "folder", text: leafName(path, home), title: full };
+	const { name, sub } = branchLabel(path, repo);
+	const branch = sub || name;
+	return { icon: "fork", text: branch.slice(branch.lastIndexOf("/") + 1) || branch, title: `${branch} · ${full}` };
+}

@@ -42,7 +42,7 @@ import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -3417,6 +3417,8 @@ class AppStore {
     if (project?.kind === "project" && !(bar?.serverId === sid && bar.root === project.root)) {
       this.sidebar.reveal(projectKey(sid, project.root));
     }
+    const tab = tabOf(this.dirs, id)?.tab;
+    if (tab?.kind === "session" && tab.under) this.sidebar.reveal(nestKey(tab.under));
     this.sidebar.reveal(sid);
   }
 
@@ -4167,6 +4169,31 @@ class AppStore {
       this.probeIfNetwork(link, e);
       this.fail(e, t("작업 폴더를 옮기지 못했습니다"), this.serverId === sid ? id : null);
       return false;
+    }
+  }
+
+  /** Whether conversation `id` is listed under another one now. */
+  isNested(id: string | null, serverId?: string | null): boolean {
+    const at = tabOf(this.dirsByServer[serverId ?? this.serverId ?? ""] ?? [], id);
+    return at?.tab.kind === "session" && !!at.tab.under;
+  }
+
+  /** List a conversation under another one (`host`), or in its own folder (null). */
+  async setListedUnder(id: string, host: string | null, undo = true, serverId?: string | null): Promise<void> {
+    const link = this.linkOf(serverId);
+    const s = link?.sessionById.get(id);
+    if (!link || !s) return;
+    const from = s.listedUnder ?? null;
+    try {
+      const updated = await link.api.patchSession(id, { listedUnder: host });
+      if (this.links[link.id] !== link) return;
+      const i = link.data.sessions.findIndex((x) => x.id === id);
+      if (i >= 0) link.data.sessions[i] = updated;
+      if (undo) this.toast(t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title: sessionTitle(s.title) }), "ok", null,
+        { label: t("되돌리기"), run: () => void this.setListedUnder(id, from, false, link.id) });
+    } catch (e) {
+      this.probeIfNetwork(link, e);
+      this.fail(e, t("대화 위치를 바꾸지 못했습니다"), this.serverId === link.id ? id : null);
     }
   }
 

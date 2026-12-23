@@ -9,7 +9,7 @@
 	import { activityOf, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import { chatSearchMatches } from "../../lib/chat-search";
 	import { dirLabel } from "../../lib/rail-model";
-	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
+	import { isScheduledDir, tabPanes, underOf, type Tab } from "../../lib/nav";
 	import { gridNext, previewOfItems, previewOfStored, shortPath, type Preview } from "../../lib/tab-overview";
 	import { reflow, rowOut } from "../../lib/motion";
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
@@ -55,7 +55,7 @@
 		...(x.kind === "group" ? x.members : x.kind === "session" ? [x.session] : []).flatMap((m) => "shell" in m ? [m.title] : [m.title, m.name && `@${m.name}`, m.purpose, m.model]),
 	))));
 	/** Cards move within their own folder only (each folder keeps its own order). */
-	const sameDir = (a: string, b: string) => folderByTab.get(a) === folderByTab.get(b);
+	const sameDir = (a: string, b: string) => folderByTab.get(a) === folderByTab.get(b) && underOf(tabs, a) === underOf(tabs, b);
 	const activeTab = $derived(app.activeTab?.tab.id ?? null);
 	const title = t("탭");
 	function folderName(path: string) { return isScheduledDir(path) ? t("예약 전용 대화") : dirLabel(path, app.workspace?.home, app.serverId ? app.sidebar.dirName(app.serverId, path) : undefined).name; }

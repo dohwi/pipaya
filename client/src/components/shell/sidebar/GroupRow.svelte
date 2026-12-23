@@ -9,6 +9,7 @@
 	import type { TerminalInfo } from "../../../lib/terminal";
 	import Icon from "../../ui/Icon.svelte";
 	import PinMark from "../../ui/PinMark.svelte";
+	import RowFold from "./RowFold.svelte";
 	import RowOpen from "./RowOpen.svelte";
 	import RowShell from "./RowShell.svelte";
 	import RowTitle from "./RowTitle.svelte";
@@ -49,9 +50,7 @@
 	maxlength={100}
 	class={["grprow", folded && "gfolded", !app.graphOpen && n.current && g.id === app.activeGroup?.id && "cur"]}
 >
-	<button class="gfold" onclick={() => app.sidebar.toggleFolded(groupKey(g.id))} aria-expanded={!folded} aria-label={folded ? t("펼치기") : t("접기")} title={folded ? t("펼치기") : t("접기")}>
-		<span class="chev" class:folded><Icon name="chevron-down" /></span>
-	</button>
+	<RowFold foldKey={groupKey(g.id)} />
 	<RowOpen renaming={interactive && sb.groupRename.is(g.id)} onopen={() => (n.current ? app.openTab(g.id) : app.openIn(n.server.id, { session: members[0]!.id }))} title={g.name}>
 		<span class="lead"><Icon name="group" />{#if pinned}<PinMark />{/if}</span>
 		<RowTitle text={g.name} />
@@ -60,42 +59,11 @@
 </RowShell>
 
 <style>
-	.gfold {
-		flex: none;
-		display: grid;
-		place-items: center;
-		width: 14px;
-		height: 24px;
-		margin-left: 21px; /* measured: puts the 14px chevron on the folder icon's column (x 48) */
-		border-radius: var(--radius-xs);
-	}
-	/* the toggle stays 14px wide (that width is what puts its chevron on the folder icon's column); on touch its hit area grows
-	   to 32x40 around it with an invisible ::after, so a finger does not have to land on a 14px strip. It reaches 9px into the
-	   lead icon's side, which is not a control of its own (the row's open button lies under both). */
-	@media (pointer: coarse) {
-		.gfold {
-			position: relative;
-		}
-		.gfold::after {
-			content: "";
-			position: absolute;
-			left: 50%;
-			top: 50%;
-			width: 32px;
-			height: 40px;
-			translate: -50% -50%;
-		}
-	}
 	:global(:where(.side) .grprow.cur .title) {
 		font-weight: 600;
 	}
 	:global(:where(.side) .grprow .lead) {
 		width: 16px; /* the tabs' icon column (16px), so the book icon and the name line up with theirs */
-	}
-	@media (hover: hover) {
-		:global(:where(.side) .gfold[data-hovered] .chev svg) {
-			stroke: var(--text);
-		}
 	}
 	/* a folded row has no button beside its count, so the toggle gives up its 8px right inset: the count lands on the list button's
 	   column (x 236 on touch, where the "+" keeps x 256) instead of 8px short of it — measured */
