@@ -682,8 +682,8 @@ class AppStore {
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
-  openChatMedia(id: string, serverId = this.serverId) {
-    if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id };
+  openChatMedia(id: string, serverId = this.serverId, at?: MessageTarget) {
+    if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id, at };
   }
   /** Open a conversation at one message; its message list does the scrolling once the transcript is there. */
   async jumpToMessage(serverId: string, id: string, target: MessageTarget) {
