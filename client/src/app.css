@@ -811,6 +811,12 @@ input[type="range"]:focus-visible {
 }
 /* a multi-line field: grows with its rows and keeps the one-line field's 12px gutter plus 8px above the first line
    (without it the text sat on the top border, as the proxy field did) */
+/* A saved secret the server never sends back: its mask is the placeholder, drawn as a value so the field does not look empty.
+   It fades on focus: an untouched field keeps the secret, typing replaces it. */
+.saved-secret:not(:focus, :disabled)::placeholder {
+	color: var(--text);
+	opacity: 1;
+}
 textarea.field {
 	height: auto;
 	padding: 8px 12px;
