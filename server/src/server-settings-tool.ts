@@ -4,7 +4,7 @@ import { settingsHref, type SettingsLinkTarget } from "./shared/settings-links.t
 import type { ToolDef } from "./tools.ts";
 
 export const SERVER_SETTINGS_TOOL = "server_settings";
-export const SETTINGS_HELP = "Read or change pipaya server settings without a token. Read first; change only what the user requested. show(section?) lists sections or reads one. set(section, values) patches one section. CLI model picker: show cli, then set cli with {profile, value, hidden} using exact ids. For shortcuts and device settings use app_settings. Results carry `link`: give it to the user as [label](link) when they should look or finish by hand. Weakening the command guard or deleting more chats or task history is refused; the user does that in Settings. See pipaya-usage for schemas and more links.";
+export const SETTINGS_HELP = "Read or change pipaya server settings without a token. Read first; change only what the user requested. show(section?) lists sections or reads one. set(section, values) patches one section. Section cli also shows or hides models in the CLI picker: set {profile, value, hidden} with exact ids from show. For shortcuts and device settings use app_settings. When a result has `link`, give it to the user as [label](link) if they should look or finish by hand. Weakening the command guard or deleting more chats or task history is refused; the user does that in Settings. See pipaya-usage for schemas and more links.";
 /** Every section and the place in Settings that shows it (null: skills are managed from the chat, not in Settings). */
 export const SECTION_LINKS = {
 	cli: "acp", cliCompaction: "acp", failover: "acp", defaults: "defaults", endpoint: "api", system: "system-model", fallback: "fallback-model",

@@ -640,7 +640,7 @@ describe("delegate tool", () => {
 		expect(props(make("defined")).model).toBeUndefined();
 		expect(make("defined").description).not.toContain("`model`");
 		expect(props(make("defined")).thinking).toBeDefined();
-		expect(props(make("any")).thinking.anyOf.map((x: any) => x.const)).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+		expect(props(make("any")).thinking.enum).toEqual(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 	});
 
 	test("peer and delegate schemas are decoupled from live chatModels; peer(action=list_models) returns grouped models", async () => {

@@ -1,7 +1,7 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
 import type { ChangeResult, DevicePrefsEntry, PendingChange } from "./device-prefs.ts";
-import { DEVICE_PREF_KEYS, type DevicePrefChange } from "./shared/device-prefs.ts";
+import { DEVICE_PREF_KEYS, DEVICE_PREF_SPECS, type DevicePrefChange } from "./shared/device-prefs.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -27,10 +27,12 @@ const defineTool = <T extends TSchema>(tool: AgentTool<T>): AgentTool<any> => to
 const text = (t: string, details: Record<string, unknown> = {}): AgentToolResult<any> => ({ content: [{ type: "text", text: t }], details });
 const ago = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s ago` : `${Math.round(ms / 60_000)}m ago`);
 
+const BOOL_KEYS = DEVICE_PREF_KEYS.filter((k) => DEVICE_PREF_SPECS[k].kind === "bool");
+
 const DESCRIPTION = [
 	"Read or change per-device app settings (zoom, sounds, shortcuts, terminal, footer, voice ducking, account-limit strip, new-chat connection). Changes apply as in Settings.",
 	"devices: id, name, state and last report. show: current values and all shortcut combos/defaults. set: send values and/or keybindings; returns what the device applied.",
-	`values keys: ${DEVICE_PREF_KEYS.join(", ")}. theme system|dark|light · language "system" or a tag the device has (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30 · sendKey enter|mod-enter · runningEnter/cliRunningEnter steer|queue · mentionClick/graphClick/noticeClick peek|open · reducedMotion system|on · limitStrip auto|off · terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst } · footer { order, hidden, layout auto|wrap|scroll, align center|start } (both: only the fields to change) · launchDefault "server" | "recent" | { provider, profile? }.`,
+	`values: true/false for ${BOOL_KEYS.join(", ")} · theme system|dark|light · language "system" or a tag the device has (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30 · sendKey enter|mod-enter · runningEnter/cliRunningEnter steer|queue · mentionClick/graphClick/noticeClick peek|open · reducedMotion system|on · limitStrip auto|off · terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst } · footer { order, hidden, layout auto|wrap|scroll, align center|start } (both: only the fields to change) · launchDefault "server" | "recent" | { provider, profile? }.`,
 	"keybindings: { <action id>: combo }, e.g. \"Mod+Shift+K\" or \"Mod+B+V\" (order: Mod [Ctrl/⌘], Alt, Shift, then 1-3 KeyboardEvent.code keys without Key/Digit: K, 1, Comma, BracketLeft, ArrowUp, F6). \"\" unbinds, null restores default. Reusing a combo takes it from its current action.",
 	"If several are open and none is in front, call `devices` and specify one. For server settings (models, tools, MCP, skills, compaction) use server_settings or the dedicated tool; see pipaya-usage. Only change what the user asked for.",
 ].join("\n");
@@ -60,7 +62,7 @@ export const devicePrefsTool: ToolDef = {
 				action: Type.Unsafe<Action>({ type: "string", enum: [...ACTIONS] }),
 				device: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "show, set: device id from `devices` (default: sole open or foreground device)" })),
 				values: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "set: preferences to change" })),
-				keybindings: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "set: action id -> combo, \"\" to unbind, null for the default" })),
+				keybindings: Type.Optional(Type.Record(Type.String(), Type.Union([Type.String(), Type.Null()]), { description: "set: action id -> combo" })),
 			}),
 			executionMode: "sequential",
 			async execute(_id, p, signal) {

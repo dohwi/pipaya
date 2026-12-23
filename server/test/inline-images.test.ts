@@ -171,7 +171,7 @@ describe("peerTool description", () => {
 	test("documents path-based image and file sharing over text-only peer messages", () => {
 		const peer = buildTools(["peer"], tmpdir(), [], {})[0]!;
 		expect(peer.description).toContain(
-			"Peer messages are text-only: to share an image or file with another session (send or create), save it on disk and include its absolute path in `message` so the receiving session can open it with `read`.",
+			"Messages are text-only: to share an image or file, save it on disk and include its absolute path in `message`.",
 		);
 	});
 });
