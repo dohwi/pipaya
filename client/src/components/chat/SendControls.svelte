@@ -209,7 +209,6 @@
 							title={queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
-							<span class="action-name">{queueFirst ? t("작업 후 보내기") : t("끼워 넣기")}</span>
 						</button>
 					</div>
 					{/if}
@@ -488,11 +487,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.action-name { display: none; }
-	@container (min-width: 640px) {
-		.stack .mode.primary { display: flex; align-items: center; gap: 4px; padding: 0 12px; width: auto; border-radius: var(--radius); }
-		.action-name { display: inline; font-size: var(--fs-sm); }
 	}
 	@container (max-width: 340px) {
 		.slot {
