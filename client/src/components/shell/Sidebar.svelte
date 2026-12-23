@@ -23,7 +23,7 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Wordmark from "../ui/Wordmark.svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, activityOf, type Activity } from "../../lib/activity";
+	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, activityOf, type Activity } from "../../lib/activity";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -815,7 +815,9 @@
 	const problems = $derived(app.problemCount);
 	/** Scheduled tasks of the open server: the button shows for any server that has the feature, even with none (so it can be found). */
 	const scheduled = $derived(app.schedules.all(app.serverId));
-	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · "));
+	/** Every state with its count, idle included: the badges on the row in words. */
+	const workLabel = $derived(URGENCY.filter((a) => app.workSummary.counts[a]).map((a) => `${ACTIVITY_LABEL[a]} ${app.workSummary.counts[a]}`).join(" · "));
+	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), workLabel].filter(Boolean).join(" · "));
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : t("다음 실행: {when}", { when: liveNext(scheduled.next) }));
@@ -859,16 +861,17 @@
 		<ExtensionMount slot="sidebar.bottom" />
 		<!-- first of the bottom buttons, as in the rail -->
 		<div class="inbox">
-			<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+			<button class="navbtn wide" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), workLabel].filter(Boolean).join(" · ")}>
 				<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
-				<!-- only the most urgent state, as on the rail's pin: the tooltip and the list have the rest -->
-				{#if app.workSummary.active}
-					{@const { state, count } = app.workSummary}
-					<span class="salert">
-						<span class="wstate"><span>{ACTIVITY_LABEL[state]}</span></span>
-						<span class="cbadge tint {ACTIVITY_TONE[state]}">{count > 99 ? "99+" : count}</span>
-					</span>
-				{/if}
+				<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first -->
+				<span class="wcounts">
+					{#each URGENCY as state (state)}
+						{@const count = app.workSummary.counts[state]}
+						{#if count}
+							<span class="wcount {ACTIVITY_TONE[state]}" title="{ACTIVITY_LABEL[state]} {count}"><Icon name={ACTIVITY_ICON[state]} />{count > 99 ? "99+" : count}</span>
+						{/if}
+					{/each}
+				</span>
 			</button>
 		</div>
 		<button class="navbtn wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
@@ -1135,28 +1138,53 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
-	.inbox .salert { flex: 1; justify-content: flex-end; gap: 4px; min-width: 0; align-items: center; }
-	.wname { flex: none; }
-	/* whole or not at all: a word that does not fit wraps under the empty first item, out of the one-line box (the tooltip still says it) */
-	.wstate {
+	.inbox {
+		container-type: inline-size;
+	}
+	.wname {
+		flex: none;
+	}
+	.wcounts {
 		flex: 1;
 		min-width: 0;
-		height: 20px;
+		height: 18px;
 		overflow: hidden;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;
-		font-size: var(--fs-xs);
-		line-height: 20px;
+		gap: 4px;
+	}
+	.wcount {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		box-sizing: border-box;
+		min-width: 18px;
+		height: 18px;
+		padding: 0 4px;
+		border-radius: var(--radius-pill);
+		background: var(--bg-active);
 		color: var(--text-dim);
-		white-space: nowrap;
+		font-size: var(--fs-2xs);
+		font-weight: 600;
+		font-variant-numeric: tabular-nums;
+		line-height: 18px;
 	}
-	.wstate::before {
-		content: "";
-		width: 1px;
-		height: 20px;
+	.wcount :global(svg) {
+		width: 12px;
+		height: 12px;
+		margin-right: 1px; /* optical: the glyph keeps 1.5px of its own box clear, so the digits stand about 2px off it */
 	}
-	.inbox .cbadge { margin-left: 0; }
+	.wcount.info { background: var(--info-soft); color: var(--info); }
+	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
+	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
+	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
+	/* a narrow sidebar keeps the coloured numbers and gives up their glyphs */
+	@container (max-width: 240px) {
+		.wcount :global(svg) {
+			display: none;
+		}
+	}
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);
