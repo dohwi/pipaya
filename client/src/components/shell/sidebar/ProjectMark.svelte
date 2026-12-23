@@ -5,10 +5,10 @@
 	import Icon from "../../ui/Icon.svelte";
 
 	/** A project's (or a lone folder's) own icon from its repository, else a tile with the first letter of `name` (without one: the line icon `fallback`). */
-	let { server, id, dirs, name = "", fallback, size = 16 }: { server: string; id: string; dirs: readonly DirBlock[]; name?: string; fallback: "repo" | "folder" | "fork"; size?: number } = $props();
+	let { server, id, dirs, name = "", seed = name, fallback, size = 16 }: { server: string; id: string; dirs: readonly DirBlock[]; name?: string; seed?: string; fallback: "repo" | "folder" | "fork"; size?: number } = $props();
 
 	const key = $derived(`${server}\u0000${id}`);
-	const tile = $derived(name ? letterMark(name) : null);
+	const tile = $derived(name ? letterMark(name, seed) : null);
 	const icon = $derived(projectIcons.of(key));
 	$effect(() => {
 		const link = app.links[server];

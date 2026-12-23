@@ -68,20 +68,23 @@ async function isDark(url: string): Promise<boolean> {
 	return seen > 0 && sum / seen < 70;
 }
 
-/** The letter tile of a project without an icon: its first letter, and a hue that is the same for the same name on every server. */
-export function letterMark(name: string): { letter: string; hue: number } {
+/** The letter tile of a project without an icon: the first letter of `name`, and a hue from `seed` (the same on every server). */
+export function letterMark(name: string, seed = name): { letter: string; hue: number } {
 	let h = 0;
-	for (const c of name) h = (h * 31 + c.codePointAt(0)!) >>> 0;
-	return { letter: (/[\p{L}\p{N}]/u.exec(name)?.[0] ?? "·").toUpperCase(), hue: (h % 12) * 30 };
+	for (const c of seed.normalize("NFC")) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+	// NFC: macOS may hand over a Korean folder name as separate jamo
+	return { letter: (/[\p{L}\p{N}]/u.exec(name.normalize("NFC"))?.[0] ?? "·").toUpperCase(), hue: (h % 12) * 30 };
 }
 
 /**
  * What a mark stands for: the repository when there is one, so a folder keeps its icon, letter and colour when a second
  * folder of the same repository opens and the two are grouped under a project header.
  */
-export function markOf(path: string, root: string | undefined, home: string | undefined, rename: (path: string) => string | undefined): { id: string; name: string } {
+export function markOf(path: string, root: string | undefined, home: string | undefined, rename: (path: string) => string | undefined): { id: string; name: string; seed: string } {
 	const id = root ?? path;
-	return { id, name: rename(id) ?? leafName(id, home) };
+	const seed = leafName(id, home);
+	// a name the user gave this very folder wins; the hue stays with the real folder name, so renaming keeps the colour
+	return { id, name: rename(path) ?? rename(id) ?? seed, seed };
 }
 
 class ProjectIcons {

@@ -34,8 +34,8 @@
 	/** Keep a symlinked main checkout's user-facing path when available, falling back to canonical `root`. */
 	const displayRoot = $derived(manual ? root : gitDisplayRoot(root, dirs, n.repos));
 	const name = $derived(label?.name ?? "");
-	/** The same mark the repository's folder had while it was listed alone */
-	const face = $derived(manual ? { id: root, name } : markOf(root, root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
+	/** The same mark the repository's folder had while it was listed alone; a hand-made project has its name's letter, never one member's logo */
+	const face = $derived(manual ? { id: root, name, seed: name } : markOf(root, root, n.home, (p) => app.sidebar.projectName(n.server.id, p) ?? app.sidebar.dirName(n.server.id, p)));
 	/** Where "+" starts: a hand-made project's chosen workdir (or first explicit folder), else the git repo's main checkout. */
 	const home = $derived(
 		projectHomeDir({
@@ -72,7 +72,7 @@
 		</button>
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><ProjectMark name={face.name} server={n.server.id} id={root} {dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -88,7 +88,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : app.sidebar.toggleFolded(key))} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><ProjectMark name={face.name} server={n.server.id} id={root} {dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if above}
