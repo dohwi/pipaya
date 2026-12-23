@@ -345,7 +345,7 @@
 	</ul>
 
 	<div class="bottom">
-		<button class="nav tap" onclick={showWorkStatus} aria-label={t("작업 현황")} title={workTip}>
+		<button class="nav tap" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} title={workTip}>
 			<Icon name="inbox" />
 			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
 		</button>

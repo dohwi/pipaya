@@ -3,7 +3,7 @@
 	import { modalLayer } from "../../lib/dialog";
 	import Select from "../ui/Select.svelte";
 	import { untrack } from "svelte";
-	import { ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
+	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
 	import type { PaletteChatStatus, PaletteItem } from "../../lib/store-model";
 	import { findChat, showWorkStatus, showRecentChats } from "../../lib/commands";
 	import { chatSearchMatches } from "../../lib/chat-search";
@@ -175,7 +175,7 @@
 				{#each groups as group (group.value)}
 					{#if group.rows.length}
 						<div role="group" aria-labelledby="{uid}-{group.value}">
-							<div class="group-title" id="{uid}-{group.value}">{ACTIVITY_LABEL[group.value]} <span class="cbadge tint {group.value === "idle" ? "neutral" : ACTIVITY_TONE[group.value as Activity]}">{group.rows.length}</span></div>
+							<div class="group-title" id="{uid}-{group.value}"><Icon name={ACTIVITY_ICON[group.value]} />{ACTIVITY_LABEL[group.value]} <span class="cbadge tint {group.value === "idle" ? "neutral" : ACTIVITY_TONE[group.value as Activity]}">{group.rows.length}</span></div>
 							{#each group.rows as it, i (it.id)}{@render row(it, group.start + i)}{/each}
 						</div>
 					{/if}

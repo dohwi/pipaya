@@ -17,6 +17,7 @@
 	import ExtensionSlot from "../extensions/ExtensionSlot.svelte";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
+	import { ACTIVITY_LABEL, ACTIVITY_TONE, activityOf, activitySummary } from "../../lib/activity";
 	import { app } from "../../lib/store.svelte";
 	import { formatCompactCount } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
@@ -136,6 +137,11 @@
 		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
+	/** Narrow screens hide the sidebar and its work status: the button that opens it marks another chat that asks or failed. */
+	const elsewhere = $derived(activitySummary(app.workChats
+		.filter(({ server, session }) => server !== app.serverId || session.id !== s?.id)
+		.map(({ server, session }) => activityOf(app.links[server]!.data, session.id, server))));
+	const needsUser = $derived(elsewhere.state === "asking" || elsewhere.state === "failed" ? `${ACTIVITY_LABEL[elsewhere.state]} ${elsewhere.count}` : "");
 	/** What the title shows, also handed to an extension that replaces it. */
 	const heading = $derived(
 		activeFile ? { title: fileName, sub: fileSub }
@@ -168,8 +174,8 @@
 	<div class="capsule">
 		<!-- the extension parts of the bar move to the graph view's header while it covers this one (GraphView .head) -->
 		{#if !app.graphOpen}<ExtensionMount slot="header.start" />{/if}
-		<button class="tool menu tap" onclick={() => (app.sidebar.open = true)} aria-label={t("사이드바 열기")} aria-expanded={app.sidebar.open} aria-controls="app-sidebar" title={t("사이드바 열기") + hint}>
-			<Icon name="sidebar" />
+		<button class="tool menu tap" onclick={() => (app.sidebar.open = true)} aria-label={t("사이드바 열기")} aria-expanded={app.sidebar.open} aria-controls="app-sidebar" title={t("사이드바 열기") + hint + (needsUser && ` · ${needsUser}`)}>
+			<span class="mico"><Icon name="sidebar" />{#if needsUser}<Pin tone={ACTIVITY_TONE[elsewhere.state]} />{/if}</span>
 		</button>
 
 		<ExtensionPart part="header.title" props={{ title: heading.title, subtitle: heading.sub, kind: activeFile ? "file" : group ? "group" : term ? "terminal" : "chat", onChangeWorkdir: canChangeWorkdir ? openWorkdir : undefined }}>
@@ -595,6 +601,17 @@
 	}
 	@media (hover: hover) {
 		.tool.files-toggle:hover .fico {
+			--pin-ring: var(--bg-hover);
+		}
+	}
+	.mico {
+		position: relative;
+		display: inline-flex;
+		--pin-ring: var(--bg);
+		--pin-inset: -1px; /* the 8px dot centres on the panel glyph's top-right corner */
+	}
+	@media (hover: hover) {
+		.menu:hover .mico {
 			--pin-ring: var(--bg-hover);
 		}
 	}
