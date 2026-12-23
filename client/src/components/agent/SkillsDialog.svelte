@@ -255,6 +255,7 @@
 
 {#if viewing && !editing}
 	<SkillViewer
+		serverId={app.serverId}
 		name={viewing}
 		cwd={target.cwd}
 		sessionId={target.sessionId}

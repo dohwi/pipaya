@@ -17,6 +17,7 @@
 	import RoleModelLogo from "./RoleModelLogo.svelte";
 	import { brandOf } from "../../lib/brand";
 	import ItemIcon from "../ui/ItemIcon.svelte";
+	import ItemIconButton from "../ui/ItemIconButton.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import ServerModelField from "../models/ServerModelField.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -189,7 +190,11 @@
 			</div>
 			{#if form.original}
 				<div class="ftitle">
-					{#if editingRole}<ItemIcon {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} large />{/if}
+					{#if editingRole}
+						{@const ref = splitModelRef(editingRole.model ?? "")}
+						{#snippet logo()}<RoleModelLogo model={editingRole.model ?? ""} size={28} />{/snippet}
+						<ItemIconButton {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} placeholder={brandOf(ref.provider, ref.id) ? logo : undefined} />
+					{/if}
 					<span class="name mono">{form.original}</span>
 					<InlineFacts items={[scopeText(form.scope)]} />
 				</div>
