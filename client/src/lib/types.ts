@@ -42,6 +42,8 @@ export interface CompactionSettings {
 	keepRecentTokens?: number;
 	/** Maximum output tokens for the summary (absent on older servers) */
 	summaryMaxTokens?: number;
+	/** Write the summary in the background shortly before auto-compaction is due (absent on older servers) */
+	prepareAhead?: boolean;
 	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
 	prompt?: CompactionPrompt;
 }

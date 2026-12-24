@@ -239,7 +239,7 @@ export class SessionStore {
 			   purpose_auto = excluded.purpose_auto,
 			   last_user_count = excluded.last_user_count`,
 		);
-		this.stmtLatestCompaction = db.query("SELECT upto_seq, summary, tokens_before, created_at FROM session_compactions WHERE session_id = $sid ORDER BY id DESC LIMIT 1");
+		this.stmtLatestCompaction = db.query("SELECT upto_seq, summary, tokens_before, created_at FROM session_compactions WHERE session_id = $sid AND upto_seq >= 0 ORDER BY id DESC LIMIT 1");
 		this.stmtLatestAssistantText = db.query("SELECT data FROM messages WHERE session_id = $sid AND role = 'assistant' ORDER BY seq DESC LIMIT 6");
 		this.stmtUsageMain = db.query(
 			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total", true)}
@@ -778,6 +778,23 @@ export class SessionStore {
 			this.stripToolImages(sessionId, c.uptoSeq);
 			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		})();
+	}
+
+	/**
+	 * Counts tokens spent on a summary apart from the compaction it was for (it may never be applied). The row repeats the
+	 * latest compaction, so every reader, older servers included, still sees that one as the latest and a rewind removes
+	 * both together. With no compaction yet it holds nothing (`upto_seq` -1) and `latestCompaction()` skips it.
+	 * The history is unchanged, so its revision is too; the cached totals are dropped instead.
+	 */
+	addCompactionUsage(sessionId: string, usage: Record<string, number>): void {
+		this.db.transaction(() => {
+			if (!this.get(sessionId)) return; // deleted while the summary was being written
+			const last = this.latestCompaction(sessionId);
+			this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
+				.run({ sid: sessionId, upto: last?.uptoSeq ?? -1, summary: last?.summary ?? "", before: last?.tokensBefore ?? 0, usage: JSON.stringify(usage), t: last?.createdAt ?? 0 });
+		})();
+		this.usageCache.delete(sessionId);
+		this.detailCache.delete(sessionId);
 	}
 
 	/**

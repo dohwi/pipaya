@@ -23,7 +23,8 @@ import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTi
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
@@ -295,6 +296,18 @@ export class SessionManager {
 			hasPendingQuestions: (id) => (this.questions?.list(id).length ?? 0) > 0,
 			publish: (sessionId, payload) => this.bus.publish(sessionId, "follow_up_suggestions", payload, { ephemeral: true }),
 		});
+		if (compaction) {
+			this.ahead = new CompactionAhead({
+				store,
+				registry,
+				settings: compaction,
+				blocked: () => this.closing || !!this.ext?.has("session_before_compact"),
+				guard: (id) => this.assertBudget(this.get(id)),
+				// A run checks its budget at its next turn boundary by itself.
+				onSpent: (id) => { const l = this.live.get(id); if (l && !l.running) this.checkBudget(id, l); },
+			});
+			bus.subscribe((e) => { if (e.type === "configuration_updated" || e.type === "provider_updated") this.ahead?.refresh(); });
+		}
 		this.workdirOps = new SessionWorkdirs({
 			store,
 			bus,
@@ -1420,9 +1433,10 @@ export class SessionManager {
 	/**
 	 * Summarizes everything before the most recent exchanges and makes the model see the summary instead. The
 	 * stored transcript is never changed. The summary is written by the configured compaction model, or by the
-	 * session's own model when none is configured.
+	 * session's own model when none is configured, unless one was prepared ahead that still fits (never with `fresh` or
+	 * instructions). `incoming` is the size of what is about to be sent on top of the transcript.
 	 */
-	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual"): Promise<CompactionOutcome> {
+	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual", { incoming = 0, fresh = false }: { incoming?: number; fresh?: boolean } = {}): Promise<CompactionOutcome> {
 		const record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		this.assertBudget(record);
@@ -1448,13 +1462,11 @@ export class SessionManager {
 			const stored = this.store.projection(id);
 			const compactionCfg = this.compaction.forModel(record);
 			const sessionModel = this.registry.models.getModel(record.provider, record.model);
-			const keepRecentBudget = sessionModel
-				? Math.min(compactionCfg.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(sessionModel.contextWindow, compactionCfg.thresholdPercent) * 0.5)))
-				: compactionCfg.keepRecentTokens;
+			const keepRecentBudget = keepRecentFor(compactionCfg, sessionModel?.contextWindow);
 			const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
 			if (cutAt === null) throw conflict("not enough history to compact yet");
-			const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
-			const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
+			let toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
+			let uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
 
 			const target = this.compaction.resolveModel(record);
 			const model = this.registry.models.getModel(target.provider, target.model);
@@ -1477,6 +1489,14 @@ export class SessionManager {
 
 			this.bus.publish(id, "compaction_started", { reason });
 			try {
+				if (fresh || instructions?.trim()) this.ahead?.cancel(id);
+				const prepared = await this.ahead?.take(id, { tokens: this.effectiveContextUsage(id)?.tokens ?? 0, incoming, signal: controller.signal });
+				if (controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
+				if (prepared) {
+					custom = prepared.summary;
+					uptoSeq = prepared.uptoSeq;
+					toSummarize = stored.messages.filter((m) => m.seq <= uptoSeq);
+				}
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
 				const summaryOptions = beforeDispatch(
@@ -1526,7 +1546,8 @@ export class SessionManager {
 				const u = reply.usage;
 				this.store.addCompaction(id, {
 					uptoSeq, summary, tokensBefore: before,
-					usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
+					// A prepared summary was counted when it was written.
+					usage: prepared ? null : { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
 				});
 				resetContextPruneState(live.pruneState);
 				this.guidedMcpServers.delete(id);
@@ -1571,9 +1592,11 @@ export class SessionManager {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
-		if (!usage || usage.tokens + incomingTokens(incoming, usage.contextWindow) < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
+		if (!usage) return;
+		const extra = incomingTokens(incoming, usage.contextWindow);
+		if (usage.tokens + extra < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return this.ahead?.consider(id, () => ({ ...usage, tokens: usage.tokens + extra }));
 		try {
-			await this.compact(id, undefined, "threshold");
+			await this.compact(id, undefined, "threshold", { incoming: extra });
 		} catch { /* the prompt still goes out; compact() already published why it did not happen */ }
 	}
 
@@ -1585,7 +1608,11 @@ export class SessionManager {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto) return undefined;
 		const usage = this.effectiveContextUsage(id);
-		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return undefined;
+		if (!usage) return undefined;
+		if (usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) {
+			this.ahead?.consider(id, () => usage);
+			return undefined;
+		}
 		try {
 			await this.compact(id, undefined, "threshold");
 		} catch { return undefined; } // compact() already published why; the run goes on with the full context
@@ -1708,6 +1735,7 @@ export class SessionManager {
 			live.budgetWarned = false;
 		}
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		if (modelChanged || patch.closed) this.ahead?.cancel(id);
 		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
 		// Still retire the runtime and rotate its bridge lease at the existing boundary.
 		const slash = updated.model.indexOf("/");
@@ -1832,6 +1860,7 @@ export class SessionManager {
 		this.activeBtw.get(id)?.abort();
 		this.activeBtw.delete(id);
 		this.describer.abort(id);
+		this.ahead?.cancel(id);
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.stopPreparingAcpSends(id);
 		this.bgBash.stopSession(id, { permanent: true });
@@ -2086,6 +2115,7 @@ export class SessionManager {
 					this.loadedMcpTools.delete(id);
 					this.guidedMcpServers.delete(id);
 					this.describer.abort(id);
+					this.ahead?.cancel(id);
 					this.suggester.clear(id, { notify: true });
 					if (live) {
 						live.unsubscribe();
@@ -2765,6 +2795,7 @@ export class SessionManager {
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
 		this.describer.abortAll();
+		this.ahead?.cancelAll();
 		this.suggester.abortAll();
 		this.bgBashShutdown = this.bgBash.shutdown();
 		for (const id of this.live.keys()) this.ext?.notify("session_shutdown", { sessionId: id }, id);
@@ -2854,8 +2885,8 @@ export class SessionManager {
 
 	/** Wait until every active run has settled (used on shutdown and in tests). */
 	async idle(): Promise<void> {
-		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending()) {
-			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
+		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending() || this.ahead?.pendingJobs().length) {
+			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs(), ...(this.ahead?.pendingJobs() ?? [])]);
 		}
 		await this.uploads.idle();
 		if (this.bgBashShutdown) await this.bgBashShutdown;
@@ -2869,6 +2900,8 @@ export class SessionManager {
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
 	private acpClosingById = new Map<string, Promise<void>>();
 	private readonly standby = new AcpStandby();
+	/** Compaction summaries written before they are due; none without compaction settings. */
+	private ahead?: CompactionAhead;
 
 	/** A new-chat menu or unsent draft. Do not create directories, session records or bridge leases. */
 	prepareAcp(provider: string, model: string, cwd?: string): boolean {
@@ -3109,6 +3142,8 @@ export class SessionManager {
 				) {
 					this.suggester.generate(id, this.store.nextSeq(id) - 1);
 				}
+				// The next prompt may need a compaction: its summary can be written while the session is idle.
+				if (status === "ok" && !live.deferred?.length) this.ahead?.consider(id, () => this.effectiveContextUsage(id));
 				// Commands and messages queued behind them go on now (unless paused or stopped).
 				const next = this.drainDeferred(id, live, status);
 				this.pendingRuns.add(next);
@@ -3469,7 +3504,8 @@ export class SessionManager {
 
 	private async compactAndDropFailedReply(id: string, live: Live): Promise<boolean> {
 		try {
-			await this.compact(id, undefined, "threshold");
+			// The estimate was wrong here, so a prepared summary cannot be trusted to free enough.
+			await this.compact(id, undefined, "threshold", { fresh: true });
 		} catch { return false; } // compact() already published why
 		const after = live.agent.state.messages;
 		const tail = after[after.length - 1];

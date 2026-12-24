@@ -29,6 +29,8 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 7. `run_finished` is published and the queue continues.
 8. In the client, `ServerLink` receives each event, the store updates lists and badges, and `ChatState.apply()` updates the open transcript.
 
+Close to the threshold, `CompactionAhead` (`compaction-ahead.ts`) writes the next summary in the background, and `compact()` uses it when it is due. It lives in memory only, publishes no events and is dropped when the summarized messages, the previous compaction, the models or the settings change. Its tokens are stored at once by `store.addCompactionUsage()` as a `session_compactions` row that repeats the latest compaction (`upto_seq` -1 when there is none), so they count once whether or not the summary is used.
+
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
 
 ## Events
@@ -57,7 +59,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
 | Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
-| Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
+| Context size | `compaction.ts`, `compaction-ahead.ts`, `context-pruning.ts`, `context.ts` |
 | Agent CLIs | `acp/` ([acp-internals.md](acp-internals.md)) |
 | Subagents | `subagents.ts` ([delegate.md](delegate.md)) |
 | Messages between sessions | `peers.ts`, `peer-batches.ts`, `peer-inbox.ts` |
