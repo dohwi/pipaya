@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DataInUseError, lockData } from "../src/data-lock.ts";
@@ -42,13 +42,33 @@ describe("one server per database", () => {
 		await expect(lockData(dbPath, { waitMs: 0 })).rejects.toBeInstanceOf(DataInUseError);
 		holder.kill("SIGKILL");
 		await holder.exited;
-		expect(() => process.kill(childPid, 0)).not.toThrow();
+		// Windows ends the children of a killed Bun process along with it.
+		if (process.platform !== "win32") expect(() => process.kill(childPid, 0)).not.toThrow();
 		(await lockData(dbPath, { waitMs: 0 }))();
 	});
 
 	test("a file that cannot be locked does not keep the server from starting", async () => {
 		const dbPath = join(tempDir(), "pipaya.db");
 		mkdirSync(`${dbPath}.lock`);
+		const reasons: string[] = [];
+		(await lockData(dbPath, { waitMs: 0, onSkip: (r) => reasons.push(r) }))();
+		expect(reasons).toHaveLength(1);
+	});
+
+	// Creating a link needs extra rights on Windows, and nothing keeps root from writing a read-only file.
+	test.skipIf(process.platform === "win32")("a link to the database leads to the same lock", async () => {
+		const dir = tempDir();
+		const dbPath = join(dir, "pipaya.db");
+		writeFileSync(dbPath, "");
+		symlinkSync(dbPath, join(dir, "link.db"));
+		cleanups.push(await lockData(dbPath));
+		await expect(lockData(join(dir, "link.db"), { waitMs: 0 })).rejects.toBeInstanceOf(DataInUseError);
+	});
+
+	test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a read-only lock file is reported, not taken for a lock", async () => {
+		const dbPath = join(tempDir(), "pipaya.db");
+		writeFileSync(`${dbPath}.lock`, "");
+		chmodSync(`${dbPath}.lock`, 0o444);
 		const reasons: string[] = [];
 		(await lockData(dbPath, { waitMs: 0, onSkip: (r) => reasons.push(r) }))();
 		expect(reasons).toHaveLength(1);
@@ -122,6 +142,15 @@ describe("the server process", () => {
 		(app.proc.stdin as unknown as { end(): void }).end();
 		expect(await Promise.race([app.proc.exited, Bun.sleep(11_000).then(() => "still running")])).toBe(0);
 		expect(alone.proc.exitCode).toBeNull();
+	}, 40_000);
+
+	test("a server that still waits for the database ends with the app too", async () => {
+		const dir = tempDir();
+		cleanups.push(await lockData(join(dir, "data", "pipaya.db")));
+		const app = startServer(dir, { PIPAYA_EXIT_ON_STDIN_END: "1" }, "pipe");
+		await until("the server to wait", () => app.output.includes("waiting for it to stop"));
+		(app.proc.stdin as unknown as { end(): void }).end();
+		expect(await Promise.race([app.proc.exited, Bun.sleep(5_000).then(() => "still running")])).toBe(0);
 	}, 40_000);
 
 	test("a port that is taken ends the start with an error", async () => {
