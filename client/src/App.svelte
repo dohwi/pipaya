@@ -650,8 +650,8 @@
 	</div>
 {/if}
 
-{#if app.settingsOpen}<Lazy load={load.settings} />{/if}
-{#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} />{/if}
+{#if app.settingsOpen}<Lazy load={load.settings} ondismiss={() => (app.settingsOpen = false)} />{/if}
+{#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} ondismiss={() => (app.sessionsDialog = null)} />{/if}
 {#if app.tabOverview && app.serverId}
 	{#key app.serverId}<Lazy load={load.tabOverview} onclose={() => (app.tabOverview = false)} />{/key}
 {/if}
@@ -684,10 +684,10 @@
 {/if}
 
 {#if app.serverForm}
-	{#key app.serverForm}<Lazy load={load.serverForm} target={app.serverForm} />{/key}
+	{#key app.serverForm}<Lazy load={load.serverForm} target={app.serverForm} ondismiss={() => (app.serverForm = null)} />{/key}
 {/if}
 
-{#if app.linking}<Lazy load={load.linkCard} />{/if}
+{#if app.linking}<Lazy load={load.linkCard} ondismiss={() => app.closeLinking()} />{/if}
 <Toasts />
 <LimitWatch />
 <UpdateBanner />

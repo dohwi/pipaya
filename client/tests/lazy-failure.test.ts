@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Window } from "happy-dom";
 
-test("a part that cannot load or draw leaves the rest of the window up, and can be retried", async () => {
+test("a part that cannot load or draw leaves the rest of the window up, and can be put away", async () => {
 	const { build } = await import("vite");
 	const { svelte } = await import("@sveltejs/vite-plugin-svelte");
 	mkdirSync(resolve("tmp"), { recursive: true });
@@ -14,18 +14,17 @@ test("a part that cannot load or draw leaves the rest of the window up, and can 
 	const error = console.error;
 	try {
 		const ui = resolve("src/components/ui");
-		writeFileSync(join(dir, "Good.svelte"), `<p>PART</p>`);
 		writeFileSync(join(dir, "Bad.svelte"), `<script>let { data } = $props();</script><p>{data.missing.name}</p>`);
 		writeFileSync(join(dir, "Page.svelte"), `<script>
 import Lazy from ${JSON.stringify(join(ui, "Lazy.svelte"))};
 import Guard from ${JSON.stringify(join(ui, "Guard.svelte"))};
-import Good from "./Good.svelte"; import Bad from "./Bad.svelte";
-let { mode } = $props(); let tries = 0;
-const offline = () => tries++ ? Promise.resolve({ default: Good }) : Promise.reject(new TypeError("Failed to fetch"));
+import Bad from "./Bad.svelte";
+let { mode } = $props(); let open = $state(true); let data = $state({});
+const offline = () => Promise.reject(new TypeError("Failed to fetch"));
 const bad = () => Promise.resolve({ default: Bad });
 </script>
 <svelte:boundary><p>REST</p>
-{#if mode === "offline"}<Lazy load={offline} />{:else if mode === "bad"}<Lazy load={bad} data={{}} />{:else}<Guard name="x"><Bad data={{}} /></Guard>{/if}
+{#if mode === "offline"}{#if open}<Lazy load={offline} ondismiss={() => (open = false)} />{/if}{:else if mode === "bad"}<button id="fix" onclick={() => (data = { missing: { name: "PART" } })}>fix</button><Lazy load={bad} {data} />{:else}<Guard name="x"><Bad data={{}} /></Guard>{/if}
 {#snippet failed()}WINDOW DOWN{/snippet}</svelte:boundary>`);
 		writeFileSync(join(dir, "entry.js"), `import { mount, unmount } from "svelte"; import Page from "./Page.svelte";
 export const run = (target, mode) => { const p = mount(Page, { target, props: { mode } }); return () => unmount(p); };`);
@@ -45,12 +44,14 @@ export const run = (target, mode) => { const p = mount(Page, { target, props: { 
 			await Bun.sleep(20);
 			expect(target.textContent).toContain("REST");
 			expect(target.textContent).not.toContain("WINDOW DOWN");
-			const buttons = target.querySelectorAll(".part-failed button");
+			const buttons = Array.from(target.querySelectorAll(".part-failed button")) as unknown as { click(): void }[];
 			expect(buttons.length).toBe(mode === "offline" ? 3 : 2);
-			if (mode === "offline") {
-				(buttons[0] as unknown as { click(): void }).click();
+			if (mode !== "guard") {
+				// a failed fetch: reload, copy, close. A render error: retry (after its data arrived), copy.
+				if (mode === "bad") (target.querySelector("#fix") as unknown as { click(): void }).click();
+				buttons[mode === "offline" ? 2 : 0]!.click();
 				await Bun.sleep(20);
-				expect(target.textContent).toContain("PART");
+				if (mode === "bad") expect(target.textContent).toContain("PART");
 				expect(target.querySelector(".part-failed")).toBeNull();
 			}
 			stop();

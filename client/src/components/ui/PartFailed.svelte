@@ -7,14 +7,14 @@
 	/**
 	 * What stands in for one part of the window that failed, while the rest keeps working.
 	 *
-	 *  loading   its code could not be fetched (offline, or the app was updated since): offers a page reload as well
+	 *  onretry   draws the part again. Left out when its code could not be fetched (offline, or the app was updated since):
+	 *            Chromium remembers a failed import until the page is reloaded, so a reload is offered instead
 	 *  floating  the part was a dialog with no place in the page: a strip at the bottom instead of a box in the flow
 	 */
-	let { error, onretry, onclose, loading = false, floating = false }: {
+	let { error, onretry, onclose, floating = false }: {
 		error: unknown;
-		onretry: () => void;
+		onretry?: () => void;
 		onclose?: () => void;
-		loading?: boolean;
 		floating?: boolean;
 	} = $props();
 
@@ -27,10 +27,10 @@
 
 <div class="part-failed" class:floating>
 	<Notice tone="danger">
-		{loading ? t("화면 일부를 불러오지 못했습니다") : t("화면 일부를 표시하지 못했습니다")}
+		{onretry ? t("화면 일부를 표시하지 못했습니다") : t("화면 일부를 불러오지 못했습니다")}
 		<div class="actions">
-			<button type="button" onclick={onretry}>{t("다시 시도")}</button>
-			{#if loading}<button type="button" onclick={() => location.reload()}>{t("새로고침")}</button>{/if}
+			{#if onretry}<button type="button" onclick={onretry}>{t("다시 시도")}</button>
+			{:else}<button type="button" onclick={() => location.reload()}>{t("새로고침")}</button>{/if}
 			<button type="button" onclick={copy}>{copied === "ok" ? t("복사됨") : copied === "fail" ? t("복사하지 못했습니다") : t("오류 정보 복사")}</button>
 			{#if onclose}<button type="button" onclick={onclose}>{t("닫기")}</button>{/if}
 		</div>
