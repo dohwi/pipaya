@@ -8,6 +8,8 @@
 		title: string;
 		/** Turn the icon by this many degrees (a pin shown leaning one way or the other) */
 		tilt?: number;
+		/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
+		extra?: boolean;
 		run: () => void;
 	}
 	type MenuItems = RowMenuItem[] | (() => RowMenuItem[]);
@@ -19,7 +21,8 @@
 	import { popupEdge } from "../../lib/composer/popup-anchor";
 	import { portal } from "../../lib/dialog";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
-	import { anchorShifted, hoverMenuZone } from "../../lib/row-menu";
+	import { t } from "../../lib/i18n";
+	import { anchorShifted, foldMenu, hoverMenuZone } from "../../lib/row-menu";
 
 	/**
 	 * The small "more" menu next to a sidebar row. Hover opens it with a mouse (and a short grace period lets the pointer
@@ -35,7 +38,11 @@
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
 	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
-	const items = $derived(typeof shown?.items === "function" ? shown.items() : shown?.items ?? []);
+	/** The menu lists what was behind "more" (in place: a second popover has no room on a phone). */
+	let expanded = $state(false);
+	const more: RowMenuItem = { icon: "more", label: t("더 보기"), title: "", run: () => turn(true) };
+	const back: RowMenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => turn(false) };
+	const items = $derived(foldMenu(typeof shown?.items === "function" ? shown.items() : shown?.items ?? [], expanded, more, back));
 	const position = $derived.by(() => {
 		if (!shown) return null;
 		const r = shown.rect;
@@ -91,6 +98,7 @@
 		clearLeave();
 		anchor = trigger;
 		anchorOrigin = trigger ? { top: rect.top, left: rect.left } : null;
+		expanded = false;
 		shown = { id, items: entries, rect, sticky, touch };
 		open = id;
 	}
@@ -226,6 +234,20 @@
 		});
 	});
 
+	/** Show the other half of a folded menu. It stays until dismissed: its new height may leave the pointer outside it. */
+	function turn(on: boolean) {
+		if (!shown) return;
+		clearLeave();
+		shown.sticky = true;
+		expanded = on;
+	}
+	function choose(e: MouseEvent, it: RowMenuItem) {
+		if (it !== more && it !== back) return pick(it.run);
+		it.run();
+		// the pressed row is gone or now another entry: keep the focus in the menu, on a row only for the keyboard
+		if (e.detail === 0) void tick().then(focusFirst);
+		else el?.focus();
+	}
 	function pick(run: () => void) {
 		const trigger = anchor;
 		if (el?.contains(document.activeElement)) trigger?.focus();
@@ -271,7 +293,7 @@
 }} />
 
 {#snippet menuItem(it: RowMenuItem)}
-	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={() => pick(it.run)}><Icon name={it.icon} /><span>{it.label}</span></button>
+	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={(e) => choose(e, it)}><Icon name={it.icon} /><span>{it.label}</span></button>
 {/snippet}
 
 {#if shown && position}

@@ -95,6 +95,8 @@ export interface MenuEntry {
 	title: string;
 	/** Degrees to turn the icon (see RowMenuItem) */
 	tilt?: number;
+	/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
+	extra?: boolean;
 	run: () => void;
 }
 
@@ -177,25 +179,25 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		target.kind === "session" && !member && act.toggleScheduled
 			? [
 					scheduled
-						? { icon: "folder", label: t("작업 폴더로 이동"), title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
-						: { icon: "clock", label: t("예약 목록으로 이동"), title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
+						? { icon: "folder", label: t("작업 폴더로 이동"), extra: true, title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
+						: { icon: "clock", label: t("예약 목록으로 이동"), extra: true, title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
 				]
 			: [];
-	// most used first, grouping in the middle, and the way out (close) last
+	// most used first, grouping in the middle, and the way out (close) last; `extra` ones fold behind "more"
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		...(target.kind === "session" && act.sessionSettings ? [{ icon: "settings", label: t("세션 설정"), title: "", run: () => act.sessionSettings!(x.id) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.media ? [{ icon: "image", label: t("미디어 모아보기"), title: "", run: () => act.media!(x.id) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.media ? [{ icon: "image", label: t("미디어 모아보기"), extra: true, title: "", run: () => act.media!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), extra: true, title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
 		// a pane is already grouped: it changes groups by dragging, or by leaving first
-		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
+		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), extra: true, title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), extra: true, title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
-		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), title: t("이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
-		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), extra: true, title: t("이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), extra: true, title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), extra: true, title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
 	];
@@ -256,10 +258,10 @@ export function headMenuEntries(act: HeadActions): MenuEntry[] {
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
-		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
-		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
-		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
-		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
+		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), extra: true, title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
+		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), extra: true, title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
+		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), extra: true, title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), extra: true, title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
 	];
 }
@@ -292,8 +294,8 @@ export function projectMenuEntries(act: ProjectActions, os?: string): MenuEntry[
 		...(act.create ? newMenuEntries(os, act.create) : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
-		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
-		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
+		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), extra: true, title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), extra: true, title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 	];

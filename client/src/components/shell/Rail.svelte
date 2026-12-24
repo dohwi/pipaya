@@ -167,6 +167,7 @@
 						{
 							icon: "folder",
 							label: t("기본 작업 폴더로 지정"),
+							extra: true,
 							title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"),
 							run: () => setManualProjectWorkdir(sid, manualId, d.path),
 						} satisfies MenuEntry,
@@ -177,6 +178,7 @@
 						{
 							icon: "unlink",
 							label: t("프로젝트에서 빼기"),
+							extra: true,
 							title: t("이 폴더를 프로젝트 밖에 따로 둡니다"),
 							run: () => {
 								const live = app.blocksByServer[sid] ?? [];
@@ -186,7 +188,7 @@
 						} satisfies MenuEntry,
 					]
 				: []),
-			...(openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: openWorktree } satisfies MenuEntry] : []),
+			...(openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", extra: true, run: openWorktree } satisfies MenuEntry] : []),
 			{ icon: "copy", label: t("경로 복사"), title: "", run: () => copy(d.path) },
 		];
 		openContextMenu(pt, `rail:${dirKey(sid, d.path)}`, items);

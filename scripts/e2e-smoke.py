@@ -1223,6 +1223,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             if not row.is_visible():
                 sidebar.locator('.dirfold[aria-expanded="false"]').first.click()
             row.click(button="right")
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as popup:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
             chat = popup.value
@@ -1230,18 +1231,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(active).to_have_attribute("data-tab", original)
             tab = page.locator(f'[data-tab="{sid}"]')
             tab.click(button="right")
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(page.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_have_count(0)
             page.get_by_role("menuitem", name="세션 창으로 이동").click()
             expect(active).to_have_attribute("data-tab", original)
             expect(page.get_by_role("menu")).to_have_count(0)
             row.hover()
             row.locator(".more").hover()
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with chat.expect_event("close"):
                 page.get_by_role("menuitem", name="메인 창으로 가져오기").click()
             expect(active).to_have_attribute("data-tab", sid)
             # Detaching an already active session transfers the draft, not a second writable copy.
             composer().fill("before detach")
             tab.click(button="right")
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             with ctx.expect_page() as opened:
                 page.get_by_role("menuitem", name="세션을 새 창에서 열기").click()
             child = opened.value
@@ -1528,6 +1532,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             zoomed.get_by_role("button", name="작게 보기", exact=True).click()
             chip.click(button="right")  # not the focused session
             menu = page.get_by_role("menu")
+            menu.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
@@ -1540,6 +1545,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             header = pane.locator("header.bar")
             header.click(button="right")
             expect(menu.get_by_role("menuitem", name="크게 보기")).to_be_visible()
+            menu.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(menu.get_by_role("menuitem", name="세션을 새 창에서 열기")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="그룹 자동 정렬")).to_be_visible()
             expect(menu.get_by_role("menuitem", name=re.compile("다른 에이전트로 이어가기"))).to_have_count(0)
@@ -1708,6 +1714,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(pane.locator('[data-part="message.assistant"]').filter(has_text="테스트")).to_have_count(3)
             pane.screenshot(path=str(out / "acp-chat.png"))
             chips.get_by_role("button", name=re.compile("API demo$")).click(button="right")
+            menu.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(menu.get_by_role("menuitem", name="예약 추가")).to_be_visible()
             expect(menu.get_by_role("menuitem", name="터미널로 보기")).to_have_count(0)
             page.keyboard.press("Escape")

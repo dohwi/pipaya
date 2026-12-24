@@ -127,13 +127,13 @@
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
 			if (targetChat) {
 				items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
-				items.push({ icon: "image", label: t("미디어 모아보기"), title: "", run: () => app.openChatMedia(id) });
-				items.push({ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => void app.startWithSettings(id) });
+				items.push({ icon: "image", label: t("미디어 모아보기"), title: "", extra: true, run: () => app.openChatMedia(id) });
+				items.push({ icon: "copy", label: t("이 설정으로 새 대화"), extra: true, title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => void app.startWithSettings(id) });
 			}
 			// on a path both steps can be renamed from here
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}
-		if (wdLabel) items.push({ icon: wd.kind === "move" ? "fork" : "folder", label: wdLabel, title: "", run: openWorkdir });
+		if (wdLabel) items.push({ icon: wd.kind === "move" ? "fork" : "folder", label: wdLabel, title: "", extra: true, run: openWorkdir });
 		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
