@@ -313,3 +313,35 @@ test("only the start of a long error text and host names of a possible length ar
 	}
 	expect(await waits(`502: dial tcp: lookup ${"a".repeat(300)}.example.com: no such host`)).toBe(false);
 });
+
+test("a private IPv6 address with a zone id in the error never waits", async () => {
+	for (const text of [
+		"502: dial tcp [fe80::1%eth0]:8080: connect: no route to host",
+		"502: dial tcp [fe80::1%3]:8080: connect: no route to host",
+		'502: Post "http://[fe80::1%25eth0]:8080/v1": context deadline exceeded',
+		"502: read tcp [2606:4700::1]:40112->[fe80::1%eth0]:8080: i/o timeout",
+		"connect EHOSTUNREACH fe80::1%eth0:8080 - Local (fe80::2%eth0:40112)",
+	]) expect([text, await waits(text), await waits(text, GATEWAY)]).toEqual([text, false, false]);
+	expect(await waits("502: dial tcp [2606:4700::1%eth0]:443: connect: no route to host", GATEWAY)).toBe(true);
+});
+
+test("the addresses undici says it attempted decide: one private address and there is no wait", async () => {
+	const attempted = (list: string, s = "es") => `fetch failed: Connect Timeout Error (attempted address${s}: ${list}, timeout: 10000ms)`;
+	for (const text of [
+		attempted("100.85.51.107:443, 192.168.0.2:443"),
+		attempted("104.18.6.192:443, 192.168.0.2:443"), // mixed, private last
+		attempted("192.168.0.2:443, 104.18.6.192:443"),
+		attempted("104.18.6.192:443, 2606:4700::1:443, fd00::1:443"),
+		attempted("104.18.6.192:443, fe80::1%eth0:443"),
+		attempted("fe80::1%3:443, 104.18.6.192:443"),
+		attempted("104.18.6.192:443, ::1:443"),
+		attempted("104.18.6.192:443, ::ffff:10.0.0.5:443"),
+		attempted("104.18.6.192:443, [fd00::1]:443"),
+		attempted("10.0.0.5:443", ""),
+		attempted("ollama:11434", ""),
+		"fetch failed: Connect Timeout Error (attempted addresses: 104.18.6.192:443, 10.0.0.5:443)",
+	]) expect([text, await waits(text)]).toEqual([text, false]);
+	for (const text of [attempted("104.18.6.192:443, 2606:4700::1:443"), attempted("104.18.6.192:443", ""), attempted("api.example.com:443", "")]) expect([text, await waits(text)]).toEqual([text, true]);
+	// the undici wording names the host itself in the singular form: that name is looked up, not the connection's
+	expect(await waits(attempted("llm.example.com:443", ""), PUBLIC, { privateHosts: ["llm.example.com"] })).toBe(false);
+});

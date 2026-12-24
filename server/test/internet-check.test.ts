@@ -75,6 +75,6 @@ test("canConnect: open, refused and aborted, sending nothing", async () => {
 });
 
 test("private hosts", () => {
-	for (const h of ["localhost", "127.0.0.5", "10.1.2.3", "172.31.0.1", "192.168.1.1", "100.85.51.107", "169.254.1.1", "0.0.0.0", "[::1]", "[::ffff:7f00:1]", "[fd00::1]", "[fe80::1]", "nas.local", "box.tailb4b2ac.ts.net", "ollama"]) expect([h, isPrivateHost(h)]).toEqual([h, true]);
-	for (const h of ["api.example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "[2606:4700::1]"]) expect([h, isPrivateHost(h)]).toEqual([h, false]);
+	for (const h of ["localhost", "127.0.0.5", "10.1.2.3", "172.31.0.1", "192.168.1.1", "100.85.51.107", "169.254.1.1", "0.0.0.0", "[::1]", "[::ffff:7f00:1]", "[fd00::1]", "[fe80::1]", "fe80::1%eth0", "[fe80::1%3]", "[FE80::1%25eth0]", "nas.local", "box.tailb4b2ac.ts.net", "ollama"]) expect([h, isPrivateHost(h)]).toEqual([h, true]);
+	for (const h of ["api.example.com", "8.8.8.8", "172.32.0.1", "100.128.0.1", "[2606:4700::1]", "2606:4700::1%eth0"]) expect([h, isPrivateHost(h)]).toEqual([h, false]);
 });

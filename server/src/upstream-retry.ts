@@ -242,13 +242,15 @@ const BODY_REFUSAL = /\b(?:code|(?:http_?)?status(?:_?code)?)["'\\]{0,4}\s?[:=]\
 /** An outage is recognised by the start of the error text only: the rest may be a whole page or an echoed request. */
 const OUTAGE_TEXT_MAX = 4096;
 const HOST_MAX = 253;
-const HOST = String.raw`(\[[^\]\s]{1,60}\]|[a-z0-9.:-]{1,${HOST_MAX + 1}})`;
+const ADDRESS = String.raw`(?:\[[^\]\s]{1,60}\]|[a-z0-9.:%-]{1,${HOST_MAX + 1}})`;
+const HOST = `(${ADDRESS})`;
 /** Where an error says the failed connection was going. UDP is left out: that is the DNS server, not the target. */
 const TARGETS = [
 	new RegExp(String.raw`\b(?:lookup|getaddrinfo(?: E[A-Z_]+)?|resolve(?: host)?:?) ["'\\]{0,4}(?!(?:failed|error|for|the|ENOTFOUND|EAI_AGAIN)\b)${HOST}`, "gi"),
 	new RegExp(String.raw`\b(?:dial|read|write) tcp[46]? (?:[^\s>]{1,100}->)?${HOST}`, "gi"),
 	new RegExp(String.raw`\bconnect E[A-Z]+ ${HOST}`, "g"),
 	new RegExp(String.raw`\bconnect to (?:host |(?=\S{1,${HOST_MAX}} port \d))${HOST}`, "gi"),
+	new RegExp(String.raw`\battempted address(?:es)?: (${ADDRESS}(?:, (?!timeout:)${ADDRESS})*)`, "gi"), // undici: every address it tried
 	new RegExp(String.raw`\bhost=["'\\]{1,4}${HOST}`, "gi"),
 	new RegExp(String.raw`\b(?:get|post|for url:?|request to) ["'\\]{0,4}https?://${HOST}`, "gi"), // not a link to some documentation page
 ];
@@ -270,7 +272,7 @@ export function outageSuspected(message: AssistantMessage, baseUrl?: string): st
 	const text = (message.errorMessage ?? "").slice(0, OUTAGE_TEXT_MAX);
 	if (classifyUpstreamError(message) === "permanent" || keysFreeAt(message) !== undefined || !NETWORK_ERROR.test(text)) return undefined;
 	if (classifyRefusal(text) || [RATE_LIMIT, BODY_REFUSAL, ZERO_OUTPUT_ERROR, PROXY_WARMUP_ERROR].some((refusal) => refusal.test(text))) return undefined;
-	const hosts = new Set(TARGETS.flatMap((pattern) => [...text.matchAll(pattern)].map((m) => withoutPort(m[1]!))));
+	const hosts = new Set(TARGETS.flatMap((pattern) => [...text.matchAll(pattern)].flatMap((m) => m[1]!.split(", ").map(withoutPort))));
 	if (!hosts.size) {
 		if (HTTP_ANSWER.test(text)) return GATEWAY_NO_ROUTE.test(text) ? [] : undefined;
 		if (!baseUrl || !URL.canParse(baseUrl)) return undefined;

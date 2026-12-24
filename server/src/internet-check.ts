@@ -23,7 +23,8 @@ for (const [net, bits] of [["::", 127], ["fc00::", 7], ["fe80::", 10]] as const)
 
 /** A loopback, LAN or tailnet host, judged by its address or name alone (a name without a dot is a LAN or container name). */
 export function isPrivateHost(hostname: string): boolean {
-	const host = hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+	// Without the zone of an IPv6 address (`fe80::1%eth0`): the range check does not know zones.
+	const host = hostname.replace(/^\[|\]$/g, "").replace(/%.*$/, "").replace(/\.$/, "").toLowerCase();
 	const family = isIP(host);
 	if (family) return LOCAL.check(host, family === 6 ? "ipv6" : "ipv4");
 	return !host.includes(".") || /\.(?:localhost|local|lan|home|internal|intranet|corp|home\.arpa|ts\.net)$/.test(host);
