@@ -225,6 +225,65 @@ describe("a stop while the session is still opening", () => {
 		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: " 짧은 말 " });
 		expect(got).toEqual([{ type: "ready" }, { type: "phrase", item: "a", text: "짧은 말" }, { type: "done" }, { closed: 1000 }]);
 	});
+	test("the last phrase is waited for however late its commit is answered", () => {
+		const timers: { fn: () => void; ms: number }[] = [];
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) => { timers.push({ fn, ms }); return timers.length; }) as never);
+		try {
+			const { relay, got, hear } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			hear({ type: "session.updated" });
+			for (const t of timers.filter((t) => t.ms < 5000)) t.fn();
+			expect(got).toEqual([{ type: "ready" }]);
+			// A phrase that ended before "stop" comes in first: the answer to the last commit is still to come.
+			hear({ type: "input_audio_buffer.committed", item_id: "a" });
+			hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "늦은 말" });
+			expect(got.slice(1)).toEqual([{ type: "phrase", item: "a", text: "늦은 말" }, { type: "done" }, { closed: 1000 }]);
+
+			const silent = opening();
+			silent.hear({ type: "session.updated" });
+			silent.relay.audio(pcm());
+			silent.relay.stop();
+			timers.findLast((t) => t.ms === 8000)!.fn(); // an upstream that never answers does not hold the user for ever
+			expect(silent.got).toEqual([{ type: "ready" }, { type: "done" }, { closed: 1000 }]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+	test("a phrase that was already on its way does not end the wait for the last one", () => {
+		const { relay, got, hear } = opening();
+		hear({ type: "session.updated" });
+		relay.audio(pcm());
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		relay.audio(pcm());
+		relay.stop();
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "먼저" });
+		expect(got.at(-1)).toEqual({ type: "phrase", item: "a", text: "먼저" });
+		hear({ type: "input_audio_buffer.committed", item_id: "b" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "나중" });
+		expect(got.slice(-3)).toEqual([{ type: "phrase", item: "b", text: "나중" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("nothing left after the last pause, or an upstream that announces no commit, ends without a wait", () => {
+		const paused = opening();
+		paused.hear({ type: "session.updated" });
+		paused.relay.audio(pcm());
+		paused.relay.stop();
+		paused.hear({ type: "error", error: { message: "Error committing input audio buffer: buffer too small." } });
+		expect(paused.got).toEqual([{ type: "ready" }, { type: "done" }, { closed: 1000 }]);
+
+		const plain = opening();
+		plain.hear({ type: "session.updated" });
+		plain.relay.audio(pcm());
+		plain.relay.stop();
+		plain.hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "x", transcript: "말" });
+		expect(plain.got.slice(1)).toEqual([{ type: "phrase", item: "x", text: "말" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("speech is kept for as long as the session may take to open", () => {
+		const { relay, sent, hear } = opening();
+		for (let i = 0; i < 100; i++) relay.audio(pcm()); // 10 s
+		hear({ type: "session.updated" });
+		expect(sent).toHaveLength(100);
+	});
 	test("with nothing said it ends at once", () => {
 		const { relay, sent, got } = opening();
 		relay.stop();

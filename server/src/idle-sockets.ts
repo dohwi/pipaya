@@ -15,7 +15,8 @@ const isRealSocket = (socket: Socket | null | undefined): socket is Socket =>
 /**
  * Closes keep-alive sockets that sit with no request in flight. Under Bun `server.keepAliveTimeout` and socket timeouts
  * are not applied, so every device that went to sleep or off the network leaves its sockets open for the server's life.
- * A socket with a request still running (a long poll, an SSE stream, an upgraded WebSocket) is never touched.
+ * A socket with a request still running (a long poll, an SSE stream, an upgraded WebSocket) is left alone for as long as
+ * its client is there (see `closeGone`).
  */
 export class IdleSockets {
 	private sockets = new Map<Socket, Tracked>();

@@ -183,7 +183,7 @@ export async function audioPart(form: FormData): Promise<{ bytes: Uint8Array; ty
 }
 
 /** The realtime mode's connection test (see `probeRealtime`), given by the app; absent means the mode cannot be tested. */
-export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string) => Promise<void>;
+export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string, signal: AbortSignal) => Promise<void>;
 
 export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSettings, credentials: SqliteCredentialStore, bus: EventBus, probe?: RealtimeProbe): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
@@ -316,7 +316,7 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 			try {
 				if (current.mode === "realtime") {
 					if (!probe) throw new HttpError(400, "not_configured", "this server cannot test the realtime mode");
-					await probe(current, await realtimeKeyOf());
+					await probe(current, await realtimeKeyOf(), signal);
 				} else text = await transcribe({ settings: current, key: await keyOf(), audio: { bytes: SILENCE_WAV, type: "audio/wav", name: "test.wav" }, signal });
 			} catch (cause) {
 				const reason = cause instanceof HttpError ? cause.code : "upstream_error";
