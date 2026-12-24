@@ -326,6 +326,26 @@ describe("MCP over HTTP connect retry", () => {
 		}
 	}, 20_000);
 
+	test("an outage whose text mentions refused credentials is retried", async () => {
+		let asked = 0;
+		const down = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+			if (req.method === "POST") asked++;
+			return new Response("403 forbidden: unauthorized upstream", { status: asked % 2 ? 502 : 503 });
+		} });
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			mgr.add({ name: "gateway", enabled: true, transport: "http", url: `http://127.0.0.1:${down.port}/mcp` });
+			await mgr.waitFor("gateway", 10_000);
+			expect(await until(async () => asked, (n) => n >= 3)).toBeGreaterThanOrEqual(3);
+			expect(mgr.info().servers[0]?.status).toBe("error");
+		} finally {
+			await mgr.close();
+			db.close();
+			await down.stop(true);
+		}
+	}, 20_000);
+
 	test("removing, disabling, reloading and close() cancel the wait", async () => {
 		const remote = startStatefulMcpHttp();
 		const db = openDb(":memory:");

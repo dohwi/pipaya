@@ -256,8 +256,9 @@ const DENSE_SCRIPTS: readonly (readonly [number, number])[] = [
 	[0x3400, 0x4dbf], // CJK unified ideographs extension A
 	[0x4e00, 0x9fff], // CJK unified ideographs
 	[0xac00, 0xd7af], // Hangul syllables
+	[0xd840, 0xd8bf], // CJK ideographs beyond the basic plane: the first half of their surrogate pairs
 	[0xf900, 0xfaff], // CJK compatibility ideographs
-	[0xff66, 0xff9f], // Half-width katakana
+	[0xff66, 0xffdc], // Half-width katakana and Hangul
 ];
 
 /** Characters of `text` that a model reads as roughly one token each. */
@@ -295,7 +296,7 @@ export function estimateTokens(m: AgentMessage): number {
 }
 
 /** Tokens of one piece of text: one per dense-script character, four characters per token for everything else. */
-function tokensOf(text: string): number {
+export function tokensOf(text: string): number {
 	if (!text) return 0;
 	const dense = denseScriptChars(text);
 	return dense + (text.length - dense) / 4;

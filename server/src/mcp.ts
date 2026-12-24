@@ -637,7 +637,8 @@ function formatConnectError(base: string, stderrTail: string, config: McpServerC
 /** True when the server answered that it does not accept the configured credentials (HTTP 401/403). */
 function isAuthRefusal(failure: unknown, stderrTail: string, config: McpServerConfig): boolean {
 	const status = failure instanceof StreamableHTTPError ? failure.code : undefined;
-	if (status === 401 || status === 403) return true;
+	// A real status says it all: the body of a 502 or 503 may well mention an "unauthorized upstream".
+	if (status !== undefined && status >= 100) return status === 401 || status === 403;
 	// Some servers answer the initialize with an MCP error instead of the status; its text names the refusal.
 	const text = redactSecrets(`${failure instanceof Error ? failure.message : String(failure)}\n${stderrTail}`, config);
 	return /\b40[13]\b|unauthori[sz]ed|forbidden|invalid x-api-key|invalid.api.?key|permission.?denied/i.test(text);
@@ -2071,9 +2072,10 @@ export class McpManager {
  */
 function blobNote(kind: "audio" | "resource", mimeType: unknown, data: string, uri?: unknown): string {
 	const approxBytes = Math.floor((data.length * 3) / 4);
-	const mime = typeof mimeType === "string" && mimeType ? mimeType : "unknown type";
-	const where = typeof uri === "string" && uri ? ` ${uri}` : "";
-	return `[MCP ${kind} omitted: ${mime}, ${formatBytes(approxBytes)}${where}]`;
+	// Both come from the server: kept to one short line, so they cannot pass for lines of the result.
+	const line = (value: unknown, max: number) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
+	const where = line(uri, 500);
+	return `[MCP ${kind} omitted: ${line(mimeType, 100) || "unknown type"}, ${formatBytes(approxBytes)}${where && ` ${where}`}]`;
 }
 
 export async function formatMcpToolResult(

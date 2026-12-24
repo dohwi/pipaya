@@ -696,9 +696,16 @@ describe("cut selection", () => {
 		expect(estimateTokens(call("가나다"))).toBe(estimateTokens(call("abcdabcdabcd")));
 		// 1 MB of Korean text stays a few milliseconds worth of work.
 		const big = user("가".repeat(1_000_000));
-		const started = performance.now();
-		expect(estimateTokens(big)).toBe(1_000_000);
-		expect(performance.now() - started).toBeLessThan(50);
+		let best = Number.POSITIVE_INFINITY; // of several runs: a busy machine can hold up any single one
+		for (let i = 0; i < 5; i++) {
+			const started = performance.now();
+			expect(estimateTokens(big)).toBe(1_000_000);
+			best = Math.min(best, performance.now() - started);
+		}
+		expect(best).toBeLessThan(50);
+		// Rare ideographs take two UTF-16 units each, and half-width Hangul is dense like the full-width one.
+		expect(estimateTokens(user("𠀀".repeat(400)))).toBe(500);
+		expect(estimateTokens(user("ﾡ".repeat(400)))).toBe(400);
 	});
 
 	describe("contextTokens", () => {
