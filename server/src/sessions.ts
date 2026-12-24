@@ -1432,6 +1432,7 @@ export class SessionManager {
 		if (live.compacting) throw conflict("this session is already being compacted");
 		if (live.running && reason === "manual") throw conflict("the session is working; compact after it finishes");
 		if (this.questions?.list(id).length) throw conflict("the session is waiting for an answer; respond first");
+		if (instructions) this.uploads.mention(id, instructions);
 		this.suggester.clear(id, { notify: true });
 		if (!this.compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
 
@@ -2553,6 +2554,7 @@ export class SessionManager {
 		if (replacement !== undefined) {
 			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
+			this.uploads.mention(id, replacement);
 			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
 		} else if (target !== undefined) {
@@ -3754,6 +3756,7 @@ export class SessionManager {
 					const { seq } = saved;
 					if (saved.eventId === undefined) saved.eventId = this.bus.messageEndId(record.id, seq) ?? null;
 					this.store.replaceMessage(record.id, seq, message);
+					this.uploads.mention(record.id, stripToolMessageImages(message).content);
 					if (saved.eventId !== null) this.bus.replaceMessageEnd(saved.eventId, { seq, message: stripToolMessageImages(message) });
 					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
 					if (message.role === "toolResult") {
@@ -4732,13 +4735,16 @@ export class SessionManager {
 					{ persistData: { message: { role: event.message.role } } },
 				);
 				return;
-			case "tool_execution_end":
+			case "tool_execution_end": {
+				const result = stripToolResultImages(event.result);
+				this.uploads.mention(sessionId, result?.content); // stored only when every call of the reply is done
 				pub(
 					"tool_execution_end",
 					{ ...event, result: stripOversizedToolResultImages(event.result) },
-					{ persistData: { ...event, result: stripToolResultImages(event.result) } },
+					{ persistData: { ...event, result } },
 				);
 				return;
+			}
 			case "message_end": {
 				// the agent answered: a handoff note it was given has arrived
 				if (event.message.role === "assistant" && hasAssistantOutputOrTools(event.message)) this.handoffNotes.clear(sessionId);

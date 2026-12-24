@@ -73,7 +73,7 @@ export class UploadCleanup {
 	private released: Attachment[] = [];
 	private job: Promise<void> | undefined;
 	private closed = false;
-	/** The ids named in what each chat was sent since the server started. */
+	/** The ids named in what each chat was given since the server started. */
 	private sent = new Map<string, Set<string>>();
 	/** How long reading the transcripts may hold up the server at a time (tests shorten it). */
 	stepMs = 8;
@@ -81,10 +81,13 @@ export class UploadCleanup {
 	constructor(private db: Database) {}
 
 	/**
-	 * Call with every text a chat is sent, before anything is awaited. A message is in no table while it is prepared, waits
-	 * for a compaction or a run, or was just taken out of the queue; what it names counts all that time.
+	 * Call with everything a chat is given that no search might find: what it is sent (or a queued message is changed to),
+	 * before anything is awaited, a tool's result when the tool ends, and a stored row that is rewritten. A message is in no
+	 * table while it is prepared, waits for a compaction or a run, or was just taken out of the queue, and neither is a
+	 * result while other calls of the same reply go on. What they name counts all that time.
 	 */
-	mention(chatId: string, text: string): void {
+	mention(chatId: string, content: unknown): void {
+		const text = typeof content === "string" ? content : (JSON.stringify(content) ?? "");
 		for (const id of text.match(ID) ?? []) this.sent.set(chatId, (this.sent.get(chatId) ?? new Set()).add(id));
 	}
 

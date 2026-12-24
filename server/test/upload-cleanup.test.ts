@@ -8,7 +8,7 @@ import { HINT_OPEN } from "../src/peers.ts";
 import { SessionStore } from "../src/store.ts";
 import { UploadCleanup } from "../src/upload-cleanup.ts";
 import { filesNote, inlineImagesHint, notedUploads, saveInlineImages, saveUploads, UPLOAD_DIR } from "../src/uploads.ts";
-import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
+import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream, type Plan } from "./support/openai-upstream.ts";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => { for (const fn of cleanups.splice(0).reverse()) fn(); });
@@ -264,6 +264,8 @@ describe("through the server", () => {
 	let dir: string;
 	let ws: string;
 	let upstream: EchoUpstream;
+	/** What the model answers instead of an echo. */
+	let respond: ((prompt: string) => Plan | undefined | Promise<undefined>) | undefined;
 	const api = async (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, payload?: unknown) => {
 		const r = await app.server.inject({ method, url, headers: { authorization: "Bearer test-token", ...(payload !== undefined ? { "content-type": "application/json" } : {}) }, ...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}) });
 		return { status: r.statusCode, json: r.body ? r.json() : undefined };
@@ -282,7 +284,7 @@ describe("through the server", () => {
 		dir = mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-app-"));
 		ws = join(dir, "ws");
 		mkdirSync(ws);
-		upstream = startEchoUpstream();
+		upstream = startEchoUpstream((body) => respond?.(JSON.stringify(body.messages.at(-1))));
 		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" }, { strictResponses: true, home: dir, extensionDirs: [] });
 		const model = { ...ECHO_MODEL, id: "vision-model", vision: true };
 		expect((await api("PUT", "/configuration/providers/up", { ...echoProviderBody(upstream.baseUrl), models: [model] })).status).toBe(200);
@@ -315,23 +317,24 @@ describe("through the server", () => {
 		expect(dirname(join(ws, UPLOAD_DIR))).toBe(join(ws, ".pipaya"));
 	});
 
-	test("a message that waits for a compaction keeps the files it names", async () => {
+	test("a message that waits for a compaction, and what the compaction was asked for, keep the files they name", async () => {
 		const [owner, waiting] = [await chat("wanted"), await chat("waiting")];
+		const other = await chat("asked");
 		for (const text of ["a", "b", "c"]) { await api("POST", `/sessions/${waiting}/messages`, { text }); await app.sessions.idle(); }
-		const saved = readdirSync(join(ws, UPLOAD_DIR)).find((f) => f.endsWith("-wanted.txt"))!;
+		const saved = (name: string) => readdirSync(join(ws, UPLOAD_DIR)).find((f) => f.endsWith(`-${name}.txt`))!;
 		const { models } = (app.sessions as any).registry;
 		const original = models.completeSimple;
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => { release = resolve; });
 		models.completeSimple = async (...args: unknown[]) => { await gate; return original.apply(models, args); };
 		try {
-			const compact = api("POST", `/sessions/${waiting}/compact`, {});
+			const compact = api("POST", `/sessions/${waiting}/compact`, { customInstructions: `keep ${saved("asked")}` });
 			while (!(app.sessions as any).live.get(waiting)?.compacting) await Bun.sleep(5);
-			const sent = api("POST", `/sessions/${waiting}/messages`, { text: `read ${saved}` });
+			const sent = api("POST", `/sessions/${waiting}/messages`, { text: `read ${saved("wanted")}` });
 			await Bun.sleep(30);
-			expect((await api("DELETE", `/sessions/${owner}`)).status).toBe(204);
+			expect((await api("POST", "/sessions/delete", { ids: [owner, other] })).json.deleted).toEqual([owner, other]);
 			await app.sessions.uploads.idle();
-			expect(files()).toContain("wanted.txt");
+			expect(files()).toEqual(expect.arrayContaining(["asked.txt", "wanted.txt"]));
 			release();
 			expect([(await compact).status, (await sent).status]).toEqual([200, 202]);
 			await app.sessions.idle();
@@ -339,5 +342,33 @@ describe("through the server", () => {
 			release();
 			models.completeSimple = original;
 		}
+	});
+
+	test("a queued message that was edited, and a tool result whose turn is still going, keep the files they name", async () => {
+		const [edited, listed] = [await chat("edited"), await chat("listed")];
+		const { id } = (await api("POST", "/sessions", { cwd: ws })).json as { id: string };
+		// Two calls of one reply: their results are stored together, once the slow one (a subagent) is done too.
+		mkdirSync(join(ws, ".agents", "subagents"), { recursive: true });
+		writeFileSync(join(ws, ".agents", "subagents", "helper.md"), "---\nname: helper\ndescription: helps\n---\nHelp.");
+		let release!: () => void;
+		const gate = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
+		let waiting = false;
+		respond = (prompt) => {
+			if (prompt.includes("take your time")) { waiting = true; return gate; }
+			if (!prompt.includes("look around")) return undefined;
+			return { text: "", tools: [{ name: "glob", args: '{"pattern":".pipaya/uploads/*-listed.txt"}' }, { name: "delegate", args: '{"role":"helper","task":"take your time"}' }] };
+		};
+		cleanups.push(() => { release(); respond = undefined; });
+		await api("POST", `/sessions/${id}/messages`, { text: "look around" });
+		for (let i = 0; i < 400 && !(waiting && (await api("GET", `/sessions/${id}/status`)).json.pendingToolCalls.length === 1); i++) await Bun.sleep(10);
+		expect((await api("GET", `/sessions/${id}/messages`)).json.messages.map((m: any) => m.message.role)).toEqual(["user", "assistant"]);
+		await api("POST", `/sessions/${id}/messages`, { text: "placeholder", mode: "follow_up" });
+		const change = { mode: "follow_up", text: "placeholder", replacement: `read ${readdirSync(join(ws, UPLOAD_DIR)).find((f) => f.endsWith("-edited.txt"))}` };
+		expect((await api("POST", `/sessions/${id}/queue/change`, change)).json).toEqual({ changed: true });
+		expect((await api("POST", "/sessions/delete", { ids: [edited, listed] })).json.deleted).toEqual([edited, listed]);
+		await app.sessions.uploads.idle();
+		expect(files()).toEqual(expect.arrayContaining(["edited.txt", "listed.txt"]));
+		release();
+		await app.sessions.idle();
 	});
 });
