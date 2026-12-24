@@ -2061,15 +2061,16 @@ export class SessionManager {
 					for (const p of result.touchedPaths) live.readTracker.delete(p);
 				}
 				const commitTx = this.store.database.transaction(() => {
-					if (result.partial) {
-						// Preserve failed / other-worktree checkpoint rows and never truncate chat on partial failure.
+					if (result.partial || result.mode === "files_only") {
+						// Keep the rows of everything not restored: a failed restore, another worktree, or a capture that
+						// was skipped (it has no snapshot); in `files_only` a later turn's snapshot may still be usable.
+						// Chat is untouched too: a partial rewind keeps its transcript, and files_only only rewinds files.
 						this.checkpoints.deletePathsFromTurn(id, opts.turnSeq, result.succeededPaths);
 					} else {
+						// files_and_chat truncates the turns and reuses their seq numbers, so all their rows must go.
 						this.checkpoints.deleteFromTurn(id, opts.turnSeq);
-						if (result.mode === "files_and_chat") {
-							this.store.truncateFrom(id, opts.turnSeq);
-							truncatedFromSeq = opts.turnSeq;
-						}
+						this.store.truncateFrom(id, opts.turnSeq);
+						truncatedFromSeq = opts.turnSeq;
 					}
 				});
 				commitTx();

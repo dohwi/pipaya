@@ -1,4 +1,5 @@
 import { registerWorkspaceEntry } from "./workspace-entry.ts";
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -609,8 +610,13 @@ export function registerWorkspaceViewerRoutes(
 			}
 			const st = lstatSafe(lockedRealAbs);
 			if (st && !st.isFile()) throw badRequest("not a regular file");
-			if (st && version && versionOf(readFileSync(lockedRealAbs)) !== version) {
+			const onDisk = st ? readFileSync(lockedRealAbs) : null;
+			if (onDisk && version && versionOf(onDisk) !== version) {
 				throw conflict("the file changed on disk", { reason: "file_changed" });
+			}
+			// Saving the text the viewer showed would write U+FFFD over the file's own encoding (EUC-KR, Latin-1, ...).
+			if (onDisk && !isUtf8(onDisk)) {
+				throw badRequest("the file on disk is not valid UTF-8, so saving it here would corrupt it; edit it in its own encoding instead");
 			}
 			writeFileNoFollow(lockedRealAbs, content);
 			const size = Buffer.byteLength(content, "utf-8");

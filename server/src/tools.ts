@@ -1,6 +1,7 @@
 import { serverSettingsTool, type SettingsOps } from "./server-settings-tool.ts";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -356,6 +357,16 @@ async function atomicWriteFile(file: string, content: string): Promise<void> {
 		await unlink(tmp).catch(() => {});
 		throw e;
 	}
+}
+
+/**
+ * A file as text to edit, its BOM included. Decoding puts U+FFFD in place of bytes that are not UTF-8, and writing that
+ * back would corrupt a file in another encoding (EUC-KR, Latin-1, ...), so such a file is refused.
+ */
+async function readFileUtf8Strict(file: string, label: string): Promise<string> {
+	const bytes = await readFile(file);
+	if (!isUtf8(bytes)) throw new Error(`${label} is not valid UTF-8, so editing it as text would corrupt it. Its bytes are unchanged; change it through bash in its own encoding (e.g. iconv).`);
+	return bytes.toString("utf8");
 }
 
 /** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
@@ -1066,9 +1077,31 @@ function indentStyleOfLines(lines: readonly string[]): "tab" | "space" | "mixed"
 	return "none";
 }
 
-function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, label?: string): SingleEditResult {
+/** Every line break of the text is CRLF (an LF file, or a mixed one, keeps what the caller sends). */
+const isAllCrlf = (content: string) => content.includes("\r\n") && !content.replaceAll("\r\n", "").includes("\n");
+
+/** `original`: the file before the call's first edit. It tells the line ending once the edits have taken every line break out. */
+function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, original: string, label?: string): SingleEditResult {
 	const prefix = label ? `${label}: ` : "";
-	const eol = content.includes("\r\n") ? "\r\n" : "\n";
+	const crlfFile = isAllCrlf(content.includes("\n") ? content : original);
+	const eol = crlfFile || content.includes("\r\n") ? "\r\n" : "\n";
+	/**
+	 * Stages 1 and 2: `next` in place of each match of `old`, just as it was sent. Only an all-CRLF file keeps its own line
+	 * endings, unless the caller spells out `\r`: there a match that starts at a line break takes the whole `\r\n`.
+	 */
+	const replaceAt = (matches: number[], old: string, next: string): string => {
+		const adapt = crlfFile && !old.includes("\r") && !next.includes("\r");
+		const inserted = adapt ? next.replaceAll("\n", "\r\n") : next;
+		const cr = adapt && old.startsWith("\n") ? 1 : 0;
+		const parts: string[] = [];
+		let cursor = 0;
+		for (const idx of matches) {
+			parts.push(content.slice(cursor, idx - cr), inserted);
+			cursor = idx + old.length;
+		}
+		parts.push(content.slice(cursor));
+		return parts.join("");
+	};
 
 	const ambiguousError = (lines: number[]) => {
 		const listed = lines.slice(0, 20).join(", ") + (lines.length > 20 ? `, ... (${lines.length} total)` : "");
@@ -1080,14 +1113,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 	if (exact.length > 0) {
 		const lines = exact.map((i) => lineNumberAt(content, i));
 		if (exact.length > 1 && !replaceAll) throw ambiguousError(lines);
-		const parts: string[] = [];
-		let cursor = 0;
-		for (const idx of exact) {
-			parts.push(content.slice(cursor, idx), newText);
-			cursor = idx + oldText.length;
-		}
-		parts.push(content.slice(cursor));
-		return { next: parts.join(""), matchLines: lines, count: exact.length, matchKind: "exact" };
+		return { next: replaceAt(exact, oldText, newText), matchLines: lines, count: exact.length, matchKind: "exact" };
 	}
 
 	// Stage 2: strip accidental `read` line-number prefixes (strict consecutive `^\s*(\d+)│` on every non-empty line)
@@ -1098,14 +1124,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 		if (sMatches.length > 0) {
 			const lines = sMatches.map((i) => lineNumberAt(content, i));
 			if (sMatches.length > 1 && !replaceAll) throw ambiguousError(lines);
-			const parts: string[] = [];
-			let cursor = 0;
-			for (const idx of sMatches) {
-				parts.push(content.slice(cursor, idx), strippedNew);
-				cursor = idx + strippedOld.length;
-			}
-			parts.push(content.slice(cursor));
-			return { next: parts.join(""), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
+			return { next: replaceAt(sMatches, strippedOld, strippedNew), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
 		}
 	}
 
@@ -1287,7 +1306,7 @@ const editTool: ToolDef = {
 						throw new Error(`${params.path} has been modified on disk since it was last read; re-read it with read before editing`);
 					}
 
-					const original = await readFile(file, "utf8");
+					const original = await readFileUtf8Strict(file, params.path);
 					let cur = original;
 					const allMatchLines: number[] = [];
 					let totalReplacements = 0;
@@ -1297,14 +1316,14 @@ const editTool: ToolDef = {
 					if (params.edits) {
 						for (let i = 0; i < params.edits.length; i++) {
 							const e = params.edits[i]!;
-							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, `edits[${i}]`);
+							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, original, `edits[${i}]`);
 							cur = res.next;
 							allMatchLines.push(...res.matchLines);
 							totalReplacements += res.count;
 							if (MATCH_RANK[res.matchKind] > MATCH_RANK[matchKind]) matchKind = res.matchKind;
 						}
 					} else {
-						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll);
+						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll, original);
 						cur = res.next;
 						allMatchLines.push(...res.matchLines);
 						totalReplacements += res.count;

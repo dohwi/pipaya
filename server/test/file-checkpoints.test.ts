@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -322,6 +323,223 @@ describe("FileCheckpoints unit", () => {
 
 		const after = (db.query("SELECT COUNT(*) AS c FROM file_checkpoints WHERE session_id = ?").get(session.id) as { c: number }).c;
 		expect(after).toBe(0);
+	});
+
+	test("an external change between two turns is a conflict, not silently overwritten", async () => {
+		const { ws, db, session, ckpt } = makeFixture();
+		const target = join(ws, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		const t0 = makeTools(ws, ckpt, session.id, () => 0);
+		const t2 = makeTools(ws, ckpt, session.id, () => 2);
+		await t0.write("f.txt", "B");
+		writeFileSync(target, "C: user's own work", "utf8");
+		await t2.write("f.txt", "D");
+
+		// Preview and a non-forced rewind both report the conflict and touch nothing.
+		const preview = await ckpt.rewind(session.id, 0, ws, { dryRun: true, mode: "files_only" });
+		expect(preview.conflicts).toEqual(["f.txt"]);
+		expect(preview.files[0]?.conflict).toBe(true);
+		expect(preview.files[0]?.conflictReason).toBe("modified");
+
+		const blocked = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(blocked.applied).toBe(false);
+		expect(blocked.conflicts).toEqual(["f.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("D");
+		// The only copy of the user's text is still on disk and the rows are kept for a retry.
+		expect(db.query("SELECT COUNT(*) AS n FROM file_checkpoints").get()).toEqual({ n: 2 });
+
+		// force: true goes on, as it does today for the last-row conflict.
+		const forced = await ckpt.rewind(session.id, 0, ws, { mode: "files_only", force: true });
+		expect(forced.applied).toBe(true);
+		expect(forced.restored).toEqual(["f.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("A");
+
+		// The file the user deleted between the turns is reported as `deleted`, not as `modified`.
+		const gone = makeFixture();
+		const goneTarget = join(gone.ws, "gone.txt");
+		writeFileSync(goneTarget, "A", "utf8");
+		await makeTools(gone.ws, gone.ckpt, gone.session.id, () => 0).write("gone.txt", "B");
+		rmSync(goneTarget);
+		await makeTools(gone.ws, gone.ckpt, gone.session.id, () => 2).write("gone.txt", "D");
+		const goneRes = await gone.ckpt.rewind(gone.session.id, 0, gone.ws, { mode: "files_only" });
+		expect(goneRes.conflicts).toEqual(["gone.txt"]);
+		expect(goneRes.files[0]?.conflictReason).toBe("deleted");
+	});
+
+	test("skipped captures keep the hash a later row is checked against", async () => {
+		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 8 });
+		const tooLarge = join(ws, "big.txt");
+		const bin = join(ws, "data.bin");
+		const bigBytes = Buffer.from("x".repeat(32));
+		const binBytes = Buffer.concat([Buffer.from("P"), Buffer.from([0])]);
+		writeFileSync(tooLarge, bigBytes);
+		writeFileSync(bin, binBytes);
+
+		// Both first rows are capture-skipped but their bytes are readable, so `before_hash` is still stored.
+		await makeTools(ws, ckpt, session.id, () => 0).write("big.txt", "agent v1");
+		await makeTools(ws, ckpt, session.id, () => 0).write("data.bin", "agent v1");
+		const rows = db.query("SELECT rel_path, skipped_reason, before_hash FROM file_checkpoints ORDER BY rel_path").all() as {
+			rel_path: string;
+			skipped_reason: string;
+			before_hash: string;
+		}[];
+		const hashOf = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+		expect(rows.map((r) => [r.rel_path, r.skipped_reason])).toEqual([["big.txt", "too_large"], ["data.bin", "binary"]]);
+		expect(rows[0]!.before_hash).toBe(hashOf(bigBytes));
+		expect(rows[1]!.before_hash).toBe(hashOf(binBytes));
+
+		// A normal second turn on the same bytes is therefore not mistaken for an external change.
+		await makeTools(ws, ckpt, session.id, () => 2).write("big.txt", "agent v2");
+		const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only", dryRun: true });
+		expect(res.conflicts).toEqual([]);
+
+		// A sensitive path never stores a hash (its content is not ours to keep).
+		await makeTools(ws, ckpt, session.id, () => 4).write(".env", "A=1");
+		const envRow = db.query("SELECT before_hash, after_hash, skipped_reason FROM file_checkpoints WHERE rel_path = '.env'").get();
+		expect(envRow).toEqual({ before_hash: null, after_hash: null, skipped_reason: "sensitive_path" });
+	});
+
+	test("an unknown before state after a gap is a conflict, and a missing after_hash is not", async () => {
+		const { ws, db, session, ckpt } = makeFixture();
+		const target = join(ws, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		const t0 = makeTools(ws, ckpt, session.id, () => 0);
+		const t2 = makeTools(ws, ckpt, session.id, () => 2);
+		await t0.write("f.txt", "B");
+		// Turn 2's capture is skipped (sensitive path), so its `before` state is unknown.
+		await t2.write(".env", "SECRET=1");
+		await t2.write("f.txt", "D");
+		// Forget what turn 2 saw of f.txt: its `before` state is now unknown, so it counts as a conflict.
+		db.query("UPDATE file_checkpoints SET before_hash = NULL WHERE turn_seq = 2 AND rel_path = 'f.txt'").run();
+
+		const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(res.conflicts).toEqual(["f.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("D");
+
+		// A missing after_hash on the previous row (an aborted agent write) is not itself a conflict: the chain
+		// check has nothing to compare that step with, and the last row still matches the disk.
+		db.query("UPDATE file_checkpoints SET before_hash = ? WHERE turn_seq = 2 AND rel_path = 'f.txt'")
+			.run(createHash("sha256").update("D").digest("hex"));
+		db.query("UPDATE file_checkpoints SET after_hash = NULL WHERE turn_seq = 0 AND rel_path = 'f.txt'").run();
+		const noAfter = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(noAfter.conflicts).toEqual([]);
+		expect(readFileSync(target, "utf8")).toBe("A");
+	});
+
+	test("a second write in the same turn over a user's edit is a conflict", async () => {
+		const { ws, db, session, ckpt } = makeFixture();
+		const target = join(ws, "same-turn.txt");
+		writeFileSync(target, "A", "utf8");
+		// beforeWrite() reuses the turn's first row, so turn 0's second write currently hides the user's text.
+		const first = await ckpt.beforeWrite(session.id, 0, ws, target);
+		writeFileSync(target, "B", "utf8");
+		ckpt.afterWrite(first!, "B");
+		writeFileSync(target, "C: user", "utf8");
+		const second = await ckpt.beforeWrite(session.id, 0, ws, target);
+		writeFileSync(target, "D", "utf8");
+		ckpt.afterWrite(second!, "D");
+
+		const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(res.conflicts).toEqual(["same-turn.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("D");
+		expect(db.query("SELECT COUNT(*) AS n FROM file_checkpoints").get()).toEqual({ n: 1 });
+	});
+
+	test("a second write in the same turn reports a user's edit it could not read, or made after the session moved", async () => {
+		for (const how of ["unreadable", "moved"] as const) {
+			const { root, ws, session, ckpt } = makeFixture();
+			const target = join(ws, "f.txt");
+			const other = join(root, "other");
+			mkdirSync(other);
+			writeFileSync(target, "A", "utf8");
+			const first = await ckpt.beforeWrite(session.id, 0, ws, target);
+			writeFileSync(target, "B", "utf8");
+			ckpt.afterWrite(first!, "B");
+			writeFileSync(target, "C: user", "utf8");
+			if (how === "unreadable") chmodSync(target, 0o200);
+			const second = await ckpt.beforeWrite(session.id, 0, how === "moved" ? other : ws, target);
+			chmodSync(target, 0o644);
+			writeFileSync(target, "D", "utf8");
+			ckpt.afterWrite(second!, "D");
+
+			const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+			expect([how, res.applied, res.conflicts]).toEqual([how, false, ["f.txt"]]);
+			expect(readFileSync(target, "utf8")).toBe("D");
+		}
+	});
+
+	test("a user's edit is still reported after the session moved to a folder that makes the path a sensitive one", async () => {
+		const { root, session, ckpt } = makeFixture();
+		const inner = join(root, ".ssh", "work");
+		mkdirSync(inner, { recursive: true });
+		const target = join(inner, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		for (const [folder, text] of [[inner, "B"], [root, "C"]] as const) {
+			const capture = await ckpt.beforeWrite(session.id, 0, folder, target);
+			writeFileSync(target, text, "utf8");
+			ckpt.afterWrite(capture!, text);
+		}
+		writeFileSync(target, "D: user", "utf8");
+		const res = await ckpt.rewind(session.id, 0, inner, { mode: "files_only" });
+		expect([res.applied, res.conflicts]).toEqual([false, ["f.txt"]]);
+		expect(readFileSync(target, "utf8")).toBe("D: user");
+	});
+
+	test("a row of an older version that does not say what it found is a conflict, which force passes", async () => {
+		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 8 });
+		const target = join(ws, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		await makeTools(ws, ckpt, session.id, () => 0).write("f.txt", "grown by the agent");
+		await makeTools(ws, ckpt, session.id, () => 2).write("f.txt", "D");
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only", dryRun: true })).conflicts).toEqual([]);
+		// Captures that were skipped had no hash before.
+		expect(db.query("UPDATE file_checkpoints SET before_hash = NULL WHERE skipped_reason = 'too_large'").run().changes).toBe(1);
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only" })).conflicts).toEqual(["f.txt"]);
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only", force: true })).restored).toEqual(["f.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("A");
+	});
+
+	test("no conflict when the disk already equals the rewind target", async () => {
+		const { ws, session, ckpt } = makeFixture();
+		const target = join(ws, "clean.txt");
+		writeFileSync(target, "A", "utf8");
+		const t0 = makeTools(ws, ckpt, session.id, () => 0);
+		const t2 = makeTools(ws, ckpt, session.id, () => 2);
+		await t0.write("clean.txt", "B");
+		await t2.write("clean.txt", "D");
+		// Already back at the target: nothing to restore, so nothing to complain about.
+		writeFileSync(target, "A", "utf8");
+
+		const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(res.conflicts).toEqual([]);
+		expect(res.applied).toBe(true);
+		expect(readFileSync(target, "utf8")).toBe("A");
+	});
+
+	test("a path whose capture was skipped keeps its later snapshots in files_only mode", async () => {
+		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 64 });
+		const big = join(ws, "big.txt");
+		const small = join(ws, "small.txt");
+		writeFileSync(big, "x".repeat(128), "utf8");
+		writeFileSync(small, "S0", "utf8");
+
+		// Turn 0: big.txt is too large to snapshot; small.txt is a normal restore.
+		const t0 = makeTools(ws, ckpt, session.id, () => 0);
+		await t0.write("big.txt", "agent v1");
+		await t0.write("small.txt", "S1");
+		// Turn 2: big.txt now fits, so this row holds the only usable snapshot of it.
+		const t2 = makeTools(ws, ckpt, session.id, () => 2);
+		await t2.write("big.txt", "agent v2");
+
+		const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+		expect(res.applied).toBe(true);
+		expect(res.partial).toBe(false);
+		expect(res.restored).toEqual(["small.txt"]);
+		expect(res.skipped).toEqual([{ path: "big.txt", reason: "too_large" }]);
+		// Nothing of big.txt could be restored, so its later snapshot must survive.
+		expect(readFileSync(big, "utf8")).toBe("agent v2");
+		const rows = db.query("SELECT turn_seq, rel_path FROM file_checkpoints WHERE session_id = ? ORDER BY turn_seq, rel_path").all(session.id);
+		expect(rows).toEqual([{ turn_seq: 0, rel_path: "big.txt" }, { turn_seq: 2, rel_path: "big.txt" }]);
 	});
 });
 
@@ -713,6 +931,60 @@ describe("FileCheckpoints HTTP routes", () => {
 		const remaining = app.sessions.checkpoints.listTurns(sessionId);
 		expect(remaining.length).toBe(1);
 		expect(remaining[0]!.files.length).toBe(1);
+	});
+
+	test("files_only rewind keeps the rows of skipped paths, files_and_chat still clears the turn", async () => {
+		const { app, ws, auth } = await startTestApp();
+		const created = await app.server.inject({
+			method: "POST",
+			url: "/sessions",
+			headers: auth,
+			payload: { title: "skip-rows", cwd: ws },
+		});
+		const sessionId = created.json().id as string;
+		const store = (app.sessions as unknown as { store: SessionStore }).store;
+		store.appendMessage(sessionId, 0, { role: "user", content: "turn 0", timestamp: 1000 });
+		store.appendMessage(sessionId, 1, { role: "assistant", content: [{ type: "text", text: "reply 0" }], stopReason: "stop", timestamp: 1001 } as never);
+		store.appendMessage(sessionId, 2, { role: "user", content: "turn 2", timestamp: 2000 });
+		store.appendMessage(sessionId, 3, { role: "assistant", content: [{ type: "text", text: "reply 2" }], stopReason: "stop", timestamp: 2001 } as never);
+
+		const bin = join(ws, "data.bin");
+		writeFileSync(bin, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+		const ok = join(ws, "ok.txt");
+		writeFileSync(ok, "before", "utf8");
+		const t0 = makeTools(ws, app.sessions.checkpoints, sessionId, () => 0);
+		await t0.write("data.bin", "now text");
+		await t0.write("ok.txt", "after");
+		const t2 = makeTools(ws, app.sessions.checkpoints, sessionId, () => 2);
+		await t2.write("data.bin", "agent v2");
+
+		const res = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_only" },
+		});
+		expect(res.statusCode).toBe(200);
+		const body = res.json();
+		expect(body.applied).toBe(true);
+		expect(body.partial).toBe(false);
+		expect(body.restored).toEqual(["ok.txt"]);
+		expect(body.skipped).toEqual([{ path: "data.bin", reason: "binary" }]);
+		expect(readFileSync(ok, "utf8")).toBe("before");
+		// Nothing of data.bin was restored, so its rows (the later snapshot included) must survive for a retry.
+		expect(app.sessions.checkpoints.listTurns(sessionId).map((t) => t.files.map((f) => f.relPath))).toEqual([["data.bin"], ["data.bin"]]);
+		expect(readFileSync(bin, "utf8")).toBe("agent v2");
+
+		// files_and_chat reuses the truncated turns' seq numbers, so all rows from the turn must go even when skipped.
+		const chat = await app.server.inject({
+			method: "POST",
+			url: `/sessions/${sessionId}/rewind`,
+			headers: auth,
+			payload: { turnSeq: 0, mode: "files_and_chat" },
+		});
+		expect(chat.statusCode).toBe(200);
+		expect(chat.json().truncatedFromSeq).toBe(0);
+		expect(app.sessions.checkpoints.listTurns(sessionId)).toEqual([]);
 	});
 
 	test("write_error during restore preserves failed checkpoint row and blocks chat truncation", async () => {

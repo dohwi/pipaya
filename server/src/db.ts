@@ -465,6 +465,10 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	},
 	// The session a peer-made one is listed under. Not `parent_id`: forks and scheduled chats have a parent too, and stay on their own.
 	(db) => addColumn(db, "sessions", "listed_under", "TEXT"),
+	// A second write to one file in the same turn found something other than what the turn's earlier write left
+	// (someone edited or deleted it in between). Recorded so a rewind reports it instead of overwriting that text.
+	// NULL on every row that saw no such change, which is what the old rows mean.
+	(db) => addColumn(db, "file_checkpoints", "mid_turn_change", "TEXT"),
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
