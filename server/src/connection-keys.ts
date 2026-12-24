@@ -14,6 +14,7 @@ import {
 import { mapRows, parseJson } from "./json-column.ts";
 import { proxiedFetch } from "./proxy-url.ts";
 import type { SqliteCredentialStore } from "./credential-store.ts";
+import { KEYS_FREE_AT } from "./upstream-retry.ts";
 
 /**
  * Several API keys per custom connection, tried in priority order, each with its own optional outbound proxy, plus one
@@ -259,13 +260,6 @@ export interface FailoverSource {
 
 /** Refusal for a model kept from before the connection's address changed: nothing is sent, no key, no proxy. */
 export const STALE_MODEL_ERROR = "This connection's address changed since this model was loaded; the request was not sent. Pick the model again.";
-
-/**
- * Extra field on the "every key is cooling down" error: when (ms since the epoch) the first key is free again. A caller
- * that knows how long it would keep retrying (`upstream-retry.ts`) can then tell a 60 s rate-limit pause, which that
- * backoff outlasts, from a cool-down of 10 or 30 minutes, which it cannot.
- */
-export const KEYS_FREE_AT = "keysFreeAt";
 
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 

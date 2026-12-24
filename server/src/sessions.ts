@@ -3359,7 +3359,8 @@ export class SessionManager {
 			const last = lastMessage();
 			if (last?.role !== "assistant" || last.stopReason !== "error") break;
 			if (switching()) {
-				if (classifyUpstreamError(last) === "permanent") break;
+				// Keys that cool down for long rule out their own connection only, not the model picked instead.
+				if (classifyUpstreamError(last, Number.POSITIVE_INFINITY) === "permanent") break;
 				const target = live.retrySelection!;
 				live.retrySelection = undefined;
 				this.dropLastReply(id, live);

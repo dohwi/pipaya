@@ -263,6 +263,8 @@ describe("MCP over HTTP connect retry", () => {
 			expect(Object.keys(mgr.toolDefs())).toEqual(["mcp_stateful_shout"]);
 			// Recovery is announced once, so clients and sessions get the tools again.
 			expect(changes()).toBe(afterFirst + 1);
+			// A later failure of this connection must not be reported with the old reason.
+			expect((mgr as any).conns.get("stateful").error).toBeUndefined();
 			const tool = mgr.toolDefs().mcp_stateful_shout!.create("/", [], {});
 			expect((await tool.execute("c1", { text: "back" }, undefined)).content[0]).toEqual({ type: "text", text: "BACK" });
 		} finally {

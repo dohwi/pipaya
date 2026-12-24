@@ -1006,60 +1006,17 @@ export class McpManager {
 	 * nothing; only the recovery calls onChange, once, so the tools are offered again. One attempt per connection at a
 	 * time: `drop` (remove, disable, edit, reload, close) clears the timer and voids an attempt already under way.
 	 */
-	private scheduleReconnect(c: McpServerConfig, conn: Conn): void {
+	private scheduleReconnect(conn: Conn): void {
 		conn.retryCount = (conn.retryCount ?? 0) + 1;
 		const delays = this.reconnectDelays;
 		const delay = delays[Math.min(conn.retryCount - 1, delays.length - 1)] ?? 0;
 		conn.retryTimer = setTimeout(() => {
 			conn.retryTimer = undefined;
-			void this.retryConnect(c, conn);
+			// Its current config: settings that keep the connection (e.g. skills) may have changed during the wait.
+			void this.runConnect(conn.config, conn, true);
 		}, delay);
 		// A pending retry is no reason to keep the process alive.
 		conn.retryTimer.unref?.();
-	}
-
-	/** One retry of a failed HTTP connect on the same Conn; a failure schedules the next wait, success announces once. */
-	private async retryConnect(c: McpServerConfig, conn: Conn): Promise<void> {
-		const live = () => this.conns.get(c.name) === conn;
-		if (!live()) return;
-		const client = new Client({ name: "pipaya", version: "1.0.0" });
-		let connected = false;
-		let failure: unknown;
-		try {
-			const transport = this.createTransport(c, conn);
-			conn.client = client;
-			client.onclose = () => this.unexpectedClose(c.name, conn, client, () => connected);
-			this.watchSkillChanges(c.name, conn, client);
-			await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
-			const listed = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS }) : { tools: [] };
-			if (!live()) {
-				void client.close().catch(() => {});
-				return;
-			}
-			connected = true;
-			conn.serverTitle = advertisedTitle(client, c);
-			conn.tools = buildRemoteTools(c, listed.tools);
-			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
-			conn.instructionsKnown = true;
-			conn.status = "ready";
-			this.saveToolCache(c, conn.tools);
-		} catch (e) {
-			failure = e;
-			void client.close().catch(() => {});
-			if (!live()) return;
-			conn.status = "error";
-			conn.error = formatConnectError(e instanceof Error ? e.message : String(e), conn.stderrTail, c);
-			conn.tools = [];
-			conn.instructions = undefined;
-			conn.instructionsKnown = false;
-		}
-		if (!live()) return;
-		if (conn.status !== "ready") {
-			if (failure !== undefined && !isAuthRefusal(failure, conn.stderrTail, c)) this.scheduleReconnect(c, conn);
-			return;
-		}
-		this.onChange();
-		void this.refreshSkills(c.name, conn, client);
 	}
 
 	private createTransport(c: McpServerConfig, conn: Conn): StdioClientTransport | StreamableHTTPClientTransport {
@@ -1091,7 +1048,8 @@ export class McpManager {
 		this.onChange();
 	}
 
-	private async runConnect(c: McpServerConfig, conn: Conn): Promise<void> {
+	/** `retry`: another attempt for a server that failed before; only its success is news. */
+	private async runConnect(c: McpServerConfig, conn: Conn, retry = false): Promise<void> {
 		const current = () => this.conns.get(c.name) === conn;
 		const client = new Client({ name: "pipaya", version: "1.0.0" });
 		let connected = false;
@@ -1113,6 +1071,9 @@ export class McpManager {
 			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
 			conn.instructionsKnown = true;
 			conn.status = "ready";
+			// What earlier attempts of this connection failed with is over.
+			conn.error = undefined;
+			conn.retryCount = 0;
 			connected = true;
 			this.saveToolCache(c, conn.tools);
 		} catch (e) {
@@ -1129,8 +1090,8 @@ export class McpManager {
 			conn.resolveReady();
 		}
 		// An HTTP server that is merely down is tried again by itself; a refused credential needs a settings change.
-		if (failure !== undefined && current() && c.transport === "http" && !isAuthRefusal(failure, conn.stderrTail, c)) this.scheduleReconnect(c, conn);
-		this.onChange();
+		if (failure !== undefined && current() && c.transport === "http" && !isAuthRefusal(failure, conn.stderrTail, c)) this.scheduleReconnect(conn);
+		if (!retry || conn.status === "ready") this.onChange();
 		// Off the critical path: tools are ready (and announced) before skills are listed; a failure only means "no skills".
 		if (conn.status === "ready") void this.refreshSkills(c.name, conn, client);
 	}

@@ -181,12 +181,13 @@ export function retryBudgetMs(opts: Pick<UpstreamRetryOptions, "maxRetries" | "b
 	return total;
 }
 
-/** How long an "every key is cooling down" error is retried: the 90 s DEFAULT_UPSTREAM_RETRY waits out (2+4+8+16+30+30). */
-const COOLING_BUDGET_MS = 90_000;
-
-/** The time the first key of a connection is free again, as set by the "every key is cooling down" error. */
+/**
+ * Extra field on the "every key is cooling down" error (`connection-keys.ts`): when (ms since the epoch) the first key is
+ * free again. It tells a 60 s rate-limit pause, which the backoff outlasts, from a cool-down of 10 or 30 minutes.
+ */
+export const KEYS_FREE_AT = "keysFreeAt";
 const keysFreeAt = (message: AssistantMessage): number | undefined => {
-	const value = (message as unknown as Record<string, unknown>)["keysFreeAt"];
+	const value = (message as unknown as Record<string, unknown>)[KEYS_FREE_AT];
 	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 };
 
@@ -194,7 +195,7 @@ const keysFreeAt = (message: AssistantMessage): number | undefined => {
  * Sorts a failed reply. `budgetMs` is how long the caller would keep retrying in total (`retryBudgetMs` of its own
  * policy); it only decides the "every key is cooling down" error, whose text is a rate limit either way.
  */
-export function classifyUpstreamError(message: AssistantMessage, budgetMs = COOLING_BUDGET_MS): UpstreamErrorKind {
+export function classifyUpstreamError(message: AssistantMessage, budgetMs = retryBudgetMs(DEFAULT_UPSTREAM_RETRY)): UpstreamErrorKind {
 	if (message.stopReason !== "error") return "permanent";
 	const text = message.errorMessage ?? "";
 	if (isContextOverflow(message) || isImageLimitError(message)) return "permanent";

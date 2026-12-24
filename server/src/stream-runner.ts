@@ -1,6 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { retryDelayMs } from "@earendil-works/pi-ai";
-import { classifyUpstreamError, isCommittedMidStreamError, isProxyWarmupError, isZeroOutputError, logUnknownUpstreamError, retryReason, STREAM_RETRY, type UpstreamRetryOptions } from "./upstream-retry.ts";
+import { classifyUpstreamError, isCommittedMidStreamError, isProxyWarmupError, isZeroOutputError, logUnknownUpstreamError, retryBudgetMs, retryReason, STREAM_RETRY, type UpstreamRetryOptions } from "./upstream-retry.ts";
 
 export interface RetrySleepResult {
 	aborted: boolean;
@@ -51,7 +51,7 @@ export async function retryDroppedMidStream(opts: MidStreamRetryOptions): Promis
 	for (let attempt = 1, unknownUsed = false; !opts.shouldStop() && attempt <= cfg.maxRetries; attempt++) {
 		const last = opts.getLastMessage();
 		if (last?.role !== "assistant" || last.stopReason !== "error" || (!last.content.length && !isCommittedMidStreamError(last))) break;
-		const kind = classifyUpstreamError(last);
+		const kind = classifyUpstreamError(last, retryBudgetMs(cfg));
 		if (kind === "permanent" || (kind === "unknown" && unknownUsed)) break;
 
 		const zero = isZeroOutputError(last.errorMessage);
