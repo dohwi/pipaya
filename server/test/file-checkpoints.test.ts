@@ -445,6 +445,43 @@ describe("FileCheckpoints unit", () => {
 		expect(db.query("SELECT COUNT(*) AS n FROM file_checkpoints").get()).toEqual({ n: 1 });
 	});
 
+	test("a second write in the same turn reports a user's edit it could not read, or made after the session moved", async () => {
+		for (const how of ["unreadable", "moved"] as const) {
+			const { root, ws, session, ckpt } = makeFixture();
+			const target = join(ws, "f.txt");
+			const other = join(root, "other");
+			mkdirSync(other);
+			writeFileSync(target, "A", "utf8");
+			const first = await ckpt.beforeWrite(session.id, 0, ws, target);
+			writeFileSync(target, "B", "utf8");
+			ckpt.afterWrite(first!, "B");
+			writeFileSync(target, "C: user", "utf8");
+			if (how === "unreadable") chmodSync(target, 0o200);
+			const second = await ckpt.beforeWrite(session.id, 0, how === "moved" ? other : ws, target);
+			chmodSync(target, 0o644);
+			writeFileSync(target, "D", "utf8");
+			ckpt.afterWrite(second!, "D");
+
+			const res = await ckpt.rewind(session.id, 0, ws, { mode: "files_only" });
+			expect([how, res.applied, res.conflicts]).toEqual([how, false, ["f.txt"]]);
+			expect(readFileSync(target, "utf8")).toBe("D");
+		}
+	});
+
+	test("a row of an older version that does not say what it found is a conflict, which force passes", async () => {
+		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 8 });
+		const target = join(ws, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		await makeTools(ws, ckpt, session.id, () => 0).write("f.txt", "grown by the agent");
+		await makeTools(ws, ckpt, session.id, () => 2).write("f.txt", "D");
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only", dryRun: true })).conflicts).toEqual([]);
+		// Captures that were skipped had no hash before.
+		expect(db.query("UPDATE file_checkpoints SET before_hash = NULL WHERE skipped_reason = 'too_large'").run().changes).toBe(1);
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only" })).conflicts).toEqual(["f.txt"]);
+		expect((await ckpt.rewind(session.id, 0, ws, { mode: "files_only", force: true })).restored).toEqual(["f.txt"]);
+		expect(readFileSync(target, "utf8")).toBe("A");
+	});
+
 	test("no conflict when the disk already equals the rewind target", async () => {
 		const { ws, session, ckpt } = makeFixture();
 		const target = join(ws, "clean.txt");

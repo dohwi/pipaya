@@ -417,6 +417,21 @@ describe("edit and write hardening", () => {
 		await exec(edit, { path: "explicit.txt", oldText: "two", newText: "two\r\nand half" });
 		expect(readFileSync(explicit, "utf8")).toBe("one\r\ntwo\r\nand half\r\nthree\r\n");
 
+		// A match that starts at a line break takes the whole break: its `\r` is neither doubled nor left behind.
+		const atBreak = [
+			[{ oldText: "\ntwo", newText: "\nTWO" }, "one\r\nTWO\r\nthree\r\n", "exact"],
+			[{ oldText: "\ntwo", newText: "\nTWO\nand half" }, "one\r\nTWO\r\nand half\r\nthree\r\n", "exact"],
+			[{ oldText: "\ntwo", newText: " two" }, "one two\r\nthree\r\n", "exact"],
+			[{ oldText: "\n", newText: "\n\n", replaceAll: true }, "one\r\n\r\ntwo\r\n\r\nthree\r\n\r\n", "exact"],
+			[{ oldText: "\n2│two", newText: "\n2│TWO" }, "one\r\nTWO\r\nthree\r\n", "prefix"],
+		] as const;
+		for (const [i, [edits, want, match]] of atBreak.entries()) {
+			const path = `at-break-${i}.txt`;
+			writeFileSync(join(d, path), "one\r\ntwo\r\nthree\r\n");
+			const res = await exec(edit, { path, ...edits });
+			expect([readFileSync(join(d, path), "utf8"), res.details.match]).toEqual([want, match]);
+		}
+
 		// Stage 3 (CRLF-normalized) output is unchanged: it already adapts to the file's EOL.
 		const stage3 = join(d, "stage3.txt");
 		writeFileSync(stage3, "a\r\nb\r\nc\r\n");

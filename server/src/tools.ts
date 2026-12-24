@@ -1,6 +1,7 @@
 import { serverSettingsTool, type SettingsOps } from "./server-settings-tool.ts";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -359,25 +360,13 @@ async function atomicWriteFile(file: string, content: string): Promise<void> {
 }
 
 /**
- * Read a file as text only if its bytes survive a UTF-8 round trip.
- * `readFile(file, "utf8")` replaces every byte that is not valid UTF-8 with U+FFFD, which an `edit` would
- * then write back — corrupting a file in another encoding (EUC-KR, Latin-1, ...) instead of refusing.
- * A leading BOM is kept: `ignoreBOM: true` decodes it as U+FEFF so writing it back reproduces the bytes.
+ * A file as text to edit, its BOM included. Decoding puts U+FFFD in place of bytes that are not UTF-8, and writing that
+ * back would corrupt a file in another encoding (EUC-KR, Latin-1, ...), so such a file is refused.
  */
 async function readFileUtf8Strict(file: string, label: string): Promise<string> {
 	const bytes = await readFile(file);
-	const corrupt = () =>
-		new Error(
-			`${label} is not valid UTF-8, so editing it as text would corrupt it. Its bytes are unchanged; change it through bash in its own encoding (e.g. iconv).`,
-		);
-	let text: string;
-	try {
-		text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-	} catch {
-		throw corrupt();
-	}
-	if (!Buffer.from(text, "utf8").equals(bytes)) throw corrupt();
-	return text;
+	if (!isUtf8(bytes)) throw new Error(`${label} is not valid UTF-8, so editing it as text would corrupt it. Its bytes are unchanged; change it through bash in its own encoding (e.g. iconv).`);
+	return bytes.toString("utf8");
 }
 
 /** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
@@ -1093,9 +1082,23 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 	const eol = content.includes("\r\n") ? "\r\n" : "\n";
 	// Every line break in the file is CRLF (an LF file, or a mixed one, keeps what the caller sends).
 	const crlfFile = content.includes("\r\n") && !content.replaceAll("\r\n", "").includes("\n");
-	// Stages 1 and 2 insert `newText` verbatim, so a multi-line LF `newText` would mix endings into an
-	// all-CRLF file. A caller that spells out `\r` decides its own endings. Stage 3 adapts by itself.
-	const eolOf = (old: string, next: string): string => (crlfFile && !old.includes("\r") && !next.includes("\r") ? next.replaceAll("\n", "\r\n") : next);
+	/**
+	 * Stages 1 and 2: `next` in place of each match of `old`, just as it was sent. Only an all-CRLF file keeps its own line
+	 * endings, unless the caller spells out `\r`: there a match that starts at a line break takes the whole `\r\n`.
+	 */
+	const replaceAt = (matches: number[], old: string, next: string): string => {
+		const adapt = crlfFile && !old.includes("\r") && !next.includes("\r");
+		const inserted = adapt ? next.replaceAll("\n", "\r\n") : next;
+		const cr = adapt && old.startsWith("\n") ? 1 : 0;
+		const parts: string[] = [];
+		let cursor = 0;
+		for (const idx of matches) {
+			parts.push(content.slice(cursor, idx - cr), inserted);
+			cursor = idx + old.length;
+		}
+		parts.push(content.slice(cursor));
+		return parts.join("");
+	};
 
 	const ambiguousError = (lines: number[]) => {
 		const listed = lines.slice(0, 20).join(", ") + (lines.length > 20 ? `, ... (${lines.length} total)` : "");
@@ -1107,15 +1110,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 	if (exact.length > 0) {
 		const lines = exact.map((i) => lineNumberAt(content, i));
 		if (exact.length > 1 && !replaceAll) throw ambiguousError(lines);
-		const parts: string[] = [];
-		let cursor = 0;
-		const inserted = eolOf(oldText, newText);
-		for (const idx of exact) {
-			parts.push(content.slice(cursor, idx), inserted);
-			cursor = idx + oldText.length;
-		}
-		parts.push(content.slice(cursor));
-		return { next: parts.join(""), matchLines: lines, count: exact.length, matchKind: "exact" };
+		return { next: replaceAt(exact, oldText, newText), matchLines: lines, count: exact.length, matchKind: "exact" };
 	}
 
 	// Stage 2: strip accidental `read` line-number prefixes (strict consecutive `^\s*(\d+)│` on every non-empty line)
@@ -1126,15 +1121,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 		if (sMatches.length > 0) {
 			const lines = sMatches.map((i) => lineNumberAt(content, i));
 			if (sMatches.length > 1 && !replaceAll) throw ambiguousError(lines);
-			const parts: string[] = [];
-			let cursor = 0;
-			const inserted = eolOf(strippedOld, strippedNew);
-			for (const idx of sMatches) {
-				parts.push(content.slice(cursor, idx), inserted);
-				cursor = idx + strippedOld.length;
-			}
-			parts.push(content.slice(cursor));
-			return { next: parts.join(""), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
+			return { next: replaceAt(sMatches, strippedOld, strippedNew), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
 		}
 	}
 

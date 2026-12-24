@@ -489,13 +489,14 @@ export class FileCheckpoints {
 		const existing = this.stmtHasRow.get({ sid: sessionId, turn: turnSeq, path: check.canonicalPath }) as { id: number; after_hash: string | null } | null;
 		if (existing) {
 			// A later write to the same file in this turn reuses the turn's first snapshot, so the disk is no
-			// longer compared with anything afterwards. Compare it here: a rewind would otherwise overwrite an
-			// edit (or deletion) someone made in between without reporting it.
+			// longer compared with anything afterwards. Compare it here, also when the session has moved to another
+			// folder since: a rewind would otherwise overwrite an edit (or deletion) someone made in between without
+			// reporting it. A file that cannot be read may hold such an edit, so it counts as one.
 			let midTurnChange: ConflictReason | null = null;
-			if (check.ok && existing.after_hash !== null) {
+			if (existing.after_hash !== null) {
 				const disk = await hashFileNoFollow(check.canonicalPath);
 				if (disk.status === "enoent") midTurnChange = "deleted";
-				else if (disk.status === "ok" && disk.hash !== existing.after_hash) midTurnChange = "modified";
+				else if (disk.status !== "ok" || disk.hash !== existing.after_hash) midTurnChange = "modified";
 			}
 			return {
 				kind: "existing_row",
