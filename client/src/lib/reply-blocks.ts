@@ -35,6 +35,8 @@ export function segmentsOf(blocks: readonly AssistantBlock[], live: boolean, pre
 	blocks.forEach((block, i) => {
 		if (block.type === "tool" && folded.has(block)) return;
 		if (block.type === "tool" && block.name === "subagent") return void out.push({ kind: "subagent", call: block, children: grouped.get(block.id) ?? [], i });
+		// An empty block only holds its index while a reply streams (chat.svelte.ts): no row of its own, no split work box.
+		if (block.type === "text" && !block.text && i < blocks.length - 1) return;
 		if (block.type === "text") return void out.push({ kind: "text", text: block.text, i });
 		const step: Step = block.type === "thinking" ? { kind: "think", text: block.text, done: block.done } : { kind: "tool", id: block.id, name: block.name, args: block.args };
 		const last = out[out.length - 1];

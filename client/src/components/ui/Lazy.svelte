@@ -7,7 +7,10 @@
 		let p = loaded.get(load);
 		if (!p) {
 			p = load();
-			p.catch(() => loaded.delete(load)); // a failed chunk fetch can be retried on the next open
+			p.catch((e) => {
+				loaded.delete(load); // a failed chunk fetch can be retried on the next open
+				console.error("a lazy part could not be loaded", e);
+			});
 			loaded.set(load, p);
 		}
 		return p;

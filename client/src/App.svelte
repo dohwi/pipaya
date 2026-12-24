@@ -603,7 +603,7 @@
 		<main bind:this={mainEl} class:narrow-main={narrowMain}>
 			{#if app.graphOpen}
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
-				<div class="graph-slot"><Lazy load={load.graph} inline /></div>
+				<div class="graph-slot"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
 			{/if}
 			<Guard name="header"><Header /></Guard>
 			<Guard name="tabs"><TabBar /></Guard>
@@ -632,7 +632,7 @@
 								</div>
 							{/if}
 							{#if workspaceViewer.activeFile || workspaceViewer.splitEdge}
-								<Lazy load={load.workspaceFile} inline />
+								<Lazy load={load.workspaceFile} inline ondismiss={() => workspaceViewer.deactivateFile()} />
 							{/if}
 							{#if fileZone}<SplitHint zone={fileZone} />{/if}
 						{/if}
@@ -644,7 +644,8 @@
 
 		<!-- Right workspace sidebar: full-height sibling of <main> just like the left sidebar (collapses to a slim rail on desktop, slide-over drawer on mobile) -->
 		{#if !app.graphOpen && workspaceViewer.sessionId}
-			<Guard name="files"><WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} /></Guard>
+			<!-- narrow: a drawer over the page, so its failure must not take a column of the chat either -->
+			<Guard name="files" floating={viewport.narrow} hidden={viewport.narrow && !app.filesOpen} onclose={viewport.narrow ? () => (app.filesOpen = false) : undefined}><WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} /></Guard>
 		{/if}
 
 	</div>
