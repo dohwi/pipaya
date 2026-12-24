@@ -260,6 +260,13 @@ export interface FailoverSource {
 /** Refusal for a model kept from before the connection's address changed: nothing is sent, no key, no proxy. */
 export const STALE_MODEL_ERROR = "This connection's address changed since this model was loaded; the request was not sent. Pick the model again.";
 
+/**
+ * Extra field on the "every key is cooling down" error: when (ms since the epoch) the first key is free again. A caller
+ * that knows how long it would keep retrying (`upstream-retry.ts`) can then tell a 60 s rate-limit pause, which that
+ * backoff outlasts, from a cool-down of 10 or 30 minutes, which it cannot.
+ */
+export const KEYS_FREE_AT = "keysFreeAt";
+
 const emptyUsage = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
 
 function errorMessageFor(model: Model<Api>, text: string, reason: "error" | "aborted" = "error"): AssistantMessage {
@@ -306,7 +313,8 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
 			const queue: (KeySlot | undefined)[] = !slots.length ? [undefined] : single ? slots : slots.filter((s) => src.cooldowns.get(src.scope, s.id) === undefined);
 			if (!queue.length) {
 				const soonest = Math.min(...slots.map((s) => src.cooldowns.get(src.scope, s.id) ?? Date.now()));
-				out.push({ type: "error", reason: "error", error: errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`) });
+				const error = errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`);
+				out.push({ type: "error", reason: "error", error: { ...error, [KEYS_FREE_AT]: soonest } as AssistantMessage });
 				return out.end();
 			}
 			for (let i = 0; i < queue.length; i++) {
