@@ -170,7 +170,7 @@
 {#if confirmOpenChats && info}
 	<Modal title={t("열린 대화도 자동 삭제할까요?")} width="s" sheet={false} portal onclose={() => (confirmOpenChats = false)}>
 		<DialogBody gap>
-			<Notice tone="warn">{t("이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 삭제한 대화는 되돌릴 수 없습니다.", { days: dayLabel(info.settings.days) })}</Notice>
+			<Notice tone="warn">{t("이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 첨부한 파일도 함께 지우며 되돌릴 수 없습니다.", { days: dayLabel(info.settings.days) })}</Notice>
 		</DialogBody>
 		<DialogFooter rule>
 			<Button focus onclick={() => (confirmOpenChats = false)}>{t("취소")}</Button>

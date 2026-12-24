@@ -71,16 +71,6 @@ export function queuedIn(live: Live): Waiting[] {
 	return out;
 }
 
-/** The texts a live chat holds that are not in its transcript yet: the prompt being prepared and all that is queued. */
-export function unsentTexts(live: Live): string[] {
-	const held = (live.deferred ?? []).flatMap((d) => (d.kind === "message" ? [d.message] : []));
-	const messages = [...(live.pendingPrompt ? [live.pendingPrompt] : []), ...(agentQueue(live, "steer") ?? []), ...(agentQueue(live, "follow_up") ?? []), ...held];
-	return messages.flatMap((m) => {
-		const c = (m as { content?: unknown }).content;
-		return typeof c === "string" ? [c] : Array.isArray(c) ? c.flatMap((b) => (b?.type === "text" ? [String(b.text)] : [])) : [];
-	});
-}
-
 export const NOTE_OPEN = "<pipaya-note>";
 const NOTE_CLOSE = "</pipaya-note>";
 

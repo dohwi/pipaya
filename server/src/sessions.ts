@@ -81,7 +81,7 @@ import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.t
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
-import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting, unsentTexts } from "./session-helpers.ts";
+import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
@@ -272,7 +272,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
-		this.uploads = new UploadCleanup(store.database, () => [...this.live.values()].flatMap(unsentTexts));
+		this.uploads = new UploadCleanup(store.database);
 		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
@@ -2131,6 +2131,7 @@ export class SessionManager {
 
 	async send(id: string, input: SendInput): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
+		this.uploads.mention(id, `${input.text}\n${input.command?.instructions ?? ""}`);
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
 			this.pruneRecentSends();
@@ -2340,6 +2341,7 @@ export class SessionManager {
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+		for (const part of content) if (part.type === "text") this.uploads.mention(id, part.text); // extensions and templates add to the text
 		const delivery = input[peerDeliveryKey];
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;

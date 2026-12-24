@@ -3367,7 +3367,7 @@ export const en: Record<string, string> = {
 	"이 서버의 대화에 적용됩니다. 보관 기간을 넘긴 대화만 대상입니다.": "Applies to chats on this server that are older than the retention period.",
 	"열린 대화 포함": "Include open chats",
 	"열린 대화도 자동 삭제할까요?": "Also delete open chats automatically?",
-	"이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 삭제한 대화는 되돌릴 수 없습니다.": "The next cleanup may delete open chats on this server that have been inactive for at least {days}. This cannot be undone.",
+	"이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 첨부한 파일도 함께 지우며 되돌릴 수 없습니다.": "The next cleanup may delete open chats on this server that have been inactive for at least {days}, along with the files attached to them. This cannot be undone.",
 	"이 연결을 골라 시작하는 새 대화에만 적용됩니다. 자동으로 두면 같은 연결의 서버 기본 모델, 그다음 이 연결의 사용 가능한 모델을 씁니다.": "Applies only to new chats started with this connection. Automatic uses the server default if it belongs to this connection, then an available model on this connection.",
 	"연결별 기본 모델을 설정하려면 서버를 업데이트하세요.": "Update the server to set a default model for each connection.",
 	"변경 사항은 선택하는 즉시 저장됩니다. 완료는 창만 닫습니다.": "Changes are saved as you select them. Done just closes this window.",

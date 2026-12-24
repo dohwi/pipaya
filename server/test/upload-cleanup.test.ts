@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -22,8 +22,7 @@ function setup() {
 	const db = openDb(":memory:");
 	cleanups.push(() => db.close());
 	const store = new SessionStore(db);
-	const unsent: string[] = [];
-	const uploads = new UploadCleanup(db, () => unsent);
+	const uploads = new UploadCleanup(db);
 	const chat = (id: string, cwd = ws, activeDir: string | null = null) => {
 		const now = Date.now();
 		store.create({
@@ -39,7 +38,16 @@ function setup() {
 		return join(dir, saved[0]!.path);
 	};
 	const remove = (id: string) => { uploads.release(store.get(id)!); store.delete(id); };
-	return { root, ws, db, store, uploads, unsent, chat, say, attach, remove };
+	return { root, ws, db, store, uploads, chat, say, attach, remove };
+}
+
+/** Runs `act` right after a clean-up that was just started has read its `n`th transcript row: with `stepMs` 0 it pauses after each one. */
+async function afterRow(uploads: UploadCleanup, n: number, act: () => void) {
+	uploads.stepMs = 0;
+	let pauses = 0;
+	const sleep = spyOn(Bun, "sleep").mockImplementation(async () => { if (++pauses === n) act(); });
+	try { await uploads.idle(); } finally { sleep.mockRestore(); }
+	expect(pauses).toBeGreaterThanOrEqual(n);
 }
 
 describe("notedUploads", () => {
@@ -111,11 +119,12 @@ describe("attachments of a deleted chat", () => {
 	});
 
 	test("stay while something that is not in a transcript yet mentions them", async () => {
-		const { db, uploads, unsent, chat, attach, remove } = setup();
+		const { db, uploads, chat, attach, remove } = setup();
 		chat("keeper");
 		const at = Date.now();
 		const holders: Record<string, (text: string) => void> = {
-			"a queued message": (text) => void unsent.push(text),
+			"a message on its way": (text) => uploads.mention("keeper", text),
+			"a summary of what was said": (text) => void db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, created_at) VALUES ('keeper', 0, ?, 1, ?)").run(text, at),
 			"a waiting note": (text) => void db.query("INSERT INTO settings (key, data) VALUES ('note', ?)").run(JSON.stringify(text)),
 			"a scheduled prompt": (text) => void db.query("INSERT INTO scheduled_tasks (id, session_id, prompt, kind, created_at, updated_at) VALUES ('t', 'keeper', ?, 'once', ?, ?)").run(text, at, at),
 			"a prompt cut off by a restart": (text) => void db.query("INSERT INTO active_runs (session_id, origin, started_at, pending_prompt) VALUES ('keeper', 'user', ?, ?)").run(at, text),
@@ -123,7 +132,7 @@ describe("attachments of a deleted chat", () => {
 		for (const [what, hold] of Object.entries(holders)) {
 			chat("a");
 			const file = await attach("a");
-			hold(`later: .pipaya/uploads/${basename(file)}`);
+			hold(`later: ${basename(file)}`); // as a listing of the folder names it
 			remove("a");
 			await uploads.idle();
 			expect([what, existsSync(file)]).toEqual([what, true]);
@@ -134,19 +143,27 @@ describe("attachments of a deleted chat", () => {
 		const { store, uploads, chat, say, attach, remove } = setup();
 		chat("a"); chat("b"); chat("last");
 		const file = await attach("a");
-		for (let i = 0; i < 450; i++) say("b", `line ${i}`);
+		for (let i = 0; i < 3; i++) say("b", `line ${i}`);
 		say("last", "the newest row");
 		remove("a");
-		await Bun.sleep(0); await Bun.sleep(0);
-		// The newest row goes and the new message takes its place in the table, behind or at the reader's position.
-		store.delete("last");
-		say("b", `use .pipaya/uploads/${basename(file)}`);
-		await uploads.idle();
+		// Just after the newest row was read, it goes, and the new message takes its place in the table.
+		await afterRow(uploads, 4, () => { store.delete("last"); say("b", basename(file), "toolResult"); });
 		expect(existsSync(file)).toBe(true);
 	});
 
+	test("a chat that was deleted no longer keeps what it was sent", async () => {
+		const { uploads, chat, attach, remove } = setup();
+		chat("a"); chat("b");
+		const file = await attach("a");
+		uploads.mention("b", basename(file));
+		remove("b");
+		remove("a");
+		await uploads.idle();
+		expect(existsSync(file)).toBe(false);
+	});
+
 	test("stay when they were changed, replaced or linked since", async () => {
-		const { root, uploads, chat, attach, remove } = setup();
+		const { root, ws, store, uploads, chat, attach, remove } = setup();
 		chat("a");
 		const [grown, edited, linked] = [await attach("a", "grown.txt"), await attach("a", "edited.txt"), await attach("a", "linked.txt")];
 		writeFileSync(grown, "somebody added more to it");
@@ -158,6 +175,28 @@ describe("attachments of a deleted chat", () => {
 		remove("a");
 		await uploads.idle();
 		expect([grown, edited, linked, target].map((p) => existsSync(p))).toEqual([true, true, true, true]);
+
+		// Changed while its message waited in a queue: later than the message was written, earlier than it was stored.
+		chat("c");
+		const saved = await saveUploads(ws, [{ name: "waited.txt", data: b64("draft") }]);
+		const waited = join(ws, saved[0]!.path);
+		const written = Date.now() - 60_000;
+		utimesSync(waited, new Date(written + 30_000), new Date(written + 30_000));
+		store.appendMessage("c", 0, { role: "user", content: [{ type: "text", text: "#file1" }, { type: "text", text: filesNote(saved) }], timestamp: written } as never);
+		remove("c");
+		await uploads.idle();
+		expect(existsSync(waited)).toBe(true);
+	});
+
+	test("stay when their folder becomes a link to another place while the transcripts are being read", async () => {
+		const { root, ws, uploads, chat, say, attach, remove } = setup();
+		chat("a"); chat("b");
+		const file = await attach("a");
+		say("b", "something");
+		remove("a");
+		const elsewhere = join(root, "elsewhere");
+		await afterRow(uploads, 1, () => { renameSync(join(ws, UPLOAD_DIR), elsewhere); symlinkSync(elsewhere, join(ws, UPLOAD_DIR)); });
+		expect(existsSync(join(elsewhere, basename(file)))).toBe(true);
 	});
 
 	test("stay when git tracks them or cannot tell", async () => {
@@ -274,5 +313,31 @@ describe("through the server", () => {
 		await app.sessions.idle();
 		expect(files()).toEqual(["image-1.png", "kept.txt"]);
 		expect(dirname(join(ws, UPLOAD_DIR))).toBe(join(ws, ".pipaya"));
+	});
+
+	test("a message that waits for a compaction keeps the files it names", async () => {
+		const [owner, waiting] = [await chat("wanted"), await chat("waiting")];
+		for (const text of ["a", "b", "c"]) { await api("POST", `/sessions/${waiting}/messages`, { text }); await app.sessions.idle(); }
+		const saved = readdirSync(join(ws, UPLOAD_DIR)).find((f) => f.endsWith("-wanted.txt"))!;
+		const { models } = (app.sessions as any).registry;
+		const original = models.completeSimple;
+		let release!: () => void;
+		const gate = new Promise<void>((resolve) => { release = resolve; });
+		models.completeSimple = async (...args: unknown[]) => { await gate; return original.apply(models, args); };
+		try {
+			const compact = api("POST", `/sessions/${waiting}/compact`, {});
+			while (!(app.sessions as any).live.get(waiting)?.compacting) await Bun.sleep(5);
+			const sent = api("POST", `/sessions/${waiting}/messages`, { text: `read ${saved}` });
+			await Bun.sleep(30);
+			expect((await api("DELETE", `/sessions/${owner}`)).status).toBe(204);
+			await app.sessions.uploads.idle();
+			expect(files()).toContain("wanted.txt");
+			release();
+			expect([(await compact).status, (await sent).status]).toEqual([200, 202]);
+			await app.sessions.idle();
+		} finally {
+			release();
+			models.completeSimple = original;
+		}
 	});
 });

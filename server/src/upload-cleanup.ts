@@ -16,21 +16,19 @@ import { notedUploads, UPLOAD_DIR } from "./uploads.ts";
 /** The random start of every saved name. It alone counts as a mention, however the rest of the path is spelled. */
 const ID = /[0-9a-f]{6}-/g;
 const idOf = (path: string) => /^[0-9a-f]{6}-/.exec(basename(path))?.[0];
-/** Transcript rows read at a time, so that the server keeps answering in between. */
-const PAGE = 100;
 const GIT_TIMEOUT_MS = 5_000;
 
-/** Texts outside the transcripts that can name a file: mail and notes waiting for a chat, a prompt cut off by a restart, and so on. */
+/**
+ * Texts outside the transcripts that can name a file: mail and notes waiting for a chat, a prompt cut off by a restart, and
+ * so on. Not searched: events (they repeat the transcripts), contexts (the instructions a chat started with), notifications.
+ */
 const ELSEWHERE = [
 	["settings", "data"], ["client_settings", "data"], ["scheduled_tasks", "prompt"], ["session_goals", "objective"], ["active_runs", "pending_prompt"],
-	["sessions", "system_prompt"], ["extension_entries", "data"], ["extension_session_data", "value"],
-]
-	.map(([table, column]) => `SELECT ${column} AS text FROM ${table} WHERE instr(${column}, 'uploads') > 0`).join(" UNION ALL ");
+	["sessions", "system_prompt"], ["session_compactions", "summary"], ["file_checkpoints", "path"], ["extension_entries", "data"], ["extension_session_data", "value"],
+].map(([table, column]) => `SELECT ${column} AS text FROM ${table} WHERE ${column} IS NOT NULL`).join(" UNION ALL ");
 
-/** `at`: when the message it came with was stored, which is after the file was written. */
+/** `at`: when its message was written, which is right after the file was. */
 type Attachment = { path: string; size: number; at: number };
-/** A transcript row; `data` only when it may name a file. */
-type Row = { id: number; key: string; data: string | null };
 
 /** The upload folder itself, not a link to some other place. */
 function isRealFolder(dir: string): boolean {
@@ -60,6 +58,7 @@ async function trackedIn(dir: string): Promise<Set<string> | null> {
 /** Deletes the file as it was saved. A link, or a file written to since, is somebody's work and stays. */
 function removeUnchanged(file: Attachment): boolean {
 	try {
+		if (!isRealFolder(dirname(file.path))) return false; // again: it may have become a link while the transcripts were read
 		const st = lstatSync(file.path);
 		if (!st.isFile() || st.size !== file.size || Math.floor(st.mtimeMs) > file.at) return false;
 		unlinkSync(file.path);
@@ -74,21 +73,35 @@ export class UploadCleanup {
 	private released: Attachment[] = [];
 	private job: Promise<void> | undefined;
 	private closed = false;
+	/** The ids named in what each chat was sent since the server started. */
+	private sent = new Map<string, Set<string>>();
+	/** How long reading the transcripts may hold up the server at a time (tests shorten it). */
+	stepMs = 8;
 
-	/** `unsent()`: the texts running chats hold that are in no transcript yet. */
-	constructor(private db: Database, private unsent: () => string[]) {}
+	constructor(private db: Database) {}
+
+	/**
+	 * Call with every text a chat is sent, before anything is awaited. A message is in no table while it is prepared, waits
+	 * for a compaction or a run, or was just taken out of the queue; what it names counts all that time.
+	 */
+	mention(chatId: string, text: string): void {
+		for (const id of text.match(ID) ?? []) this.sent.set(chatId, (this.sent.get(chatId) ?? new Set()).add(id));
+	}
 
 	/** Call right before a chat is deleted: only its messages say which files are its own. */
 	release(chat: { id: string; cwd: string; activeDir?: string | null }): void {
+		this.sent.delete(chat.id);
 		if (this.closed) return;
 		const dirs = [...new Set([chat.cwd, chat.activeDir || chat.cwd])];
 		const rows = this.db.query("SELECT data, created_at AS at FROM messages WHERE session_id = ? AND role = 'user' AND instr(data, 'uploads') > 0");
 		for (const row of rows.iterate(chat.id) as Iterable<{ data: string; at: number }>) {
-			let content: unknown;
-			try { content = (JSON.parse(row.data) as { content?: unknown }).content; } catch { continue; }
-			for (const { path, size } of notedUploads(content)) for (const dir of dirs) {
+			let message: { content?: unknown; timestamp?: unknown };
+			try { message = JSON.parse(row.data); } catch { continue; }
+			// Its own time: a message that waited in a queue was stored long after its files.
+			const at = typeof message.timestamp === "number" ? message.timestamp : row.at;
+			for (const { path, size } of notedUploads(message.content)) for (const dir of dirs) {
 				const file = resolve(dir, path);
-				if (dirname(file) === resolve(dir, UPLOAD_DIR) && idOf(file)) this.released.push({ path: file, size, at: row.at });
+				if (dirname(file) === resolve(dir, UPLOAD_DIR) && idOf(file)) this.released.push({ path: file, size, at });
 			}
 		}
 		if (this.released.length) this.job ??= this.run();
@@ -110,19 +123,26 @@ export class UploadCleanup {
 			if (tracked) for (const f of list) if (!tracked.has(idOf(f.path)!)) left.set(idOf(f.path)!, [...(left.get(idOf(f.path)!) ?? []), f]);
 		}
 		const keepMentioned = (text: string) => { for (const id of text.match(ID) ?? []) left.delete(id); };
-		// In the order rows are added, so a message that arrives while this runs is read too. Each page starts with the last
-		// row of the one before: when that row is gone, new messages may have taken numbers already passed, so start over.
-		const page = this.db.query(`SELECT rowid AS id, session_id || '/' || seq || '/' || created_at AS key, CASE WHEN instr(data, 'uploads') > 0 THEN data END AS data FROM messages WHERE rowid >= ? ORDER BY rowid LIMIT ${PAGE}`);
-		for (let last: Row | undefined; left.size; await Bun.sleep(0)) {
-			if (this.closed) return;
-			const rows = page.all(last?.id ?? 0) as Row[];
-			if (last && rows[0]?.key !== last.key) { last = undefined; continue; }
-			for (const row of rows) if (row.data) keepMentioned(row.data);
-			if (rows.length < PAGE) break;
-			last = rows[PAGE - 1];
+		// In the order rows are added, so a message that arrives while this runs is read too. When the row read last is gone,
+		// new messages may have taken numbers already passed, so start over.
+		const next = this.db.query("SELECT rowid AS id, data FROM messages WHERE rowid > ? ORDER BY rowid LIMIT 1");
+		const key = this.db.query("SELECT session_id || '/' || seq || '/' || created_at AS key FROM messages WHERE rowid = ?");
+		const keyOf = (id: number) => (key.get(id) as { key: string } | null)?.key;
+		for (let last = 0, lastKey: string | undefined; ; await Bun.sleep(0)) {
+			if (this.closed || !left.size) return;
+			if (keyOf(last) !== lastKey) last = 0;
+			const end = performance.now() + this.stepMs;
+			let row = next.get(last) as { id: number; data: string } | null;
+			for (; row; row = next.get(last) as typeof row) {
+				keepMentioned(row.data);
+				last = row.id;
+				if (performance.now() >= end) break;
+			}
+			if (!row) break;
+			lastKey = keyOf(last);
 		}
 		// Nothing waits from here on, so no message can slip in between the last look and the deletion.
-		for (const text of this.unsent()) keepMentioned(text);
+		for (const ids of this.sent.values()) for (const id of ids) left.delete(id);
 		for (const { text } of this.db.query(ELSEWHERE).all() as { text: string }[]) keepMentioned(text);
 		const removed = [...left.values()].flat().filter(removeUnchanged).length;
 		if (removed) this.log(`removed ${removed} attached file(s) of deleted chats`);
