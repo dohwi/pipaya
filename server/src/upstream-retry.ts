@@ -1,4 +1,7 @@
 import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssistantError, retryDelayMs, type AssistantMessage, type AssistantMessageEventStream, type AssistantMessageEvent, type Context } from "@earendil-works/pi-ai";
+import { isIP } from "node:net";
+import { isPrivateHost, type NetworkWait } from "./internet-check.ts";
+import { classifyRefusal } from "./refusal.ts";
 
 type Stream<A extends unknown[]> = (...args: A) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
@@ -17,7 +20,10 @@ export interface UpstreamRetryOptions {
 	sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 	/** Yield the failure to the session so it can rebuild the request on a newly selected model. */
 	shouldSwitch?: (source: RetryModel) => boolean;
-	onRetry?: (attempt: number, maxRetries: number, delayMs: number, errorMessage: string, source?: RetryModel) => void;
+	/** `offline`: this machine has no internet connection; `delayMs` is the pause before it looks again. */
+	onRetry?: (attempt: number, maxRetries: number, delayMs: number, errorMessage: string, source?: RetryModel, offline?: boolean) => void;
+	/** Wait for the internet connection when the retries ran out because this machine is offline (`withUpstreamRetry` only; unset = fail). */
+	network?: NetworkWait;
 	/** Called once per error that is neither known transient nor known permanent (it gets a single retry). */
 	onUnknown?: (errorMessage: string) => void;
 }
@@ -210,6 +216,74 @@ export function classifyUpstreamError(message: AssistantMessage, budgetMs = retr
 	return "unknown";
 }
 
+/** The connection failed: what `classifyUpstreamError` and pi call a transport failure, without provider trouble such as 5xx or overload. */
+const NETWORK_ERROR = new RegExp(
+	[
+		TRANSPORT_ERROR.source,
+		"\\bEOF\\b",
+		"unable to connect",
+		"connection.?(?:error|refused|lost|closed|reset|timed)",
+		"network.?error|network is down|ENETDOWN",
+		"fetch failed|FailedToOpenSocket|terminated",
+		"socket hang up|socket connection was closed|other side closed|reset before headers",
+		"websocket.?(?:closed|error)",
+		"getaddrinfo|ENOTFOUND|EAI_AGAIN|no such host|name resolution|resolve host|name or service not known|server misbehaving",
+		"timed? ?out|timeout|deadline exceeded",
+	].join("|"),
+	"i",
+);
+/** A gateway's own way out failed, though it names no target. A bare "timeout" is left out: it may be a slow local model. */
+const GATEWAY_NO_ROUTE = /no such host|ENOTFOUND|EAI_AGAIN|getaddrinfo|name resolution|network is (?:unreachable|down)|ENETUNREACH|ENETDOWN|no route to host|EHOSTUNREACH|i\/o timeout|TLS handshake timeout/i;
+/** The error starts with an HTTP status: some server did answer. */
+const HTTP_ANSWER = /^(?:.{0,100}? API error \()?[45]\d\d\b/i;
+/** A refusal that `classifyRefusal` does not name: a 4xx in a JSON status field, or Google's status for a bad login. */
+const BODY_REFUSAL = /\b(?:code|(?:http_?)?status(?:_?code)?)["'\\]{0,4}\s?[:=]\s?["'\\]{0,4}4\d\d(?!\d)|UNAUTHENTICATED/i;
+
+/** An outage is recognised by the start of the error text only: the rest may be a whole page or an echoed request. */
+const OUTAGE_TEXT_MAX = 4096;
+const HOST_MAX = 253;
+const ADDRESS = String.raw`(?:\[[^\]\s]{1,60}\](?::\d{1,5})?|[a-z0-9.:%-]{1,${HOST_MAX + 1}})`;
+const HOST = `(${ADDRESS})`;
+/** Where an error says the failed connection was going. UDP is left out: that is the DNS server, not the target. */
+const TARGETS = [
+	new RegExp(String.raw`\b(?:lookup|getaddrinfo(?: E[A-Z_]+)?|resolve(?: host)?:?) ["'\\]{0,4}(?!(?:failed|error|for|the|ENOTFOUND|EAI_AGAIN)\b)${HOST}`, "gi"),
+	new RegExp(String.raw`\b(?:dial|read|write) tcp[46]? (?:[^\s>]{1,100}->)?${HOST}`, "gi"),
+	new RegExp(String.raw`\bconnect E[A-Z]+ ${HOST}`, "g"),
+	new RegExp(String.raw`\bconnect to (?:host |(?=\S{1,${HOST_MAX}} port \d))${HOST}`, "gi"),
+	new RegExp(String.raw`\battempted address(?:es)?: (${ADDRESS}(?:, (?!timeout:)${ADDRESS})*)`, "gi"), // undici: every address it tried
+	new RegExp(String.raw`\bhost=["'\\]{1,4}${HOST}`, "gi"),
+	new RegExp(String.raw`\b(?:get|post|for url:?|request to) ["'\\]{0,4}https?://${HOST}`, "gi"), // not a link to some documentation page
+];
+
+/** `host`, `host:port`, `[v6]:port` or Node's bare `v6:port` without the port and any trailing punctuation. */
+function withoutPort(target: string): string {
+	if (target.startsWith("[")) return target.slice(1, target.indexOf("]"));
+	const host = target.replace(/[:.]$/, "");
+	const bare = host.replace(/:\d+$/, "");
+	return bare.includes(":") && !isIP(bare) ? host : bare;
+}
+
+/**
+ * Whether an internet outage on this machine could be behind a failed request to `baseUrl`. Undefined = no: any other kind
+ * of failure (rate limit, quota, auth, cooling keys, warm-up, zero output), a private target, or doubt. Otherwise the
+ * names that must not resolve to a private address; none when the target is a public address or a gateway names no target.
+ */
+export function outageSuspected(message: AssistantMessage, baseUrl?: string): string[] | undefined {
+	const text = (message.errorMessage ?? "").slice(0, OUTAGE_TEXT_MAX);
+	if (classifyUpstreamError(message) === "permanent" || keysFreeAt(message) !== undefined || !NETWORK_ERROR.test(text)) return undefined;
+	if (classifyRefusal(text) || [RATE_LIMIT, BODY_REFUSAL, ZERO_OUTPUT_ERROR, PROXY_WARMUP_ERROR].some((refusal) => refusal.test(text))) return undefined;
+	const hosts = new Set(TARGETS.flatMap((pattern) => [...text.matchAll(pattern)].flatMap((m) => m[1]!.split(", ").map(withoutPort))));
+	if (!hosts.size) {
+		if (HTTP_ANSWER.test(text)) return GATEWAY_NO_ROUTE.test(text) ? [] : undefined;
+		if (!baseUrl || !URL.canParse(baseUrl)) return undefined;
+		hosts.add(withoutPort(new URL(baseUrl).hostname));
+	}
+	const targets = [...hosts];
+	if (targets.some((host) => host.length > HOST_MAX || isPrivateHost(host))) return undefined;
+	if (targets.some((host) => isIP(host))) return [];
+	return targets.length <= 3 ? targets : undefined; // each one costs a lookup
+}
+
 /** True for errors worth the full retry budget. */
 export const isTransientUpstreamError = (message: AssistantMessage) => classifyUpstreamError(message) === "transient";
 
@@ -293,12 +367,17 @@ export function isCommittedMidStreamError(message: unknown): boolean {
  * Once content has streamed, an error is passed through as is: the caller owns the reply by then (SessionManager and
  * subagent delegate drop the partial message and repeat the request — see STREAM_RETRY).
  * Quota/billing errors and aborts are never retried; an unclassified error gets one retry (see classifyUpstreamError).
+ * With `opts.network`, retries used up while this machine is offline are followed by a wait for the connection and a
+ * fresh set of retries, up to `maxWaitMs` per request.
  */
 export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortSignal }?]>(inner: Stream<A>, opts: UpstreamRetryOptions = DEFAULT_UPSTREAM_RETRY): Stream<A> {
 	const wait = opts.sleep ?? sleepAbortable;
 	let tailKey = "";
 	let currentModelKey = "";
 	let zeroOutputStreak = 0;
+	// When the request in progress stops waiting for the internet. Kept across calls: a reply cut off mid-answer is asked
+	// for again in a new call, and a connection that comes and goes must not start the limit over.
+	let outage: { run: unknown; model: string; until: number } | undefined;
 	return (...args: A) => {
 		const signal = args[2]?.signal;
 		const key = contextTailKey(args[1]);
@@ -331,16 +410,64 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 				}
 				return kind === "unknown" && !unknownUsed ? kind : undefined;
 			};
+			const switching = () => source && opts.shouldSwitch?.(source);
+			/** True when the request should go on: the connection is back, or the wait was ended (see `left`). False = the error stands. */
+			const outlastedOutage = async (m: AssistantMessage): Promise<boolean> => {
+				const net = opts.network;
+				if (!net || signal?.aborted || switching()) return false;
+				const model = args[0] as { baseUrl?: string; provider?: string } | undefined;
+				const names = outageSuspected(m, model?.baseUrl);
+				if (!names || net.proxied?.(model?.provider ?? "")) return false;
+				const run = net.run?.();
+				if (outage?.run !== run || outage?.model !== mKey) outage = undefined;
+				const limitPassed = () => !!outage && net.now() >= outage.until;
+				if (limitPassed()) return false;
+				for (const name of names) {
+					const local = await net.resolvesPrivate(name, signal);
+					if (signal?.aborted || switching()) return true;
+					if (local) return false;
+				}
+				for (let waited = false; ; waited = true) {
+					const online = await net.online(signal);
+					if (signal?.aborted || switching()) return true;
+					if (limitPassed()) return false; // back too late: no new retries either
+					if (online) {
+						if (waited) opts.onRetry?.(1, opts.maxRetries, 0, m.errorMessage ?? "", source);
+						return waited;
+					}
+					outage ??= { run, model: mKey, until: net.now() + net.maxWaitMs };
+					const delay = Math.min(net.checkEveryMs, Math.ceil(outage.until - net.now()));
+					opts.onRetry?.(Math.max(1, attempt), Math.max(1, opts.maxRetries), delay, m.errorMessage ?? "", source, true);
+					if (!switching()) await wait(delay, signal);
+					if (signal?.aborted || switching()) return true;
+				}
+			};
+			/** Ends the reply when the run was stopped or moved to another model during a wait. */
+			const left = (failure: AssistantMessage): boolean => {
+				if (signal?.aborted) {
+					// Cancelled while waiting: report it like any other abort.
+					const { errorMessage: _drop, ...rest } = failure;
+					const aborted = { ...rest, stopReason: "aborted" } as AssistantMessage;
+					out.push({ type: "error", reason: "aborted", error: aborted });
+					out.end(aborted);
+					return true;
+				}
+				if (!switching()) return false;
+				out.push({ type: "error", reason: "error", error: failure });
+				out.end(failure);
+				return true;
+			};
 			for (;;) {
 				let kind: UpstreamErrorKind | undefined;
 				const pending: AssistantMessageEvent[] = [];
 				committed = false;
 				let failure: AssistantMessage | undefined;
+				let resumed = false;
 				const callArgs = (zeroOutputStreak >= 2 ? [args[0], nudgeZeroOutputContext(args[1], zeroOutputStreak), ...args.slice(2)] : args) as A;
 				try {
 					const stream = await inner(...callArgs);
 					for await (const ev of stream) {
-						if (ev.type === "done") zeroOutputStreak = 0;
+						if (ev.type === "done") { zeroOutputStreak = 0; outage = undefined; }
 						else if (ev.type === "error") zeroOutputStreak = ev.reason === "error" && isZeroOutputError(ev.error.errorMessage) ? zeroOutputStreak + 1 : 0;
 						if (committed) {
 							if (ev.type === "error" && ev.reason === "error" && ev.error && typeof ev.error === "object") markCommittedMidStreamError(ev.error);
@@ -348,7 +475,7 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 							continue;
 						}
 						if (ev.type === "start") { pending.push(ev); continue; }
-						if (ev.type === "error" && ev.reason === "error" && (kind = retryable(ev.error))) {
+						if (ev.type === "error" && ev.reason === "error" && ((kind = retryable(ev.error)) || (resumed = await outlastedOutage(ev.error)))) {
 							failure = ev.error;
 							break;
 						}
@@ -362,10 +489,16 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 					// A thrown error before any content is the same transient failure; after content, surface it.
 					if (committed) throw e;
 					const probe = { ...source, role: "assistant", content: [], stopReason: "error", errorMessage: message, timestamp: Date.now() } as unknown as AssistantMessage;
-					if (!(kind = retryable(probe))) throw e;
+					if (!(kind = retryable(probe)) && !(resumed = await outlastedOutage(probe))) throw e;
 					failure = probe;
 				}
 				if (!failure) return out.end();
+				if (resumed) {
+					if (left(failure)) return;
+					attempt = warmupAttempts = 0;
+					unknownUsed = false;
+					continue;
+				}
 				attempt++;
 				const warmup = isProxyWarmupError(failure.errorMessage);
 				if (warmup) warmupAttempts++;
@@ -382,22 +515,11 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 							? Math.min(opts.maxRetries, attempt + (warmupCap - warmupAttempts))
 							: opts.maxRetries;
 				const delay = kind === "unknown" ? opts.baseDelayMs : retryDelayMs({ baseDelayMs: opts.baseDelayMs, maxAgentDelayMs: opts.maxDelayMs }, attempt);
-				const switching = () => source && opts.shouldSwitch?.(source);
 				if (!switching()) {
 					opts.onRetry?.(attempt, maxAnnounced, delay, failure.errorMessage ?? "", source);
 					if (!switching()) await wait(delay, signal);
 				}
-				if (signal?.aborted) {
-					// Cancelled while waiting: report it like any other abort.
-					const { errorMessage: _drop, ...rest } = failure;
-					const aborted = { ...rest, stopReason: "aborted" } as AssistantMessage;
-					out.push({ type: "error", reason: "aborted", error: aborted });
-					return out.end(aborted);
-				}
-				if (switching()) {
-					out.push({ type: "error", reason: "error", error: failure });
-					return out.end(failure);
-				}
+				if (left(failure)) return;
 			}
 		})().catch((e) => {
 			const message = e instanceof Error ? e.message : String(e);

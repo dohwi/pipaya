@@ -31,6 +31,8 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 
 Close to the threshold, `CompactionAhead` (`compaction-ahead.ts`) writes the next summary in the background, and `compact()` uses it when it is due. It lives in memory only, publishes no events and is dropped when the summarized messages, the previous compaction, the models or the settings change. It never holds up a chat: it takes a slot of the connection only when one is free (`givingWay()` in `concurrency-gate.ts`) and gives it back when any other call has to wait. `compact()` first publishes `compaction_started` and waits for a summary still being written, then checks it and stores it with no `await`, event or model look-up in between, since those can run extension code; otherwise it plans from the current settings and runs `session_before_compact` as usual. The tokens of each reply are stored at once by `store.addCompactionUsage()` as a `session_compactions` row that repeats the latest compaction (`upto_seq` -1 when there is none), so they count whether or not the summary is used; `addCompaction()` moves them to the compaction when it is.
 
+A model request that fails before any content is repeated for about 90 seconds (`withUpstreamRetry()`). If it still fails with a network or gateway error, the server checks whether its own machine is offline: TCP connects, without sending data, to port 443 of Cloudflare DNS (`1.1.1.1`, `2606:4700:4700::1111`) and Google DNS (`8.8.8.8`, `2001:4860:4860::8888`). One success means online, and the error stands. Otherwise the run waits, checks again every 15 seconds and repeats the request once the connection is back, for up to 6 hours per request; clients get `run_retrying` with `offline: true`. The check never runs without such a failure, and it is skipped (the error stands) for a private server that failed by itself, when the connection or one of its keys has its own proxy, or when `HTTP_PROXY`/`HTTPS_PROXY` is set. When in doubt the error stands: an unneeded wait would block a run for hours. A connection that comes back after the 6 hours does not start new retries. Subagents and one-shot helper calls do not wait.
+
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
 
 ## Events
@@ -57,8 +59,8 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
 | Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
-| Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
-| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
+| Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts`, `refusal.ts` |
+| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts`; waiting for the internet connection in `internet-check.ts` |
 | Context size | `compaction.ts`, `compaction-ahead.ts`, `context-pruning.ts`, `context.ts` |
 | Agent CLIs | `acp/` ([acp-internals.md](acp-internals.md)) |
 | Subagents | `subagents.ts` ([delegate.md](delegate.md)) |

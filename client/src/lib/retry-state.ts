@@ -9,6 +9,8 @@ export interface RetryState {
 	delayMs: number;
 	/** Short cause (status code, ECONNREFUSED …); "" from an older server */
 	reason: string;
+	/** The server machine has no internet connection: it waits for that, not for the model. Absent from older servers. */
+	offline?: true;
 	/** When the event arrived (ms since epoch): the countdown runs from here */
 	at: number;
 }
@@ -22,6 +24,7 @@ export function parseRetrying(d: Record<string, unknown>, at: number): RetryStat
 		maxRetries: Number(d.maxRetries) || 1,
 		delayMs: Number.isFinite(delay) && delay > 0 ? delay : 0,
 		reason: typeof d.reason === "string" ? d.reason.slice(0, 200) : "",
+		...(d.offline === true ? { offline: true as const } : {}),
 		at,
 	};
 }

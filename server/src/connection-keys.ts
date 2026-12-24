@@ -14,6 +14,7 @@ import {
 import { mapRows, parseJson } from "./json-column.ts";
 import { proxiedFetch } from "./proxy-url.ts";
 import type { SqliteCredentialStore } from "./credential-store.ts";
+import { classifyRefusal, type RefusalKind } from "./refusal.ts";
 import { KEYS_FREE_AT } from "./upstream-retry.ts";
 
 /**
@@ -36,8 +37,6 @@ export const MAX_CONNECTION_KEYS = 20;
 export const COOLDOWN_MS = { rate: 60_000, quota: 30 * 60_000, auth: 10 * 60_000 } as const;
 /** A Retry-After longer than this is not trusted as-is. */
 const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
-
-export type RefusalKind = keyof typeof COOLDOWN_MS;
 
 /** One stored key's metadata. `key` is absent on the `primary` row, whose secret is the credentials row. */
 interface KeyRow {
@@ -75,30 +74,6 @@ export interface PublicKey {
 /** The last four characters of a key, for telling keys apart without showing them. */
 export function keyHint(key: string): string {
 	return key.length >= 12 ? `…${key.slice(-4)}` : "…";
-}
-
-/* ---------- which refusals switch keys ---------- */
-
-/**
- * Whether an upstream error means "this key cannot be used right now" (another key may well work) and for how long.
- * `status` is the HTTP status the response carried, when known; the message is the provider's error text.
- */
-export function classifyRefusal(message: string | undefined, status?: number): RefusalKind | undefined {
-	const m = message ?? "";
-	// A known HTTP status is authoritative: only 401/402/403/429 are refusals of the key, whatever the text says (a 400
-	// or a 200 stream that failed may well echo the request, and the request may mention "rate limit"). Its text only
-	// tells quota from the rest. The text alone decides only when no response arrived at all.
-	if (status !== undefined) {
-		const quota = /insufficient[_ ]quota|quota[_ ]?exceeded|exceeded (your|the) (current )?quota|RESOURCE_EXHAUSTED/i.test(m);
-		if (status === 402) return "quota";
-		if (status === 429) return quota ? "quota" : "rate";
-		if (status === 401 || status === 403) return quota ? "quota" : "auth";
-		return undefined;
-	}
-	if (/insufficient[_ ]quota|quota[_ ]?exceeded|exceeded (your|the) (current )?quota|out of (credits|quota)|billing|credit balance|RESOURCE_EXHAUSTED/i.test(m)) return "quota";
-	if (status === 429 || /\b429\b|rate[_ -]?limit|too many requests/i.test(m)) return "rate";
-	if (status === 401 || status === 403 || /\b40[13]\b|invalid[_ ]?(api[_ ]?)?key|incorrect api key|invalid x-api-key|unauthori[sz]ed|authentication[_ ]error|permission[_ ]denied/i.test(m)) return "auth";
-	return undefined;
 }
 
 /** Milliseconds a Retry-After / retry-after-ms header asks for, or undefined when there is none or it is unreadable. */
