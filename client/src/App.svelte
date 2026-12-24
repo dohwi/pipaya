@@ -573,8 +573,8 @@
 		<!-- A closed drawer is only slid off screen: `inert` keeps Tab and screen readers out of it too (they walked 14 hidden
 		     controls before reaching the page). Not while a swipe is pulling it in, so it answers the moment it shows. -->
 		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${drawerSwipe.leftSwipe - drawerSwipe.drawerW}px 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={cssSidebarW === null ? undefined : `${cssSidebarW}px`} style:width={sidebarResize.resizing && !app.sidebar.collapsed ? `${app.sidebar.shownWidth()}px` : undefined}>
-			<div class="full"><Guard name="sidebar"><Sidebar /></Guard></div>
-			<div class="rail-slot"><Guard name="rail"><Rail /></Guard></div>
+			<div class="full"><Guard name="sidebar" shape="side"><Sidebar /></Guard></div>
+			<div class="rail-slot"><Guard name="rail" shape="rail"><Rail /></Guard></div>
 			<!-- A window splitter (WAI-ARIA): stays mounted in both open and rail states so dragging or clicking the edge folds and unfolds. -->
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 			<div
@@ -605,8 +605,8 @@
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
 				<div class="graph-slot"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
 			{/if}
-			<Guard name="header"><Header /></Guard>
-			<Guard name="tabs"><TabBar /></Guard>
+			<Guard name="header" shape="header"><Header /></Guard>
+			<Guard name="tabs" shape="tabs"><TabBar /></Guard>
 
 			{#if !app.graphOpen}{@render netBanner()}{/if}
 
@@ -644,8 +644,8 @@
 
 		<!-- Right workspace sidebar: full-height sibling of <main> just like the left sidebar (collapses to a slim rail on desktop, slide-over drawer on mobile) -->
 		{#if !app.graphOpen && workspaceViewer.sessionId}
-			<!-- narrow: a drawer over the page, so its failure must not take a column of the chat either -->
-			<Guard name="files" floating={viewport.narrow} hidden={viewport.narrow && !app.filesOpen} onclose={viewport.narrow ? () => (app.filesOpen = false) : undefined}><WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} /></Guard>
+			<!-- narrow: a drawer over the page, so its failure must not take a column of the chat; it is a toast when opened -->
+			<Guard name="files" shape={viewport.narrow ? "toast" : app.filesOpen ? "side" : "rail"} end hidden={viewport.narrow && !app.filesOpen} onclose={viewport.narrow ? () => (app.filesOpen = false) : undefined}><WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} /></Guard>
 		{/if}
 
 	</div>

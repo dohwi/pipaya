@@ -28,7 +28,7 @@
 	 * A chunk that cannot be fetched, or a render error inside the component, stays here with a way on: without a catch,
 	 * Svelte throws both to the nearest boundary, which is the whole window (Root.svelte).
 	 *
-	 *  inline  the component has a place in the page, so its failure is shown there (a dialog's floats over the page)
+	 *  inline  the component has a place in the page, so its failure is shown there (a dialog's is a toast, and the dialog closes)
 	 *  ondismiss  puts the dialog away when it failed, for components that close themselves and take no `onclose`
 	 *  whole   the component is the entire window: failures go up to the crash screen
 	 */
@@ -41,11 +41,11 @@
 		<mod.default {...rest} />
 	{/await}
 {:else}
-	<Guard name="a lazy part" floating={!inline} onclose={close}>
+	<Guard name="a lazy part" shape={inline ? "fill" : "toast"} onclose={close}>
 		{#await preload(load) then mod}
 			<mod.default {...rest} />
 		{:catch error}
-			<PartFailed {error} floating={!inline} onclose={close} />
+			<PartFailed {error} shape={inline ? "fill" : "toast"} onclose={close} />
 		{/await}
 	</Guard>
 {/if}

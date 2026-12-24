@@ -228,7 +228,7 @@
 			<Button size="sm" onclick={() => void routeWindow("dock", route)}>{t("메인 창으로 가져오기")}</Button>
 		</div>
 	{:else}
-	<Guard name="composer"><Composer {centered} /></Guard>
+	<Guard name="composer" shape="composer"><Composer {centered} /></Guard>
 	<!-- covers the input and the stats line too, so a drop zone reaches the bottom edge of the pane -->
 	{#if id && !peek}<DropLayer target={id} />{/if}
 	{/if}

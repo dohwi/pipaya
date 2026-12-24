@@ -1725,7 +1725,7 @@
 			{/each}
 		</div>
 	{/if}
-	<ExtensionPart part="statusline"><Guard name="statusline"><StatusLine /></Guard></ExtensionPart>
+	<ExtensionPart part="statusline"><Guard name="statusline" shape="line"><StatusLine /></Guard></ExtensionPart>
 	<ExtensionMount slot="composer.bottom" />
 </div>
 
