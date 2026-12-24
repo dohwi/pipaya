@@ -244,7 +244,7 @@ export class SessionManager {
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
 		/** Server defaults; a session may override switchable tools only. */
-		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable">,
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys">>,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -3621,6 +3621,8 @@ export class SessionManager {
 				// A stop cause without an abort (the token budget) makes every retry wait return at once: stop looking then.
 				online: async (signal) => !!live.stopCause || live.forceStopped || this.duringRetryWait(live, signal, (s) => this.networkWait.online(s)),
 				resolvesPrivate: (host, signal) => this.duringRetryWait(live, signal, (s) => this.networkWait.resolvesPrivate(host, s)),
+				// Which key a request ran on is not known here, so one key with a proxy of its own is enough.
+				proxied: (provider) => { const keys = this.toolSettings?.keys; return !!keys && (!!keys.proxy(provider) || keys.rows(provider).some((k) => !!k.proxy)); },
 				run: () => live.runStartedAt,
 			},
 			onRetry: (attempt, maxRetries, delayMs, errorMessage, source, offline) => {

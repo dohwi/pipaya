@@ -137,6 +137,41 @@ test("a token budget used up during the wait ends it instead of checking in a ti
 	expect(checks - seen).toBeLessThan(3);
 }, 15_000);
 
+test("a budget lowered during the wait sends no further model request", async () => {
+	app.sessions.networkWait = { ...app.sessions.networkWait, checkEveryMs: 50 };
+	failing = false;
+	const id = (await api("POST", "/sessions", {})).json.id as string;
+	await api("POST", `/sessions/${id}/messages`, { text: "spend some tokens" });
+	await until(() => idle(id), "the first answer");
+	failing = true;
+	let offline = false;
+	const off = app.bus.subscribe((e) => { if (e.type === "run_retrying" && (e.data as any).offline) offline = true; }, id);
+	await api("POST", `/sessions/${id}/messages`, { text: "hello" });
+	await until(() => offline, "the wait");
+	off();
+	const sent = upstream.requests.length;
+	expect((await api("PATCH", `/sessions/${id}`, { tokenBudget: 1 })).status).toBe(200);
+	failing = false;
+	online = true;
+	await until(() => idle(id), "the end of the run");
+	expect(upstream.requests.length).toBe(sent);
+	expect(finished(id)).toMatchObject({ cause: "budget" });
+}, 15_000);
+
+test("a connection with its own proxy, or a key with one, fails instead of waiting", async () => {
+	// The proxy is the echo upstream itself; the made-up public address is never contacted.
+	const proxy = new URL(upstream.baseUrl).origin;
+	const base = { ...echoProviderBody("http://api.example.com/v1"), models: [ECHO_MODEL] };
+	for (const [name, body] of [["connection", { ...base, proxy }], ["key", { ...base, keys: [{ key: "sk-test", proxy }] }]] as const) {
+		expect([name, (await api("PUT", "/configuration/providers/proxied", body)).status]).toEqual([name, 200]);
+		const id = (await api("POST", "/sessions", { provider: "proxied", model: ECHO_MODEL.id })).json.id as string;
+		const sent = upstream.requests.length;
+		await api("POST", `/sessions/${id}/messages`, { text: "hello" });
+		await until(() => idle(id), `the error (${name})`, 5000);
+		expect([name, upstream.requests.length - sent, checks, finished(id)?.status]).toEqual([name, 2, 0, "error"]);
+	}
+}, 20_000);
+
 for (const inCheck of [false, true]) {
 	const during = inCheck ? "the check" : "the wait";
 	test(`stop, close, delete and a model change end ${during} at once`, async () => {

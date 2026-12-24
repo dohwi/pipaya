@@ -108,9 +108,11 @@ export class InternetCheck {
 export interface NetworkWait {
 	online: (signal?: AbortSignal) => Promise<boolean>;
 	resolvesPrivate: (host: string, signal?: AbortSignal) => Promise<boolean>;
+	/** Whether the connection's requests leave through a proxy of its own: the hop that failed may be that proxy, so no wait. */
+	proxied?: (provider: string) => boolean;
 	/** Pause between two checks. */
 	checkEveryMs: number;
-	/** Longest one request waits, counted from its first wait and including the retries between outages. */
+	/** Longest one request waits, counted from its first wait and including the retries between outages. Retries already begun run to their end. */
 	maxWaitMs: number;
 	now: () => number;
 	/** What the limit belongs to besides the model: a new value (the next run) starts a new one. */

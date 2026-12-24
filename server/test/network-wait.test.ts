@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage } from "@earendil-works/pi-ai";
 import { DEFAULT_NETWORK_WAIT } from "../src/internet-check.ts";
-import { completeWithUpstreamRetry, withUpstreamRetry } from "../src/upstream-retry.ts";
+import { completeWithUpstreamRetry, outageSuspected, withUpstreamRetry } from "../src/upstream-retry.ts";
 
 const HOUR = 3_600_000;
 const REFUSED = "Connection error.: Unable to connect. Is the computer able to access the url? (ConnectionRefused)";
@@ -29,7 +29,13 @@ const ok = () => {
 
 /** A machine with a fake clock: `online(t)` says whether the internet is there `t` ms in; every sleep only moves the clock. */
 function machine(online: (t: number) => boolean, over: { privateHosts?: string[]; onCheck?: () => void } = {}) {
+	const network = {
+		online: async () => { m.checks++; over.onCheck?.(); return online(m.t); },
+		resolvesPrivate: async (host: string) => !!over.privateHosts?.includes(host),
+		checkEveryMs: 15_000, maxWaitMs: 6 * HOUR, now: () => m.t,
+	};
 	const m = {
+		network,
 		t: 0,
 		checks: 0,
 		requests: 0,
@@ -40,11 +46,7 @@ function machine(online: (t: number) => boolean, over: { privateHosts?: string[]
 			onUnknown: () => {},
 			sleep: async (ms: number) => { m.waits.push(ms); m.t += ms; },
 			onRetry: (attempt: number, _max: number, delayMs: number, _e: string, _s: unknown, offline?: boolean) => void m.notices.push({ attempt, delayMs, offline: !!offline }),
-			network: {
-				online: async () => { m.checks++; over.onCheck?.(); return online(m.t); },
-				resolvesPrivate: async (host: string) => !!over.privateHosts?.includes(host),
-				checkEveryMs: 15_000, maxWaitMs: 6 * HOUR, now: () => m.t,
-			},
+			network,
 			...extra,
 		} as any) as any,
 	};
@@ -212,4 +214,102 @@ test("a stop during the wait or during the check ends it as aborted", async () =
 		const reply = await run(m.wrap(() => failing(REFUSED), { onRetry: (_a: number, _m: number, _d: number, _e: string, _s: unknown, offline?: boolean) => { if (offline) ac.abort(); } }), PUBLIC, ac.signal);
 		expect([during, reply.stopReason, m.requests]).toEqual([during, "aborted", 4]);
 	}
+});
+
+/** Whether a request to `model` that fails with `text` waits for the connection, on a machine that is offline for a minute. */
+async function waits(text: string, model: object = PUBLIC, over: { privateHosts?: string[]; network?: object } = {}) {
+	const m = machine((t) => t >= 60_000, over);
+	const reply = await run(m.wrap((t) => (t < 60_000 ? failing(text) : ok()), over.network ? { network: { ...m.network, ...over.network } } : {}), model);
+	return reply.stopReason === "stop";
+}
+
+test("a connection that comes back at the limit gets no new retries: the error stands", async () => {
+	for (const back of [7000 + 6 * HOUR, 7000 + 6 * HOUR - 1]) {
+		const m = machine((t) => t >= back);
+		const reply = await run(m.wrap(() => failing(REFUSED)));
+		expect([reply.stopReason, reply.errorMessage, m.requests, m.t]).toEqual(["error", REFUSED, 4, 7000 + 6 * HOUR]);
+	}
+	// a check that itself runs past the limit
+	const slow = machine(() => slow.checks > 1, { onCheck: () => { if (slow.checks > 1) slow.t += 6 * HOUR; } });
+	expect((await run(slow.wrap(() => failing(REFUSED)))).stopReason).toBe("error");
+	expect(slow.requests).toBe(4);
+});
+
+test("retries that began before the limit run to their end and return the latest error", async () => {
+	const m = machine((t) => t >= 6 * HOUR - 15_000);
+	const reply = await run(m.wrap((_t, n) => {
+		if (n > 4) m.t += 5000; // the later requests take their time
+		return failing(n > 4 ? `${REFUSED} #${n}` : REFUSED);
+	}));
+	expect([reply.errorMessage, m.requests]).toEqual([`${REFUSED} #8`, 8]);
+	expect(m.t).toBeGreaterThan(7000 + 6 * HOUR);
+});
+
+test("a name in the error is looked up itself; only a public address needs no lookup", async () => {
+	const privateHosts = ["llm.example.com"];
+	for (const text of ["getaddrinfo EAI_AGAIN llm.example.com", dial("llm.example.com")]) {
+		expect([text, await waits(text, PUBLIC, { privateHosts })]).toEqual([text, false]);
+		expect([text, await waits(text)]).toEqual([text, true]);
+	}
+	expect(await waits("connect ETIMEDOUT 104.18.6.192:443", { ...PUBLIC, baseUrl: "https://llm.example.com/v1" }, { privateHosts })).toBe(true);
+});
+
+test("an explicit private target in the error decides, whatever the connection's address", async () => {
+	for (const text of [
+		"connect ECONNREFUSED 127.0.0.1:8080",
+		"connect ECONNREFUSED ::1:8080",
+		"connect ECONNREFUSED ::ffff:127.0.0.1:8080",
+		"dial tcp [::1]:8080: connect: connection refused",
+		"Failed to connect to localhost port 8080: Connection refused",
+		"read tcp 104.18.6.192:443->10.0.0.5:8000: read: connection reset by peer",
+		'Post "https://api.example.com/v1": proxyconnect tcp: dial tcp 127.0.0.1:7890: connect: connection refused',
+		'502: Post "http://10.0.0.5:8000/v1": dial tcp 10.0.0.5:8000: connect: no route to host',
+		"502: dial tcp 192.168.0.20:8000: connect: network is down",
+	]) expect([text, await waits(text)]).toEqual([text, false]);
+});
+
+test("a connection with its own proxy never waits: the hop that failed may be the proxy", async () => {
+	const asked: string[] = [];
+	const proxied = (provider: string) => { asked.push(provider); return true; };
+	for (const text of ["Unable to connect. Is the computer able to access the url?", REFUSED]) expect([text, await waits(text, PUBLIC, { network: { proxied } })]).toEqual([text, false]);
+	expect(asked).toEqual(["p", "p"]);
+	expect(await waits(REFUSED, PUBLIC, { network: { proxied: () => false } })).toBe(true);
+});
+
+test("the transport failures the normal retries know are recognised as an outage", async () => {
+	for (const text of [
+		'502: Post "https://api.example.com/v1": dial tcp 104.18.6.192:443: connect: network is down',
+		"502: dial tcp: connect: no route to host",
+		"502: dial tcp 192.168.0.7:40112->104.18.6.192:443: i/o timeout",
+		'502: Post "https://api.example.com/v1": dial tcp: lookup api.example.com on 127.0.0.53:53: read udp 127.0.0.1:40112->127.0.0.53:53: i/o timeout',
+	]) expect([text, await waits(text, GATEWAY)]).toEqual([text, true]);
+	for (const text of ["terminated", "TypeError: terminated", "WebSocket error", "reset before headers"]) expect([text, await waits(text)]).toEqual([text, true]);
+	expect(await waits("terminated", GATEWAY)).toBe(false);
+	expect(await waits("500: worker terminated")).toBe(false);
+});
+
+test("a refusal inside a JSON body never waits", async () => {
+	for (const text of [
+		'{"error":{"code":429,"message":"Request queue timeout","status":"RESOURCE_EXHAUSTED"}}',
+		'{"status":401,"message":"Token expired: session timeout"}',
+		'{"error":{"code":"408","message":"timeout"}}',
+		'502: {"message":"{\\"statusCode\\":429,\\"message\\":\\"dial tcp: i/o timeout\\"}"}',
+		"RESOURCE_EXHAUSTED: queue timeout",
+		"UNAUTHENTICATED: session timeout",
+		"out of credits: connection closed",
+	]) expect([text, await waits(text)]).toEqual([text, false]);
+	expect(await waits('{"error":{"code":502,"message":"connect ETIMEDOUT 104.18.6.192:443"}}')).toBe(true);
+});
+
+test("only the start of a long error text and host names of a possible length are looked at", async () => {
+	const tail = " dial tcp 104.18.6.192:443: connect: network is unreachable";
+	for (const [head, expected] of [["502: bad reply ", false], ['502: Post "https://api.example.com/v1": i/o timeout ', true], [`${REFUSED} `, true]] as const) {
+		for (const filler of ["[", "dial tcp [", "connect to ", "https://", "a.", '\\"']) {
+			const long = head + filler.repeat(Math.ceil(98_304 / filler.length)) + tail;
+			expect([head, filler, outageSuspected(msg({ stopReason: "error", errorMessage: long }), PUBLIC.baseUrl)])
+				.toEqual([head, filler, outageSuspected(msg({ stopReason: "error", errorMessage: long.slice(0, 5000) }), PUBLIC.baseUrl)]);
+		}
+		expect([head, await waits(head + "[".repeat(98_304) + tail)]).toEqual([head, expected]);
+	}
+	expect(await waits(`502: dial tcp: lookup ${"a".repeat(300)}.example.com: no such host`)).toBe(false);
 });

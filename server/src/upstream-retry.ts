@@ -1,4 +1,6 @@
 import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssistantError, retryDelayMs, type AssistantMessage, type AssistantMessageEventStream, type AssistantMessageEvent, type Context } from "@earendil-works/pi-ai";
+import { isIP } from "node:net";
+import { classifyRefusal } from "./connection-keys.ts";
 import { isPrivateHost, type NetworkWait } from "./internet-check.ts";
 
 type Stream<A extends unknown[]> = (...args: A) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
@@ -214,57 +216,70 @@ export function classifyUpstreamError(message: AssistantMessage, budgetMs = retr
 	return "unknown";
 }
 
-/** The connection failed: refused, dropped, timed out, or the name did not resolve. */
+/** The connection failed: what `classifyUpstreamError` and pi call a transport failure, without provider trouble such as 5xx or overload. */
 const NETWORK_ERROR = new RegExp(
 	[
 		TRANSPORT_ERROR.source,
 		"\\bEOF\\b",
 		"unable to connect",
 		"connection.?(?:error|refused|lost|closed|reset|timed)",
-		"network.?error",
-		"fetch failed",
-		"FailedToOpenSocket",
-		"socket hang up",
-		"socket connection was closed",
-		"other side closed",
+		"network.?error|network is down|ENETDOWN",
+		"fetch failed|FailedToOpenSocket|terminated",
+		"socket hang up|socket connection was closed|other side closed|reset before headers",
+		"websocket.?(?:closed|error)",
 		"getaddrinfo|ENOTFOUND|EAI_AGAIN|no such host|name resolution|resolve host|name or service not known|server misbehaving",
 		"timed? ?out|timeout|deadline exceeded",
 	].join("|"),
 	"i",
 );
-/** Where a gateway says it was going, most telling first: the name it looked up, the address it dialled, the URL it called. */
-const GATEWAY_TARGETS = [
-	/\b(?:lookup|getaddrinfo(?: E[A-Z_]+)?|resolve(?: host)?:?) ['"\\]*(?!(?:failed|error|for|the)\b)([a-z0-9-]+(?:\.[a-z0-9-]+)*)/gi,
-	/(?:\bdial (?:tcp|udp)[46]? |\bconnect E[A-Z]+ |->|\bconnect to host |\bhost=['"\\]+)(\[[^\]\s]+\]|[a-z0-9.-]+)/gi,
-	/\b(?:get|post|for url:?|request to) ['"\\]*https?:\/\/(\[[^\]\s]+\]|[a-z0-9.-]+)/gi, // not a link to some documentation page
-];
-/** No target named, but the way out of the gateway failed. A bare "timeout" is left out: it may be a slow local model. */
-const GATEWAY_NO_ROUTE = /no such host|ENOTFOUND|EAI_AGAIN|getaddrinfo|name resolution|network is unreachable|ENETUNREACH|i\/o timeout|TLS handshake timeout/i;
+/** A gateway's own way out failed, though it names no target. A bare "timeout" is left out: it may be a slow local model. */
+const GATEWAY_NO_ROUTE = /no such host|ENOTFOUND|EAI_AGAIN|getaddrinfo|name resolution|network is (?:unreachable|down)|ENETUNREACH|ENETDOWN|no route to host|EHOSTUNREACH|i\/o timeout|TLS handshake timeout/i;
 /** The error starts with an HTTP status: some server did answer. */
 const HTTP_ANSWER = /^(?:.{0,100}? API error \()?[45]\d\d\b/i;
+/** A refusal that `classifyRefusal` does not name: a 4xx in a JSON status field, or Google's status for a bad login. */
+const BODY_REFUSAL = /\b(?:code|(?:http_?)?status(?:_?code)?)["'\\]{0,4}\s?[:=]\s?["'\\]{0,4}4\d\d(?!\d)|UNAUTHENTICATED/i;
 
-/** True when the error text says a request failed on its way to a server on the internet, not to one on this network. */
-function namesUnreachablePublicHost(text: string): boolean {
-	if (!NETWORK_ERROR.test(text)) return false;
-	for (const pattern of GATEWAY_TARGETS) {
-		const hosts = [...text.matchAll(pattern)].map((m) => m[1]!);
-		if (hosts.length) return hosts.some((h) => !isPrivateHost(h));
-	}
-	return HTTP_ANSWER.test(text) && GATEWAY_NO_ROUTE.test(text);
+/** An outage is recognised by the start of the error text only: the rest may be a whole page or an echoed request. */
+const OUTAGE_TEXT_MAX = 4096;
+const HOST_MAX = 253;
+const HOST = String.raw`(\[[^\]\s]{1,60}\]|[a-z0-9.:-]{1,${HOST_MAX + 1}})`;
+/** Where an error says the failed connection was going. UDP is left out: that is the DNS server, not the target. */
+const TARGETS = [
+	new RegExp(String.raw`\b(?:lookup|getaddrinfo(?: E[A-Z_]+)?|resolve(?: host)?:?) ["'\\]{0,4}(?!(?:failed|error|for|the|ENOTFOUND|EAI_AGAIN)\b)${HOST}`, "gi"),
+	new RegExp(String.raw`\b(?:dial|read|write) tcp[46]? (?:[^\s>]{1,100}->)?${HOST}`, "gi"),
+	new RegExp(String.raw`\bconnect E[A-Z]+ ${HOST}`, "g"),
+	new RegExp(String.raw`\bconnect to (?:host |(?=\S{1,${HOST_MAX}} port \d))${HOST}`, "gi"),
+	new RegExp(String.raw`\bhost=["'\\]{1,4}${HOST}`, "gi"),
+	new RegExp(String.raw`\b(?:get|post|for url:?|request to) ["'\\]{0,4}https?://${HOST}`, "gi"), // not a link to some documentation page
+];
+
+/** `host`, `host:port`, `[v6]:port` or Node's bare `v6:port` without the port and any trailing punctuation. */
+function withoutPort(target: string): string {
+	if (target.startsWith("[")) return target.slice(1, -1);
+	const host = target.replace(/[:.]$/, "");
+	const bare = host.replace(/:\d+$/, "");
+	return bare.includes(":") && !isIP(bare) ? host : bare;
 }
 
 /**
- * Whether an internet outage on this machine could be behind a failed request to `baseUrl`. `no` for every other kind of
- * failure (rate limit, quota, auth, cooling keys, warm-up, zero output) and for a server on this network that failed by
- * itself; `unlessPrivate` = yes, unless the host's name turns out to resolve to a private address.
+ * Whether an internet outage on this machine could be behind a failed request to `baseUrl`. Undefined = no: any other kind
+ * of failure (rate limit, quota, auth, cooling keys, warm-up, zero output), a private target, or doubt. Otherwise the
+ * names that must not resolve to a private address; none when the target is a public address or a gateway names no target.
  */
-export function outageSuspected(message: AssistantMessage, baseUrl?: string): "yes" | "unlessPrivate" | "no" {
-	const text = message.errorMessage ?? "";
-	if (classifyUpstreamError(message) === "permanent" || keysFreeAt(message) !== undefined) return "no";
-	if (RATE_LIMIT.test(text) || /(?<![a-z0-9.:])429(?![a-z0-9])/.test(text) || ZERO_OUTPUT_ERROR.test(text) || PROXY_WARMUP_ERROR.test(text)) return "no";
-	if (namesUnreachablePublicHost(text)) return "yes";
-	if (HTTP_ANSWER.test(text) || !NETWORK_ERROR.test(text)) return "no";
-	return baseUrl && URL.canParse(baseUrl) && isPrivateHost(new URL(baseUrl).hostname) ? "no" : "unlessPrivate";
+export function outageSuspected(message: AssistantMessage, baseUrl?: string): string[] | undefined {
+	const text = (message.errorMessage ?? "").slice(0, OUTAGE_TEXT_MAX);
+	if (classifyUpstreamError(message) === "permanent" || keysFreeAt(message) !== undefined || !NETWORK_ERROR.test(text)) return undefined;
+	if (classifyRefusal(text) || [RATE_LIMIT, BODY_REFUSAL, ZERO_OUTPUT_ERROR, PROXY_WARMUP_ERROR].some((refusal) => refusal.test(text))) return undefined;
+	const hosts = new Set(TARGETS.flatMap((pattern) => [...text.matchAll(pattern)].map((m) => withoutPort(m[1]!))));
+	if (!hosts.size) {
+		if (HTTP_ANSWER.test(text)) return GATEWAY_NO_ROUTE.test(text) ? [] : undefined;
+		if (!baseUrl || !URL.canParse(baseUrl)) return undefined;
+		hosts.add(withoutPort(new URL(baseUrl).hostname));
+	}
+	const targets = [...hosts];
+	if (targets.some((host) => host.length > HOST_MAX || isPrivateHost(host))) return undefined;
+	if (targets.some((host) => isIP(host))) return [];
+	return targets.length <= 3 ? targets : undefined; // each one costs a lookup
 }
 
 /** True for errors worth the full retry budget. */
@@ -398,27 +413,28 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 			const outlastedOutage = async (m: AssistantMessage): Promise<boolean> => {
 				const net = opts.network;
 				if (!net || signal?.aborted || switching()) return false;
-				const baseUrl = (args[0] as { baseUrl?: string } | undefined)?.baseUrl;
-				const suspected = outageSuspected(m, baseUrl);
-				if (suspected === "no") return false;
+				const model = args[0] as { baseUrl?: string; provider?: string } | undefined;
+				const names = outageSuspected(m, model?.baseUrl);
+				if (!names || net.proxied?.(model?.provider ?? "")) return false;
 				const run = net.run?.();
 				if (outage?.run !== run || outage?.model !== mKey) outage = undefined;
-				if (outage && net.now() >= outage.until) return false;
-				if (suspected === "unlessPrivate" && baseUrl && URL.canParse(baseUrl)) {
-					const local = await net.resolvesPrivate(new URL(baseUrl).hostname, signal);
+				const limitPassed = () => !!outage && net.now() >= outage.until;
+				if (limitPassed()) return false;
+				for (const name of names) {
+					const local = await net.resolvesPrivate(name, signal);
 					if (signal?.aborted || switching()) return true;
 					if (local) return false;
 				}
 				for (let waited = false; ; waited = true) {
 					const online = await net.online(signal);
 					if (signal?.aborted || switching()) return true;
+					if (limitPassed()) return false; // back too late: no new retries either
 					if (online) {
 						if (waited) opts.onRetry?.(1, opts.maxRetries, 0, m.errorMessage ?? "", source);
 						return waited;
 					}
 					outage ??= { run, model: mKey, until: net.now() + net.maxWaitMs };
 					const delay = Math.min(net.checkEveryMs, Math.ceil(outage.until - net.now()));
-					if (delay <= 0) return false;
 					opts.onRetry?.(Math.max(1, attempt), Math.max(1, opts.maxRetries), delay, m.errorMessage ?? "", source, true);
 					if (!switching()) await wait(delay, signal);
 					if (signal?.aborted || switching()) return true;
