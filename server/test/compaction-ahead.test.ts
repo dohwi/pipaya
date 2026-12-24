@@ -546,3 +546,125 @@ describe("usage-only compaction rows", () => {
 		} finally { rmSync(own, { recursive: true, force: true }); }
 	});
 });
+
+describe("a run stopped before its first request", () => {
+	let release = () => {};
+	afterEach(async () => {
+		release();
+		release = () => {};
+		await app.sessions.idle();
+	});
+	const chats = (from: number) => upstream.requests.slice(from).filter((r) => !isSummary(r.body));
+	const texts = (id: string) => store().messages(id).map(({ message: m }: any) => [m.role, m.stopReason, typeof m.content === "string" ? m.content[0] : m.content[0]?.text?.[0]]);
+	/** The message once, then the reply that never came: what a stop during the first request leaves. */
+	const left = (id: string, stopReason = "aborted") => {
+		expect(texts(id).filter((m) => m[2] === "q")).toEqual([["user", undefined, "q"]]);
+		expect(texts(id).at(-2)).toEqual(["user", undefined, "q"]);
+		expect(texts(id).at(-1)!.slice(0, 2)).toEqual(["assistant", stopReason]);
+	};
+	/** A prompt whose compaction is being written. */
+	async function waiting(origin?: string): Promise<{ id: string; before: number }> {
+		const id = await sessionWith(200_000);
+		release = hold();
+		const before = upstream.requests.length;
+		await app.sessions.send(id, { text: chars(40_000, "q"), ...(origin ? { origin } : {}) } as any);
+		await until(() => summaries(before).length === 1);
+		return { id, before };
+	}
+	/** Like `before_agent_start` of an extension: runs `during` while the run waits for the hook. */
+	function hook(during: () => unknown) {
+		const ext = inner().ext;
+		const has = spyOn(ext, "has").mockImplementation((e: any) => e === "before_agent_start");
+		const emit = spyOn(ext, "emit").mockImplementation(async (e: any) => { if (e === "before_agent_start") await during(); });
+		return () => { has.mockRestore(); emit.mockRestore(); };
+	}
+
+	test("closing the session", async () => {
+		const { id, before } = await waiting();
+		app.sessions.update(id, { closed: true });
+		await app.sessions.idle();
+		expect(chats(before)).toHaveLength(0);
+		left(id);
+		expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "aborted", cause: "close" });
+	});
+
+	test("a peer's prompt, which is not recalled", async () => {
+		const { id, before } = await waiting("peer");
+		app.sessions.abort(id);
+		await app.sessions.idle();
+		expect(chats(before)).toHaveLength(0);
+		left(id);
+		expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "aborted", cause: "user" });
+	});
+
+	test("a person's prompt goes back to the composer", async () => {
+		const { id, before } = await waiting();
+		app.sessions.abort(id);
+		await app.sessions.idle();
+		expect(chats(before)).toHaveLength(0);
+		expect(texts(id).some((m) => m[2] === "q")).toBe(false);
+		expect((events(id, "run_finished").at(-1)!.data as any).recalledPrompt.text[0]).toBe("q");
+	});
+
+	test("a deferred prompt that follows another run", async () => {
+		const id = await sessionWith(200_000);
+		release = hold();
+		const before = upstream.requests.length;
+		await app.sessions.send(id, { text: "first" });
+		inner().live.get(id).deferred = [{ kind: "message", text: "q", origin: "user", message: { role: "user", content: [{ type: "text", text: chars(40_000, "q") }], timestamp: Date.now() } }];
+		await until(() => summaries(before).length === 1);
+		app.sessions.abort(id);
+		await app.sessions.idle();
+		expect(chats(before)).toHaveLength(1); // "first"
+		left(id);
+	});
+
+	test("the server shutting down", async () => {
+		const own = mkdtempSync(join(tmpdir(), "pipaya-stop-early-"));
+		const main = app;
+		try {
+			app = await buildApp({ host: "127.0.0.1", port: 0, dataDir: own, dbPath: ":memory:", token: "test-token", workspaceRoot: ws, logLevel: "silent" });
+			await put("/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [BIG] });
+			await put("/configuration/defaults", { provider: "echo", model: BIG.id });
+			await settings({ prepareAhead: false });
+			const { id, before } = await waiting();
+			app.sessions.shutdown();
+			await app.sessions.idle();
+			expect(chats(before)).toHaveLength(0);
+			left(id, "error");
+			await app.close();
+		} finally {
+			app = main;
+			rmSync(own, { recursive: true, force: true });
+		}
+	});
+
+	test("while an extension prepares the run", async () => {
+		const { id } = await app.sessions.create({ cwd: ws });
+		const before = upstream.requests.length;
+		const restore = hook(() => app.sessions.update(id, { closed: true }));
+		try {
+			await say(id, "q");
+		} finally { restore(); }
+		expect(chats(before)).toHaveLength(0);
+		left(id);
+	});
+
+	test("cut loose from an extension that does not answer: the message stays, and nothing is sent later", async () => {
+		const { id } = await app.sessions.create({ cwd: ws });
+		const before = upstream.requests.length;
+		const late = Promise.withResolvers<void>();
+		const restore = hook(() => late.promise);
+		try {
+			await app.sessions.send(id, { text: "q" });
+			const live = inner().live.get(id);
+			inner().abortRun(id, live, "user", 10);
+			await until(() => events(id, "run_finished").length === 1);
+			late.resolve();
+			await live.settled;
+			await Bun.sleep(20);
+		} finally { restore(); }
+		expect(chats(before)).toHaveLength(0);
+		left(id, "error");
+	});
+});

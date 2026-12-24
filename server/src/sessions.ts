@@ -2456,7 +2456,7 @@ export class SessionManager {
 			await this.autoCompact(id, [message]);
 			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			live.runSystem = undefined;
-			if (this.ext?.has("before_agent_start")) {
+			if (!live.stopCause && this.ext?.has("before_agent_start")) {
 				const signal = live.acpStart?.signal;
 				const hook = this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
 					if (signal?.aborted) return true;
@@ -2468,8 +2468,7 @@ export class SessionManager {
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
-			const next = this.promptOrNextQueued(live, message);
-			if (next) await live.agent.prompt(next);
+			await this.startPrompt(live, message);
 		}, question ? undefined : message, undefined, recallCandidate);
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
@@ -2533,6 +2532,20 @@ export class SessionManager {
 		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
+	}
+
+	/**
+	 * Hands the run's prompt to the agent. A run stopped while it was still being prepared (compaction, extension hooks)
+	 * had no request to abort then: it is aborted here before one is sent, so it ends like a stop during the first
+	 * request, with the message in the transcript. The budget has its own check before each request.
+	 */
+	private async startPrompt(live: Live, message: AgentMessage): Promise<void> {
+		if (live.forceStopped) return; // cut loose: the run has already ended
+		const next = this.promptOrNextQueued(live, message);
+		if (!next) return;
+		const done = live.agent.prompt(next);
+		if (live.stopCause && live.stopCause !== "budget") live.agent.abort();
+		await done;
 	}
 
 	/** If the prompt expired during startup, do not strand messages accepted while it was starting. */
@@ -2770,6 +2783,9 @@ export class SessionManager {
 				});
 				return;
 			}
+			// Stopped before the prompt reached the agent: nothing else would keep the message.
+			const rec = live.pendingPrompt && !live.acp ? this.store.get(id) : undefined;
+			if (rec) this.finalizeErrorTurn(id, rec, live, FORCE_STOP_ERROR, FORCE_STOP_ERROR);
 			this.store.clearActiveRun(id);
 			const origin = this.peers.settleRun(id, live.origin, "aborted");
 			this.goals?.onRunFinished(id, { status: "aborted", error: FORCE_STOP_ERROR, cause: "force", origin });
@@ -3274,8 +3290,7 @@ export class SessionManager {
 				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
 				await this.autoCompact(id, batch.map((m) => m.message).filter((m) => !skipQuestionNotice(m)));
 				if (live.stopCause === "user" && live.recallCandidate) return;
-				const message = this.promptOrNextQueued(live, first.message);
-				if (message) await live.agent.prompt(message);
+				await this.startPrompt(live, first.message);
 			}, questionNotices.has(first.message) ? undefined : first.message, undefined, deferredRecall);
 			return;
 		}
