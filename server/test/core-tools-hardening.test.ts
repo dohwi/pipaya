@@ -423,6 +423,20 @@ describe("edit and write hardening", () => {
 		await exec(edit, { path: "joined.txt", edits: [{ oldText: "\n", newText: "" }, { oldText: "b", newText: "b\nc" }] });
 		expect(readFileSync(joined, "utf8")).toBe("ab\r\nc");
 
+		// An earlier edit that turned the line breaks into LF counts too: the next one must not look for their `\r`.
+		const toLf = { oldText: "\r\n", newText: "\n", replaceAll: true };
+		const converted = [
+			[{ oldText: "\ntwo", newText: "\nTWO" }, "one\nTWO\nthree\n"],
+			[{ oldText: "\n", newText: "\n\n", replaceAll: true }, "one\n\ntwo\n\nthree\n\n"],
+			[{ oldText: "two", newText: "two\nand half" }, "one\ntwo\nand half\nthree\n"],
+		] as const;
+		for (const [i, [next, want]] of converted.entries()) {
+			const path = `converted-${i}.txt`;
+			writeFileSync(join(d, path), "one\r\ntwo\r\nthree\r\n");
+			await exec(edit, { path, edits: [toLf, next] });
+			expect(readFileSync(join(d, path), "utf8")).toBe(want);
+		}
+
 		// A match that starts at a line break takes the whole break: its `\r` is neither doubled nor left behind.
 		const atBreak = [
 			[{ oldText: "\ntwo", newText: "\nTWO" }, "one\r\nTWO\r\nthree\r\n", "exact"],
