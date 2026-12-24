@@ -19,6 +19,8 @@ When `add`, `update`, `enable`, or `reload` succeeds, the server connects immedi
 
 If a connected server's connection closes on its own (a stdio process exits or crashes), its tools stay listed and the next call restarts it once for all waiting calls; a call that was running when it closed fails and is **not** retried (it may or may not have run). After the restart only the tools it lists again (under the current `allowTools`/`denyTools`) are sent, and new or changed server instructions are shown before use. If it cannot start again, it shows `error` and its tools are removed.
 
+An HTTP server that cannot be reached when pipaya connects (down, restarting, a network that is not up yet) is tried again by itself, first after about 5 seconds and then at growing intervals up to every 5 minutes, so no reload is needed. It shows `error` until an attempt succeeds, then `ready` with its tools. A server that refused the configured credentials (HTTP 401/403) is not retried: fix its headers or URL. Stdio servers are not retried by themselves.
+
 ### Common recipes
 
 - **Python (`uvx`)**: `transport: "stdio"`, `command: "uvx"`, `args: ["mcp-for-blender"]`.
