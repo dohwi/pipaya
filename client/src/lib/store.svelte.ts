@@ -872,9 +872,10 @@ class AppStore {
     tab?: SettingsTargetTab,
     server: string | "new" | null = null,
     focus: SettingsFocus | null = null,
+    onback?: () => void,
   ) {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
-    this.ui.openSettings(tab, server, focus);
+    this.ui.openSettings(tab, server, focus, onback);
   }
   /** Opens the scheduled-tasks page with a new-task form for this conversation. */
   openScheduleFor(sessionId: string) {

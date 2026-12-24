@@ -29,6 +29,7 @@
 	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
 	import { getPane } from "../../lib/pane";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { canContinueRun, hasUnansweredPrompt } from "../../lib/reply-blocks";
 
 	/** `held`: the conversation kept on screen (dimmed) while the pane's newly opened one loads; it must not record scroll */
@@ -348,6 +349,12 @@
 	let jumpRun = 0;
 	/** The gallery item the reader came here from, until they go back to it, close the offer or leave for the end. */
 	let cameFrom = $state.raw<MessageTarget | null>(null);
+	function backToGallery() {
+		const at = cameFrom;
+		cameFrom = null;
+		if (at) app.openChatMedia(chat.id, pane.server ?? app.serverId, at);
+	}
+	backSteps(() => (cameFrom ? 1 : 0), backToGallery);
 	/** The picture or player drawn for this file, else the message. Asked again every frame: a placeholder is swapped for its picture. */
 	function mediaIn(row: HTMLElement, to: MessageTarget): HTMLElement {
 		const el = to.image !== undefined
@@ -587,7 +594,7 @@
 {#if jumping}<div class="seeking" role="status"><Spinner size={14} />{t("메시지 위치로 이동 중…")}</div>
 {:else if cameFrom}
 	<div class="seeking back" in:fadeIn out:fadeOut>
-		<button type="button" class="tap" onclick={() => { const at = cameFrom!; cameFrom = null; app.openChatMedia(chat.id, pane.server ?? app.serverId, at); }}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
+		<button type="button" class="tap" onclick={backToGallery}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
 		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} title={t("닫기")}><Icon name="x" /></button>
 	</div>
 {/if}

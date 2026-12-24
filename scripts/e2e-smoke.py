@@ -487,6 +487,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             # Settings: section -> section -> sub-tab, then back through them
             page.keyboard.press("Control+,")
             settings = page.get_by_role("dialog", name="설정")
+            # an open dropdown takes the first Back, not the window behind it
+            dropdown = settings.locator(".sel button").first
+            dropdown.scroll_into_view_if_needed()
+            page.wait_for_timeout(300)  # a scroll while the window settles closes an open list
+            dropdown.click()
+            expect(dropdown).to_have_attribute("aria-expanded", "true")
+            page.go_back()
+            expect(dropdown).to_have_attribute("aria-expanded", "false")
+            expect(settings).to_be_visible()
             settings.get_by_role("tab", name="내 설정", exact=True).click()
             settings.get_by_role("tab", name="백업", exact=True).click()
             settings.get_by_role("tab", name="기기 설정 이전").click()

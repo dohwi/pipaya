@@ -37,7 +37,7 @@
 	import { isDesktopTauri, isTauri, osDrawsClose } from "../../lib/tauri";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
-	import { backTrail } from "../../lib/back-steps.svelte";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 
 	/**
 	 * The graph view: every saved server's open chats as columns (server → provider → model → chat → subagent), the lines
@@ -130,6 +130,7 @@
 		touched = false;
 	}
 	let legendOpen = $state(false);
+	backSteps(() => (legendOpen ? 1 : 0), () => (legendOpen = false));
 	let pins = $state(readGraphPins());
 
 	$effect(() => {

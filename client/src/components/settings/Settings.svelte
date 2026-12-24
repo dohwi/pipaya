@@ -34,7 +34,7 @@
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
-	import { backTrail } from "../../lib/back-steps.svelte";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart } from "../../lib/settings-phone";
 	import { isTouchOnlyDevice, readSettingsDeviceCaps, showVoiceDucking, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
@@ -379,6 +379,11 @@
 	});
 
 	const close = () => (app.settingsOpen = false);
+	const comeBack = app.ui.settingsReturn;
+	backSteps(() => (comeBack ? 1 : 0), () => {
+		close();
+		comeBack?.();
+	});
 </script>
 
 <Modal closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>

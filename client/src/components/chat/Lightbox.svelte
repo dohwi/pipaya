@@ -2,6 +2,7 @@
 	// what had focus before this opened (captured before any child focuses itself): where focus returns on close
 	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 	import { modalLayer, topLayer } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	let lb: HTMLElement | undefined = $state();
 	import { t } from "../../lib/i18n";
 	import { fadeIn, fadeOut } from "../../lib/motion";
@@ -145,6 +146,9 @@
 		}
 		void tick().then(() => (editButton ?? lb)?.focus({ preventScroll: true }));
 	}
+
+	// Editing and fullscreen are steps over the plain viewer.
+	backSteps(() => (editing ? 1 : 0) + (fullscreen ? 1 : 0), () => (editing ? endEdit() : void exitFullscreen()));
 
 	function onEscape() {
 		if (editing) return endEdit();
