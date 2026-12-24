@@ -42,6 +42,8 @@ export const MASK = "••••••••";
 const SETTING_KEY = "mcp_servers";
 const NAME = /^[a-zA-Z0-9_-]{1,32}$/;
 const CONNECT_TIMEOUT_MS = 20_000;
+/** Waits between attempts to connect an HTTP server that failed: about 5 s, growing to 5 min, then every 5 min. */
+const RECONNECT_DELAYS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000] as const;
 const CALL_TIMEOUT_MS = 120_000;
 export const MAX_RESULT_CHARS = 50_000;
 const MAX_SERVERS = 50;
@@ -440,6 +442,10 @@ interface Conn {
 	 */
 	guides?: { seq: number; instructions: string | undefined; skills: McpSkill[]; items: { skill: McpSkill; text: string }[]; retryAt?: number };
 	guidesPending?: Promise<void>;
+	/** Pending wait before the next connect attempt of an HTTP server that failed (unref'd; cleared by drop/close). */
+	retryTimer?: ReturnType<typeof setTimeout>;
+	/** Counts the failed attempts of this connection: the next wait of `reconnectDelays`. */
+	retryCount?: number;
 }
 
 /** Deterministic SHA-256 hash of a stdio MCP server's launch & filter config (never stores plaintext env/secrets). */
@@ -628,6 +634,15 @@ function formatConnectError(base: string, stderrTail: string, config: McpServerC
 	return `${basePart}\n${tail}`;
 }
 
+/** True when the server answered that it does not accept the configured credentials (HTTP 401/403). */
+function isAuthRefusal(failure: unknown, stderrTail: string, config: McpServerConfig): boolean {
+	const status = failure instanceof StreamableHTTPError ? failure.code : undefined;
+	if (status === 401 || status === 403) return true;
+	// Some servers answer the initialize with an MCP error instead of the status; its text names the refusal.
+	const text = redactSecrets(`${failure instanceof Error ? failure.message : String(failure)}\n${stderrTail}`, config);
+	return /\b40[13]\b|unauthori[sz]ed|forbidden|invalid x-api-key|invalid.api.?key|permission.?denied/i.test(text);
+}
+
 /** Servers that speak the Model Context Protocol; their tools reach every session as `mcp_<server>_<tool>`. */
 export class McpManager {
 	private conns = new Map<string, Conn>();
@@ -638,6 +653,8 @@ export class McpManager {
 	skillTimeouts = { list: SKILL_LIST_TIMEOUT_MS, probe: SKILL_PROBE_TIMEOUT_MS };
 	/** Required guides: listing wait, whole preparation, and retry after a failed read (tests shorten them). */
 	guideTimeouts = { listMs: 12_000, totalMs: 40_000, retryMs: 60_000 };
+	/** Waits before a failed HTTP connect is tried again, in order; the last one repeats (tests shorten them). */
+	reconnectDelays: readonly number[] = RECONNECT_DELAYS;
 	private readonly onChange: () => void;
 
 	constructor(private db: Database, onChange: () => void = () => {}) {
@@ -967,6 +984,9 @@ export class McpManager {
 	private drop(name: string): void {
 		const conn = this.conns.get(name);
 		this.conns.delete(name);
+		// A pending connect retry dies with the connection; an attempt already under way sees it is no longer current.
+		if (conn?.retryTimer !== undefined) clearTimeout(conn.retryTimer);
+		if (conn) conn.retryTimer = undefined;
 		conn?.resolveReady();
 		if (conn?.client) void conn.client.close().catch(() => {});
 	}
@@ -978,6 +998,68 @@ export class McpManager {
 		this.conns.set(c.name, conn);
 		void this.runConnect(c, conn);
 		return conn;
+	}
+
+	/**
+	 * Tries a failed HTTP server again after the next wait of `reconnectDelays` (the last one repeats), so a server that
+	 * was down when pipaya started recovers by itself. It stays "error" between and during the attempts, which announce
+	 * nothing; only the recovery calls onChange, once, so the tools are offered again. One attempt per connection at a
+	 * time: `drop` (remove, disable, edit, reload, close) clears the timer and voids an attempt already under way.
+	 */
+	private scheduleReconnect(c: McpServerConfig, conn: Conn): void {
+		conn.retryCount = (conn.retryCount ?? 0) + 1;
+		const delays = this.reconnectDelays;
+		const delay = delays[Math.min(conn.retryCount - 1, delays.length - 1)] ?? 0;
+		conn.retryTimer = setTimeout(() => {
+			conn.retryTimer = undefined;
+			void this.retryConnect(c, conn);
+		}, delay);
+		// A pending retry is no reason to keep the process alive.
+		conn.retryTimer.unref?.();
+	}
+
+	/** One retry of a failed HTTP connect on the same Conn; a failure schedules the next wait, success announces once. */
+	private async retryConnect(c: McpServerConfig, conn: Conn): Promise<void> {
+		const live = () => this.conns.get(c.name) === conn;
+		if (!live()) return;
+		const client = new Client({ name: "pipaya", version: "1.0.0" });
+		let connected = false;
+		let failure: unknown;
+		try {
+			const transport = this.createTransport(c, conn);
+			conn.client = client;
+			client.onclose = () => this.unexpectedClose(c.name, conn, client, () => connected);
+			this.watchSkillChanges(c.name, conn, client);
+			await client.connect(transport, { timeout: CONNECT_TIMEOUT_MS });
+			const listed = client.getServerCapabilities()?.tools ? await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS }) : { tools: [] };
+			if (!live()) {
+				void client.close().catch(() => {});
+				return;
+			}
+			connected = true;
+			conn.serverTitle = advertisedTitle(client, c);
+			conn.tools = buildRemoteTools(c, listed.tools);
+			conn.instructions = sanitizeMcpInstructions(client.getInstructions());
+			conn.instructionsKnown = true;
+			conn.status = "ready";
+			this.saveToolCache(c, conn.tools);
+		} catch (e) {
+			failure = e;
+			void client.close().catch(() => {});
+			if (!live()) return;
+			conn.status = "error";
+			conn.error = formatConnectError(e instanceof Error ? e.message : String(e), conn.stderrTail, c);
+			conn.tools = [];
+			conn.instructions = undefined;
+			conn.instructionsKnown = false;
+		}
+		if (!live()) return;
+		if (conn.status !== "ready") {
+			if (failure !== undefined && !isAuthRefusal(failure, conn.stderrTail, c)) this.scheduleReconnect(c, conn);
+			return;
+		}
+		this.onChange();
+		void this.refreshSkills(c.name, conn, client);
 	}
 
 	private createTransport(c: McpServerConfig, conn: Conn): StdioClientTransport | StreamableHTTPClientTransport {
@@ -1013,6 +1095,7 @@ export class McpManager {
 		const current = () => this.conns.get(c.name) === conn;
 		const client = new Client({ name: "pipaya", version: "1.0.0" });
 		let connected = false;
+		let failure: unknown;
 		try {
 			const transport = this.createTransport(c, conn);
 			conn.client = client;
@@ -1033,6 +1116,7 @@ export class McpManager {
 			connected = true;
 			this.saveToolCache(c, conn.tools);
 		} catch (e) {
+			failure = e;
 			void client.close().catch(() => {});
 			if (!current()) return;
 			conn.status = "error";
@@ -1044,6 +1128,8 @@ export class McpManager {
 		} finally {
 			conn.resolveReady();
 		}
+		// An HTTP server that is merely down is tried again by itself; a refused credential needs a settings change.
+		if (failure !== undefined && current() && c.transport === "http" && !isAuthRefusal(failure, conn.stderrTail, c)) this.scheduleReconnect(c, conn);
 		this.onChange();
 		// Off the critical path: tools are ready (and announced) before skills are listed; a failure only means "no skills".
 		if (conn.status === "ready") void this.refreshSkills(c.name, conn, client);
