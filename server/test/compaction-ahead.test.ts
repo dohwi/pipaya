@@ -671,6 +671,45 @@ describe("a summary prepared ahead", () => {
 		}
 	}, 20_000);
 
+	describe("a provider that switches the model when its summary request is aborted", () => {
+		const switchOnAbort = (id: string) => {
+			let calls = 0;
+			job(id).controller.signal.addEventListener("abort", () => { calls++; app.sessions.update(id, { provider: "echo", model: MANUAL.id }); }, { once: true });
+			return () => calls;
+		};
+
+		test("a finished summary is used without an abort", async () => {
+			const id = await nearThreshold();
+			expect(job(id).summary).toBe("SUMMARY");
+			const calls = switchOnAbort(id);
+			await app.sessions.send(id, { text: chars(40_000, "q") });
+			await app.sessions.idle();
+			expect(calls()).toBe(0);
+			expect(app.sessions.get(id).model).not.toBe(MANUAL.id);
+			expect(store().latestCompaction(id)!.summary).toContain("SUMMARY");
+			expect(types(id)).toEqual(["compaction_started", "compaction_finished"]);
+		});
+
+		test("an unfinished one that no longer fits is dropped, and the new model's settings count", async () => {
+			release = hold();
+			const id = await nearThreshold();
+			expect(job(id).done).toBe(false);
+			const calls = switchOnAbort(id);
+			const wait = spyOn(inner().ahead, "wait").mockReturnValue(undefined); // as when it does not fit
+			const before = upstream.requests.length;
+			try {
+				await app.sessions.send(id, { text: chars(40_000, "q") });
+				await until(() => types(id).length > 0);
+				release();
+				await app.sessions.idle();
+			} finally { wait.mockRestore(); }
+			expect(calls()).toBe(1);
+			expect(store().latestCompaction(id)).toBeUndefined();
+			expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
+			expect(upstream.requests.slice(before).map((r) => [isSummary(r.body), r.body.model])).toEqual([[false, MANUAL.id]]);
+		});
+	});
+
 	/** An extension with a `session_before_compact` handler, from now on. */
 	function listen(answer: (messages: unknown[]) => { summary?: string; cancel?: boolean } | undefined) {
 		const ext = inner().ext;

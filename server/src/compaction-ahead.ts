@@ -247,6 +247,9 @@ export class CompactionAhead {
 		const job = this.jobs.get(id);
 		if (!job) return;
 		this.jobs.delete(id);
+		// Nothing is left to stop once it is done, and an abort runs the provider's listeners: extension code that could
+		// change the session between the check in take() and storing the compaction.
+		if (job.done) return;
 		job.controller.abort();
 		job.settle();
 	}
@@ -275,7 +278,6 @@ export class CompactionAhead {
 		} catch { return false; }
 	}
 
-	/** The session model, summary model and settings a summary depends on. */
 	/** The session model, summary model and settings that a summary depends on. */
 	config(record: SessionRecord): string {
 		return JSON.stringify([record.provider, record.model, this.deps.settings.resolveModel(record), this.deps.settings.forModel(record)]);

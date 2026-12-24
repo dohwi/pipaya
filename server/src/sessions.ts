@@ -1491,6 +1491,7 @@ export class SessionManager {
 					// Everything below goes by what is true now.
 					record = this.get(id);
 				}
+				const config = this.ahead?.config(record);
 				let choice = choose();
 				const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
 				// From this check to addCompaction() a prepared summary meets no await, event or model look-up: those can run
@@ -1526,10 +1527,10 @@ export class SessionManager {
 				if (controller.signal.aborted) throw conflict("compaction cancelled");
 
 				if (!started) {
-					const config = this.ahead?.config(this.get(id));
 					start();
 					if (this.ahead?.config(this.get(id)) !== config) {
-						// A handler of the event changed the model or the settings. What is summarized stays as the hook saw it.
+						// An event handler, a hook or a dropped summary's provider changed the model or the settings since `choice`.
+						// What is summarized stays as the hook saw it.
 						record = this.get(id);
 						checkDue();
 						choice = choose();
