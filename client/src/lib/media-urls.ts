@@ -31,6 +31,12 @@ export class MediaUrls {
 
 const DEFAULT_MAX_CACHED = 240;
 const DEFAULT_MAX_RETIRED = 24;
+/** How many keys a failed prefetch is remembered for (kept to the size of the cache too); the oldest is forgotten first. */
+const MAX_FAILURES = 240;
+/** How long a first failure is left alone at least, so a stream of frames cannot retry it. */
+const MIN_FAILURE_WAIT_MS = 1000;
+/** The longest a key that keeps failing is left alone: a picture may appear at that path later. */
+const MAX_FAILURE_WAIT_MS = 30_000;
 
 export type MediaLoadResult =
 	| Blob
@@ -46,6 +52,12 @@ interface CachedMedia {
 	rev: number;
 	/** Epoch ms when this entry was last confirmed fresh (0 = explicitly invalidated, must revalidate). */
 	checkedAt: number;
+}
+
+/** A prefetch that failed: when it may be tried again, and how long to wait after it, which doubles while it keeps failing. */
+interface FailedMedia {
+	failedAt: number;
+	waitMs: number;
 }
 
 interface InflightMedia {
@@ -83,6 +95,8 @@ export class SharedMediaCache {
 	private readonly sessionRev = new Map<string, number>();
 	/** Global invalidation revision bumped by predicate-based `invalidate()`. */
 	private globalRev = 0;
+	/** Prefetches that failed, so a picture that does not load is not asked for on every streamed frame. */
+	private readonly failures = new Map<string, FailedMedia>();
 	private disposeRev = 0;
 	private readonly maxRetired: number;
 
@@ -219,6 +233,10 @@ export class SharedMediaCache {
 
 			const promise = Promise.resolve()
 				.then(runLoad)
+				.then((url) => {
+					this.failures.delete(key); // it loads again: the next prefetch may try at once
+					return url;
+				})
 				.finally(() => {
 					if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
 				});
@@ -261,15 +279,42 @@ export class SharedMediaCache {
 		});
 	}
 
-	/** Start fetching or revalidating into the cache without throwing if it fails (used while a message streams). */
+	/**
+	 * Start fetching or revalidating into the cache without throwing if it fails (used while a message streams).
+	 * A failure is remembered per key and not retried for a while (the caller's interval, doubling up to 30 s): a picture
+	 * that does not load must not be requested again on every frame. A success, `invalidate`, `invalidateSession`,
+	 * `evictSession` and `dispose` forget it, and `get`/`revalidate` never consult it.
+	 */
 	prefetch(key: string, load: MediaLoader, opts?: { minIntervalMs?: number }): void {
 		if (this.inflight.has(key)) return;
+		const failed = this.failures.get(key);
+		if (failed && this.now() - failed.failedAt < failed.waitMs) return;
 		const existing = this.resolved.get(key);
 		if (existing && existing.checkedAt > 0) {
 			const minIntervalMs = opts?.minIntervalMs;
 			if (minIntervalMs === undefined || (minIntervalMs > 0 && this.now() - existing.checkedAt < minIntervalMs)) return;
 		}
-		void this.revalidate(key, load, undefined, { minIntervalMs: opts?.minIntervalMs ?? 0 }).catch(() => {});
+		void this.revalidate(key, load, undefined, { minIntervalMs: opts?.minIntervalMs ?? 0 }).catch((e: unknown) => {
+			if ((e as Error | undefined)?.name === "AbortError") return; // stopped, not broken
+			this.rememberFailure(key, opts?.minIntervalMs ?? 0);
+		});
+	}
+
+	private rememberFailure(key: string, minIntervalMs: number): void {
+		const failed = this.failures.get(key);
+		const waitMs = Math.min(MAX_FAILURE_WAIT_MS, Math.max(MIN_FAILURE_WAIT_MS, minIntervalMs, (failed?.waitMs ?? 0) * 2));
+		this.failures.delete(key); // reinserted last: the map keeps the oldest forgotten first
+		this.failures.set(key, { failedAt: this.now(), waitMs });
+		while (this.failures.size > Math.min(MAX_FAILURES, this.maxEntries)) {
+			const oldest = this.failures.keys().next().value;
+			if (oldest === undefined) break;
+			this.failures.delete(oldest);
+		}
+	}
+
+	/** Forget remembered prefetch failures of the keys the predicate picks (the file may exist by now). */
+	private forgetFailures(predicate: (key: string) => boolean): void {
+		for (const key of [...this.failures.keys()]) if (predicate(key)) this.failures.delete(key);
 	}
 
 	/**
@@ -281,6 +326,7 @@ export class SharedMediaCache {
 		for (const [key, entry] of this.resolved) {
 			if (predicate(key)) entry.checkedAt = 0;
 		}
+		this.forgetFailures(predicate);
 	}
 
 	/** Subscribe to session-level invalidations (e.g. `workspace_changed` / `run_finished`) to refresh visible previews. */
@@ -306,6 +352,7 @@ export class SharedMediaCache {
 		for (const [key, entry] of this.resolved) {
 			if (keySessionId(key) === sessionId) entry.checkedAt = 0;
 		}
+		this.forgetFailures((key) => keySessionId(key) === sessionId);
 		const set = this.sessionInvalidationListeners.get(sessionId);
 		if (!set?.size) return;
 		for (const listener of [...set]) {
@@ -333,6 +380,7 @@ export class SharedMediaCache {
 				URL.revokeObjectURL(entry.url);
 			}
 		}
+		this.forgetFailures((key) => keySessionId(key) === sessionId);
 		for (const key of [...this.listeners.keys()]) {
 			if (keySessionId(key) === sessionId) this.listeners.delete(key);
 		}
@@ -385,6 +433,7 @@ export class SharedMediaCache {
 		this.inflight.clear();
 		this.listeners.clear();
 		this.sessionInvalidationListeners.clear();
+		this.failures.clear();
 		this.retired.length = 0;
 	}
 }

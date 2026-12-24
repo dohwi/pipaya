@@ -633,6 +633,7 @@
 				class="trow dir wide"
 				data-file={entry.path}
 				data-dir="true"
+				aria-expanded={isOpen}
 				class:on={dropPath === entry.path}
 				onkeydown={(e) => fileKey(e, entry.path, false, true)}
 				draggable="true"
@@ -755,7 +756,7 @@
 			<Icon name="folder" />
 		</div>
 		<div class="rtools">
-			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} onclick={(e) => setFilesOpen(true, e)} />
+			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} aria-expanded={false} onclick={(e) => setFilesOpen(true, e)} />
 		</div>
 		<div class="rbody">
 			{#if workspaceViewer.changes.length > 0}
@@ -763,6 +764,7 @@
 					type="button"
 					class="rchg tap"
 					class:pending={anyPending}
+					aria-expanded={open && workspaceViewer.filter === "changed"}
 					onclick={expandToChanges}
 					title={totalAdd > 0 || totalDel > 0
 						? t("변경된 파일 {n}개 (+{add} / -{del})", {
@@ -811,7 +813,7 @@
 	<div class="ftree-in" inert={!open}>
 	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
-			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} onclick={(e) => setFilesOpen(false, e)} />
+			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
 		<div class="htitle" title={headTooltip}>
 			<span class="hname">{folderLabel || t("파일 뷰어")}</span>
@@ -831,7 +833,7 @@
 			{/if}
 			<IconButton icon="retry" label={t("새로고침")} onclick={refreshNow} />
 			{#if viewport.narrow}
-				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} onclick={() => (app.filesOpen = false)} />
+				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} aria-expanded={true} onclick={() => (app.filesOpen = false)} />
 			{/if}
 		</div>
 	</header>

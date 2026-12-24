@@ -262,6 +262,10 @@ export function sameServerOrigin(previous: string, next: string): boolean {
 }
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+/** A server extension method runs for at most this long inside the server (host.ts `METHOD_TIMEOUT_MS`); the client waits a little less than its own 30 s budget. */
+export const CALL_METHOD_TIMEOUT_MS = 30_000;
+/** The server relays a recording to the speech service with a 60 s deadline of its own (`voice-input.ts`). */
+export const TRANSCRIBE_TIMEOUT_MS = 90_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 
@@ -281,6 +285,12 @@ export function sendTimeoutMs(
 	return Math.min(10 * 60_000, Math.max(30_000, 30_000 + uploadMs));
 }
 
+/** `transcribe`: the server may take 60 s for the speech service, plus the time the recording takes to go up (as in `sendTimeoutMs`). */
+export function transcribeTimeoutMs(bytes: number): number {
+	const uploadMs = Math.ceil(Math.max(0, bytes) / (150 * 1024)) * 1000;
+	return Math.min(10 * 60_000, Math.max(TRANSCRIBE_TIMEOUT_MS, TRANSCRIBE_TIMEOUT_MS + uploadMs));
+}
+
 export interface SendOptions {
 	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
@@ -295,7 +305,10 @@ export interface SendOptions {
 export type EventSubscription = (() => void) & { verify?: (signal: AbortSignal) => Promise<boolean> };
 
 export interface ApiOptions {
-	/** Default per-request deadline when the caller passes no AbortSignal (0 disables). */
+	/**
+	 * The deadline every request gets, also when the caller passes its own AbortSignal (0 disables). A method that
+	 * rightly takes longer than 15 s passes its own; a stream (`btw`, EventSource) has none.
+	 */
 	timeoutMs?: number;
 	/** How long EventSource may stay in CONNECTING before counting as failed (0 disables). */
 	streamOpenTimeoutMs?: number;
@@ -448,9 +461,22 @@ export class Api {
 		return new ApiError(res.status, code ?? "http_error", message ?? res.statusText, Object.keys(data).length ? data : undefined);
 	}
 
+	private timeoutMs(override?: number): number {
+		return override ?? this.opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+	}
+
 	private defaultTimeout(override?: number): AbortSignal | undefined {
-		const ms = override ?? this.opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+		const ms = this.timeoutMs(override);
 		return ms > 0 ? AbortSignal.timeout(ms) : undefined;
+	}
+
+	/**
+	 * The caller's cancellation and this request's deadline, together. A server that accepts the connection and never
+	 * answers must not hold a caller that passed a signal (a skills list stuck loading): the caller's own abort still
+	 * rejects with AbortError, the deadline with a network ApiError.
+	 */
+	private deadline(signal: AbortSignal | undefined, override?: number): AbortSignal | undefined {
+		return this.combineSignals(signal, this.defaultTimeout(override));
 	}
 
 	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, options?: { headers?: Record<string, string>; keepalive?: boolean }): Promise<T> {
@@ -459,7 +485,7 @@ export class Api {
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
 			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
-			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
+			signal: this.signalFor(this.deadline(signal, timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),
 			...(options?.keepalive ? { keepalive: true } : {}),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -592,13 +618,13 @@ export class Api {
 
 	/** Public endpoint; also used to validate a URL before a token is known. */
 	async health(signal?: AbortSignal) {
-		const res = await fetch(`${this.conn.baseUrl}/health`, { signal: this.signalFor(signal) });
+		const res = await fetch(`${this.conn.baseUrl}/health`, { signal: this.signalFor(this.deadline(signal)) });
 		if (!res.ok) throw new ApiError(res.status, "http_error", res.statusText);
 		return (await res.json()) as { ok: boolean; uptimeMs?: number; runningSessions?: number; subscribers?: number } & ServerVersions;
 	}
 
 	/** Is there a newer server build, and can this server update itself? (admin token only) */
-	serverUpdateStatus = (signal?: AbortSignal) => this.req<ServerUpdateStatus>("GET", "/server/update", undefined, signal ?? AbortSignal.timeout(90_000));
+	serverUpdateStatus = (signal?: AbortSignal) => this.req<ServerUpdateStatus>("GET", "/server/update", undefined, signal, 90_000);
 	/** Update the server's code and restart it, or queue it until running sessions finish when `queue` is true. */
 	updateServer = (opts: boolean | { force?: boolean; queue?: boolean } = false) => {
 		const force = typeof opts === "boolean" ? opts : Boolean(opts.force);
@@ -669,7 +695,7 @@ export class Api {
 			`/server-extensions/${encodeURIComponent(extension)}/methods/${encodeURIComponent(method)}${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
 			params ?? {},
 			signal,
-			undefined,
+			CALL_METHOD_TIMEOUT_MS,
 			callerExtensionId ? { headers: { [EXTENSION_RPC_HEADER]: callerExtensionId } } : undefined,
 		).then((r) => r.result);
 	/** The Svelte sources a server extension carries for its own settings page (`pipaya.components`); unvalidated, run only after the user agreed. */
@@ -714,7 +740,7 @@ export class Api {
 		const MAX_EXT_RESPONSE_BYTES = 4 * 1024 * 1024;
 		const res = await fetch(this.conn.baseUrl + path, {
 			method,
-			signal,
+			signal: this.signalFor(this.deadline(signal, CALL_METHOD_TIMEOUT_MS)),
 			redirect: "error",
 			credentials: "omit",
 			referrerPolicy: "no-referrer",
@@ -803,13 +829,13 @@ export class Api {
 		const form = new FormData();
 		form.append("file", blob, `voice.${blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"}`);
 		if (language) form.append("language", language);
-		return (await this.upload<{ text: string }>("/voice/transcribe", form, signal)).text;
+		return (await this.upload<{ text: string }>("/voice/transcribe", form, signal, transcribeTimeoutMs(blob.size))).text;
 	}
 	/** The connection test: the server sends a second of silence and reports what came back. */
 	testVoice = (signal?: AbortSignal) => this.req<{ text: string; status: number }>("POST", "/voice/test", {}, signal, 60_000);
 	/** A multipart upload: the browser sets the boundary, so no Content-Type is written here. */
-	private async upload<T>(path: string, body: FormData, signal?: AbortSignal): Promise<T> {
-		const res = await this.sendFetch(path, { method: "POST", body, signal: this.signalFor(signal ?? this.defaultTimeout(60_000)), headers: this.authHeaders() });
+	private async upload<T>(path: string, body: FormData, signal?: AbortSignal, timeoutMs = 60_000): Promise<T> {
+		const res = await this.sendFetch(path, { method: "POST", body, signal: this.signalFor(this.deadline(signal, timeoutMs)), headers: this.authHeaders() });
 		const json = await res.json().catch(() => undefined);
 		if (!res.ok) throw this.toApiError(res, json);
 		return json as T;
@@ -1095,6 +1121,7 @@ export class Api {
 				opts.onProgress,
 			);
 		}
+		// A slow upload gets its own, size-scaled deadline; the caller's cancellation rides along.
 		const sig = opts?.signal ? this.combineSignals(opts.signal, this.defaultTimeout(timeoutMs)) : undefined;
 		return this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, payload, sig, timeoutMs);
 	};

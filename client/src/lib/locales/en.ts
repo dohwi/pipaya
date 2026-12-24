@@ -3066,6 +3066,7 @@ export const en: Record<string, string> = {
 	"파일 {n}개를 되돌렸습니다": "Rewound {n} {n#file|files}",
 	"파일 {done}개를 되돌렸으나 {failed}개는 실패했습니다. 실패한 항목은 보존되었습니다.": "Rewound {done} {done#file|files}, but {failed} failed. Failed checkpoints were preserved.",
 	"파일 {failed}개를 되돌리지 못했습니다. 체크포인트는 보존되었습니다.": "Couldn't rewind {failed} {failed#file|files}. Checkpoints were preserved.",
+	"파일 {n}개는 체크포인트가 없어 그대로 두었습니다.": "{n} {n#file was|files were} left as {n#it was|they were}: no checkpoint was kept for {n#it|them}.",
 	"변경된 파일이 없습니다": "No files were changed",
 	"파일을 되돌리지 못했습니다": "Couldn't rewind files",
 	"누적 비용": "Session cost",

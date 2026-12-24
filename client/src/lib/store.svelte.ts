@@ -142,6 +142,12 @@ import { workspaceViewer } from "./workspace-viewer.svelte";
 const NO_DIRS: DirBlock[] = [];
 const NO_BLOCKS: SidebarBlock[] = [];
 
+/** A rewind toast that also says how many files the server kept no snapshot of (they stay exactly as they are). */
+function withLeftAsIs(msg: string, count: number): string {
+  if (count <= 0) return msg;
+  return `${msg}${msg.endsWith(".") ? " " : ". "}${t("파일 {n}개는 체크포인트가 없어 그대로 두었습니다.", { n: count })}`;
+}
+
 export interface SendingState {
   /** Upload progress 0..1 when uploading attachments, or null before the first progress event. */
   progress: number | null;
@@ -1806,15 +1812,22 @@ class AppStore {
     // The transcripts of the server we leave are parked, and the ones parked for this server come back: coming back to a
     // server shows its conversation at once and refreshes it in place (attach), instead of an empty pane for the length of
     // a request followed by the whole transcript being laid out again (the jump on every switch between servers).
-    if (this.parkedFor && this.parkedFor !== id) this.parkedChats[this.parkedFor] = this.chats;
-    const parked = this.parkedChats[id] ?? {};
+    // Opening the server already in view again (a forced open, a changed token or address) is not a switch: what is on
+    // screen is this server's, and replacing it with the empty parked set lost what was typed into it.
+    const same = this.parkedFor === id;
+    if (this.parkedFor && !same) this.parkedChats[this.parkedFor] = this.chats;
+    const parked = same ? this.chats : this.parkedChats[id] ?? {};
     delete this.parkedChats[id];
     this.parkedFor = id;
     const link = this.links[id];
     const want = read<string | null>(this.activeKey, null);
     const back = !!(want && parked[want]?.ready && link?.loaded && this.shows(want));
     this.activeId = back ? want : null;
-    this.chats = back ? parked : this.keepLocalInput(parked);
+    // A connection rebuilt under these transcripts (another address or token) must not leave them reading the old one.
+    // They stay the same objects (a send waiting on its answer pushes into the object it holds), and what waited behind
+    // a compaction goes back to the input instead of out on its own: the new address may be a different server.
+    const rebound = same && link ? this.rebindChats(parked, link.api) : false;
+    this.chats = back || (same && link && !rebound) ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
@@ -2407,6 +2420,21 @@ class AppStore {
   private lastVisible = new Set<string>();
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
+
+  /**
+   * Point the transcripts of the server being opened at its current connection and hand what waited behind a compaction
+   * back to the input. Returns true when a transcript was reading another connection (the server was set up again).
+   */
+  private rebindChats(chats: Record<string, ChatState>, api: Api): boolean {
+    let rebound = false;
+    for (const chat of Object.values(chats)) {
+      if (!chat.rebind(api)) continue;
+      rebound = true;
+      // A new address may be another server: they wait in the input instead of going out on their own.
+      chat.restoreHeld();
+    }
+    return rebound;
+  }
 
   /** A cold switch can discard cached history, but not an unsent message or returned draft. */
   private keepLocalInput(parked: Record<string, ChatState>): Record<string, ChatState> {
@@ -3876,9 +3904,11 @@ class AppStore {
   private async flushHeld(chat: ChatState): Promise<void> {
     if (chat.compacting || !chat.held.length || this.chatOf(chat.id) !== chat) return;
     const list = chat.held.splice(0);
+    const api = this.api;
     for (const [i, h] of list.entries()) {
-      // Never forward a parked batch through a different server, even if it has the same session id.
-      if (this.chatOf(chat.id) !== chat) return void chat.restored.push(...list.slice(i));
+      // Never forward a parked batch through a different server, even if it has the same session id (or through a new
+      // connection to the open one: its address may be another server now).
+      if (this.chatOf(chat.id) !== chat || this.api !== api) return void chat.restored.push(...list.slice(i));
       const ok = i === 0
         ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
         : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
@@ -4849,7 +4879,7 @@ class AppStore {
           done > 0
             ? t("파일 {done}개를 되돌렸으나 {failed}개는 실패했습니다. 실패한 항목은 보존되었습니다.", { done, failed: failedCount })
             : t("파일 {failed}개를 되돌리지 못했습니다. 체크포인트는 보존되었습니다.", { failed: failedCount });
-        this.toast(msg, "warn", toastSid);
+        this.toast(withLeftAsIs(msg, res.skipped.length), "warn", toastSid);
       } else if (res.applied) {
         if (chat) {
           if (typeof res.truncatedFromSeq === "number") {
@@ -4870,7 +4900,8 @@ class AppStore {
             : count > 0
               ? t("파일 {n}개를 되돌렸습니다", { n: count })
               : t("변경된 파일이 없습니다");
-        this.toast(msg, "ok", toastSid);
+        // Files the server recorded without a snapshot stay as they are: the rewind could not carry them back.
+        this.toast(withLeftAsIs(msg, res.skipped.length), res.skipped.length ? "warn" : "ok", toastSid);
       }
       return res;
     } catch (e) {
