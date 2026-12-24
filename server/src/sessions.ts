@@ -1437,7 +1437,7 @@ export class SessionManager {
 	 * instructions). `incoming` is the size of what is about to be sent on top of the transcript.
 	 */
 	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual", { incoming = 0, fresh = false }: { incoming?: number; fresh?: boolean } = {}): Promise<CompactionOutcome> {
-		const record = this.get(id);
+		let record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		this.assertBudget(record);
 		if (this.rewinding.has(id)) throw conflict("cannot compact while the session is rewinding");
@@ -1448,7 +1448,8 @@ export class SessionManager {
 		if (this.questions?.list(id).length) throw conflict("the session is waiting for an answer; respond first");
 		if (instructions) this.uploads.mention(id, instructions);
 		this.suggester.clear(id, { notify: true });
-		if (!this.compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
+		const compaction = this.compaction;
+		if (!compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
 
 		// Claim `live.compacting` BEFORE computing projection/uptoSeq or awaiting auth/extension hooks
 		// so a concurrent rewind/send/compact cannot race across pre-flight awaits.
@@ -1460,18 +1461,23 @@ export class SessionManager {
 		try {
 			const revBefore = this.store.historyRevision(id);
 			const stored = this.store.projection(id);
-			const compactionCfg = this.compaction.forModel(record);
-			const sessionModel = this.registry.models.getModel(record.provider, record.model);
-			const keepRecentBudget = keepRecentFor(compactionCfg, sessionModel?.contextWindow);
-			const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
-			if (cutAt === null) throw conflict("not enough history to compact yet");
-			let toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
-			let uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
+			const plan = async () => {
+				const compactionCfg = compaction.forModel(record);
+				const sessionModel = this.registry.models.getModel(record.provider, record.model);
+				const keepRecentBudget = keepRecentFor(compactionCfg, sessionModel?.contextWindow);
+				const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
+				if (cutAt === null) throw conflict("not enough history to compact yet");
+				const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
+				const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
 
-			const target = this.compaction.resolveModel(record);
-			const model = this.registry.models.getModel(target.provider, target.model);
-			if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
-			if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+				const target = compaction.resolveModel(record);
+				const model = this.registry.models.getModel(target.provider, target.model);
+				if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
+				if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+				return { compactionCfg, toSummarize, uptoSeq, target, model };
+			};
+			let config = this.ahead?.config(record);
+			let { compactionCfg, toSummarize, uptoSeq, target, model } = await plan();
 
 			const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
 			let custom: string | undefined;
@@ -1496,6 +1502,16 @@ export class SessionManager {
 					custom = prepared.summary;
 					uptoSeq = prepared.uptoSeq;
 					toSummarize = stored.messages.filter((m) => m.seq <= uptoSeq);
+				} else while (custom === undefined && this.ahead?.config(this.get(id)) !== config) {
+					// The model or the settings changed while it waited for the prepared summary: decide again with the current ones.
+					record = this.get(id);
+					config = this.ahead?.config(record);
+					const usage = this.effectiveContextUsage(id), settings = compaction.forModel(record);
+					// With `fresh` the provider has refused the size, whatever the estimate says.
+					const due = settings.auto && (fresh || (usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, settings.thresholdPercent)));
+					if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
+					({ compactionCfg, toSummarize, uptoSeq, target, model } = await plan());
+					if (controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
 				}
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
@@ -1546,7 +1562,8 @@ export class SessionManager {
 				const u = reply.usage;
 				this.store.addCompaction(id, {
 					uptoSeq, summary, tokensBefore: before,
-					// A prepared summary was counted when it was written.
+					// A prepared summary was counted while it was written: that moves here.
+					usageRows: prepared?.usageRows,
 					usage: prepared ? null : { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
 				});
 				resetContextPruneState(live.pruneState);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type MutableModels, type SimpleStreamOptions } from "@earendil-works/pi-ai";
-import { conditionalStream, gateModels, inBackground, onQueue, Semaphores, GATE_ON_QUEUE, GATE_PRIORITY, type QueueNotice } from "../src/concurrency-gate.ts";
+import { conditionalStream, gateModels, givingWay, inBackground, onQueue, Semaphores, GATE_ON_QUEUE, GATE_PRIORITY, type QueueNotice } from "../src/concurrency-gate.ts";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const flush = async () => { for (let i = 0; i < 10; i++) await tick(); };
@@ -68,6 +68,36 @@ describe("Semaphores", () => {
 		first();
 		await Promise.all(all);
 		expect(order).toEqual(["fg1", "fg2", "bg1", "bg2"]);
+	});
+
+	test("an optional call never waits, and gives its slot to a waiting foreground call only", async () => {
+		const s = new Semaphores();
+		const asked: string[] = [];
+		const optional = (name: string, ends = true) => {
+			let release: (() => void) | undefined;
+			const giveWay = (noSlot: boolean) => { asked.push(noSlot ? `${name}: no slot` : name); if (ends) release?.(); return ends; };
+			return s.acquire("k", () => 2, "foreground", undefined, undefined, giveWay).then((r) => (release = r));
+		};
+		const kept = await optional("kept", false);
+		await optional("ends");
+		expect(() => s.acquire("k", () => 2, "foreground", undefined, undefined, () => { asked.push("late: no slot"); return true; })).toThrow("no free slot");
+		const helper = s.acquire("k", () => 2, "background");
+		expect(asked).toEqual(["late: no slot"]);
+		const chat = await s.acquire("k", () => 2, "foreground");
+		expect(asked).toEqual(["late: no slot", "kept", "ends"]);
+		chat();
+		(await helper)();
+		kept();
+		expect(s.state("k")).toEqual({ active: 0, waiting: 0 });
+	});
+
+	test("the option of an optional call does not reach the provider", async () => {
+		const f = fakeModels({ "p/m": { providerMaxConcurrent: 1 } });
+		const done = gateModels(f.base).completeSimple(model("p", "m"), ctx, givingWay({ maxTokens: 5 }, () => true));
+		await flush();
+		expect(Object.getOwnPropertySymbols(f.calls[0]!.options)).toHaveLength(0);
+		f.calls[0]!.finish();
+		expect((await done).stopReason).toBe("stop");
 	});
 
 	test("abort while queued rejects, leaves the line and frees nothing it did not hold", async () => {

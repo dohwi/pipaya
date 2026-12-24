@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { isAcpProvider } from "./acp/profiles.ts";
 import {
-	accumulateUsage,
+	attachTouchedFiles,
 	compactionSummarySystemPrompt,
 	completeSummaryWithShrinkRetry,
 	estimateTokens,
@@ -12,7 +12,7 @@ import {
 	thresholdFor,
 	type CompactionSettings,
 } from "./compaction.ts";
-import { beforeDispatch, inBackground, onQueue } from "./concurrency-gate.ts";
+import { beforeDispatch, givingWay } from "./concurrency-gate.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
 import { withoutNotes } from "./session-helpers.ts";
 import type { SessionRecord, SessionStore, StoredMessage } from "./store.ts";
@@ -29,6 +29,8 @@ export interface PreparedSummary {
 	uptoSeq: number;
 	/** What the model wrote, without the touched-files block. */
 	summary: string;
+	/** Where its tokens were counted (see SessionStore.addCompactionUsage). */
+	usageRows: number[];
 }
 
 /** What the context is when a prepared summary would be applied. */
@@ -49,11 +51,12 @@ interface Job {
 	basis: string;
 	uptoSeq: number;
 	controller: AbortController;
-	/** Waiting for a free slot of the connection: nothing has been sent yet. */
-	queued: boolean;
+	/** A request has been sent. */
+	sent: boolean;
+	usageRows: number[];
 	/** A compaction is waiting for it. */
 	awaited: boolean;
-	/** Kept after a failure, so the same stretch of history is not tried again. */
+	/** Kept after it failed or gave way to a chat, so the same stretch of history is not tried again. */
 	failed: boolean;
 	/** The summary, or undefined when it failed or was cancelled. Never rejects. */
 	result: Promise<string | undefined>;
@@ -68,16 +71,17 @@ export interface CompactionAheadDeps {
 	blocked: () => boolean;
 	/** Throws when the session's token budget is used up; asked before every request. */
 	guard: (id: string) => void;
-	/** The session's usage has grown by a finished preparation. */
+	/** The session's usage has grown by a reply. */
 	onSpent: (id: string) => void;
 }
 
 /**
  * Writes a session's next compaction summary in the background once its context gets close to the threshold, so that
- * the compaction itself does not have to wait for the model. At most one per session, in memory only. A summary stays
- * usable while what it summarizes, the compaction before it, the models and the settings are the same; messages added
- * after it do not matter, and neither does dropping an idle session from memory. One that failed is remembered, so the
- * same stretch of history is not tried again.
+ * the compaction itself does not have to wait for the model. At most one per session, in memory only. It never holds up
+ * a chat: it only starts on a free slot of the connection and gives it back when a chat has to wait for one.
+ * A summary stays usable while what it summarizes, the compaction before it, the models and the settings are the same;
+ * messages added after it do not matter, and neither does dropping an idle session from memory. One that failed or gave
+ * way is remembered, so the same stretch of history is not tried again.
  */
 export class CompactionAhead {
 	private jobs = new Map<string, Job>();
@@ -121,29 +125,38 @@ export class CompactionAhead {
 		const uptoSeq = stored.messages[cutAt - 1]!.seq;
 		const controller = new AbortController();
 		const { promise: result, resolve: settle } = Promise.withResolvers<string | undefined>();
-		const started: Job = { config, previous, basis: this.basis(previous, stored.messages, uptoSeq), uptoSeq, controller, queued: false, awaited: false, failed: false, result, settle };
+		const started: Job = { config, previous, basis: this.basis(previous, stored.messages, uptoSeq), uptoSeq, controller, sent: false, usageRows: [], awaited: false, failed: false, result, settle };
 		this.jobs.set(id, started);
 
 		const { signal } = controller;
 		const work = (async () => {
-			let usage: AssistantMessage["usage"] | null = null;
 			let summary: string | undefined;
 			try {
-				if (!(await this.deps.registry.models.checkAuth(target.provider))) throw new Error(`provider ${target.provider} is not configured`);
+				// `result` settles on a cancel: an auth check that ignores the signal is not waited for.
+				const auth = await Promise.race([this.deps.registry.models.checkAuth(target.provider, { signal }), result]);
 				signal.throwIfAborted();
+				if (!auth) throw new Error(`provider ${target.provider} is not configured`);
 				const options = beforeDispatch(
-					onQueue(inBackground({ maxTokens, signal, ...reasoningOption(target.thinkingLevel, model) }), (n) => {
-						started.queued = n.queued;
-						// The chat must not wait in the slow lane: its compaction asks for itself then.
-						if (n.queued && started.awaited) this.cancel(id);
+					givingWay({ maxTokens, signal, ...reasoningOption(target.thinkingLevel, model) }, (noSlot) => {
+						if (started.awaited && !noSlot) return false; // its own chat waits for it
+						// Before anything was sent there is nothing to regret: it may start again at the next turn.
+						if (started.sent) started.failed = true;
+						else if (this.jobs.get(id) === started) this.jobs.delete(id);
+						controller.abort();
+						settle();
+						return true;
 					}),
-					() => this.deps.guard(id),
+					() => {
+						this.deps.guard(id);
+						started.sent = true;
+					},
 				);
 				const reply = await completeSummaryWithShrinkRetry(
 					(context) => completeWithUpstreamRetry(async (ctx) => {
 						const one = await this.deps.registry.models.completeSimple(model, ctx, options);
-						// Every reply is paid for, also one that is retried or thrown away.
-						usage = accumulateUsage(usage, one.usage);
+						// Every reply is paid for, also one that is retried or thrown away. Counted at once, for the budget check
+						// before the next.
+						this.record(id, started, one.usage);
 						return one;
 					}, context, COMPLETION_RETRY, signal),
 					{ previousSummary: stored.summary, messages, systemPrompt: compactionSummarySystemPrompt(settings.prompt), contextWindow: model.contextWindow, signal },
@@ -158,11 +171,6 @@ export class CompactionAhead {
 					started.failed = true;
 					this.log(id, e);
 				}
-			}
-			try {
-				this.record(id, usage);
-			} catch (e) {
-				this.log(id, e);
 			}
 			settle(summary);
 		})();
@@ -182,23 +190,25 @@ export class CompactionAhead {
 		const cancel = () => this.cancel(id);
 		signal.addEventListener("abort", cancel, { once: true });
 		try {
-			if (!record || !model || signal.aborted || job.queued || this.deps.blocked()) return;
+			if (!record || !model || signal.aborted || this.deps.blocked()) return;
 			const settings = this.deps.settings.forModel(record);
 			const stored = this.deps.store.projection(id);
 			if (job.config !== this.config(record) || job.basis !== this.basis(this.previous(id), stored.messages, job.uptoSeq)) return;
-			let removed = stored.summary ? estimateTokens(summaryMessage(stored.summary)) : 0, kept = 0;
-			for (const m of stored.messages) {
-				if (m.seq <= job.uptoSeq) removed += estimateTokens(m.message);
-				else kept += estimateTokens(m.message);
-			}
+			const covered = stored.messages.filter((m) => m.seq <= job.uptoSeq).map((m) => m.message);
+			const size = (messages: StoredMessage["message"][]) => messages.reduce((n, m) => n + estimateTokens(m), 0);
+			const removed = size(covered) + (stored.summary ? estimateTokens(summaryMessage(stored.summary)) : 0);
+			const kept = size(stored.messages.slice(covered.length).map((m) => m.message));
 			// Measured size less what goes, or the estimate of what stays (all there is right after a compaction): the larger.
 			const left = incoming + Math.max(tokens - removed, kept);
-			const threshold = thresholdFor(model.contextWindow, settings.thresholdPercent);
-			if (left >= threshold) return; // too much has been added since: not worth waiting for
+			// As it will be applied, with the list of touched files.
+			const fits = (summary: string) => left + estimateTokens(summaryMessage(attachTouchedFiles(summary, covered, stored.summary))) < thresholdFor(model.contextWindow, settings.thresholdPercent);
+			if (!fits("")) return; // too much has been added since: not worth waiting for
 			job.awaited = true;
 			const summary = await job.result;
-			if (summary === undefined || signal.aborted || left + estimateTokens(summaryMessage(summary)) >= threshold) return;
-			return { uptoSeq: job.uptoSeq, summary };
+			// A model or settings change meanwhile has replaced or outdated it.
+			const now = this.deps.store.get(id);
+			if (summary === undefined || signal.aborted || this.jobs.get(id) !== job || !now || job.config !== this.config(now) || !fits(summary)) return;
+			return { uptoSeq: job.uptoSeq, summary, usageRows: job.usageRows };
 		} finally {
 			signal.removeEventListener("abort", cancel);
 			// Used or not, it is over; a job that replaced it meanwhile is left alone.
@@ -239,7 +249,8 @@ export class CompactionAhead {
 		} catch { return false; }
 	}
 
-	private config(record: SessionRecord): string {
+	/** The session model, summary model and settings a summary depends on. */
+	config(record: SessionRecord): string {
 		return JSON.stringify([record.provider, record.model, this.deps.settings.resolveModel(record), this.deps.settings.forModel(record)]);
 	}
 
@@ -260,10 +271,15 @@ export class CompactionAhead {
 		return model.provider === record.provider && (limits.providerMaxConcurrent === 1 || (model.id === record.model && limits.maxConcurrent === 1));
 	}
 
-	private record(id: string, u: AssistantMessage["usage"] | null): void {
+	private record(id: string, job: Job, u: AssistantMessage["usage"] | undefined): void {
 		if (!u || !(u.totalTokens || u.input || u.output || u.cacheRead || u.cacheWrite)) return;
-		this.deps.store.addCompactionUsage(id, { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total });
-		this.deps.onSpent(id);
+		try {
+			const row = this.deps.store.addCompactionUsage(id, { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total });
+			if (row !== undefined) job.usageRows.push(row);
+			this.deps.onSpent(id);
+		} catch (e) {
+			this.log(id, e); // not a failure of the reply: it must not be asked for again
+		}
 	}
 
 	private log(id: string, e: unknown): void {

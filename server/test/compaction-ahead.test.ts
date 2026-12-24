@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { prepareFrom } from "../src/compaction-ahead.ts";
-import { SUMMARY_PREFIX } from "../src/compaction.ts";
+import { formatTouchedFiles, SUMMARY_PREFIX } from "../src/compaction.ts";
 import type { Config } from "../src/config.ts";
 import { openDb } from "../src/db.ts";
 import { SessionStore } from "../src/store.ts";
@@ -151,8 +151,8 @@ function hold(): () => void {
 	return () => { gate = undefined; resolve(); };
 }
 /** Close to the 217,600 threshold (preparation starts at 184,960), with the summary written or, when held, under way. */
-async function nearThreshold(model = BIG.id): Promise<string> {
-	const { id } = await app.sessions.create({ cwd: ws, provider: "echo", model });
+async function nearThreshold(model = BIG.id, provider = "echo"): Promise<string> {
+	const { id } = await app.sessions.create({ cwd: ws, provider, model });
 	for (let i = 0; i < 4; i++) await sayOnly(id, chars(48_000, "h"));
 	if (gate) await until(() => job(id));
 	else await app.sessions.idle();
@@ -198,7 +198,7 @@ describe("a summary prepared ahead", () => {
 		expect(events(id, "compaction_finished")).toHaveLength(1);
 		// Counted when it was written, not again when it was applied.
 		expect((events(id, "compaction_finished")[0]!.data as any).usage.totalTokens).toBe(spent);
-		expect(compactions(id).map((c) => [c.upto_seq >= 0, c.usage !== null])).toEqual([[false, true], [true, false]]);
+		expect(compactions(id).map((c) => [c.upto_seq >= 0, c.usage !== null])).toEqual([[true, true]]);
 		expect(total(id)).toBe(mainTokens(id) + JSON.parse(compactions(id)[0]!.usage!).totalTokens);
 	});
 
@@ -435,23 +435,163 @@ describe("a summary prepared ahead", () => {
 		expect(summaries(before)).toHaveLength(0);
 	});
 
-	test("one that waits for a free slot is not waited for: the chat's own request goes first", async () => {
-		await put("/configuration/providers/duo", { ...echoProviderBody(upstream.baseUrl), maxConcurrent: 2, models: [BIG] });
-		const { id } = await app.sessions.create({ cwd: ws, provider: "duo", model: BIG.id });
-		for (let i = 0; i < 3; i++) await say(id, chars(48_000, "h"));
-		// Two other chats hold both slots when the preparation starts.
-		release = hold();
-		const slow = { messages: [{ role: "user" as const, content: "Write the summary now.", timestamp: 1 }] };
+	/** A connection with two slots. */
+	const duo = () => put("/configuration/providers/duo", { ...echoProviderBody(upstream.baseUrl), maxConcurrent: 2, models: [BIG] });
+	/** Another chat's request that keeps its slot until `release()`. */
+	const busy = () => {
 		const { models } = inner().registry;
-		const others = [1, 2].map(() => models.completeSimple(models.getModel("duo", BIG.id), slow, {}));
-		inner().ahead.consider(id, () => ({ tokens: 200_000, contextWindow: WINDOW }));
-		await until(() => job(id)?.queued);
-		const compact = app.sessions.compact(id);
+		return models.completeSimple(models.getModel("duo", BIG.id), { messages: [{ role: "user", content: "Write the summary now.", timestamp: 1 }] }, {});
+	};
+
+	test("two that hold every slot of a connection give one back to a chat, and are not tried again", async () => {
+		await duo();
+		release = hold();
+		const before = upstream.requests.length;
+		const a = await nearThreshold(BIG.id, "duo");
+		const b = await nearThreshold(BIG.id, "duo");
+		await until(() => summaries(before).length === 2);
+		const { id } = await app.sessions.create({ cwd: ws, provider: "duo", model: BIG.id });
+		await sayOnly(id, "hello"); // times out when it has to wait for a summary
+		expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "ok" });
+		expect([job(a), job(b)].map((j) => j.controller.signal.aborted)).toEqual([true, false]);
+		await sayOnly(a, "more");
+		expect(summaries(before)).toHaveLength(2);
+	});
+
+	test("without a free slot none is started, nor waits for one", async () => {
+		await settings({ prepareAhead: false });
+		await duo();
+		const id = await nearThreshold(BIG.id, "duo");
+		await settings();
+		release = hold();
+		const before = upstream.requests.length;
+		const others = [busy(), busy()];
+		await until(() => summaries(before).length === 2);
+		const consider = () => inner().ahead.consider(id, () => inner().effectiveContextUsage(id));
+		consider();
 		await until(() => !job(id));
 		release();
+		await Promise.all(others);
+		await app.sessions.idle();
+		expect(summaries(before)).toHaveLength(2);
+		consider(); // nothing had been sent: a later turn may try again
+		await app.sessions.idle();
+		expect(summaries(before)).toHaveLength(3);
+	});
+
+	test("one its own compaction waits for keeps its slot", async () => {
+		await duo();
+		release = hold();
+		const id = await nearThreshold(BIG.id, "duo");
+		const before = upstream.requests.length;
+		const { signal } = job(id).controller;
+		const compact = app.sessions.compact(id);
+		await until(() => events(id, "compaction_started").length === 1);
+		const others = [busy(), busy()];
+		await until(() => summaries(before).length === 1);
+		await Bun.sleep(20);
+		expect(signal.aborted).toBe(false);
+		release();
 		await Promise.all([compact, ...others]);
-		expect(compactions(id)).toHaveLength(1);
-		expect(compactions(id)[0]!.usage).not.toBeNull();
+		expect(summaries(before)).toHaveLength(2); // the two others
+	});
+
+	test("each reply counts at once, so a used-up budget stops the next try", async () => {
+		await settings({ prepareAhead: false });
+		const id = await nearThreshold();
+		await settings();
+		answer = (body) => new Response(`data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta: { role: "assistant", content: "cut" }, finish_reason: "length" }], usage: { prompt_tokens: 700, completion_tokens: 10, total_tokens: 710 } })}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+		const before = upstream.requests.length, spent = total(id);
+		const consider = () => { inner().ahead.consider(id, () => inner().effectiveContextUsage(id)); };
+		app.sessions.update(id, { tokenBudget: spent + 100 });
+		consider();
+		await app.sessions.idle();
+		expect(summaries(before)).toHaveLength(1);
+		expect(total(id)).toBe(spent + 710);
+		// Without a budget every try is counted, each once.
+		app.sessions.update(id, { tokenBudget: null });
+		const warn = spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			consider();
+			await app.sessions.idle();
+		} finally { warn.mockRestore(); }
+		expect(summaries(before).length).toBeGreaterThan(2);
+		expect(total(id)).toBe(spent + 710 * summaries(before).length);
+	}, 20_000);
+
+	test("another model chosen while a compaction waits for it writes the summary", async () => {
+		release = hold();
+		const id = await nearThreshold();
+		const before = upstream.requests.length;
+		await app.sessions.send(id, { text: chars(40_000) });
+		await until(() => events(id, "compaction_started").length === 1);
+		app.sessions.update(id, { provider: "echo", model: LIGHT.id });
+		release();
+		await app.sessions.idle();
+		expect(summaries(before).map((r) => r.body.model)).toEqual([LIGHT.id]);
+		expect((events(id, "compaction_finished")[0]!.data as any)).toBeDefined();
+	});
+
+	test("automatic compaction switched off while it is waited for compacts nothing; the prompt still goes out", async () => {
+		release = hold();
+		const id = await nearThreshold();
+		const before = upstream.requests.length;
+		await app.sessions.send(id, { text: chars(40_000) });
+		await until(() => events(id, "compaction_started").length === 1);
+		await settings({ auto: false });
+		release();
+		await app.sessions.idle();
+		expect(requestsAfter(before).map((r) => r.summary)).toEqual([false]);
+		expect(store().latestCompaction(id)).toBeUndefined();
+		expect(events(id, "compaction_failed")[0]!.data).toMatchObject({ aborted: true });
+		expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "ok" });
+	});
+
+	test("one that is ready the moment the model changes is not used", async () => {
+		release = hold();
+		const id = await nearThreshold();
+		const taken = inner().ahead.take(id, { tokens: 200_000, incoming: 0, signal: new AbortController().signal });
+		job(id).settle("LATE");
+		app.sessions.update(id, { provider: "echo", model: LIGHT.id });
+		expect(await taken).toBeUndefined();
+	});
+
+	test("the list of touched files counts toward what applying it leaves", async () => {
+		await settings({ prepareAhead: false });
+		const id = await nearThreshold();
+		await settings();
+		const files = Array.from({ length: 50 }, (_, i) => ({ type: "toolCall", id: `c${i}`, name: "read", arguments: { path: `/${i}/${"p".repeat(400)}` } }));
+		const reads = { ...(store().messages(id)[1]!.message as any), content: files };
+		store().replaceMessage(id, 1, reads);
+		expect(formatTouchedFiles([reads]).length / 4).toBeGreaterThan(5000);
+		const room = async (tokens: number) => {
+			inner().ahead.consider(id, () => ({ tokens: 200_000, contextWindow: WINDOW }));
+			await app.sessions.idle();
+			const kept = store().messages(id).filter((m) => m.seq > job(id).uptoSeq).reduce((n, m) => n + Math.ceil(JSON.stringify((m.message as any).content[0].text).length / 4), 0);
+			return inner().ahead.take(id, { tokens: 0, incoming: 217_600 - kept - tokens, signal: new AbortController().signal });
+		};
+		expect(await room(8000)).toBeDefined();
+		expect(await room(1000)).toBeUndefined();
+	});
+
+	test("an auth check that never answers holds up neither idle nor shutdown", async () => {
+		await settings({ prepareAhead: false });
+		const id = await nearThreshold();
+		await settings();
+		const { models } = inner().registry;
+		let signal: AbortSignal | undefined;
+		const stuck = Promise.withResolvers<undefined>();
+		models.checkAuth = (_: string, o?: { signal?: AbortSignal }) => { signal = o?.signal; return stuck.promise; };
+		try {
+			inner().ahead.consider(id, () => inner().effectiveContextUsage(id));
+			await Bun.sleep(5);
+			inner().ahead.cancel(id);
+			expect(await Promise.race([app.sessions.idle().then(() => "idle"), Bun.sleep(500).then(() => "stuck")])).toBe("idle");
+			expect(signal?.aborted).toBe(true);
+		} finally {
+			delete models.checkAuth;
+			stuck.resolve(undefined);
+		}
 	});
 
 	test("the setting is on by default, saved, kept when left out, and checked", async () => {
@@ -526,6 +666,38 @@ describe("usage-only compaction rows", () => {
 		expect(s.projection("c").summary).toBe("first");
 		s.truncateFrom("a", 2);
 		expect(s.latestCompaction("a")!.summary).toBe("first");
+	});
+
+	test("move into the compaction they were spent on, so a fork and a rewind take them along", () => {
+		const s = new SessionStore(openDb(":memory:"));
+		fill(s, "a");
+		s.addCompaction("a", { uptoSeq: 0, summary: "first", tokensBefore: 9, usage: usage(5) });
+		const rows = [s.addCompactionUsage("a", usage(100))!, s.addCompactionUsage("a", usage(20))!];
+		s.addCompactionUsage("a", usage(1)); // spent on another one that was never used
+		s.addCompaction("a", { uptoSeq: 3, summary: "second", tokensBefore: 9, usage: null, usageRows: rows });
+		expect(s.usage("a").totalTokens).toBe(126);
+		expect(s.database.query("SELECT upto_seq, json_extract(usage, '$.totalTokens') AS n FROM session_compactions ORDER BY id").all()).toEqual([{ upto_seq: 0, n: 5 }, { upto_seq: 0, n: 1 }, { upto_seq: 3, n: 120 }]);
+		const fork = (to: string, upTo?: number) => { s.create(record(to)); s.copyMessages("a", to, upTo); return s.usage(to).totalTokens; };
+		expect(fork("all")).toBe(126);
+		expect(fork("with", 4)).toBe(125);
+		expect(fork("without", 2)).toBe(5);
+		s.truncateFrom("a", 2);
+		expect(s.usage("a").totalTokens).toBe(6);
+		expect(s.latestCompaction("a")!.summary).toBe("first");
+	});
+
+	test("without a compaction they stay after a rewind and go only into a full fork", () => {
+		const s = new SessionStore(openDb(":memory:"));
+		fill(s, "a");
+		s.addCompactionUsage("a", usage(100));
+		s.create(record("all"));
+		s.copyMessages("a", "all");
+		expect(s.usage("all").totalTokens).toBe(100);
+		s.create(record("part"));
+		s.copyMessages("a", "part", 3);
+		expect(s.usage("part").totalTokens).toBe(0);
+		s.truncateFrom("a", 0);
+		expect(s.usage("a").totalTokens).toBe(100);
 	});
 
 	test("survive a restart, and are ignored for a deleted session", () => {

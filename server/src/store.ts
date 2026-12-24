@@ -769,10 +769,18 @@ export class SessionStore {
 		return row ? { uptoSeq: row.upto_seq, summary: row.summary, tokensBefore: row.tokens_before, createdAt: row.created_at } : undefined;
 	}
 
-	addCompaction(sessionId: string, c: { uptoSeq: number; summary: string; tokensBefore: number; usage: Record<string, number> | null }): void {
+	/** `usageRows`: rows of `addCompactionUsage()` that were spent on this very summary. Their usage moves to it. */
+	addCompaction(sessionId: string, c: { uptoSeq: number; summary: string; tokensBefore: number; usage: Record<string, number> | null; usageRows?: number[] }): void {
 		this.db.transaction(() => {
+			let usage = c.usage;
+			for (const id of c.usageRows ?? []) {
+				const row = this.db.query("DELETE FROM session_compactions WHERE id = $id AND session_id = $sid RETURNING usage").get({ id, sid: sessionId }) as { usage: string } | null;
+				if (!row) continue;
+				const spent = parseJson<Record<string, number>>(row.usage, {});
+				usage = Object.fromEntries(Object.entries(spent).map(([k, n]) => [k, n + (usage?.[k] ?? 0)]));
+			}
 			this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
-				.run({ sid: sessionId, upto: c.uptoSeq, summary: c.summary, before: c.tokensBefore, usage: c.usage ? JSON.stringify(c.usage) : null, t: Date.now() });
+				.run({ sid: sessionId, upto: c.uptoSeq, summary: c.summary, before: c.tokensBefore, usage: usage ? JSON.stringify(usage) : null, t: Date.now() });
 			// Messages at or before uptoSeq are never sent back to the model and UI fetches with omitToolImages=true;
 			// strip bulky inline base64 toolResult images now while keeping text and user images intact.
 			this.stripToolImages(sessionId, c.uptoSeq);
@@ -784,17 +792,18 @@ export class SessionStore {
 	 * Counts tokens spent on a summary apart from the compaction it was for (it may never be applied). The row repeats the
 	 * latest compaction, so every reader, older servers included, still sees that one as the latest and a rewind removes
 	 * both together. With no compaction yet it holds nothing (`upto_seq` -1) and `latestCompaction()` skips it.
-	 * The history is unchanged, so its revision is too; the cached totals are dropped instead.
+	 * The history is unchanged, so its revision is too; the cached totals are dropped instead. Returns the row's id.
 	 */
-	addCompactionUsage(sessionId: string, usage: Record<string, number>): void {
-		this.db.transaction(() => {
+	addCompactionUsage(sessionId: string, usage: Record<string, number>): number | undefined {
+		const row = this.db.transaction(() => {
 			if (!this.get(sessionId)) return; // deleted while the summary was being written
 			const last = this.latestCompaction(sessionId);
-			this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
-				.run({ sid: sessionId, upto: last?.uptoSeq ?? -1, summary: last?.summary ?? "", before: last?.tokensBefore ?? 0, usage: JSON.stringify(usage), t: last?.createdAt ?? 0 });
+			return Number(this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
+				.run({ sid: sessionId, upto: last?.uptoSeq ?? -1, summary: last?.summary ?? "", before: last?.tokensBefore ?? 0, usage: JSON.stringify(usage), t: last?.createdAt ?? 0 }).lastInsertRowid);
 		})();
 		this.usageCache.delete(sessionId);
 		this.detailCache.delete(sessionId);
+		return row;
 	}
 
 	/**
@@ -932,7 +941,10 @@ export class SessionStore {
 		return "";
 	}
 
-	/** Copy messages with seq <= upToSeq (all when omitted) into another session. */
+	/**
+	 * Copy messages with seq <= upToSeq (all when omitted) into another session. A copy of a part leaves out what was
+	 * spent on summaries apart from a compaction (the later rows that repeat one): it may be for the part left behind.
+	 */
 	copyMessages(fromId: string, toId: string, upToSeq?: number): number {
 		this.usageCache.delete(toId);
 		return this.db.transaction(() => {
@@ -940,7 +952,8 @@ export class SessionStore {
 				SELECT $to, data FROM session_contexts WHERE session_id = $from`)
 				.run({ from: fromId, to: toId });
 			this.db.query(`INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at)
-				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo ORDER BY id`)
+				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo
+				${upToSeq === undefined ? "" : "AND upto_seq >= 0 AND id IN (SELECT MIN(id) FROM session_compactions WHERE session_id = $from GROUP BY upto_seq, created_at, summary)"} ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
 			const count = this.db
 				.query(
