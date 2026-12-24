@@ -29,6 +29,8 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 7. `run_finished` is published and the queue continues.
 8. In the client, `ServerLink` receives each event, the store updates lists and badges, and `ChatState.apply()` updates the open transcript.
 
+A model request that fails before any content is repeated for about 90 seconds (`withUpstreamRetry()`). If it still fails with a network or gateway error, the server checks whether its own machine is offline: TCP connects, without sending data, to port 443 of Cloudflare DNS (`1.1.1.1`, `2606:4700:4700::1111`) and Google DNS (`8.8.8.8`, `2001:4860:4860::8888`). One success means online, and the error stands. Otherwise the run waits, checks again every 15 seconds and repeats the request once the connection is back, for up to 6 hours per request; clients get `run_retrying` with `offline: true`. The check never runs without such a failure, and it is skipped (the error stands) for a private server that failed by itself or when `HTTP_PROXY`/`HTTPS_PROXY` is set. Subagents and one-shot helper calls do not wait.
+
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
 
 ## Events
@@ -56,7 +58,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Environment of child processes | `child-env.ts` |
 | Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
-| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
+| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts`; waiting for the internet connection in `internet-check.ts` |
 | Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
 | Agent CLIs | `acp/` ([acp-internals.md](acp-internals.md)) |
 | Subagents | `subagents.ts` ([delegate.md](delegate.md)) |
