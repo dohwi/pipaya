@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
-import { commandArgv, pickCommandShell } from "./command-shell.ts";
+import { agentCommandArgv, pickCommandShell } from "./command-shell.ts";
 import { truncateTailBytes } from "./spill.ts";
 import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
@@ -705,7 +705,7 @@ export class BackgroundBashManager {
 	start(sessionId: string, input: { command: string; cwd: string; env: Record<string, string> }): BgJobSnapshot {
 		this.assertCanStart(sessionId);
 		const grouped = process.platform !== "win32";
-		const argv = commandArgv(commandShell, input.command);
+		const argv = agentCommandArgv(commandShell, input.command);
 		const proc = Bun.spawn(argv, {
 			windowsHide: true,
 			cwd: input.cwd,
