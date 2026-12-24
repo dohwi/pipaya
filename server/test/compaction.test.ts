@@ -69,6 +69,7 @@ describe("compaction model setting", () => {
 		thresholdPercent: 90,
 		keepRecentTokens: KEEP_RECENT_TOKENS,
 		summaryMaxTokens: SUMMARY_MAX_TOKENS,
+		prepareAhead: true,
 		prompt: DEFAULT_COMPACTION_PROMPT(),
 	};
 
