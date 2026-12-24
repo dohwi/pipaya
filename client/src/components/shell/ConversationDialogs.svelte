@@ -56,21 +56,21 @@
 {/if}
 
 {#if app.filePreview}
-	<Lazy load={load.filePreview} />
+	<Lazy load={load.filePreview} ondismiss={() => (app.filePreview = null)} />
 {/if}
 
 {#if app.queueDialog}
-	{#key app.chatOf(app.queueDialog)}<Lazy load={load.queue} />{/key}
+	{#key app.chatOf(app.queueDialog)}<Lazy load={load.queue} ondismiss={() => (app.queueDialog = null)} />{/key}
 {/if}
 
 {#if app.ui.sessionSettings}
-	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} />{/key}
+	{#key app.ui.sessionSettings}<Lazy load={load.sessionSettings} target={app.ui.sessionSettings} ondismiss={() => (app.ui.sessionSettings = null)} />{/key}
 {/if}
 {#if app.ui.mediaDialog}
 	{#key app.ui.mediaDialog}<Lazy load={load.media} target={app.ui.mediaDialog} onclose={() => (app.ui.mediaDialog = null)} />{/key}
 {/if}
 {#if app.goalDialog}
-	{#key app.goalDialog}<Lazy load={load.goal} />{/key}
+	{#key app.goalDialog}<Lazy load={load.goal} ondismiss={() => (app.goalDialog = null)} />{/key}
 {/if}
 
 <Palette />

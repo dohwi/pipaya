@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Guard from "./components/ui/Guard.svelte";
 	import ExtensionMount from "./components/extensions/ExtensionMount.svelte";
 	import { onMount, untrack } from "svelte";
 	import { manageSession } from "./lib/session-window-menu";
@@ -572,8 +573,8 @@
 		<!-- A closed drawer is only slid off screen: `inert` keeps Tab and screen readers out of it too (they walked 14 hidden
 		     controls before reaching the page). Not while a swipe is pulling it in, so it answers the moment it shows. -->
 		<div class="side" inert={viewport.narrow && !app.sidebar.open && drawerSwipe.leftSwipe === null} bind:this={sideEl} class:dragging={drawerSwipe.leftSwipe !== null} style:translate={drawerSwipe.leftSwipe !== null ? `${drawerSwipe.leftSwipe - drawerSwipe.drawerW}px 0` : undefined} class:open={app.sidebar.open} class:collapsed={app.sidebar.collapsed} class:resizing={sidebarResize.resizing} class:folding={sidebarResize.resizing && sidebarResize.foldingPreview} style:--sidebar-w={cssSidebarW === null ? undefined : `${cssSidebarW}px`} style:width={sidebarResize.resizing && !app.sidebar.collapsed ? `${app.sidebar.shownWidth()}px` : undefined}>
-			<div class="full"><Sidebar /></div>
-			<div class="rail-slot"><Rail /></div>
+			<div class="full"><Guard name="sidebar" shape="side"><Sidebar /></Guard></div>
+			<div class="rail-slot"><Guard name="rail" shape="rail"><Rail /></Guard></div>
 			<!-- A window splitter (WAI-ARIA): stays mounted in both open and rail states so dragging or clicking the edge folds and unfolds. -->
 			<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 			<div
@@ -602,10 +603,10 @@
 		<main bind:this={mainEl} class:narrow-main={narrowMain}>
 			{#if app.graphOpen}
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
-				<div class="graph-slot"><Lazy load={load.graph} /></div>
+				<div class="graph-slot"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
 			{/if}
-			<Header />
-			<TabBar />
+			<Guard name="header" shape="header"><Header /></Guard>
+			<Guard name="tabs" shape="tabs"><TabBar /></Guard>
 
 			{#if !app.graphOpen}{@render netBanner()}{/if}
 
@@ -631,7 +632,7 @@
 								</div>
 							{/if}
 							{#if workspaceViewer.activeFile || workspaceViewer.splitEdge}
-								<Lazy load={load.workspaceFile} />
+								<Lazy load={load.workspaceFile} inline ondismiss={() => workspaceViewer.deactivateFile()} />
 							{/if}
 							{#if fileZone}<SplitHint zone={fileZone} />{/if}
 						{/if}
@@ -643,14 +644,15 @@
 
 		<!-- Right workspace sidebar: full-height sibling of <main> just like the left sidebar (collapses to a slim rail on desktop, slide-over drawer on mobile) -->
 		{#if !app.graphOpen && workspaceViewer.sessionId}
-			<WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} />
+			<!-- narrow: a drawer over the page, so its failure must not take a column of the chat; it is a toast when opened -->
+			<Guard name="files" shape={viewport.narrow ? "toast" : app.filesOpen ? "side" : "rail"} end hidden={viewport.narrow && !app.filesOpen} onclose={viewport.narrow ? () => (app.filesOpen = false) : undefined}><WorkspaceFileTree open={app.filesOpen} bind:drawerEl={filesEl} swipe={drawerSwipe.rightSwipe} drawerWidth={drawerSwipe.drawerW} /></Guard>
 		{/if}
 
 	</div>
 {/if}
 
-{#if app.settingsOpen}<Lazy load={load.settings} />{/if}
-{#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} />{/if}
+{#if app.settingsOpen}<Lazy load={load.settings} ondismiss={() => (app.settingsOpen = false)} />{/if}
+{#if app.sessionsDialog}<Lazy load={load.sessions} serverId={app.sessionsDialog} ondismiss={() => (app.sessionsDialog = null)} />{/if}
 {#if app.tabOverview && app.serverId}
 	{#key app.serverId}<Lazy load={load.tabOverview} onclose={() => (app.tabOverview = false)} />{/key}
 {/if}
@@ -683,10 +685,10 @@
 {/if}
 
 {#if app.serverForm}
-	{#key app.serverForm}<Lazy load={load.serverForm} target={app.serverForm} />{/key}
+	{#key app.serverForm}<Lazy load={load.serverForm} target={app.serverForm} ondismiss={() => (app.serverForm = null)} />{/key}
 {/if}
 
-{#if app.linking}<Lazy load={load.linkCard} />{/if}
+{#if app.linking}<Lazy load={load.linkCard} ondismiss={() => app.closeLinking()} />{/if}
 <Toasts />
 <LimitWatch />
 <UpdateBanner />

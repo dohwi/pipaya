@@ -90,11 +90,12 @@ function toolArgs(value: unknown): Record<string, unknown> {
 	return proto === null || proto === Object.prototype ? value as Record<string, unknown> : {};
 }
 
-function blocksOf(m: AssistantMessage): AssistantBlock[] {
+/** `partial`: a reply still being written. Its empty blocks stay, because the deltas that follow address blocks by index. */
+function blocksOf(m: AssistantMessage, partial = false): AssistantBlock[] {
 	const out: AssistantBlock[] = [];
 	for (const c of m.content ?? []) {
 		if (c.type === "text") {
-			if (c.text) out.push({ type: "text", text: c.text });
+			if (c.text || partial) out.push({ type: "text", text: c.text ?? "" });
 		} else if (c.type === "thinking") {
 			out.push({ type: "thinking", text: c.redacted ? "(redacted)" : c.thinking, done: true });
 		} else if (c.type === "toolCall") {
@@ -117,9 +118,9 @@ export function formatRunError(error: string | undefined | null): string {
 	return known ? t(known) : error;
 }
 
-function assistantFields(m: AssistantMessage) {
+function assistantFields(m: AssistantMessage, partial = false) {
 	return {
-		blocks: blocksOf(m),
+		blocks: blocksOf(m, partial),
 		stopReason: m.stopReason,
 		error: m.stopReason === "error" || m.stopReason === "aborted" ? m.errorMessage : undefined,
 		limit: m.stopReason === "error" ? m.pipayaLimit : undefined,
@@ -597,7 +598,7 @@ export class ChatState {
 			if (st.running && partial && partial.role === "assistant") {
 				this.streamStartedAt = partial.timestamp;
 				this.startMeter(partial);
-				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
+				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial, true) });
 			}
 
 			// These records are append-only. Keep visible ones in place while a reload fetches
@@ -769,12 +770,12 @@ export class ChatState {
 	private catchUpStream(partial: AssistantMessage): void {
 		this.startMeter(partial);
 		this.streamStartedAt = partial.timestamp;
-		const blocks = blocksOf(partial);
+		const blocks = blocksOf(partial, true);
 		const item = this.streamItem();
 		if (!item) {
 			// The run began while we were away: the bubble it was writing never arrived (its `message_start` is persisted,
 			// but the deltas that follow it are not), so start one where it belongs.
-			this.items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
+			this.items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial, true) });
 			return;
 		}
 		// Same text already: nothing to do (the replay's own message_end may have settled it a moment ago).
@@ -1114,6 +1115,8 @@ export class ChatState {
 
 	private applyDelta(item: AssistantItem, ev: StreamDelta) {
 		const i = ev.contentIndex ?? item.blocks.length;
+		// Joined after earlier blocks began: a hole in the list would throw wherever the blocks are walked.
+		while (item.blocks.length < i) item.blocks.push({ type: "text", text: "" });
 		const cur = item.blocks[i];
 		// An in-flight batch may already be in the partial snapshot installed by load or
 		// catchUp. Never dedupe by string matching: repeated words can be intentional.
