@@ -1,6 +1,7 @@
 import { sniffAudio } from "../audio-file.ts";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
+import { clientGone } from "../client-gone.ts";
 import type { EventBus } from "../events.ts";
 import { badRequest, HttpError } from "../errors.ts";
 import { errors } from "../schemas.ts";
@@ -106,6 +107,9 @@ export async function transcribe(input: TranscribeInput): Promise<string> {
 	if (language) form.append(usesLanguagesList(model) ? "languages[]" : "language", language);
 	const timeout = AbortSignal.timeout(TIMEOUT_MS);
 	const signal = input.signal ? AbortSignal.any([input.signal, timeout]) : timeout;
+	/** Set when this side ended the exchange: that says nothing about the address, the key or the model. */
+	const cutOff = () => timeout.aborted ? new HttpError(failureStatus("timeout"), "timeout", "the transcription server did not answer in time")
+		: input.signal?.aborted ? new HttpError(499, "aborted", "the client went away") : undefined;
 	let response: Response;
 	try {
 		response = await (input.fetchImpl ?? fetch)(endpoint, {
@@ -116,9 +120,7 @@ export async function transcribe(input: TranscribeInput): Promise<string> {
 			signal,
 		});
 	} catch (cause) {
-		if (timeout.aborted) throw new HttpError(failureStatus("timeout"), "timeout", "the transcription server did not answer in time");
-		if (input.signal?.aborted) throw new HttpError(499, "aborted", "the client went away");
-		throw new HttpError(failureStatus("upstream_error"), "upstream_error", `cannot reach the transcription server (${cause instanceof Error ? cause.name : "error"})`);
+		throw cutOff() ?? new HttpError(failureStatus("upstream_error"), "upstream_error", `cannot reach the transcription server (${cause instanceof Error ? cause.name : "error"})`);
 	}
 	if (!response.ok) {
 		const kind = upstreamFailure(response.status);
@@ -129,7 +131,7 @@ export async function transcribe(input: TranscribeInput): Promise<string> {
 	try {
 		body = JSON.parse(await readBoundedText(response, MAX_VOICE_UPSTREAM_BYTES));
 	} catch {
-		throw new HttpError(failureStatus("bad_response"), "bad_response", "the transcription server did not answer with JSON");
+		throw cutOff() ?? new HttpError(failureStatus("bad_response"), "bad_response", "the transcription server did not answer with JSON");
 	}
 	const text = (body as { text?: unknown } | null)?.text;
 	if (typeof text !== "string") throw new HttpError(failureStatus("bad_response"), "bad_response", "the answer has no text field");
@@ -181,7 +183,7 @@ export async function audioPart(form: FormData): Promise<{ bytes: Uint8Array; ty
 }
 
 /** The realtime mode's connection test (see `probeRealtime`), given by the app; absent means the mode cannot be tested. */
-export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string) => Promise<void>;
+export type RealtimeProbe = (settings: Required<VoiceSettingsValue>, key: string, signal: AbortSignal) => Promise<void>;
 
 export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSettings, credentials: SqliteCredentialStore, bus: EventBus, probe?: RealtimeProbe): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
@@ -280,15 +282,14 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 	app.post("/voice/transcribe", {
 		bodyLimit: MAX_AUDIO_BYTES + 1024 * 1024,
 		schema: { response: { 200: TranscribeResult, ...errors(400, 401, 413, 429, 502, 504) } },
-		handler: async (req) => {
+		handler: async (req, reply) => {
+			const signal = clientGone(req, reply);
 			const form = await multipartOf(req.headers["content-type"], req.body);
 			// The upload is checked first: a malformed or non-audio request is the same answer whatever the settings say.
 			const audio = await audioPart(form);
 			const language = typeof form.get("language") === "string" ? String(form.get("language")).slice(0, 20) : undefined;
-			const controller = new AbortController();
-			req.raw.on("close", () => { if (!req.raw.complete) controller.abort(); });
 			try {
-				const text = await transcribe({ settings: settings.get(), key: await keyOf(), audio, language, signal: controller.signal });
+				const text = await transcribe({ settings: settings.get(), key: await keyOf(), audio, language, signal });
 				return { text };
 			} catch (cause) {
 				// A settings problem found while transcribing is a failed test too, so the microphone goes away on every
@@ -308,18 +309,18 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 	 */
 	app.post("/voice/test", {
 		schema: { response: { 200: TranscribeTestResult, ...errors(400, 401, 429, 502, 504) } },
-		handler: async (req) => {
-			const controller = new AbortController();
-			req.raw.on("close", () => { if (!req.raw.complete) controller.abort(); });
+		handler: async (req, reply) => {
+			const signal = clientGone(req, reply);
 			let text = "";
 			const current = settings.get();
 			try {
 				if (current.mode === "realtime") {
 					if (!probe) throw new HttpError(400, "not_configured", "this server cannot test the realtime mode");
-					await probe(current, await realtimeKeyOf());
-				} else text = await transcribe({ settings: current, key: await keyOf(), audio: { bytes: SILENCE_WAV, type: "audio/wav", name: "test.wav" }, signal: controller.signal });
+					await probe(current, await realtimeKeyOf(), signal);
+				} else text = await transcribe({ settings: current, key: await keyOf(), audio: { bytes: SILENCE_WAV, type: "audio/wav", name: "test.wav" }, signal });
 			} catch (cause) {
 				const reason = cause instanceof HttpError ? cause.code : "upstream_error";
+				if (reason === "aborted") throw cause; // the client left: nothing was learned about the settings
 				settings.setTest({ ok: false, at: Date.now(), reason });
 				bus.publish(null, "configuration_updated", { scope: "voice" });
 				throw cause;

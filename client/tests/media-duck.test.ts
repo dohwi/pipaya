@@ -277,6 +277,8 @@ describe("VoiceStore media ducking lifecycle", () => {
 	let voice: {
 		settings: Record<string, unknown>;
 		recording: boolean;
+		transcribing: boolean;
+		cancelTranscribe: () => void;
 		start: (paneId: string) => Promise<string | null>;
 		stop: () => void;
 		cancel: () => void;
@@ -401,12 +403,32 @@ describe("VoiceStore media ducking lifecycle", () => {
 		};
 	}
 
+	/** The microphone tap of the realtime mode: `say(n)` is one frame of samples whose first value tells it apart. */
+	function fakeCapture() {
+		const g = globalThis as unknown as { AudioContext?: unknown };
+		const prev = g.AudioContext;
+		const nodes: { onaudioprocess: ((e: unknown) => void) | null }[] = [];
+		const wire = { connect() {}, disconnect() {} };
+		g.AudioContext = class {
+			sampleRate = 24_000;
+			destination = {};
+			createMediaStreamSource() { return wire; }
+			createScriptProcessor() { const node = { ...wire, onaudioprocess: null }; nodes.push(node); return node; }
+			async close() {}
+		};
+		return {
+			say: (n: number) => nodes.at(-1)?.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array(240).fill((n + 0.5) / 0x7fff) } }),
+			restore: () => { g.AudioContext = prev; },
+		};
+	}
+
 	test("releases ducking on cancel, tooShort stop, recorder error, track end, and realtime WebSocket throw", async () => {
 		duckLog = [];
 		(globalThis as unknown as { __voiceDuckLog: string[] }).__voiceDuckLog = duckLog;
 		const prevNav = globalThis.navigator;
 		const prevRec = globalThis.MediaRecorder;
 		const prevWs = globalThis.WebSocket;
+		const mic = fakeCapture();
 
 		let currentStream = fakeStream();
 		let lastRecorder: { onerror?: () => void; onstop?: () => void; state: string; startThrows?: boolean } | null = null;
@@ -506,7 +528,95 @@ describe("VoiceStore media ducking lifecycle", () => {
 			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
 			(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = prevRec;
 			(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+			mic.restore();
 			void appStub;
+		}
+	});
+
+	test("realtime: what is said before the server is reached goes out first, also when the user has stopped by then", async () => {
+		duckLog = [];
+		(globalThis as unknown as { __voiceDuckLog: string[] }).__voiceDuckLog = duckLog;
+		const prevNav = globalThis.navigator;
+		const prevWs = globalThis.WebSocket;
+		const mic = fakeCapture();
+		Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => fakeStream().stream } } });
+		class FakeSocket {
+			static CONNECTING = 0;
+			static OPEN = 1;
+			static CLOSED = 3;
+			static all: FakeSocket[] = [];
+			readyState = 0;
+			sent: string[] = [];
+			onopen?: () => void;
+			onmessage?: (m: { data: string }) => void;
+			constructor() { FakeSocket.all.push(this); }
+			send(data: string | ArrayBuffer) { this.sent.push(typeof data === "string" ? JSON.parse(data).type : `audio ${new Int16Array(data)[0]}`); }
+			close() { this.readyState = 3; }
+			open() { this.readyState = 1; this.onopen?.(); }
+		}
+		(globalThis as unknown as { WebSocket: unknown }).WebSocket = FakeSocket;
+		let ticket = Promise.withResolvers<string>();
+		const until = async (ok: () => boolean) => { for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(1); expect(ok()).toBe(true); };
+		try {
+			await voice.load({
+				voice: async () => ({
+					settings: { enabled: true, baseUrl: "", path: "", model: "", language: "ko", mode: "realtime" }, hasKey: false, hasRealtimeKey: true, realtimeEndpoint: "wss://x/v1/realtime",
+					defaults: { enabled: false, baseUrl: "", path: "", model: "", language: "" }, defaultPath: "/v1/audio/transcriptions", endpoint: null, test: { ok: true, at: 1, reason: null },
+				}),
+				streamCredential: () => ticket.promise,
+				baseUrl: "https://x",
+			}, "srv-early");
+
+			// Speech goes on through the ticket, the handshake and the open socket.
+			let started = voice.start("p1");
+			await until(() => voice.recording);
+			mic.say(1);
+			ticket.resolve("t=1");
+			expect(await started).toBeNull();
+			mic.say(2);
+			FakeSocket.all[0]!.open();
+			mic.say(3);
+			voice.stop();
+			expect(FakeSocket.all[0]!.sent).toEqual(["audio 1", "audio 2", "audio 3", "stop"]);
+			FakeSocket.all[0]!.onmessage!({ data: JSON.stringify({ type: "phrase", item: "a", text: "말" }) });
+			FakeSocket.all[0]!.onmessage!({ data: JSON.stringify({ type: "done" }) });
+			expect([voice.recording, voice.transcribing]).toEqual([false, false]);
+
+			// Stopped while the ticket was still on its way.
+			ticket = Promise.withResolvers<string>();
+			started = voice.start("p1");
+			await until(() => voice.recording);
+			mic.say(4);
+			voice.stop();
+			mic.say(5); // the microphone is already off
+			expect([voice.recording, voice.transcribing]).toEqual([false, true]);
+			ticket.resolve("t=2");
+			expect(await started).toBeNull();
+			FakeSocket.all[1]!.open();
+			expect(FakeSocket.all[1]!.sent).toEqual(["audio 4", "stop"]);
+			voice.cancelTranscribe();
+			expect([voice.transcribing, FakeSocket.all[1]!.readyState]).toEqual([false, 3]);
+
+			// Cancelled then: nothing is opened, and a recording started meanwhile is not disturbed by the old ticket.
+			ticket = Promise.withResolvers<string>();
+			const old = ticket;
+			started = voice.start("p1");
+			await until(() => voice.recording);
+			voice.cancel();
+			ticket = Promise.withResolvers<string>();
+			const next = voice.start("p1");
+			await until(() => voice.recording);
+			old.resolve("t=3");
+			expect(await started).toBeNull();
+			expect([FakeSocket.all.length, voice.recording]).toEqual([2, true]);
+			ticket.reject(new Error("offline"));
+			expect(await next).toBe("network");
+			expect(voice.recording).toBe(false);
+		} finally {
+			voice.cancel();
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+			(globalThis as unknown as { WebSocket: unknown }).WebSocket = prevWs;
+			mic.restore();
 		}
 	});
 });

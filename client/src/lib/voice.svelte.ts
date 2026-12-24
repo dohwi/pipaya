@@ -160,6 +160,9 @@ export class VoiceRemote {
 	}
 }
 
+/** Realtime mode: at most this much audio (30 s of 24 kHz PCM16) waits for the ticket and the handshake. */
+const MAX_EARLY_BYTES = 30 * 48_000;
+
 class VoiceStore extends VoiceRemote {
 	/** A recording is running (the pill shows the time). */
 	recording = $state(false);
@@ -184,6 +187,8 @@ class VoiceStore extends VoiceRemote {
 	private realtimeOpenTimer: ReturnType<typeof setTimeout> | undefined;
 	private realtimeStopTimer: ReturnType<typeof setTimeout> | undefined;
 	private realtimeStopOnOpen = false;
+	/** Realtime mode: counts sessions, so one that waits for its ticket can tell that it was cancelled. */
+	private realtimeRun = 0;
 	/** Realtime mode: phrases that landed in the composer during this recording (0 at the end = nothing was heard). */
 	private phrases = 0;
 	/** The microphone is being opened (a permission prompt may be up); `recording` follows once it is. */
@@ -313,13 +318,16 @@ class VoiceStore extends VoiceRemote {
 	 * finishes (at a pause) goes into the composer at once. Stopping sends what is left as the last phrase.
 	 */
 	private async startRealtime(stream: MediaStream): Promise<VoiceFailure | null> {
-		if (!this.api) {
+		const api = this.api;
+		if (!api) {
 			for (const track of stream.getTracks()) track.stop();
 			this.fail("network");
 			return "network";
 		}
 		this.stream = stream;
 		this.activeMode = "realtime";
+		this.realtimeStopOnOpen = false;
+		const run = ++this.realtimeRun;
 		this.phrases = 0;
 		this.recording = true;
 		this.watchTrackEnded(stream);
@@ -330,33 +338,54 @@ class VoiceStore extends VoiceRemote {
 			this.elapsed = performance.now() - this.startedAt;
 			if (this.elapsed >= MAX_RECORD_MS) this.stop();
 		}, 200);
+		// The microphone is live from the first moment: what is said while the ticket and the handshake take their time is
+		// held back and sent first once the socket is open.
+		let socket: WebSocket | null = null;
+		const earlyAudio: ArrayBuffer[] = [];
+		let earlyBytes = 0;
+		try {
+			this.stopCapture = capturePcm(stream, (pcm) => {
+				if (!this.recording) return;
+				if (socket?.readyState === WebSocket.OPEN) {
+					socket.send(pcm.buffer);
+				} else if ((!socket || socket.readyState === WebSocket.CONNECTING) && earlyBytes + pcm.byteLength <= MAX_EARLY_BYTES) {
+					const copy = pcm.slice().buffer;
+					earlyAudio.push(copy);
+					earlyBytes += copy.byteLength;
+				}
+			});
+		} catch {
+			this.endRealtime();
+			this.fail("micFailed");
+			return "micFailed";
+		}
 		let credential: string;
 		try {
-			credential = await this.api.streamCredential();
+			credential = await api.streamCredential();
 		} catch {
+			if (this.realtimeRun !== run) return null;
 			this.endRealtime();
 			this.fail("network");
 			return "network";
 		}
-		if (!this.recording) return null; // cancelled while the ticket was on its way
-		let socket: WebSocket;
+		if (this.realtimeRun !== run) return null; // cancelled while the ticket was on its way
 		try {
-			socket = new WebSocket(realtimeSocketUrl(this.api.baseUrl, credential, this.settings.language));
+			socket = this.openRealtime(new WebSocket(realtimeSocketUrl(api.baseUrl, credential, this.settings.language)), earlyAudio);
 		} catch {
 			this.endRealtime();
 			this.fail("network");
 			return "network";
 		}
+		return null;
+	}
+
+	/** Realtime mode: takes over a socket that is being opened. `held` is the audio from before it is open. */
+	private openRealtime(socket: WebSocket, held: ArrayBuffer[]): WebSocket {
 		socket.binaryType = "arraybuffer";
 		this.socket = socket;
-		this.realtimeStopOnOpen = false;
 		const paneId = this.paneId;
 		const heard = new PhraseList();
 		let failed = false;
-		// Buffer early PCM chunks while the WebSocket handshake finishes on high-latency links (capped at 5 s @ 24kHz 16-bit).
-		const earlyAudio: ArrayBuffer[] = [];
-		let earlyBytes = 0;
-		const MAX_EARLY_BYTES = 240_000;
 		this.realtimeOpenTimer = setTimeout(() => {
 			if (this.socket !== socket || socket.readyState === WebSocket.OPEN) return;
 			failed = true;
@@ -367,32 +396,13 @@ class VoiceStore extends VoiceRemote {
 			if (this.socket !== socket) return;
 			clearTimeout(this.realtimeOpenTimer);
 			this.realtimeOpenTimer = undefined;
-			for (const chunk of earlyAudio.splice(0)) socket.send(chunk);
-			earlyBytes = 0;
+			for (const chunk of held.splice(0)) socket.send(chunk);
 			if (this.realtimeStopOnOpen) {
 				this.realtimeStopOnOpen = false;
 				socket.send(JSON.stringify({ type: "stop" }));
 				this.armRealtimeStopTimeout(socket);
 			}
 		};
-		// the audio flows from the first moment: early chunks buffer locally until the socket opens
-		try {
-			this.stopCapture = capturePcm(stream, (pcm) => {
-				if (!this.recording) return;
-				if (socket.readyState === WebSocket.OPEN) {
-					socket.send(pcm.buffer);
-				} else if (socket.readyState === WebSocket.CONNECTING && earlyBytes + pcm.byteLength <= MAX_EARLY_BYTES) {
-					const copy = pcm.slice().buffer;
-					earlyAudio.push(copy);
-					earlyBytes += copy.byteLength;
-				}
-			});
-		} catch {
-			failed = true;
-			this.endRealtime();
-			this.fail("micFailed");
-			return "micFailed";
-		}
 		socket.onmessage = (m) => {
 			let msg: RealtimeMessage;
 			try {
@@ -420,7 +430,7 @@ class VoiceStore extends VoiceRemote {
 			this.endRealtime();
 			if (wasLive && !failed) this.fail("network");
 		};
-		return null;
+		return socket;
 	}
 
 	/** Bound waiting for the server's final `done` frame after `stop` so a half-open socket never locks the composer. */
@@ -430,7 +440,7 @@ class VoiceStore extends VoiceRemote {
 			if (this.socket !== socket) return;
 			this.endRealtime();
 			this.fail("timeout");
-		}, 15_000);
+		}, 20_000); // the server may take 10 s to open its session and 8 s for the last phrase
 	}
 
 	/** Realtime mode: everything of this session is over (done, failed or cancelled). */
@@ -439,6 +449,7 @@ class VoiceStore extends VoiceRemote {
 		this.recording = false;
 		this.transcribing = false;
 		this.activeMode = null;
+		this.realtimeRun++;
 		this.realtimeStopOnOpen = false;
 		clearInterval(this.timer);
 		this.timer = undefined;
@@ -480,9 +491,8 @@ class VoiceStore extends VoiceRemote {
 			this.releaseStream();
 			this.cueStop();
 			const socket = this.socket;
-			if (!socket) return this.endRealtime();
-			if (socket.readyState === WebSocket.CONNECTING) {
-				// Released push-to-talk during a slow handshake: send buffered audio + stop once open instead of dropping.
+			if (!socket || socket.readyState === WebSocket.CONNECTING) {
+				// Released push-to-talk before the socket was open: the held audio and the stop go out once it is, instead of being dropped.
 				this.transcribing = true;
 				this.transcribeStartedAt = performance.now();
 				this.realtimeStopOnOpen = true;
@@ -596,7 +606,7 @@ class VoiceStore extends VoiceRemote {
 
 	/** Gives up on the transcription in flight (the panel's cancel): nothing is inserted. */
 	cancelTranscribe() {
-		if (this.socket) return this.endRealtime();
+		if (this.activeMode === "realtime") return this.endRealtime();
 		this.transcribeAbort?.abort();
 	}
 

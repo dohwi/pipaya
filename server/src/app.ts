@@ -812,10 +812,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		const key = credential?.type === "api_key" && credential.key && credential.origin === targetOrigin ? credential.key : "";
 		return { url, key };
 	};
-	registerVoiceRoutes(server, voice, credentials, bus, async (current) => {
+	registerVoiceRoutes(server, voice, credentials, bus, async (current, _key, signal) => {
 		const target = await realtimeTarget(current.realtime);
 		if ("error" in target) throw new HttpError(400, "not_configured", target.error);
-		await probeRealtime(target, current.realtime, current.language, opts.realtimeConnect);
+		await probeRealtime(target, current.realtime, current.language, opts.realtimeConnect, signal);
 	});
 	registerFsRoutes(server, () => configuration.defaultWorkdir(), cfg.restrictWorkspace ? cfg.workspaceRoot : undefined);
 	const sessionDirs = (id: string) => { const r = store.get(id); return r ? [...new Set([workDirOf(r), r.cwd])] : undefined; };

@@ -1,11 +1,12 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { isLiveModel, sessionUpdate } from "../src/voice-realtime.ts";
+import { isLiveModel, RealtimeRelay, sessionUpdate } from "../src/voice-realtime.ts";
 import { DEFAULT_REALTIME_SETTINGS, parseRealtimeUrl, realtimeSocketOf } from "../src/voice-input.ts";
+import { leavingPost, within } from "./support/leaving-client.ts";
 
 /**
  * A stand-in Realtime API: takes the session update, answers `session.updated`, and turns every commit (the server's
@@ -201,6 +202,142 @@ describe("pure helpers", () => {
 	});
 });
 
+describe("a stop while the session is still opening", () => {
+	const opening = () => {
+		const sent: string[] = [];
+		const got: Record<string, unknown>[] = [];
+		const up: any = { readyState: WebSocket.OPEN, send: (raw: string) => sent.push(JSON.parse(raw).type), close() {} };
+		const relay = new RealtimeRelay({ url: "ws://x", key: "" }, DEFAULT_REALTIME_SETTINGS(), "ko", (m) => got.push(m), (code) => got.push({ closed: code }), () => up);
+		relay.start();
+		const hear = (e: object) => up.onmessage?.({ data: JSON.stringify(e) });
+		return { relay, up, sent, got, hear };
+	};
+	test("what was said is still transcribed, and a second stop changes nothing", () => {
+		const { relay, sent, got, hear } = opening();
+		relay.audio(pcm());
+		relay.audio(pcm());
+		relay.stop();
+		relay.stop();
+		relay.audio(pcm()); // the microphone is already off
+		expect(got).toEqual([]);
+		hear({ type: "session.updated" });
+		expect(sent).toEqual(["input_audio_buffer.append", "input_audio_buffer.append", "input_audio_buffer.commit"]);
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: " 짧은 말 " });
+		expect(got).toEqual([{ type: "ready" }, { type: "phrase", item: "a", text: "짧은 말" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("the last phrase is waited for however late its commit is answered", () => {
+		const timers: { fn: () => void; ms: number }[] = [];
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms = 0) => { timers.push({ fn, ms }); return timers.length; }) as never);
+		try {
+			const { relay, got, hear } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			hear({ type: "session.updated" });
+			for (const t of timers.filter((t) => t.ms < 5000)) t.fn();
+			expect(got).toEqual([{ type: "ready" }]);
+			// A phrase that ended before "stop" comes in first: the answer to the last commit is still to come.
+			hear({ type: "input_audio_buffer.committed", item_id: "a" });
+			hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "늦은 말" });
+			expect(got.slice(1)).toEqual([{ type: "phrase", item: "a", text: "늦은 말" }, { type: "done" }, { closed: 1000 }]);
+
+			const silent = opening();
+			silent.hear({ type: "session.updated" });
+			silent.relay.audio(pcm());
+			silent.relay.stop();
+			timers.findLast((t) => t.ms === 8000)!.fn(); // an upstream that never answers does not hold the user for ever
+			expect(silent.got).toEqual([{ type: "ready" }, { type: "done" }, { closed: 1000 }]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+	test("a phrase that was already on its way does not end the wait for the last one", () => {
+		const { relay, got, hear } = opening();
+		hear({ type: "session.updated" });
+		relay.audio(pcm());
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		relay.audio(pcm());
+		relay.stop();
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "먼저" });
+		expect(got.at(-1)).toEqual({ type: "phrase", item: "a", text: "먼저" });
+		hear({ type: "input_audio_buffer.committed", item_id: "b" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "나중" });
+		expect(got.slice(-3)).toEqual([{ type: "phrase", item: "b", text: "나중" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("a phrase the upstream ended by itself is not taken for the last one, however late it is announced", () => {
+		const { relay, got, hear } = opening();
+		hear({ type: "session.updated" });
+		relay.audio(pcm());
+		relay.stop();
+		hear({ type: "input_audio_buffer.speech_stopped", item_id: "a" });
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "먼저" });
+		expect(got.slice(1)).toEqual([{ type: "phrase", item: "a", text: "먼저" }]);
+		hear({ type: "input_audio_buffer.committed", item_id: "b" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "나중" });
+		expect(got.slice(2)).toEqual([{ type: "phrase", item: "b", text: "나중" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("nothing left after the last pause, or an upstream that announces no commit, ends without a wait", () => {
+		const paused = opening();
+		paused.hear({ type: "session.updated" });
+		paused.relay.audio(pcm());
+		paused.relay.stop();
+		paused.hear({ type: "error", error: { message: "Error committing input audio buffer: buffer too small." } });
+		expect(paused.got).toEqual([{ type: "ready" }, { type: "done" }, { closed: 1000 }]);
+
+		const plain = opening();
+		plain.hear({ type: "session.updated" });
+		plain.relay.audio(pcm());
+		plain.relay.stop();
+		plain.hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "x", transcript: "말" });
+		expect(plain.got.slice(1)).toEqual([{ type: "phrase", item: "x", text: "말" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("speech is kept for as long as the session may take to open", () => {
+		const { relay, sent, hear } = opening();
+		for (let i = 0; i < 100; i++) relay.audio(pcm()); // 10 s
+		hear({ type: "session.updated" });
+		expect(sent).toHaveLength(100);
+	});
+	test("with nothing said it ends at once", () => {
+		const { relay, sent, got } = opening();
+		relay.stop();
+		expect(got).toEqual([{ type: "done" }, { closed: 1000 }]);
+		expect(sent).toEqual([]);
+	});
+	test("a session that fails or closes is reported, not passed off as done", () => {
+		for (const [event, arg] of [["onclose", { code: 1006 }], ["onerror", {}]] as const) {
+			const { relay, up, got } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			up[event](arg);
+			expect(got).toMatchObject([{ type: "error", code: "upstream_error" }, { closed: 1011 }]);
+		}
+	});
+	test("a session that never opens ends with the open timeout", () => {
+		const timers: { fn: () => void; ms?: number }[] = [];
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => { timers.push({ fn, ms }); return timers.length; }) as never);
+		try {
+			const { relay, got } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			expect(got).toEqual([]);
+			timers.reduce((a, b) => (a.ms! <= b.ms! ? a : b)).fn(); // the first one due
+			expect(got).toMatchObject([{ type: "error", code: "timeout" }, { closed: 1011 }]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+	test("a browser that goes away while waiting drops the audio", () => {
+		const { relay, sent, got, hear } = opening();
+		relay.audio(pcm());
+		relay.stop();
+		relay.abort();
+		hear({ type: "session.updated" });
+		expect(sent).toEqual([]);
+		expect(got).toEqual([]);
+	});
+});
+
 describe("POST /voice/test in the realtime mode", () => {
 	test("opens a session, waits for the settings to be taken, and keeps the result", async () => {
 		await api("PUT", "/voice", { settings: realtimeSettings() });
@@ -210,6 +347,21 @@ describe("POST /voice/test in the realtime mode", () => {
 		expect(fake.sessions.length).toBe(before + 1);
 		expect(fake.sessions[before]!.update.session.audio.input.transcription.keywords).toEqual(["Pipaya", "Tailscale"]);
 		expect((await api("GET", "/voice")).json.test.ok).toBe(true);
+	});
+	test("a client that leaves meanwhile ends the session upstream too", async () => {
+		let opened = 0;
+		let closed = 0;
+		// Takes the connection and never answers: without the client's leaving, the test would wait 10 s for it.
+		const silent = Bun.serve({ port: 0, fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })), websocket: { open() { opened++; }, message() {}, close() { closed++; } } });
+		try {
+			await api("PUT", "/voice", { settings: realtimeSettings({ url: `http://127.0.0.1:${silent.port}/v1` }) });
+			const client = await leavingPost(base, "/voice/test", { token });
+			expect(await within(3000, () => opened === 1)).toBe(true);
+			client.leave();
+			expect(await within(5000, () => closed === 1)).toBe(true);
+		} finally {
+			await silent.stop(true);
+		}
 	});
 	test("no address is a settings failure", async () => {
 		await api("PUT", "/voice", { settings: realtimeSettings({ url: "" }) });

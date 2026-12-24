@@ -2943,6 +2943,7 @@ export const en: Record<string, string> = {
 	"파일 검색": "Search files",
 	"대화를 열면 현재 작업 폴더의 파일과 실시간 변경 내역을 볼 수 있습니다.": "Open a conversation to browse the current working folder and watch live edits.",
 	"일치하는 파일이 없습니다.": "No matching files.",
+	"파일이 너무 많아 일부만 검색했습니다. 그중에는 일치하는 파일이 없습니다.": "Too many files to search them all. No matches among those searched.",
 	"변경된 파일이 없습니다. 에이전트가 파일을 수정하면 실시간으로 표시됩니다.": "No changed files. Edits appear here in real time.",
 	"파일 목록을 불러오는 중…": "Loading files…",
 	"표시할 파일이 없습니다.": "No files to display.",
