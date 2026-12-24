@@ -134,7 +134,11 @@ export class RealtimeRelay {
 	stop() {
 		if (this.closed || this.stopping) return;
 		this.stopping = true;
-		if (!this.ready) return this.finish();
+		if (!this.ready) {
+			// Still opening: what was said goes out once the session is ready (or the open timeout says why it never was).
+			if (!this.earlyBytes) this.finish();
+			return;
+		}
 		this.upstreamSend({ type: "input_audio_buffer.commit" });
 		this.timer(DRAIN_MS, () => this.finish());
 		// nothing buffered: the commit is refused with an error the drain ignores, and nothing is pending

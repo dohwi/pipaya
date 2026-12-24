@@ -1,10 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { isLiveModel, sessionUpdate } from "../src/voice-realtime.ts";
+import { isLiveModel, RealtimeRelay, sessionUpdate } from "../src/voice-realtime.ts";
 import { DEFAULT_REALTIME_SETTINGS, parseRealtimeUrl, realtimeSocketOf } from "../src/voice-input.ts";
 
 /**
@@ -198,6 +198,70 @@ describe("pure helpers", () => {
 		expect(u.session.audio.input.turn_detection).toBeNull();
 		expect(isLiveModel("gpt-live-transcribe")).toBe(true);
 		expect(isLiveModel("gpt-transcribe")).toBe(false);
+	});
+});
+
+describe("a stop while the session is still opening", () => {
+	const opening = () => {
+		const sent: string[] = [];
+		const got: Record<string, unknown>[] = [];
+		const up: any = { readyState: WebSocket.OPEN, send: (raw: string) => sent.push(JSON.parse(raw).type), close() {} };
+		const relay = new RealtimeRelay({ url: "ws://x", key: "" }, DEFAULT_REALTIME_SETTINGS(), "ko", (m) => got.push(m), (code) => got.push({ closed: code }), () => up);
+		relay.start();
+		const hear = (e: object) => up.onmessage?.({ data: JSON.stringify(e) });
+		return { relay, up, sent, got, hear };
+	};
+	test("what was said is still transcribed, and a second stop changes nothing", () => {
+		const { relay, sent, got, hear } = opening();
+		relay.audio(pcm());
+		relay.audio(pcm());
+		relay.stop();
+		relay.stop();
+		relay.audio(pcm()); // the microphone is already off
+		expect(got).toEqual([]);
+		hear({ type: "session.updated" });
+		expect(sent).toEqual(["input_audio_buffer.append", "input_audio_buffer.append", "input_audio_buffer.commit"]);
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: " 짧은 말 " });
+		expect(got).toEqual([{ type: "ready" }, { type: "phrase", item: "a", text: "짧은 말" }, { type: "done" }, { closed: 1000 }]);
+	});
+	test("with nothing said it ends at once", () => {
+		const { relay, sent, got } = opening();
+		relay.stop();
+		expect(got).toEqual([{ type: "done" }, { closed: 1000 }]);
+		expect(sent).toEqual([]);
+	});
+	test("a session that fails or closes is reported, not passed off as done", () => {
+		for (const [event, arg] of [["onclose", { code: 1006 }], ["onerror", {}]] as const) {
+			const { relay, up, got } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			up[event](arg);
+			expect(got).toMatchObject([{ type: "error", code: "upstream_error" }, { closed: 1011 }]);
+		}
+	});
+	test("a session that never opens ends with the open timeout", () => {
+		const timers: { fn: () => void; ms?: number }[] = [];
+		const spy = spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => { timers.push({ fn, ms }); return timers.length; }) as never);
+		try {
+			const { relay, got } = opening();
+			relay.audio(pcm());
+			relay.stop();
+			expect(got).toEqual([]);
+			timers.reduce((a, b) => (a.ms! <= b.ms! ? a : b)).fn(); // the first one due
+			expect(got).toMatchObject([{ type: "error", code: "timeout" }, { closed: 1011 }]);
+		} finally {
+			spy.mockRestore();
+		}
+	});
+	test("a browser that goes away while waiting drops the audio", () => {
+		const { relay, sent, got, hear } = opening();
+		relay.audio(pcm());
+		relay.stop();
+		relay.abort();
+		hear({ type: "session.updated" });
+		expect(sent).toEqual([]);
+		expect(got).toEqual([]);
 	});
 });
 
