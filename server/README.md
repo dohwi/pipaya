@@ -238,6 +238,7 @@ Operations: `subscribe {sessionId?,after?,types?}`, `unsubscribe {sessionId?}`, 
 ├── pipaya.db       # sessions, messages, events, model settings, defaults, credentials
 ├── pipaya.db-wal   # SQLite managed
 ├── pipaya.db-shm
+├── pipaya.db.lock  # held by the running server: a second one does not start on the same database
 ├── token            # 0600
 └── workspace/
 ```

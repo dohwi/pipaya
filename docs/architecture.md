@@ -45,7 +45,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 
 | To change | Start at |
 |---|---|
-| Startup, wiring, shutdown order | `index.ts`, `app.ts` |
+| Startup, wiring, shutdown order | `index.ts`, `app.ts`; one server per database in `data-lock.ts` |
 | An endpoint | `routes/`, with its schema in `schemas.ts` |
 | Sessions, runs, queue, recovery | `sessions.ts` |
 | Reading and writing sessions and messages | `store.ts` |

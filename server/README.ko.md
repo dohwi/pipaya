@@ -221,6 +221,7 @@ WebSocket `/ws`: `{id?,op,...args}`를 보내고 `{type:"ack",id,ok,result|error
 ├── pipaya.db       # 세션, 메시지, 이벤트, 모델 설정, 기본값, 자격 증명
 ├── pipaya.db-wal   # SQLite가 관리
 ├── pipaya.db-shm
+├── pipaya.db.lock  # 실행 중인 서버가 잡고 있어, 같은 DB로 두 번째 서버가 시작되지 않음
 ├── token            # 0600
 ├── locales/         # 언어팩 (0700)
 └── workspace/
