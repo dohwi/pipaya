@@ -25,6 +25,21 @@ export function scrollsSideways(el: Element | null): boolean {
 	return false;
 }
 
+/**
+ * Whether content under the finger can still scroll in the direction that would open each drawer: a rightward drag
+ * (left drawer) scrolls back toward the start, a leftward one (right drawer) on toward the end.
+ */
+function sidewaysRoom(el: Element | null): Record<DrawerSide, boolean> {
+	const room = { left: false, right: false };
+	for (; el && el !== document.body; el = el.parentElement) {
+		const max = el.scrollWidth - el.clientWidth;
+		if (max <= 1 || !/(auto|scroll)/.test(getComputedStyle(el).overflowX)) continue;
+		if (el.scrollLeft > 1) room.left = true;
+		if (el.scrollLeft < max - 1) room.right = true;
+	}
+	return room;
+}
+
 export interface DrawerSwipeHooks {
 	isNarrow(): boolean;
 	isOpen(side: DrawerSide): boolean;
@@ -57,6 +72,8 @@ export class DrawerSwipeController {
 	private activeSide: DrawerSide | null = null;
 	/** When touch started on a guarded element inside a 24px screen edge, only that side's drawer may open. */
 	private edgeOnly: DrawerSide | null = null;
+	/** Sides whose opening drag belongs to a table / code block under the finger that can still scroll that way. */
+	private scrollRoom: Record<DrawerSide, boolean> = { left: false, right: false };
 	/** True while tracking a user-initiated vertical scroll / momentum fling (ignores programmatic streaming scroll). */
 	private userScrollActive = false;
 	private lastScrollAt = Number.NEGATIVE_INFINITY;
@@ -108,15 +125,15 @@ export class DrawerSwipeController {
 			this.userScrollActive = false;
 
 			const el = typeof Element !== "undefined" && e.target instanceof Element ? e.target : null;
+			const vw = this.hooks.getViewportWidth?.() ?? (typeof window !== "undefined" ? window.innerWidth : 0);
+			const edge: DrawerSide | null =
+				touch.clientX < EDGE_ZONE_PX ? "left" : vw > 0 && touch.clientX > vw - EDGE_ZONE_PX ? "right" : null;
 			if (this.isGuardedTarget(el)) {
-				const vw = this.hooks.getViewportWidth?.() ?? (typeof window !== "undefined" ? window.innerWidth : 0);
-				if (touch.clientX < EDGE_ZONE_PX) {
-					this.edgeOnly = "left";
-				} else if (vw > 0 && touch.clientX > vw - EDGE_ZONE_PX) {
-					this.edgeOnly = "right";
-				} else {
-					return;
-				}
+				if (!edge) return;
+				this.edgeOnly = edge;
+			} else {
+				this.scrollRoom = sidewaysRoom(el);
+				if (edge) this.scrollRoom[edge] = false; // the screen edge always opens its own drawer
 			}
 		} else {
 			// inside the open drawer, a row that scrolls sideways (the account-limit strip) takes the swipe for itself;
@@ -163,7 +180,7 @@ export class DrawerSwipeController {
 
 			if (!this.wasOpen) {
 				const targetSide: DrawerSide = dx > 0 ? "left" : "right";
-				if (this.edgeOnly && targetSide !== this.edgeOnly) {
+				if ((this.edgeOnly && targetSide !== this.edgeOnly) || this.scrollRoom[targetSide]) {
 					this.cancel();
 					return;
 				}
@@ -220,13 +237,14 @@ export class DrawerSwipeController {
 		this.wasOpen = false;
 		this.activeSide = null;
 		this.edgeOnly = null;
+		this.scrollRoom = { left: false, right: false };
 		this.side = null;
 		this.swipe = null;
 	}
 
 	private isGuardedTarget(el: Element | null): boolean {
 		if (!el) return false;
-		if (el.closest(NO_SWIPE) || scrollsSideways(el)) return true;
+		if (el.closest(NO_SWIPE)) return true;
 		const sel = typeof getSelection === "function" ? getSelection() : null;
 		return Boolean(sel && !sel.isCollapsed && sel.rangeCount && sel.getRangeAt(0).intersectsNode(el));
 	}

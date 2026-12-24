@@ -535,6 +535,49 @@ describe("shell/drawer-swipe", () => {
     }
   });
 
+  test("a sideways scroller in the page yields the swipe once it cannot scroll further that way", () => {
+    const g = globalThis as Record<string, unknown>;
+    const saved = { Element: g.Element, getComputedStyle: g.getComputedStyle, document: g.document };
+    class FakeEl {
+      scrollLeft = 0;
+      constructor(public scrollWidth: number, public clientWidth: number, public parentElement: FakeEl | null = null) {}
+      closest() { return null; }
+    }
+    const body = new FakeEl(0, 0);
+    g.Element = FakeEl;
+    g.document = { body, querySelector: () => null };
+    g.getComputedStyle = (el: FakeEl) => ({ overflowX: el.scrollWidth > 0 ? "auto" : "visible" });
+    try {
+      const { state, ctrl } = setup();
+      const table = new FakeEl(700, 350, body);
+      const cell = new FakeEl(0, 0, table);
+      let at = 0;
+      const drag = (from: number, to: number) => {
+        state.left = state.right = false;
+        at += 1000;
+        ctrl.start(mkTouch(from, 100, at, cell));
+        ctrl.move(mkTouch((from + to) / 2, 100, at + 50, cell));
+        ctrl.move(mkTouch(to, 100, at + 100, cell));
+        ctrl.end();
+        return state.left ? "left" : state.right ? "right" : null;
+      };
+      // at the start: pulling right has nothing to scroll, pulling left scrolls the table
+      expect(drag(100, 280)).toBe("left");
+      expect(drag(280, 100)).toBeNull();
+      // in the middle the table keeps both directions, except from the screen edge
+      table.scrollLeft = 175;
+      expect(drag(100, 280)).toBeNull();
+      expect(drag(280, 100)).toBeNull();
+      expect(drag(10, 200)).toBe("left");
+      // at the end (fractional offsets included) the right drawer opens
+      table.scrollLeft = 349.5;
+      expect(drag(100, 280)).toBeNull();
+      expect(drag(280, 100)).toBe("right");
+    } finally {
+      Object.assign(g, saved);
+    }
+  });
+
   test("enforces opening angle guard, flick min distance, and scroll cooldown", () => {
     const { state, ctrl } = setup();
 
