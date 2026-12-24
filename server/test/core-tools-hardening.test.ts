@@ -348,6 +348,82 @@ describe("edit and write hardening", () => {
 			exec(edit, { path: "code.ts", oldText: "a", newText: "b", edits: [{ oldText: "a", newText: "b" }] }),
 		).rejects.toThrow(/not both/);
 	});
+
+	test("edit refuses a file that is not UTF-8 and leaves its bytes alone", async () => {
+		const d = mkDir("non-utf8");
+		const [edit] = buildTools(["edit"], d);
+
+		// EUC-KR/CP949 "한글" (`C7 D1 B1 DB`) is not valid UTF-8; decoding it replaces the bytes with U+FFFD.
+		const euckr = Buffer.concat([Buffer.from("// "), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), Buffer.from("\nconst a = 1;\n")]);
+		const latin1 = Buffer.from("caf\xe9 na\xefve\nconst a = 1;\n", "latin1");
+		for (const [name, bytes] of [["euckr.c", euckr], ["latin1.c", latin1]] as const) {
+			writeFileSync(join(d, name), bytes);
+			const err = await exec(edit, { path: name, oldText: "const a = 1;", newText: "const a = 2;" }).then(() => null, (e: Error) => e);
+			expect(err?.message).toMatch(/not valid UTF-8/);
+			expect(err?.message).toMatch(/bash/);
+			// Byte-identical: no replacement characters and no partial write.
+			expect(Buffer.compare(readFileSync(join(d, name)), bytes)).toBe(0);
+		}
+
+		// A UTF-8 file with a BOM keeps its BOM and stays editable.
+		const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("alpha\nbeta\n")]);
+		writeFileSync(join(d, "bom.txt"), bom);
+		await exec(edit, { path: "bom.txt", oldText: "beta", newText: "gamma" });
+		expect(Buffer.compare(readFileSync(join(d, "bom.txt")), Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("alpha\ngamma\n")]))).toBe(0);
+
+		// edits[] is all-or-nothing: the refusal happens before any edit is applied.
+		writeFileSync(join(d, "multi.c"), euckr);
+		await expect(
+			exec(edit, {
+				path: "multi.c",
+				edits: [
+					{ oldText: "const a = 1;", newText: "const a = 2;" },
+					{ oldText: "const a = 2;", newText: "const a = 3;" },
+				],
+			}),
+		).rejects.toThrow(/not valid UTF-8/);
+		expect(Buffer.compare(readFileSync(join(d, "multi.c")), euckr)).toBe(0);
+	});
+
+	test("edit writes newText line breaks as CRLF only in an all-CRLF file that asks for none", async () => {
+		const d = mkDir("eol");
+		const [edit] = buildTools(["edit"], d);
+
+		const crlf = join(d, "crlf.txt");
+		writeFileSync(crlf, "one\r\ntwo\r\nthree\r\n");
+		await exec(edit, { path: "crlf.txt", oldText: "two", newText: "two\nand half" });
+		expect(readFileSync(crlf, "utf8")).toBe("one\r\ntwo\r\nand half\r\nthree\r\n");
+
+		// edits[] stages 1 and 2 convert the same way, and the match still reports the exact line.
+		const crlfBatch = join(d, "crlf-batch.txt");
+		writeFileSync(crlfBatch, "a\r\nb\r\nc\r\n");
+		const batch = await exec(edit, { path: "crlf-batch.txt", edits: [{ oldText: "b", newText: "B1\nB2" }] });
+		expect(readFileSync(crlfBatch, "utf8")).toBe("a\r\nB1\r\nB2\r\nc\r\n");
+		expect(batch.details.match).toBe("exact");
+
+		// An LF file keeps LF, a mixed file keeps what the model sent, and explicit `\r` stays literal.
+		const lf = join(d, "lf.txt");
+		writeFileSync(lf, "one\ntwo\nthree\n");
+		await exec(edit, { path: "lf.txt", oldText: "two", newText: "two\nand half" });
+		expect(readFileSync(lf, "utf8")).toBe("one\ntwo\nand half\nthree\n");
+
+		const mixed = join(d, "mixed.txt");
+		writeFileSync(mixed, "one\r\ntwo\nthree\r\n");
+		await exec(edit, { path: "mixed.txt", oldText: "two", newText: "two\nand half" });
+		expect(readFileSync(mixed, "utf8")).toBe("one\r\ntwo\nand half\nthree\r\n");
+
+		const explicit = join(d, "explicit.txt");
+		writeFileSync(explicit, "one\r\ntwo\r\nthree\r\n");
+		await exec(edit, { path: "explicit.txt", oldText: "two", newText: "two\r\nand half" });
+		expect(readFileSync(explicit, "utf8")).toBe("one\r\ntwo\r\nand half\r\nthree\r\n");
+
+		// Stage 3 (CRLF-normalized) output is unchanged: it already adapts to the file's EOL.
+		const stage3 = join(d, "stage3.txt");
+		writeFileSync(stage3, "a\r\nb\r\nc\r\n");
+		const r = await exec(edit, { path: "stage3.txt", oldText: "\nb\nc", newText: "\nB\nC" });
+		expect(r.details.match).toBe("crlf");
+		expect(readFileSync(stage3, "utf8")).toBe("a\r\nB\r\nC\r\n");
+	});
 });
 
 describe("grep, ls, glob, bash hardening", () => {

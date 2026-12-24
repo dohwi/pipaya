@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, readdirSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
@@ -212,6 +212,41 @@ describe("workspace viewer routes", () => {
 				payload: { path: "dangling-link.txt", content: "nope" },
 			});
 			expect(danglingPut.statusCode).toBe(400);
+		} finally {
+			await app.close();
+			db.close();
+		}
+	});
+
+	test("saves refuse a file on disk that is not valid UTF-8, and normal saves still work", async () => {
+		const dir = mkTempDir("pipaya-wv-encoding-");
+		const { app, db } = await setupServer(dir);
+		try {
+			// A hand-written EUC-KR file: GET decodes it lossily, so a save of what the viewer showed must not be written back.
+			const euckr = Buffer.concat([Buffer.from("hello "), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), Buffer.from("\n")]);
+			writeFileSync(join(dir, "legacy.txt"), euckr);
+			const read = await app.inject({ method: "GET", url: "/sessions/s1/workspace/file?path=legacy.txt" });
+			expect(read.statusCode).toBe(200);
+			expect(read.json().content).toContain("\uFFFD");
+			const save = (payload: object) =>
+				app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "legacy.txt", ...payload } });
+			// No `version` in the body: the refusal cannot depend on the optional compare-and-swap token.
+			for (const payload of [{ content: read.json().content }, { content: "mine\n", version: read.json().version }]) {
+				const res = await save(payload);
+				expect(res.statusCode).toBe(400);
+				expect(res.json().message).toMatch(/not valid UTF-8/);
+				expect(Buffer.compare(readFileSync(join(dir, "legacy.txt")), euckr)).toBe(0);
+			}
+
+			// A new file has nothing on disk to check, and a normal UTF-8 save keeps working.
+			const created = await save({ path: "created.txt", content: "new\n" });
+			expect(created.statusCode).toBe(200);
+			expect(readFileSync(join(dir, "created.txt"), "utf8")).toBe("new\n");
+			const normal = await app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "note.txt", content: "a\n" } });
+			expect(normal.statusCode).toBe(200);
+			const again = await app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "note.txt", content: "b\n", version: normal.json().version } });
+			expect(again.statusCode).toBe(200);
+			expect(readFileSync(join(dir, "note.txt"), "utf8")).toBe("b\n");
 		} finally {
 			await app.close();
 			db.close();

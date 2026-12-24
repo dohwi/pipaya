@@ -86,6 +86,18 @@ function realWithTail(p: string): string {
 /** What a save compares, to not overwrite a file that changed since it was read. */
 const versionOf = (buf: Uint8Array): string => createHash("sha256").update(buf).digest("hex");
 
+/**
+ * `readFile(path, "utf8")` replaces bytes that are not valid UTF-8 with U+FFFD, so saving back what the
+ * viewer showed would corrupt a file in another encoding. Refuse instead of writing it.
+ */
+function isUtf8Bytes(buf: Buffer): boolean {
+	try {
+		return Buffer.from(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf), "utf8").equals(buf);
+	} catch {
+		return false;
+	}
+}
+
 /** Write UTF-8 text without following a final symlink component (mitigates TOCTOU symlink swaps). */
 function writeFileNoFollow(absPath: string, content: string): void {
 	const flags =
@@ -611,6 +623,10 @@ export function registerWorkspaceViewerRoutes(
 			if (st && !st.isFile()) throw badRequest("not a regular file");
 			if (st && version && versionOf(readFileSync(lockedRealAbs)) !== version) {
 				throw conflict("the file changed on disk", { reason: "file_changed" });
+			}
+			// Saving the text the viewer showed would write U+FFFD over the file's own encoding (EUC-KR, Latin-1, ...).
+			if (st && !isUtf8Bytes(readFileSync(lockedRealAbs))) {
+				throw badRequest("the file on disk is not valid UTF-8, so saving it here would corrupt it; edit it in its own encoding instead");
 			}
 			writeFileNoFollow(lockedRealAbs, content);
 			const size = Buffer.byteLength(content, "utf-8");
