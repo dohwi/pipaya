@@ -351,14 +351,20 @@ function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry
 	return { entries: truncated ? entries.slice(0, MAX_DIR_ENTRIES) : entries, truncated };
 }
 
-function searchFiles(root: string, query: string): WorkspaceEntry[] {
+/** `truncated`: a match was left out, or the scan gave up before it had seen every folder. */
+function searchFiles(root: string, query: string): { entries: WorkspaceEntry[]; truncated: boolean } {
 	const needle = query.trim().toLowerCase();
-	if (!needle) return [];
+	if (!needle) return { entries: [], truncated: false };
 	const results: WorkspaceEntry[] = [];
 	const queue: string[] = [""];
 	let scanned = 0;
+	let truncated = false;
 
-	while (queue.length > 0 && results.length < MAX_SEARCH_RESULTS && scanned < MAX_SEARCH_SCAN) {
+	while (queue.length > 0 && !truncated) {
+		if (scanned >= MAX_SEARCH_SCAN) {
+			truncated = true;
+			break;
+		}
 		const relDir = queue.shift()!;
 		const absDir = relDir ? join(root, relDir) : root;
 		let dirents;
@@ -369,19 +375,26 @@ function searchFiles(root: string, query: string): WorkspaceEntry[] {
 		}
 		for (const d of dirents) {
 			scanned++;
-			if (scanned > MAX_SEARCH_SCAN) break;
+			if (scanned > MAX_SEARCH_SCAN) {
+				truncated = true;
+				break;
+			}
 			if (d.isDirectory() && SKIP_DIRS.has(d.name)) continue;
 			const relPath = relDir ? `${relDir}/${d.name}` : d.name;
 			const isDir = d.isDirectory();
 			if (relPath.toLowerCase().includes(needle)) {
+				// Only one match too many tells a cut list from one that just fits.
+				if (results.length >= MAX_SEARCH_RESULTS) {
+					truncated = true;
+					break;
+				}
 				results.push({ name: d.name, path: relPath, dir: isDir });
-				if (results.length >= MAX_SEARCH_RESULTS) break;
 			}
 			if (isDir) queue.push(relPath);
 		}
 	}
 	results.sort((a, b) => Number(a.dir) - Number(b.dir) || a.path.length - b.path.length || a.path.localeCompare(b.path));
-	return results;
+	return { entries: results, truncated };
 }
 
 async function resolveRepoTop(workDir: string): Promise<{ repoRoot: string; realRoot: string } | null> {
@@ -527,7 +540,7 @@ export function registerWorkspaceViewerRoutes(
 				: inspectGitHead(root).then((meta) => ({ ...meta, changes: [] as WorkspaceChange[] })),
 			Promise.resolve(
 				query
-					? { entries: searchFiles(root, query), truncated: false }
+					? searchFiles(root, query)
 					: listDirEntries(root, normalizedDir),
 			),
 		]);

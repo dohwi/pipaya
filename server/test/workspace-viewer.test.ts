@@ -93,6 +93,35 @@ describe("workspace viewer helpers", () => {
 });
 
 describe("workspace viewer routes", () => {
+	test("a search says when it left files out", async () => {
+		const dir = mkTempDir("pipaya-wv-cut-");
+		const touch = (...path: string[]) => writeFileSync(join(dir, ...path), "");
+		for (const d of ["many", "node_modules", "zz"]) mkdirSync(join(dir, d));
+		for (let i = 0; i < 200; i++) touch("many", `hit-${i}.txt`);
+		touch("node_modules", "hit-skipped.txt"); // a skipped folder is not a file left out
+		const { app, db } = await setupServer(dir);
+		const search = async (q: string) => (await app.inject({ url: `/sessions/s1/workspace/tree?q=${q}` })).json() as { entries: { path: string }[]; truncated: boolean };
+		try {
+			const fits = await search("hit-");
+			expect(fits.entries).toHaveLength(200);
+			expect(fits.truncated).toBe(false);
+			expect(await search("no-such-file")).toMatchObject({ entries: [], truncated: false });
+
+			touch("zz", "hit-200.txt");
+			const cut = await search("hit-");
+			expect(cut.entries).toHaveLength(200); // which one is left out depends on the order the folders are read in
+			expect(cut.truncated).toBe(true);
+			expect(await search("hit-200")).toMatchObject({ entries: [{ path: "zz/hit-200.txt" }], truncated: false });
+
+			// the scan gives up in a huge folder: nothing found so far does not mean nothing is there
+			for (let i = 0; i < 15_000; i++) touch("zz", `f${i}`);
+			expect(await search("no-such-file")).toMatchObject({ entries: [], truncated: true });
+		} finally {
+			await app.close();
+			db.close();
+		}
+	}, 20_000);
+
 	test("lists tree, subdirectories, search, git changes, file contents, and diffs", async () => {
 		const repo = await initRepo();
 		writeFileSync(join(repo, "src", "app.ts"), "export const x = 10;\nexport const y = 2;\nexport const z = 3;\n");
