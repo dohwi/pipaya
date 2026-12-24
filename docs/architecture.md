@@ -64,6 +64,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
+| Icons of MCP servers, skills and roles | `item-icons.ts` (the PNG files, for the app's `/tool-icons` and the agents' `server_settings` → `icons`), `icon-tile.ts` (draws a shape from `shared/icon-shapes.ts` as PNG) |
 | Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
 

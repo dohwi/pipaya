@@ -26,6 +26,29 @@ function removed(path: string): boolean {
 	}
 }
 
+/** The real place of a picture an agent points at; `inside` judges it after symlinks. */
+export async function pictureFile(file: string, inside: (real: string) => boolean): Promise<string> {
+	const real = await realpath(file).catch(() => null);
+	if (!real) throw badRequest("image file not found");
+	if (!inside(real)) throw badRequest("the image must be inside this session's working folder or its repository");
+	return real;
+}
+
+/** The bytes of a picture file (`real`: no symlink), checked to be a raster image of a sane size. */
+export async function readPicture(real: string): Promise<Buffer> {
+	const fh = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+	try {
+		const st = await fh.stat();
+		if (!st.isFile()) throw badRequest("image is not a file");
+		if (st.size > MAX_SOURCE_BYTES) throw badRequest(`image is larger than ${MAX_SOURCE_BYTES / 1024 / 1024} MB`);
+		const data = await fh.readFile();
+		checkPicture(data);
+		return data;
+	} finally {
+		await fh.close();
+	}
+}
+
 export interface Picture {
 	mime: string;
 	data: Buffer;
@@ -113,10 +136,12 @@ export class SidebarIcons {
 
 	/** Store the picture in `file` as a small icon. `inside` judges the real location, after symlinks. */
 	async addFile(file: string, inside: (real: string) => boolean): Promise<string> {
-		const real = await realpath(file).catch(() => null);
-		if (!real) throw badRequest("image file not found");
-		if (!inside(real)) throw badRequest("the image must be inside this session's working folder or its repository");
-		return this.images.add((await this.shrink(real)).data);
+		return this.images.add((await this.shrink(await pictureFile(file, inside))).data);
+	}
+
+	/** Store a drawn icon. */
+	addPng(png: Buffer): string {
+		return this.images.add(png);
 	}
 
 	/** The picture in `dir`'s own icon file; null without one, or when it is not a usable picture. */
@@ -137,18 +162,7 @@ export class SidebarIcons {
 	}
 
 	private async shrink(real: string): Promise<Picture> {
-		const fh = await open(real, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-		let data: Buffer;
-		try {
-			const st = await fh.stat();
-			if (!st.isFile()) throw badRequest("image is not a file");
-			if (st.size > MAX_SOURCE_BYTES) throw badRequest(`image is larger than ${MAX_SOURCE_BYTES / 1024 / 1024} MB`);
-			data = await fh.readFile();
-		} finally {
-			await fh.close();
-		}
-		checkPicture(data);
-		const small = await resizeImage(data, { maxWidth: ICON_PX, maxHeight: ICON_PX, maxBytes: 256 * 1024 });
+		const small = await resizeImage(await readPicture(real), { maxWidth: ICON_PX, maxHeight: ICON_PX, maxBytes: 256 * 1024 });
 		if (!small) throw badRequest("the image cannot be read");
 		return { mime: small.mimeType, data: Buffer.from(small.data, "base64") };
 	}

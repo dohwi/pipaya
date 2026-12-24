@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -19,8 +19,8 @@ const icons = async () => (await api("GET", "/sidebar/icons")).json.icons;
 const events = () => app.bus.history({ after: 0, limit: 500 }).filter((e) => e.type === "sidebar_icons_updated").length;
 const start = async () => { app = await buildApp(cfg, { strictResponses: true, extensionDirs: [], home: join(dir, "home") }); };
 let sid = "";
-const tool = async (args: unknown) => {
-	await api("POST", `/sessions/${sid}/messages`, { text: `!sidebar ${JSON.stringify(args)}` });
+const tool = async (args: unknown, name = "sidebar") => {
+	await api("POST", `/sessions/${sid}/messages`, { text: `!${name} ${JSON.stringify(args)}` });
 	for (let i = 0; i < 400 && (await api("GET", `/sessions/${sid}/status`)).json.running; i++) await Bun.sleep(25);
 	const last = (await api("GET", `/sessions/${sid}/messages`)).json.messages.filter((m: any) => m.message.role === "toolResult").at(-1).message;
 	return { text: last.content.map((c: any) => c.text ?? "").join(""), error: !!last.isError };
@@ -124,6 +124,32 @@ test("the sidebar tool sets, changes, shows and resets the same icons", async ()
 	expect(await icons()).toEqual({});
 	for (const bad of [{ dir: lone }, { text: "a" }, { dir: lone, project: "One", text: "a" }, { dir: lone, text: "ab" }, { project: lone, text: "a" }]) expect((await tool({ action: "set_icon", ...bad })).error).toBe(true);
 	expect(await icons()).toEqual({});
+});
+
+test("the sidebar tool sets a built-in shape as a picture", async () => {
+	expect(await tool({ action: "set_icon", dir: lone, shape: "rocket", color: "green" })).toMatchObject({ error: false });
+	const green = (await icons())[lone].image;
+	expect(green).toMatch(/^img:/);
+	await tool({ action: "set_icon", dir: lone, shape: "rocket" });
+	expect((await icons())[lone].image).not.toBe(green);
+	const before = await icons();
+	for (const bad of [{ shape: "nope" }, { shape: "star", color: "nope" }, { shape: "star", text: "a" }, { shape: "star", image: "../logo.png" }]) expect((await tool({ action: "set_icon", dir: lone, ...bad })).error).toBe(true);
+	expect((await tool({ action: "set_icon", dir: lone, shape: "nope" })).text).toContain("database");
+	expect(await icons()).toEqual(before);
+});
+
+test("server_settings in a real session takes item pictures from that session's repository only", async () => {
+	await api("PUT", "/mcp", { servers: [{ name: "search", enabled: false, transport: "http", url: "https://example.org" }] });
+	writeFileSync(join(repo, "mcp.png"), PNG);
+	writeFileSync(join(lone, "other.png"), PNG);
+	const set = (values: object) => tool({ action: "set", section: "icons", values: { kind: "mcp", id: "search", ...values } }, "server_settings");
+	const file = join(dir, "icons", "mcp", "search.png");
+	expect((await set({ image: join(lone, "other.png") })).error).toBe(true);
+	expect(existsSync(file)).toBe(false);
+	expect(await set({ image: "../mcp.png" })).toMatchObject({ error: false });
+	expect(existsSync(file)).toBe(true);
+	expect(await set({ auto: true })).toMatchObject({ error: false });
+	expect(existsSync(file)).toBe(false);
 });
 
 test("the tool only takes pictures from its own folder or repository, and no SVG", async () => {

@@ -9,6 +9,8 @@ export interface ResizeLimits {
 	/** Largest base64 payload, in bytes. */
 	maxBytes: number;
 	jpegQuality: number;
+	/** Never answer with JPEG (an icon file must be a PNG). */
+	pngOnly?: boolean;
 }
 
 /** 4.5 MB of base64: headroom below the 5 MB most providers enforce. */
@@ -189,7 +191,7 @@ export async function resizeToFit(input: Uint8Array, limits: Partial<ResizeLimit
 			const resized: PhotonImage = w === originalWidth && h === originalHeight ? img : photon.resize(img, w, h, photon.SamplingFilter.Lanczos3);
 			try {
 				const candidates: { bytes: Uint8Array; mimeType: string }[] = [{ bytes: resized.get_bytes(), mimeType: "image/png" }];
-				for (const q of qualities) candidates.push({ bytes: resized.get_bytes_jpeg(q), mimeType: "image/jpeg" });
+				if (!opts.pngOnly) for (const q of qualities) candidates.push({ bytes: resized.get_bytes_jpeg(q), mimeType: "image/jpeg" });
 				const fit = candidates.filter((c) => base64Size(c.bytes.byteLength) < opts.maxBytes).sort((a, b) => a.bytes.byteLength - b.bytes.byteLength)[0];
 				if (fit) return { data: Buffer.from(fit.bytes).toString("base64"), mimeType: fit.mimeType, width: w, height: h, originalWidth, originalHeight };
 			} finally {

@@ -84,6 +84,7 @@ import { GuardSettings } from "./guard.ts";
 import { registerGuardRoutes } from "./routes/guard-routes.ts";
 import { registerTemplateRoutes } from "./routes/templates-routes.ts";
 import { SkillService } from "./skills.ts";
+import { ItemIcons } from "./item-icons.ts";
 import { registerToolIconRoutes } from "./routes/tool-icons-routes.ts";
 import { registerSkillRoutes } from "./routes/skills-routes.ts";
 import { AgentsWatcher } from "./agents-watch.ts";
@@ -728,7 +729,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(enabled) => sessions.syncFollowUpSuggestions(enabled),
 	);
 	registerFallbackModelRoutes(server, fallbackModel, bus);
-	sessions.serverSettings = settingsOps({ configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus, guard, retention, scheduler, voice, failover: acpFailover, clientSettings, skills, home: opts.home });
+	const itemIconSources = { dataDir: cfg.dataDir, home: opts.home, confineTo: cfg.restrictWorkspace ? cfg.workspaceRoot : undefined, config: configuration, skills, mcp };
+	const itemIcons = new ItemIcons(itemIconSources, bus);
+	sessions.serverSettings = settingsOps({ itemIcons, configuration, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus, guard, retention, scheduler, voice, failover: acpFailover, clientSettings, skills, home: opts.home });
 	// Preferences each device keeps (theme, shortcuts, language, ...): an agent queues a change, the device applies it.
 	const devicePrefs = new DevicePrefsStore(Date.now, (id) => notifications.liveness(id));
 	registerDevicePrefsRoutes(server, devicePrefs, bus, (raw) => deviceOf.get(raw) ?? null,
@@ -851,10 +854,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		});
 	});
 	registerSkillRoutes(server, skills, bus);
-	registerToolIconRoutes(server, {
-		dataDir: cfg.dataDir, home: opts.home, confineTo: cfg.restrictWorkspace ? cfg.workspaceRoot : undefined,
-		config: configuration, skills, mcp, extensions,
-	}, bus);
+	registerToolIconRoutes(server, { ...itemIconSources, extensions }, itemIcons);
 	registerTemplateRoutes(server, () => configuration.defaultWorkdir(), bus, opts.home);
 	registerGuardRoutes(server, guard, bus);
 	registerMcpRoutes(server, mcp);

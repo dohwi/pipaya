@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import Type from "typebox";
+import Type, { type Static } from "typebox";
 import { AcpFailoverBody, type AcpFailover } from "./acp/failover.ts";
 import { AcpCompactionBody, acpAgentList, type AcpProfiles } from "./acp/profiles.ts";
 import { ESCALATE_MINUTES, type ClientSettings } from "./client-settings.ts";
@@ -10,11 +10,18 @@ import type { EventBus } from "./events.ts";
 import { FallbackModelSchema, type FallbackModelSettings } from "./fallback-model.ts";
 import { GuardUpdateSchema, type GuardSettings } from "./guard.ts";
 import { ImageModelSchema, type ImageModelSettings } from "./image-generation.ts";
+import { shapeTile } from "./icon-tile.ts";
+import { resizeImage } from "./image-resize.ts";
+import { ITEM_KINDS, MAX_ICON, type ItemIcons } from "./item-icons.ts";
 import { ROLE_NAME, RoleSelection, type ModelRoles } from "./model-roles.ts";
 import { RetentionSettingsSchema, type Retention } from "./retention.ts";
 import { ScheduleSettingsBody, type Scheduler } from "./scheduler.ts";
-import type { SettingsOps } from "./server-settings-tool.ts";
+import type { SettingsCaller, SettingsOps } from "./server-settings-tool.ts";
+import { ICON_SHAPE_NAMES, shapeOf } from "./shared/icon-shapes.ts";
 import { settingsHref, type SettingsLinkTarget } from "./shared/settings-links.ts";
+import { colorOf, ICON_COLOR_NAMES } from "./shared/sidebar-icons.ts";
+import { pictureFile, readPicture } from "./sidebar-icons.ts";
+import { normDir } from "./sidebar-tool.ts";
 import type { SkillService } from "./skills.ts";
 import { listSubagents, subagentKey } from "./subagents.ts";
 import { SystemModelBody, type SystemModelInput, type SystemModelSettings } from "./system-model.ts";
@@ -41,6 +48,24 @@ const Voice = Type.Partial(Type.Object({
 	...Type.Pick(VoiceSettingsSchema, ["enabled", "model", "language", "mode"]).properties,
 	realtime: Type.Partial(Type.Omit(RealtimeSettingsSchema, ["url"]), strict),
 }), strict);
+const ItemIcon = Type.Object({
+	kind: Type.Union(ITEM_KINDS.map((k) => Type.Literal(k))), id: Type.String({ minLength: 1, maxLength: 128 }),
+	shape: Type.Optional(Type.String()), color: Type.Optional(Type.String()), image: Type.Optional(Type.String({ minLength: 1, maxLength: 4096 })), auto: Type.Optional(Type.Literal(true)),
+}, strict);
+
+/** The PNG for one choice; null for the automatic icon. */
+async function chosenIcon({ id, shape, color, image, auto }: Static<typeof ItemIcon>, caller?: SettingsCaller): Promise<Buffer | null> {
+	if ([shape, image, auto].filter((v) => v !== undefined).length !== 1 || (color !== undefined && shape === undefined)) throw badRequest("give one of shape (with an optional color), image or auto: true");
+	if (auto) return null;
+	if (image !== undefined) {
+		if (!caller) throw badRequest("an image needs a session folder");
+		const bytes = await readPicture(await pictureFile(normDir(caller.cwd, image), caller.pictureAllowed));
+		const small = await resizeImage(bytes, { maxWidth: 128, maxHeight: 128, maxBytes: Math.floor(MAX_ICON / 3) * 4, pngOnly: true });
+		if (!small) throw badRequest("the image cannot be read");
+		return Buffer.from(small.data, "base64");
+	}
+	return shapeTile(shapeOf(shape!), id.slice(id.indexOf("/") + 1), colorOf(color));
+}
 const byHand = (what: string, target: SettingsLinkTarget) => badRequest(`${what} is left to the user: give them [Settings](${settingsHref(target)})`);
 
 export function cliPicker(profiles: AcpProfiles, values?: Record<string, unknown>) {
@@ -63,12 +88,12 @@ export function cliPicker(profiles: AcpProfiles, values?: Record<string, unknown
 	});
 }
 
-export function settingsOps({ configuration: config, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus, guard, retention, scheduler, voice, failover, clientSettings, skills, home = homedir() }: {
-	configuration: Configuration; acpProfiles: AcpProfiles; systemModel: SystemModelSettings; applySystem: (input: Partial<SystemModelInput>) => void;
+export function settingsOps({ itemIcons, configuration: config, acpProfiles, systemModel, applySystem, fallbackModel, imageModel, modelRoles, compactionSettings, bus, guard, retention, scheduler, voice, failover, clientSettings, skills, home = homedir() }: {
+	itemIcons: ItemIcons; configuration: Configuration; acpProfiles: AcpProfiles; systemModel: SystemModelSettings; applySystem: (input: Partial<SystemModelInput>) => void;
 	fallbackModel: FallbackModelSettings; imageModel: ImageModelSettings; modelRoles: ModelRoles; compactionSettings: CompactionSettings; bus: EventBus;
 	guard: GuardSettings; retention: Retention; scheduler: Scheduler; voice: VoiceSettings; failover: AcpFailover; clientSettings: ClientSettings; skills: SkillService; home?: string;
 }): SettingsOps {
-	return async (section, values) => {
+	return async (section, values, caller) => {
 		const changed = (scope: string, data = {}) => bus.publish(null, "configuration_updated", { scope, ...data });
 		switch (section) {
 			case "cli": return { set: "{profile, value, hidden}", accounts: cliPicker(acpProfiles, values) };
@@ -180,6 +205,17 @@ export function settingsOps({ configuration: config, acpProfiles, systemModel, a
 					scheduler.setHistoryDays(historyDays);
 				}
 				return { historyDays: scheduler.historyDays(), set: "{historyDays} (0 = keep forever)" };
+			}
+			case "icons": {
+				if (values) {
+					const choice = parse(ItemIcon, values);
+					itemIcons.path(choice.kind, choice.id, caller?.cwd); // an unknown item fails before any picture work
+					itemIcons.write(choice.kind, choice.id, caller?.cwd, await chosenIcon(choice, caller));
+				}
+				return {
+					items: itemIcons.list(caller?.cwd), shapes: ICON_SHAPE_NAMES, colors: ICON_COLOR_NAMES,
+					set: "{kind, id, and one of: shape (color? optional) | image: PNG/JPEG/WebP file in this session's folder or repository | auto: true (deletes the icon file)}; kind and id exactly as in items",
+				};
 			}
 			case "voice": {
 				if (values) {
