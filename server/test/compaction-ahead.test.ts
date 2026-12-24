@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -18,6 +18,12 @@ let upstream: EchoUpstream;
 const WINDOW = 272_000;
 const BIG = { ...ECHO_MODEL, id: "echo-big", name: "Echo big", contextWindow: WINDOW, maxTokens: 4096 };
 const LIGHT = { ...BIG, id: "echo-light", name: "Echo light" };
+/** Like LIGHT, but its chats are never compacted automatically. */
+const MANUAL = { ...BIG, id: "echo-manual", name: "Echo manual", compaction: { auto: false } };
+/** A real extension: what a test puts in `globalThis.onCompactionStarted` runs inside its event handler. */
+const EXTENSION = `export default (pi) => {
+	pi.subscribe((e) => { globalThis.onCompactionStarted?.(pi, e.sessionId); }, { types: ["compaction_started"] });
+};`;
 /** Test hooks of the fake provider: what a summary request waits for and answers with. */
 let gate: Promise<void> | undefined;
 let answer: ((body: any) => Response | undefined) | undefined;
@@ -53,8 +59,10 @@ beforeAll(async () => {
 	mkdirSync(ws, { recursive: true });
 	upstream = startEchoUpstream(reply);
 	const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: ":memory:", token: "test-token", workspaceRoot: ws, logLevel: "silent" };
-	app = await buildApp(cfg, { strictResponses: true });
-	await put("/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [BIG, LIGHT] });
+	mkdirSync(join(dir, "exts"));
+	writeFileSync(join(dir, "exts", "switcher.js"), EXTENSION);
+	app = await buildApp(cfg, { strictResponses: true, extensionDirs: [join(dir, "exts")], home: dir });
+	await put("/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [BIG, LIGHT, MANUAL] });
 	await put("/configuration/defaults", { provider: "echo", model: BIG.id });
 });
 afterAll(async () => {
@@ -586,6 +594,82 @@ describe("a summary prepared ahead", () => {
 		expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
 		expect(events(id, "compaction_failed")[0]!.data).toMatchObject({ aborted: true });
 	});
+
+	describe("an extension that acts on compaction_started", () => {
+		const on = (act: (pi: any, id: string) => void) => {
+			let calls = 0;
+			(globalThis as any).onCompactionStarted = (pi: any, id: string) => { calls++; act(pi, id); };
+			return () => calls;
+		};
+		const to = (model: string) => on((pi, id) => { pi.sessions.update(id, { provider: "echo", model }); });
+		afterEach(() => { delete (globalThis as any).onCompactionStarted; });
+
+		/** Over the threshold with the next prompt, with its summary in this state when compaction_started goes out. */
+		const states: Record<string, () => Promise<string>> = {
+			finished: () => nearThreshold(),
+			"still being written": () => { release = hold(); return nearThreshold(); },
+			"not prepared": async () => { await settings({ prepareAhead: false }); return nearThreshold(); },
+		};
+		for (const [state, start] of Object.entries(states)) {
+			const run = async () => {
+				const id = await start();
+				if (state !== "not prepared") expect(job(id).summary).toBe(state === "finished" ? "SUMMARY" : undefined);
+				const before = upstream.requests.length;
+				await app.sessions.send(id, { text: chars(40_000, "q") });
+				await until(() => types(id).length > 0);
+				release();
+				await app.sessions.idle();
+				return { id, sent: upstream.requests.slice(before).map((r) => [isSummary(r.body), r.body.model]) };
+			};
+
+			test(`${state}: a switch to a model without automatic compaction compacts nothing, and the prompt goes out`, async () => {
+				const calls = to(MANUAL.id);
+				const { id, sent } = await run();
+				expect(calls()).toBe(1);
+				expect(store().latestCompaction(id)).toBeUndefined();
+				expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
+				expect(events(id, "compaction_failed")[0]!.data).toEqual({ aborted: true });
+				expect(sent).toEqual([[false, MANUAL.id]]);
+				expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "ok" });
+			});
+
+			test(`${state}: a switch to a model that is compacted too has that model write the summary`, async () => {
+				to(LIGHT.id);
+				const { id, sent } = await run();
+				expect(types(id)).toEqual(["compaction_started", "compaction_finished"]);
+				expect(sent).toEqual([[true, LIGHT.id], [false, LIGHT.id]]);
+			});
+
+			test(`${state}: a stop compacts nothing and sends nothing`, async () => {
+				on((pi, id) => { pi.sessions.abort(id); });
+				const { id, sent } = await run();
+				expect(store().latestCompaction(id)).toBeUndefined();
+				expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
+				expect(events(id, "compaction_failed")[0]!.data).toEqual({ aborted: true });
+				expect(sent).toEqual([]);
+			});
+		}
+	});
+
+	test("a model look-up that changes the session during the last check: the summary is not used", async () => {
+		const { models } = inner().registry;
+		// An extension's provider lists its models itself, so each look-up can run its code. Try every one of the check.
+		for (let nth = 1, changed = true; changed; nth++) {
+			const id = await nearThreshold();
+			const getModel = models.getModel;
+			let calls = 0;
+			changed = false;
+			models.getModel = (provider: string, model: string) => {
+				if (++calls === nth) { changed = true; app.sessions.update(id, { provider: "echo", model: LIGHT.id }); }
+				return getModel(provider, model);
+			};
+			try {
+				const taken = inner().ahead.take(id, { tokens: 200_000, incoming: 0 });
+				if (changed) expect([nth, taken]).toEqual([nth, undefined]);
+				else expect([taken.summary, nth > 1]).toEqual(["SUMMARY", true]);
+			} finally { delete models.getModel; }
+		}
+	}, 20_000);
 
 	/** An extension with a `session_before_compact` handler, from now on. */
 	function listen(answer: (messages: unknown[]) => { summary?: string; cancel?: boolean } | undefined) {

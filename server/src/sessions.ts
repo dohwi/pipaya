@@ -1465,6 +1465,21 @@ export class SessionManager {
 				started = true;
 			};
 			let cancelled = false;
+			const choose = () => {
+				const target = compaction.resolveModel(record);
+				const window = this.registry.models.getModel(record.provider, record.model)?.contextWindow;
+				return { cfg: compaction.forModel(record), window, target, model: this.registry.models.getModel(target.provider, target.model) };
+			};
+			const checkWriter = async ({ target, model }: ReturnType<typeof choose>) => {
+				if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
+				if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+			};
+			/** After a wait or an event handler that may have changed the model or the settings. */
+			const checkDue = () => {
+				const usage = this.effectiveContextUsage(id), cfg = compaction.forModel(record);
+				const due = cfg.auto && (fresh || (usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, cfg.thresholdPercent)));
+				if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
+			};
 			try {
 				const request = () => ({ tokens: this.effectiveContextUsage(id)?.tokens ?? 0, incoming });
 				if (fresh || instructions?.trim()) this.ahead?.cancel(id);
@@ -1476,31 +1491,28 @@ export class SessionManager {
 					// Everything below goes by what is true now.
 					record = this.get(id);
 				}
-				// From here to addCompaction() nothing is awaited when a prepared summary is used.
-				const prepared = this.ahead?.take(id, request());
-				const compactionCfg = compaction.forModel(record);
+				let choice = choose();
+				const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
+				// From this check to addCompaction() a prepared summary meets no await, event or model look-up: those can run
+				// extension code that changes the session. Without a `wait` nothing was announced, so none is used then.
+				const taken = this.ahead?.take(id, request());
+				const prepared = wait && taken;
 				if (wait && !prepared) {
-					const usage = this.effectiveContextUsage(id);
-					const due = compactionCfg.auto && usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, compactionCfg.thresholdPercent);
-					if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
+					record = this.get(id);
+					checkDue();
+					choice = choose();
 				}
 				const revBefore = this.store.historyRevision(id);
 				const stored = this.store.projection(id);
-				const sessionModel = this.registry.models.getModel(record.provider, record.model);
-				const keepRecentBudget = keepRecentFor(compactionCfg, sessionModel?.contextWindow);
 				const cutAt = prepared
 					? stored.messages.filter((m) => m.seq <= prepared.uptoSeq).length
-					: pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
+					: pickCut(stored.messages.map((m) => m.message), keepRecentFor(choice.cfg, choice.window), reason === "threshold" && live.running, reason === "manual");
 				if (cutAt === null) throw conflict("not enough history to compact yet");
 				const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
 				const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
 
-				const target = compaction.resolveModel(record);
-				const model = this.registry.models.getModel(target.provider, target.model);
-				if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
-				if (!prepared && !(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+				if (!prepared) await checkWriter(choice);
 
-				const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
 				let custom = prepared?.summary;
 				if (!prepared && this.ext?.has("session_before_compact")) {
 					await this.ext.emit("session_before_compact", {
@@ -1513,7 +1525,20 @@ export class SessionManager {
 				}
 				if (controller.signal.aborted) throw conflict("compaction cancelled");
 
-				start();
+				if (!started) {
+					const config = this.ahead?.config(this.get(id));
+					start();
+					if (this.ahead?.config(this.get(id)) !== config) {
+						// A handler of the event changed the model or the settings. What is summarized stays as the hook saw it.
+						record = this.get(id);
+						checkDue();
+						choice = choose();
+						await checkWriter(choice);
+						if (controller.signal.aborted) throw conflict("compaction cancelled");
+					}
+				}
+				const { cfg: compactionCfg, target } = choice;
+				const model = choice.model!; // checked above, or by take()
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
 				const summaryOptions = beforeDispatch(

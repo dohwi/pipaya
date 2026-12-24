@@ -197,10 +197,13 @@ export class CompactionAhead {
 		void work.finally(() => this.pending.delete(work));
 	}
 
-	/** Waits for a summary that is still being written, or undefined when there is none worth waiting for. An abort cancels it. */
+	/**
+	 * Resolves once the summary is written (at once when it is), or undefined when there is none that fits. An abort
+	 * cancels it. Only `take()` afterwards tells whether it can still be used.
+	 */
 	wait(id: string, request: TakeInput, signal: AbortSignal): Promise<void> | undefined {
 		const job = this.jobs.get(id);
-		if (!job || job.done || !this.fits(id, job, request, "")) return;
+		if (!job || (job.done && job.summary === undefined) || !this.fits(id, job, request, job.summary ?? "")) return;
 		job.awaited = true;
 		const cancel = () => { if (this.jobs.get(id) === job) this.cancel(id); };
 		signal.addEventListener("abort", cancel, { once: true });
@@ -215,7 +218,8 @@ export class CompactionAhead {
 		const job = this.jobs.get(id);
 		if (!job) return;
 		const { summary } = job;
-		const usable = summary !== undefined && this.fits(id, job, request, summary);
+		// Looking up a model can run an extension's code: whatever made it outdated meanwhile has dropped the job.
+		const usable = summary !== undefined && this.fits(id, job, request, summary) && this.jobs.get(id) === job;
 		if (!job.failed) this.cancel(id);
 		return usable ? { uptoSeq: job.uptoSeq, summary, usageRows: job.usageRows } : undefined;
 	}
@@ -272,7 +276,8 @@ export class CompactionAhead {
 	}
 
 	/** The session model, summary model and settings a summary depends on. */
-	private config(record: SessionRecord): string {
+	/** The session model, summary model and settings that a summary depends on. */
+	config(record: SessionRecord): string {
 		return JSON.stringify([record.provider, record.model, this.deps.settings.resolveModel(record), this.deps.settings.forModel(record)]);
 	}
 
