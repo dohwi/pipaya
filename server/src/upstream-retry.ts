@@ -242,7 +242,7 @@ const BODY_REFUSAL = /\b(?:code|(?:http_?)?status(?:_?code)?)["'\\]{0,4}\s?[:=]\
 /** An outage is recognised by the start of the error text only: the rest may be a whole page or an echoed request. */
 const OUTAGE_TEXT_MAX = 4096;
 const HOST_MAX = 253;
-const ADDRESS = String.raw`(?:\[[^\]\s]{1,60}\]|[a-z0-9.:%-]{1,${HOST_MAX + 1}})`;
+const ADDRESS = String.raw`(?:\[[^\]\s]{1,60}\](?::\d{1,5})?|[a-z0-9.:%-]{1,${HOST_MAX + 1}})`;
 const HOST = `(${ADDRESS})`;
 /** Where an error says the failed connection was going. UDP is left out: that is the DNS server, not the target. */
 const TARGETS = [
@@ -257,7 +257,7 @@ const TARGETS = [
 
 /** `host`, `host:port`, `[v6]:port` or Node's bare `v6:port` without the port and any trailing punctuation. */
 function withoutPort(target: string): string {
-	if (target.startsWith("[")) return target.slice(1, -1);
+	if (target.startsWith("[")) return target.slice(1, target.indexOf("]"));
 	const host = target.replace(/[:.]$/, "");
 	const bare = host.replace(/:\d+$/, "");
 	return bare.includes(":") && !isIP(bare) ? host : bare;

@@ -337,11 +337,14 @@ test("the addresses undici says it attempted decide: one private address and the
 		attempted("104.18.6.192:443, ::1:443"),
 		attempted("104.18.6.192:443, ::ffff:10.0.0.5:443"),
 		attempted("104.18.6.192:443, [fd00::1]:443"),
+		attempted("[2606:4700::1]:443, 192.168.0.2:443"), // a bracketed address with a port does not end the list
+		attempted("[2606:4700::1]:443, [fd00::1]:443"),
+		attempted("104.18.6.192:443, [2606:4700::1]:443, 10.0.0.5:443"),
 		attempted("10.0.0.5:443", ""),
 		attempted("ollama:11434", ""),
 		"fetch failed: Connect Timeout Error (attempted addresses: 104.18.6.192:443, 10.0.0.5:443)",
 	]) expect([text, await waits(text)]).toEqual([text, false]);
-	for (const text of [attempted("104.18.6.192:443, 2606:4700::1:443"), attempted("104.18.6.192:443", ""), attempted("api.example.com:443", "")]) expect([text, await waits(text)]).toEqual([text, true]);
+	for (const text of [attempted("104.18.6.192:443, 2606:4700::1:443"), attempted("[2606:4700::1]:443, 104.18.6.192:443"), attempted("104.18.6.192:443", ""), attempted("api.example.com:443", "")]) expect([text, await waits(text)]).toEqual([text, true]);
 	// the undici wording names the host itself in the singular form: that name is looked up, not the connection's
 	expect(await waits(attempted("llm.example.com:443", ""), PUBLIC, { privateHosts: ["llm.example.com"] })).toBe(false);
 });
