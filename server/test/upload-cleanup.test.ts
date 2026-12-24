@@ -1,0 +1,278 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { type App, buildApp } from "../src/app.ts";
+import { openDb } from "../src/db.ts";
+import { HINT_OPEN } from "../src/peers.ts";
+import { SessionStore } from "../src/store.ts";
+import { UploadCleanup } from "../src/upload-cleanup.ts";
+import { filesNote, inlineImagesHint, notedUploads, saveInlineImages, saveUploads, UPLOAD_DIR } from "../src/uploads.ts";
+import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
+
+const cleanups: (() => void)[] = [];
+afterEach(() => { for (const fn of cleanups.splice(0).reverse()) fn(); });
+const b64 = (text: string) => Buffer.from(text).toString("base64");
+
+function setup() {
+	const root = mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-"));
+	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+	const ws = join(root, "ws");
+	mkdirSync(ws);
+	const db = openDb(":memory:");
+	cleanups.push(() => db.close());
+	const store = new SessionStore(db);
+	const unsent: string[] = [];
+	const uploads = new UploadCleanup(db, () => unsent);
+	const chat = (id: string, cwd = ws, activeDir: string | null = null) => {
+		const now = Date.now();
+		store.create({
+			id, title: id, name: id.toUpperCase(), purpose: "", cwd, provider: "mock", model: "mock-1", thinkingLevel: "off", serviceTier: null,
+			systemPrompt: "", tools: [], parentId: null, closed: false, activeDir, createdAt: now, updatedAt: now,
+		} as Parameters<SessionStore["create"]>[0]);
+	};
+	const say = (id: string, content: unknown, role = "user") => store.appendMessage(id, store.nextSeq(id), { role, content, timestamp: Date.now() } as never);
+	/** A message with one attached file, as `send` stores it. Returns where the file is. */
+	const attach = async (id: string, name = "notes.txt", dir = ws) => {
+		const saved = await saveUploads(dir, [{ name, data: b64(`bytes of ${name}`) }]);
+		say(id, [{ type: "text", text: "look at #file1" }, { type: "text", text: filesNote(saved) }]);
+		return join(dir, saved[0]!.path);
+	};
+	const remove = (id: string) => { uploads.release(store.get(id)!); store.delete(id); };
+	return { root, ws, db, store, uploads, unsent, chat, say, attach, remove };
+}
+
+describe("notedUploads", () => {
+	test("reads back what the two notes name, and nothing a person typed", () => {
+		const file = { path: ".pipaya/uploads/abc123-a.pdf", name: "a.pdf", size: 7, mimeType: "application/pdf" };
+		const image = { path: ".pipaya/uploads/def456-image-1.png", absPath: "/w (1)/.pipaya/uploads/def456-image-1.png", size: 9, mimeType: "image/png" };
+		const typed = { type: "text", text: filesNote([{ ...file, path: ".pipaya/uploads/bad000-x" }]) };
+		expect(notedUploads([typed, { type: "text", text: filesNote([file]) }, { type: "text", text: inlineImagesHint([{ ...image, n: 1 }, image]) }])).toEqual([
+			{ path: file.path, size: 7 }, { path: image.absPath, size: 9 }, { path: image.absPath, size: 9 },
+		]);
+		for (const none of ["plain", undefined, [], [typed], [typed, null, { type: "image" }, { type: "text", text: "<pipaya-files>{broken" }, { type: "text", text: `${HINT_OPEN}something else</pipaya-hint>` }]]) expect(notedUploads(none)).toEqual([]);
+	});
+});
+
+describe("attachments of a deleted chat", () => {
+	test("go with it: files and pictures, and only its own", async () => {
+		const { ws, uploads, chat, say, attach, remove } = setup();
+		chat("a"); chat("b");
+		const file = await attach("a");
+		const [picture] = await saveInlineImages(ws, [{ data: b64("png"), mimeType: "image/png" }]);
+		say("a", [{ type: "text", text: "and #image1" }, { type: "text", text: inlineImagesHint([picture!]) }]);
+		const other = await attach("b");
+		const orphan = join(ws, UPLOAD_DIR, "0a1b2c-left-by-an-older-chat.txt");
+		const own = join(ws, UPLOAD_DIR, "my-own.txt");
+		writeFileSync(orphan, "x"); writeFileSync(own, "x");
+		const logged: string[] = [];
+		uploads.log = (m) => void logged.push(m);
+
+		remove("a");
+		expect(existsSync(file)).toBe(true); // in the background: deleting the chat does not wait for it
+		await uploads.idle();
+		expect(existsSync(file)).toBe(false);
+		expect(existsSync(picture!.absPath)).toBe(false);
+		expect([other, orphan, own].map((p) => existsSync(p))).toEqual([true, true, true]);
+		expect(logged).toEqual(["removed 2 attached file(s) of deleted chats"]);
+	});
+
+	test("are found in the worktree the chat had moved to", async () => {
+		const { root, ws, uploads, chat, attach, remove } = setup();
+		const tree = join(root, "tree");
+		mkdirSync(tree);
+		chat("a", ws, tree);
+		const [before, after] = [await attach("a", "before.txt", ws), await attach("a", "after.txt", tree)];
+		remove("a");
+		await uploads.idle();
+		expect([existsSync(before), existsSync(after)]).toEqual([false, false]);
+	});
+
+	test("stay while another chat mentions them, whoever wrote it, and go with the last one", async () => {
+		const { store, uploads, chat, say, attach, remove } = setup();
+		for (const role of ["user", "assistant", "toolResult"]) {
+			chat("a"); chat("b");
+			const file = await attach("a");
+			say("b", [{ type: "text", text: `see C:\\work\\.pipaya\\uploads\\${basename(file)}` }], role);
+			remove("a");
+			await uploads.idle();
+			expect(existsSync(file)).toBe(true);
+			remove("b");
+		}
+		chat("a"); chat("fork");
+		const file = await attach("a");
+		store.copyMessages("a", "fork");
+		remove("a");
+		await uploads.idle();
+		expect(existsSync(file)).toBe(true);
+		remove("fork");
+		await uploads.idle();
+		expect(existsSync(file)).toBe(false);
+	});
+
+	test("stay while something that is not in a transcript yet mentions them", async () => {
+		const { db, uploads, unsent, chat, attach, remove } = setup();
+		chat("keeper");
+		const at = Date.now();
+		const holders: Record<string, (text: string) => void> = {
+			"a queued message": (text) => void unsent.push(text),
+			"a waiting note": (text) => void db.query("INSERT INTO settings (key, data) VALUES ('note', ?)").run(JSON.stringify(text)),
+			"a scheduled prompt": (text) => void db.query("INSERT INTO scheduled_tasks (id, session_id, prompt, kind, created_at, updated_at) VALUES ('t', 'keeper', ?, 'once', ?, ?)").run(text, at, at),
+			"a prompt cut off by a restart": (text) => void db.query("INSERT INTO active_runs (session_id, origin, started_at, pending_prompt) VALUES ('keeper', 'user', ?, ?)").run(at, text),
+		};
+		for (const [what, hold] of Object.entries(holders)) {
+			chat("a");
+			const file = await attach("a");
+			hold(`later: .pipaya/uploads/${basename(file)}`);
+			remove("a");
+			await uploads.idle();
+			expect([what, existsSync(file)]).toEqual([what, true]);
+		}
+	});
+
+	test("stay when a message that mentions them arrives while the transcripts are being read", async () => {
+		const { store, uploads, chat, say, attach, remove } = setup();
+		chat("a"); chat("b"); chat("last");
+		const file = await attach("a");
+		for (let i = 0; i < 450; i++) say("b", `line ${i}`);
+		say("last", "the newest row");
+		remove("a");
+		await Bun.sleep(0); await Bun.sleep(0);
+		// The newest row goes and the new message takes its place in the table, behind or at the reader's position.
+		store.delete("last");
+		say("b", `use .pipaya/uploads/${basename(file)}`);
+		await uploads.idle();
+		expect(existsSync(file)).toBe(true);
+	});
+
+	test("stay when they were changed, replaced or linked since", async () => {
+		const { root, uploads, chat, attach, remove } = setup();
+		chat("a");
+		const [grown, edited, linked] = [await attach("a", "grown.txt"), await attach("a", "edited.txt"), await attach("a", "linked.txt")];
+		writeFileSync(grown, "somebody added more to it");
+		const later = new Date(Date.now() + 60_000);
+		utimesSync(edited, later, later);
+		const target = join(root, "target.txt");
+		renameSync(linked, target);
+		symlinkSync(target, linked);
+		remove("a");
+		await uploads.idle();
+		expect([grown, edited, linked, target].map((p) => existsSync(p))).toEqual([true, true, true, true]);
+	});
+
+	test("stay when git tracks them or cannot tell", async () => {
+		const { ws, uploads, chat, attach, remove } = setup();
+		const git = (...args: string[]) => expect(Bun.spawnSync(["git", ...args], { cwd: ws, stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0);
+		git("init", "-q");
+		chat("a"); chat("b");
+		const [tracked, loose] = [await attach("a", "tracked.txt"), await attach("a", "loose.txt")];
+		git("add", "-f", tracked);
+		remove("a");
+		await uploads.idle();
+		expect([existsSync(tracked), existsSync(loose)]).toEqual([true, false]);
+
+		const unknown = await attach("b");
+		rmSync(join(ws, ".git"), { recursive: true });
+		writeFileSync(join(ws, ".git"), "gitdir: /nowhere/at/all\n");
+		remove("b");
+		await uploads.idle();
+		expect(existsSync(unknown)).toBe(true);
+	});
+
+	test("nothing outside the upload folder is ever deleted, whatever a message claims", async () => {
+		const { root, ws, uploads, chat, say, remove } = setup();
+		const elsewhere = join(root, "other", UPLOAD_DIR);
+		mkdirSync(elsewhere, { recursive: true });
+		mkdirSync(join(ws, UPLOAD_DIR, "deep"), { recursive: true });
+		const files = [join(ws, "abc123-top.txt"), join(ws, UPLOAD_DIR, "deep", "abc123-deep.txt"), join(elsewhere, "abc123-other.txt"), join(ws, UPLOAD_DIR, "report.txt")];
+		for (const f of files) writeFileSync(f, "1234");
+		chat("a");
+		const claim = (path: string) => ({ path, name: "x", size: 4, mimeType: "text/plain" });
+		say("a", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim("abc123-top.txt"), claim(`${UPLOAD_DIR}/../../abc123-top.txt`), claim(`${UPLOAD_DIR}/deep/abc123-deep.txt`), claim(files[2]!), claim(`${UPLOAD_DIR}/report.txt`)]) }]);
+		remove("a");
+		await uploads.idle();
+		expect(files.map((f) => existsSync(f))).toEqual([true, true, true, true]);
+
+		// The folder is a link to one that belongs to something else.
+		chat("b");
+		const linkedWs = join(root, "linked");
+		mkdirSync(join(linkedWs, ".pipaya"), { recursive: true });
+		symlinkSync(elsewhere, join(linkedWs, UPLOAD_DIR), "junction");
+		chat("c", linkedWs);
+		say("c", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim(`${UPLOAD_DIR}/abc123-other.txt`)]) }]);
+		remove("c");
+		await uploads.idle();
+		expect(existsSync(files[2]!)).toBe(true);
+	});
+
+	test("a server that stops leaves them, and a missing file or folder is no error", async () => {
+		const { ws, uploads, chat, attach, remove } = setup();
+		chat("gone"); chat("a");
+		unlinkSync(await attach("gone"));
+		remove("gone");
+		await uploads.idle();
+		const file = await attach("a");
+		remove("a");
+		uploads.close();
+		await uploads.idle();
+		expect(existsSync(file)).toBe(true);
+		rmSync(join(ws, ".pipaya"), { recursive: true });
+	});
+});
+
+describe("through the server", () => {
+	let app: App;
+	let dir: string;
+	let ws: string;
+	let upstream: EchoUpstream;
+	const api = async (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", url: string, payload?: unknown) => {
+		const r = await app.server.inject({ method, url, headers: { authorization: "Bearer test-token", ...(payload !== undefined ? { "content-type": "application/json" } : {}) }, ...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}) });
+		return { status: r.statusCode, json: r.body ? r.json() : undefined };
+	};
+	const files = () => readdirSync(join(ws, UPLOAD_DIR)).map((f) => f.slice(7)).sort();
+	/** A chat that was sent one file and one picture, and got its answer. */
+	const chat = async (name: string) => {
+		const { id } = (await api("POST", "/sessions", { cwd: ws })).json as { id: string };
+		const sent = await api("POST", `/sessions/${id}/messages`, { text: "see #file1 and #image1", files: [{ name: `${name}.txt`, data: b64(name) }], images: [{ type: "image", data: b64(`${name} pixels`), mimeType: "image/png" }] });
+		expect(sent.status).toBe(202);
+		await app.sessions.idle();
+		return id;
+	};
+
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-app-"));
+		ws = join(dir, "ws");
+		mkdirSync(ws);
+		upstream = startEchoUpstream();
+		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" }, { strictResponses: true, home: dir, extensionDirs: [] });
+		const model = { ...ECHO_MODEL, id: "vision-model", vision: true };
+		expect((await api("PUT", "/configuration/providers/up", { ...echoProviderBody(upstream.baseUrl), models: [model] })).status).toBe(200);
+		expect((await api("PUT", "/configuration/defaults", { provider: "up", model: model.id })).status).toBe(200);
+	});
+	afterAll(async () => {
+		await app.close();
+		upstream.stop();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("deleting one chat, several chats and old chats takes their attachments along; closing does not", async () => {
+		const [one, two, three, old, kept] = [await chat("one"), await chat("two"), await chat("three"), await chat("old"), await chat("kept")];
+		expect(files()).toHaveLength(10);
+
+		expect((await api("DELETE", `/sessions/${one}`)).status).toBe(204);
+		expect((await api("POST", "/sessions/delete", { ids: [two, three] })).json.deleted).toEqual([two, three]);
+		await app.sessions.idle();
+		expect(files()).toEqual(["image-1.png", "image-1.png", "kept.txt", "old.txt"]);
+
+		expect((await api("PATCH", `/sessions/${kept}`, { closed: true })).status).toBe(200);
+		expect((await api("PATCH", `/sessions/${old}`, { closed: true })).status).toBe(200);
+		const { Database } = await import("bun:sqlite");
+		const db = new Database(join(dir, "db.sqlite"));
+		try { db.query("UPDATE sessions SET updated_at = ? WHERE id = ?").run(Date.now() - 40 * 24 * 3600_000, old); } finally { db.close(); }
+		expect((await api("PUT", "/retention", { enabled: true, days: 30, onlyClosed: true })).status).toBe(200);
+		expect((await api("POST", "/retention/run")).json).toEqual({ deleted: 1 });
+		await app.sessions.idle();
+		expect(files()).toEqual(["image-1.png", "kept.txt"]);
+		expect(dirname(join(ws, UPLOAD_DIR))).toBe(join(ws, ".pipaya"));
+	});
+});

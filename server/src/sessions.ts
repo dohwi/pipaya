@@ -17,6 +17,7 @@ import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
+import { UploadCleanup } from "./upload-cleanup.ts";
 import type { EventBus } from "./events.ts";
 import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
@@ -80,7 +81,7 @@ import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.t
 import type { LegacyResume } from "./acp/legacy-tty.ts";
 
 import { FileCheckpoints, type CheckpointTurnSummary, type PendingCapture, type RewindFileItem, type RewindMode } from "./file-checkpoints.ts";
-import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting } from "./session-helpers.ts";
+import { agentQueue, dropQuestionNotice, GOAL_NOTE, interruptedAssistantMessage, interruptedToolResult, noteBlock, questionNotices, queuedIn, queuedText, rewriteShutdownToolText, SCHEDULE_NOTE, sentText, skipQuestionNotice, slimAssistantEvent, unresolvedToolCalls, withoutNotes, type Waiting, unsentTexts } from "./session-helpers.ts";
 export { DEFAULT_SYSTEM_PROMPT } from "./session-types.ts";
 export { GOAL_OPEN, NOTE_OPEN, noteBlock, SCHEDULE_OPEN } from "./session-helpers.ts";
 export type { CompactionOutcome, CreateSessionInput, PromptMode, SessionStatus } from "./session-types.ts";
@@ -210,6 +211,7 @@ export class SessionManager {
 	readonly peers: PeerService;
 	/** Turn-level workspace file checkpoints for safe rewind. */
 	readonly checkpoints: FileCheckpoints;
+	readonly uploads: UploadCleanup;
 	/** Session ids of every group, wired by the app once the group manager exists. */
 	private groupSource: () => GroupRef[] = () => [];
 	/** Per-session deferred MCP tools loaded via `mcp_search`, in stable load order (survives idle eviction, cleared on delete). */
@@ -270,6 +272,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
+		this.uploads = new UploadCleanup(store.database, () => [...this.live.values()].flatMap(unsentTexts));
 		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
@@ -1807,7 +1810,7 @@ export class SessionManager {
 	}
 
 	delete(id: string): void {
-		this.get(id);
+		const record = this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot delete while the session is rewinding");
 		const live = this.live.get(id);
 		if (live) {
@@ -1836,6 +1839,7 @@ export class SessionManager {
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
 		}
+		this.uploads.release(record);
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
 	}
@@ -2747,6 +2751,7 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
+		this.uploads.close();
 		void this.standby.clear();
 		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
@@ -2844,6 +2849,7 @@ export class SessionManager {
 		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending()) {
 			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
 		}
+		await this.uploads.idle();
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		if (this.closing) await this.standby.clear();
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
