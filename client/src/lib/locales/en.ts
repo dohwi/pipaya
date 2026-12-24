@@ -189,6 +189,7 @@ export const en: Record<string, string> = {
 	"{from} 응답 오류로 {to} 모델로 전환했습니다": "Switched to {to} after {from} failed to respond",
 	"{who} 모델이 응답하지 않아 다시 시도 중": "{who} is not responding, retrying",
 	"모델이 응답하지 않아 다시 시도 중": "The model is not responding, retrying",
+	"서버의 인터넷 연결을 기다리는 중": "Waiting for the server's internet connection",
 	"{who}의 동시 요청이 가득 차서 차례를 기다리는 중": "{who} is at its request limit, waiting for a free slot",
 	"동시 요청이 가득 차서 차례를 기다리는 중": "At the request limit, waiting for a free slot",
 	"동시 요청 {n}개 제한": "limit {n} at once",
