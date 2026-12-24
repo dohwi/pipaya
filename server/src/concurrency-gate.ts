@@ -29,7 +29,7 @@ export function conditionalStream(models: MutableModels): ConditionalStream {
 export type GatePriority = "foreground" | "background";
 /** `queued: true` when the call starts waiting, `false` once it got its slot (or gave up). */
 export interface QueueNotice { queued: boolean; active: number; limit: number; scope: "provider" | "model" }
-/** Ends an optional call: `noSlot` when none was free for it, else because a chat needs its slot. False = it goes on. */
+/** Ends an optional call: `noSlot` when none was free for it, else because another call needs its slot. False = it goes on. */
 export type GiveWay = (noSlot: boolean) => boolean;
 export interface GateHooks { [GATE_BEFORE_DISPATCH]?: () => void; [GATE_GIVE_WAY]?: GiveWay; [GATE_PRIORITY]?: GatePriority; [GATE_ON_QUEUE]?: (n: QueueNotice) => void }
 
@@ -48,7 +48,7 @@ export function beforeDispatch<T extends object>(opts: T, check: () => void): T 
 	return { ...opts, [GATE_BEFORE_DISPATCH]: check };
 }
 
-/** Marks an optional call: it never waits for a slot, and is asked to end when a foreground call has to wait for one it holds. */
+/** Marks an optional call: it never waits for a slot, and is asked to end when any other call has to wait for one it holds. */
 export function givingWay<T extends object>(opts: T, giveWay: GiveWay): T & GateHooks {
 	return { ...opts, [GATE_GIVE_WAY]: giveWay };
 }
@@ -116,8 +116,8 @@ export class Semaphores {
 			if (at >= 0) pool.waiters.splice(at, 0, waiter);
 			else pool.waiters.push(waiter);
 			onWait?.(pool.active, max ?? 0);
-			// One optional call is enough for one waiting chat.
-			if (priority === "foreground") for (const ask of pool.optional) if (ask(false)) { pool.optional.delete(ask); break; }
+			// One optional call is enough for one waiting call. A helper counts too: a chat may be waiting behind it in another pool.
+			for (const ask of pool.optional) if (ask(false)) { pool.optional.delete(ask); break; }
 		});
 	}
 

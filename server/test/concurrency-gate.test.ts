@@ -70,7 +70,7 @@ describe("Semaphores", () => {
 		expect(order).toEqual(["fg1", "fg2", "bg1", "bg2"]);
 	});
 
-	test("an optional call never waits, and gives its slot to a waiting foreground call only", async () => {
+	test("an optional call never waits, and gives its slot to any call that has to wait", async () => {
 		const s = new Semaphores();
 		const asked: string[] = [];
 		const optional = (name: string, ends = true) => {
@@ -81,14 +81,31 @@ describe("Semaphores", () => {
 		const kept = await optional("kept", false);
 		await optional("ends");
 		expect(() => s.acquire("k", () => 2, "foreground", undefined, undefined, () => { asked.push("late: no slot"); return true; })).toThrow("no free slot");
-		const helper = s.acquire("k", () => 2, "background");
-		expect(asked).toEqual(["late: no slot"]);
-		const chat = await s.acquire("k", () => 2, "foreground");
+		const helper = await s.acquire("k", () => 2, "background");
 		expect(asked).toEqual(["late: no slot", "kept", "ends"]);
-		chat();
-		(await helper)();
+		helper();
 		kept();
 		expect(s.state("k")).toEqual({ active: 0, waiting: 0 });
+	});
+
+	test("an optional call gives way to a helper that keeps a chat waiting in another pool", async () => {
+		const f = fakeModels({ "p/a": { providerMaxConcurrent: 2 }, "p/b": { providerMaxConcurrent: 2, maxConcurrent: 1 } });
+		const gated = gateModels(f.base);
+		const optional = gated.completeSimple(model("p", "a"), ctx, givingWay(noOpts(), () => { f.calls[0]!.fail("gave way"); return true; }));
+		const long = gated.completeSimple(model("p", "a"), ctx, noOpts());
+		await flush();
+		// The title holds the only slot of model b and waits for the connection; the chat waits behind it.
+		const title = gated.completeSimple(model("p", "b"), ctx, inBackground(noOpts()));
+		const chat = gated.completeSimple(model("p", "b"), ctx, noOpts());
+		await flush();
+		expect(f.calls.map((c) => c.model)).toEqual(["p/a", "p/a", "p/b"]);
+		f.calls[2]!.finish("title");
+		await title;
+		await flush();
+		f.calls[3]!.finish("chat");
+		expect((await chat).content).toEqual([{ type: "text", text: "chat" }]);
+		f.calls[1]!.finish();
+		await Promise.all([optional, long]);
 	});
 
 	test("the option of an optional call does not reach the provider", async () => {

@@ -22,6 +22,9 @@ import { COMPLETION_RETRY, completeWithUpstreamRetry, retryReason } from "./upst
 const LEAD_SHARE = 0.15;
 const LEAD_MAX_TOKENS = 40_000;
 
+/** How long a cancelled request may still take to report its usage before nothing waits for it any more. */
+const LAST_REPLY_MS = 1_000;
+
 /** Context size from which the next summary is written ahead of time. */
 export const prepareFrom = (threshold: number): number => threshold - Math.min(LEAD_MAX_TOKENS, Math.floor(threshold * LEAD_SHARE));
 
@@ -39,7 +42,6 @@ export interface TakeInput {
 	tokens: number;
 	/** Tokens about to be sent on top of it. */
 	incoming: number;
-	signal: AbortSignal;
 }
 
 interface Job {
@@ -58,8 +60,10 @@ interface Job {
 	awaited: boolean;
 	/** Kept after it failed or gave way to a chat, so the same stretch of history is not tried again. */
 	failed: boolean;
-	/** The summary, or undefined when it failed or was cancelled. Never rejects. */
-	result: Promise<string | undefined>;
+	/** Resolves once it is written, has failed or was cancelled; `summary` is set in the first case only. */
+	result: Promise<void>;
+	done: boolean;
+	summary?: string;
 	settle: (summary?: string) => void;
 }
 
@@ -78,7 +82,7 @@ export interface CompactionAheadDeps {
 /**
  * Writes a session's next compaction summary in the background once its context gets close to the threshold, so that
  * the compaction itself does not have to wait for the model. At most one per session, in memory only. It never holds up
- * a chat: it only starts on a free slot of the connection and gives it back when a chat has to wait for one.
+ * a chat: it only starts on a free slot of the connection and gives it back when another call has to wait for one.
  * A summary stays usable while what it summarizes, the compaction before it, the models and the settings are the same;
  * messages added after it do not matter, and neither does dropping an idle session from memory. One that failed or gave
  * way is remembered, so the same stretch of history is not tried again.
@@ -124,12 +128,18 @@ export class CompactionAhead {
 
 		const uptoSeq = stored.messages[cutAt - 1]!.seq;
 		const controller = new AbortController();
-		const { promise: result, resolve: settle } = Promise.withResolvers<string | undefined>();
-		const started: Job = { config, previous, basis: this.basis(previous, stored.messages, uptoSeq), uptoSeq, controller, sent: false, usageRows: [], awaited: false, failed: false, result, settle };
+		const { promise: result, resolve } = Promise.withResolvers<void>();
+		const settle = (summary?: string) => {
+			if (started.done) return;
+			started.done = true;
+			started.summary = summary;
+			resolve();
+		};
+		const started: Job = { config, previous, basis: this.basis(previous, stored.messages, uptoSeq), uptoSeq, controller, sent: false, usageRows: [], awaited: false, failed: false, result, done: false, settle };
 		this.jobs.set(id, started);
 
 		const { signal } = controller;
-		const work = (async () => {
+		const run = (async () => {
 			let summary: string | undefined;
 			try {
 				// `result` settles on a cancel: an auth check that ignores the signal is not waited for.
@@ -174,46 +184,58 @@ export class CompactionAhead {
 			}
 			settle(summary);
 		})();
+		// A provider may ignore the abort. Its reply is still counted whenever it comes, but only awaited for a moment.
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const { promise: givenUp, resolve: giveUp } = Promise.withResolvers<void>();
+		const onAbort = () => { timer = setTimeout(giveUp, LAST_REPLY_MS); };
+		signal.addEventListener("abort", onAbort, { once: true });
+		const work = Promise.race([run, givenUp]).finally(() => {
+			signal.removeEventListener("abort", onAbort);
+			clearTimeout(timer);
+		});
 		this.pending.add(work);
 		void work.finally(() => this.pending.delete(work));
 	}
 
+	/** Waits for a summary that is still being written, or undefined when there is none worth waiting for. An abort cancels it. */
+	wait(id: string, request: TakeInput, signal: AbortSignal): Promise<void> | undefined {
+		const job = this.jobs.get(id);
+		if (!job || job.done || !this.fits(id, job, request, "")) return;
+		job.awaited = true;
+		const cancel = () => { if (this.jobs.get(id) === job) this.cancel(id); };
+		signal.addEventListener("abort", cancel, { once: true });
+		return job.result.finally(() => signal.removeEventListener("abort", cancel));
+	}
+
 	/**
-	 * The prepared summary for a compaction that is due now, waiting for one still being written. Undefined when there is
-	 * none that fits; whatever there was is dropped then, so the caller can write its own.
+	 * The prepared summary, if it is ready and right for a compaction now; whatever there was is dropped otherwise.
+	 * Synchronous, so that nothing can change between this check and storing the compaction.
 	 */
-	async take(id: string, { tokens, incoming, signal }: TakeInput): Promise<PreparedSummary | undefined> {
+	take(id: string, request: TakeInput): PreparedSummary | undefined {
 		const job = this.jobs.get(id);
 		if (!job) return;
+		const { summary } = job;
+		const usable = summary !== undefined && this.fits(id, job, request, summary);
+		if (!job.failed) this.cancel(id);
+		return usable ? { uptoSeq: job.uptoSeq, summary, usageRows: job.usageRows } : undefined;
+	}
+
+	/** Whether `summary` still replaces what the job was started for, and brings the context below the threshold. */
+	private fits(id: string, job: Job, { tokens, incoming }: TakeInput, summary: string): boolean {
 		const record = this.deps.store.get(id);
 		const model = record && this.deps.registry.models.getModel(record.provider, record.model);
-		const cancel = () => this.cancel(id);
-		signal.addEventListener("abort", cancel, { once: true });
-		try {
-			if (!record || !model || signal.aborted || this.deps.blocked()) return;
-			const settings = this.deps.settings.forModel(record);
-			const stored = this.deps.store.projection(id);
-			if (job.config !== this.config(record) || job.basis !== this.basis(this.previous(id), stored.messages, job.uptoSeq)) return;
-			const covered = stored.messages.filter((m) => m.seq <= job.uptoSeq).map((m) => m.message);
-			const size = (messages: StoredMessage["message"][]) => messages.reduce((n, m) => n + estimateTokens(m), 0);
-			const removed = size(covered) + (stored.summary ? estimateTokens(summaryMessage(stored.summary)) : 0);
-			const kept = size(stored.messages.slice(covered.length).map((m) => m.message));
-			// Measured size less what goes, or the estimate of what stays (all there is right after a compaction): the larger.
-			const left = incoming + Math.max(tokens - removed, kept);
-			// As it will be applied, with the list of touched files.
-			const fits = (summary: string) => left + estimateTokens(summaryMessage(attachTouchedFiles(summary, covered, stored.summary))) < thresholdFor(model.contextWindow, settings.thresholdPercent);
-			if (!fits("")) return; // too much has been added since: not worth waiting for
-			job.awaited = true;
-			const summary = await job.result;
-			// A model or settings change meanwhile has replaced or outdated it.
-			const now = this.deps.store.get(id);
-			if (summary === undefined || signal.aborted || this.jobs.get(id) !== job || !now || job.config !== this.config(now) || !fits(summary)) return;
-			return { uptoSeq: job.uptoSeq, summary, usageRows: job.usageRows };
-		} finally {
-			signal.removeEventListener("abort", cancel);
-			// Used or not, it is over; a job that replaced it meanwhile is left alone.
-			if (this.jobs.get(id) === job && !job.failed) this.cancel(id);
-		}
+		if (!record || !model || this.deps.blocked() || job.config !== this.config(record)) return false;
+		const stored = this.deps.store.projection(id);
+		if (job.basis !== this.basis(this.previous(id), stored.messages, job.uptoSeq)) return false;
+		const covered = stored.messages.filter((m) => m.seq <= job.uptoSeq).map((m) => m.message);
+		const size = (messages: StoredMessage["message"][]) => messages.reduce((n, m) => n + estimateTokens(m), 0);
+		const removed = size(covered) + (stored.summary ? estimateTokens(summaryMessage(stored.summary)) : 0);
+		const kept = size(stored.messages.slice(covered.length).map((m) => m.message));
+		// Measured size less what goes, or the estimate of what stays (all there is right after a compaction): the larger.
+		const left = incoming + Math.max(tokens - removed, kept);
+		// As it will be applied, with the list of touched files.
+		const applied = estimateTokens(summaryMessage(attachTouchedFiles(summary, covered, stored.summary)));
+		return left + applied < thresholdFor(model.contextWindow, this.deps.settings.forModel(record).thresholdPercent);
 	}
 
 	/** Forgets the session's summary and stops writing it. */
@@ -250,7 +272,7 @@ export class CompactionAhead {
 	}
 
 	/** The session model, summary model and settings a summary depends on. */
-	config(record: SessionRecord): string {
+	private config(record: SessionRecord): string {
 		return JSON.stringify([record.provider, record.model, this.deps.settings.resolveModel(record), this.deps.settings.forModel(record)]);
 	}
 

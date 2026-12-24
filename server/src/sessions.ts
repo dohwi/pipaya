@@ -1459,13 +1459,38 @@ export class SessionManager {
 		live.compactSettled = new Promise<void>((r) => { settle = r; });
 
 		try {
-			const revBefore = this.store.historyRevision(id);
-			const stored = this.store.projection(id);
-			const plan = async () => {
+			let started = false;
+			const start = () => {
+				if (!started) this.bus.publish(id, "compaction_started", { reason });
+				started = true;
+			};
+			let cancelled = false;
+			try {
+				const request = () => ({ tokens: this.effectiveContextUsage(id)?.tokens ?? 0, incoming });
+				if (fresh || instructions?.trim()) this.ahead?.cancel(id);
+				const wait = this.ahead?.wait(id, request(), controller.signal);
+				if (wait) {
+					start();
+					await wait;
+					if (controller.signal.aborted) throw conflict("compaction cancelled");
+					// Everything below goes by what is true now.
+					record = this.get(id);
+				}
+				// From here to addCompaction() nothing is awaited when a prepared summary is used.
+				const prepared = this.ahead?.take(id, request());
 				const compactionCfg = compaction.forModel(record);
+				if (wait && !prepared) {
+					const usage = this.effectiveContextUsage(id);
+					const due = compactionCfg.auto && usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, compactionCfg.thresholdPercent);
+					if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
+				}
+				const revBefore = this.store.historyRevision(id);
+				const stored = this.store.projection(id);
 				const sessionModel = this.registry.models.getModel(record.provider, record.model);
 				const keepRecentBudget = keepRecentFor(compactionCfg, sessionModel?.contextWindow);
-				const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
+				const cutAt = prepared
+					? stored.messages.filter((m) => m.seq <= prepared.uptoSeq).length
+					: pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
 				if (cutAt === null) throw conflict("not enough history to compact yet");
 				const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
 				const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
@@ -1473,46 +1498,22 @@ export class SessionManager {
 				const target = compaction.resolveModel(record);
 				const model = this.registry.models.getModel(target.provider, target.model);
 				if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
-				if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
-				return { compactionCfg, toSummarize, uptoSeq, target, model };
-			};
-			let config = this.ahead?.config(record);
-			let { compactionCfg, toSummarize, uptoSeq, target, model } = await plan();
+				if (!prepared && !(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
 
-			const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
-			let custom: string | undefined;
-			if (this.ext?.has("session_before_compact")) {
-				let cancelled = false;
-				await this.ext.emit("session_before_compact", {
-					sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
-				}, id, (r) => {
-					if (r.cancel) { cancelled = true; return true; }
-					if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
-				});
-				if (cancelled) throw conflict("compaction was cancelled by an extension");
-			}
-			if (controller.signal.aborted) throw conflict("compaction cancelled");
-
-			this.bus.publish(id, "compaction_started", { reason });
-			try {
-				if (fresh || instructions?.trim()) this.ahead?.cancel(id);
-				const prepared = await this.ahead?.take(id, { tokens: this.effectiveContextUsage(id)?.tokens ?? 0, incoming, signal: controller.signal });
-				if (controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
-				if (prepared) {
-					custom = prepared.summary;
-					uptoSeq = prepared.uptoSeq;
-					toSummarize = stored.messages.filter((m) => m.seq <= uptoSeq);
-				} else while (custom === undefined && this.ahead?.config(this.get(id)) !== config) {
-					// The model or the settings changed while it waited for the prepared summary: decide again with the current ones.
-					record = this.get(id);
-					config = this.ahead?.config(record);
-					const usage = this.effectiveContextUsage(id), settings = compaction.forModel(record);
-					// With `fresh` the provider has refused the size, whatever the estimate says.
-					const due = settings.auto && (fresh || (usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, settings.thresholdPercent)));
-					if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
-					({ compactionCfg, toSummarize, uptoSeq, target, model } = await plan());
-					if (controller.signal.aborted) throw Object.assign(new Error("compaction cancelled"), { aborted: true });
+				const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
+				let custom = prepared?.summary;
+				if (!prepared && this.ext?.has("session_before_compact")) {
+					await this.ext.emit("session_before_compact", {
+						sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
+					}, id, (r) => {
+						if (r.cancel) { cancelled = true; return true; }
+						if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
+					});
+					if (cancelled) throw conflict("compaction was cancelled by an extension");
 				}
+				if (controller.signal.aborted) throw conflict("compaction cancelled");
+
+				start();
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
 				const summaryOptions = beforeDispatch(
@@ -1580,10 +1581,11 @@ export class SessionManager {
 				this.bus.publish(id, "context_updated", { context });
 				return outcome;
 			} catch (e) {
-				const aborted = controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
+				if (!started) throw e;
+				const aborted = cancelled || controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
 				const errorMessage = e instanceof Error ? e.message : String(e);
 				this.bus.publish(id, "compaction_failed", { aborted, ...(aborted ? {} : { errorMessage }) });
-				const err = aborted ? conflict("compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
+				const err = aborted ? conflict(cancelled ? "compaction was cancelled by an extension" : "compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
 				reported.add(err);
 				throw err;
 			}

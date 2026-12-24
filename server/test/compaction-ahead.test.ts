@@ -264,8 +264,9 @@ describe("a summary prepared ahead", () => {
 		release = hold();
 		const id = await nearThreshold();
 		const { signal } = job(id).controller;
-		const taken = inner().ahead.take(id, { tokens: 200_000, incoming: 217_600, signal: new AbortController().signal });
-		expect(await Promise.race([taken, Bun.sleep(1000).then(() => "waited")])).toBeUndefined();
+		const request = { tokens: 200_000, incoming: 217_600 };
+		expect(inner().ahead.wait(id, request, new AbortController().signal)).toBeUndefined();
+		expect(inner().ahead.take(id, request)).toBeUndefined();
 		expect(signal.aborted).toBe(true);
 	});
 
@@ -529,7 +530,7 @@ describe("a summary prepared ahead", () => {
 		release();
 		await app.sessions.idle();
 		expect(summaries(before).map((r) => r.body.model)).toEqual([LIGHT.id]);
-		expect((events(id, "compaction_finished")[0]!.data as any)).toBeDefined();
+		expect(types(id)).toEqual(["compaction_started", "compaction_finished"]);
 	});
 
 	test("automatic compaction switched off while it is waited for compacts nothing; the prompt still goes out", async () => {
@@ -547,14 +548,183 @@ describe("a summary prepared ahead", () => {
 		expect(events(id, "run_finished").at(-1)!.data).toMatchObject({ status: "ok" });
 	});
 
-	test("one that is ready the moment the model changes is not used", async () => {
+	/** Runs `change` once the summary a compaction waits for is written, and before the compaction goes on with it. */
+	async function changeOnceWritten(id: string, change: () => void) {
+		const ahead = inner().ahead, wait = ahead.wait.bind(ahead);
+		let changed = false;
+		const spy = spyOn(ahead, "wait").mockImplementation((...args: any[]) => wait(...args)?.then(() => {
+			expect(job(id).summary).toBe("SUMMARY");
+			change();
+			changed = true;
+		}));
+		try {
+			await app.sessions.send(id, { text: chars(40_000) });
+			await until(() => job(id)?.awaited);
+			release();
+			await app.sessions.idle();
+		} finally { spy.mockRestore(); }
+		expect(changed).toBe(true);
+	}
+	const types = (id: string) => app.bus.history({ sessionId: id, after: 0, limit: 500 }).map((e) => e.type).filter((t) => t.startsWith("compaction"));
+
+	test("the model changing just as it is handed over: the new model writes the summary", async () => {
 		release = hold();
 		const id = await nearThreshold();
-		const taken = inner().ahead.take(id, { tokens: 200_000, incoming: 0, signal: new AbortController().signal });
-		job(id).settle("LATE");
-		app.sessions.update(id, { provider: "echo", model: LIGHT.id });
-		expect(await taken).toBeUndefined();
+		const before = upstream.requests.length;
+		await changeOnceWritten(id, () => app.sessions.update(id, { provider: "echo", model: LIGHT.id }));
+		expect(summaries(before).map((r) => r.body.model)).toEqual([LIGHT.id]);
+		expect(types(id)).toEqual(["compaction_started", "compaction_finished"]);
 	});
+
+	test("automatic compaction switched off just as it is handed over: nothing is compacted", async () => {
+		release = hold();
+		const id = await nearThreshold();
+		const before = upstream.requests.length;
+		await changeOnceWritten(id, () => inner().compaction.set({ auto: false }));
+		expect(requestsAfter(before).map((r) => r.summary)).toEqual([false]);
+		expect(store().latestCompaction(id)).toBeUndefined();
+		expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
+		expect(events(id, "compaction_failed")[0]!.data).toMatchObject({ aborted: true });
+	});
+
+	/** An extension with a `session_before_compact` handler, from now on. */
+	function listen(answer: (messages: unknown[]) => { summary?: string; cancel?: boolean } | undefined) {
+		const ext = inner().ext;
+		const has = spyOn(ext, "has").mockImplementation((e: any) => e === "session_before_compact");
+		const emit = spyOn(ext, "emit").mockImplementation(async (e: any, p: any, _id: any, on: any) => {
+			const own = e === "session_before_compact" ? answer(p.messages) : undefined;
+			if (own) on?.(own);
+		});
+		return () => { has.mockRestore(); emit.mockRestore(); };
+	}
+
+	test("a listening extension sees exactly what is compacted, also when the settings change meanwhile", async () => {
+		await settings({ prepareAhead: false, keepRecentTokens: 100_000 });
+		const id = await nearThreshold();
+		let seen = 0, order: string[] = [];
+		const stop = listen((messages) => {
+			seen = messages.length;
+			order = types(id);
+			inner().compaction.set({ keepRecentTokens: 20_000 });
+			return undefined;
+		});
+		try { await app.sessions.compact(id); } finally { stop(); }
+		expect(order).toEqual([]); // before compaction_started, as there was nothing to wait for
+		expect(seen).toBeGreaterThan(0);
+		expect(store().messages(id).filter((m) => m.seq <= store().latestCompaction(id)!.uptoSeq)).toHaveLength(seen);
+	});
+
+	test("an extension loaded while a compaction waits for it is asked, and may cancel", async () => {
+		for (const own of [{ summary: "FROM EXTENSION" }, { cancel: true }]) {
+			release = hold();
+			const id = await nearThreshold();
+			const before = upstream.requests.length;
+			const compact = app.sessions.compact(id).then(() => "done", (e) => e.message);
+			await until(() => types(id).length === 1);
+			let seen = 0;
+			const stop = listen((messages) => { seen = messages.length; return own; });
+			try {
+				release();
+				const outcome = await compact;
+				expect(seen).toBeGreaterThan(0);
+				expect(summaries(before)).toHaveLength(0);
+				if (own.cancel) {
+					expect(outcome).toContain("cancelled by an extension");
+					expect(types(id)).toEqual(["compaction_started", "compaction_failed"]);
+					expect(events(id, "compaction_failed")[0]!.data).toEqual({ aborted: true });
+					expect(store().latestCompaction(id)).toBeUndefined();
+				} else {
+					expect(types(id)).toEqual(["compaction_started", "compaction_finished"]);
+					expect(store().latestCompaction(id)!.summary).toContain("FROM EXTENSION");
+					expect(store().messages(id).filter((m) => m.seq <= store().latestCompaction(id)!.uptoSeq)).toHaveLength(seen);
+				}
+			} finally { stop(); }
+		}
+	});
+
+	/** A provider that ignores the abort: its reply comes only with `answer()`. */
+	function deaf() {
+		const { models } = inner().registry;
+		const { promise, resolve } = Promise.withResolvers<any>();
+		let asked = false;
+		const complete = models.completeSimple;
+		models.completeSimple = () => { asked = true; return promise; };
+		const unhandled: unknown[] = [];
+		const note = (e: unknown) => { unhandled.push(e); };
+		process.on("unhandledRejection", note);
+		return {
+			asked: () => asked,
+			unhandled,
+			answer: async () => {
+				resolve({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "LATE" }], usage: { input: 500, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 500, cost: { total: 0 } } });
+				await Bun.sleep(20);
+			},
+			restore: () => { models.completeSimple = complete; process.off("unhandledRejection", note); },
+		};
+	}
+	const ends = (p: Promise<unknown>) => Promise.race([p.then(() => "ended"), Bun.sleep(8000).then(() => "stuck")]);
+
+	test("closing a session does not wait for a provider that ignores the abort, whose reply still counts", async () => {
+		await settings({ prepareAhead: false });
+		const id = await nearThreshold();
+		await settings();
+		const provider = deaf();
+		try {
+			const spent = total(id);
+			inner().ahead.consider(id, () => inner().effectiveContextUsage(id));
+			await until(provider.asked);
+			app.sessions.update(id, { closed: true });
+			expect(await ends(app.sessions.idle())).toBe("ended");
+			await provider.answer();
+			expect(total(id)).toBe(spent + 500);
+			expect(store().latestCompaction(id)).toBeUndefined();
+			expect(provider.unhandled).toEqual([]);
+		} finally {
+			await provider.answer();
+			provider.restore();
+		}
+	}, 20_000);
+
+	test("a reply that follows a cancel shortly is counted before idle ends", async () => {
+		await settings({ prepareAhead: false });
+		const id = await nearThreshold();
+		await settings();
+		const provider = deaf();
+		try {
+			const spent = total(id);
+			inner().ahead.consider(id, () => inner().effectiveContextUsage(id));
+			await until(provider.asked);
+			inner().ahead.cancel(id);
+			const idle = app.sessions.idle();
+			setTimeout(() => void provider.answer(), 100);
+			await idle;
+			expect(total(id)).toBe(spent + 500);
+		} finally { provider.restore(); }
+	});
+
+	test("server shutdown does not wait for such a provider either, and a reply after it does no harm", async () => {
+		const own = mkdtempSync(join(tmpdir(), "pipaya-ahead-deaf-"));
+		const main = app;
+		let provider: ReturnType<typeof deaf> | undefined;
+		try {
+			app = await buildApp({ host: "127.0.0.1", port: 0, dataDir: own, dbPath: ":memory:", token: "test-token", workspaceRoot: ws, logLevel: "silent" });
+			await put("/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [BIG] });
+			await settings({ prepareAhead: false });
+			const id = await nearThreshold();
+			await settings();
+			provider = deaf();
+			inner().ahead.consider(id, () => inner().effectiveContextUsage(id));
+			await until(provider.asked);
+			expect(await ends(app.close())).toBe("ended");
+			await provider.answer();
+			expect(provider.unhandled).toEqual([]);
+		} finally {
+			await provider?.answer();
+			provider?.restore();
+			app = main;
+			rmSync(own, { recursive: true, force: true });
+		}
+	}, 20_000);
 
 	test("the list of touched files counts toward what applying it leaves", async () => {
 		await settings({ prepareAhead: false });
@@ -568,7 +738,7 @@ describe("a summary prepared ahead", () => {
 			inner().ahead.consider(id, () => ({ tokens: 200_000, contextWindow: WINDOW }));
 			await app.sessions.idle();
 			const kept = store().messages(id).filter((m) => m.seq > job(id).uptoSeq).reduce((n, m) => n + Math.ceil(JSON.stringify((m.message as any).content[0].text).length / 4), 0);
-			return inner().ahead.take(id, { tokens: 0, incoming: 217_600 - kept - tokens, signal: new AbortController().signal });
+			return inner().ahead.take(id, { tokens: 0, incoming: 217_600 - kept - tokens });
 		};
 		expect(await room(8000)).toBeDefined();
 		expect(await room(1000)).toBeUndefined();
