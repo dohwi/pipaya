@@ -361,7 +361,7 @@
 						<dt>{t("도구")}</dt>
 						<dd><span class="mono">{def.tools.join(", ") || t("없음")}</span></dd>
 						<dt>{t("최대 턴")}</dt>
-						<dd><span class="mono">{def.maxTurns}</span></dd>
+						<dd>{#if def.maxTurns > 0}<span class="mono">{def.maxTurns}</span>{:else}{t("제한 없음")}{/if}</dd>
 						<dt>{t("기본 모델")}</dt>
 						<dd>
 							{#if roleModel}{@const ref = splitModelRef(roleModel)}<span class="model"><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={refName(roleModel) === ref.id}>{refName(roleModel)}</span></span>

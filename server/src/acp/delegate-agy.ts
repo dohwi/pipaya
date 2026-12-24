@@ -1,7 +1,6 @@
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forceKillProcess } from "../bg-bash.ts";
-import { MAX_SUBAGENT_MINUTES } from "../subagents.ts";
 import { AGY_TOKEN_FILE } from "./account.ts";
 import { AGY_NO_SELF_UPDATE } from "./tools.ts";
 import type { AcpProfiles } from "./profiles.ts";
@@ -117,8 +116,8 @@ const OUTPUT_CAP = 1024 * 1024;
 const START_MS = 30_000;
 /** A step that sends nothing for this long is stopped (agy streams progress while it thinks). */
 const STEP_IDLE_MS = 90_000;
-/** A run older than this is a crash's leftover: an hour past the longest a subagent may be allowed to run. */
-const STALE_MS = (MAX_SUBAGENT_MINUTES + 60) * 60_000;
+/** A folder older than this that no process of this server uses is a crash's leftover. */
+const STALE_MS = 5 * 3_600_000;
 /** Proxy settings the CLI needs to reach its service, in both spellings. */
 const PROXY_ENV = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "no_proxy", "all_proxy"];
 
@@ -136,6 +135,8 @@ export async function reapAgyDelegateDirs(root: string, now = Date.now()): Promi
 	try { names = await readdir(root); } catch { return; }
 	await Promise.all(names.filter((n) => n.startsWith(DIR_PREFIX)).map(async (n) => {
 		const dir = join(root, n);
+		// a subagent has no time limit of its own: what is still in use stays, however old
+		if (AgyReady.uses(dir)) return;
 		try {
 			const s = await lstat(dir);
 			if (s.isDirectory() && now - s.mtimeMs > STALE_MS) await rm(dir, { recursive: true, force: true });
@@ -168,6 +169,12 @@ export class AgyReady {
 		private dir: string,
 		private lines: AsyncGenerator<string>,
 	) {}
+
+	/** Whether a live process of this server runs in this folder. */
+	static uses(dir: string): boolean {
+		for (const r of LIVE) if (r.dir === dir) return true;
+		return false;
+	}
 
 	/** Prepare the throwaway folder, start agy and check its `init`; nothing is sent yet. Cleans up after itself on failure. */
 	static start(profiles: AgyProfiles, profileId: string, opts: { value: string; effort?: string }, signal: AbortSignal | undefined, deps: AgyDeps = {}): Promise<AgyReady> {
@@ -259,7 +266,7 @@ export class AgyReady {
 	}
 
 	/** Send the one prompt and read the answer; the process and its folder are gone afterwards, whatever happens. */
-	async run(prompt: string, signal: AbortSignal | undefined): Promise<AgyRunResult> {
+	async run(prompt: string, signal: AbortSignal | undefined, onProgress?: () => void): Promise<AgyRunResult> {
 		if (this.used) fail("Antigravity subagent process was already used");
 		this.used = true;
 		const kill = this.kill;
@@ -281,6 +288,7 @@ export class AgyReady {
 			const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0);
 			for await (const line of this.lines) {
 				alive();
+				onProgress?.();
 				if (!line.trim()) continue;
 				let e: { event?: string; step_update?: Record<string, unknown>; result?: Record<string, unknown> };
 				try { e = JSON.parse(line); } catch { throw new SyntaxError("bad line"); }
@@ -449,10 +457,10 @@ export class AgyPrewarm {
 }
 
 /** One inference in its own agy process: start, check, prompt once, answer, clean up. */
-export async function runAgyInference(profiles: AgyProfiles, profileId: string, input: AgyRunInput, signal: AbortSignal | undefined, deps: AgyDeps = {}): Promise<AgyRunResult> {
+export async function runAgyInference(profiles: AgyProfiles, profileId: string, input: AgyRunInput, signal: AbortSignal | undefined, deps: AgyDeps = {}, onProgress?: () => void): Promise<AgyRunResult> {
 	checkInput(input.prompt);
 	const ready = await AgyReady.start(profiles, profileId, { value: input.value, ...(input.effort ? { effort: input.effort } : {}) }, signal, deps);
-	return ready.run(input.prompt, signal);
+	return ready.run(input.prompt, signal, onProgress);
 }
 
 /**

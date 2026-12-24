@@ -903,10 +903,13 @@ export interface DelegatePolicy {
 	/** provider/model entries the allowlist permits */
 	models: string[];
 	maxConcurrent: number;
+	/** 0 = no limit (on servers that send `stallMinutes`); so for `maxTurns` and `maxMinutes` */
 	maxCalls: number;
 	maxTurns: number;
 	/** Minutes one subagent may run; missing on servers from before the setting */
 	maxMinutes?: number;
+	/** Minutes of silence before a subagent counts as stuck; missing on servers that do not know "no limit" either */
+	stallMinutes?: number;
 }
 
 export interface SubagentInfo {
@@ -933,6 +936,8 @@ export interface SubagentList {
 	tools: string[];
 	/** Folder the project scope writes to */
 	projectDir: string;
+	/** `maxTurns` of a role that does not set it; missing on servers that do not know 0 = no limit */
+	defaultTurns?: number;
 }
 
 export interface SubagentInput {

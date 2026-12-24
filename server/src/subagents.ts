@@ -13,18 +13,77 @@ import { THINKING_LEVELS, type ThinkingLevel } from "./store.ts";
 
 /** Subagents running at the same time for one session. */
 export const MAX_CONCURRENT_SUBAGENTS = 6;
-/** `delegate` calls in one run of the parent (the counter is reset when a new run starts). */
-export const MAX_DELEGATES_PER_RUN = 50;
-/** Model calls a subagent may use when its definition says nothing, and the most a definition may ask for. */
-export const DEFAULT_SUBAGENT_TURNS = 30;
+/**
+ * How much one subagent may do in total (model calls, minutes) and how often a run may delegate: no limit unless the user or
+ * a role file sets one. In the settings, the API and role files 0 means "no limit"; `limitOf` turns it into Infinity.
+ */
+export const NO_LIMIT = 0;
+export const limitOf = (n: number): number => (n > 0 ? n : Infinity);
+/** The most a role file or the settings may ask for when they do set a limit. */
 export const MAX_SUBAGENT_TURNS = 200;
-/** The user's ceiling on those model calls until they pick another one in the settings. */
-export const DEFAULT_TURN_CEILING = 100;
-/** Minutes one subagent may take: the default, and the most the settings allow. A strong model thinking hard needs far more than five. */
-export const DEFAULT_SUBAGENT_MINUTES = 30;
 export const MAX_SUBAGENT_MINUTES = 240;
-export const SUBAGENT_TIMEOUT_MS = DEFAULT_SUBAGENT_MINUTES * 60_000;
+/** Minutes without any model output or tool progress before a subagent counts as stuck and is stopped. */
+export const DEFAULT_STALL_MINUTES = 10;
+/**
+ * The silence allowed while a tool runs or a request waits in line for a model slot. Both are quiet by nature (a build, a
+ * test suite), so this only ends what will never answer: a minute past the longest timeout the bash tool accepts (1800 s).
+ */
+export const SUBAGENT_QUIET_WORK_MS = 31 * 60_000;
 export const SUBAGENT_ABORT_GRACE_MS = 3_000;
+
+/** Notices when a subagent has gone silent. `touch` on every sign of life, `hold` around work that may be quiet for long. */
+export class StallWatch {
+	private last = performance.now();
+	private holds = 0;
+	private timer: ReturnType<typeof setTimeout> | undefined;
+	private onStall: (() => void) | undefined;
+	/** The silence that ended the work; kept because aborting it releases the holds. */
+	stalledAfterMs: number | undefined;
+	constructor(readonly stallMs: number, private readonly quietMs = SUBAGENT_QUIET_WORK_MS) {}
+
+	/** The silence allowed right now. */
+	get allowedMs(): number { return this.holds ? Math.max(this.stallMs, this.quietMs) : this.stallMs; }
+
+	start(onStall: () => void): void {
+		this.onStall = onStall;
+		this.touch();
+		this.arm();
+	}
+	stop(): void {
+		this.onStall = undefined;
+		clearTimeout(this.timer);
+	}
+	touch(): void { this.last = performance.now(); }
+	/** Quiet work begins; call the returned function when it ends (more than once is harmless). */
+	hold(): () => void {
+		this.holds++;
+		this.touch();
+		this.arm();
+		let done = false;
+		return () => {
+			if (done) return;
+			done = true;
+			this.holds--;
+			this.touch();
+			this.arm();
+		};
+	}
+	/** Activity only moves `last`: the timer looks at it when it fires, instead of being reset on every streamed token. */
+	private arm(): void {
+		clearTimeout(this.timer);
+		if (!this.onStall) return;
+		const left = this.allowedMs - (performance.now() - this.last);
+		if (left <= 0) {
+			const stalled = this.onStall;
+			this.stalledAfterMs = this.allowedMs;
+			this.stop();
+			stalled();
+			return;
+		}
+		this.timer = setTimeout(() => this.arm(), Math.ceil(left));
+		this.timer.unref?.();
+	}
+}
 
 /** Maximum characters returned from a single subagent final report. */
 export const MAX_SUBAGENT_OUTPUT_CHARS = 32_000;
@@ -38,11 +97,14 @@ export function capSubagentOutput(text: string, maxChars = MAX_SUBAGENT_OUTPUT_C
 /** Time left for reporting when a tool-using turn finishes. Do not interrupt a running tool merely to report. */
 export const subagentReportReserveMs = (timeoutMs: number) => Math.min(30_000, timeoutMs / 5);
 
-/** Stop the work on expiry or parent cancellation; do not block the parent if the work ignores abort. */
+/**
+ * Stop the work on expiry (`timeoutMs`, Infinity = none), when `watch` finds it stuck, or on parent cancellation; do not
+ * block the parent if the work ignores abort.
+ */
 export async function runDelegateWithinDeadline(
-	run: () => Promise<void>, abort: () => void, parentSignal: AbortSignal | undefined, timeoutMs: number, graceMs = SUBAGENT_ABORT_GRACE_MS, onDetach?: () => void,
-): Promise<"finished" | "deadline" | "cancelled"> {
-	type Stop = "deadline" | "cancelled";
+	run: () => Promise<void>, abort: () => void, parentSignal: AbortSignal | undefined, timeoutMs: number, graceMs = SUBAGENT_ABORT_GRACE_MS, onDetach?: () => void, watch?: StallWatch,
+): Promise<"finished" | "deadline" | "stalled" | "cancelled"> {
+	type Stop = "deadline" | "stalled" | "cancelled";
 	let stopped: Stop | undefined;
 	let grace: ReturnType<typeof setTimeout> | undefined;
 	let detach!: (reason: Stop) => void;
@@ -60,8 +122,10 @@ export async function runDelegateWithinDeadline(
 	const cancel = () => stop("cancelled");
 	if (parentSignal?.aborted) return "cancelled";
 	parentSignal?.addEventListener("abort", cancel, { once: true });
-	const timer = setTimeout(() => stop("deadline"), timeoutMs);
-	timer.unref?.();
+	// setTimeout would fire at once for Infinity
+	const timer = Number.isFinite(timeoutMs) ? setTimeout(() => stop("deadline"), timeoutMs) : undefined;
+	timer?.unref?.();
+	watch?.start(() => stop("stalled"));
 	try {
 		// Keep handlers on the actual run even after detaching so late completion or rejection cannot leak.
 		return await Promise.race([abandoned, run().then(() => stopped ?? "finished", (error) => {
@@ -71,6 +135,7 @@ export async function runDelegateWithinDeadline(
 	} finally {
 		clearTimeout(timer);
 		clearTimeout(grace);
+		watch?.stop();
 		parentSignal?.removeEventListener("abort", cancel);
 	}
 }
@@ -87,12 +152,15 @@ export interface SubagentDef {
 	model?: string;
 	thinking?: ThinkingLevel;
 	tools: string[];
+	/** Model calls it may use; 0 = no limit (the file does not say). */
 	maxTurns: number;
 	/** The role's instructions (the file's body). */
 	prompt: string;
 	file: string;
 	scope: "global" | "project";
 }
+
+const clampTurns = (n: number) => Math.min(Math.max(Math.floor(n), NO_LIMIT), MAX_SUBAGENT_TURNS);
 
 function parseDef(file: string, name: string, scope: SubagentDef["scope"], source = file): SubagentDef | null {
 	let raw: string;
@@ -103,14 +171,14 @@ function parseDef(file: string, name: string, scope: SubagentDef["scope"], sourc
 	const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 	const thinking = str(meta.thinking);
 	const tools = Array.isArray(meta.tools) ? meta.tools.filter((t): t is string => typeof t === "string") : typeof meta.tools === "string" ? meta.tools.split(/[,\s]+/).filter(Boolean) : DEFAULT_SUBAGENT_TOOLS;
-	const turns = typeof meta.maxTurns === "number" && Number.isFinite(meta.maxTurns) ? Math.floor(meta.maxTurns) : DEFAULT_SUBAGENT_TURNS;
+	const turns = typeof meta.maxTurns === "number" && Number.isFinite(meta.maxTurns) ? Math.floor(meta.maxTurns) : NO_LIMIT;
 	return {
 		name,
 		description: str(meta.description) ?? "",
 		...(str(meta.model) ? { model: str(meta.model) } : {}),
 		...(thinking && (THINKING_LEVELS as readonly string[]).includes(thinking) ? { thinking: thinking as ThinkingLevel } : {}),
 		tools: [...new Set(tools.filter((t) => !FORBIDDEN(t)))],
-		maxTurns: Math.min(Math.max(turns, 1), MAX_SUBAGENT_TURNS),
+		maxTurns: clampTurns(turns),
 		prompt: body,
 		file,
 		scope,
@@ -253,7 +321,8 @@ export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: str
 	set("model", input.model);
 	set("thinking", input.model ? input.thinking : undefined);
 	set("tools", [...new Set(input.tools.filter((t) => !FORBIDDEN(t)))]);
-	set("maxTurns", Math.min(Math.max(Math.floor(input.maxTurns), 1), MAX_SUBAGENT_TURNS));
+	// no limit is written as no key at all: a server from before 0 meant that would read it as a single call
+	set("maxTurns", clampTurns(input.maxTurns) || undefined);
 	mkdirSync(dirname(file), { recursive: true });
 	writeFileSync(file, `---\n${Bun.YAML.stringify(meta, null, 2)}\n---\n${input.prompt.trim()}\n`, { flag: create ? "wx" : "w" });
 	scopeCache.delete(`${scope}\0${dir}`);
@@ -282,7 +351,7 @@ export const subagentSystem = (def: SubagentDef, cwd: string) =>
 
 export const SUBAGENT_WRAP_UP = "This is your final model call. No tools are available. Return a concise answer based only on the evidence already available. Say what you verified, what remains unverified, and what the calling agent should do next if the work is incomplete. Do not imply that you performed work that you could not do.";
 
-export type SubagentLimit = "maxTurns" | "repeatedTools" | "deadline";
+export type SubagentLimit = "maxTurns" | "repeatedTools" | "context" | "deadline" | "stalled";
 
 /**
  * Detects repeated identical successful read-only or `bash` tool turns (single call or multi-tool batch) with unchanged
@@ -315,29 +384,32 @@ export function finalText(messages: readonly AgentMessage[]): { text: string; er
 }
 
 /** Fallback for an empty or failed wrap-up: preserve earlier text without exposing raw tool results. */
-export function subagentReport(messages: readonly AgentMessage[], limit: SubagentLimit, { turns, maxRepeated, timeoutMs, timedOut }: { turns: number; maxRepeated: number; timeoutMs: number; timedOut: boolean }): string {
+export function subagentReport(messages: readonly AgentMessage[], limit: SubagentLimit, { turns, maxRepeated, timeoutMs, silentMs = 0, timedOut }: { turns: number; maxRepeated: number; timeoutMs: number; silentMs?: number; timedOut: boolean }): string {
 	const last = messages.findLast((m) => m.role === "assistant");
 	const { text, error } = finalText(messages);
 	const askedForTools = last?.content.some((c) => c.type === "toolCall");
 	const reason = limit === "maxTurns" ? "the model call budget was reached (maxTurns)"
 		: limit === "repeatedTools" ? `the same tool call returned unchanged results ${maxRepeated} times in a row`
+		: limit === "context" ? "its context window was nearly full"
+		: limit === "stalled" ? `no model output or tool progress for ${Math.round(silentMs / 1000)}s`
 		: `the ${timeoutMs / 1000}s time limit was ${timedOut ? "reached" : "nearly reached"}`;
 	const note = `[Subagent ended after ${turns} model call${turns === 1 ? "" : "s"}: ${reason}. The answer may be incomplete.]`;
 	if (!timedOut && text && !error && !askedForTools) return `${text}\n\n${note}`;
 	const assistants = messages.filter((m) => m.role === "assistant");
 	const earlier = (!error && text) || assistants.slice(0, -1).map((m) => finalText([m])).findLast((m) => m.text && !m.error)?.text;
-	const problem = timedOut ? "The subagent did not finish before the deadline." : error ? "The final model call failed." : askedForTools ? "The final model call requested unavailable tools." : "The final model call returned no text.";
+	const problem = limit === "stalled" ? "The subagent stopped responding and was ended." : timedOut ? "The subagent did not finish before the deadline." : error ? "The final model call failed." : askedForTools ? "The final model call requested unavailable tools." : "The final model call returned no text.";
 	return `${note}\n${problem}${earlier ? `\n\nPartial assistant text (not a final answer):\n${earlier}` : ""}`;
 }
 
 /** Per-session bookkeeping of the limits: calls in the current run and subagents running now. Throws a conflict when one is hit. */
 export class DelegateLimits {
-	private use = new Map<string, { calls: number; running: number }>();
-	constructor(private defaults = { calls: MAX_DELEGATES_PER_RUN, running: MAX_CONCURRENT_SUBAGENTS }) {}
+	/** `stuck`: slots of `running` held by work that ignored its stop signal. */
+	private use = new Map<string, { calls: number; running: number; stuck: number }>();
+	constructor(private defaults = { calls: Infinity, running: MAX_CONCURRENT_SUBAGENTS }) {}
 	/** Takes a slot; the returned function gives it back. `limits` (the user's settings) replace the defaults. */
 	acquire(id: string, limits?: { calls: number; running: number }, ownSlot?: () => void): () => void {
 		const max = limits ?? this.defaults;
-		const u = this.use.get(id) ?? { calls: 0, running: 0 };
+		const u = this.use.get(id) ?? { calls: 0, running: 0, stuck: 0 };
 		this.use.set(id, u);
 		// the slot `slot` took for this very subagent: count the call and take the slot over, so it stays taken until the
 		// subagent itself settles (a batch that gave up waiting on it does not free it early)
@@ -354,17 +426,26 @@ export class DelegateLimits {
 	free(id: string, running = this.defaults.running): number {
 		return Math.max(1, running - (this.use.get(id)?.running ?? 0));
 	}
+	/** Work that ignored its stop signal keeps its slot. Call the returned function when it settles after all. */
+	abandon(id: string): () => void {
+		const u = this.use.get(id);
+		if (!u) return () => {};
+		u.stuck++;
+		this.wake(id);
+		let done = false;
+		return () => { if (!done) { done = true; u.stuck--; } };
+	}
 	private waiters = new Map<string, Set<() => void>>();
 	/**
-	 * Wait (at most `timeoutMs`) until the session has a free running slot, and take it in the same step, so lanes
+	 * Wait (at most `timeoutMs`, and only while some slot can still come free) until the session has a free running slot, and take it in the same step, so lanes
 	 * woken together cannot both take the last one. Returns the slot's release; `acquire` later counts the call
 	 * against the run without taking a second slot (see `held`). The per-run call limit stays a hard error.
 	 */
-	async slot(id: string, running: number, signal?: AbortSignal, timeoutMs = SUBAGENT_TIMEOUT_MS): Promise<() => void> {
+	async slot(id: string, running: number, signal?: AbortSignal, timeoutMs = Infinity): Promise<() => void> {
 		const until = Date.now() + timeoutMs;
 		for (;;) {
 			signal?.throwIfAborted();
-			const u = this.use.get(id) ?? { calls: 0, running: 0 };
+			const u = this.use.get(id) ?? { calls: 0, running: 0, stuck: 0 };
 			this.use.set(id, u);
 			if (u.running < running) {
 				u.running++;
@@ -375,13 +456,14 @@ export class DelegateLimits {
 				this.freeBy.set(release, () => { if (!done) { done = true; this.slots.delete(release); this.give(id); } });
 				return release;
 			}
+			if (u.stuck >= u.running) throw conflict("every subagent slot is held by stopped work that has not ended; do the rest yourself or report to the user");
 			const left = until - Date.now();
 			if (left <= 0) throw conflict(`no subagent slot came free within ${Math.round(timeoutMs / 1000)} s; the others are still running`);
 			await new Promise<void>((resolve, reject) => {
 				const set = this.waiters.get(id) ?? new Set();
 				this.waiters.set(id, set);
 				const drop = () => { set.delete(wake); if (!set.size && this.waiters.get(id) === set) this.waiters.delete(id); };
-				const timer = setTimeout(() => wake(), left);
+				const timer = Number.isFinite(left) ? setTimeout(() => wake(), left) : undefined;
 				const wake = () => { clearTimeout(timer); drop(); signal?.removeEventListener("abort", stop); resolve(); };
 				const stop = () => { clearTimeout(timer); drop(); reject(signal!.reason ?? new Error("aborted")); };
 				set.add(wake);
@@ -418,7 +500,7 @@ export class DelegateLimits {
  * (never write, edit or bash), the calling session's model unless the model policy says otherwise, and the task as its instructions.
  */
 export function freeRole(name: string): SubagentDef {
-	return { name, description: "", tools: [...DEFAULT_SUBAGENT_TOOLS], maxTurns: DEFAULT_SUBAGENT_TURNS, prompt: "", file: "", scope: "global" };
+	return { name, description: "", tools: [...DEFAULT_SUBAGENT_TOOLS], maxTurns: NO_LIMIT, prompt: "", file: "", scope: "global" };
 }
 
 export type ModelPolicy = { policy: "defined" | "allowlist" | "any"; models: string[] };
