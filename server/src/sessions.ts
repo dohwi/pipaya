@@ -4368,10 +4368,14 @@ export class SessionManager {
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		const toolHolds = new Map<string, () => void>();
+		this.uploads.mention(sessionId, input.task); // its transcript is kept nowhere: what it reads counts like the chat's own
 		agent.subscribe((e) => {
 			watch.touch();
 			if (e.type === "tool_execution_start") toolHolds.set(e.toolCallId, watch.hold());
-			else if (e.type === "tool_execution_end") toolHolds.get(e.toolCallId)?.();
+			else if (e.type === "tool_execution_end") {
+				toolHolds.get(e.toolCallId)?.();
+				if (!stopping) this.uploads.mention(sessionId, stripToolResultImages(e.result)?.content);
+			}
 			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");

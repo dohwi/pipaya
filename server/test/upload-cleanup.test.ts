@@ -344,8 +344,8 @@ describe("through the server", () => {
 		}
 	});
 
-	test("a queued message that was edited, and a tool result whose turn is still going, keep the files they name", async () => {
-		const [edited, listed] = [await chat("edited"), await chat("listed")];
+	test("a queued message that was edited, and tool results whose turn is still going, keep the files they name", async () => {
+		const [edited, listed, seen] = [await chat("edited"), await chat("listed"), await chat("seen")];
 		const { id } = (await api("POST", "/sessions", { cwd: ws })).json as { id: string };
 		// Two calls of one reply: their results are stored together, once the slow one (a subagent) is done too.
 		mkdirSync(join(ws, ".agents", "subagents"), { recursive: true });
@@ -353,10 +353,12 @@ describe("through the server", () => {
 		let release!: () => void;
 		const gate = new Promise<undefined>((resolve) => { release = () => resolve(undefined); });
 		let waiting = false;
+		const glob = (name: string) => ({ name: "glob", args: JSON.stringify({ pattern: `.pipaya/uploads/*-${name}.txt` }) });
 		respond = (prompt) => {
-			if (prompt.includes("take your time")) { waiting = true; return gate; }
+			if (prompt.includes("-seen.txt")) { waiting = true; return gate; } // the subagent has looked too, and goes on
+			if (prompt.includes("take your time")) return { text: "", tools: [glob("seen")] };
 			if (!prompt.includes("look around")) return undefined;
-			return { text: "", tools: [{ name: "glob", args: '{"pattern":".pipaya/uploads/*-listed.txt"}' }, { name: "delegate", args: '{"role":"helper","task":"take your time"}' }] };
+			return { text: "", tools: [glob("listed"), { name: "delegate", args: '{"role":"helper","task":"take your time"}' }] };
 		};
 		cleanups.push(() => { release(); respond = undefined; });
 		await api("POST", `/sessions/${id}/messages`, { text: "look around" });
@@ -365,9 +367,9 @@ describe("through the server", () => {
 		await api("POST", `/sessions/${id}/messages`, { text: "placeholder", mode: "follow_up" });
 		const change = { mode: "follow_up", text: "placeholder", replacement: `read ${readdirSync(join(ws, UPLOAD_DIR)).find((f) => f.endsWith("-edited.txt"))}` };
 		expect((await api("POST", `/sessions/${id}/queue/change`, change)).json).toEqual({ changed: true });
-		expect((await api("POST", "/sessions/delete", { ids: [edited, listed] })).json.deleted).toEqual([edited, listed]);
+		expect((await api("POST", "/sessions/delete", { ids: [edited, listed, seen] })).json.deleted).toEqual([edited, listed, seen]);
 		await app.sessions.uploads.idle();
-		expect(files()).toEqual(expect.arrayContaining(["edited.txt", "listed.txt"]));
+		expect(files()).toEqual(expect.arrayContaining(["edited.txt", "listed.txt", "seen.txt"]));
 		release();
 		await app.sessions.idle();
 	});
