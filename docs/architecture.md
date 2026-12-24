@@ -23,7 +23,7 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 1. The composer calls `POST /sessions/:id/messages`.
 2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
 3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
-4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI.
+4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI. Before pi's loop, `autoCompact()` compacts when the context plus the messages about to be sent reaches the threshold; between turns `compactMidRun()` does the same.
 5. Agent events reach `onAgentEvent()`. Streaming text goes out as `message_update`. A finished message is saved with `store.appendMessage()` and then published as `message_end`.
 6. After a failure, `run()` tries the recoveries in order: smaller images, another CLI account, compaction, fallback model. CLI chats use only the account switch.
 7. `run_finished` is published and the queue continues.

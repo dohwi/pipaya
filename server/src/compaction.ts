@@ -343,6 +343,14 @@ export function effectiveContextTokens(messages: AgentMessage[], systemChars: nu
 }
 
 /**
+ * Estimated size of the messages about to be sent, for the threshold check. One that does not fit the window by itself
+ * counts as nothing: no compaction makes room for it, so the provider's error should come without one first.
+ */
+export function incomingTokens(messages: AgentMessage[], contextWindow: number): number {
+	return messages.map(estimateTokens).reduce((sum, n) => (n < contextWindow ? sum + n : sum), 0);
+}
+
+/**
  * Where to cut `messages`: everything before the returned index is summarized, the rest is kept as is. The cut
  * normally lands on a user message, so a tool call is never separated from its result. Returns null when there is
  * no earlier user message to cut at (nothing worth summarizing).

@@ -23,7 +23,7 @@ import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTi
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
@@ -1563,12 +1563,15 @@ export class SessionManager {
 		return record ? this.compaction.forModel(record) : this.compaction.get();
 	}
 
-	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
-	private async autoCompact(id: string): Promise<void> {
+	/**
+	 * Before a prompt: compact first when automatic compaction is on and the context, together with the messages about
+	 * to be sent (not in the transcript yet), is nearly full.
+	 */
+	private async autoCompact(id: string, incoming: AgentMessage[]): Promise<void> {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
-		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
+		if (!usage || usage.tokens + incomingTokens(incoming, usage.contextWindow) < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
 		try {
 			await this.compact(id, undefined, "threshold");
 		} catch { /* the prompt still goes out; compact() already published why it did not happen */ }
@@ -2420,7 +2423,7 @@ export class SessionManager {
 		if (handedOver && !this.noteInHistory(id, live, handedOver)) content.push({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
-			await this.autoCompact(id);
+			await this.autoCompact(id, [message]);
 			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			live.runSystem = undefined;
 			if (this.ext?.has("before_agent_start")) {
@@ -3234,7 +3237,7 @@ export class SessionManager {
 			}
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
-				await this.autoCompact(id);
+				await this.autoCompact(id, batch.map((m) => m.message).filter((m) => !skipQuestionNotice(m)));
 				if (live.stopCause === "user" && live.recallCandidate) return;
 				const message = this.promptOrNextQueued(live, first.message);
 				if (message) await live.agent.prompt(message);
