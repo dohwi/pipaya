@@ -15,13 +15,35 @@
 </script>
 
 <script lang="ts">
+	import Guard from "./Guard.svelte";
+	import PartFailed from "./PartFailed.svelte";
+
 	/**
 	 * Mounts a component from its own chunk. Used for dialogs and settings panels that most sessions never open,
 	 * so they stay out of the start-up bundle. Every other prop is passed through.
+	 *
+	 * A chunk that cannot be fetched, or a render error inside the component, stays here with a retry: without a catch,
+	 * Svelte throws both to the nearest boundary, which is the whole window (Root.svelte).
+	 *
+	 *  inline  the component has a place in the page, so its failure is shown there (a dialog's floats over the page)
+	 *  whole   the component is the entire window: failures go up to the crash screen
 	 */
-	let { load, ...rest }: { load: () => Promise<{ default: Component<any> }>; [prop: string]: unknown } = $props();
+	let { load, inline = false, whole = false, ...rest }: { load: () => Promise<{ default: Component<any> }>; inline?: boolean; whole?: boolean; [prop: string]: unknown } = $props();
+	let attempt = $state(0);
+	const fetched = (_attempt: number) => preload(load);
+	const close = $derived(typeof rest.onclose === "function" ? (rest.onclose as () => void) : undefined);
 </script>
 
-{#await preload(load) then mod}
-	<mod.default {...rest} />
-{/await}
+{#if whole}
+	{#await preload(load) then mod}
+		<mod.default {...rest} />
+	{/await}
+{:else}
+	<Guard name="a lazy part" floating={!inline} onclose={close}>
+		{#await fetched(attempt) then mod}
+			<mod.default {...rest} />
+		{:catch error}
+			<PartFailed {error} loading floating={!inline} onretry={() => attempt++} onclose={close} />
+		{/await}
+	</Guard>
+{/if}

@@ -197,8 +197,8 @@
 	const acpContext = $derived(chat?.acp?.context);
 	const win = $derived(acpContext?.size ?? context?.contextWindow ?? app.effectiveModelOf(pane.id)?.contextWindow ?? 0);
 	// No server figure (the session's model is gone): fall back to the last call's usage. Explicit null must NOT resurrect pre-compaction usage.
-	const estimated = $derived(!acpContext && context === undefined);
-	const ctx = $derived(acpContext?.used ?? (estimated ? (last?.usage?.totalTokens ?? null) : context!.tokens));
+	const estimated = $derived(!acpContext && !context);
+	const ctx = $derived(acpContext?.used ?? (context ? context.tokens : (last?.usage?.totalTokens ?? null)));
 	const ctxPct = $derived(win && ctx !== null ? (ctx / win) * 100 : 0);
 
 	const sum = $derived.by(() => {

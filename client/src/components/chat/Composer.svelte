@@ -4,6 +4,7 @@
 </script>
 
 <script lang="ts">
+	import Guard from "../ui/Guard.svelte";
 	import Button from "../ui/Button.svelte";
 	import { ApiError, errorText } from "../../lib/api";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
@@ -1724,7 +1725,7 @@
 			{/each}
 		</div>
 	{/if}
-	<ExtensionPart part="statusline"><StatusLine /></ExtensionPart>
+	<ExtensionPart part="statusline"><Guard name="statusline"><StatusLine /></Guard></ExtensionPart>
 	<ExtensionMount slot="composer.bottom" />
 </div>
 

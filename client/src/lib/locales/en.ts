@@ -1316,6 +1316,8 @@ export const en: Record<string, string> = {
 	"새로고침": "Refresh",
 	"이 메시지를 표시할 수 없습니다.": "This message could not be displayed.",
 	"화면을 그리다 문제가 생겼습니다": "Something went wrong while drawing the screen",
+	"화면 일부를 불러오지 못했습니다": "Couldn't load part of the screen",
+	"화면 일부를 표시하지 못했습니다": "Couldn't show part of the screen",
 	"이 대화 기본": "This chat's default",
 	"새 대화 기본": "New chat default",
 	"기본 프롬프트": "Default prompts",

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Guard from "../ui/Guard.svelte";
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import { sessionTitle } from "../../lib/session-title";
 	import { mouseNavDirection } from "../../lib/back-trail";
@@ -189,7 +190,7 @@
 	<div class="body">
 		<SessionToasts id={id!} />
 		{#if term}
-			{#key term.id}<Lazy load={loadTerminal} terminal={term} {focused} />{/key}
+			{#key term.id}<Lazy load={loadTerminal} inline terminal={term} {focused} />{/key}
 		{:else}
 			<div class="gone">{t("터미널이 닫혔습니다")}</div>
 		{/if}
@@ -208,7 +209,7 @@
 		{:else if shown.chat}
 			{#key shown.chat.id}
 				<div class="list" class:held={shown.held} inert={shown.held} aria-hidden={shown.held || undefined}>
-					<MessageList chat={shown.chat} held={shown.held} late={shown.late} />
+					<Guard name="messages"><MessageList chat={shown.chat} held={shown.held} late={shown.late} /></Guard>
 				</div>
 			{/key}
 		{/if}
@@ -227,7 +228,7 @@
 			<Button size="sm" onclick={() => void routeWindow("dock", route)}>{t("메인 창으로 가져오기")}</Button>
 		</div>
 	{:else}
-	<Composer {centered} />
+	<Guard name="composer"><Composer {centered} /></Guard>
 	<!-- covers the input and the stats line too, so a drop zone reaches the bottom edge of the pane -->
 	{#if id && !peek}<DropLayer target={id} />{/if}
 	{/if}
