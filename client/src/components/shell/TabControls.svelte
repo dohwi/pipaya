@@ -20,8 +20,8 @@
 	const dir = $derived(app.tabDir);
 	const inScheduled = $derived(isScheduledDir(dir?.path));
 	const path = $derived(dir?.path ?? app.workdirAbs);
-	/** as many as the strip lists: a whole project's when its name was clicked */
-	const count = $derived(app.stripDirs.reduce((k, d) => k + d.tabs.length, 0));
+	/** as many as the strip lists: a whole project's when its name was clicked, and on a phone its own project's always */
+	const count = $derived(app.barDirs.reduce((k, d) => k + d.tabs.length, 0));
 	const workdir = $derived(path === app.workspace?.root ? "." : path);
 
 	let menu: ReturnType<typeof RowMenu> | undefined = $state();

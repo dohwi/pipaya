@@ -40,7 +40,7 @@
 	const project = $derived(app.serverId ? app.blocksByServer[app.serverId]?.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path)) : undefined);
 	const projectDirs = $derived(project?.kind === "project" ? project.dirs : null);
 	const projName = $derived(app.serverId ? app.projectNameOfFolder(app.serverId, path) : undefined);
-	let scope = $state<Scope>(untrack(() => projectDirs && app.tabProject?.serverId === app.serverId && project?.kind === "project" && app.tabProject?.root === project.root ? "project" : "folder"));
+	let scope = $state<Scope>(untrack(() => projectDirs && app.barProject?.serverId === app.serverId && project?.kind === "project" && app.barProject?.root === project.root ? "project" : "folder"));
 	let query = $state("");
 	const activeScope = $derived(scope === "project" && !projectDirs ? "folder" : scope);
 	const scopeOptions = $derived([

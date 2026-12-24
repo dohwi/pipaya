@@ -133,7 +133,7 @@
 	function dirTitle(sec: Section, path: string, name: string, st: Activity) {
 		return `${name} · ${tilde(path, home(sec))}${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`;
 	}
-	/** Right click / long press on a folder: start a conversation or a terminal there, pin it, take it out of its project, copy its path. */
+	/** Right click / long press on a folder tile: start a conversation or a terminal there (the tile has no "+"), pin it, take it out of its project, copy its path. */
 	function dirMenu(pt: Point, sec: Section, d: DirBlock) {
 		const root = app.links[sec.server.id]?.workspace?.root;
 		const workdir = asWorkdir(d.path, root);
@@ -154,9 +154,9 @@
 						serverRoot: root,
 					})
 				: null;
+		const openWorktree = worktreeOpener(sid, [d]);
 		const items: MenuEntry[] = [
 			...newMenuEntries(os(sec), {
-				openWorktree: worktreeOpener(sid, [d]),
 				prepareChat: () => app.prepareChat(sid, workdir),
 				chat: () => app.openIn(sid, { workdir }),
 				terminal: () => app.openIn(sid, { workdir, terminal: true }),
@@ -186,12 +186,13 @@
 						} satisfies MenuEntry,
 					]
 				: []),
+			...(openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: openWorktree } satisfies MenuEntry] : []),
 			{ icon: "copy", label: t("경로 복사"), title: "", run: () => copy(d.path) },
 		];
 		openContextMenu(pt, `rail:${dirKey(sid, d.path)}`, items);
 		return closeContextMenu;
 	}
-	/** Right click / long press on a project tile: new chat / terminal in its home folder, copy path, undo (the rail auto-expands only the focused project, so no fold toggle). */
+	/** Right click / long press on a project tile: new chat / terminal in its home folder first (the tile has no "+"), then copy path, undo (the rail auto-expands only the focused project, so no fold toggle). */
 	function projectMenu(pt: Point, sec: Section, b: Extract<Block, { kind: "project" }>) {
 		const sid = sec.server.id;
 		const manual = isManualRoot(b.root);
@@ -207,16 +208,19 @@
 		});
 		const workdir = asWorkdir(dir, app.links[sid]?.workspace?.root);
 		const copyTarget = manual ? (dir && dir !== "." ? dir : null) : b.root;
-		const items = projectMenuEntries(os(sec), false, {
+		const items = projectMenuEntries({
+			// the tile has no "+" of its own, so the menu carries the new chat and terminal itself
+			create: {
+				prepareChat: () => app.prepareChat(sid, workdir),
+				chat: () => app.openIn(sid, { workdir }),
+				terminal: () => app.openIn(sid, { workdir, terminal: true }),
+			},
 			openWorktree: manual ? undefined : worktreeOpener(sid, b.dirs),
-			prepareChat: () => app.prepareChat(sid, workdir),
-			chat: () => app.openIn(sid, { workdir }),
-			terminal: () => app.openIn(sid, { workdir, terminal: true }),
 			setWorkdir: manual ? () => pickProjectWorkdir(sid, b.root.slice("manual:".length), b.dirs) : undefined,
 			workdirHint: manual && dir && dir !== "." ? tilde(dir, home(sec)) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(sid, dissolveProject(app.sidebar.overrides(sid), b.root.slice("manual:".length))) : undefined,
 			copyPath: copyTarget ? () => copy(copyTarget) : undefined,
-		});
+		}, os(sec));
 		openContextMenu(pt, `rail:${key}`, items);
 		return closeContextMenu;
 	}

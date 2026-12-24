@@ -39,6 +39,7 @@ import { viewport } from "./viewport.svelte";
 import { capturePlacement, restoredOrder, type ClosedPlacement } from "./closed-placement";
 import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
+import { barProjectRoot } from "./bar-dirs";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
@@ -139,6 +140,7 @@ import { revokeServerIconImages } from "./model-icon-image";
 import { workspaceViewer } from "./workspace-viewer.svelte";
 
 const NO_DIRS: DirBlock[] = [];
+const NO_BLOCKS: SidebarBlock[] = [];
 
 export interface SendingState {
   /** Upload progress 0..1 when uploading attachments, or null before the first progress event. */
@@ -2697,6 +2699,29 @@ class AppStore {
   }
 
   /**
+   * The project whose folders' tabs the bar lists, or null: the one picked in the sidebar while it holds the open folder,
+   * and on a phone the whole project around the open folder even when none was picked.
+   */
+  get barProject(): { serverId: string; root: string } | null {
+    const sid = this.serverId;
+    if (!sid) return null;
+    const picked = this.tabProject;
+    const root = barProjectRoot(
+      this.blocksByServer[sid] ?? NO_BLOCKS,
+      this.tabDir?.path,
+      picked && picked.serverId === sid ? picked.root : null,
+      viewport.phone,
+    );
+    return root ? { serverId: sid, root } : null;
+  }
+
+  /** The folders whose tabs the bar lists: `barProject`'s, else the ones `stripDirs` lists (the same, on a wider screen). */
+  get barDirs(): DirBlock[] {
+    const p = this.barProject;
+    return (p && this.projectDirs(p.serverId, p.root)) ?? this.stripDirs;
+  }
+
+  /**
    * Show a whole project in the strip: the tabs of all its folders together. Stays on the open tab when it is already in
    * the project, else returns to its last visited conversation (first non-empty folder as fallback).
    */
@@ -3388,7 +3413,8 @@ class AppStore {
     const path = tabOf(this.dirs, id)?.dir.path ?? this.memberDir(id);
     const project = path ? this.blocksByServer[sid]?.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path)) : undefined;
     // when the tab bar shows the whole project, its folded header already stands for it (like a folded folder), so keep the fold as the user left it
-    if (project?.kind === "project" && !(this.tabProject?.serverId === sid && this.tabProject.root === project.root)) {
+    const bar = this.barProject;
+    if (project?.kind === "project" && !(bar?.serverId === sid && bar.root === project.root)) {
       this.sidebar.reveal(projectKey(sid, project.root));
     }
     const tab = tabOf(this.dirs, id)?.tab;

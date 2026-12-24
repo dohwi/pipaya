@@ -203,7 +203,6 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 
 /** What the "+" of a server or folder does: start a conversation or a terminal, both in that place on that server. */
 export interface NewActions {
-	openWorktree?(): void;
 	prepareChat?(): void;
 	chat(): void;
 	terminal(): void;
@@ -219,14 +218,14 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
-		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 	];
 }
 
-/** What a folder or server header's context menu does besides the "+" entries. */
-export interface HeadActions extends NewActions {
-	/** Fold or unfold it; `folded` says which the entry offers */
-	toggle(): void;
+/**
+ * What a folder or server header's context menu does. No new chat, new terminal or fold: the row's "+" and chevron already
+ * offer those, so the menu holds only what has no visible control of its own on the row.
+ */
+export interface HeadActions {
 	/** Copy the folder's path (servers have none) */
 	copyPath?(): void;
 	/** Pin or unpin the folder (servers cannot be pinned); `pinned` says which the entry offers */
@@ -242,29 +241,36 @@ export interface HeadActions extends NewActions {
 	setProjectWorkdir?(): void;
 	/** Take the folder out of the project it is listed in */
 	leaveProject?(): void;
+	/** Open the folder's worktrees: not in the sidebar's "+", so it belongs here */
+	openWorktree?(): void;
 }
 
-/** A folder or server header's context menu: what its "+" offers, then copying the path and folding. */
-export function headMenuEntries(os: string | undefined, folded: boolean, act: HeadActions): MenuEntry[] {
+/**
+ * A folder header's context menu: pinning, renaming, the icon, its place in a project, its worktrees, its path. A server
+ * header (no folder) has nothing left to offer, so its menu is empty and a right click or long press there opens nothing.
+ */
+export function headMenuEntries(act: HeadActions): MenuEntry[] {
 	const copy = act.copyPath;
 	const pin = act.togglePin;
 	return [
-		...newMenuEntries(os, act),
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
 		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
 		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
 		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
-		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
 	];
 }
 
 /** What a project header's context menu does. */
-export interface ProjectActions extends NewActions {
-	/** Fold or unfold the project (omitted in the collapsed rail, which expands only the focused project). */
-	toggle?(): void;
+export interface ProjectActions {
+	/**
+	 * What the collapsed rail's tile may offer, which has no "+" of its own: a new chat or terminal in the project's home
+	 * folder (the entries come first). The sidebar's project header has a "+", so it leaves this out.
+	 */
+	create?: NewActions;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
 	/** Choose its icon (a server that keeps icons) */
@@ -276,24 +282,20 @@ export interface ProjectActions extends NewActions {
 	/** Undo a hand-made project, its folders going back to the automatic grouping */
 	dissolve?(): void;
 	copyPath?(): void;
-	/** Open every folder of the project (offered while one of them is folded) */
-	openAll?(): void;
-	/** Fold every folder of the project down to its row (offered while one of them lists tabs) */
-	foldAll?(): void;
+	/** Open the project's worktrees: not in the sidebar's "+", so it belongs here */
+	openWorktree?(): void;
 }
 
-/** A project header's context menu: the "+" entries, renaming and undoing a hand-made project, folding. */
-export function projectMenuEntries(os: string | undefined, folded: boolean, act: ProjectActions): MenuEntry[] {
+/** A project header's context menu: the rail's new chat / terminal first when it supplies them, then renaming, the icon, its main folder, its worktrees, its path, undoing it. */
+export function projectMenuEntries(act: ProjectActions, os?: string): MenuEntry[] {
 	return [
-		...newMenuEntries(os, act),
+		...(act.create ? newMenuEntries(os, act.create) : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
 		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
-		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),
-		...(act.foldAll ? [{ icon: "chevron-right", label: t("폴더 모두 접기"), title: t("이 프로젝트의 폴더를 한 줄씩으로 접습니다"), run: act.foldAll } satisfies MenuEntry] : []),
-		...(act.toggle ? [folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } satisfies MenuEntry : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle } satisfies MenuEntry] : []),
 	];
 }
 

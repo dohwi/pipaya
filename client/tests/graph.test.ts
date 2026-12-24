@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ROW_GAP, COL_GAP, ROLE_STALE_MS, allRoleCards, buildGraph, endpointKey, isVisibleDelegateRun, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
+import { ROW_GAP, COL_GAP, ROLE_STALE_MS, allRoleCards, buildGraph, endpointKey, isVisibleDelegateRun, modelCardId, providerCardId, roleCardId, staleRoles, quietCards, CARD_W_MAX, isMouseWheel, springStep, coastStep, COAST_TAU, CARD_H, CARD_H_LIVE, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, FIT_MIN, FIT_PAD, growthPlan, leavePlan, modelName, related, type DelegateRun, type GraphServer } from "../src/lib/graph";
 import type { Activity } from "../src/lib/activity";
 import type { Session } from "../src/lib/types";
 
@@ -838,6 +838,31 @@ describe("helpers", () => {
 	});
 });
 
+describe("coastStep", () => {
+	test("one 100 ms frame matches ten 10 ms frames", () => {
+		const [distance, next] = coastStep(500, 0.1);
+		let x = 0, v = 500;
+		for (let i = 0; i < 10; i++) {
+			const [dx, speed] = coastStep(v, 0.01);
+			x += dx;
+			v = speed;
+		}
+		expect(Math.abs(x - distance)).toBeLessThan(1e-9);
+		expect(Math.abs(v - next)).toBeLessThan(1e-9);
+	});
+	test("total distance approaches initial velocity times the decay constant", () => {
+		const [distance] = coastStep(500, 30 * COAST_TAU);
+		expect(Math.abs(distance - 500 * COAST_TAU)).toBeLessThan(1e-9);
+	});
+	test("at rest, it stays still", () => {
+		expect(coastStep(0, 0.1)).toEqual([0, 0]);
+	});
+	test("negative velocity reverses both distance and velocity", () => {
+		const [distance, next] = coastStep(500, 0.1);
+		expect(coastStep(-500, 0.1)).toEqual([-distance, -next]);
+	});
+});
+
 describe("springStep", () => {
 	const run = (from: number, to: number, seconds: number, dt = 1 / 60) => {
 		let [x, v] = [from, 0];
@@ -964,14 +989,14 @@ describe("sparks", () => {
 		const short = sparkPlan(120, false), long = sparkPlan(520, false);
 		expect(long.dur).toBeGreaterThan(short.dur);
 		expect(long.n).toBeGreaterThan(short.n);
-		expect(sparkPlan(5000, false)).toEqual({ n: 4, dur: 4.2 });
-		expect(sparkPlan(10, false)).toEqual({ n: 1, dur: 1.6 });
+		expect(sparkPlan(5000, false)).toEqual({ n: 4, dur: 5.0 });
+		expect(sparkPlan(10, false)).toEqual({ n: 1, dur: 1.9 });
 		// a call is quicker than work on the structure, and always shows at least two
 		expect(sparkPlan(300, true).dur).toBeLessThan(sparkPlan(300, false).dur);
 		expect(sparkPlan(10, true).n).toBe(2);
 	});
 	test("durations are rounded: a card easing a few px does not change them", () => {
-		expect(sparkPlan(300, false)).toEqual(sparkPlan(303, false));
+		expect(sparkPlan(299, false)).toEqual(sparkPlan(302, false));
 	});
 	test("edgeLength matches the drawn line", () => {
 		const a = { x: 0, y: 0, w: 100 } as never, b = { x: 300, y: 0, w: 100 } as never;

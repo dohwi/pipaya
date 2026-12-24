@@ -326,13 +326,6 @@ export class SidebarState {
     return changed;
   }
 
-  /** Open or fold every folder of a project at once (`keys`: their `dirKey`s); the project header's menu offers it. */
-  setProjectDirsFolded(keys: readonly string[], folded: boolean) {
-    const rest = this.foldedProjectDirs.filter((p) => !keys.includes(p));
-    this.foldedProjectDirs = folded ? [...rest, ...keys] : rest;
-    write(K.foldedProjectDirs, this.foldedProjectDirs);
-  }
-
   /**
    * Unfold the one node that holds `key` (a server's id or a project's key), so the row it stands for can be seen when
    * something opens in it. Folders are left as they are: the open folder's row is marked, and the tab bar lists its tabs.

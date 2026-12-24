@@ -608,14 +608,15 @@
 		rowMenu?.openAt(pt, id, menuItems(n, target, member));
 		return () => menuId === id && rowMenu?.close();
 	}
-	/** Right click / long press on a folder or server header: its "+" entries, copying the path, folding. */
+	/**
+	 * Right click / long press on a folder header: pinning, renaming, the icon, its place in a project, its worktrees, its
+	 * path. A server header has none of those (its "+" and fold-all button are on the row), so its menu is empty and opens
+	 * nothing; the closer it returns is still valid.
+	 */
 	function headMenuAt(pt: Point, n: Node, path: string | null, key: string) {
 		const id = newKey(key);
-		const workdir = path === null ? "." : path === n.root ? "." : path;
-		// a folder folds by its own list (they start folded); a server keeps the shared one
-		const dir = path !== null;
-		const proj = dir ? projectOf(n, path) : null;
-		const inProject = !!proj;
+		if (path === null) return () => menuId === id && rowMenu?.close();
+		const proj = projectOf(n, path);
 		const manualProj = proj && isManualRoot(proj.root) ? proj : null;
 		const manualId = manualProj ? manualProj.root.slice("manual:".length) : null;
 		const manualEntry = manualProj ? n.projectLabels.get(manualProj.root)?.manual : undefined;
@@ -630,22 +631,18 @@
 						serverRoot: n.root,
 					})
 				: null;
-		const items = headMenuEntries(platformName(n.platform), dir ? isDirFolded(key, inProject) : isFolded(key), {
-			openWorktree: dir ? worktreeOpener(n.server.id, n.dirs.filter(d => d.path === path)) : undefined,
-			prepareChat: () => app.prepareChat(n.server.id, workdir),
-			chat: () => app.openIn(n.server.id, { workdir }),
-			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			toggle: () => (dir ? app.sidebar.toggleDir(key, inProject) : app.sidebar.toggleFolded(key)),
-			togglePin: path === null ? undefined : () => app.sidebar.togglePinned(n.server.id, path),
-			pinned: path !== null && app.sidebar.isPinned(n.server.id, path),
-			rename: path !== null ? () => dirRename.start(key, shortLabel(n, path)) : undefined,
+		const items = headMenuEntries({
+			openWorktree: worktreeOpener(n.server.id, n.dirs.filter((d) => d.path === path)),
+			togglePin: () => app.sidebar.togglePinned(n.server.id, path),
+			pinned: app.sidebar.isPinned(n.server.id, path),
+			rename: () => dirRename.start(key, shortLabel(n, path)),
 			// a git project's folders show their branch, not an icon
-			setIcon: path !== null && canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
+			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
 				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
 				: undefined,
-			copyPath: path === null ? undefined : () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
-			joinProject: path !== null ? () => pickProject(n.server.id, path) : undefined,
-			setProjectWorkdir: path !== null && manualId && manualHome !== path ? () => setManualProjectWorkdir(n.server.id, manualId, path) : undefined,
+			copyPath: () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
+			joinProject: () => pickProject(n.server.id, path),
+			setProjectWorkdir: manualId && manualHome !== path ? () => setManualProjectWorkdir(n.server.id, manualId, path) : undefined,
 			leaveProject: proj
 				? () => {
 						const live = nodes.find((item) => item.server.id === n.server.id);
@@ -708,17 +705,9 @@
 		const id = newKey(key);
 		const manual = isManualRoot(root);
 		const block = n.blocks.find((b) => b.kind === "project" && b.root === root);
-		// only folders with tabs: an empty one has nothing to open or fold
-		const keys = block?.kind === "project" ? block.dirs.filter((d) => d.tabs.length).map((d) => dirKey(n.server.id, d.path)) : [];
-		const anyFolded = keys.some((k) => isDirFolded(k, true));
-		const anyOpen = keys.some((k) => !isDirFolded(k, true));
 		const copyTarget = manual ? (home && home !== "." ? home : null) : root;
-		const items = projectMenuEntries(platformName(n.platform), isFolded(key), {
+		const items = projectMenuEntries({
 			openWorktree: !manual && block?.kind === "project" ? worktreeOpener(n.server.id, block.dirs) : undefined,
-			prepareChat: () => app.prepareChat(n.server.id, workdir),
-			chat: () => app.openIn(n.server.id, { workdir }),
-			terminal: () => app.openIn(n.server.id, { workdir, terminal: true }),
-			toggle: block?.kind === "project" && !block.dirs.length ? undefined : () => app.sidebar.toggleFolded(key),
 			rename: () => projectRename.start(key, projectName(n, root)),
 			setIcon: canSetIcon(n)
 				? () => {
@@ -729,9 +718,6 @@
 			setWorkdir: manual ? () => pickProjectWorkdir(n.server.id, root.slice("manual:".length), block?.kind === "project" ? block.dirs : undefined) : undefined,
 			workdirHint: manual && home && home !== "." ? pretty(n, home) : undefined,
 			dissolve: manual ? () => app.sidebar.setOverrides(n.server.id, dissolveProject(app.sidebar.overrides(n.server.id), root.slice("manual:".length))) : undefined,
-			// the header itself folds the whole project: the per-folder entries only mean something while it is open
-			openAll: !isFolded(key) && anyFolded ? () => app.sidebar.setProjectDirsFolded(keys, false) : undefined,
-			foldAll: !isFolded(key) && anyOpen ? () => app.sidebar.setProjectDirsFolded(keys, true) : undefined,
 			copyPath: copyTarget ? () => void copyText(copyTarget).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")) : undefined,
 		});
 		trackAnchor(null);

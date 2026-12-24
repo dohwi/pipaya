@@ -2,6 +2,7 @@
 	import { onMount } from "svelte";
 	import Button from "../ui/Button.svelte";
 	import Segmented from "../ui/Segmented.svelte";
+	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { modalLayer } from "../../lib/dialog";
 	import { fmt } from "../../lib/format";
 	import { localeTag, t } from "../../lib/i18n";
@@ -110,38 +111,14 @@
 		}
 	}
 
-	/* ---------- room above the box ---------- */
 	let sheet = $state<HTMLElement>();
-	let room = $state<number>();
-	/** The sheet scrolls inside what is free above the box, so its top never leaves the pane that clips it. */
-	function measure() {
-		const box = sheet?.offsetParent as HTMLElement | null;
-		if (!box) return;
-		const r = box.getBoundingClientRect();
-		// the page header and tab strip lie over the pane, so clear them as well as whatever clips the pane
-		let top = 0;
-		for (const bar of document.querySelectorAll('[data-part="header"], [data-part="tabbar"]')) {
-			const b = bar.getBoundingClientRect();
-			if (b.height && b.bottom <= r.top && b.left < r.right && b.right > r.left) top = Math.max(top, b.bottom);
-		}
-		for (let el = box.parentElement; el; el = el.parentElement) if (getComputedStyle(el).overflowY !== "visible") top = Math.max(top, el.getBoundingClientRect().top);
-		room = Math.max(120, Math.floor((r.top - top) / (r.width / box.offsetWidth || 1)) - 16);
-	}
 	onMount(() => {
-		measure();
-		const box = sheet?.offsetParent;
-		const seen = new ResizeObserver(measure);
-		if (box) seen.observe(box);
-		if (box?.parentElement?.parentElement) seen.observe(box.parentElement.parentElement);
-		addEventListener("resize", measure);
 		const outside = (e: PointerEvent) => {
 			if (!busy && e.target instanceof Node && !sheet?.contains(e.target)) onclose(message);
 		};
 		addEventListener("pointerdown", outside, true);
 		const tick = setInterval(() => (now = Date.now()), 10_000);
 		return () => {
-			seen.disconnect();
-			removeEventListener("resize", measure);
 			removeEventListener("pointerdown", outside, true);
 			clearInterval(tick);
 		};
@@ -155,7 +132,7 @@
 	aria-modal="true"
 	aria-label={t("예약 전송")}
 	tabindex="-1"
-	style:max-height={room ? `${room}px` : undefined}
+	use:composerPopup={{ anchor: "bar", want: 0 }}
 	use:modalLayer={{ onclose: () => onclose(message), dismissible: !busy }}
 	in:surfaceIn={{ y: 8 }}
 	out:surfaceOut={{ y: 8 }}
@@ -232,7 +209,7 @@
 	.sheet {
 		position: absolute;
 		inset-inline: -1px;
-		bottom: calc(100% + 9px);
+		bottom: calc(100% + 9px); /* 8px clear of the box's border, until `composerPopup` places it over the input */
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		container-type: inline-size;

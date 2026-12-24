@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount, untrack } from "svelte";
-	import { glowFade } from "../../lib/motion";
+	import { glowFade, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { middle } from "../../lib/fit-text";
 	import { fontSpecOf, measureTextWidth, onFontsLoaded, type FontSpec } from "../../lib/text-measure";
 	import { app } from "../../lib/store.svelte";
@@ -15,7 +15,7 @@
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
-	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -380,6 +380,16 @@
 
 	// ---- view: pan and zoom ----
 	let view = $state({ k: 1, x: 24, y: 24 });
+	// Snap only at rest so text stays crisp without stepping through a glide.
+	let viewMoving = $state(false);
+	const viewX = $derived(viewMoving ? view.x : Math.round(view.x));
+	const viewY = $derived(viewMoving ? view.y : Math.round(view.y));
+	let wheelTimer: ReturnType<typeof setTimeout> | undefined;
+	let coast: { x: number; y: number } | null = null;
+	function syncViewMotion() {
+		const active = !!goal || !!coast || panning || (!!pinch && fingers.size === 2) || wheelTimer !== undefined;
+		if (viewMoving !== active) viewMoving = active;
+	}
 	/** Until the user pans, zooms or moves a card, the view keeps fitting the graph as it grows (the subagents arrive later). */
 	let touched = false;
 	/** The frame loop that moves cards, lines and the view (running only while something moves). */
@@ -393,6 +403,7 @@
 	const vel = { k: 0, x: 0, y: 0 };
 	/** The hand takes the view: any glide stops where it is. */
 	const hold = () => {
+		coast = null;
 		goal = null;
 		vel.k = vel.x = vel.y = 0;
 	};
@@ -403,6 +414,7 @@
 		fit();
 	};
 	function fit() {
+		coast = null;
 		if (!viewEl) return;
 		// FIT_PAD keeps the floating bar clear; a graph larger than the view opens on the chats at work
 		const to = fitView(graph, viewEl.clientWidth, viewEl.clientHeight, undefined, focusCards(graph));
@@ -442,6 +454,7 @@
 	/** One step of the zoom: a wheel notch, the +/- keys and buttons. Steps in a row add up while it glides. */
 	const ZOOM_STEP = 1.2;
 	function zoomStep(f: number, cx: number, cy: number) {
+		coast = null;
 		touched = true;
 		const nk = clampK((goal?.k ?? view.k) * f);
 		const px = (cx - view.x) / view.k, py = (cy - view.y) / view.k;
@@ -452,6 +465,12 @@
 	const zoomBy = (f: number) => viewEl && zoomStep(f, viewEl.clientWidth / 2, viewEl.clientHeight / 2);
 	function wheel(e: WheelEvent) {
 		e.preventDefault();
+		clearTimeout(wheelTimer);
+		wheelTimer = setTimeout(() => {
+			wheelTimer = undefined;
+			syncViewMotion();
+		}, 100);
+		syncViewMotion();
 		const r = viewEl!.getBoundingClientRect();
 		// a mouse wheel zooms; so does a pinch on a trackpad (it arrives as ctrl + wheel). Two fingers on a trackpad scroll.
 		const [cx, cy] = [e.clientX - r.left, e.clientY - r.top];
@@ -482,8 +501,8 @@
 	 * fades first and its line pulls back into the card it came from (`leavePlan`); until then the card stays drawn as a
 	 * ghost (not clickable). Opening the view shows the whole graph at once: growth is for what changes while it is open.
 	 */
-	const GROW = { lead: 80, draw: 380, fade: 300 };
-	const LEAVE = { fade: 200, retract: 260 };
+	const GROW = { lead: 70, draw: 480, fade: 360 };
+	const LEAVE = { fade: 240, retract: 320 };
 	/** When each card starts to fade in, and each line to draw (ms, on `clock`). */
 	const born = new Map<string, number>();
 	const edgeBorn = new Map<string, number>();
@@ -586,14 +605,14 @@
 		return s ? { ...c, x: s.x, y: s.y, h: s.h } : c;
 	}
 	const clamp01 = (x: number) => (x <= 0 ? 0 : x >= 1 ? 1 : x);
-	const inOut = (t: number) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+	const easeOutCubic = (t: number) => 1 - (1 - clamp01(t)) ** 3;
 	/** How far a card has come in (0 hidden, 1 there), or how much of it is left while it leaves. */
 	function presence(id: string): number {
 		const lv = leaveAt.get(id);
-		if (lv !== undefined && ghostById.has(id)) return 1 - clamp01((clock - lv) / LEAVE.fade);
+		if (lv !== undefined && ghostById.has(id)) return 1 - easeOutCubic((clock - lv) / LEAVE.fade);
 		const b = born.get(id);
 		if (b === undefined || b === -Infinity) return 1;
-		return clamp01((clock - b) / (fadeOf.get(id) ?? GROW.fade));
+		return easeOutCubic((clock - b) / (fadeOf.get(id) ?? GROW.fade));
 	}
 	/** How much of a line is drawn: it grows out of its first card, and pulls back into it when it leaves. */
 	function reach(e: Edge, ghost: boolean): number {
@@ -603,7 +622,7 @@
 		}
 		const b = edgeBorn.get(e.id);
 		if (b === undefined || b === -Infinity) return 1;
-		return inOut(clamp01((clock - b) / (drawOf.get(e.id) ?? GROW.draw)));
+		return easeOutCubic((clock - b) / (drawOf.get(e.id) ?? GROW.draw));
 	}
 	/** Something still grows or leaves: the frame loop keeps going. */
 	function growing(now: number): boolean {
@@ -692,6 +711,15 @@
 			if (view.k === g.k && view.x === g.x && view.y === g.y) hold();
 			else moving = true;
 		}
+		if (coast && !motion) coast = null;
+		if (coast) {
+			const [dx, x] = coastStep(coast.x, dt);
+			const [dy, y] = coastStep(coast.y, dt);
+			if (dx || dy) view = { ...view, x: view.x + dx, y: view.y + dy };
+			coast = Math.hypot(x, y) < 8 ? null : { x, y };
+			if (coast) moving = true;
+		}
+		syncViewMotion();
 		if (growUntil > 0 || ghostCards.length || ghostEdges.length || pulses.length) {
 			clock = now;
 			const still = growing(now);
@@ -719,6 +747,7 @@
 			kick();
 		});
 		return () => {
+			clearTimeout(wheelTimer);
 			cancelAnimationFrame(raf);
 			raf = 0;
 			stopFonts();
@@ -807,9 +836,31 @@
 		return { d: Math.hypot(a!.x - b!.x, a!.y - b!.y) || 1, mx: (a!.x + b!.x) / 2, my: (a!.y + b!.y) / 2 };
 	};
 
+	const samples: { x: number; y: number; time: number }[] = [];
+	function samplePan(e: PointerEvent) {
+		samples.push({ x: e.clientX, y: e.clientY, time: e.timeStamp });
+		while (samples[0]!.time < e.timeStamp - 80) samples.shift();
+	}
+	function releasePan(e: PointerEvent) {
+		const first = samples[0], end = samples.at(-1);
+		// A pause before release means the user stopped deliberately.
+		if (!motion || !first || !end || end.time <= first.time || e.timeStamp - end.time > 50) return;
+		const dx = end.x - first.x, dy = end.y - first.y;
+		const scale = Math.min(1000 / (end.time - first.time), 2500 / Math.hypot(dx, dy));
+		if (Math.hypot(dx, dy) * scale < 8) return;
+		hold();
+		coast = { x: dx * scale, y: dy * scale };
+		kick();
+	}
+
 	const cardAt = (target: EventTarget | null) => (target as HTMLElement | null)?.closest<HTMLElement>("[data-card]")?.dataset.card ?? null;
 	function down(e: PointerEvent) {
+		if (coast) {
+			coast = null;
+			syncViewMotion();
+		}
 		if (e.button !== 0 || (e.target as HTMLElement).closest(".bar, .legend, .empty")) return;
+		samples.length = 0;
 		if (legendOpen) legendOpen = false;
 		if (e.pointerType === "touch") {
 			fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -819,6 +870,7 @@
 				dragging = null;
 				panning = false;
 				pinch = pinchOf();
+				syncViewMotion();
 				viewEl!.setPointerCapture(e.pointerId);
 				return;
 			}
@@ -829,7 +881,11 @@
 		const tapped = cardAt(e.target);
 		const c = id ? graph.cards.get(id) : undefined;
 		drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, card: id, tapped, cx: c?.x ?? 0, cy: c?.y ?? 0, moved: false };
-		if (!id) hold(); // a press on the background stops a glide where it is
+		if (!id) {
+			hold(); // a press on the background stops a glide where it is
+			syncViewMotion();
+			samplePan(e);
+		}
 		try {
 			viewEl!.setPointerCapture(e.pointerId);
 		} catch {
@@ -856,11 +912,15 @@
 			else drag = null;
 			return;
 		}
+		if (!drag.card) samplePan(e);
 		if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) {
 			drag.moved = true;
 			touched = true;
 			if (drag.card) dragging = drag.card;
-			else panning = true;
+			else {
+				panning = true;
+				syncViewMotion();
+			}
 		}
 		if (!drag.moved) return;
 		if (drag.card) {
@@ -878,11 +938,14 @@
 		if (pinch) {
 			// the pinch ends with its first lifted finger; the other does not start a pan
 			if (!fingers.size) pinch = null;
+			syncViewMotion();
 			return;
 		}
 		const d = drag;
 		drag = null;
 		panning = false;
+		if (d?.moved && !d.card && e.type === "pointerup") releasePan(e);
+		syncViewMotion();
 		if (dragging) {
 			const pin = pins[dragging];
 			if (pin) pins = moveGraphPin(dragging, pin, pins);
@@ -925,6 +988,7 @@
 			}
 		} else if (e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
 			e.preventDefault();
+			coast = null;
 			const dir = e.key === "ArrowUp" ? "up" : e.key === "ArrowDown" ? "down" : e.key === "ArrowLeft" ? "left" : "right";
 			const next = neighborCard(graph, selected, dir);
 			if (next) {
@@ -1100,10 +1164,11 @@
 		onpointercancel={up}
 		onpointerleave={() => (hover = null)}
 		onwheel={wheel}
-		style:background-size="{32 * view.k}px {32 * view.k}px"
-		style:background-position="{view.x}px {view.y}px"
+		style:--grid-fade={clamp01((view.k - 0.3) / (0.5 - 0.3))}
+		style:background-size="{24 * view.k}px {24 * view.k}px"
+		style:background-position="{viewX}px {viewY}px"
 	>
-		<div class="world" style:transform="translate({Math.round(view.x)}px, {Math.round(view.y)}px) scale({view.k})">
+		<div class="world" style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
 			<svg class="edges" aria-hidden="true">
 				<defs>
 				</defs>
@@ -1138,10 +1203,10 @@
 								{#each { length: sp.n } as _, i (i)}
 									{@const t0 = (-sp.dur * i) / sp.n}
 									<g class="spark">
-										{#each [[0.16, call ? 3.6 : 3.2, "tail2"], [0.07, call ? 4.6 : 4, "tail"], [0, call ? 2.4 : 2.1, "dot"]] as [lag, rad, part] (part)}
+										{#each [[0.16, call ? 3.6 : 3.2, "tail2"], [0.07, call ? 4.6 : 4, "tail"], [0, call ? 2.2 : 1.9, "dot"]] as [lag, rad, part] (part)}
 											<circle class={part as string} r={rad as number}>
 												<animateMotion dur="{sp.dur}s" begin="{t0 - (lag as number)}s" repeatCount="indefinite" path={d} />
-												<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.14;0.86;1" dur="{sp.dur}s" begin="{t0 - (lag as number)}s" repeatCount="indefinite" />
+												<animate attributeName="opacity" values="0;1;1;0" keyTimes="0;0.2;0.8;1" dur="{sp.dur}s" begin="{t0 - (lag as number)}s" repeatCount="indefinite" />
 											</circle>
 										{/each}
 									</g>
@@ -1185,7 +1250,7 @@
 											<g class="spark" style:opacity={fade}>
 												<circle class="tail2" cx={pTail2.x} cy={pTail2.y} r="3.6" />
 												<circle class="tail" cx={pTail.x} cy={pTail.y} r="4.5" />
-												<circle class="dot" cx={pHead.x} cy={pHead.y} r="2.4" />
+												<circle class="dot" cx={pHead.x} cy={pHead.y} r="2.2" />
 											</g>
 										{/if}
 									</g>
@@ -1303,7 +1368,7 @@
 		{/if}
 
 		{#if legendOpen}
-			<div class="legend" aria-label={t("보기 및 범례")}>
+			<div class="legend" in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }} aria-label={t("보기 및 범례")}>
 				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중'이 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
 					<div class="lopt-txt">
 						<span class="lopt-lbl">{t("지난 서브에이전트")}</span>
@@ -1459,7 +1524,8 @@
 		cursor: grab;
 		touch-action: none;
 		user-select: none;
-		background-image: linear-gradient(to right, var(--grid-line) 1px, transparent 1px), linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+		/* quiet dots; they fade out (--grid-fade) before zooming out packs them into noise */
+		background-image: radial-gradient(circle, color-mix(in srgb, var(--grid-dot) calc(var(--grid-fade, 1) * 100%), transparent) 1px, transparent 1.5px);
 	}
 	.view.panning {
 		cursor: grabbing;
@@ -1518,11 +1584,12 @@
 			opacity var(--motion-slow) var(--ease-std);
 	}
 	.edges g {
-		transition: opacity var(--motion-normal) var(--ease-std);
+		transition: opacity var(--motion-slow) var(--ease-std);
 	}
 	.edges .base {
 		stroke-width: 1.25;
-		opacity: 0.5;
+		opacity: 0.4;
+		stroke-linecap: round;
 		stroke-linejoin: round;
 	}
 	.edges .tip {
@@ -1532,7 +1599,7 @@
 		opacity: 0.7;
 	}
 	.edges g.live .tip {
-		stroke-width: 2;
+		stroke-width: 1.75;
 		opacity: 1;
 	}
 	/* structure (server → provider → model → chat): quiet grey; once a chat under it works, the whole line up lights */
@@ -1555,7 +1622,7 @@
 	/* a line carrying work: a solid coloured stroke, a dash train and sparks running along it (no blurred glow under it);
 	   an asking path (`held`) is a calm solid line with no sparks; a spawn link stays quiet dashed until a peer pulse crosses it */
 	.edges g.live:not(.e-spawn) .base {
-		stroke-width: 2;
+		stroke-width: 1.75;
 		opacity: 0.9;
 		stroke-dasharray: none;
 	}
@@ -1569,8 +1636,8 @@
 		stroke-width: 1.5;
 		opacity: 0.72;
 	}
-	.e-delegate.live .base {
-		stroke-width: 2.5;
+	.edges g.e-delegate.live .base {
+		stroke-width: 2.25;
 	}
 	.e-peer path {
 		stroke: var(--peer);
@@ -1600,10 +1667,10 @@
 		fill: var(--peer);
 	}
 	.spark .tail {
-		fill-opacity: 0.4;
+		fill-opacity: 0.3;
 	}
 	.spark .tail2 {
-		fill-opacity: 0.16;
+		fill-opacity: 0.12;
 	}
 	:global(:root[data-theme="light"]) .spark .dot {
 		fill: var(--bg);
@@ -1654,8 +1721,8 @@
 		cursor: pointer;
 		overflow: hidden;
 		transition:
-			opacity var(--motion-normal) var(--ease-std),
-			border-color var(--motion-normal) var(--ease-std);
+			opacity var(--motion-slow) var(--ease-std),
+			border-color var(--motion-slow) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.card:hover {
@@ -1680,12 +1747,14 @@
 			linear-gradient(var(--bg), var(--bg)) padding-box,
 			conic-gradient(
 					from var(--ring-a),
-					color-mix(in srgb, var(--ring) 35%, var(--border-strong)) 0 52%,
-					var(--ring) 76%,
+					color-mix(in srgb, var(--ring) 35%, var(--border-strong)) 0 30%,
+					color-mix(in srgb, var(--ring) 55%, var(--border-strong)) 52%,
+					var(--ring) 72%,
+					color-mix(in srgb, var(--ring) 55%, var(--border-strong)) 88%,
 					color-mix(in srgb, var(--ring) 35%, var(--border-strong)) 100%
 				)
 				border-box;
-		animation: ring-turn 3.2s linear infinite;
+		animation: ring-turn 4.8s linear infinite;
 	}
 	.card.subagent.working {
 		--ring: var(--info);

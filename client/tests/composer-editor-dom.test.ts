@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { tokenizeComposer } from "../src/lib/composer-text";
-import { domMatchesParts, getEditorSelection, moveEditorEdge, readEditorText, renderEditorDom, scrollCaretIntoView, setEditorSelection, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
+import { tokenizeComposer, type ComposerPart } from "../src/lib/composer-text";
+import { caretLineRect, deleteRange, domMatchesParts, getEditorSelection, moveEditorEdge, needsManagedDelete, readEditorText, renderEditorDom, scrollCaretIntoView, setEditorSelection, stripDeleteFiller, tokenBoundaryOffset } from "../src/lib/composer/editor-dom";
 
 let win: Window;
 let root: HTMLDivElement;
@@ -709,5 +709,151 @@ describe("composer editor-dom", () => {
 		vvState = { height: 500, offsetTop: 0, scale: 1 };
 		scrollCaretIntoView(root);
 		expect(hostScrollCalls).toBe(1);
+	});
+
+describe("composer delete", () => {
+	/** One Backspace as the browser sends it: the caret at the draft's end, the draft re-tokenised after the delete. */
+	const backspace = (parts: readonly ComposerPart[], caret: number) => deleteRange(parts, caret, caret, "backward");
+	const kind = { commands: ["prompt:tidy-work"], skills: [{ name: "orchestrate" }], mentions: ["미나"], images: 1, paths: [] };
+
+	test("the reported sequence removes a picked template chip and its space back to an empty draft", () => {
+		// "/prompt:tidy-work " is <span.tok> + " " in the DOM; the browser's own two Backspaces left "\n" behind for ever.
+		const first = backspace(tokenizeComposer("/prompt:tidy-work ", kind), "/prompt:tidy-work ".length)!;
+		expect(first).toEqual({ text: "/prompt:tidy-work", caret: 17 });
+		const second = backspace(tokenizeComposer(first.text, kind), first.caret)!;
+		expect(second).toEqual({ text: "", caret: 0 });
+		renderEditorDom(root, tokenizeComposer(second.text, kind));
+		expect(root.childNodes.length).toBe(0);
+		expect(readEditorText(root)).toBe("");
+	});
+
+	test("a chip between text goes whole and keeps the text around it", () => {
+		const raw = "see @미나 now";
+		const parts = tokenizeComposer(raw, kind);
+		expect(deleteRange(parts, 5, 5, "backward")).toEqual({ text: "see  now", caret: 4 });
+		expect(deleteRange(parts, 5, 5, "forward")).toEqual({ text: "see  now", caret: 4 }); // inside the chip's span
+		expect(deleteRange(parts, 2, 2, "forward")).toEqual({ text: "se @미나 now", caret: 2 }); // plain text: one character
+		expect(deleteRange(parts, 6, 6, "backward")).toEqual({ text: "see  now", caret: 4 }); // from inside the chip's span
+	});
+
+	test("a chip right after a newline goes without touching the newline", () => {
+		const raw = "first\n@미나 tail";
+		expect(deleteRange(tokenizeComposer(raw, kind), 9, 9, "backward")).toEqual({ text: "first\n tail", caret: 6 });
+		expect(deleteRange(tokenizeComposer(raw, kind), 6, 6, "forward")).toEqual({ text: "first\n tail", caret: 6 });
+	});
+
+	test("a selection that partly covers chips is widened to the whole chips", () => {
+		const raw = "aa @미나 bb #image1 cc";
+		const parts = tokenizeComposer(raw, kind);
+		// selecting "나 b" and half of #image1: both chips go whole, the untouched text stays
+		expect(deleteRange(parts, 5, 15, "backward")).toEqual({ text: "aa  cc", caret: 3 });
+		// a selection that starts and ends inside one chip removes that chip
+		expect(deleteRange(parts, 4, 5, "forward")).toEqual({ text: "aa  bb #image1 cc", caret: 3 });
+		// a selection inside plain text is a plain deletion
+		expect(deleteRange(parts, 1, 2, "backward")).toEqual({ text: "a @미나 bb #image1 cc", caret: 1 });
+	});
+
+	test("emoji and Hangul step by grapheme, not by code unit", () => {
+		expect(deleteRange([{ kind: "text", text: "a😀" }], 3, 3, "backward")).toEqual({ text: "a", caret: 1 });
+		expect(deleteRange([{ kind: "text", text: "a😀b" }], 1, 1, "forward")).toEqual({ text: "ab", caret: 1 });
+		expect(deleteRange([{ kind: "text", text: "한글" }], 2, 2, "backward")).toEqual({ text: "한", caret: 1 });
+		expect(deleteRange([{ kind: "text", text: "한글" }], 0, 0, "forward")).toEqual({ text: "글", caret: 0 });
+		// a decomposed cluster stays one step
+		expect(deleteRange([{ kind: "text", text: "e\u0301x" }], 2, 2, "backward")).toEqual({ text: "x", caret: 0 });
+		expect(deleteRange([{ kind: "text", text: "" }], 0, 0, "backward")).toBeNull();
+		expect(deleteRange([{ kind: "text", text: "ab" }], 0, 0, "backward")).toBeNull();
+		expect(deleteRange([{ kind: "text", text: "ab" }], 2, 2, "forward")).toBeNull();
+	});
+
+	test("two adjacent chips: the caret between them removes the one on the deleted side", () => {
+		const parts: ComposerPart[] = [
+			{ kind: "mention", text: "@D1", name: "D1" },
+			{ kind: "mention", text: "@D2", name: "D2" },
+			{ kind: "text", text: " tail" },
+		];
+		expect(deleteRange(parts, 3, 3, "backward")).toEqual({ text: "@D2 tail", caret: 0 });
+		expect(deleteRange(parts, 3, 3, "forward")).toEqual({ text: "@D1 tail", caret: 3 });
+		// a selection of both chips goes together
+		expect(deleteRange(parts, 1, 4, "forward")).toEqual({ text: " tail", caret: 0 });
+	});
+
+	test("stripDeleteFiller drops the stray newline a deletion leaves, but keeps a genuine one", () => {
+		expect(stripDeleteFiller("hello", "hell")).toBe("hell");
+		expect(stripDeleteFiller("/prompt:tidy-work ", "/prompt:tidy-work\n")).toBe("/prompt:tidy-work");
+		expect(stripDeleteFiller("a\nb", "a\n")).toBe("a\n"); // "b" removed: the newline was there before
+		expect(stripDeleteFiller("a\nb", "a")).toBe("a");
+		expect(stripDeleteFiller("x", "")).toBe("");
+		expect(stripDeleteFiller("ab\n", "ab")).toBe("ab");
+		expect(stripDeleteFiller("a\nb\n", "a\n")).toBe("a\n");
+	});
+
+	test("needsManagedDelete stays out of the browser's way for plain text away from chips", () => {
+		const parts = tokenizeComposer("hello @미나 world", kind); // "hello " 0..6, "@미나" 6..9, " world" 9..15
+		expect(needsManagedDelete(parts, 3, 3, "backward")).toBe(false);
+		expect(needsManagedDelete(parts, 3, 3, "forward")).toBe(false);
+		expect(needsManagedDelete(parts, 2, 4, "backward")).toBe(false);
+		expect(needsManagedDelete(tokenizeComposer("plain draft", kind), 5, 5, "backward")).toBe(false);
+		// beside a chip, inside it, over it, or emptying the draft is ours
+		expect(needsManagedDelete(parts, 6, 6, "backward")).toBe(true);
+		expect(needsManagedDelete(parts, 6, 6, "forward")).toBe(true);
+		expect(needsManagedDelete(parts, 8, 8, "backward")).toBe(true);
+		expect(needsManagedDelete(parts, 9, 9, "forward")).toBe(true);
+		expect(needsManagedDelete(parts, 5, 7, "backward")).toBe(true);
+		expect(needsManagedDelete(tokenizeComposer("ab", kind), 1, 1, "backward")).toBe(false);
+		expect(needsManagedDelete(tokenizeComposer("a", kind), 1, 1, "backward")).toBe(true);
+		expect(needsManagedDelete([], 0, 0, "backward")).toBe(false);
+	});
+});
+});
+
+describe("caret line", () => {
+	const rect = (top: number, height: number, left = 0, width = 300): DOMRect =>
+		({ top, bottom: top + height, left, right: left + width, width, height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
+
+	const caretAt = (node: Node, offset: number) => {
+		const sel = win.document.getSelection()!;
+		const r = win.document.createRange();
+		r.setStart(node, offset);
+		r.collapse(true);
+		sel.removeAllRanges();
+		sel.addRange(r);
+	};
+
+	test("an empty last line is that line, not the whole grown editor", () => {
+		renderEditorDom(root, tokenizeComposer("one\ntwo\n", known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		root.getBoundingClientRect = () => rect(500, 220);
+		Object.defineProperty(root, "clientHeight", { value: 220, configurable: true });
+		Object.defineProperty(root, "scrollHeight", { value: 316, configurable: true }); // 12 + 300 + 4: three 24px lines
+		// caret on the empty line before the sentinel <br> (children: text, br, text, br, sentinel)
+		caretAt(root, root.childNodes.length - 1);
+		const line = caretLineRect(root)!;
+		expect(line.bottom - line.top).toBe(24); // one line, not the editor's 220px
+		expect(line.top).toBe(500 + 316 - 4 - 24); // the last line of the content box, above the bottom padding
+	});
+
+	test("a caret right after a chip sits on the chip's line, not the editor's box", () => {
+		renderEditorDom(root, tokenizeComposer("one @D1", known));
+		root.style.paddingTop = "12px";
+		root.style.paddingBottom = "4px";
+		root.style.lineHeight = "24px";
+		root.getBoundingClientRect = () => rect(500, 120);
+		const chip = root.querySelector<HTMLElement>("[data-token]")!;
+		chip.getBoundingClientRect = () => rect(566, 20); // the third line, 12 + 2*24 under the box's top
+		caretAt(root, root.childNodes.length);
+		const line = caretLineRect(root)!;
+		expect(line.top).toBe(566);
+		expect(line.bottom).toBe(586);
+	});
+
+	test("a caret outside the editor has no line", () => {
+		renderEditorDom(root, tokenizeComposer("text", known));
+		const outside = win.document.createElement("div");
+		outside.textContent = "elsewhere";
+		win.document.body.appendChild(outside);
+		caretAt(outside.firstChild!, 0);
+		expect(caretLineRect(root)).toBeNull();
 	});
 });
