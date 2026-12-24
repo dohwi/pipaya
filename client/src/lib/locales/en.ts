@@ -1404,6 +1404,8 @@ export const en: Record<string, string> = {
 	"역할 파일이 더 크게 적어도 이 값을 넘지 않습니다": "A larger value in a role file is capped to this",
 	"서브에이전트 제한 시간": "Subagent time limit",
 	"시간이 다 되면 멈추고 그때까지의 결과를 알립니다": "When time runs out it stops and reports what it has",
+	"응답 없는 서브에이전트 중단": "Stop a silent subagent after",
+	"이 시간 동안 모델 출력이나 도구 진행이 없으면 멈춥니다. 도구 실행 중이거나 모델 순서를 기다릴 때는 최소 31분을 기다립니다": "Stops it after this long without model output or tool progress. While a tool runs or it waits for a model slot, it gets at least 31 minutes",
 	"기본 작업": "Basic tasks",
 	"항상 켜짐": "Always on",
 	"협업": "Collaboration",

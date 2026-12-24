@@ -109,7 +109,7 @@
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
 		error = "";
-		openForm({ original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 30, prompt: "" });
+		openForm({ original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: list?.defaultTurns ?? 30, prompt: "" });
 	}
 	function edit(r: SubagentInfo) {
 		error = "";
@@ -123,7 +123,7 @@
 	const toggleTool = (name: string) => {
 		if (form) form.tools = form.tools.includes(name) ? form.tools.filter((x) => x !== name) : [...form.tools, name];
 	};
-	const turnOptions = (n: number) => [...new Set([5, 12, 20, 30, 50, 100, 200, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: String(v) }));
+	const turnOptions = (n: number) => [...new Set([...(list?.defaultTurns === 0 ? [0] : []), 5, 12, 20, 30, 50, 100, 200, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: v ? String(v) : t("제한 없음") }));
 
 	async function run(job: (a: Api) => Promise<SubagentList>): Promise<boolean> {
 		const a = api;
@@ -302,7 +302,7 @@
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet sub()}
-									{@const summary = r.description || [r.thinking, t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
+									{@const summary = r.description || [r.thinking, r.maxTurns > 0 && t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
 									<span title={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}

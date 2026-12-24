@@ -271,7 +271,7 @@ describe("routes", () => {
 		expect((await run("failover", { codex: { enabled: true } })).codex).toEqual({ enabled: true, onSignedOut: false });
 		expect((await run("skills", { name: "pipaya-peer", enabled: false })).skills).toContainEqual({ name: "pipaya-peer", scope: "builtin", enabled: false });
 		await run("skills", { name: "pipaya-peer", enabled: true });
-		for (const [section, values] of [["notifications", { escalateMinutes: 4 }], ["delegate", { policy: "any" }], ["delegate", { maxCalls: 0 }], ["cliCompaction", { agy: { auto: false } }],
+		for (const [section, values] of [["notifications", { escalateMinutes: 4 }], ["delegate", { policy: "any" }], ["delegate", { maxCalls: -1 }], ["cliCompaction", { agy: { auto: false } }],
 			["subagents", { name: "no-such-role", enabled: false }], ["skills", { name: "no-such-skill", enabled: false }]] as const) await expect(run(section, values)).rejects.toThrow();
 	});
 	test("an agent cannot loosen the guard or make the server delete more; the refusal links to Settings", async () => {
