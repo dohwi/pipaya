@@ -2,7 +2,7 @@
 	import { CATALOG_ID_MAX } from "@shared/catalog-id";
 	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { keepDraft, ParkedForms } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
@@ -27,6 +27,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { Api, errorText } from "../../lib/api";
 	import { listDetail } from "../../lib/dialog";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import { t } from "../../lib/i18n";
 	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -91,18 +92,28 @@
 	};
 	let form = $state<Form | null>(null);
 	// A restored draft picks its own tab; otherwise wait for the first successful load.
-	keepDraft(() => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`, () => form, (f) => (form = f));
+	const draftKey = () => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`;
+	keepDraft(draftKey, () => form, (f) => (form = f));
+	const parked = new ParkedForms<Form>(draftKey);
+	const formId = (f: Form) => (f.original ? `edit:${f.scope}:${f.original}` : "add");
+	const openForm = (fresh: Form) => (form = parked.open(formId(fresh), fresh));
+	function backToList() {
+		if (form) parked.park(formId(form), form);
+		form = null;
+	}
 
 	let tab = $state<Form["scope"] | null>(untrack(() => globalOnly ? "global" : form?.scope ?? null));
+	backTrail({ place: () => tab, key: (p) => p, restore: (p) => (tab = p), ready: () => !busy });
+	backSteps(() => (form ? 1 : 0), backToList, () => !busy);
 
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 30, prompt: "" };
+		openForm({ original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 30, prompt: "" });
 	}
 	function edit(r: SubagentInfo) {
 		error = "";
-		form = { original: r.name, name: r.name, scope: r.scope, description: r.description, model: r.model ?? "", thinking: (r.thinking as ThinkingLevel | undefined) ?? null, tools: r.tools, maxTurns: r.maxTurns, prompt: r.prompt };
+		openForm({ original: r.name, name: r.name, scope: r.scope, description: r.description, model: r.model ?? "", thinking: (r.thinking as ThinkingLevel | undefined) ?? null, tools: r.tools, maxTurns: r.maxTurns, prompt: r.prompt });
 	}
 
 	const splitModel = (spec: string) => {
@@ -183,7 +194,7 @@
 	{#if form}
 		<form class="form" onsubmit={submit}>
 			<div class="fhead">
-				<ListBack label={t("서브에이전트 역할")} onclick={() => (form = null)} disabled={busy} />
+				<ListBack label={t("서브에이전트 역할")} onclick={backToList} disabled={busy} />
 				{#if editingRole}
 					<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
 				{/if}

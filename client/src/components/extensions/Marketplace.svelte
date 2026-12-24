@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from "svelte";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import type { ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
@@ -48,6 +49,7 @@
 	let serverError = $state("");
 	let readingServer = $state(false);
 	const busy = $derived(!!working || loading || readingServer);
+	backTrail({ place: () => source, key: (p) => p, restore: (p) => (source = p), ready: () => !working });
 	const serverReady = $derived(!!api && !serverError);
 
 	/** Whether a client extension is installed on the listed server */

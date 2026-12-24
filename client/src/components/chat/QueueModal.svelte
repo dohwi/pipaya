@@ -12,6 +12,7 @@
 	import DialogBody from "../ui/DialogBody.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
 	import { orderQueued, queuedShown, type QueuedItem } from "../../lib/queue";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { CopyFlag } from "../../lib/copy-flag.svelte";
 	import Modal from "../ui/Modal.svelte";
 
@@ -113,6 +114,8 @@
 		if (i >= 0) select(i);
 		if (!items.length) close();
 	}
+
+	backSteps(() => (detail ? 1 : 0), back, () => !removing);
 
 	// Nothing left to manage: close (the detail of a message that just left stays until it is closed or left).
 	$effect(() => {

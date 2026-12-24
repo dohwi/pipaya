@@ -18,6 +18,8 @@ const asDir = (p: string) => (/[\\/]$/.test(p) ? p : `${p}${sepOf(p)}`);
  */
 export class DirBrowser {
 	listing = $state<DirListing | null>(null);
+	/** The last folder opened on purpose (a row, a shortcut, Enter), not one listed while a path is being typed */
+	opened = $state<string | null>(null);
 	error = $state("");
 	loading = $state(false);
 	hidden = $state(false);
@@ -86,7 +88,10 @@ export class DirBrowser {
 			this.listing = res;
 			this.active = -1;
 			// "/a/b/" rather than "/a/b": the text after the last slash is a filter, and a folder's own name must not be one
-			if (!live) this.typed = asDir(res.path);
+			if (!live) {
+				this.typed = asDir(res.path);
+				this.opened = res.path;
+			}
 		} catch (e) {
 			if (mine !== this.seq) return;
 			if (live) {

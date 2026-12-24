@@ -32,6 +32,7 @@
 	import type { WorkdirInfo } from "../../lib/types";
 	import { isPlainHttpOnOpenNetwork } from "../../lib/pairing";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { backTrail } from "../../lib/back-steps.svelte";
 
 	/**
 	 * `"new"` to add, or the id of the server being edited. `embedded` draws it as a page inside the settings window
@@ -56,6 +57,7 @@
 		dir = tabOrder.indexOf(next) > tabOrder.indexOf(tab) ? 1 : -1;
 		tab = next;
 	}
+	backTrail({ place: () => tab, key: (p) => p, restore: go });
 	let name = $state(editing?.name ?? "");
 	let url = $state(editing?.baseUrl ?? (app.servers.length ? "" : defaultServerUrl()));
 	let token = $state(editing?.token ?? "");

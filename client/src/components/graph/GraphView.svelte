@@ -37,6 +37,7 @@
 	import { isDesktopTauri, isTauri, osDrawsClose } from "../../lib/tauri";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { resolveSessionOpen } from "../../lib/ux-prefs";
+	import { backTrail } from "../../lib/back-steps.svelte";
 
 	/**
 	 * The graph view: every saved server's open chats as columns (server → provider → model → chat → subagent), the lines
@@ -772,6 +773,17 @@
 	const peek = (server: string, session: string) => void app.peekChat(server, session);
 	/** The server, provider, model or subagent card whose details are open. */
 	let detail = $state<string | null>(null);
+	/** Back walks through the cards looked at in the details, and from a chat opened there back to them. */
+	backTrail({
+		place: () => detail,
+		key: (p) => p,
+		restore: (p) => showDetail(p),
+		usable: (p) => graph.cards.has(p) || allRoles.has(p),
+	});
+	function showDetail(id: string) {
+		detail = id;
+		selected = graph.cards.has(id) ? id : null;
+	}
 	/** Open a session from the graph canvas or GraphDetail according to `prefs.graphClick` (inverted when `mod` is held). */
 	let windowMenu: ReturnType<typeof RowMenu> | undefined = $state();
 	onMount(() => detached ? watchWindows() : undefined);
@@ -1434,18 +1446,19 @@
 </section>
 <RowMenu bind:this={windowMenu} />
 
-{#if detail && !quick}
+<!-- stays under a chat opened from it, so Back from the chat lands on it again -->
+{#if detail}
 	<GraphDetail
 		{graph}
 		{allRoles}
 		id={detail}
-		onpick={(id) => { detail = id; selected = graph.cards.has(id) ? id : null; }}
-		onopen={(server, session, mod) => { detail = null; openSessionFromGraph(server, session, mod); }}
+		onpick={showDetail}
+		onopen={(server, session, mod) => { openSessionFromGraph(server, session, mod); if (!app.graphPeek) detail = null; }}
 		onclose={() => (detail = null)}
 	/>
 {/if}
 {#if quick}
-	<SessionQuickModal server={quick.server} session={quick.session} mode="graph" onclose={() => app.closePeek()} />
+	<SessionQuickModal server={quick.server} session={quick.session} mode="graph" onstepback={detail ? () => app.closePeek() : undefined} onclose={() => { detail = null; app.closePeek(); }} />
 {/if}
 
 

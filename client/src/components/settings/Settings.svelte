@@ -34,6 +34,7 @@
 	import PiSdkPane from "../models/PiSdkPane.svelte";
 	import { t } from "../../lib/i18n";
 	import { backLayer } from "../../lib/dialog";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { phoneBack, phoneStart } from "../../lib/settings-phone";
 	import { isTouchOnlyDevice, readSettingsDeviceCaps, showVoiceDucking, subscribeSettingsDeviceCaps, type SettingsDeviceCaps } from "../../lib/settings-device";
@@ -133,7 +134,10 @@
 	const server = $derived(app.servers.find((s) => s.id === sid) ?? app.servers.find((s) => s.id === app.serverId) ?? null);
 	// without a server there is nothing server-specific left to show
 	$effect(() => {
-		if (!server && current.server) tab = "general";
+		if (!server && current.server) {
+			trail.skip();
+			tab = "general";
+		}
 	});
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
@@ -197,6 +201,7 @@
 		parked = next.parked;
 		if (next.tab === tab) return;
 		if (next.tab === "info") extId = null;
+		trail.skip();
 		tab = next.tab;
 	});
 
@@ -260,23 +265,27 @@
 		}),
 	);
 	const active = $derived((selection?.query === query && hits.find(h => h.key === selection?.key)) || hits[0]);
+	/** Choose the sub-tab of a section (its first one when `sub` names none). */
+	function showSub(of: string, sub: string | undefined) {
+		if (of === "general") {
+			generalSub = deviceSection(sub);
+		} else if (of === "backup") {
+			pickBackup(sub === "transfer" ? "transfer" : "backup");
+		} else if (of === "info") {
+			infoSub = sub === "devices" ? "devices" : "info";
+		} else if (of === "tools") {
+			toolsSub = sub === "guard" ? "guard" : "tools";
+		} else if (of === "models") {
+			modelsSub = isModelsSub(sub) ? sub : "defaults";
+			focusAgent = null;
+		} else if (of === "sessions") {
+			sessionsSub = sub === "templates" || sub === "voice" ? sub : "sessions";
+		}
+	}
 	async function pick(h: Hit) {
 		previousSearch = { query, key: h.key };
 		if (h.target.keyFilter !== undefined) keyFilter = h.target.keyFilter;
-		if (h.target.tab === "general") {
-			generalSub = deviceSection(h.target.sub);
-		} else if (h.target.tab === "backup") {
-			pickBackup(h.target.sub === "transfer" ? "transfer" : "backup");
-		} else if (h.target.tab === "info") {
-			infoSub = h.target.sub === "devices" ? "devices" : "info";
-		} else if (h.target.tab === "tools") {
-			toolsSub = h.target.sub === "guard" ? "guard" : "tools";
-		} else if (h.target.tab === "models") {
-			modelsSub = isModelsSub(h.target.sub) ? h.target.sub : "defaults";
-			focusAgent = null;
-		} else if (h.target.tab === "sessions") {
-			sessionsSub = h.target.sub === "templates" || h.target.sub === "voice" ? h.target.sub : "sessions";
-		}
+		showSub(h.target.tab, h.target.sub);
 		go(h.target.tab);
 		step = "detail";
 		query = "";
@@ -319,10 +328,43 @@
 		return () => { canceled = true; stop(); };
 	});
 
-	/** Tablet-narrow: an open extension page is one step inside the window, so back returns to the list before it closes the window. */
-	$effect(() => {
-		if (viewport.phone || !viewport.narrow || !extId || words.length) return;
-		return backLayer({ onclose: () => (extId = null) });
+	/**
+	 * Back walks through the sections, sub-tabs, servers, extension pages and search results shown before, then closes the
+	 * window. A phone's list of sections is the bottom of its own steps (`back` below), so the trail starts anew from it.
+	 */
+	type Found = { query: string; key: string };
+	type Place = { sid: string | null; tab: string; sub: string; extId: string | null; search: Found | null; from: Found | null };
+	const sub = $derived(
+		tab === "general" ? generalSub
+		: tab === "backup" ? backupSub
+		: tab === "info" ? infoSub
+		: tab === "tools" ? toolsSub
+		: tab === "sessions" ? sessionsSub
+		: tab === "models" ? (modelsSub.startsWith("acp:") ? "acp" : modelsSub)
+		: "",
+	);
+	const trail = backTrail<Place>({
+		place: () => (listing ? null : { sid, tab, sub, extId, search: words.length ? { query, key: active?.key ?? "" } : null, from: previousSearch }),
+		key: (p) => (p.search ? "search" : JSON.stringify([p.sid, p.tab, p.sub, p.extId])),
+		up: (a, b) =>
+			a.search ? !b.from // the search was cleared, not followed
+			: b.search ? !!a.from // back to the results this page came from
+			: !!a.extId && !b.extId && a.tab === b.tab && a.sid === b.sid,
+		restore: (p) => {
+			dropFocus();
+			searchJump = null;
+			sid = p.sid;
+			if (p.tab !== tab) {
+				imported = null;
+				dir = tabs.findIndex((x) => x.id === p.tab) > tabs.findIndex((x) => x.id === tab) ? 1 : -1;
+				tab = p.tab;
+			}
+			if (p.sub !== sub) showSub(p.tab, p.sub);
+			extId = p.extId;
+			previousSearch = p.search ?? p.from;
+			if (p.search) void returnToSearch();
+			else query = "";
+		},
 	});
 	/** Phone: a section page is a step too: back (arrow, hardware or browser) leaves an open extension, then the section, then the window. */
 	function back() {

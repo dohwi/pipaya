@@ -2,7 +2,6 @@
 	import AssetPreview from "../AssetPreview.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ListItem from "../ui/ListItem.svelte";
-	import type { FileRef } from "../../lib/types";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -15,6 +14,7 @@
 	import { type Api, ApiError, errorText } from "../../lib/api";
 	import { canInterceptCopyKey, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { topLayer } from "../../lib/dialog";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
 	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
@@ -30,15 +30,15 @@
 	const close = () => (app.filePreview = null);
 	type Listing = Awaited<ReturnType<Api["workspaceTree"]>>;
 	let folder = $state.raw<Listing | null>(null);
-	let parents = $state<FileRef[]>([]);
+	/** Files and folders opened from inside the preview (a folder's entry, a link in a document). */
+	const trail = backTrail({
+		place: () => open,
+		key: (p) => JSON.stringify([p.sessionId, p.file.path, p.file.line, p.file.endLine]),
+		restore: (p) => app.openFile(p.sessionId, p.file),
+	});
 	function enter(entry: Listing["entries"][number]) {
 		if (!open) return;
-		parents.push(open.file);
 		app.openFile(open.sessionId, { name: entry.name, path: entry.path + (entry.dir ? "/" : "") });
-	}
-	function back() {
-		const parent = parents.pop();
-		if (open && parent) app.openFile(open.sessionId, parent);
 	}
 
 	const MAX_TEXT = 400_000;
@@ -425,8 +425,8 @@
 {#if open}
 	<Modal onclose={close} title={open.file.name} sub={`${open.file.path}${formatFileLine(open.file.line, open.file.endLine)}${size !== undefined ? ` · ${sizeLabel(size)}` : ""}`} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={2} portal safeArea>
 		{#snippet headerActions()}
-			{#if parents.length}
-				<IconButton icon="chevron-left" label={t("뒤로")} tip onclick={back} />
+			{#if trail.depth}
+				<IconButton icon="chevron-left" label={t("뒤로")} tip onclick={trail.back} />
 			{/if}
 			{#if url}
 				{#if kind === "html"}
