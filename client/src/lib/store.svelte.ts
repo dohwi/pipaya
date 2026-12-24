@@ -142,6 +142,12 @@ import { workspaceViewer } from "./workspace-viewer.svelte";
 const NO_DIRS: DirBlock[] = [];
 const NO_BLOCKS: SidebarBlock[] = [];
 
+/** A rewind toast that also says how many files the server kept no snapshot of (they stay exactly as they are). */
+function withLeftAsIs(msg: string, count: number): string {
+  if (count <= 0) return msg;
+  return `${msg}${msg.endsWith(".") ? " " : ". "}${t("파일 {n}개는 체크포인트가 없어 그대로 두었습니다.", { n: count })}`;
+}
+
 export interface SendingState {
   /** Upload progress 0..1 when uploading attachments, or null before the first progress event. */
   progress: number | null;
@@ -1698,7 +1704,6 @@ class AppStore {
         this.sidebarSyncs.get(s.id)?.dispose();
         this.sidebarSyncs.delete(s.id);
       }
-      this.dropParkedChats(s.id); // they read through the old connection
       const link = unowned(() => new ServerLink(s, {
         mobile: ["android", "ios"].includes(notificationPlatform()),
         catchUpChats: (l) => {
@@ -1736,6 +1741,7 @@ class AppStore {
       }));
       next[s.id] = link;
       changed = true;
+      this.rebindChats(this.parkedFor === s.id ? this.chats : this.parkedChats[s.id] ?? {}, link.api);
       link.start();
     }
     for (const id of Object.keys(this.links)) if (!next[id]) {
@@ -1806,15 +1812,18 @@ class AppStore {
     // The transcripts of the server we leave are parked, and the ones parked for this server come back: coming back to a
     // server shows its conversation at once and refreshes it in place (attach), instead of an empty pane for the length of
     // a request followed by the whole transcript being laid out again (the jump on every switch between servers).
-    if (this.parkedFor && this.parkedFor !== id) this.parkedChats[this.parkedFor] = this.chats;
-    const parked = this.parkedChats[id] ?? {};
+    // Opening the server already in view again (a forced open, a changed token or address) is not a switch: what is on
+    // screen is this server's, and replacing it with the empty parked set lost what was typed into it.
+    const same = this.parkedFor === id;
+    if (this.parkedFor && !same) this.parkedChats[this.parkedFor] = this.chats;
+    const parked = same ? this.chats : this.parkedChats[id] ?? {};
     delete this.parkedChats[id];
     this.parkedFor = id;
     const link = this.links[id];
     const want = read<string | null>(this.activeKey, null);
-    const back = !!(want && parked[want]?.ready && link?.loaded && this.shows(want));
+    const back = !!(want && parked[want]?.ready && (same || (link?.loaded && this.shows(want))));
     this.activeId = back ? want : null;
-    this.chats = back ? parked : this.keepLocalInput(parked);
+    this.chats = back || same ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
     if (link.online && link.loaded) void this.attach(link);
@@ -2407,6 +2416,18 @@ class AppStore {
   private lastVisible = new Set<string>();
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
+
+  /**
+   * The server of these transcripts was set up again with another address or token: they go on through the new connection.
+   * They stay the same objects (a send waiting on its answer pushes into the object it holds), and what waited behind a
+   * compaction goes back to the input instead of out on its own: the new address may be a different server.
+   */
+  private rebindChats(chats: Record<string, ChatState>, api: Api): void {
+    for (const chat of Object.values(chats)) {
+      chat.rebind(api);
+      chat.restoreHeld();
+    }
+  }
 
   /** A cold switch can discard cached history, but not an unsent message or returned draft. */
   private keepLocalInput(parked: Record<string, ChatState>): Record<string, ChatState> {
@@ -3513,8 +3534,10 @@ class AppStore {
   }
 
   /** Keep the server's sidebar/tab activity aligned with what a session load or catch-up just read. */
-  private syncChatStatus(link: ServerLink, chat: ChatState, kind: "load" | "catchUp") {
-    if (this.link !== link || this.chats[chat.id] !== chat) return;
+  private syncChatStatus(chat: ChatState, kind: "load" | "catchUp") {
+    // The link of now, not of when the chat was opened: it may have been rebuilt since (see rebindChats).
+    const link = this.link;
+    if (!link || this.chats[chat.id] !== chat) return;
     const active = Boolean(chat.running || chat.compacting);
     if (Boolean(link.data.running[chat.id]) !== active) link.data.running[chat.id] = active;
     if (!active) delete link.data.compacting[chat.id];
@@ -3523,9 +3546,11 @@ class AppStore {
       if ((link.data.awaiting[chat.id] ?? 0) !== awaiting) link.data.awaiting[chat.id] = awaiting;
     }
     // If compaction finished while disconnected, flush messages held behind it now instead of stranding them.
-    if (!chat.compacting && chat.held.length && this.link === link && this.chats[chat.id] === chat) {
-      void this.flushHeld(chat);
-    }
+    if (!chat.compacting && chat.held.length) void this.flushHeld(chat);
+  }
+
+  private chatState(id: string, api: Api): ChatState {
+    return new ChatState(id, api, (chat, kind) => this.syncChatStatus(chat, kind));
   }
 
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
@@ -3541,15 +3566,18 @@ class AppStore {
       await shown.load();
       if (this.chats[id] !== shown) return;
       if (shown.notFound && !this.conversation) {
-        shown.dispose();
-        const { [id]: _gone, ...rest } = this.chats;
-        this.chats = rest;
+        // Not on this server, which may be the wrong address: what was not sent stays until the right one is set.
+        if (!shown.hasLocalInput) {
+          shown.dispose();
+          const { [id]: _gone, ...rest } = this.chats;
+          this.chats = rest;
+        }
         if (this.activeId === id) this.newChat();
       }
       return;
     }
     shown?.dispose();
-    const chat = new ChatState(id, api, (c, kind) => this.syncChatStatus(link, c, kind));
+    const chat = this.chatState(id, api);
     this.chats = { ...this.chats, [id]: chat };
     await chat.load(created ? { firstPrompt: true } : { readingDepth: messageScroll.get(id)?.depth });
     if (this.chats[id] !== chat) return;
@@ -3772,14 +3800,14 @@ class AppStore {
         if (needsCliChatUpdate(s)) { await this.openSession(s.id); return false; }
         // Load off-screen, but route live bootstrap events to this transcript during the snapshot.
         // Installing it in the public cache now would allow another send into a half-loaded chat.
-        const fresh = new ChatState(s.id, api, (c, kind) => this.syncChatStatus(link, c, kind));
+        const fresh = this.chatState(s.id, api);
         this.draftLoads.set(link, fresh);
         try {
           await fresh.load({ firstPrompt: true });
           if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
           if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
           this.chats = { ...this.chats, [s.id]: fresh };
-          this.syncChatStatus(link, fresh, "load");
+          this.syncChatStatus(fresh, "load");
         } finally {
           this.draftLoads.delete(link);
           if (this.chats[s.id] !== fresh) fresh.dispose();
@@ -3876,9 +3904,11 @@ class AppStore {
   private async flushHeld(chat: ChatState): Promise<void> {
     if (chat.compacting || !chat.held.length || this.chatOf(chat.id) !== chat) return;
     const list = chat.held.splice(0);
+    const api = this.api;
     for (const [i, h] of list.entries()) {
-      // Never forward a parked batch through a different server, even if it has the same session id.
-      if (this.chatOf(chat.id) !== chat) return void chat.restored.push(...list.slice(i));
+      // Never forward a parked batch through a different server, even if it has the same session id (or through a new
+      // connection to the open one: its address may be another server now).
+      if (this.chatOf(chat.id) !== chat || this.api !== api) return void chat.restored.push(...list.slice(i));
       const ok = i === 0
         ? await this.send(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, undefined, h.interactive)
         : await this.queue(h.text, h.images, chat.id, h.files, undefined, h.reply, h.replyBody, undefined, false, h.interactive);
@@ -4849,7 +4879,7 @@ class AppStore {
           done > 0
             ? t("파일 {done}개를 되돌렸으나 {failed}개는 실패했습니다. 실패한 항목은 보존되었습니다.", { done, failed: failedCount })
             : t("파일 {failed}개를 되돌리지 못했습니다. 체크포인트는 보존되었습니다.", { failed: failedCount });
-        this.toast(msg, "warn", toastSid);
+        this.toast(withLeftAsIs(msg, res.skipped.length), "warn", toastSid);
       } else if (res.applied) {
         if (chat) {
           if (typeof res.truncatedFromSeq === "number") {
@@ -4870,7 +4900,8 @@ class AppStore {
             : count > 0
               ? t("파일 {n}개를 되돌렸습니다", { n: count })
               : t("변경된 파일이 없습니다");
-        this.toast(msg, "ok", toastSid);
+        // Files the server recorded without a snapshot stay as they are: the rewind could not carry them back.
+        this.toast(withLeftAsIs(msg, res.skipped.length), res.skipped.length ? "warn" : "ok", toastSid);
       }
       return res;
     } catch (e) {

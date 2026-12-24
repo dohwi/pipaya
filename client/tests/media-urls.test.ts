@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { MediaUrls, SharedMediaCache } from "../src/lib/media-urls";
 
 test("duplicate media slots share the download and revoke their URL exactly once", async () => {
@@ -324,4 +324,177 @@ test("SharedMediaCache recovers if an entry is LRU-evicted while a 304 revalidat
 	} finally {
 		cache.dispose();
 	}
+});
+
+describe("SharedMediaCache prefetch failure memory", () => {
+	test("a picture that keeps failing is asked for a bounded number of times, not once per frame", async () => {
+		let clock = 1_000;
+		const cache = new SharedMediaCache(8, () => clock);
+		try {
+			let loads = 0;
+			const broken = async () => {
+				loads++;
+				throw new Error("404");
+			};
+			for (let frame = 0; frame < 120; frame++) {
+				cache.prefetch("bad", broken, { minIntervalMs: 1500 });
+				clock += 16; // ~60 fps: one call per streamed frame
+				await Bun.sleep(0);
+			}
+			expect(loads).toBeLessThan(6);
+			// Not forgotten: after the longest wait it is tried again.
+			clock += 30_000;
+			cache.prefetch("bad", broken, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			expect(loads).toBeGreaterThan(1);
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("the wait starts at the caller's interval, doubles, and stops at about 30 s", async () => {
+		let clock = 0;
+		const cache = new SharedMediaCache(8, () => clock);
+		try {
+			let loads = 0;
+			const broken = async () => {
+				loads++;
+				throw new Error("404");
+			};
+			const attempt = async () => {
+				cache.prefetch("bad", broken, { minIntervalMs: 1500 });
+				await Bun.sleep(0);
+			};
+			await attempt(); // the first failure is remembered at t = 0
+			expect(loads).toBe(1);
+			let wait = 1500;
+			for (let tries = 0; tries < 8; tries++) {
+				const before = loads;
+				clock += wait - 1; // one millisecond short of the wait: still remembered
+				await attempt();
+				expect(loads).toBe(before);
+				clock += 1; // the wait is over: it tries again
+				await attempt();
+				expect(loads).toBe(before + 1);
+				wait = Math.min(30_000, wait * 2);
+			}
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("a success clears the memory", async () => {
+		let clock = 0;
+		const cache = new SharedMediaCache(8, () => clock);
+		try {
+			let loads = 0;
+			const failing = async () => {
+				loads++;
+				throw new Error("404");
+			};
+			cache.prefetch("file", failing, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			expect(loads).toBe(1);
+			// A caller that really needs it gets through (get never consults the memory), and that success clears it.
+			await cache.get("file", async () => ({ status: "ok", blob: new Blob(["ok"]), etag: '"e"' }));
+			clock += 1500;
+			cache.prefetch("file", failing, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			expect(loads).toBe(2);
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("get() and revalidate() are never held back by it", async () => {
+		const clock = 1_000;
+		const cache = new SharedMediaCache(8, () => clock);
+		try {
+			let loads = 0;
+			const failing = async () => {
+				loads++;
+				throw new Error("404");
+			};
+			cache.prefetch("shot", failing, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			expect(loads).toBe(1);
+			await expect(cache.get("shot", failing)).rejects.toThrow("404");
+			expect(loads).toBe(2);
+			cache.invalidate((key) => key === "shot");
+			await expect(cache.revalidate("shot", failing)).rejects.toThrow("404");
+			expect(loads).toBe(3);
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("an abort is not a failure", async () => {
+		const clock = 1_000;
+		const cache = new SharedMediaCache(8, () => clock);
+		try {
+			let loads = 0;
+			const aborted = async () => {
+				loads++;
+				throw new DOMException("Aborted", "AbortError");
+			};
+			cache.prefetch("clip", aborted, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			cache.prefetch("clip", aborted, { minIntervalMs: 1500 });
+			await Bun.sleep(0);
+			expect(loads).toBe(2);
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("invalidate, invalidateSession, evictSession and dispose clear it", async () => {
+		const clock = 1_000;
+		const cache = new SharedMediaCache(8, () => clock);
+		const key = `http://s\x00sess-x\x00${1280}\x00out/missing.png`;
+		try {
+			let loads = 0;
+			const failing = async () => {
+				loads++;
+				throw new Error("404");
+			};
+			const attempt = async () => {
+				cache.prefetch(key, failing, { minIntervalMs: 1500 });
+				await Bun.sleep(0);
+			};
+			for (const clear of [
+				() => cache.invalidate((k) => k === key),
+				() => cache.invalidateSession("sess-x"),
+				() => cache.evictSession("sess-x"),
+			]) {
+				await attempt();
+				const before = loads;
+				clear(); // the file may exist by now
+				await attempt();
+				expect(loads).toBe(before + 1);
+			}
+			await attempt();
+			const before = loads;
+			cache.dispose();
+			await attempt();
+			expect(loads).toBe(before + 1);
+		} finally {
+			cache.dispose();
+		}
+	});
+
+	test("the memory stays bounded", async () => {
+		const cache = new SharedMediaCache(8);
+		try {
+			for (let i = 0; i < 50; i++) {
+				cache.prefetch(`key-${i}`, async () => {
+					throw new Error("404");
+				}, { minIntervalMs: 1500 });
+				await Bun.sleep(0);
+			}
+			const failures = (cache as unknown as { failures: Map<string, unknown> }).failures;
+			expect(failures.size).toBeLessThanOrEqual(8);
+		} finally {
+			cache.dispose();
+		}
+	});
 });

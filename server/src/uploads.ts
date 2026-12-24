@@ -111,9 +111,31 @@ export async function saveInlineImages(
 	return out;
 }
 
+const IMAGES_OPEN = `${HINT_OPEN}The user's inline images`;
 /** Hidden `<pipaya-hint>` block exposing saved inline image absolute paths to the model. */
 export function inlineImagesHint(saved: SavedInlineImage[]): string {
 	if (!saved.length) return "";
 	const list = saved.map((img) => `- ${img.n ? `#image${img.n}: ` : ""}${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes)`).join("\n");
-	return `${HINT_OPEN}The user's inline images were also saved on disk (#imageN in the message is the Nth attached image; pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
+	return `${IMAGES_OPEN} were also saved on disk (#imageN in the message is the Nth attached image; pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
+}
+
+/**
+ * The files `filesNote` and `inlineImagesHint` name in a stored message: relative to the working directory of that time,
+ * or absolute. The first block is the text somebody typed, so a look-alike in there is not read.
+ */
+export function notedUploads(content: unknown): { path: string; size: number }[] {
+	if (!Array.isArray(content)) return [];
+	const out: { path: string; size: number }[] = [];
+	for (const block of content.slice(1) as ({ type?: unknown; text?: unknown } | null)[]) {
+		if (block?.type !== "text" || typeof block.text !== "string") continue;
+		if (block.text.startsWith(FILES_OPEN)) {
+			try {
+				const files = JSON.parse(block.text.slice(FILES_OPEN.length, block.text.indexOf("</pipaya-files>"))) as Partial<SavedFile>[];
+				for (const f of files) if (typeof f.path === "string" && typeof f.size === "number") out.push({ path: f.path, size: f.size });
+			} catch { /* an unreadable note names nothing */ }
+		} else if (block.text.startsWith(IMAGES_OPEN)) {
+			for (const m of block.text.matchAll(/^- (?:#image\d+: )?(.+) \([^()]+, (\d+) bytes\)(?:<\/pipaya-hint>)?$/gm)) out.push({ path: m[1]!, size: Number(m[2]) });
+		}
+	}
+	return out;
 }

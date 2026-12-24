@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, readdirSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
@@ -93,6 +93,35 @@ describe("workspace viewer helpers", () => {
 });
 
 describe("workspace viewer routes", () => {
+	test("a search says when it left files out", async () => {
+		const dir = mkTempDir("pipaya-wv-cut-");
+		const touch = (...path: string[]) => writeFileSync(join(dir, ...path), "");
+		for (const d of ["many", "node_modules", "zz"]) mkdirSync(join(dir, d));
+		for (let i = 0; i < 200; i++) touch("many", `hit-${i}.txt`);
+		touch("node_modules", "hit-skipped.txt"); // a skipped folder is not a file left out
+		const { app, db } = await setupServer(dir);
+		const search = async (q: string) => (await app.inject({ url: `/sessions/s1/workspace/tree?q=${q}` })).json() as { entries: { path: string }[]; truncated: boolean };
+		try {
+			const fits = await search("hit-");
+			expect(fits.entries).toHaveLength(200);
+			expect(fits.truncated).toBe(false);
+			expect(await search("no-such-file")).toMatchObject({ entries: [], truncated: false });
+
+			touch("zz", "hit-200.txt");
+			const cut = await search("hit-");
+			expect(cut.entries).toHaveLength(200); // which one is left out depends on the order the folders are read in
+			expect(cut.truncated).toBe(true);
+			expect(await search("hit-200")).toMatchObject({ entries: [{ path: "zz/hit-200.txt" }], truncated: false });
+
+			// the scan gives up in a huge folder: nothing found so far does not mean nothing is there
+			for (let i = 0; i < 15_000; i++) touch("zz", `f${i}`);
+			expect(await search("no-such-file")).toMatchObject({ entries: [], truncated: true });
+		} finally {
+			await app.close();
+			db.close();
+		}
+	}, 20_000);
+
 	test("lists tree, subdirectories, search, git changes, file contents, and diffs", async () => {
 		const repo = await initRepo();
 		writeFileSync(join(repo, "src", "app.ts"), "export const x = 10;\nexport const y = 2;\nexport const z = 3;\n");
@@ -212,6 +241,41 @@ describe("workspace viewer routes", () => {
 				payload: { path: "dangling-link.txt", content: "nope" },
 			});
 			expect(danglingPut.statusCode).toBe(400);
+		} finally {
+			await app.close();
+			db.close();
+		}
+	});
+
+	test("saves refuse a file on disk that is not valid UTF-8, and normal saves still work", async () => {
+		const dir = mkTempDir("pipaya-wv-encoding-");
+		const { app, db } = await setupServer(dir);
+		try {
+			// A hand-written EUC-KR file: GET decodes it lossily, so a save of what the viewer showed must not be written back.
+			const euckr = Buffer.concat([Buffer.from("hello "), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]), Buffer.from("\n")]);
+			writeFileSync(join(dir, "legacy.txt"), euckr);
+			const read = await app.inject({ method: "GET", url: "/sessions/s1/workspace/file?path=legacy.txt" });
+			expect(read.statusCode).toBe(200);
+			expect(read.json().content).toContain("\uFFFD");
+			const save = (payload: object) =>
+				app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "legacy.txt", ...payload } });
+			// No `version` in the body: the refusal cannot depend on the optional compare-and-swap token.
+			for (const payload of [{ content: read.json().content }, { content: "mine\n", version: read.json().version }]) {
+				const res = await save(payload);
+				expect(res.statusCode).toBe(400);
+				expect(res.json().message).toMatch(/not valid UTF-8/);
+				expect(Buffer.compare(readFileSync(join(dir, "legacy.txt")), euckr)).toBe(0);
+			}
+
+			// A new file has nothing on disk to check, and a normal UTF-8 save keeps working.
+			const created = await save({ path: "created.txt", content: "new\n" });
+			expect(created.statusCode).toBe(200);
+			expect(readFileSync(join(dir, "created.txt"), "utf8")).toBe("new\n");
+			const normal = await app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "note.txt", content: "a\n" } });
+			expect(normal.statusCode).toBe(200);
+			const again = await app.inject({ method: "PUT", url: "/sessions/s1/workspace/file", payload: { path: "note.txt", content: "b\n", version: normal.json().version } });
+			expect(again.statusCode).toBe(200);
+			expect(readFileSync(join(dir, "note.txt"), "utf8")).toBe("b\n");
 		} finally {
 			await app.close();
 			db.close();

@@ -14,6 +14,7 @@ import {
 import { mapRows, parseJson } from "./json-column.ts";
 import { proxiedFetch } from "./proxy-url.ts";
 import type { SqliteCredentialStore } from "./credential-store.ts";
+import { KEYS_FREE_AT } from "./upstream-retry.ts";
 
 /**
  * Several API keys per custom connection, tried in priority order, each with its own optional outbound proxy, plus one
@@ -306,7 +307,8 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
 			const queue: (KeySlot | undefined)[] = !slots.length ? [undefined] : single ? slots : slots.filter((s) => src.cooldowns.get(src.scope, s.id) === undefined);
 			if (!queue.length) {
 				const soonest = Math.min(...slots.map((s) => src.cooldowns.get(src.scope, s.id) ?? Date.now()));
-				out.push({ type: "error", reason: "error", error: errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`) });
+				const error = errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`);
+				out.push({ type: "error", reason: "error", error: { ...error, [KEYS_FREE_AT]: soonest } as AssistantMessage });
 				return out.end();
 			}
 			for (let i = 0; i < queue.length; i++) {

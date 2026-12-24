@@ -23,14 +23,6 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
             .is_some_and(|w| w.hide().is_ok())
 }
 
-pub fn show(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
-    }
-}
-
 pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let name = &app.package_info().name;
     let icon = app.default_window_icon().ok_or("missing tray icon")?;
@@ -76,11 +68,11 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 ..
             } = event
             {
-                show(tray.app_handle());
+                crate::show_main(tray.app_handle());
             }
         })
         .on_menu_event(move |app, event| match event.id().as_ref() {
-            "tray-open" => show(app),
+            "tray-open" => crate::show_main(app),
             "tray-login" => {
                 let Ok(wanted) = login.is_checked() else { return };
                 let result = if wanted { launch.enable() } else { launch.disable() };
@@ -92,7 +84,7 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             }
             "tray-quit" => {
                 // The webview owns the running-work confirmation. Make it visible before requesting close.
-                show(app);
+                crate::show_main(app);
                 if let Some(window) = app.get_webview_window("main") {
                     let quit = app.state::<QuitRequested>();
                     quit.0.store(true, Ordering::SeqCst);

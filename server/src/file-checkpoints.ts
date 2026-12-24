@@ -88,6 +88,8 @@ interface CheckpointRow {
 	after_hash: string | null;
 	size_bytes: number;
 	skipped_reason: string | null;
+	/** Set when a later write to the same file in the same turn found something the agent's earlier write did not leave. */
+	mid_turn_change: string | null;
 	created_at: number;
 }
 
@@ -103,6 +105,8 @@ export interface PendingCapture {
 	beforeMode: number | null;
 	sizeBytes: number;
 	skippedReason: SkippedReason | null;
+	/** An external change seen right before this write, when the turn already wrote the same file. */
+	midTurnChange: ConflictReason | null;
 }
 
 function sha256(data: Buffer | Uint8Array | string): string {
@@ -437,7 +441,7 @@ export class FileCheckpoints {
 		this.maxBytesPerSession = limits.maxBytesPerSession ?? DEFAULT_MAX_BYTES_PER_SESSION;
 		this.maxGlobalBytes = limits.maxGlobalBytes ?? DEFAULT_MAX_GLOBAL_BYTES;
 
-		this.stmtHasRow = db.query("SELECT id FROM file_checkpoints WHERE session_id = $sid AND turn_seq = $turn AND path = $path LIMIT 1");
+		this.stmtHasRow = db.query("SELECT id, after_hash FROM file_checkpoints WHERE session_id = $sid AND turn_seq = $turn AND path = $path LIMIT 1");
 		this.stmtInsert = db.query(`
 			INSERT OR IGNORE INTO file_checkpoints
 				(session_id, turn_seq, path, rel_path, existed, before_content, before_hash, before_mode, after_hash, size_bytes, skipped_reason, created_at)
@@ -446,7 +450,7 @@ export class FileCheckpoints {
 		`);
 		this.stmtUpdateAfter = db.query(`
 			UPDATE file_checkpoints
-			SET after_hash = $ahash
+			SET after_hash = $ahash, mid_turn_change = COALESCE($mchange, mid_turn_change)
 			WHERE session_id = $sid AND turn_seq = $turn AND path = $path
 		`);
 		this.stmtListSession = db.query(`
@@ -456,7 +460,7 @@ export class FileCheckpoints {
 			ORDER BY turn_seq ASC, id ASC
 		`);
 		this.stmtListFromTurn = db.query(`
-			SELECT id, session_id, turn_seq, path, rel_path, existed, before_content, before_hash, before_mode, after_hash, size_bytes, skipped_reason, created_at
+			SELECT id, session_id, turn_seq, path, rel_path, existed, before_content, before_hash, before_mode, after_hash, size_bytes, skipped_reason, mid_turn_change, created_at
 			FROM file_checkpoints
 			WHERE session_id = $sid AND turn_seq >= $turn
 			ORDER BY turn_seq ASC, id ASC
@@ -482,8 +486,18 @@ export class FileCheckpoints {
 		if (turnSeq === undefined || !Number.isInteger(turnSeq) || turnSeq < 0) return null;
 
 		const check = validateWorkspacePath(workspaceRoot, rawFile);
-		const existing = this.stmtHasRow.get({ sid: sessionId, turn: turnSeq, path: check.canonicalPath }) as { id: number } | null;
+		const existing = this.stmtHasRow.get({ sid: sessionId, turn: turnSeq, path: check.canonicalPath }) as { id: number; after_hash: string | null } | null;
 		if (existing) {
+			// A later write to the same file in this turn reuses the turn's first snapshot, so the disk is no
+			// longer compared with anything afterwards. Compare it here, also when the session has moved to another
+			// folder since: a rewind would otherwise overwrite an edit (or deletion) someone made in between without
+			// reporting it. A file that cannot be read may hold such an edit, so it counts as one.
+			let midTurnChange: ConflictReason | null = null;
+			if (existing.after_hash !== null) {
+				const disk = await hashFileNoFollow(check.canonicalPath);
+				if (disk.status === "enoent") midTurnChange = "deleted";
+				else if (disk.status !== "ok" || disk.hash !== existing.after_hash) midTurnChange = "modified";
+			}
 			return {
 				kind: "existing_row",
 				sessionId,
@@ -495,7 +509,10 @@ export class FileCheckpoints {
 				beforeHash: null,
 				beforeMode: null,
 				sizeBytes: 0,
-				skippedReason: check.ok ? null : check.reason,
+				// Seen from the folder the session moved to, the path may count as sensitive. The row was captured as an
+				// ordinary file, so its hash goes on being kept: without one a rewind could not tell a later user's edit.
+				skippedReason: check.ok || existing.after_hash !== null ? null : check.reason,
+				midTurnChange,
 			};
 		}
 
@@ -514,6 +531,7 @@ export class FileCheckpoints {
 				beforeMode: null,
 				sizeBytes: 0,
 				skippedReason: check.reason,
+				midTurnChange: null,
 			};
 		}
 
@@ -531,6 +549,7 @@ export class FileCheckpoints {
 				beforeMode: null,
 				sizeBytes: 0,
 				skippedReason: null,
+				midTurnChange: null,
 			};
 		}
 		if (readRes.status === "symlink") {
@@ -546,6 +565,7 @@ export class FileCheckpoints {
 				beforeMode: null,
 				sizeBytes: 0,
 				skippedReason: "symlink_escape",
+				midTurnChange: null,
 			};
 		}
 		if (readRes.status === "not_a_file") {
@@ -561,9 +581,13 @@ export class FileCheckpoints {
 				beforeMode: null,
 				sizeBytes: 0,
 				skippedReason: "not_a_file",
+				midTurnChange: null,
 			};
 		}
 		if (readRes.status === "too_large") {
+			// The content is not stored, but the bytes are readable: keep its hash so a later row can still be
+			// checked against this one (see `rewind`'s chain check).
+			const hashed = await hashFileNoFollow(check.canonicalPath);
 			return {
 				kind: "new_row",
 				sessionId,
@@ -572,10 +596,11 @@ export class FileCheckpoints {
 				relPath: check.relPath,
 				existed: true,
 				beforeContent: null,
-				beforeHash: null,
+				beforeHash: hashed.status === "ok" ? hashed.hash : null,
 				beforeMode: readRes.mode,
 				sizeBytes: readRes.size,
 				skippedReason: "too_large",
+				midTurnChange: null,
 			};
 		}
 		if (readRes.status === "error") {
@@ -591,10 +616,12 @@ export class FileCheckpoints {
 				beforeMode: null,
 				sizeBytes: 0,
 				skippedReason: "read_error",
+				midTurnChange: null,
 			};
 		}
 
 		if (isBinaryBuffer(readRes.buf)) {
+			// Content is not stored, but the bytes are readable: keep the hash so the chain stays checkable.
 			return {
 				kind: "new_row",
 				sessionId,
@@ -603,10 +630,11 @@ export class FileCheckpoints {
 				relPath: check.relPath,
 				existed: true,
 				beforeContent: null,
-				beforeHash: null,
+				beforeHash: sha256(readRes.buf),
 				beforeMode: readRes.mode,
 				sizeBytes: readRes.size,
 				skippedReason: "binary",
+				midTurnChange: null,
 			};
 		}
 
@@ -622,6 +650,7 @@ export class FileCheckpoints {
 			beforeMode: readRes.mode,
 			sizeBytes: readRes.size,
 			skippedReason: null,
+			midTurnChange: null,
 		};
 	}
 
@@ -638,6 +667,7 @@ export class FileCheckpoints {
 					turn: capture.turnSeq,
 					path: capture.path,
 					ahash: afterHash,
+					mchange: capture.midTurnChange,
 				});
 				this.stmtBumpHistoryRevision.run({ sid: capture.sessionId });
 			})();
@@ -653,7 +683,7 @@ export class FileCheckpoints {
 			const stats = this.stmtSessionStats.get({ sid: capture.sessionId }) as { cnt: number; bytes: number };
 			const globalStats = this.stmtGlobalBytes.get() as { bytes: number };
 			let beforeContent = capture.beforeContent;
-			let beforeHash = capture.beforeHash;
+			const beforeHash = capture.beforeHash;
 			let skippedReason = capture.skippedReason;
 			// Enforce per-session and global caps even when the current turn alone exceeds the budget.
 			if (
@@ -662,8 +692,8 @@ export class FileCheckpoints {
 					stats.bytes + incomingBytes > this.maxBytesPerSession ||
 					globalStats.bytes + incomingBytes > this.maxGlobalBytes)
 			) {
+				// The bytes were readable and `beforeHash` is known: keep it so the chain stays checkable.
 				beforeContent = null;
-				beforeHash = null;
 				skippedReason = "limit_exceeded";
 			}
 
@@ -687,6 +717,7 @@ export class FileCheckpoints {
 				turn: capture.turnSeq,
 				path: capture.path,
 				ahash: afterHash,
+				mchange: capture.midTurnChange,
 			});
 			this.stmtBumpHistoryRevision.run({ sid: capture.sessionId });
 		});
@@ -724,7 +755,7 @@ export class FileCheckpoints {
 
 	/** List turns that have checkpoints for `sessionId`, ordered oldest-first. */
 	listTurns(sessionId: string): CheckpointTurnSummary[] {
-		const rows = this.stmtListSession.all({ sid: sessionId }) as Omit<CheckpointRow, "before_content" | "before_mode">[];
+		const rows = this.stmtListSession.all({ sid: sessionId }) as Omit<CheckpointRow, "before_content" | "before_mode" | "mid_turn_change">[];
 		const byTurn = new Map<number, CheckpointTurnSummary>();
 		for (const row of rows) {
 			let entry = byTurn.get(row.turn_seq);
@@ -803,15 +834,13 @@ export class FileCheckpoints {
 		}
 
 		// Group checkpoints by canonical path: earliest row gives target `before` state,
-		// latest row gives expected `after_hash` for external conflict detection.
-		const grouped = new Map<string, { first: CheckpointRow; last: CheckpointRow }>();
+		// latest row gives expected `after_hash` for external conflict detection, and the whole
+		// chain of rows shows external changes made between the agent's own writes.
+		const grouped = new Map<string, CheckpointRow[]>();
 		for (const row of rows) {
 			const cur = grouped.get(row.path);
-			if (!cur) {
-				grouped.set(row.path, { first: row, last: row });
-			} else {
-				cur.last = row;
-			}
+			if (cur) cur.push(row);
+			else grouped.set(row.path, [row]);
 		}
 
 		interface PlanEntry {
@@ -831,7 +860,9 @@ export class FileCheckpoints {
 		const plan: PlanEntry[] = [];
 		const conflicts: string[] = [];
 
-		for (const { first, last } of grouped.values()) {
+		for (const pathRows of grouped.values()) {
+			const first = pathRows[0]!;
+			const last = pathRows[pathRows.length - 1]!;
 			if (first.skipped_reason) {
 				plan.push({
 					first,
@@ -916,16 +947,39 @@ export class FileCheckpoints {
 				(action === "restore" && diskExists && diskHash === first.before_hash) ||
 				(action === "delete" && !diskExists);
 
+			// External changes made between the agent's own writes: every row's `before` state must be what the
+			// previous row of the same path left behind, and a second write in one turn must still find what the
+			// turn's first write left (mid_turn_change). An unknown `before` state counts as a change; a missing
+			// `after_hash` on the previous row does not.
+			let chainConflict: ConflictReason | null = null;
+			for (let i = 0; i < pathRows.length && chainConflict === null; i++) {
+				const row = pathRows[i]!;
+				if (row.mid_turn_change === "modified" || row.mid_turn_change === "deleted") {
+					chainConflict = row.mid_turn_change;
+					continue;
+				}
+				const prev = pathRows[i - 1];
+				if (!prev || prev.after_hash === null) continue;
+				if (row.existed === 0) chainConflict = "deleted";
+				else if (row.before_hash === null) chainConflict = diskExists ? "modified" : "deleted";
+				else if (row.before_hash !== prev.after_hash) chainConflict = "modified";
+			}
+
 			// Detect external modifications since the agent's latest write.
 			let hasConflict = false;
 			let conflictReason: ConflictReason | null = null;
-			if (!alreadyClean && last.after_hash !== null) {
-				if (!diskExists) {
+			if (!alreadyClean) {
+				if (chainConflict) {
 					hasConflict = true;
-					conflictReason = "deleted";
-				} else if (diskHash !== last.after_hash) {
-					hasConflict = true;
-					conflictReason = "modified";
+					conflictReason = chainConflict;
+				} else if (last.after_hash !== null) {
+					if (!diskExists) {
+						hasConflict = true;
+						conflictReason = "deleted";
+					} else if (diskHash !== last.after_hash) {
+						hasConflict = true;
+						conflictReason = "modified";
+					}
 				}
 			}
 
@@ -1110,9 +1164,12 @@ export class FileCheckpoints {
 		const applied = !partial ? true : (restored.length > 0 || deleted.length > 0);
 
 		if (!opts.deferCleanup) {
-			if (partial) {
+			// `files_and_chat` truncates the turns and reuses their seq numbers, so every row from `turnSeq` must go.
+			// `files_only` keeps the rows of paths it could not restore (skipped captures included): a later turn's
+			// snapshot may be the only usable copy of that file.
+			if (partial || mode === "files_only") {
 				this.deletePathsFromTurn(sessionId, turnSeq, succeededPaths);
-			} else if (applied) {
+			} else {
 				this.deleteFromTurn(sessionId, turnSeq);
 			}
 		}

@@ -16,6 +16,7 @@ import { AgyDelegateError, AgyNativeToolError, type AgyPrewarm, agyChoice, runAg
 import { capsOf, effortFor } from "./catalog.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { forceKillProcess } from "../bg-bash.ts";
+import { tokensOf } from "../compaction.ts";
 import type { AcpProfiles } from "./profiles.ts";
 import type { StallWatch } from "../subagents.ts";
 
@@ -276,9 +277,9 @@ function delegateTranscript(ctx: Pick<TranscriptContext, "messages">) {
 	return { transcript };
 }
 
-/** Roughly what the next CLI step will carry (chars/4): its results are cut, so their full size would say far too much. */
+/** Roughly what the next CLI step will carry: its results are cut, so their full size would say far too much. */
 export function cliContextTokens(messages: TranscriptContext["messages"], systemChars: number): number {
-	return Math.ceil((systemChars + JSON.stringify(delegateTranscript({ messages }).transcript).length) / 4);
+	return Math.ceil(systemChars / 4 + tokensOf(JSON.stringify(delegateTranscript({ messages }).transcript)));
 }
 
 /** Tool declarations without what a model does not need to call them: JSON-schema bookkeeping and empty fields. */

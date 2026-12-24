@@ -268,6 +268,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// Seed once from an older copy's saved settings when the built-in setting is not yet in SQLite.
 	const guard = new GuardSettings(db, join(cfg.dataDir, "extensions", "guard", "settings.json"));
 	const sessions = new SessionManager(cfg, store, bus, registry, () => configuration.defaultWorkdir(), skills, questions, compactionSettings, extensions, configuration, systemModel, imageModel, mcp, opts.home, () => configuration.delegatePolicy(), () => configuration.disabledSubagents(), opts.delegateTimeoutMs, guard, opts.shutdownStopMs, fallbackModel, () => configuration.defaultSystemPrompt(), opts.delegateStallMs);
+	sessions.uploads.log = (m) => server.log.info(m);
 	onMcpChanged = () => sessions.notifyMcpToolsChanged();
 	bus.subscribe((e) => {
 		if (e.type === "configuration_updated" && (e.data as { scope?: string }).scope === "tools") sessions.notifyToolDefaultsChanged();
@@ -812,10 +813,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		const key = credential?.type === "api_key" && credential.key && credential.origin === targetOrigin ? credential.key : "";
 		return { url, key };
 	};
-	registerVoiceRoutes(server, voice, credentials, bus, async (current) => {
+	registerVoiceRoutes(server, voice, credentials, bus, async (current, _key, signal) => {
 		const target = await realtimeTarget(current.realtime);
 		if ("error" in target) throw new HttpError(400, "not_configured", target.error);
-		await probeRealtime(target, current.realtime, current.language, opts.realtimeConnect);
+		await probeRealtime(target, current.realtime, current.language, opts.realtimeConnect, signal);
 	});
 	registerFsRoutes(server, () => configuration.defaultWorkdir(), cfg.restrictWorkspace ? cfg.workspaceRoot : undefined);
 	const sessionDirs = (id: string) => { const r = store.get(id); return r ? [...new Set([workDirOf(r), r.cwd])] : undefined; };

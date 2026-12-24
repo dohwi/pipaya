@@ -169,13 +169,38 @@ export const isProxyWarmupError = (message: string | undefined): boolean =>
  * - `permanent`: will fail the same way again (4xx, auth, quota, refusal, context overflow, abort), never retried.
  * - `unknown`: anything else, e.g. a new wording from a proxy; retried once and logged so it can be classified later.
  * A reply that did not end in an error is `permanent` (there is nothing to retry).
+ * "Every API key is cooling down" is retried only while the first key is free within the time the retry policy would
+ * wait in total (`retryBudgetMs`), so a 60 s rate-limit pause is waited out and a 10 or 30 minute cool-down is not.
  */
 export type UpstreamErrorKind = "transient" | "permanent" | "unknown";
 
-export function classifyUpstreamError(message: AssistantMessage): UpstreamErrorKind {
+/** Total time a retry policy waits out: the sum of every backoff step it would take. */
+export function retryBudgetMs(opts: Pick<UpstreamRetryOptions, "maxRetries" | "baseDelayMs" | "maxDelayMs">): number {
+	let total = 0;
+	for (let attempt = 1; attempt <= opts.maxRetries; attempt++) total += retryDelayMs({ baseDelayMs: opts.baseDelayMs, maxAgentDelayMs: opts.maxDelayMs }, attempt);
+	return total;
+}
+
+/**
+ * Extra field on the "every key is cooling down" error (`connection-keys.ts`): when (ms since the epoch) the first key is
+ * free again. It tells a 60 s rate-limit pause, which the backoff outlasts, from a cool-down of 10 or 30 minutes.
+ */
+export const KEYS_FREE_AT = "keysFreeAt";
+const keysFreeAt = (message: AssistantMessage): number | undefined => {
+	const value = (message as unknown as Record<string, unknown>)[KEYS_FREE_AT];
+	return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+};
+
+/**
+ * Sorts a failed reply. `budgetMs` is how long the caller would keep retrying in total (`retryBudgetMs` of its own
+ * policy); it only decides the "every key is cooling down" error, whose text is a rate limit either way.
+ */
+export function classifyUpstreamError(message: AssistantMessage, budgetMs = retryBudgetMs(DEFAULT_UPSTREAM_RETRY)): UpstreamErrorKind {
 	if (message.stopReason !== "error") return "permanent";
 	const text = message.errorMessage ?? "";
 	if (isContextOverflow(message) || isImageLimitError(message)) return "permanent";
+	const freeAt = keysFreeAt(message);
+	if (freeAt !== undefined && freeAt - Date.now() > budgetMs) return "permanent";
 	if (PROXY_WARMUP_ERROR.test(text)) return "transient";
 	if (PERMANENT_ERROR.test(text)) return "permanent";
 	// Pi 1.11 can relax preferred strict tools on Messages. A Chat proxy forwarding the same
@@ -287,6 +312,8 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 		}
 		const out = createAssistantMessageEventStream();
 		let committed = false;
+		// What this call would wait out in total: an all-keys-cooling error that outlasts it is not retried.
+		const budget = retryBudgetMs(opts);
 		void (async () => {
 			let attempt = 0;
 			let warmupAttempts = 0;
@@ -296,7 +323,7 @@ export function withUpstreamRetry<A extends [unknown, unknown, { signal?: AbortS
 			// Worth another try: transient errors while the budget lasts, an unclassified one only once per call.
 			const retryable = (m: AssistantMessage) => {
 				if (attempt >= opts.maxRetries || signal?.aborted) return undefined;
-				const kind = classifyUpstreamError(m);
+				const kind = classifyUpstreamError(m, budget);
 				if (kind === "transient") {
 					if (isZeroOutputError(m.errorMessage) && attempt >= zeroCap) return undefined;
 					if (isProxyWarmupError(m.errorMessage) && warmupAttempts >= warmupCap) return undefined;
@@ -400,6 +427,7 @@ export async function completeWithUpstreamRetry(
 ): Promise<AssistantMessage> {
 	const wait = opts.sleep ?? sleepAbortable;
 	const notifyRetry = onRetry ?? opts.onRetry;
+	const budget = retryBudgetMs(opts);
 	const zeroCap = opts.maxZeroOutputRetries !== undefined ? Math.min(opts.maxRetries, opts.maxZeroOutputRetries) : opts.maxRetries;
 	const warmupCap = opts.maxWarmupRetries !== undefined ? Math.min(opts.maxRetries, opts.maxWarmupRetries) : opts.maxRetries;
 	let attempt = 0;
@@ -415,7 +443,7 @@ export async function completeWithUpstreamRetry(
 			if (signal?.aborted || attempt >= opts.maxRetries || isProgrammingError(e)) throw e;
 			const message = e instanceof Error ? e.message : String(e);
 			const probe = { role: "assistant", stopReason: "error", errorMessage: message } as AssistantMessage;
-			const kind = classifyUpstreamError(probe);
+			const kind = classifyUpstreamError(probe, budget);
 			if (kind === "permanent" || (kind === "unknown" && unknownUsed)) throw e;
 			const zero = kind === "transient" && isZeroOutputError(message);
 			if (zero && attempt >= zeroCap) throw e;
@@ -444,7 +472,7 @@ export async function completeWithUpstreamRetry(
 		if (reply.stopReason !== "error" || signal?.aborted || attempt >= opts.maxRetries) {
 			return reply;
 		}
-		const kind = classifyUpstreamError(reply);
+		const kind = classifyUpstreamError(reply, budget);
 		if (kind === "permanent" || (kind === "unknown" && unknownUsed)) {
 			return reply;
 		}

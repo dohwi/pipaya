@@ -45,15 +45,16 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 
 | To change | Start at |
 |---|---|
-| Startup, wiring, shutdown order | `index.ts`, `app.ts` |
+| Startup, wiring, shutdown order | `index.ts`, `app.ts`; one server per database in `data-lock.ts` |
 | An endpoint | `routes/`, with its schema in `schemas.ts` |
 | Sessions, runs, queue, recovery | `sessions.ts` |
 | Reading and writing sessions and messages | `store.ts` |
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
-| Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Attached files and images | `uploads.ts`; removed with their chat in `upload-cleanup.ts`; serving files in `routes/file-routes.ts` |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
+| Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
 | Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
 | Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
