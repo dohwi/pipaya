@@ -75,7 +75,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 |---|---|---|
 | `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }` |
 | `GET` / `PUT` | `/guard` | **Admin.** Partial boolean flags: `{ wipe?, disk?, fork?, permissions?, remoteExec?, systemPower?, forcePush? }` |
-| `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: 1–3650, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`) |
+| `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: 1–3650, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`). A deleted session takes the files attached to it along (`.pipaya/uploads`), except those another session still mentions, git tracks or somebody changed |
 | `POST` | `/retention/run` | Run session retention cleanup now (`{ deleted }`) |
 | `PUT` | `/schedules/settings` | `{ historyDays: 0–365 }` — days finished one-time scheduled tasks are kept (`0` = never deleted) |
 

@@ -306,7 +306,7 @@
 						{#if nIn(g.list)}
 							<span class="del" in:collapseIn out:collapseOut>
 								<Button size="sm" onclick={() => void restore(g.list)} disabled={busy}><Icon name="undo" /> {t("다시 열기")}</Button>
-								<ConfirmButton size="sm" danger timeout={5000} confirmLabel={t("정말 {n}개 영구 삭제", { n: nIn(g.list) })} onconfirm={() => void remove(g.list)} disabled={busy}><Icon name="trash" /> {t("{n}개 영구 삭제", { n: nIn(g.list) })}</ConfirmButton>
+								<ConfirmButton size="sm" danger timeout={5000} confirmLabel={t("첨부 포함 {n}개 영구 삭제", { n: nIn(g.list) })} onconfirm={() => void remove(g.list)} disabled={busy}><Icon name="trash" /> {t("{n}개 영구 삭제", { n: nIn(g.list) })}</ConfirmButton>
 							</span>
 						{/if}
 					</div>
