@@ -787,6 +787,8 @@ export const en: Record<string, string> = {
 	"컨텍스트가 가득 차면 자동으로 압축": "Compact automatically when the context is nearly full",
 	"자동 압축": "Auto-compact",
 	"자동 압축 기준": "Auto-compact threshold",
+	"요약 미리 준비": "Prepare summary ahead",
+	"압축 기준에 가까워지면 요약을 미리 만들어 기다리는 시간을 줄입니다. 쓰지 않은 요약도 토큰을 씁니다.": "Writes the summary early, as the context nears the threshold, so you wait less. Uses tokens even if the summary is never used.",
 	"압축 설정을 저장하지 못했습니다: {error}": "Could not save the compaction settings: {error}",
 	"작업별 프롬프트 설정": "Per-task prompt settings",
 	"각 작업의 스타일과 추가 지침을 조정합니다. 출력 형식과 기본 보호 규칙은 서버가 자동으로 유지합니다.": "Customize each task's style and extra instructions. Output formats and core safety rules are appended automatically by the server.",

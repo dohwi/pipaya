@@ -128,7 +128,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "models", sub: "api", label: msg("모델 연결"), words: "model provider key api 모델 연결 키 프로바이더" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "defaults", label: msg("새 대화 기본 모델"), words: "default model new chat start reasoning thinking speed 기본 모델 새 대화 시작 추론 강도 속도" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "pisdk", label: msg("PI SDK 로그인"), words: "pi sdk oauth subscription login sign in pro max plus 구독 로그인 계정" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "defaults", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style 컨텍스트 압축 모델 요약 자동 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "defaults", label: msg("컨텍스트 압축 모델"), words: "compaction compact summary auto threshold keep recent tokens max prompt style prepare ahead background 컨텍스트 압축 모델 요약 자동 미리 준비 기준 보존 토큰 최대 길이 프롬프트 스타일 지침" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "defaults", label: msg("시스템 모델"), words: "system model title purpose session name group handle refresh periodic interval prompt style language follow-up suggestions 시스템 모델 대화 제목 역할 세션 이름 그룹 이름 코드네임 중간 자동 갱신 주기 간격 프롬프트 스타일 언어 지침 다음 질문 추천 개수" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "defaults", label: msg("폴백 모델"), words: "fallback retry zero output model 폴백 모델 대체 우회 재시도 무응답" }, // i18n-ok: search words in either language
 	{ tab: "models", sub: "defaults", label: msg("이미지 모델"), words: "image model picture draw generate 이미지 모델 그림 생성" }, // i18n-ok: search words in either language
