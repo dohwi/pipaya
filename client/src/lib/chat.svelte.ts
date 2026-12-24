@@ -405,14 +405,11 @@ export class ChatState {
 
 	/**
 	 * Its server was set up again with another address or token: later requests go through the new connection, and nothing
-	 * of the old one (a read still on its way, the timer behind it) is left running in this transcript. True when the
-	 * connection really changed.
+	 * of the old one (a read still on its way, the timer behind it) is left running in this transcript.
 	 */
-	rebind(api: Api): boolean {
-		if (api === this.api) return false;
+	rebind(api: Api): void {
 		this.api = api;
 		this.dispose();
-		return true;
 	}
 
 	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */

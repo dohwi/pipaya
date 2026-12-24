@@ -1,5 +1,6 @@
 /** Reopening the server already in view, against the real store. Run as a child process by reopen-server.test.ts. */
 import assert from "node:assert/strict";
+import type { ChatState } from "../src/lib/chat.svelte";
 
 const define = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
 const data = new Map<string, string>();
@@ -18,7 +19,6 @@ Bun.plugin({ name: "reopen-runes", setup(builder) {
 } });
 const { app } = await import("../src/lib/store.svelte");
 const { ServerLink } = await import("../src/lib/server-link.svelte");
-const { ChatState } = await import("../src/lib/chat.svelte");
 define("window", new EventTarget());
 define("document", { visibilityState: "hidden", hasFocus: () => false });
 ServerLink.prototype.start = () => {};
@@ -87,7 +87,7 @@ async function start(): Promise<ChatState> {
 	ctx.openServer("a", true);
 	await app.openSession("a1");
 	await tick();
-	const chat = new ChatState("a1", ctx.links.a.api);
+	const chat: ChatState = ctx.chatState("a1", ctx.links.a.api); // as the store opens it, status callback included
 	chat.ready = true;
 	ctx.chats = { a1: chat };
 	ctx.activeId = "a1";
@@ -138,13 +138,86 @@ const cases: Record<string, () => Promise<void>> = {
 		results.rotatedAddressKeepsTheInput = describe(chat);
 	},
 
-	/** A transcript with nothing of the user's in it may reload as before. */
-	async replacedWithoutInputIsDropped() {
-		await start();
+	/** Nothing of the user's in it: it stays on screen all the same, also while the new address does not answer. */
+	async aChangedConnectionKeepsWhatIsOnScreen() {
+		for (const patch of [{ token: "y" }, { baseUrl: "https://a2.invalid" }]) {
+			const chat = await start();
+			ctx.updateServer("a", patch);
+			await tick();
+			assert.equal(ctx.links.a.loaded, false, "the new connection has not read anything yet");
+			same(ctx.chats.a1, chat, "the same ChatState object");
+			assert.equal(ctx.activeId, "a1");
+			same((chat as any).api, ctx.links.a.api, "it reads through the new Api");
+		}
+		results.aChangedConnectionKeepsWhatIsOnScreen = "kept";
+	},
+
+	/** A later compaction on the new connection: what waits behind it goes out when a status read says it is over. */
+	async aStatusReadStillSendsWhatWaited() {
+		const chat = await start();
 		ctx.updateServer("a", { token: "y" });
+		patch();
+		localInput(chat, "typed during a later compaction");
+		ctx.links.a.data.running.a1 = true;
+		await chat.catchUp();
 		await tick();
-		same(ctx.chats.a1, undefined, "dropped, so opening it reads it again");
-		results.replacedWithoutInputIsDropped = "dropped";
+		assert.deepEqual(probes.a!.sent, ["typed during a later compaction"], "sent once, through the new connection");
+		assert.equal(ctx.links.a.data.running.a1, false, "the sidebar follows the read too");
+		results.aStatusReadStillSendsWhatWaited = { sent: probes.a!.sent };
+	},
+
+	/** Imported settings bring another token for the open server, without opening it again. */
+	async importedSettingsMoveTheOpenChat() {
+		for (const mode of ["overwrite", "merge"] as const) {
+			const chat = await start();
+			if (mode === "merge") ctx.updateServer("a", { token: "" }); // merging only fills in a missing token
+			localInput(chat, "waiting");
+			const before = ctx.links.a.api;
+			const bundle = app.exportClientTransfer(true);
+			bundle.servers.find((s) => s.baseUrl === "https://a.invalid")!.token = "imported";
+			delete bundle.language; // language, theme and zoom need a page
+			ctx.prefs.applyFull = () => {};
+			app.applyClientTransfer(bundle, mode);
+			await tick();
+			assert.notEqual(ctx.links.a.api, before, `${mode}: a new connection`);
+			same(ctx.chats.a1, chat, `${mode}: the same ChatState object`);
+			same((chat as any).api, ctx.links.a.api, `${mode}: it reads through the new Api`);
+			assert.deepEqual(describe(chat), { held: 0, restored: ["waiting"], dropped: 0 }, mode);
+		}
+		results.importedSettingsMoveTheOpenChat = "moved";
+	},
+
+	/** The new address is another server, which does not know the chat: what was not sent is there once it is corrected. */
+	async aWrongAddressDoesNotLoseTheInput() {
+		const chat = await start();
+		localInput(chat, "waiting");
+		ctx.updateServer("a", { baseUrl: "https://wrong.invalid" });
+		const { ApiError } = await import("../src/lib/api");
+		const notFound = async () => { throw new ApiError(404, "not_found", "session"); };
+		Object.assign(ctx.links.a.api, { scoped: undefined, tailMessages: notFound, getSession: notFound });
+		await Object.getPrototypeOf(ctx).ensureChat.call(ctx, "a1", true);
+		assert.equal(ctx.activeId, null, "a chat this server does not have is not shown");
+		same(ctx.chats.a1, chat, "but kept");
+		ctx.updateServer("a", { baseUrl: "https://a.invalid" });
+		patch();
+		await Object.getPrototypeOf(ctx).ensureChat.call(ctx, "a1", true);
+		assert.equal(chat.notFound, false);
+		assert.deepEqual(describe(ctx.chats.a1), { held: 0, restored: ["waiting"], dropped: 0 });
+		results.aWrongAddressDoesNotLoseTheInput = describe(chat);
+	},
+
+	/** A server that is not in view gets another token: the input in its parked chats survives as well. */
+	async aParkedServerKeepsItsInput() {
+		const chat = await start();
+		localInput(chat, "waiting");
+		ctx.openServer("b", true);
+		ctx.updateServer("a", { token: "y" });
+		ctx.openServer("a", true);
+		await tick();
+		same(ctx.chats.a1, chat, "the parked transcript came back");
+		same((chat as any).api, ctx.links.a.api, "it reads through the new Api");
+		assert.deepEqual(describe(chat), { held: 0, restored: ["waiting"], dropped: 0 });
+		results.aParkedServerKeepsItsInput = describe(chat);
 	},
 
 	/** A read still on the old connection must not land in the kept transcript (no stream or timer left behind). */
