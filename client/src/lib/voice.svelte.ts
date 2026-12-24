@@ -7,7 +7,7 @@
  * whether the microphone works; a configuration failure (a rejected key, a wrong path) turns it off again until the
  * user fixes it and tests, and a passing network hiccup leaves it on, so a lost packet does not hide the button.
  */
-import { Api, ApiError, type VoiceSettings, type VoiceView } from "./api";
+import { Api, ApiError, transcribeTimeoutMs, type VoiceSettings, type VoiceView } from "./api";
 import { app } from "./store.svelte";
 import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
@@ -145,7 +145,7 @@ export class VoiceRemote {
 		this.testing = true;
 		this.loadSeq++;
 		try {
-			const result = await this.api.testVoice(AbortSignal.timeout(70_000));
+			const result = await this.api.testVoice();
 			// An empty transcript is a pass: silence has nothing to say, and the answer was well formed.
 			this.tested = { at: Date.now(), ok: true };
 			return { ok: true, message: result.text ? t("연결되었습니다: {text}", { text: result.text }) : t("연결되었습니다. 입력창에 마이크가 나타납니다.") };
@@ -575,7 +575,8 @@ class VoiceStore extends VoiceRemote {
 		this.transcribeAbort = abort;
 		let timedOut = false;
 		// not AbortSignal.timeout/any: older webviews lack them
-		const limit = setTimeout(() => { timedOut = true; abort.abort(); }, 70_000);
+		// A moment before the request's own deadline, which could not be told from a network failure.
+		const limit = setTimeout(() => { timedOut = true; abort.abort(); }, transcribeTimeoutMs(blob.size) - 1_000);
 		try {
 			const text = await this.api.transcribe(blob, this.settings.language, abort.signal);
 			if (!text.trim()) return this.fail("empty");

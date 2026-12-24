@@ -28,12 +28,16 @@ describe("session context REST contract", () => {
 			expect(request?.method).toBe("GET");
 			expect(request?.headers).toEqual({ Authorization: "Bearer secret", "x-pipaya-protocol": "1" });
 			expect(request?.body).toBeUndefined();
-			expect(request?.signal).toBe(controller.signal);
+			// The caller's cancellation rides along with the request's own deadline (a silent server must not hang it).
+			expect(request?.signal).not.toBe(controller.signal);
+			expect(request?.signal?.aborted).toBe(false);
+			controller.abort();
+			expect(request?.signal?.aborted).toBe(true);
 			// The footer can use a full response from an older server, but only requests paths.
 			const result = await api.instructionPaths("id/with space", "", controller.signal);
 			expect(result.instructions.map(i => i.path)).toEqual([snapshot.instructions[0]!.path]);
 			expect(url).toEndWith("/sessions/id%2Fwith%20space/context?breakdown=0&view=paths");
-			expect(request?.signal).toBe(controller.signal);
+			expect(request?.signal?.aborted).toBe(true);
 			await api.instructionPaths(null, "/a b");
 			expect(url).toEndWith("/context?view=paths&cwd=%2Fa+b");
 		} finally { globalThis.fetch = original; }
@@ -66,7 +70,10 @@ describe("skills REST contract", () => {
 		const [call] = await capture(api => api.skills("/w/my project", controller.signal));
 		expect(call!.url).toBe("http://100.64.0.1:8787/skills?cwd=%2Fw%2Fmy+project");
 		expect(call!.init?.method).toBe("GET");
-		expect(call!.init?.signal).toBe(controller.signal);
+		expect(call!.init?.signal).not.toBe(controller.signal);
+		expect(call!.init?.signal?.aborted).toBe(false);
+		controller.abort();
+		expect(call!.init?.signal?.aborted).toBe(true);
 		expect((call!.init!.headers as Record<string, string>).Authorization).toBe("Bearer secret");
 		expect((await capture(api => api.skills()))[0]!.url).toBe("http://100.64.0.1:8787/skills");
 	});

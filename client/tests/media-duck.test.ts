@@ -339,6 +339,50 @@ describe("VoiceStore media ducking lifecycle", () => {
 		if (dir) await rm(dir, { recursive: true, force: true });
 	});
 
+	test("a recording is given up on only after the server's own limit and its upload", async () => {
+		const prevNav = globalThis.navigator;
+		const prevRec = globalThis.MediaRecorder;
+		const prevTimeout = globalThis.setTimeout;
+		const sent = Promise.withResolvers<Blob>();
+		const waits: number[] = [];
+		class FakeRecorder {
+			static isTypeSupported = () => true;
+			state = "inactive";
+			ondataavailable?: (e: { data: Blob }) => void;
+			onstop?: () => void;
+			start() { this.state = "recording"; }
+			stop() {
+				this.state = "inactive";
+				this.ondataavailable?.({ data: new Blob([new Uint8Array(1024 * 1024)], { type: "audio/webm" }) });
+				this.onstop?.();
+			}
+		}
+		Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: async () => fakeStream().stream } } });
+		(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = FakeRecorder;
+		try {
+			await voice.load({
+				voice: async () => ({
+					settings: { enabled: true, baseUrl: "https://ai.example.com", path: "", model: "m", language: "ko", mode: "transcribe" }, hasKey: true, hasRealtimeKey: false,
+					defaults: { enabled: false, baseUrl: "", path: "", model: "", language: "" }, defaultPath: "/v1/audio/transcriptions", endpoint: "https://ai.example.com/v1", test: { ok: true, at: 1, reason: null },
+				}),
+				transcribe: async (blob: Blob) => { sent.resolve(blob); return "text"; },
+				baseUrl: "https://x",
+			}, "srv-upload");
+			expect(await voice.start("p1")).toBeNull();
+			await Bun.sleep(400); // shorter counts as a slip of the finger
+			(globalThis as unknown as { setTimeout: unknown }).setTimeout = (fn: () => void, ms?: number, ...rest: unknown[]) => { waits.push(ms ?? 0); return (prevTimeout as (...a: unknown[]) => unknown)(fn, ms, ...rest); };
+			voice.stop();
+			const blob = await sent.promise;
+			const { transcribeTimeoutMs } = await import("../src/lib/api");
+			expect(Math.max(...waits)).toBe(transcribeTimeoutMs(blob.size) - 1_000);
+			expect(transcribeTimeoutMs(blob.size)).toBeGreaterThan(90_000);
+		} finally {
+			globalThis.setTimeout = prevTimeout;
+			Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+			(globalThis as unknown as { MediaRecorder: unknown }).MediaRecorder = prevRec;
+		}
+	});
+
 	function fakeStream() {
 		const listeners = new Set<() => void>();
 		const track = {

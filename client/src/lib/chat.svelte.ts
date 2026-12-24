@@ -331,25 +331,29 @@ export class ChatState {
 	/** Never send /compact as a user prompt: the server must rebuild and persist model context. */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		if (this.running || this.compacting) throw new LocalizedError(t("진행 중인 작업이 끝난 뒤 압축하세요"));
+		const api = this.api;
 		this.compactRequest = true;
 		this.compactionError = "";
 		const revision = ++this.contextRevision;
 		try {
-			const result = await this.api.compactSession(this.id, customInstructions);
+			const result = await api.compactSession(this.id, customInstructions);
 			if (revision === this.contextRevision) {
 				this.contextRevision++;
 				this.context = result.context;
 			}
 			return result;
 		} catch (e) {
+			if (api !== this.api) throw e; // says nothing about the server this transcript is on now
 			this.compactionError = e instanceof ApiError && (e.status === 404 || e.status === 501)
 				? t("이 서버 버전은 컨텍스트 압축을 지원하지 않습니다. 서버를 업데이트하세요")
 				: errorText(e);
 			throw new Error(this.compactionError);
 		} finally {
-			this.compactRequest = false;
 			// A lost HTTP response may still have committed server-side. Reconcile without retrying it.
-			void this.refreshContext();
+			if (api === this.api) {
+				this.compactRequest = false;
+				void this.refreshContext();
+			}
 		}
 	}
 
@@ -401,6 +405,19 @@ export class ChatState {
 		this.ahead = entry;
 		req.catch(() => { if (this.ahead === entry) this.ahead = null; }); // a failed prefetch is retried on demand
 		return req;
+	}
+
+	/**
+	 * Its server was set up again with another address or token: later requests go through the new connection, and nothing
+	 * of the old one (a read still on its way, the timer behind it) is left running in this transcript.
+	 */
+	rebind(api: Api): void {
+		this.api = api;
+		this.dispose();
+		// Nor waited for. Whether a compaction asked for over the old connection still runs, the first load tells.
+		this.syncing = this.loadingEarlier = this.compactRequest = false;
+		this.contextRevision++;
+		this.usageRevision++;
 	}
 
 	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
