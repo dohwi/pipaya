@@ -89,6 +89,8 @@ export class WorkspaceViewerStore {
 	dirEntries = $state<Record<string, WorkspaceEntry[]>>({});
 	expandedDirs = $state<Record<string, boolean>>({});
 	searchEntries = $state<WorkspaceEntry[]>([]);
+	/** The server stopped looking before it had listed every match. */
+	searchTruncated = $state(false);
 	changes = $state<WorkspaceChange[]>([]);
 
 	/** Recently touched paths (path -> expiry timestamp) for subtle live highlight when the agent edits files. */
@@ -252,6 +254,7 @@ export class WorkspaceViewerStore {
 			this.expandedDirs = saved ? { ...saved.expandedDirs } : {};
 			this.search = "";
 			this.searchEntries = [];
+			this.searchTruncated = false;
 			this.changes = [];
 			this.recentTouched = {};
 			this.openFiles = restoredFiles;
@@ -593,7 +596,9 @@ export class WorkspaceViewerStore {
 		this.searchRequest?.abort();
 		this.seq.search++;
 		this.search = query;
-		if (!query.trim()) this.searchEntries = [];
+		if (query.trim()) return;
+		this.searchEntries = [];
+		this.searchTruncated = false;
 	}
 
 	async runSearch(query: string) {
@@ -613,9 +618,11 @@ export class WorkspaceViewerStore {
 				if (ctl.signal.aborted || this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
 				if (!this.applyTreeMeta(res)) return;
 				this.searchEntries = res.entries;
+				this.searchTruncated = res.truncated === true;
 			} else {
 				const res = await scoped.listFiles(root, q);
 				if (ctl.signal.aborted || this.seq.search !== ticket || this.sessionId !== sid || this.workDir !== root) return;
+				this.searchTruncated = false;
 				this.searchEntries = res.entries.map((e) => {
 					const clean = e.path.replace(/\/$/, "");
 					return { name: clean.split("/").pop() ?? clean, path: clean, dir: e.dir };

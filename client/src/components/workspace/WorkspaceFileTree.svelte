@@ -906,6 +906,9 @@
 						{/if}
 					{/each}
 				{/if}
+				{#if workspaceViewer.searchTruncated}
+					<div class="pad-sm"><EmptyState tone="plain" compact>{t("항목이 많아 일부만 표시합니다")}</EmptyState></div>
+				{/if}
 			{:else if workspaceViewer.filter === "changed"}
 				{#if workspaceViewer.changes.length === 0}
 					<div class="pad-sm">

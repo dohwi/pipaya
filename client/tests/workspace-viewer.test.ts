@@ -515,6 +515,22 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		}
 	});
 
+	it("says that a search was cut short until the next one is complete or it is cleared", async () => {
+		const store = new WorkspaceViewerStore();
+		let truncated = true;
+		const api = { baseUrl: "http://example.test", scoped: () => ({ workspaceTree: async () => ({ workDir: "/repo", entries: [], isRepo: true, branch: "main", truncated }) }) } as never;
+		store.bind(api, "s", "/repo");
+		await store.runSearch("a");
+		expect(store.searchTruncated).toBe(true);
+		truncated = false;
+		await store.runSearch("ab");
+		expect(store.searchTruncated).toBe(false);
+		truncated = true;
+		await store.runSearch("a");
+		store.setSearch("");
+		expect(store.searchTruncated).toBe(false);
+	});
+
 	it("does not poll Git for read-only messages and refreshes metadata once for an edit burst", async () => {
 		const store = new WorkspaceViewerStore();
 		const calls: unknown[] = [];
