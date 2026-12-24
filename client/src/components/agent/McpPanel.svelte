@@ -530,7 +530,7 @@
 		cwd={skillList?.cwd ?? ""}
 		{api}
 		layer={2}
-		onedit={(src) => { viewingSkill = null; editingSkill = src; }}
+		onedit={(src) => (editingSkill = src)}
 		onclose={() => (viewingSkill = null)}
 	/>
 {/if}

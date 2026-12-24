@@ -4,6 +4,7 @@ import { manualRoot, projectHomeDir } from "./projects";
 import { buildProjectWorkdirItems } from "./project-workdir-model";
 import { leafName } from "./sidebar-model";
 import { app } from "./store.svelte";
+import type { PaletteSpec } from "./store-model";
 
 /** Set a hand-made project's main working folder and notify the user. */
 export function setManualProjectWorkdir(serverId: string, projectId: string, path: string | null) {
@@ -51,7 +52,7 @@ export function pickProjectWorkdir(serverId: string, projectId: string, visibleD
 		dirLabel: (p) => app.sidebar.dirName(serverId, p) || leafName(p, wsHome),
 	});
 
-	app.palette = {
+	const spec: PaletteSpec = {
 		title: t("'{name}'의 기본 작업 폴더", { name: proj.name }),
 		empty: msg("선택할 폴더가 없습니다"),
 		items,
@@ -77,6 +78,7 @@ export function pickProjectWorkdir(serverId: string, projectId: string, visibleD
 					confirmLabel: t("기본 작업 폴더로 지정"),
 					resetLabel: latest.workdir ? t("자동 설정으로") : undefined,
 					onpick: (picked) => setManualProjectWorkdir(serverId, projectId, picked),
+					onback: () => (app.palette = spec),
 					onreset: latest.workdir ? () => setManualProjectWorkdir(serverId, projectId, null) : undefined,
 				};
 				return;
@@ -93,4 +95,5 @@ export function pickProjectWorkdir(serverId: string, projectId: string, visibleD
 			}
 		},
 	};
+	app.palette = spec;
 }

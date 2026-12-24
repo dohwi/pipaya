@@ -20,6 +20,7 @@
 	import Icon from "./Icon.svelte";
 	import { popupEdge } from "../../lib/composer/popup-anchor";
 	import { portal } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
 	import { anchorShifted, foldMenu, hoverMenuZone } from "../../lib/row-menu";
@@ -92,6 +93,9 @@
 		clearLeave();
 		leaveTimer = setTimeout(close, LEAVE_MS);
 	}
+
+	// Back folds "more" first, then closes the menu, before anything behind it. A menu that only follows the hover has no step.
+	backSteps(() => (shown?.sticky ? (expanded ? 2 : 1) : 0), () => (expanded ? turn(false) : close()));
 
 	/** Beside the rectangle `r` (a button, or the point a right click / long press landed on). */
 	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, sticky = false, trigger: HTMLElement | null = null, touch = false) {
@@ -276,7 +280,7 @@
 		items[next]!.focus();
 	}
 	function outside(e: PointerEvent) {
-		if (!shown) return;
+		if (!shown || (shown.sticky && e.button > 2)) return; // the mouse Back button takes the menu's own step
 		const target = e.target as Element | null;
 		if (target?.closest(".sbmenu, .more, [data-menu-button]")) return;
 		close();

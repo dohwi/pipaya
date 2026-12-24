@@ -276,7 +276,7 @@
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
 			{#if focused && focusedAcp?.modes.length}
 				<div class="set-group">
-					<Button size="sm" onclick={() => { if (focused && editing) { app.openSessionSettings(focused.id, editing.id); app.settingsOpen = false; } }}>{t("CLI 권한 모드")} · {focused.title || focused.name}</Button>
+					<Button size="sm" onclick={() => { if (focused && editing) app.openSessionSettings(focused.id, editing.id); }}>{t("CLI 권한 모드")} · {focused.title || focused.name}</Button>
 				</div>
 			{/if}
 			{#key editing.id}<SessionLaunchSetting serverId={editing.id} />{/key}

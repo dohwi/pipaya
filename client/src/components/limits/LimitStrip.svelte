@@ -2,6 +2,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
 	import { edgeFade } from "../../lib/edge-fade";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { scrollMemory } from "../../lib/scroll-memory";
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -82,6 +83,7 @@
 		clear();
 		pop = null;
 	};
+	backSteps(() => (pop?.pinned ? 1 : 0), close);
 	const rectOf = (id: string) => meters[id]?.getBoundingClientRect();
 	function hover(id: string, e: PointerEvent) {
 		if (e.pointerType === "touch" || pop?.pinned) return;
@@ -115,6 +117,7 @@
 			back?.focus();
 		};
 		const onDown = (e: PointerEvent) => {
+			if (pop?.pinned && e.button > 2) return; // the mouse Back button takes the popover's own step
 			const target = e.target as Node | null;
 			if (target && (document.querySelector(".lpop")?.contains(target) || Object.values(meters).some((g) => g?.contains(target)))) return;
 			close();

@@ -676,6 +676,7 @@
 			resetLabel={pick.resetLabel}
 			onpick={pick.onpick}
 			onreset={pick.onreset}
+			onback={pick.onback}
 			onclose={() => (app.customDirPicker = null)}
 		/>
 	{/key}

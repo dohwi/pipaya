@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { t } from "../../lib/i18n";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -103,6 +104,7 @@
 		menu = false;
 		if (returnFocus) primaryBtn?.focus();
 	}
+	backSteps(() => (menu ? 1 : 0), () => closeMenu());
 	function pick(fn: () => void) {
 		menu = false;
 		fn();
@@ -131,7 +133,9 @@
 		if (!menu) return;
 		const first = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
 		if (first) first.focus();
-		const close = () => closeMenu();
+		const close = (e: PointerEvent) => {
+			if (e.button <= 2) closeMenu(); // the mouse Back button takes the menu's own step
+		};
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
 				e.preventDefault();
@@ -139,7 +143,7 @@
 				closeMenu(true);
 			}
 		};
-		const id = setTimeout(() => addEventListener("pointerdown", close, { once: true }), 0);
+		const id = setTimeout(() => addEventListener("pointerdown", close), 0);
 		addEventListener("keydown", onKey, true);
 		return () => {
 			clearTimeout(id);

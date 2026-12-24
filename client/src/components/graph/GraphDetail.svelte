@@ -218,8 +218,7 @@
 		const builtin = sLink?.providers.find((p) => p.id === pid && p.builtin);
 		const normalized = card.kind === "provider" ? { ...card, label: pid } : card.kind === "model" ? { ...card, provider: pid } : card;
 		const target = settingsTarget(normalized, { custom: sLink?.customProviders.find((p) => p.id === pid), builtin, roleScope: def?.scope ?? null });
-		onclose();
-		app.openSettings(target.tab, sid, target.focus);
+		app.openSettings(target.tab, sid, target.focus); // over the details: Back returns to them
 	}
 	/** The server's address, or a connection's endpoint. */
 	async function copyAddress() {

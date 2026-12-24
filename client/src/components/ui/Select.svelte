@@ -3,6 +3,7 @@
 	import Icon from "./Icon.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { portal } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 
 	/**
@@ -148,6 +149,11 @@
 		active = -1;
 		if (anchored) onclose?.();
 	}
+	// Back closes the list, not the dialog behind it.
+	backSteps(() => (open ? 1 : 0), () => {
+		draft = null;
+		hide();
+	});
 	/** anchored: focus leaving the list closes it (not towards the anchor's button: a click there toggles it itself) */
 	function onfocusout(e: FocusEvent) {
 		const to = e.relatedTarget as Node | null;
@@ -238,7 +244,7 @@
 
 	/** A press outside both the trigger and the list closes it; a press inside the list must not steal focus. */
 	function outside(e: PointerEvent) {
-		if (!open) return;
+		if (!open || e.button > 2) return; // the mouse Back button takes the list's own step
 		const n = e.target as Node | null;
 		if (n && (root?.contains(n) || anchor?.contains(n) || list?.contains(n))) return;
 		hide();

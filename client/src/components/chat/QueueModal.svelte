@@ -115,7 +115,7 @@
 		if (!items.length) close();
 	}
 
-	backSteps(() => (detail ? 1 : 0), back, () => !removing);
+	backSteps(() => (detail ? (editing !== null ? 2 : 1) : 0), back, () => !removing);
 
 	// Nothing left to manage: close (the detail of a message that just left stays until it is closed or left).
 	$effect(() => {

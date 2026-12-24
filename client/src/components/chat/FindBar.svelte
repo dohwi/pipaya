@@ -8,6 +8,8 @@
 	import Segmented from "../ui/Segmented.svelte";
 	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
+	import { backSteps } from "../../lib/back-steps.svelte";
+	import { viewport } from "../../lib/viewport.svelte";
 
 	/** Search inside one conversation (Ctrl+F). Highlights with the CSS Custom Highlight API, so the message DOM is never touched. */
 	let { paneId, focused }: { paneId: string | null; focused: boolean } = $props();
@@ -143,14 +145,17 @@
 		reveal();
 	}
 
-	function close() {
+	function close(refocus = true) {
 		open = false;
 		archive = false;
 		ranges = [];
 		paint();
 		// give the keyboard back to the composer
-		bar?.closest(".pane")?.querySelector<HTMLElement>("[data-composer], textarea")?.focus();
+		if (refocus) bar?.closest(".pane")?.querySelector<HTMLElement>("[data-composer], textarea")?.focus();
 	}
+
+	// Narrow screens: Back closes the bar (without raising the keyboard). Beside a wide chat it is no page of its own.
+	backSteps(() => (open && viewport.narrow ? 1 : 0), () => close(false));
 
 	// Ctrl+F: the focused pane opens or closes its bar.
 	let seen = untrack(() => app.findTick);
@@ -250,7 +255,7 @@
 				<Icon name="chevron-right" />
 			</button>
 			{/if}
-			<button class="b tap" onclick={close} aria-label={t("닫기")} title={t("닫기 (Esc)")}><Icon name="x" /></button>
+			<button class="b tap" onclick={() => close()} aria-label={t("닫기")} title={t("닫기 (Esc)")}><Icon name="x" /></button>
 		</div>
 		{#if archive}
 			<div class="results">
