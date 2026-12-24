@@ -1,7 +1,7 @@
 import { createAssistantMessageEventStream, isContextOverflow, isRetryableAssistantError, retryDelayMs, type AssistantMessage, type AssistantMessageEventStream, type AssistantMessageEvent, type Context } from "@earendil-works/pi-ai";
 import { isIP } from "node:net";
-import { classifyRefusal } from "./connection-keys.ts";
 import { isPrivateHost, type NetworkWait } from "./internet-check.ts";
+import { classifyRefusal } from "./refusal.ts";
 
 type Stream<A extends unknown[]> = (...args: A) => AssistantMessageEventStream | Promise<AssistantMessageEventStream>;
 
