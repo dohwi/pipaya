@@ -145,7 +145,7 @@ export class VoiceRemote {
 		this.testing = true;
 		this.loadSeq++;
 		try {
-			const result = await this.api.testVoice(AbortSignal.timeout(70_000));
+			const result = await this.api.testVoice();
 			// An empty transcript is a pass: silence has nothing to say, and the answer was well formed.
 			this.tested = { at: Date.now(), ok: true };
 			return { ok: true, message: result.text ? t("연결되었습니다: {text}", { text: result.text }) : t("연결되었습니다. 입력창에 마이크가 나타납니다.") };

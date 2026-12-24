@@ -209,21 +209,21 @@ const SIGNAL_METHODS: [string, (api: Api, signal: AbortSignal) => Promise<unknow
 	["saveExtensionSettings", (api, s) => api.saveExtensionSettings("ext", { a: 1 }, undefined, undefined, s), 1234],
 	["deleteExtension", (api, s) => api.deleteExtension("ext", s), 1234],
 	["serverExtensions", (api, s) => api.serverExtensions(s), 1234],
-	["callServerExtension", (api, s) => api.callServerExtension("ext", "m", null, null, s), 30_000],
+	["callServerExtension", (api, s) => api.callServerExtension("ext", "m", null, null, s), 35_000],
 	["serverExtensionUi", (api, s) => api.serverExtensionUi("ext", s), 1234],
-	["serverExtensionPanelEvent", (api, s) => api.serverExtensionPanelEvent("ext", {}, s), 1234],
+	["serverExtensionPanelEvent", (api, s) => api.serverExtensionPanelEvent("ext", {}, s), 35_000],
 	["serverExtensionEntries", (api, s) => api.serverExtensionEntries("s1", undefined, undefined, s), 1234],
 	["installServerExtension", (api, s) => api.installServerExtension({ id: "e", repo: "r", ref: "main", commit: "c" }, s), 120_000],
 	["serverExtensionClient", (api, s) => api.serverExtensionClient("ext", s), 1234],
 	["removeServerExtension", (api, s) => api.removeServerExtension("ext", true, s), 60_000],
 	["reloadServerExtensions", (api, s) => api.reloadServerExtensions(s), 60_000],
-	["extensionRequest", (api, s) => api.extensionRequest("ext", "GET", "/tools", undefined, s), 30_000],
+	["extensionRequest", (api, s) => api.extensionRequest("ext", "GET", "/tools", undefined, s), 35_000],
 	["clientSettings", (api, s) => api.clientSettings(s), 1234],
 	["clientSetting", (api, s) => api.clientSetting("k", s), 1234],
 	["putClientSetting", (api, s) => api.putClientSetting("k", 1, 0, "o", s), 1234],
 	["voice", (api, s) => api.voice(s), 1234],
 	["saveVoice", (api, s) => api.saveVoice({} as never, undefined, s), 1234],
-	["testVoice", (api, s) => api.testVoice(s), 60_000],
+	["testVoice", (api, s) => api.testVoice(s), 70_000],
 	["createPairing", (api, s) => api.createPairing(s), 1234],
 	["revokePairing", (api, s) => api.revokePairing(s), 1234],
 	["locales", (api, s) => api.locales(s), 1234],
@@ -290,6 +290,24 @@ describe("a caller signal keeps the deadline", () => {
 			fetchSpy.mockRestore();
 			globalThis.XMLHttpRequest = xml;
 			globalThis.fetch = canFetch;
+		}
+	});
+
+	test("work that takes minutes is not cut off by the default deadline", async () => {
+		const requested: number[] = [];
+		const timeoutSpy = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+			requested.push(ms);
+			return new AbortController().signal;
+		});
+		const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () => new Response("{}", { status: 200, headers: { "content-type": "application/json" } }));
+		try {
+			const api = new Api({ baseUrl: "http://srv", token: "t" }, undefined, { timeoutMs: 1234 });
+			await api.updateServer();
+			await api.importFromStable();
+			expect(requested).toEqual([10 * 60_000, 60_000]);
+		} finally {
+			timeoutSpy.mockRestore();
+			fetchSpy.mockRestore();
 		}
 	});
 

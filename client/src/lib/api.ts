@@ -262,8 +262,8 @@ export function sameServerOrigin(previous: string, next: string): boolean {
 }
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
-/** A server extension method runs for at most this long inside the server (host.ts `METHOD_TIMEOUT_MS`); the client waits a little less than its own 30 s budget. */
-export const CALL_METHOD_TIMEOUT_MS = 30_000;
+/** A call that runs an extension's code: the server gives a method or a page event 20 s and a route 30 s (`host.ts`). */
+export const CALL_METHOD_TIMEOUT_MS = 35_000;
 /** The server relays a recording to the speech service with a 60 s deadline of its own (`voice-input.ts`). */
 export const TRANSCRIBE_TIMEOUT_MS = 90_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
@@ -288,7 +288,7 @@ export function sendTimeoutMs(
 /** `transcribe`: the server may take 60 s for the speech service, plus the time the recording takes to go up (as in `sendTimeoutMs`). */
 export function transcribeTimeoutMs(bytes: number): number {
 	const uploadMs = Math.ceil(Math.max(0, bytes) / (150 * 1024)) * 1000;
-	return Math.min(10 * 60_000, Math.max(TRANSCRIBE_TIMEOUT_MS, TRANSCRIBE_TIMEOUT_MS + uploadMs));
+	return Math.min(10 * 60_000, TRANSCRIBE_TIMEOUT_MS + uploadMs);
 }
 
 export interface SendOptions {
@@ -640,7 +640,7 @@ export class Api {
 			restarting: boolean;
 			pending?: boolean;
 			runningSessions?: number;
-		}>("POST", "/server/update", body, AbortSignal.timeout(10 * 60_000));
+		}>("POST", "/server/update", body, undefined, 10 * 60_000);
 	};
 	/** Cancel a server update that is waiting for running sessions to finish. */
 	cancelServerUpdate = () => this.req<{ ok: boolean; cancelled: boolean }>("DELETE", "/server/update");
@@ -649,7 +649,7 @@ export class Api {
 	stableImportPreview = () => this.req<StableSeedPreview>("GET", "/server/import-stable");
 	/** Import configuration from a stable server on this machine without touching conversations (admin token only). */
 	importFromStable = (body: StableSeedImportOptions = {}) =>
-		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
+		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, undefined, 60_000);
 
 	/** Older servers ignore the view: bound their history response and read activity separately. */
 	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
@@ -703,7 +703,7 @@ export class Api {
 		this.req<{ components: Record<string, string>; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }>("GET", `/server-extensions/${encodeURIComponent(extension)}/ui`, undefined, signal);
 	/** What the user did on a server extension's page (a button, a form); the server checks it against the page it holds. */
 	serverExtensionPanelEvent = (extension: string, event: unknown, signal?: AbortSignal) =>
-		this.req<{ ok: boolean }>("POST", `/server-extensions/${encodeURIComponent(extension)}/panel/event`, { event }, signal);
+		this.req<{ ok: boolean }>("POST", `/server-extensions/${encodeURIComponent(extension)}/panel/event`, { event }, signal, CALL_METHOD_TIMEOUT_MS);
 	serverExtensionEntries = (sessionId: string, extension?: string, type?: string, signal?: AbortSignal) => {
 		const q = new URLSearchParams();
 		if (extension) q.set("extension", extension);
@@ -832,7 +832,7 @@ export class Api {
 		return (await this.upload<{ text: string }>("/voice/transcribe", form, signal, transcribeTimeoutMs(blob.size))).text;
 	}
 	/** The connection test: the server sends a second of silence and reports what came back. */
-	testVoice = (signal?: AbortSignal) => this.req<{ text: string; status: number }>("POST", "/voice/test", {}, signal, 60_000);
+	testVoice = (signal?: AbortSignal) => this.req<{ text: string; status: number }>("POST", "/voice/test", {}, signal, 70_000);
 	/** A multipart upload: the browser sets the boundary, so no Content-Type is written here. */
 	private async upload<T>(path: string, body: FormData, signal?: AbortSignal, timeoutMs = 60_000): Promise<T> {
 		const res = await this.sendFetch(path, { method: "POST", body, signal: this.signalFor(this.deadline(signal, timeoutMs)), headers: this.authHeaders() });
@@ -1121,9 +1121,7 @@ export class Api {
 				opts.onProgress,
 			);
 		}
-		// A slow upload gets its own, size-scaled deadline; the caller's cancellation rides along.
-		const sig = opts?.signal ? this.combineSignals(opts.signal, this.defaultTimeout(timeoutMs)) : undefined;
-		return this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, payload, sig, timeoutMs);
+		return this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, payload, opts?.signal, timeoutMs);
 	};
 	/** Upload an image (base64) to use as a model icon; returns the value for a model's `icon`. */
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });
