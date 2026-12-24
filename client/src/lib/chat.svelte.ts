@@ -417,6 +417,7 @@ export class ChatState {
 		// Nor waited for. Whether a compaction asked for over the old connection still runs, the first load tells.
 		this.syncing = this.loadingEarlier = this.compactRequest = false;
 		this.contextRevision++;
+		this.usageRevision++;
 	}
 
 	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */

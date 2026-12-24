@@ -131,6 +131,21 @@ describe("pi compaction state", () => {
 		expect(chat.context?.tokens).toBe(9);
 	});
 
+	test("figures the old connection still sends do not replace the ones on screen", async () => {
+		const { api: fresh } = setup();
+		let answer: ((value: unknown) => void) | undefined;
+		let late = false;
+		const { chat } = setup({ getSession: () => late ? new Promise((r) => { answer = r; }) : fresh.getSession() });
+		await chat.load();
+		const { usage } = chat;
+		late = true;
+		const refresh = chat.refreshContext();
+		chat.rebind(fresh as unknown as Api);
+		answer!({ ...await fresh.getSession(), usage: { old: true } });
+		await refresh;
+		expect(chat.usage).toEqual(usage);
+	});
+
 	test("a snapshot started before compaction cannot overwrite completed context", async () => {
 		let finishSnapshot!: (value: unknown) => void;
 		let snapshots = 0;
