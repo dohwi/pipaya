@@ -50,14 +50,28 @@ describe.skipIf(process.platform === "win32")("agent command priority", () => {
 		expect(done.job.exitCode).toBe(7);
 	});
 
-	test("nice is not used when it is missing, fails or prints a warning", () => inTemp((dir) => {
+	test("nice is not used when it is missing, fails, hangs or prints anything", () => inTemp((dir) => {
 		expect(nicePrefix(pickCommandShell(), () => null)).toEqual([]);
 		const broken = script(join(dir, "broken"), "exit 1");
 		expect(nicePrefix(pickCommandShell(), () => broken)).toEqual([]);
 		const warns = script(join(dir, "warns"), 'echo "cannot set niceness" >&2; shift 2; exec "$@"');
 		expect(nicePrefix(pickCommandShell(), () => warns)).toEqual([]);
+		const notice = script(join(dir, "notice"), 'echo "lowering priority"; shift 2; exec "$@"');
+		expect(nicePrefix(pickCommandShell(), () => notice)).toEqual([]);
+		const hangs = script(join(dir, "hangs"), "exec sleep 60");
+		expect(nicePrefix(pickCommandShell(), () => hangs)).toEqual([]);
 		const works = script(join(dir, "works"), 'shift 2; exec "$@"');
 		expect(nicePrefix(pickCommandShell(), () => works)).toEqual([works, "-n", "10"]);
+	}));
+
+	test("a deleted working directory is not reported as a missing nice", () => inTemp(async (dir) => {
+		const cwd = join(dir, "gone");
+		const run = buildTools(["bash"], cwd)[0]!.execute("t", { command: "echo hi" } as never, undefined as never);
+		const shell = pickCommandShell().path;
+		await expect(run).rejects.toMatchObject({ code: "ENOENT", path: shell });
+		let error: unknown;
+		try { new BackgroundBashManager().start("s", { command: "echo hi", cwd, env: buildChildEnv() }); } catch (e) { error = e; }
+		expect(error).toMatchObject({ code: "ENOENT", path: shell });
 	}));
 
 	test("without a nice binary the command runs at the normal priority", () => inTemp((dir) => {

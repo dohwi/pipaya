@@ -1709,7 +1709,7 @@ const bashTool: ToolDef = {
 
 				const timeoutS = params.timeout ?? DEFAULT_BASH_TIMEOUT_S;
 				const cwdNow = curCwd();
-				const res = await runProcess(agentCommandArgv(commandShell, params.command), {
+				const res = await runProcess(agentCommandArgv(commandShell, params.command, cwdNow), {
 					cwd: cwdNow,
 					timeoutMs: timeoutS * 1000,
 					signal,

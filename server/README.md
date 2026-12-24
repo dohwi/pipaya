@@ -250,7 +250,7 @@ Existing `server/data` is not auto-imported; set `PIPAYA_DATA_DIR=./data` to kee
 The auth token and the data directory (`0600` / `0700`) are never printed to logs; `?ticket=` and `?token=` are redacted. `bash` child processes and terminals do not inherit any `PIPAYA_*` variable.
 
 Custom URLs intentionally allow LAN/Tailscale server-side requests; configure only trusted endpoints.
-`bash` is **not sandboxed** and runs as the server user. On Linux and macOS its commands run at a lower CPU priority (`nice` 10) so they do not slow the server. Tools run without asking, so isolate the server in a container/VM.
+`bash` is **not sandboxed** and runs as the server user. On Linux and macOS its commands run, where possible, at a lower CPU priority (`nice` +10 relative to the server) so they compete less with it for CPU. Tools run without asking, so isolate the server in a container/VM.
 
 ### Built-in skills
 

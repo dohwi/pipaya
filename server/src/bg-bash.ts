@@ -705,7 +705,7 @@ export class BackgroundBashManager {
 	start(sessionId: string, input: { command: string; cwd: string; env: Record<string, string> }): BgJobSnapshot {
 		this.assertCanStart(sessionId);
 		const grouped = process.platform !== "win32";
-		const argv = agentCommandArgv(commandShell, input.command);
+		const argv = agentCommandArgv(commandShell, input.command, input.cwd);
 		const proc = Bun.spawn(argv, {
 			windowsHide: true,
 			cwd: input.cwd,
