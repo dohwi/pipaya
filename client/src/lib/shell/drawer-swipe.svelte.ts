@@ -7,27 +7,19 @@
 export type DrawerSide = "left" | "right";
 
 // A swipe starting on these keeps its own meaning (typing, selecting, dragging, formulas, canvas panning).
+// A separator counts only when focusable (a resize handle): the chat's day and goal dividers are plain lines.
 // The 24px screen edges still open their corresponding drawer.
 const NO_SWIPE =
-	"input, textarea, select, [contenteditable], [role=separator], [role=slider], [draggable=true], .grip, .katex-display, [data-own-swipe]";
+	"input, textarea, select, [contenteditable], [role=separator][tabindex], [role=slider], [draggable=true], .grip, .katex-display, [data-own-swipe]";
 const MODAL = 'dialog[open], [role="dialog"], [role="alertdialog"]';
 const EDGE_ZONE_PX = 24;
 const SCROLL_COOLDOWN_MS = 150;
 const FLICK_MIN_PX = 40;
 const FLICK_VEL = 0.35;
 
-export function scrollsSideways(el: Element | null): boolean {
-	for (; el && el !== document.body; el = el.parentElement) {
-		if (el.scrollWidth > el.clientWidth + 1 && /(auto|scroll)/.test(getComputedStyle(el).overflowX)) {
-			return true;
-		}
-	}
-	return false;
-}
-
 /**
- * Whether content under the finger can still scroll in the direction that would open each drawer: a rightward drag
- * (left drawer) scrolls back toward the start, a leftward one (right drawer) on toward the end.
+ * Whether content under the finger can still scroll, keyed by the drawer the same drag would open: a rightward drag
+ * (`left`) scrolls back toward the start, a leftward one (`right`) on toward the end.
  */
 function sidewaysRoom(el: Element | null): Record<DrawerSide, boolean> {
 	const room = { left: false, right: false };
@@ -72,7 +64,7 @@ export class DrawerSwipeController {
 	private activeSide: DrawerSide | null = null;
 	/** When touch started on a guarded element inside a 24px screen edge, only that side's drawer may open. */
 	private edgeOnly: DrawerSide | null = null;
-	/** Sides whose opening drag belongs to a table / code block under the finger that can still scroll that way. */
+	/** Drag directions (see `sidewaysRoom`) that belong to a table, code block or strip under the finger. */
 	private scrollRoom: Record<DrawerSide, boolean> = { left: false, right: false };
 	/** True while tracking a user-initiated vertical scroll / momentum fling (ignores programmatic streaming scroll). */
 	private userScrollActive = false;
@@ -136,10 +128,10 @@ export class DrawerSwipeController {
 				if (edge) this.scrollRoom[edge] = false; // the screen edge always opens its own drawer
 			}
 		} else {
-			// inside the open drawer, a row that scrolls sideways (the account-limit strip) takes the swipe for itself;
-			// the backdrop and every other part still close it
+			// inside the open drawer, a row that can still scroll that way (the account-limit strip) takes the swipe for
+			// itself; the backdrop and every other part still close it
 			const el = typeof Element !== "undefined" && e.target instanceof Element ? e.target : null;
-			if (el && scrollsSideways(el)) return;
+			this.scrollRoom = sidewaysRoom(el);
 			this.drawerW = this.hooks.getDrawerWidth(openSide) || 320;
 		}
 
@@ -178,9 +170,13 @@ export class DrawerSwipeController {
 			const minSlope = this.wasOpen ? 1.5 : 2;
 			if (Math.abs(dx) < minDx || Math.abs(dx) < Math.abs(dy) * minSlope) return;
 
+			const targetSide: DrawerSide = dx > 0 ? "left" : "right";
+			if (this.scrollRoom[targetSide]) {
+				this.cancel();
+				return;
+			}
 			if (!this.wasOpen) {
-				const targetSide: DrawerSide = dx > 0 ? "left" : "right";
-				if ((this.edgeOnly && targetSide !== this.edgeOnly) || this.scrollRoom[targetSide]) {
+				if (this.edgeOnly && targetSide !== this.edgeOnly) {
 					this.cancel();
 					return;
 				}

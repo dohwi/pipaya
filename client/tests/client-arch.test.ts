@@ -506,6 +506,7 @@ describe("shell/drawer-swipe", () => {
     const g = globalThis as Record<string, unknown>;
     const saved = { Element: g.Element, getComputedStyle: g.getComputedStyle, document: g.document };
     class FakeEl {
+      scrollLeft = 0;
       constructor(public scrollWidth: number, public clientWidth: number, public parentElement: FakeEl | null = null) {}
       closest() { return null; }
     }
@@ -522,6 +523,15 @@ describe("shell/drawer-swipe", () => {
       ctrl.move(mkTouch(150, 100, 30, meter));
       ctrl.end();
       expect(state.left).toBe(true);
+
+      // scrolled to its end, the strip has nothing left to give that way: the swipe closes the drawer
+      strip.scrollLeft = 89;
+      ctrl.start(mkTouch(250, 100, 50, meter));
+      ctrl.move(mkTouch(200, 100, 66, meter));
+      ctrl.move(mkTouch(60, 100, 90, meter));
+      ctrl.end();
+      expect(state.left).toBe(false);
+      state.left = true;
 
       // a strip that fits (nothing to scroll) does not hold the swipe back
       const fits = new FakeEl(300, 319, body);
