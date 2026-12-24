@@ -352,7 +352,8 @@ with `tmp`-style scripts that measure each pane's own box, not the window (a spl
 - **Composer**: the text line is 16 (12 in a narrow pane) from the box's inner edge; the attach button's glyph, the reply badge, the file and image strips, the placeholder
   hint and the slash menu's text all start on that same line. The 38px attach button holds a 19px glyph 9.5 from its edge, so the bar's left padding is 7 (3 narrow), not 8.
 - **Menus that open from the composer** (slash / mention, the held send button, attach, the schedule sheet) share its outer edges, width and corners (`--composer-radius`)
-  and start their content on its text line (`--composer-line`: 16, 12 in a narrow pane). While their anchor starts within 56px of the box's top (a one-line input) they keep sitting
+  and start their content on its text line (`--composer-line`: 16, 12 in a narrow pane). While the input has not really grown (the caret's line within 56px of the box's top, the toolbar row
+  within 76px: an empty new-chat input, or up to two lines) they keep sitting
   8px above the box. Once the input has grown they open 8px above the place they belong to — the caret's line, the toolbar row, the attach button — covering the input instead of
   climbing above a tall box and being cut off by the pane (`composerPopup`). With less room above than they want (capped at 160px) and more below the anchor, they open 8px below it;
   their height never drops under 96px, so they scroll past that. Backgrounds are opaque, since they cover text.

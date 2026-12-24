@@ -5,19 +5,24 @@ import { renderEditorDom } from "../src/lib/composer/editor-dom";
 import { tokenizeComposer } from "../src/lib/composer-text";
 
 /** A one-line box (40px tall) low on the screen, with room above. */
-const oneLine = { boxTop: 600, boxBottom: 640, anchorTop: 612, anchorBottom: 636, clipTop: 0, clipBottom: 800, want: 300 };
+const oneLine = { boxTop: 600, boxBottom: 640, anchorTop: 612, anchorBottom: 636, clipTop: 0, clipBottom: 800, anchor: "caret", want: 300 } as const;
 
 /** A tall box: its top is far above the caret, which is the last line of the input. */
-const tall = { boxTop: 200, boxBottom: 640, anchorTop: 600, anchorBottom: 624, clipTop: 0, clipBottom: 800, want: 300 };
+const tall = { boxTop: 200, boxBottom: 640, anchorTop: 600, anchorBottom: 624, clipTop: 0, clipBottom: 800, anchor: "caret", want: 300 } as const;
 
 describe("popupEdge", () => {
 	test("a one-line input hangs from the box", () => {
-		expect(popupEdge(600, 612)).toBe(600);
-		expect(popupEdge(600, 656)).toBe(600); // exactly one line's reach
+		expect(popupEdge(600, 612, "caret")).toBe(600);
+		expect(popupEdge(600, 656, "caret")).toBe(600); // the caret's reach
 	});
 	test("a grown input hangs from the anchor", () => {
-		expect(popupEdge(200, 600)).toBe(600);
-		expect(popupEdge(600, 657)).toBe(657);
+		expect(popupEdge(200, 600, "caret")).toBe(600);
+		expect(popupEdge(600, 657, "caret")).toBe(657);
+	});
+	test("the new-chat screen's empty input keeps toolbar popups above the box", () => {
+		expect(popupEdge(600, 669, "bar")).toBe(600); // the toolbar under a 68px minimum
+		expect(popupEdge(600, 673, "bar")).toBe(600); // the attach button inside it
+		expect(popupEdge(600, 685, "bar")).toBe(685); // three lines: the toolbar itself
 	});
 });
 
@@ -29,6 +34,12 @@ describe("placePopup", () => {
 		// the padding box is 38px, so 100% + 9px is 47px: over the 1px border, 8px clear of the box
 		expect(spot.bottom).toBe(47);
 		expect(spot.maxHeight).toBe(584); // 600 - 8 - 8
+	});
+
+	test("the new-chat screen's empty input opens its toolbar popups 8px above the box", () => {
+		const spot = placePopup({ ...oneLine, boxBottom: 720, anchorTop: 669, anchorBottom: 719, anchor: "bar", want: 150 });
+		expect(spot.side).toBe("above");
+		expect(spot.bottom).toBe(127); // the box is 120px: 100% + 9px of its 118px padding box
 	});
 
 	test("a tall input anchors to the caret line and covers the input above it", () => {
@@ -46,7 +57,7 @@ describe("placePopup", () => {
 	});
 
 	test("a bar anchor on a tall input opens over the toolbar", () => {
-		const spot = placePopup({ ...tall, anchorTop: 590, anchorBottom: 634 });
+		const spot = placePopup({ ...tall, anchorTop: 590, anchorBottom: 634, anchor: "bar" });
 		expect(spot.side).toBe("above");
 		expect(spot.bottom).toBe(57);
 		expect(spot.maxHeight).toBe(574);
@@ -69,13 +80,13 @@ describe("placePopup", () => {
 	test("maxHeight never drops below 96", () => {
 		// The caret sits 40px under the box's top, so the popup hangs from the caret: 36px of room above it (under the
 		// clip) is too little, and the 96px floor keeps it readable — below only when there is more room there.
-		const tight = placePopup({ boxTop: 260, boxBottom: 400, anchorTop: 300, anchorBottom: 324, clipTop: 244, clipBottom: 380, want: 300 });
+		const tight = placePopup({ boxTop: 260, boxBottom: 400, anchorTop: 300, anchorBottom: 324, clipTop: 244, clipBottom: 380, anchor: "caret", want: 300 });
 		expect(tight.side).toBe("below"); // 256px below the caret against 36px above it
 		expect(tight.top).toBe(71); // 324 + 8 - 260 - 1
 		expect(tight.maxHeight).toBe(96); // 380 - 8 - 332 is 40: the floor wins and it scrolls
 
 		// A one-line input squeezed between the header and the screen keeps today's place and shares the 96px floor.
-		const low = placePopup({ boxTop: 100, boxBottom: 140, anchorTop: 112, anchorBottom: 136, clipTop: 60, clipBottom: 160, want: 0 });
+		const low = placePopup({ boxTop: 100, boxBottom: 140, anchorTop: 112, anchorBottom: 136, clipTop: 60, clipBottom: 160, anchor: "caret", want: 0 });
 		expect(low.side).toBe("above");
 		expect(low.bottom).toBe(47);
 		expect(low.maxHeight).toBe(96); // 100 - 8 - 68 is 24: the floor wins and it scrolls

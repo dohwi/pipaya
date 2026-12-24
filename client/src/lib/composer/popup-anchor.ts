@@ -27,12 +27,18 @@ export interface PopupQuery {
 	/** Free room above and below the box, in layout px. */
 	clipTop: number;
 	clipBottom: number;
+	/** What the anchor is: the caret's line, or the toolbar row (its buttons too). */
+	anchor: keyof typeof SNAP;
 	/** Room the popup would like above its anchor; 0 = not measured yet, asks for the most we would flip for. */
 	want: number;
 }
 
-/** A one-line input keeps today's place: this close to the box's top, the box's top is the edge. */
-const SNAP = 56;
+/**
+ * An input that has not really grown keeps its popups above the whole box: with the anchor this close to the box's top,
+ * the box's top is the edge. The caret's first two lines start at most 37px down. The toolbar row needs more: it sits at
+ * 69px (its buttons at 73) under the new-chat screen's 68px minimum, and at 85 or more from three 24px lines on.
+ */
+const SNAP = { caret: 56, bar: 76 } as const;
 /** Clear of the edge, and of whatever clips the popup. */
 const GAP = 8;
 /** Room a popup asks for before it would rather open below its anchor. */
@@ -42,14 +48,14 @@ const MIN_HEIGHT = 96;
 /** The box's 1px border; `bottom: 100% + 9px` is 8px clear of it, which is where the +7 offsets come from. */
 const BORDER = 1;
 
-/** The edge a popup hangs from: the box's top while the anchor starts one line below it, else the anchor's top. */
-export function popupEdge(boxTop: number, anchorTop: number): number {
-	return anchorTop - boxTop <= SNAP ? boxTop : anchorTop;
+/** The edge a popup hangs from: the box's top while the anchor starts close under it (`SNAP`), else the anchor's top. All in layout px. */
+export function popupEdge(boxTop: number, anchorTop: number, anchor: keyof typeof SNAP): number {
+	return anchorTop - boxTop <= SNAP[anchor] ? boxTop : anchorTop;
 }
 
 /** Place a popup in layout px, with offsets relative to the box's padding box (its `position: absolute` origin). */
-export function placePopup({ boxTop, boxBottom, anchorTop, anchorBottom, clipTop, clipBottom, want }: PopupQuery): PopupSpot {
-	const edge = popupEdge(boxTop, anchorTop);
+export function placePopup({ boxTop, boxBottom, anchorTop, anchorBottom, clipTop, clipBottom, anchor, want }: PopupQuery): PopupSpot {
+	const edge = popupEdge(boxTop, anchorTop, anchor);
 	const above = edge - GAP - (clipTop + GAP);
 	const below = clipBottom - GAP - (anchorBottom + GAP);
 	if (above < Math.min(want || WANT_CAP, WANT_CAP) && below > above) {
@@ -117,6 +123,7 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 			anchorBottom: anchor.bottom / scale,
 			clipTop: clip.top / scale,
 			clipBottom: clip.bottom / scale,
+			anchor: opts.anchor,
 			// an unmeasured popup asks for its own content height, which is in the box's layout px like `offsetWidth`
 			want: opts.want || node.scrollHeight,
 		});
