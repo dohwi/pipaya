@@ -22,6 +22,7 @@
 	import SkillViewer from "./SkillViewer.svelte";
 	import { abortable } from "../../lib/abortable";
 	import { listDetail } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { errorText, type Api } from "../../lib/api";
 	import { settingsDrafts } from "../../lib/settings-drafts.svelte";
 	import { sortActiveFirst } from "../../lib/list-order";
@@ -184,6 +185,8 @@
 		form = null;
 		if (wasEdit) onselect?.(null);
 	}
+	// In Settings an open server is the window's own page (`onselect`), which has its step there.
+	backSteps(() => (form && (form.original === null || !onselect) ? 1 : 0), backToList, () => !busy);
 	function cancelForm() {
 		if (form) discard(form);
 		backToList();

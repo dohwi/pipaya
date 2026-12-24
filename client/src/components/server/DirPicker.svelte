@@ -5,6 +5,7 @@
 	import Switch from "../ui/Switch.svelte";
 	import { splitTyped } from "../../lib/workdir-path";
 	import { DirBrowser } from "../../lib/dir-browser.svelte";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import { msg, t, tc } from "../../lib/i18n";
 	import { onDestroy, untrack } from "svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -68,6 +69,7 @@
 		return api ? { list: (path, hidden) => api.listDirs(path, hidden), mkdir: (parent, name) => api.makeDir(parent, name), errorText } : null;
 	});
 	let saving = $state(false);
+	backTrail({ place: () => browser.opened, key: (path) => path, restore: (path) => void browser.go(path), ready: () => !saving });
 	let input = $state<HTMLInputElement>();
 
 	const base = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/";

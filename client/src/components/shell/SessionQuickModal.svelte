@@ -5,6 +5,7 @@
 	import { workDir } from "../../lib/nav";
 	import { activityOf, ACTIVITY_LABEL } from "../../lib/activity";
 	import { hideMentionHover } from "../../lib/mention-hover.svelte";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -24,7 +25,15 @@
 		session,
 		mode = "chat",
 		onclose,
-	}: { server: string; session: string; mode?: "chat" | "graph"; onclose: () => void } = $props();
+		onstepback,
+	}: {
+		server: string;
+		session: string;
+		mode?: "chat" | "graph";
+		onclose: () => void;
+		/** Back from the first chat when it was opened from another dialog; without it Back closes */
+		onstepback?: () => void;
+	} = $props();
 
 	const link = $derived(app.links[server]);
 	const s = $derived(app.sessionAny(session, server));
@@ -66,6 +75,9 @@
 		if (mode === "graph") app.graphPeekBack();
 		else app.chatPeekBack();
 	}
+
+	backSteps(() => (onstepback ? 1 : 0), () => onstepback?.());
+	backSteps(() => history.length, goBack);
 
 	function onKeyDown(e: KeyboardEvent) {
 		if (!history.length || e.isComposing) return;

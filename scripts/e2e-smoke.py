@@ -474,6 +474,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             finder.get_by_role("button", name="작업 현황").click()
             page.get_by_role("dialog", name="작업 현황").get_by_role("button", name="최근 사용 대화").click()
             expect(page.get_by_role("dialog", name="최근 사용 대화")).to_be_visible()
+            # Back returns through the lists one by one (each as it was left) before it closes the dialog
+            here = page.url
+            page.go_back()
+            expect(page.get_by_role("dialog", name="작업 현황")).to_be_visible()
+            page.go_back()
+            expect(finder).to_be_visible()
+            page.go_back()
+            expect(dialog).to_have_count(0)
+            assert page.url == here, "back left the app"
+            expect(composer()).to_be_visible()
+            # Settings: section -> section -> sub-tab, then back through them
+            page.keyboard.press("Control+,")
+            settings = page.get_by_role("dialog", name="설정")
+            settings.get_by_role("tab", name="내 설정", exact=True).click()
+            settings.get_by_role("tab", name="백업", exact=True).click()
+            settings.get_by_role("tab", name="기기 설정 이전").click()
+            page.go_back()
+            expect(settings.get_by_role("tab", name="항목별 백업")).to_have_attribute("aria-selected", "true")
+            page.go_back()
+            expect(settings.get_by_role("tab", name="내 설정", exact=True)).to_have_attribute("aria-selected", "true")
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
@@ -508,7 +528,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 expect(tabs.get_by_role("tab", selected=True)).to_contain_text("프로젝트 0")
                 dialog.get_by_role("button", name=f"{name} 추가").click()
                 expect(dialog.get_by_role("button", name="프로젝트", exact=True)).to_have_attribute("aria-pressed", "true")
+                # Back leaves the form for its list and keeps the typed text; Cancel drops it
+                dialog.locator("form input").first.fill("half-typed")
+                page.go_back()
+                expect(dialog.locator("form")).to_have_count(0)
+                dialog.get_by_role("button", name=f"{name} 추가").click()
+                expect(dialog.locator("form input").first).to_have_value("half-typed")
                 dialog.get_by_role("button", name="취소", exact=True).click()
+                page.go_back()
+                expect(tabs.get_by_role("tab", selected=True)).to_contain_text("전역")
                 page.keyboard.press("Escape")
                 expect(dialog).to_have_count(0)
                 page.unroute(endpoint)

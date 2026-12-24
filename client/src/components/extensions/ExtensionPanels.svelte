@@ -8,6 +8,7 @@
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { rovingKeys } from "../../lib/roving";
 	import { onDestroy } from "svelte";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import { extensions, type ExtensionPanel } from "../../lib/extensions/host.svelte";
@@ -75,6 +76,14 @@
 			error = `${ownerName(panel.owner)} (${panel.owner}): ${errorText(cause)}`;
 		}
 	}
+
+	const panelOf = (id: string) => available.find((panel) => panelKey(panel) === id);
+	backTrail({
+		place: () => (modalOpen && selected ? panelKey(selected) : null),
+		key: (id) => id,
+		restore: (id) => open(panelOf(id)),
+		usable: (id) => !!panelOf(id),
+	});
 
 	function toggle(panel: ExtensionPanel, open: boolean) {
 		try { extensions.setPanelOpen(panel.owner, panel.id, open); } catch { /* removed meanwhile */ }

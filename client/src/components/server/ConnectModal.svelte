@@ -16,6 +16,7 @@
 	import Segmented from "../ui/Segmented.svelte";
 	import { paneIn } from "../../lib/motion";
 	import { recentreOn } from "../../lib/dialog";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import type { LoginState, ProviderInfo } from "../../lib/types";
 	import ConnectionForm from "../models/ConnectionForm.svelte";
 	import type { LocalPreset } from "../../lib/connection-form";
@@ -239,6 +240,8 @@
 	const title = $derived(formStart ? (formHead?.title ?? t("직접 입력")) : login ? nameOf(login.providerId) : keyFor ? keyFor.name : t("연결 추가"));
 	const sub = $derived(formStart ? formHead?.sub : undefined);
 	const isBusy = $derived(busy || (formStart ? !!formHead?.busy : false));
+	backTrail({ place: () => tab, key: (p) => p, restore: (p) => { tab = p; query = ""; }, ready: () => !isBusy });
+	backSteps(() => (inFlow ? 1 : 0), () => void back(), () => !isBusy);
 	const authUrl = $derived.by(() => {
 		const list = login?.events ?? [];
 		for (let i = list.length - 1; i >= 0; i--) {

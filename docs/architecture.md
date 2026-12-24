@@ -93,6 +93,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
 | Slash commands | `lib/commands.ts` |
+| Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
 | Native desktop code | `src-tauri/src/` |
 

@@ -9,6 +9,7 @@
 	import Notice from "../ui/Notice.svelte";
 	import { t } from "../../lib/i18n";
 	import { recentreOn } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { sheetPull } from "../../lib/sheet";
 	import { errorText, type Api } from "../../lib/api";
 	import { indexCatalog } from "../../lib/catalog-match";
@@ -76,6 +77,7 @@
 		if (editing !== null) closeModel();
 		else close();
 	}
+	backSteps(() => (editing !== null ? 1 : 0), closeModel, () => !busy);
 	/** Embedded: the host draws the header, so tell it what to say (a model's page names the model) and what its back arrow does. */
 	$effect(() => {
 		if (!embedded || !form) return;

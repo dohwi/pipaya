@@ -8,6 +8,7 @@
 	import { isTouch } from "./lib/format";
 	import { warmMarkdown } from "./lib/markdown";
 	import { backLayer, handleBack } from "./lib/dialog";
+	import { backTrail } from "./lib/back-steps.svelte";
 	import { mouseNavDirection } from "./lib/back-trail";
 	import { OVERLAY_SELECTOR } from "./lib/keys";
 	import { fadeIn, fadeOut } from "./lib/motion";
@@ -250,6 +251,15 @@
 	$effect(() => {
 		if (!(mobile || viewport.narrow) || !fileCovers) return;
 		return backLayer({ onclose: () => workspaceViewer.deactivateFile() });
+	});
+	// From one file to the next: Back returns to the file before, then to the chat.
+	const fileOpen = (path: string) => workspaceViewer.openFiles.includes(path);
+	backTrail({
+		place: () => (mobile || viewport.narrow ? workspaceViewer.activeFile : null),
+		key: (path) => path,
+		restore: (path) => void workspaceViewer.activateFile(path),
+		usable: fileOpen,
+		up: (from) => !fileOpen(from),
 	});
 	// Record visited conversations across all platforms (phone back button, mouse Back/Forward buttons, and shortcuts).
 	// The graph and its quick look are not pages: what they open while up is not remembered.

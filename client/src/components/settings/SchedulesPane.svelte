@@ -20,9 +20,10 @@
 	import Switch from "../ui/Switch.svelte";
 	import { abortable } from "../../lib/abortable";
 	import { listDetail } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import { Api, ApiError, errorText } from "../../lib/api";
 	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { keepDraft, ParkedForms } from "../../lib/settings-drafts.svelte";
 	import { t } from "../../lib/i18n";
 	import { fullTime, shortDate, tilde } from "../../lib/format";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -186,17 +187,30 @@
 	let form = $state<Form | null>(null);
 	// a half-filled schedule survives leaving the section or Settings
 	keepDraft(() => `schedule:${serverId}`, () => form, (f) => (form = f));
+	const parked = new ParkedForms<Form>(() => `schedule:${serverId}`);
+	let formId = "add";
+	/** What was typed before a Back, on top of the task as it is now (only fields that differ from it are saved). */
+	function openForm(id: string, fresh: Form) {
+		formId = id;
+		form = { ...parked.open(id, fresh), original: fresh.original };
+	}
 	let formError = $state("");
 	/** What earlier tries of this new task left on the server (see createScheduledTask). */
 	let attempt: ScheduleAttempt = {};
 	/** A neutral line above a form that is not wrong yet (scheduling a past task again). */
 	let formNote = $state("");
 
-	function backToList() {
+	function closeForm() {
 		// Restoring a reschedule draft rebuilds the pane with the history fold closed.
 		if (form?.original && isUsedUp(form.original)) historyOpen = true;
 		form = null;
 	}
+	/** Back keeps what was typed for the next time this form opens; Cancel (`closeForm`) drops it. */
+	function backToList() {
+		if (form) parked.park(form.original ? `edit:${form.original.id}:${form.revive}` : formId, form);
+		closeForm();
+	}
+	backSteps(() => (form ? 1 : 0), backToList, () => !busy);
 	function add(sessionId?: string) {
 		const fallback = dedicatedSupported
 			? NEW_SCHEDULED
@@ -204,13 +218,13 @@
 		const target = sessionId && canScheduleSession(sessionOf(sessionId)) ? sessionId : fallback;
 		const defaultCwd = serverId === app.serverId && app.workdir && app.workdir !== "." ? app.workdir : "";
 		attempt = {};
-		form = { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: 1, unit: "hour", revive: false };
+		openForm(sessionId ? `add:${sessionId}` : "add", { original: null, sessionId: target, cwd: defaultCwd, title: "", prompt: "", kind: "interval", at: "", amount: 1, unit: "hour", revive: false });
 		formError = "";
 		formNote = "";
 	}
 	function edit(s: Schedule, revive = false) {
 		const e = splitEvery(s.everyMs ?? 3_600_000);
-		form = {
+		openForm(`edit:${s.id}:${revive}`, {
 			original: s,
 			sessionId: s.sessionId,
 			cwd: "",
@@ -221,7 +235,7 @@
 			amount: e.amount,
 			unit: e.unit,
 			revive,
-		};
+		});
 		// From the past tasks this is a normal step, not a mistake: say what happens instead of warning.
 		const again = revive && isUsedUp(s);
 		formNote = again ? t("새 시각을 정하면 예정된 작업으로 돌아갑니다.") : "";
@@ -429,7 +443,7 @@
 				</FormField>
 			{/if}
 			<div class="actions form-actions">
-				<Button onclick={backToList} disabled={busy}>{t("취소")}</Button>
+				<Button onclick={closeForm} disabled={busy}>{t("취소")}</Button>
 				<Button variant="primary" type="submit" disabled={busy}>{form.revive ? t("다시 예약") : t("저장")}</Button>
 			</div>
 		</form>

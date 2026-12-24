@@ -3,6 +3,7 @@
 	import SearchField from "../ui/SearchField.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { abortable } from "../../lib/abortable";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Switch from "../ui/Switch.svelte";
@@ -34,6 +35,7 @@
 	let refresh = $state(0);
 	let query = $state("");
 	let tab = $state<Mode>("project");
+	backTrail({ place: () => tab, key: (p) => p, restore: (p) => (tab = p) });
 	let saving = $state<Record<string, boolean>>({});
 	// Opened directly from a `/skill:name` chip: show only the viewer until the user switches to the full list.
 	let viewing = $state<string | null>(null);

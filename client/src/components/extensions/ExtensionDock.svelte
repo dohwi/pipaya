@@ -12,6 +12,7 @@
 	import { EdgeResizeController } from "../../lib/shell/sidebar-resize.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { backLayer } from "../../lib/dialog";
+	import { backTrail } from "../../lib/back-steps.svelte";
 
 	/**
 	 * `side` panels: a dock at the right of the conversation area, one tab per shown panel. On desktop it shares the
@@ -99,6 +100,14 @@
 				if (current) hide(current);
 			},
 		});
+	});
+	const isShown = (id: string) => shown.some((p) => key(p) === id);
+	backTrail({
+		place: () => (viewport.narrow && current ? key(current) : null),
+		key: (id) => id,
+		restore: (id) => (picked = id),
+		usable: isShown,
+		up: (from) => !isShown(from),
 	});
 </script>
 
