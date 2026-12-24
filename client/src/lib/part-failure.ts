@@ -10,7 +10,7 @@ export interface PartFailure {
 
 let listener: ((f: PartFailure) => void) | null = null;
 /** Reported before the tray mounted. */
-let waiting: PartFailure[] = [];
+const waiting: PartFailure[] = [];
 
 export function reportPartFailure(f: PartFailure) {
 	if (listener) listener(f);
