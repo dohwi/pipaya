@@ -1,6 +1,17 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 
+/// Brings the main window to the front.
+#[cfg(desktop)]
+fn show_main(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 fn hide_to_tray(_app: tauri::AppHandle) -> bool {
     #[cfg(any(windows, target_os = "macos"))]
@@ -302,7 +313,9 @@ mod local_server {
             .env("PIPAYA_WORKSPACE", &workspace)
             .env_remove("PIPAYA_TOKEN")
             .env_remove("PIPAYA_SEED_FROM")
-            .stdin(Stdio::null())
+            // Open for as long as this app lives: a server whose app crashed or was killed sees it close, and stops.
+            .env("PIPAYA_EXIT_ON_STDIN_END", "1")
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         if let Some(seed) = seed_sources(app) {
@@ -778,11 +791,14 @@ async fn graph_window(
 pub fn run() {
     let context = tauri::generate_context!();
     let builder = tauri::Builder::default();
-    #[cfg(any(windows, target_os = "macos"))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
-        if !args.iter().any(|arg| arg == tray::BACKGROUND) {
-            tray::show(app);
+    // A second app would start a second server on the same data folder.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _| {
+        #[cfg(any(windows, target_os = "macos"))]
+        if _args.iter().any(|arg| arg == tray::BACKGROUND) {
+            return;
         }
+        show_main(app);
     }));
     #[cfg(any(windows, target_os = "macos"))]
     let background = std::env::args_os().any(|arg| arg == tray::BACKGROUND);
@@ -892,19 +908,14 @@ pub fn run() {
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
                     if local_server::local_server(handle.clone(), handle.state()).await.is_err() {
-                        tray::show(&handle);
+                        show_main(&handle);
                     }
                 });
             }
             // A normal launch (including after an update) should land in front.
             #[cfg(desktop)]
             if !hidden {
-                use tauri::Manager;
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.show();
-                    let _ = window.unminimize();
-                    let _ = window.set_focus();
-                }
+                show_main(app.handle());
             }
             #[cfg(desktop)]
             sweep_updater_temp();
@@ -919,7 +930,7 @@ pub fn run() {
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {
-                tray::show(_app);
+                show_main(_app);
             }
             #[cfg(desktop)]
             if let tauri::RunEvent::Exit = _event {

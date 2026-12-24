@@ -37,6 +37,7 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - A normal exit stops the sidecar in `RunEvent::Exit`.
 - The Windows updater skips that event. `StopOnExit`, a Tauri resource, stops the sidecar instead, before the installer replaces the file. Without it the running `.exe` stays locked and the update fails.
 - CLI adapters and bridge helpers run from the same `.exe` and can outlive the app. The installer hooks end the ones started from this install folder.
+- If the app crashes or is killed, its server stops by itself. The app holds the other end of the server's stdin and sets `PIPAYA_EXIT_ON_STDIN_END=1`, so the server sees the pipe close.
 - The app **terminates** the sidecar, so the server gets no chance to shut down cleanly. Anything that must survive has to be stored already; interrupted runs are finalized at the next start.
 
 ## Tray (Windows, macOS)
@@ -46,7 +47,7 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - **Start in Background at Login** starts the app with `--background`: no window, server on. If the tray or the server fails, the window is shown, so a hidden app is never unreachable.
 - Only one instance runs; starting the app again shows the existing window.
 
-Linux has no tray: closing the window follows the normal exit path.
+Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).
 
 ## Canary
 

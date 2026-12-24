@@ -21,6 +21,12 @@ The server keeps its state in one SQLite file. The schema and its migrations liv
 
 If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
 
+## One server per database
+
+Starting a server changes the database: runs left active are finalized as interrupted, and due schedules fire. `index.ts` therefore calls `lockData()` (`server/src/data-lock.ts`) before anything opens the database. It holds a lock on `pipaya.db.lock` for the life of the process, and the system releases it however the process ends. A second server waits 12 seconds, long enough for one that is stopping, and then exits with an error.
+
+Do not delete the lock file while a server runs, and never open it from the server process: on Linux and macOS, a process that closes the file again gives up its own lock.
+
 ## Protecting existing data
 
 - Prefer additive changes. Deleting or rewriting rows needs a reason in the comment and a test that shows which rows survive.
