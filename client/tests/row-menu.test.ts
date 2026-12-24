@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { anchorShifted, hoverMenuZone, pointInRect } from "../src/lib/row-menu";
+import { anchorShifted, foldMenu, hoverMenuZone, pointInRect } from "../src/lib/row-menu";
 
 const ANCHOR = { left: 246, right: 266, top: 160, bottom: 180 };
 const MENU_RIGHT = { left: 272, right: 468, top: 156, bottom: 238 };
@@ -36,5 +36,26 @@ describe("row-menu geometry", () => {
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 102, left: 244 })).toBe(false);
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 103, left: 246 })).toBe(true);
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 100, left: 249 })).toBe(true);
+	});
+});
+
+describe("folding a long menu", () => {
+	const more = { id: "more" }, back = { id: "back" };
+	const list = (spec: string) => [...spec].map((id) => ({ id, extra: id === id.toUpperCase() }));
+	const ids = (spec: string, expanded = false) => foldMenu<{ id: string; extra?: boolean }>(list(spec), expanded, more, back).map((x) => x.id);
+	test("six entries stay in line, a seventh folds the extra ones", () => {
+		expect(ids("aBCDEf")).toEqual([..."aBCDEf"]);
+		expect(ids("aBCDEFg")).toEqual(["a", "more", "g"]);
+	});
+	test("more takes the last extra's place, so the closing entry stays last", () => {
+		expect(ids("AbcDeFg")).toEqual(["b", "c", "e", "more", "g"]);
+	});
+	test("expanded lists only the extra ones, in order, under back", () => {
+		expect(ids("AbcDeFg", true)).toEqual(["back", "A", "D", "F"]);
+	});
+	test("nothing folds for one extra or none", () => {
+		expect(ids("abcdefg")).toEqual([..."abcdefg"]);
+		expect(ids("abcdeFg")).toEqual([..."abcdeFg"]);
+		expect(ids("")).toEqual([]);
 	});
 });

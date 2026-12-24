@@ -39,3 +39,19 @@ export function hoverMenuZone(pt: Point2D, anchor: BoxRect | null, menu: BoxRect
 /** True when a tracked anchor shifted further than `tol` px from where the menu was placed. */
 export const anchorShifted = (from: { top: number; left: number }, now: { top: number; left: number }, tol = 2): boolean =>
 	Math.abs(now.top - from.top) > tol || Math.abs(now.left - from.left) > tol;
+
+/** A menu with more entries than this folds its lesser-used ones behind "more". */
+export const MENU_FOLD_OVER = 6;
+
+/**
+ * What a menu lists now. Entries marked `extra` stay in line while the menu is short; a longer one swaps them for `more`,
+ * at the place of the last of them (so closing or deleting stays last). `expanded` lists them alone, under `back`.
+ */
+export function foldMenu<T extends { extra?: boolean }>(items: T[], expanded: boolean, more: T, back: T): T[] {
+	const extras = items.filter((it) => it.extra);
+	// one entry behind "more" would save no row
+	if (items.length <= MENU_FOLD_OVER || extras.length < 2) return items;
+	if (expanded) return [back, ...extras];
+	const last = extras.at(-1);
+	return items.flatMap((it) => (it === last ? [more] : it.extra ? [] : [it]));
+}

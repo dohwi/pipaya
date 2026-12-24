@@ -173,6 +173,13 @@ describe("row menu", () => {
 		expect(rowMenuEntries(x, noArrange, true).map((e) => e.icon)).not.toContain("group-open");
 		expect(rowMenuEntries({ kind: "terminal", x: { id: "t1", title: "sh" } }, full, true).map((e) => e.icon)).toContain("group-open");
 	});
+	test("a conversation's full menu keeps renaming, settings, pinning and closing in front", () => {
+		const no = () => {};
+		const all = { ...act, sessionSettings: no, media: no, copySettings: no, togglePin: no, schedule: no, toggleScheduled: no, listSeparately: no, moveWorkdir: no, leaveGroup: no, arrangeGroup: no, groupIdOf: () => "g1" };
+		const front = (member: boolean) => rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, all, member).filter((e) => !e.extra).map((e) => e.icon);
+		expect(front(false)).toEqual(["pencil", "settings", "pin", "x"]);
+		expect(front(true)).toEqual(["pencil", "settings", "unlink", "x"]);
+	});
 	test("a lone tab has nothing to leave", () => {
 		expect(rowMenuEntries({ kind: "session", x: { id: "s1", title: "" } }, { ...act, leaveGroup: () => {} }).map((e) => e.icon)).not.toContain("unlink");
 	});

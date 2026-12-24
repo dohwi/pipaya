@@ -474,15 +474,14 @@
 		const s = scope();
 		if (!s) return;
 		const { api, sid, root } = s;
-		const main: MenuItem[] = [];
-		const extra: MenuItem[] = [];
-		const action = (items: MenuItem[]) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
-			items.push({ icon, label, title: "", run: () => {
+		const items: MenuItem[] = [];
+		const action = (extra: boolean) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
+			items.push({ icon, label, title: "", extra, run: () => {
 				void Promise.resolve().then(() => current(s) ? run() : undefined).catch(report);
 			} });
 		};
-		const add = action(main);
-		const more = action(extra);
+		const add = action(false);
+		const more = action(true);
 		const can = workspaceViewer.entryActions && !missing;
 		const multi = !!path && pathsFor(path).length > 1;
 		const copy = async (relative: boolean) => {
@@ -515,11 +514,11 @@
 		if (!path) {
 			const active = workspaceViewer.activeFile;
 			if (active) add("target", t("현재 파일 찾기"), () => reveal(active));
-			if (Object.values(workspaceViewer.expandedDirs).some(Boolean)) add("chevrons-down-up", t("모두 접기"), () => {
+			if (Object.values(workspaceViewer.expandedDirs).some(Boolean)) more("chevrons-down-up", t("모두 접기"), () => {
 				workspaceViewer.expandedDirs = {};
 				selected = [];
 			});
-			if (can) add("trash", t("휴지통"), () => trash(s, pt));
+			if (can) more("trash", t("휴지통"), () => trash(s, pt));
 			more("file", hidden ? t("숨김 파일 숨기기") : t("숨김 파일 표시"), () => hidden = !hidden);
 			more("link", t("경로 복사"), () => copy(false));
 		} else {
@@ -546,17 +545,8 @@
 			}
 		}
 
-		// Reuse the anchored menu rather than stacking popovers on narrow screens.
-		const id = `workspace:${path}`;
-		if (main.length + extra.length <= 6) main.push(...extra);
-		else {
-			const back: MenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => {
-				if (current(s)) openContextMenu(pt, id, main);
-			} };
-			add("more", t("더 보기"), () => openContextMenu(pt, `${id}:more`, [back, ...extra]));
-		}
 		if (path && can) add("trash", dir ? t("빈 폴더 삭제") : t("삭제"), () => begin(dir ? "rmdir" : "delete", path, dir));
-		openContextMenu(pt, id, main);
+		openContextMenu(pt, `workspace:${path}`, items);
 	}
 
 	function listEvents(el: HTMLElement) {

@@ -193,7 +193,7 @@ export function sessionActions(server: string, session: string, fail: () => void
 	if (!canSeparate()) return [];
 	const opened = inWindow(server,session);
 	const run = (action: Action) => () => void routeWindow(action,{server,session}).then(ok => { if (!ok) fail(); });
-	const items: RowMenuItem[] = [{icon:"pop-out", label:opened ? t("세션 창으로 이동") : t("세션을 새 창에서 열기"), title:"", run:run("open")}];
-	if (opened) items.push({icon:"arrow-left",label:t("메인 창으로 가져오기"),title:"",run:run("dock")});
+	const items: RowMenuItem[] = [{icon:"pop-out", label:opened ? t("세션 창으로 이동") : t("세션을 새 창에서 열기"), title:"", extra:true, run:run("open")}];
+	if (opened) items.push({icon:"arrow-left",label:t("메인 창으로 가져오기"),title:"",extra:true,run:run("dock")});
 	return items;
 }

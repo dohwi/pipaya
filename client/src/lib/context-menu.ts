@@ -9,6 +9,8 @@ export interface MenuItem {
 	icon: IconName;
 	label: string;
 	title: string;
+	/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
+	extra?: boolean;
 	run: () => void;
 }
 interface Host {
