@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { leavingPost, within } from "./support/leaving-client.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 let app: App;
@@ -124,6 +125,38 @@ describe("model roles and /llm/complete", () => {
 		expect((await api("GET", "/model-roles")).json).toEqual({ roles: {} });
 	});
 });
+
+test("a caller that leaves stops the model call; one that waits gets its answer", async () => {
+	let asked = 0;
+	let hungUp = false;
+	const slow = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		idleTimeout: 0,
+		async fetch(req) {
+			asked++;
+			await new Promise<void>((resolve) => req.signal.addEventListener("abort", () => { hungUp = true; resolve(); }));
+			return new Response("");
+		},
+	});
+	const patient = startEchoUpstream(async () => { await Bun.sleep(1500); return undefined; });
+	try {
+		expect((await api("PUT", "/configuration/providers/slow", echoProviderBody(`http://127.0.0.1:${slow.port}/v1`))).status).toBe(200);
+		expect((await api("PUT", "/configuration/providers/patient", echoProviderBody(patient.baseUrl))).status).toBe(200);
+		const base = await app.server.listen({ host: "127.0.0.1", port: 0 });
+		const post = (provider: string) => leavingPost(base, "/llm/complete", { token: "test-token", body: JSON.stringify({ input: "hi", provider, model: ECHO_MODEL.id }) });
+		const waits = await post("patient");
+		const leaves = await post("slow");
+		expect(await within(3000, () => asked === 1)).toBe(true);
+		leaves.leave();
+		expect(await within(4000, () => hungUp)).toBe(true);
+		expect(await within(4000, () => waits.received().includes("Echo: hi"))).toBe(true);
+		waits.leave();
+	} finally {
+		slow.stop(true);
+		patient.stop();
+	}
+}, 15_000);
 
 test("one role can be repaired even when multiple saved models are stale", async () => {
 	const { Database } = await import("bun:sqlite");

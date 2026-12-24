@@ -59,6 +59,7 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 		reply.hijack();
 		const close = () => { void mcp.close(); };
 		reply.raw.once("close", close);
+		req.raw.socket.once("close", close); // under Bun only the socket tells that the CLI hung up (see IdleSockets)
 		try {
 			await transport.handleRequest(req.raw, reply.raw, req.body);
 		} catch {
@@ -67,6 +68,7 @@ export function registerAcpBridgeRoutes(app: FastifyInstance, bridge: AcpBridge,
 			reply.raw.end();
 		} finally {
 			reply.raw.off("close", close);
+			req.raw.socket.off("close", close);
 			await mcp.close();
 		}
 	}

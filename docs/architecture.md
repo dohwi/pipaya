@@ -54,6 +54,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
+| Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
 | Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
 | Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
 | Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |

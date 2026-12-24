@@ -82,6 +82,51 @@ test("a streamed response keeps its socket busy after the request body was read"
 	await s.closed;
 });
 
+test("a client that left while its POST still ran is noticed and forgotten", async () => {
+	release = undefined;
+	const local = new IdleSockets(1000, () => 0);
+	let served: Socket | undefined;
+	let closed = 0;
+	const srv = createServer((req, res) => {
+		served = req.socket;
+		local.requestStarted(req.socket, res);
+		req.socket.once("close", () => closed++);
+		req.resume();
+		req.on("end", () => { release = () => res.end("late"); });
+	});
+	local.attach(srv);
+	await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+	const post = async () => {
+		const c = connect((srv.address() as { port: number }).port, "127.0.0.1");
+		await new Promise<void>((r) => c.once("connect", () => r()));
+		c.on("error", () => {});
+		c.write("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\n{}");
+		await until(() => release !== undefined);
+		return c;
+	};
+	try {
+		const stays = await post();
+		expect(local.closeGone()).toBe(0); // still there: a slow answer is not a lost client
+		expect(served!.destroyed).toBe(false);
+		stays.destroy();
+		await until(() => local.closeGone() === 1 || served!.destroyed);
+		await until(() => closed === 1 && local.size === 0);
+		expect(local.closeGone()).toBe(0);
+		expect(() => release!()).not.toThrow(); // the handler may still try to answer
+	} finally {
+		srv.close();
+	}
+});
+
+test("a socket that never showed a peer address is left alone", () => {
+	const local = new IdleSockets(1000, () => 0);
+	let destroyed = 0;
+	const socket = { destroyed: false, remoteAddress: undefined, destroy: () => void destroyed++ } as unknown as Socket;
+	local.requestStarted(socket, { once: () => undefined });
+	expect(local.closeGone()).toBe(0);
+	expect(destroyed).toBe(0);
+});
+
 test("resizing reuses one worker instead of leaking file descriptors per picture", async () => {
 	if (process.platform !== "linux") return;
 	const px = new Uint8Array(64 * 64 * 4).fill(200);

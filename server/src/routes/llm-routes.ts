@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { clientGone } from "../client-gone.ts";
 import type { EventBus } from "../events.ts";
 import { CompleteBody, CompleteResult, type Llm } from "../llm.ts";
 import { RolesBody, RolesResult, type ModelRoles } from "../model-roles.ts";
@@ -22,11 +23,7 @@ export function registerLlmRoutes(server: FastifyInstance, roles: ModelRoles, ll
 	});
 	app.post("/llm/complete", {
 		schema: { body: CompleteBody, response: { 200: CompleteResult, ...errors(400, 401, 502) } },
-		handler: async (req) => {
-			// Abort the upstream call when the caller goes away; a closed request must not keep spending tokens.
-			const controller = new AbortController();
-			req.raw.on("close", () => { if (!req.raw.complete) controller.abort(); });
-			return llm.complete(req.body, controller.signal);
-		},
+		// Abort the upstream call when the caller goes away; a closed request must not keep spending tokens.
+		handler: async (req, reply) => llm.complete(req.body, clientGone(req, reply)),
 	});
 }
