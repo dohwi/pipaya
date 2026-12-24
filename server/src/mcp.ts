@@ -7,6 +7,7 @@ import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontex
 import { ErrorCode, McpError, ResourceListChangedNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 import Type, { type Static } from "typebox";
 import { badRequest, conflict, notFound } from "./errors.ts";
+import { formatBytes } from "./image-file.ts";
 import { DEFAULT_LIMITS } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
 import {
@@ -2016,6 +2017,18 @@ export class McpManager {
 	}
 }
 
+/**
+ * One line in the style of the image notes for content the model cannot take as-is (audio, an embedded binary
+ * resource): its kind, MIME type and decoded size, and the URI for a resource. The base64 stays out of the text, where
+ * it would use up the result budget and push the answer that follows out of it.
+ */
+function blobNote(kind: "audio" | "resource", mimeType: unknown, data: string, uri?: unknown): string {
+	const approxBytes = Math.floor((data.length * 3) / 4);
+	const mime = typeof mimeType === "string" && mimeType ? mimeType : "unknown type";
+	const where = typeof uri === "string" && uri ? ` ${uri}` : "";
+	return `[MCP ${kind} omitted: ${mime}, ${formatBytes(approxBytes)}${where}]`;
+}
+
 export async function formatMcpToolResult(
 	server: string,
 	tool: string,
@@ -2060,6 +2073,10 @@ export async function formatMcpToolResult(
 			}
 		} else if (part.type === "resource" && part.resource && typeof part.resource.text === "string") {
 			push(part.resource.text);
+		} else if (part.type === "audio" && typeof part.data === "string") {
+			push(blobNote("audio", part.mimeType, part.data));
+		} else if (part.type === "resource" && part.resource && typeof part.resource.blob === "string") {
+			push(blobNote("resource", part.resource.mimeType, part.resource.blob, part.resource.uri));
 		} else {
 			push(JSON.stringify(part));
 		}
