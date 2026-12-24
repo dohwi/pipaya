@@ -468,6 +468,23 @@ describe("FileCheckpoints unit", () => {
 		}
 	});
 
+	test("a user's edit is still reported after the session moved to a folder that makes the path a sensitive one", async () => {
+		const { root, session, ckpt } = makeFixture();
+		const inner = join(root, ".ssh", "work");
+		mkdirSync(inner, { recursive: true });
+		const target = join(inner, "f.txt");
+		writeFileSync(target, "A", "utf8");
+		for (const [folder, text] of [[inner, "B"], [root, "C"]] as const) {
+			const capture = await ckpt.beforeWrite(session.id, 0, folder, target);
+			writeFileSync(target, text, "utf8");
+			ckpt.afterWrite(capture!, text);
+		}
+		writeFileSync(target, "D: user", "utf8");
+		const res = await ckpt.rewind(session.id, 0, inner, { mode: "files_only" });
+		expect([res.applied, res.conflicts]).toEqual([false, ["f.txt"]]);
+		expect(readFileSync(target, "utf8")).toBe("D: user");
+	});
+
 	test("a row of an older version that does not say what it found is a conflict, which force passes", async () => {
 		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 8 });
 		const target = join(ws, "f.txt");

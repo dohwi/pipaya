@@ -1077,11 +1077,13 @@ function indentStyleOfLines(lines: readonly string[]): "tab" | "space" | "mixed"
 	return "none";
 }
 
-function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, label?: string): SingleEditResult {
+/** Every line break of the text is CRLF (an LF file, or a mixed one, keeps what the caller sends). */
+const isAllCrlf = (content: string) => content.includes("\r\n") && !content.replaceAll("\r\n", "").includes("\n");
+
+/** `crlfFile`: `isAllCrlf` of the file before the call's first edit, which may have taken its only line break out. */
+function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, crlfFile: boolean, label?: string): SingleEditResult {
 	const prefix = label ? `${label}: ` : "";
-	const eol = content.includes("\r\n") ? "\r\n" : "\n";
-	// Every line break in the file is CRLF (an LF file, or a mixed one, keeps what the caller sends).
-	const crlfFile = content.includes("\r\n") && !content.replaceAll("\r\n", "").includes("\n");
+	const eol = crlfFile || content.includes("\r\n") ? "\r\n" : "\n";
 	/**
 	 * Stages 1 and 2: `next` in place of each match of `old`, just as it was sent. Only an all-CRLF file keeps its own line
 	 * endings, unless the caller spells out `\r`: there a match that starts at a line break takes the whole `\r\n`.
@@ -1304,6 +1306,7 @@ const editTool: ToolDef = {
 					}
 
 					const original = await readFileUtf8Strict(file, params.path);
+					const crlfFile = isAllCrlf(original);
 					let cur = original;
 					const allMatchLines: number[] = [];
 					let totalReplacements = 0;
@@ -1313,14 +1316,14 @@ const editTool: ToolDef = {
 					if (params.edits) {
 						for (let i = 0; i < params.edits.length; i++) {
 							const e = params.edits[i]!;
-							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, `edits[${i}]`);
+							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, crlfFile, `edits[${i}]`);
 							cur = res.next;
 							allMatchLines.push(...res.matchLines);
 							totalReplacements += res.count;
 							if (MATCH_RANK[res.matchKind] > MATCH_RANK[matchKind]) matchKind = res.matchKind;
 						}
 					} else {
-						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll);
+						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll, crlfFile);
 						cur = res.next;
 						allMatchLines.push(...res.matchLines);
 						totalReplacements += res.count;

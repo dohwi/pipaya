@@ -417,6 +417,12 @@ describe("edit and write hardening", () => {
 		await exec(edit, { path: "explicit.txt", oldText: "two", newText: "two\r\nand half" });
 		expect(readFileSync(explicit, "utf8")).toBe("one\r\ntwo\r\nand half\r\nthree\r\n");
 
+		// The line ending is the file's, also when an earlier edit of the same call took its only line break out.
+		const joined = join(d, "joined.txt");
+		writeFileSync(joined, "a\r\nb");
+		await exec(edit, { path: "joined.txt", edits: [{ oldText: "\n", newText: "" }, { oldText: "b", newText: "b\nc" }] });
+		expect(readFileSync(joined, "utf8")).toBe("ab\r\nc");
+
 		// A match that starts at a line break takes the whole break: its `\r` is neither doubled nor left behind.
 		const atBreak = [
 			[{ oldText: "\ntwo", newText: "\nTWO" }, "one\r\nTWO\r\nthree\r\n", "exact"],

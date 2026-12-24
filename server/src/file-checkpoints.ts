@@ -509,7 +509,9 @@ export class FileCheckpoints {
 				beforeHash: null,
 				beforeMode: null,
 				sizeBytes: 0,
-				skippedReason: check.ok ? null : check.reason,
+				// Seen from the folder the session moved to, the path may count as sensitive. The row was captured as an
+				// ordinary file, so its hash goes on being kept: without one a rewind could not tell a later user's edit.
+				skippedReason: check.ok || existing.after_hash !== null ? null : check.reason,
 				midTurnChange,
 			};
 		}
