@@ -2,7 +2,7 @@
 
 ## Preferred: `server_settings` (no credentials)
 
-Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills`). For other links see the list in `SKILL.md`.
+Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills` and `icons`). For other links see the list in `SKILL.md`.
 
 | Section | `values` for `set` |
 |---|---|
@@ -19,6 +19,7 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `delegate` | Any of `maxConcurrent` (1–8), `maxCalls`, `maxTurns` (0–200), `maxMinutes` (0–240, per subagent), `stallMinutes` (1–240, silence before a stuck subagent is stopped). 0 = no limit. Which roles and models are allowed is shown, not changed here. |
 | `subagents` | `{name, enabled}` for one global role. Edit the role itself as a file (`agents-md.md`). |
 | `skills` | `{name, enabled}`: the default for every folder. Project and session overrides are untouched. |
+| `icons` | `{kind: "mcp"\|"skill"\|"role", id, ...}` plus one of `shape` (with an optional `color`), `image` (a file in this session's folder or repository) or `auto: true`. `show` lists the ids, shapes and colours. See `icons.md`. |
 | `notifications` | Any of `escalateMinutes` (0, 1, 2, 3, 5, 10, 15, 30, 60), `quietPeers`. |
 | `retention` | Any of `enabled`, `days`, `onlyClosed`. Turning it on, fewer days or including open chats is refused. |
 | `schedules` | `{historyDays}` (0 = keep forever). Shortening it is refused. Tasks themselves: the `schedule` tool. |

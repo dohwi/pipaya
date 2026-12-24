@@ -5,7 +5,7 @@
  * then a letter tile.
  */
 import { SvelteMap } from "svelte/reactivity";
-import { ICON_COLORS, type SidebarIcon } from "@shared/sidebar-icons";
+import { autoTone, ICON_COLORS, type SidebarIcon } from "@shared/sidebar-icons";
 import type { Api } from "./api";
 import { leafName } from "./sidebar-model";
 
@@ -73,10 +73,8 @@ async function isDark(url: string): Promise<boolean> {
 
 /** The letter tile of a project without an icon: the first letter of `name`, and a hue from `seed` (the same on every server). */
 export function letterMark(name: string, seed = name): { letter: string; hue: number } {
-	let h = 0;
-	for (const c of seed.normalize("NFC")) h = (h * 31 + c.codePointAt(0)!) >>> 0;
 	// NFC: macOS may hand over a Korean folder name as separate jamo
-	return { letter: (/[\p{L}\p{N}]/u.exec(name.normalize("NFC"))?.[0] ?? "·").toUpperCase(), hue: (h % 12) * 30 };
+	return { letter: (/[\p{L}\p{N}]/u.exec(name.normalize("NFC"))?.[0] ?? "·").toUpperCase(), hue: autoTone(seed).hue };
 }
 
 /**
@@ -93,7 +91,7 @@ export function markOf(path: string, root: string | undefined, home: string | un
 /** The tile to draw: what the user chose of it, the rest from the automatic letter. An emoji without a colour stands on no tile. */
 export function tileOf(name: string, seed: string, custom?: SidebarIcon): { text: string; hue: number; chroma: number; plain: boolean } {
 	const auto = letterMark(name, seed);
-	const color = custom?.color ? ICON_COLORS[custom.color] : { hue: auto.hue, chroma: 0.1 };
+	const color = custom?.color ? ICON_COLORS[custom.color] : { ...autoTone(seed) };
 	return { text: custom?.text ?? auto.letter, ...color, plain: !custom?.color && /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(custom?.text ?? "") };
 }
 
