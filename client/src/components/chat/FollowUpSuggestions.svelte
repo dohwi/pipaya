@@ -90,7 +90,7 @@
 		min-width: 0;
 		padding: 8px;
 		justify-content: flex-start;
-		align-items: flex-start;
+		align-items: center; /* arrow, text, shortcut and send share one centre line, also when the text wraps */
 		gap: 8px;
 		text-align: left;
 		white-space: normal;
@@ -126,7 +126,6 @@
 		align-items: center;
 		flex-shrink: 0;
 		color: var(--text-faint);
-		margin-top: 2px; /* 16px icon centred on the 20px first line: (20 - 16) / 2 = 2px */
 	}
 	.ftext {
 		min-width: 0;
