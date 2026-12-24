@@ -866,7 +866,9 @@
 	/* no hover on a touch screen: the × is always there, after the title as before */
 	@media (pointer: coarse) {
 		.x {
-			position: static;
+			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
+			right: auto;
+			top: auto;
 			flex: none;
 			opacity: 1;
 			color: var(--text-faint);
@@ -956,7 +958,9 @@
 		}
 		/* the phone strip keeps its × after the title (shown on the front tab, under a mouse, always on touch) */
 		.x {
-			position: static;
+			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
+			right: auto;
+			top: auto;
 			flex: none;
 			color: var(--text-faint);
 			width: 22px;

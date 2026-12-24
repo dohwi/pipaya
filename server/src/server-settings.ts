@@ -131,8 +131,8 @@ export function settingsOps({ itemIcons, configuration: config, acpProfiles, sys
 					compactionSettings.set(parse(Compact, values));
 					changed("compaction");
 				}
-				const { model, auto, thresholdPercent, keepRecentTokens, summaryMaxTokens } = compactionSettings.get();
-				return { model, auto, thresholdPercent, keepRecentTokens, summaryMaxTokens };
+				const { model, auto, thresholdPercent, keepRecentTokens, summaryMaxTokens, prepareAhead } = compactionSettings.get();
+				return { model, auto, thresholdPercent, keepRecentTokens, summaryMaxTokens, prepareAhead };
 			}
 			case "workdir":
 				if (values) changed("workdir", config.setWorkdir(parse(WorkdirBody, values).path));

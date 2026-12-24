@@ -52,6 +52,7 @@ export const CompactionSettingsSchema = Type.Object(
 		thresholdPercent: Type.Integer({ minimum: MIN_THRESHOLD_PERCENT, maximum: MAX_THRESHOLD_PERCENT, description: "Automatic compaction runs before a prompt once the context uses at least this percent of the model's context window" }),
 		keepRecentTokens: Type.Integer({ minimum: MIN_KEEP_RECENT_TOKENS, maximum: MAX_KEEP_RECENT_TOKENS, description: "Approximate tokens of recent conversation kept verbatim during compaction" }),
 		summaryMaxTokens: Type.Integer({ minimum: MIN_SUMMARY_MAX_TOKENS, maximum: MAX_SUMMARY_MAX_TOKENS, description: "Maximum output tokens allowed for the generated compaction summary" }),
+		prepareAhead: Type.Boolean({ description: "Write the summary in the background shortly before automatic compaction is due, so the chat does not wait for it. Its tokens count even when the summary is never used" }),
 		prompt: CompactionPromptSchema,
 	},
 	{ additionalProperties: false },
@@ -65,6 +66,7 @@ export const CompactionSettingsBody = Type.Object(
 		thresholdPercent: Type.Optional(CompactionSettingsSchema.properties.thresholdPercent),
 		keepRecentTokens: Type.Optional(CompactionSettingsSchema.properties.keepRecentTokens),
 		summaryMaxTokens: Type.Optional(CompactionSettingsSchema.properties.summaryMaxTokens),
+		prepareAhead: Type.Optional(CompactionSettingsSchema.properties.prepareAhead),
 		prompt: Type.Optional(Type.Partial(CompactionPromptSchema, { additionalProperties: false })),
 	},
 	{ additionalProperties: false },
@@ -117,6 +119,7 @@ export const DEFAULT_COMPACTION_SETTINGS = (): CompactionSettingsValue => ({
 	thresholdPercent: DEFAULT_THRESHOLD_PERCENT,
 	keepRecentTokens: KEEP_RECENT_TOKENS,
 	summaryMaxTokens: SUMMARY_MAX_TOKENS,
+	prepareAhead: true,
 	prompt: DEFAULT_COMPACTION_PROMPT(),
 });
 
@@ -177,8 +180,9 @@ export class CompactionSettings {
 				raw.summaryMaxTokens <= MAX_SUMMARY_MAX_TOKENS
 					? raw.summaryMaxTokens
 					: def.summaryMaxTokens;
+			const prepareAhead = typeof raw.prepareAhead === "boolean" ? raw.prepareAhead : def.prepareAhead;
 			const prompt = normalizeCompactionPrompt(raw.prompt, def.prompt);
-			return { auto, model, thresholdPercent, keepRecentTokens, summaryMaxTokens, prompt };
+			return { auto, model, thresholdPercent, keepRecentTokens, summaryMaxTokens, prepareAhead, prompt };
 		} catch {
 			return def;
 		}
@@ -197,6 +201,7 @@ export class CompactionSettings {
 			thresholdPercent: input.thresholdPercent ?? prev.thresholdPercent,
 			keepRecentTokens: input.keepRecentTokens ?? prev.keepRecentTokens,
 			summaryMaxTokens: input.summaryMaxTokens ?? prev.summaryMaxTokens,
+			prepareAhead: input.prepareAhead ?? prev.prepareAhead,
 			prompt: nextPrompt,
 		};
 		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the compaction model");
@@ -340,6 +345,14 @@ export function effectiveContextTokens(messages: AgentMessage[], systemChars: nu
 	const measured = contextTokens(messages, systemChars, since);
 	if (measured !== null) return measured;
 	return Math.ceil(systemChars / 4 + messages.reduce((n, m) => n + estimateTokens(m), 0));
+}
+
+/**
+ * Estimated size of the messages about to be sent, for the threshold check. One that does not fit the window by itself
+ * counts as nothing: no compaction makes room for it, so the provider's error should come without one first.
+ */
+export function incomingTokens(messages: AgentMessage[], contextWindow: number): number {
+	return messages.map(estimateTokens).reduce((sum, n) => (n < contextWindow ? sum + n : sum), 0);
 }
 
 /**
@@ -754,3 +767,7 @@ export function summaryMessage(summary: string, touchedFiles?: string): AgentMes
 
 /** Token level at which an automatic compaction fires: `percent` of the context window. */
 export const thresholdFor = (contextWindow: number, percent: number = DEFAULT_THRESHOLD_PERCENT): number => Math.floor((contextWindow * percent) / 100);
+
+/** Recent tokens a compaction keeps verbatim: the setting, but at most half of the threshold on a small window. */
+export const keepRecentFor = (settings: Pick<CompactionSettingsValue, "keepRecentTokens" | "thresholdPercent">, contextWindow: number | undefined): number =>
+	contextWindow === undefined ? settings.keepRecentTokens : Math.min(settings.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(contextWindow, settings.thresholdPercent) * 0.5)));

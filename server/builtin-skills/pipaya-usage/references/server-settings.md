@@ -12,7 +12,7 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `system` | Any of `model`, `tasks` (individual flags), `refreshEvery`. Changing the helper may start background title generation. |
 | `fallback`, `image` | `{model: {provider, model}}` or `{model:null}` to turn off. Fallback also accepts `thinkingLevel` inside the model. |
 | `roles` | `{role, model: {provider, model}}` or `{role, model:null}` for one named slot, not a subagent file. |
-| `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`. Not CLI compaction. |
+| `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`, `prepareAhead`. Not CLI compaction. |
 | `workdir` | `{path: absolute existing directory}` for new chats, `null` for startup default. Not `workdir` → `move` for this session. |
 | `cliCompaction` | `{claude: {auto?, thresholdPercent?}}` or `{codex: {tokenLimit?}}`; `null` = the CLI's own default. `supports` says what each CLI takes. Applies to CLIs started afterwards. |
 | `failover` | `{claude\|codex\|agy: {enabled?, onSignedOut?}}`: switch to the next account of that CLI. |
@@ -73,7 +73,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 
 | Method | Path | Body / notes |
 |---|---|---|
-| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }` |
+| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prepareAhead?: boolean, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }`. `prepareAhead` (default on) writes the summary in the background shortly before automatic compaction is due, so the chat waits less; its tokens count toward the chat's usage and budget even if the summary is never used. |
 | `GET` / `PUT` | `/guard` | **Admin.** Partial boolean flags: `{ wipe?, disk?, fork?, permissions?, remoteExec?, systemPower?, forcePush? }` |
 | `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: 1–3650, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`). A deleted session takes the files attached to it along (`.pipaya/uploads`), except those another session still mentions, git tracks or somebody changed |
 | `POST` | `/retention/run` | Run session retention cleanup now (`{ deleted }`) |

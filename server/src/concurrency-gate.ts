@@ -16,6 +16,7 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Assistan
 export const GATE_PRIORITY = Symbol("gatePriority");
 export const GATE_ON_QUEUE = Symbol("gateOnQueue");
 const GATE_BEFORE_DISPATCH = Symbol("gateBeforeDispatch");
+const GATE_GIVE_WAY = Symbol("gateGiveWay");
 
 /** Internal opt-in to a stream that becomes available only after its dispatch check succeeds. */
 const GATE_CONDITIONAL_STREAM = Symbol("gateConditionalStream");
@@ -28,7 +29,9 @@ export function conditionalStream(models: MutableModels): ConditionalStream {
 export type GatePriority = "foreground" | "background";
 /** `queued: true` when the call starts waiting, `false` once it got its slot (or gave up). */
 export interface QueueNotice { queued: boolean; active: number; limit: number; scope: "provider" | "model" }
-export interface GateHooks { [GATE_BEFORE_DISPATCH]?: () => void; [GATE_PRIORITY]?: GatePriority; [GATE_ON_QUEUE]?: (n: QueueNotice) => void }
+/** Ends an optional call: `noSlot` when none was free for it, else because another call needs its slot. False = it goes on. */
+export type GiveWay = (noSlot: boolean) => boolean;
+export interface GateHooks { [GATE_BEFORE_DISPATCH]?: () => void; [GATE_GIVE_WAY]?: GiveWay; [GATE_PRIORITY]?: GatePriority; [GATE_ON_QUEUE]?: (n: QueueNotice) => void }
 
 /** Marks a helper call (titles, summaries of other sessions, suggestions): it yields its place to a chat waiting on the same endpoint. */
 export function inBackground<T extends object | undefined>(opts: T): T & GateHooks {
@@ -45,10 +48,15 @@ export function beforeDispatch<T extends object>(opts: T, check: () => void): T 
 	return { ...opts, [GATE_BEFORE_DISPATCH]: check };
 }
 
+/** Marks an optional call: it never waits for a slot, and is asked to end when any other call has to wait for one it holds. */
+export function givingWay<T extends object>(opts: T, giveWay: GiveWay): T & GateHooks {
+	return { ...opts, [GATE_GIVE_WAY]: giveWay };
+}
+
 const limitOf = (v: unknown): number | undefined => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
 interface Waiter { priority: GatePriority; grant: () => void }
-interface Pool { active: number; waiters: Waiter[] }
+interface Pool { active: number; waiters: Waiter[]; optional: Set<GiveWay> }
 
 /** A counting semaphore per key whose limit is looked up on every grant; unset (or not a positive integer) = unlimited. */
 export class Semaphores {
@@ -63,22 +71,29 @@ export class Semaphores {
 	/**
 	 * Resolves with a release function once a slot is free. `onWait` runs only when the call has to wait.
 	 * Rejects with the abort reason when the signal fires while waiting (nothing is held then).
+	 * With `giveWay` (see givingWay) it throws instead of waiting.
 	 */
-	acquire(key: string, limit: () => number | undefined, priority: GatePriority, signal?: AbortSignal, onWait?: (active: number, limit: number) => void): Promise<() => void> {
+	acquire(key: string, limit: () => number | undefined, priority: GatePriority, signal?: AbortSignal, onWait?: (active: number, limit: number) => void, giveWay?: GiveWay): Promise<() => void> {
 		signal?.throwIfAborted();
-		const pool = this.pools.get(key) ?? { active: 0, waiters: [] };
+		const pool = this.pools.get(key) ?? { active: 0, waiters: [], optional: new Set() };
 		this.pools.set(key, pool);
 		let released = false;
 		const release = () => {
 			if (released) return;
 			released = true;
 			pool.active--;
+			if (giveWay) pool.optional.delete(giveWay);
 			this.pump(key, pool, limit);
 		};
 		const max = limit();
 		if (pool.waiters.length === 0 && (max === undefined || pool.active < max)) {
 			pool.active++;
+			if (giveWay) pool.optional.add(giveWay);
 			return Promise.resolve(release);
+		}
+		if (giveWay) {
+			giveWay(true);
+			throw new Error("no free slot");
 		}
 		return new Promise((resolve, reject) => {
 			const waiter: Waiter = {
@@ -101,6 +116,8 @@ export class Semaphores {
 			if (at >= 0) pool.waiters.splice(at, 0, waiter);
 			else pool.waiters.push(waiter);
 			onWait?.(pool.active, max ?? 0);
+			// One optional call is enough for one waiting call. A helper counts too: a chat may be waiting behind it in another pool.
+			for (const ask of pool.optional) if (ask(false)) { pool.optional.delete(ask); break; }
 		});
 	}
 
@@ -130,8 +147,8 @@ function limitsFrom(models: MutableModels, ref: Ref): Limits {
 }
 
 const stripHooks = <T>(opts: T): T => {
-	if (!opts || typeof opts !== "object" || !(GATE_PRIORITY in opts || GATE_ON_QUEUE in opts || GATE_BEFORE_DISPATCH in opts)) return opts;
-	const { [GATE_PRIORITY]: _p, [GATE_ON_QUEUE]: _q, [GATE_BEFORE_DISPATCH]: _d, ...rest } = opts as T & GateHooks;
+	if (!opts || typeof opts !== "object" || !(GATE_PRIORITY in opts || GATE_ON_QUEUE in opts || GATE_BEFORE_DISPATCH in opts || GATE_GIVE_WAY in opts)) return opts;
+	const { [GATE_PRIORITY]: _p, [GATE_ON_QUEUE]: _q, [GATE_BEFORE_DISPATCH]: _d, [GATE_GIVE_WAY]: _g, ...rest } = opts as T & GateHooks;
 	return rest as T;
 };
 
@@ -164,7 +181,7 @@ export async function takeSlots(sems: Semaphores, models: MutableModels, ref: Re
 			held.push(await sems.acquire(key, limit, priority, opts?.signal, (active, max) => {
 				waited = { queued: true, active, limit: max, scope };
 				try { notify?.(waited); } catch { /* an observer never breaks the call */ }
-			}));
+			}, opts?.[GATE_GIVE_WAY]));
 		}
 	} catch (e) {
 		releaseAll();
