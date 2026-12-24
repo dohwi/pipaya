@@ -869,7 +869,9 @@
 				</div>
 			{:else if workspaceViewer.search.trim()}
 				{#if workspaceViewer.searchEntries.length === 0}
-					<div class="pad-sm"><EmptyState compact>{t("일치하는 파일이 없습니다.")}</EmptyState></div>
+					<div class="pad-sm">
+						<EmptyState compact>{workspaceViewer.searchTruncated ? t("파일이 너무 많아 일부만 검색했습니다. 그중에는 일치하는 파일이 없습니다.") : t("일치하는 파일이 없습니다.")}</EmptyState>
+					</div>
 				{:else}
 					{#each visible(workspaceViewer.searchEntries) as entry (entry.path)}
 						{#if !entry.dir}
@@ -905,9 +907,9 @@
 							{/if}
 						{/if}
 					{/each}
-				{/if}
-				{#if workspaceViewer.searchTruncated}
-					<div class="pad-sm"><EmptyState tone="plain" compact>{t("항목이 많아 일부만 표시합니다")}</EmptyState></div>
+					{#if workspaceViewer.searchTruncated}
+						<div class="pad-sm"><EmptyState tone="plain" compact>{t("항목이 많아 일부만 표시합니다")}</EmptyState></div>
+					{/if}
 				{/if}
 			{:else if workspaceViewer.filter === "changed"}
 				{#if workspaceViewer.changes.length === 0}

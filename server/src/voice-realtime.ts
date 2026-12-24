@@ -85,6 +85,8 @@ export class RealtimeRelay {
 	private closed = false;
 	/** Phrases the upstream committed but has not finished transcribing: "stop" waits for them. */
 	private pending = new Set<string>();
+	/** Phrases the upstream ended by itself after a silence, before it says that it committed them. */
+	private ended = new Set<string>();
 	/** Audio went up, so the commit at "stop" gets an answer: the last phrase, or an error when there was too little left. */
 	private spoke = false;
 	/** That answer is still to come. */
@@ -187,8 +189,11 @@ export class RealtimeRelay {
 					this.stop();
 				}
 				return;
+			case "input_audio_buffer.speech_stopped":
+				if (e.item_id) this.ended.add(e.item_id);
+				return;
 			case "input_audio_buffer.committed":
-				this.committing = false;
+				this.answered(e.item_id);
 				if (e.item_id) this.pending.add(e.item_id);
 				return;
 			case "conversation.item.input_audio_transcription.delta":
@@ -220,9 +225,14 @@ export class RealtimeRelay {
 		}
 	}
 
-	/** A phrase is over. One that was never announced as committed comes from an upstream that does not say so: do not wait for it. */
+	/** The commit at "stop" has its answer, unless this is a phrase the upstream ended by itself: the last one is then still to come. */
+	private answered(item: string | undefined) {
+		if (!item || !this.ended.delete(item)) this.committing = false;
+	}
+
+	/** A phrase is over. One that was never announced as committed comes from an upstream that does not say so: its text is the answer. */
 	private transcribed(item: string | undefined) {
-		if (!item || !this.pending.delete(item)) this.committing = false;
+		if (!item || !this.pending.delete(item)) this.answered(item);
 	}
 
 	private upstreamSend(msg: unknown) {

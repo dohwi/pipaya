@@ -6,6 +6,7 @@ import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { isLiveModel, RealtimeRelay, sessionUpdate } from "../src/voice-realtime.ts";
 import { DEFAULT_REALTIME_SETTINGS, parseRealtimeUrl, realtimeSocketOf } from "../src/voice-input.ts";
+import { leavingPost, within } from "./support/leaving-client.ts";
 
 /**
  * A stand-in Realtime API: takes the session update, answers `session.updated`, and turns every commit (the server's
@@ -263,6 +264,19 @@ describe("a stop while the session is still opening", () => {
 		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "나중" });
 		expect(got.slice(-3)).toEqual([{ type: "phrase", item: "b", text: "나중" }, { type: "done" }, { closed: 1000 }]);
 	});
+	test("a phrase the upstream ended by itself is not taken for the last one, however late it is announced", () => {
+		const { relay, got, hear } = opening();
+		hear({ type: "session.updated" });
+		relay.audio(pcm());
+		relay.stop();
+		hear({ type: "input_audio_buffer.speech_stopped", item_id: "a" });
+		hear({ type: "input_audio_buffer.committed", item_id: "a" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "a", transcript: "먼저" });
+		expect(got.slice(1)).toEqual([{ type: "phrase", item: "a", text: "먼저" }]);
+		hear({ type: "input_audio_buffer.committed", item_id: "b" });
+		hear({ type: "conversation.item.input_audio_transcription.completed", item_id: "b", transcript: "나중" });
+		expect(got.slice(2)).toEqual([{ type: "phrase", item: "b", text: "나중" }, { type: "done" }, { closed: 1000 }]);
+	});
 	test("nothing left after the last pause, or an upstream that announces no commit, ends without a wait", () => {
 		const paused = opening();
 		paused.hear({ type: "session.updated" });
@@ -333,6 +347,21 @@ describe("POST /voice/test in the realtime mode", () => {
 		expect(fake.sessions.length).toBe(before + 1);
 		expect(fake.sessions[before]!.update.session.audio.input.transcription.keywords).toEqual(["Pipaya", "Tailscale"]);
 		expect((await api("GET", "/voice")).json.test.ok).toBe(true);
+	});
+	test("a client that leaves meanwhile ends the session upstream too", async () => {
+		let opened = 0;
+		let closed = 0;
+		// Takes the connection and never answers: without the client's leaving, the test would wait 10 s for it.
+		const silent = Bun.serve({ port: 0, fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no", { status: 400 })), websocket: { open() { opened++; }, message() {}, close() { closed++; } } });
+		try {
+			await api("PUT", "/voice", { settings: realtimeSettings({ url: `http://127.0.0.1:${silent.port}/v1` }) });
+			const client = await leavingPost(base, "/voice/test", { token });
+			expect(await within(3000, () => opened === 1)).toBe(true);
+			client.leave();
+			expect(await within(5000, () => closed === 1)).toBe(true);
+		} finally {
+			await silent.stop(true);
+		}
 	});
 	test("no address is a settings failure", async () => {
 		await api("PUT", "/voice", { settings: realtimeSettings({ url: "" }) });
