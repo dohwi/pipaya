@@ -1,3 +1,5 @@
+import { accessSync, constants } from "node:fs";
+
 /** Which shell the `bash` tool runs commands in. POSIX: bash (or sh). Windows: PowerShell, else cmd; bash only exists there with Git or WSL, so never assume it. */
 export interface CommandShell {
 	kind: "bash" | "powershell" | "cmd";
@@ -32,6 +34,37 @@ export function commandArgv(shell: CommandShell, command: string): string[] {
 	}
 	if (shell.kind === "cmd") return [shell.path, "/d", "/s", "/c", `chcp 65001>nul & ${command}`];
 	return [shell.path, "-c", command];
+}
+
+/** Argv prefix that lowers the CPU priority by 10, or nothing on Windows and where `nice` is missing, fails, hangs or prints anything. */
+export function nicePrefix(shell: CommandShell, which: Which = Bun.which): string[] {
+	const nice = shell.kind === "bash" ? which("nice") : null;
+	if (!nice) return [];
+	const prefix = [nice, "-n", "10"];
+	try {
+		const probe = Bun.spawnSync([...prefix, shell.path, "-c", ":"], { windowsHide: true, env: {}, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 1000, killSignal: "SIGKILL" });
+		return probe.exitCode === 0 && probe.stdout.length === 0 && probe.stderr.length === 0 ? prefix : [];
+	} catch {
+		return [];
+	}
+}
+
+let agentPrefix: string[] | undefined;
+
+function canEnter(dir: string): boolean {
+	try {
+		accessSync(`${dir}/.`, constants.X_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** `commandArgv` for commands the agent starts: they yield the CPU to the server. `nice` execs the shell, so the pid stays the same and every child inherits the priority. An unusable `cwd` fails the spawn with an error that names argv[0], so it must be the shell, not `nice`. */
+export function agentCommandArgv(shell: CommandShell, command: string, cwd: string): string[] {
+	agentPrefix ??= nicePrefix(shell);
+	const argv = commandArgv(shell, command);
+	return agentPrefix.length && canEnter(cwd) ? [...agentPrefix, ...argv] : argv;
 }
 
 /** One-line note for the tool description so the model writes commands in the right syntax. */

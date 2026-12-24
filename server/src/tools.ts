@@ -9,7 +9,7 @@ import Type, { type TSchema } from "typebox";
 import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, exifOrientation, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
-import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
+import { agentCommandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { PeerNetworkRequest } from "./extensions/types.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
@@ -1709,7 +1709,7 @@ const bashTool: ToolDef = {
 
 				const timeoutS = params.timeout ?? DEFAULT_BASH_TIMEOUT_S;
 				const cwdNow = curCwd();
-				const res = await runProcess(commandArgv(commandShell, params.command), {
+				const res = await runProcess(agentCommandArgv(commandShell, params.command, cwdNow), {
 					cwd: cwdNow,
 					timeoutMs: timeoutS * 1000,
 					signal,
