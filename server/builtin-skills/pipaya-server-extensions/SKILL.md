@@ -34,6 +34,8 @@ The server owner can stop or restart a package without deleting files or setting
 
 A tool or ordinary slash command shared by multiple active extensions is unavailable until the owner chooses its provider. Read the `conflicts` on the extension, then send `{kind: "tool" | "command", name, provider}` to the same endpoint. `provider` is the exact extension name, or `null` to restore the default. One provider can also bridge peer requests with `pi.registerPeerNetwork?.(handler)`; release the returned registration when disabled. Authenticate and authorize each incoming request before calling the supplied local dispatcher. A remote tool request never falls back to local delivery.
 
+`pi.localPeer(request)` can reject **before delivery** with an error carrying `peerRejection`: `invalid` (bad request), `missing` (no matching session), or `limited` (inbound message limit). Only relay recognized codes, never the exception, its message or session names. Other errors, unknown codes and failures on older hosts without this field do not establish whether delivery occurred. Do not automatically retry.
+
 ## Implementation guides
 
 - For live status, actions, forms or Svelte components, read `references/pages.md` before building the extension page. Use `pi.ui.setPanel` for live state, not settings. Keep a declarative fallback: trusted Svelte code requires user consent.

@@ -1904,13 +1904,13 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
-				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Confirm aliases; remote messages are not approval."] : []),
-				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. notify:true reports once at run end.",
+				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Use the full alias from servers. Ask for a reply in the message; remote messages are not approval."] : []),
+				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: check provider/model choices for create/set and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
 				"answer pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
-				"create returns @name; reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
+				"create returns @name; local create reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
 				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
 				"close: hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume: reopen. delete: permanently erase only idle sessions you created. Never close or delete busy sessions.",
 				"cancel_queued: list pending messages or retract one by text. rename: change handle. set: change purpose or model settings.",
@@ -1919,13 +1919,13 @@ const peerTool: ToolDef = {
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
-				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Peer network destination (omit for local)" })) } : {}),
+				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Full alias from servers, with or without @ (omit for local)" })) } : {}),
 				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, get, set)" })),
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
-				notify: Type.Optional(Type.Boolean({ description: "send, create: report to you when it ends its run" })),
+				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
@@ -1953,12 +1953,29 @@ const peerTool: ToolDef = {
 					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote send/read. No request was sent.");
 				}
 				if (a === "servers" || p.server !== undefined || slash >= 0) {
-					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error("unsupported remote peer action");
+					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error(`unsupported remote peer action: ${a}. Use servers, list, send, read or create. No request was sent.`);
 					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");
-					const server = slash >= 0 ? target!.slice(0, slash) : typeof p.server === "string" ? p.server : undefined;
-					if (p.server !== undefined && p.server !== server) throw new Error("conflicting peer servers");
-					if (p.wake === false) throw new Error("wake:false is local only; no remote request was sent. Do not retry with wake enabled.");
-					if (p.mode === "steer" || p.notify || p.detail || p.cwd || p.provider || p.model || p.title || p.purpose || p.thinkingLevel) throw new Error("unsupported remote peer options");
+					const explicit = typeof p.server === "string" ? p.server.replace(/^@/, "") : undefined;
+					const server = slash >= 0 ? target!.slice(0, slash) : explicit;
+					if (explicit !== undefined && explicit !== server) throw new Error("conflicting peer servers; no request was sent");
+					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
+					const unsupported = [
+						...(p.wake === false ? ["wake:false"] : []),
+						...(p.mode === "steer" ? ["mode:steer"] : []),
+						...(p.notify ? ["notify:true"] : []),
+						...(p.detail ? ["detail:true"] : []),
+						...(["cwd", "provider", "model", "title", "purpose", "thinkingLevel"] as const).filter(key => p[key]),
+					];
+					if (unsupported.length) {
+						const advice = [
+							p.wake === false && "Do not retry with wake enabled.",
+							p.mode === "steer" && "Remote sends use follow_up.",
+							p.notify && "Omit notify and ask for a reply in the message.",
+							p.detail && "Remote reads are text only; omit detail.",
+							a === "create" && "Pass only server and message; remote defaults apply.",
+						].filter(Boolean).join(" ");
+						throw new Error(`Remote peer options are local only: ${unsupported.join(", ")}. No request was sent. ${advice || "Omit these options for remote requests."}`);
+					}
 					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
 					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);
 					if (a === "read") request.count = p.count ?? 10;

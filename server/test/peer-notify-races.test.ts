@@ -86,6 +86,34 @@ function makeHost(store: SessionStore, overrides: Partial<PeerHost> = {}) {
 }
 
 describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
+	test("only pre-dispatch rejections carry peer codes; long remote reads stay bounded", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("b", "B1");
+			const { peers, delivered } = makeHost(store);
+			const request = { action: "send" as const, server: "lab", sender: "R", name: "B1", message: "x".repeat(8000) };
+			await expect(peers.localPeer({ ...request, message: request.message + "x" })).rejects.toMatchObject({ peerRejection: "invalid" });
+			await peers.localPeer(request);
+			expect(delivered[0]?.text.endsWith(request.message)).toBe(true);
+			for (let i = 0; i < 9; i++) {
+				await expect(peers.localPeer({ ...request, name: "missing" })).rejects.toMatchObject({ peerRejection: "missing", message: "remote peer session not found" });
+			}
+			await expect(peers.localPeer(request)).rejects.toMatchObject({ peerRejection: "limited" });
+			const late = async (): Promise<never> => { throw Object.assign(new Error("private"), { peerRejection: "missing" }); };
+			const failing = makeHost(store, { deliver: late, create: late }).peers;
+			for (const action of ["create", "send"] as const) {
+				const error = await failing.localPeer({ ...request, action }).catch(e => e);
+				expect(error).not.toHaveProperty("peerRejection");
+				expect(error.message).toContain("delivery uncertain");
+			}
+			for (let i = 0; i < 40; i++) store.appendMessage("b", i, { role: "user", timestamp: i, content: `${i}: ${request.message}` });
+			const text = await peers.localPeer({ ...request, action: "read", count: 40 });
+			expect(text.length).toBeLessThanOrEqual(32_000);
+			expect(text).toContain("older message(s) left out");
+			expect(text).toContain("user: 39:");
+		} finally { db.close(); }
+	});
+
 	test("peer reads hide client metadata, remote reads omit tools and explain empty windows", async () => {
 		const { db, store, seed } = makeStore();
 		try {
