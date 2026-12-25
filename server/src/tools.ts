@@ -304,6 +304,7 @@ async function stateForWrite(key: string, file: string, shown: string, atCall: P
  * file as the write knows it. A checkpoint that fails does not stop the write.
  */
 async function checkpointBefore(ctx: ToolContext, file: string, shown: string, seen: FileState, signal?: AbortSignal): Promise<unknown> {
+	stopIfAborted(signal); // spares the long read
 	let snap: unknown = null;
 	if (ctx.fileCheckpoint) {
 		try { snap = await ctx.fileCheckpoint.beforeWrite(file); } catch { snap = null; }

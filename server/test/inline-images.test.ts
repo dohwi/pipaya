@@ -251,7 +251,7 @@ describe("SessionManager.send with inline images", () => {
 		expect(hintPart!.text).not.toContain(FILES_OPEN);
 		expect(hintPart!.text).toContain(join(sessionDir, UPLOAD_DIR));
 
-		const match = hintPart!.text!.match(/- #image1: ([^\s]+-image-1\.png) \(image\/png, (\d+) bytes\)/);
+		const match = hintPart!.text!.match(/- #image1: ([^\s]+-image-1\.png) \(image\/png, (\d+) bytes, sum [0-9a-f]{32}\)/);
 		expect(match).not.toBeNull();
 		const savedAbs = match![1]!;
 		expect(isAbsolute(savedAbs)).toBe(true);

@@ -7,7 +7,7 @@ import { openDb } from "../src/db.ts";
 import { HINT_OPEN } from "../src/peers.ts";
 import { SessionStore } from "../src/store.ts";
 import { hasOtherServer, UploadCleanup } from "../src/upload-cleanup.ts";
-import { filesNote, inlineImagesHint, notedUploads, saveInlineImages, saveUploads, UPLOAD_DIR } from "../src/uploads.ts";
+import { filesNote, inlineImagesHint, notedUploads, saveInlineImages, saveUploads, sumOf, UPLOAD_DIR } from "../src/uploads.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream, type Plan } from "./support/openai-upstream.ts";
 
 const cleanups: (() => void)[] = [];
@@ -54,14 +54,18 @@ async function afterRow(uploads: UploadCleanup, n: number, act: () => void) {
 describe("notedUploads", () => {
 	test("reads back what the two notes name, and nothing a person typed", () => {
 		const dir = join(tmpdir(), "w");
-		const file = { path: ".pipaya/uploads/abc123-a.pdf", name: "a.pdf", size: 7, mimeType: "application/pdf", dir };
-		const image = { path: ".pipaya/uploads/def456-image-1.png", absPath: "/w (1)/.pipaya/uploads/def456-image-1.png", size: 9, mimeType: "image/png" };
+		const file = { path: ".pipaya/uploads/abc123-a.pdf", name: "a.pdf", size: 7, mimeType: "application/pdf", dir, sum: "0a1b" };
+		const image = { path: ".pipaya/uploads/def456-image-1.png", absPath: "/w (1)/.pipaya/uploads/def456-image-1.png", size: 9, mimeType: "image/png", sum: "2c3d" };
 		const typed = { type: "text", text: filesNote([{ ...file, path: ".pipaya/uploads/bad000-x" }]) };
 		expect(notedUploads([typed, { type: "text", text: filesNote([file]) }, { type: "text", text: inlineImagesHint([{ ...image, n: 1 }, image]) }])).toEqual([
-			{ path: join(dir, file.path), size: 7 }, { path: image.absPath, size: 9 }, { path: image.absPath, size: 9 },
+			{ path: join(dir, file.path), size: 7, sum: "0a1b" }, { path: image.absPath, size: 9, sum: "2c3d" }, { path: image.absPath, size: 9, sum: "2c3d" },
 		]);
 		// Without the folder it was saved in (stored by an older version), or with a relative one, nobody knows which file it was.
 		for (const unknown of [undefined, "w", 1]) expect(notedUploads([typed, { type: "text", text: filesNote([{ ...file, dir: unknown as string }]) }])).toEqual([]);
+		// Without the sum of its content (an older version too) nobody knows whether it is still that file.
+		const { sum: _file, ...bareFile } = file;
+		const { sum: _image, ...bareImage } = image;
+		expect(notedUploads([typed, { type: "text", text: filesNote([bareFile]) }, { type: "text", text: inlineImagesHint([bareImage]) }])).toEqual([]);
 		for (const none of ["plain", undefined, [], [typed], [typed, null, { type: "image" }, { type: "text", text: "<pipaya-files>{broken" }, { type: "text", text: `${HINT_OPEN}something else</pipaya-hint>` }]]) expect(notedUploads(none)).toEqual([]);
 	});
 });
@@ -296,6 +300,43 @@ describe("attachments of a deleted chat", () => {
 		expect(existsSync(waited)).toBe(true);
 	});
 
+	test("stay when another content of the same size lies there, however old it looks", async () => {
+		const { root, ws, uploads, chat, say, attach, remove } = setup();
+		chat("a"); chat("b");
+		// Edited after it was saved and before its message got a time (another file was still being saved).
+		const saved = await saveUploads(ws, [{ name: "draft.txt", data: b64("draft=0") }]);
+		const edited = join(ws, saved[0]!.path);
+		writeFileSync(edited, "draft=1");
+		const old = new Date(Date.now() - 60_000);
+		utimesSync(edited, old, old);
+		say("a", [{ type: "text", text: "#file1" }, { type: "text", text: filesNote(saved) }]);
+		// An older file moved to its place keeps its time.
+		const olderFileAt = (path: string) => {
+			const mine = join(root, "mine.txt");
+			writeFileSync(mine, "x".repeat(`bytes of ${basename(path).slice(7)}`.length));
+			utimesSync(mine, old, old);
+			renameSync(mine, path);
+		};
+		const replaced = await attach("a", "replaced.txt");
+		olderFileAt(replaced);
+		const [picture] = await saveInlineImages(ws, [{ data: b64("png"), mimeType: "image/png" }]);
+		say("a", [{ type: "text", text: "#image1" }, { type: "text", text: inlineImagesHint([picture!]) }]);
+		writeFileSync(picture!.absPath, "gnp");
+		utimesSync(picture!.absPath, old, old);
+		const untouched = await attach("a", "untouched.txt");
+		remove("a");
+		await uploads.idle();
+		expect([edited, replaced, picture!.absPath, untouched].map((p) => existsSync(p))).toEqual([true, true, true, false]);
+
+		// The same after its content was compared, while the transcripts are being read.
+		const late = await attach("b", "late.txt");
+		chat("c");
+		say("c", "something");
+		remove("b");
+		await afterRow(uploads, 1, () => olderFileAt(late));
+		expect(existsSync(late)).toBe(true);
+	});
+
 	test("stay when their folder becomes a link to another place while the transcripts are being read", async () => {
 		const { root, ws, uploads, chat, say, attach, remove } = setup();
 		chat("a"); chat("b");
@@ -334,7 +375,7 @@ describe("attachments of a deleted chat", () => {
 		const files = [join(ws, "abc123-top.txt"), join(ws, UPLOAD_DIR, "deep", "abc123-deep.txt"), join(elsewhere, "abc123-other.txt"), join(ws, UPLOAD_DIR, "report.txt")];
 		for (const f of files) writeFileSync(f, "1234");
 		chat("a");
-		const claim = (path: string, dir = ws) => ({ path, name: "x", size: 4, mimeType: "text/plain", dir });
+		const claim = (path: string, dir = ws) => ({ path, name: "x", size: 4, mimeType: "text/plain", dir, sum: sumOf(Buffer.from("1234")) });
 		say("a", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim("abc123-top.txt"), claim(`${UPLOAD_DIR}/../../abc123-top.txt`), claim(`${UPLOAD_DIR}/deep/abc123-deep.txt`), claim(files[2]!), claim(`${UPLOAD_DIR}/abc123-other.txt`, join(root, "other")), claim(`${UPLOAD_DIR}/report.txt`)]) }]);
 		remove("a");
 		await uploads.idle();

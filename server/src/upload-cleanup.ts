@@ -2,8 +2,8 @@
  * Attachments go with their chat. What a user attaches is saved in the working directory (`.pipaya/uploads`, see
  * uploads.ts) and nothing else ever removes it. When a chat is deleted, the files its own messages came with are deleted
  * too, except one that something may still want: another chat, a scheduled task or a goal mentions it, git tracks it, or
- * it was changed after it was attached. A file saved in a folder the chat has left since stays as well, also when the
- * folder was a link that leads elsewhere by now.
+ * it is no longer the file that was attached (its content is compared). A file saved in a folder the chat has left since
+ * stays as well, also when the folder was a link that leads elsewhere by now.
  *
  * Nothing is deleted while another pipaya server is installed for the same user (stable next to canary, the desktop app
  * next to a standalone server): its chats can work in the same folders and name the same files, and this database does
@@ -13,11 +13,12 @@
  * leaves the files where they are.
  */
 import type { Database } from "bun:sqlite";
-import { existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { constants, existsSync, lstatSync, realpathSync, type Stats, unlinkSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { buildChildEnv } from "./child-env.ts";
-import { notedUploads, UPLOAD_DIR } from "./uploads.ts";
+import { contentSum, notedUploads, UPLOAD_DIR } from "./uploads.ts";
 
 /** The random start of every saved name. It alone counts as a mention, however the rest of the path is spelled. */
 const ID = /[0-9a-f]{6}-/g;
@@ -33,8 +34,8 @@ const ELSEWHERE = [
 	["sessions", "system_prompt"], ["session_compactions", "summary"], ["file_checkpoints", "path"], ["extension_entries", "data"], ["extension_session_data", "value"],
 ].map(([table, column]) => `SELECT ${column} AS text FROM ${table} WHERE ${column} IS NOT NULL`).join(" UNION ALL ");
 
-/** `at`: when its message was written, which is right after the file was. */
-type Attachment = { path: string; size: number; at: number };
+/** `at`: when its message was written, which is after the file was. `seen`: the file on disk when its content was compared. */
+type Attachment = { path: string; size: number; sum: string; at: number; seen?: Stats };
 
 const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
 
@@ -77,11 +78,38 @@ async function trackedIn(dir: string): Promise<Set<string> | null> {
 	}
 }
 
-/** Deletes the file as it was saved. A link, or a file written to since, is somebody's work and stays. */
+/**
+ * Whether the file still holds the bytes that were attached. Its size and time do not tell: it can be edited before its
+ * message gets a time, and an older file moved to its place keeps the time it had.
+ */
+async function isAsSaved(file: Attachment): Promise<boolean> {
+	try {
+		const fh = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+		try {
+			file.seen = await fh.stat();
+			if (!file.seen.isFile() || file.seen.size !== file.size) return false;
+			const [sum, chunk] = [contentSum(), Buffer.allocUnsafe(256 * 1024)];
+			for (let pos = 0; pos <= file.size; ) { // a file that grows meanwhile ends it too
+				const { bytesRead } = await fh.read(chunk, 0, chunk.length, pos);
+				if (!bytesRead) break;
+				sum.add(chunk.subarray(0, bytesRead));
+				pos += bytesRead;
+			}
+			return sum.end() === file.sum;
+		} finally {
+			await fh.close();
+		}
+	} catch {
+		return false;
+	}
+}
+
+/** Deletes a file `isAsSaved` has looked at. A link, or a file written to or replaced since, is somebody's work and stays. */
 function removeUnchanged(file: Attachment): boolean {
 	try {
 		if (!isRealFolder(dirname(file.path))) return false; // again: it may have become a link while the transcripts were read
-		const st = lstatSync(file.path);
+		const [st, seen] = [lstatSync(file.path), file.seen];
+		if (!seen || st.ino !== seen.ino || st.dev !== seen.dev || st.mtimeMs !== seen.mtimeMs || st.ctimeMs !== seen.ctimeMs) return false;
 		if (!st.isFile() || st.size !== file.size || Math.floor(st.mtimeMs) > file.at) return false;
 		unlinkSync(file.path);
 		return true;
@@ -125,9 +153,9 @@ export class UploadCleanup {
 			try { message = JSON.parse(row.data); } catch { continue; }
 			// Its own time: a message that waited in a queue was stored long after its files.
 			const at = typeof message.timestamp === "number" ? message.timestamp : row.at;
-			for (const { path, size } of notedUploads(message.content)) {
+			for (const { path, size, sum } of notedUploads(message.content)) {
 				const file = resolve(path);
-				if (folders.includes(dirname(file)) && idOf(file)) this.released.push({ path: file, size, at });
+				if (folders.includes(dirname(file)) && idOf(file)) this.released.push({ path: file, size, sum, at });
 			}
 		}
 		if (this.released.length) this.job ??= this.run();
@@ -147,7 +175,7 @@ export class UploadCleanup {
 		for (const [dir, list] of Map.groupBy(files, (f) => dirname(f.path))) {
 			if (this.closed) return;
 			const tracked = isRealFolder(dir) ? await trackedIn(dir) : null;
-			if (tracked) for (const f of list) if (!tracked.has(idOf(f.path)!)) left.set(idOf(f.path)!, [...(left.get(idOf(f.path)!) ?? []), f]);
+			if (tracked) for (const f of list) if (!tracked.has(idOf(f.path)!) && await isAsSaved(f)) left.set(idOf(f.path)!, [...(left.get(idOf(f.path)!) ?? []), f]);
 		}
 		const keepMentioned = (text: string) => { for (const id of text.match(ID) ?? []) left.delete(id); };
 		// In the order rows are added, so a message that arrives while this runs is read too. When the row read last is gone,

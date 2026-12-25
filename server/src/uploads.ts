@@ -1,5 +1,5 @@
 /** Files and images a user attaches: how they are named, limited, saved in the working directory and described to the model. */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
@@ -30,8 +30,22 @@ export function safeName(raw: string): string {
 	return (base || "file").slice(-120);
 }
 
-/** `path` is relative to `dir`, the real location of the working directory of that time (absent in messages stored before it was noted). */
-export interface SavedFile { path: string; name: string; size: number; mimeType: string; dir?: string }
+/** Tells a saved file from any other that lies at its path later. Short, because the model reads it too. */
+export function contentSum() {
+	const hash = createHash("sha256");
+	return { add: (bytes: Uint8Array) => void hash.update(bytes), end: () => hash.digest("hex").slice(0, 32) };
+}
+export function sumOf(bytes: Uint8Array): string {
+	const sum = contentSum();
+	sum.add(bytes);
+	return sum.end();
+}
+
+/**
+ * `path` is relative to `dir`, the real location of the working directory of that time; `sum` is the `contentSum` of the
+ * file. Both are absent in messages stored before they were noted.
+ */
+export interface SavedFile { path: string; name: string; size: number; mimeType: string; dir?: string; sum?: string }
 
 /** Write the files a user attached into the session's working directory and say where they went. */
 export async function saveUploads(cwd: string, files: { name: string; data: string }[]): Promise<SavedFile[]> {
@@ -48,8 +62,9 @@ export async function saveUploads(cwd: string, files: { name: string; data: stri
 		let abs: string;
 		try { abs = safePath(cwd, path); } catch (e) { throw badRequest((e as Error).message); }
 		await mkdir(dirname(abs), { recursive: true });
-		await writeFile(abs, f.bytes);
-		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path), dir: realpathSync(cwd) });
+		const dir = realpathSync(cwd); // before writing, so the note names the place the bytes go to
+		await writeFile(resolve(dir, path), f.bytes);
+		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path), dir, sum: sumOf(f.bytes) });
 	}
 	return out;
 }
@@ -79,7 +94,7 @@ const canonicalInlineMime = (raw: unknown): string => {
 };
 
 /** `absPath` goes through no link of the working directory: the clean-up compares it with the folder's real location. */
-export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string; /** 1-based position among the message's images (`#imageN`) */ n?: number }
+export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string; sum?: string; /** 1-based position among the message's images (`#imageN`) */ n?: number }
 
 /**
  * Persist user inline images under `.pipaya/uploads/` so the agent has on-disk paths (e.g. for sharing with
@@ -102,11 +117,11 @@ export async function saveInlineImages(
 			const mimeType = canonicalInlineMime(img.mimeType);
 			const ext = INLINE_IMAGE_EXT.get(mimeType) ?? "img";
 			const relPath = `${UPLOAD_DIR}/${randomUUID().slice(0, 6)}-image-${i + 1}.${ext}`;
-			const absPath = safePath(cwd, relPath);
-			await mkdir(dirname(absPath), { recursive: true });
+			await mkdir(dirname(safePath(cwd, relPath)), { recursive: true });
+			const absPath = resolve(realpathSync(cwd), relPath);
 			await writeFile(absPath, bytes);
 			total += bytes.length;
-			out.push({ path: relPath, absPath: resolve(realpathSync(cwd), relPath), size: bytes.length, mimeType, n: i + 1 });
+			out.push({ path: relPath, absPath, size: bytes.length, mimeType, sum: sumOf(bytes), n: i + 1 });
 		} catch {
 			// Skip malformed, oversized, or unwritable items without breaking inline image delivery.
 		}
@@ -118,27 +133,31 @@ const IMAGES_OPEN = `${HINT_OPEN}The user's inline images`;
 /** Hidden `<pipaya-hint>` block exposing saved inline image absolute paths to the model. */
 export function inlineImagesHint(saved: SavedInlineImage[]): string {
 	if (!saved.length) return "";
-	const list = saved.map((img) => `- ${img.n ? `#image${img.n}: ` : ""}${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes)`).join("\n");
+	const list = saved.map((img) => `- ${img.n ? `#image${img.n}: ` : ""}${img.absPath} (${canonicalInlineMime(img.mimeType)}, ${img.size} bytes${img.sum ? `, sum ${img.sum}` : ""})`).join("\n");
 	return `${IMAGES_OPEN} were also saved on disk (#imageN in the message is the Nth attached image; pass an absolute path to another session via peer(action=send) or peer(action=create) so the receiving session can open it with read):\n${list}</pipaya-hint>`;
 }
 
 /**
  * Where the files that `filesNote` and `inlineImagesHint` name in a stored message were saved, as absolute paths. A file
- * whose folder was not noted is left out: the chat may have moved since, and another folder can hold the same path (a
- * copied project). The first block is the text somebody typed, so a look-alike in there is not read.
+ * whose folder or sum was not noted is left out: the chat may have moved since, another folder can hold the same path (a
+ * copied project), and another file can lie there by now. The first block is the text somebody typed, so a look-alike in
+ * there is not read.
  */
-export function notedUploads(content: unknown): { path: string; size: number }[] {
+export function notedUploads(content: unknown): { path: string; size: number; sum: string }[] {
 	if (!Array.isArray(content)) return [];
-	const out: { path: string; size: number }[] = [];
+	const out: { path: string; size: number; sum: string }[] = [];
 	for (const block of content.slice(1) as ({ type?: unknown; text?: unknown } | null)[]) {
 		if (block?.type !== "text" || typeof block.text !== "string") continue;
 		if (block.text.startsWith(FILES_OPEN)) {
 			try {
 				const files = JSON.parse(block.text.slice(FILES_OPEN.length, block.text.indexOf("</pipaya-files>"))) as Partial<SavedFile>[];
-				for (const f of files) if (typeof f.path === "string" && typeof f.size === "number" && typeof f.dir === "string" && isAbsolute(f.dir)) out.push({ path: resolve(f.dir, f.path), size: f.size });
+				for (const f of files) {
+					if (typeof f.path !== "string" || typeof f.size !== "number" || typeof f.sum !== "string") continue;
+					if (typeof f.dir === "string" && isAbsolute(f.dir)) out.push({ path: resolve(f.dir, f.path), size: f.size, sum: f.sum });
+				}
 			} catch { /* an unreadable note names nothing */ }
 		} else if (block.text.startsWith(IMAGES_OPEN)) {
-			for (const m of block.text.matchAll(/^- (?:#image\d+: )?(.+) \([^()]+, (\d+) bytes\)(?:<\/pipaya-hint>)?$/gm)) out.push({ path: m[1]!, size: Number(m[2]) });
+			for (const m of block.text.matchAll(/^- (?:#image\d+: )?(.+) \([^()]+, (\d+) bytes, sum ([0-9a-f]+)\)(?:<\/pipaya-hint>)?$/gm)) out.push({ path: m[1]!, size: Number(m[2]), sum: m[3]! });
 		}
 	}
 	return out;
