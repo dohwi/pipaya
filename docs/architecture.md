@@ -23,11 +23,15 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 1. The composer calls `POST /sessions/:id/messages`.
 2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
 3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
-4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI.
+4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI. Before pi's loop, `autoCompact()` compacts when the context plus the messages about to be sent reaches the threshold; between turns `compactMidRun()` does the same.
 5. Agent events reach `onAgentEvent()`. Streaming text goes out as `message_update`. A finished message is saved with `store.appendMessage()` and then published as `message_end`.
 6. After a failure, `run()` tries the recoveries in order: smaller images, another CLI account, compaction, fallback model. CLI chats use only the account switch.
 7. `run_finished` is published and the queue continues.
 8. In the client, `ServerLink` receives each event, the store updates lists and badges, and `ChatState.apply()` updates the open transcript.
+
+Close to the threshold, `CompactionAhead` (`compaction-ahead.ts`) writes the next summary in the background, and `compact()` uses it when it is due. It lives in memory only, publishes no events and is dropped when the summarized messages, the previous compaction, the models or the settings change. It never holds up a chat: it takes a slot of the connection only when one is free (`givingWay()` in `concurrency-gate.ts`) and gives it back when any other call has to wait. `compact()` first publishes `compaction_started` and waits for a summary still being written, then checks it and stores it with no `await`, event or model look-up in between, since those can run extension code; otherwise it plans from the current settings and runs `session_before_compact` as usual. The tokens of each reply are stored at once by `store.addCompactionUsage()` as a `session_compactions` row that repeats the latest compaction (`upto_seq` -1 when there is none), so they count whether or not the summary is used; `addCompaction()` moves them to the compaction when it is.
+
+A model request that fails before any content is repeated for about 90 seconds (`withUpstreamRetry()`). If it still fails with a network or gateway error, the server checks whether its own machine is offline: TCP connects, without sending data, to port 443 of Cloudflare DNS (`1.1.1.1`, `2606:4700:4700::1111`) and Google DNS (`8.8.8.8`, `2001:4860:4860::8888`). One success means online, and the error stands. Otherwise the run waits, checks again every 15 seconds and repeats the request once the connection is back, for up to 6 hours per request; clients get `run_retrying` with `offline: true`. The check never runs without such a failure, and it is skipped (the error stands) for a private server that failed by itself, when the connection or one of its keys has its own proxy, or when `HTTP_PROXY`/`HTTPS_PROXY` is set. When in doubt the error stands: an unneeded wait would block a run for hours. A connection that comes back after the 6 hours does not start new retries. Subagents and one-shot helper calls do not wait.
 
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
 
@@ -45,7 +49,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 
 | To change | Start at |
 |---|---|
-| Startup, wiring, shutdown order | `index.ts`, `app.ts` |
+| Startup, wiring, shutdown order | `index.ts`, `app.ts`; one server per database in `data-lock.ts` |
 | An endpoint | `routes/`, with its schema in `schemas.ts` |
 | Sessions, runs, queue, recovery | `sessions.ts` |
 | Reading and writing sessions and messages | `store.ts` |
@@ -54,9 +58,10 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
-| Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts` |
-| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts` |
-| Context size | `compaction.ts`, `context-pruning.ts`, `context.ts` |
+| Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
+| Models and connections | `models.ts`, `configuration.ts`, `connection-keys.ts`, `refusal.ts` |
+| Retries and fallback | `upstream-retry.ts`, `fallback-model.ts`; waiting for the internet connection in `internet-check.ts` |
+| Context size | `compaction.ts`, `compaction-ahead.ts`, `context-pruning.ts`, `context.ts` |
 | Agent CLIs | `acp/` ([acp-internals.md](acp-internals.md)) |
 | Subagents | `subagents.ts` ([delegate.md](delegate.md)) |
 | Messages between sessions | `peers.ts`, `peer-batches.ts`, `peer-inbox.ts` |
@@ -64,6 +69,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
+| Icons of MCP servers, skills and roles | `item-icons.ts` (the PNG files, for the app's `/tool-icons` and the agents' `server_settings` → `icons`), `icon-tile.ts` (draws a shape from `shared/icon-shapes.ts` as PNG) |
 | Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
 
@@ -93,6 +99,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
 | Slash commands | `lib/commands.ts` |
+| Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
 | Native desktop code | `src-tauri/src/` |
 

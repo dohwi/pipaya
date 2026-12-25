@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { learnTokens, measuredSpeed, SpeedMeter, textUnits, tokensPerUnit } from "../src/lib/output-speed";
+import { averageSpeed, learnTokens, measuredSpeed, SpeedMeter, textUnits, tokensPerUnit } from "../src/lib/output-speed";
 import type { AssistantItem } from "../src/lib/types";
 
 const text = (s: string) => ({ type: "text" as const, text: s });
@@ -23,6 +23,19 @@ describe("measured speed", () => {
 		expect(measuredSpeed({ blocks: [text("x")], usage: usage(5), outputMs: 900, visibleMs: 900 })).toBeNull(); // too short
 		expect(measuredSpeed({ blocks: [text("x")], usage: usage(500) })).toBeNull(); // older server
 		expect(measuredSpeed({ blocks: [], usage: undefined })).toBeNull();
+	});
+});
+
+describe("average speed", () => {
+	test("weighs replies by their time and skips the ones without a figure", () => {
+		const fast = { blocks: [text("x")], usage: usage(100), outputMs: 1000, visibleMs: 1000 };
+		const slow = { blocks: [text("x")], usage: usage(200), outputMs: 9000, visibleMs: 9000 };
+		const short = { blocks: [text("x")], usage: usage(5), outputMs: 900, visibleMs: 900 };
+		expect(averageSpeed([fast, short, slow])).toEqual({ rate: 30, count: 2 });
+	});
+	test("nothing measurable", () => {
+		expect(averageSpeed([])).toBeNull();
+		expect(averageSpeed([{ blocks: [], usage: undefined }])).toBeNull();
 	});
 });
 

@@ -12,7 +12,7 @@ import type { PaletteSpec } from "./store-model";
 export function worktreeOpener(serverId: string, dirs: readonly DirBlock[]) {
 	const link = app.links[serverId];
 	if (!link?.online) return;
-	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s)) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
+	const session = dirs.flatMap(dirSessions).find(s => dirs.some(d => d.path === workDir(s) || d.path === s.cwd) && link.repos[s.cwd]?.root && link.repos[s.cwd]?.root === link.repos[workDir(s)]?.root);
 	if (!session) return;
 	const existing = (path: string) => app.dirsByServer[serverId]?.find(d => workdirKey(d.path) === workdirKey(path));
 	return () => {
@@ -69,14 +69,16 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 	const home = link.workspace?.home;
 	const title = t("'{title}'의 작업 폴더", { title: sessionTitle(x.title) });
 	const move = (path: string) => void app.moveWorkdir(x.id, path, true, link.id);
+	let spec: PaletteSpec | null = null;
 	const browse = () => {
 		app.customDirPicker = {
 			serverId: link.id, title, initialPath: list.find(w => w.current)?.path,
 			confirmLabel: t("작업 폴더 옮기기"), onpick: move,
+			onback: spec ? () => (app.palette = spec) : undefined,
 		};
 	};
 	if (list.length < 2) return browse();
-	app.palette = {
+	spec = {
 		title,
 		empty: msg("선택할 폴더가 없습니다"),
 		items: [...list.map((w) => ({
@@ -88,4 +90,5 @@ export async function chooseWorkdir(x: { id: string; title: string }, serverId?:
 		})), { id: "__browse__", title: t("다른 폴더 선택"), sub: t("서버의 다른 폴더를 찾아서 고릅니다") }],
 		onpick: (it) => it.id === "__browse__" ? browse() : move(it.id),
 	};
+	app.palette = spec;
 }

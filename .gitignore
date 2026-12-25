@@ -48,6 +48,7 @@ data/
 *.db
 *.db-shm
 *.db-wal
+*.db.lock
 .env
 
 # rust / android build output

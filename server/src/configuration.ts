@@ -21,7 +21,7 @@ import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
 import { ModelIcons } from "./model-icons.ts";
 import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
-import { MAX_CONCURRENT_SUBAGENTS, MAX_DELEGATES_PER_RUN, MAX_SUBAGENT_TURNS } from "./subagents.ts";
+import { DEFAULT_STALL_MINUTES, MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_MINUTES, MAX_SUBAGENT_TURNS, NO_LIMIT } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
 import { RESERVED_CREDENTIAL_IDS } from "./voice-input.ts";
@@ -204,11 +204,25 @@ export const DelegatePolicy = Type.Object({
 	policy: Type.Union([Type.Literal("defined"), Type.Literal("allowlist"), Type.Literal("any")], { description: "defined: subagents use the model their role file names (a `model` argument is refused); allowlist: the `model` argument may pick only from `models`; any: any model" }),
 	models: Type.Array(Type.String({ minLength: 3, maxLength: 200 }), { maxItems: 50, description: "provider/model entries the allowlist permits" }),
 	maxConcurrent: Type.Integer({ minimum: 1, maximum: 8, description: "Subagents running at once per session" }),
-	maxCalls: Type.Integer({ minimum: 1, maximum: 50, description: "delegate calls per run of the calling session" }),
-	maxTurns: Type.Integer({ minimum: 1, maximum: 50, description: "Upper bound on a subagent's model calls, whatever its role file asks for" }),
+	maxCalls: Type.Integer({ minimum: NO_LIMIT, maximum: 200, description: "delegate calls per run of the calling session; 0 = no limit" }),
+	maxTurns: Type.Integer({ minimum: NO_LIMIT, maximum: MAX_SUBAGENT_TURNS, description: "Upper bound on a subagent's model calls, whatever its role file asks for; 0 = no bound (a role file's own limit still holds)" }),
+	// Optional like `roles`: settings and clients from before it existed still validate.
+	maxMinutes: Type.Optional(Type.Integer({ minimum: NO_LIMIT, maximum: MAX_SUBAGENT_MINUTES, description: "Minutes one subagent may run before it is stopped and reports what it has; 0 = no limit" })),
+	stallMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_SUBAGENT_MINUTES, description: "Minutes without model output or tool progress before a subagent counts as stuck and is stopped. A running tool or a wait for a model slot gets at least 31 minutes" })),
 }, { additionalProperties: false });
-export type DelegatePolicyValue = Static<typeof DelegatePolicy> & { roles: "defined" | "any" };
-export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", policy: "defined", models: [], maxConcurrent: MAX_CONCURRENT_SUBAGENTS, maxCalls: MAX_DELEGATES_PER_RUN, maxTurns: MAX_SUBAGENT_TURNS };
+export type DelegatePolicyValue = Static<typeof DelegatePolicy> & { roles: "defined" | "any"; maxMinutes: number; stallMinutes: number };
+export const DEFAULT_DELEGATE_POLICY: DelegatePolicyValue = { roles: "defined", policy: "defined", models: [], maxConcurrent: MAX_CONCURRENT_SUBAGENTS, maxCalls: NO_LIMIT, maxTurns: NO_LIMIT, maxMinutes: NO_LIMIT, stallMinutes: DEFAULT_STALL_MINUTES };
+/**
+ * The defaults and highest choices from before "no limit" existed. The policy is always saved whole, so changing any one
+ * setting stored these too: in a policy that old (no `stallMinutes`) they read as no limit. Other values were picked and stay.
+ */
+const FORMER_LIMITS = { maxCalls: [12, 50], maxTurns: [30, 50, 100], maxMinutes: [30] };
+function readDelegatePolicy(saved: Record<string, unknown>): Record<string, unknown> {
+	const v: Record<string, unknown> = { ...DEFAULT_DELEGATE_POLICY, ...saved };
+	if (saved.stallMinutes === undefined)
+		for (const [k, former] of Object.entries(FORMER_LIMITS)) if (former.includes(v[k] as number)) v[k] = NO_LIMIT;
+	return v;
+}
 export const ToolsInfo = Type.Object({
 	delegate: Type.Optional(DelegatePolicy),
 	toggleable: Type.Array(Type.String(), { description: "Tools that can be switched off" }),
@@ -432,7 +446,7 @@ export class Configuration {
 	delegatePolicy(): DelegatePolicyValue {
 		const row = this.db.query("SELECT data FROM settings WHERE key = 'delegate_policy'").get() as { data: string } | null;
 		try {
-			const v = row ? { roles: "defined", ...JSON.parse(row.data) } : null;
+			const v = row ? readDelegatePolicy(JSON.parse(row.data)) : null;
 			return Value.Check(DelegatePolicy, v) ? (v as DelegatePolicyValue) : DEFAULT_DELEGATE_POLICY;
 		} catch { return DEFAULT_DELEGATE_POLICY; }
 	}
@@ -442,9 +456,9 @@ export class Configuration {
 		const bad = models.find((m) => !m.includes("/") || !this.registry.models.getModel(m.slice(0, m.indexOf("/")), m.slice(m.indexOf("/") + 1)));
 		if (bad) throw badRequest(`unknown model ${bad}; use provider/model of a configured model`);
 		if (p.policy === "allowlist" && !models.length) throw badRequest("the allowlist policy needs at least one model");
-		// A request without `roles` (an older client) keeps the saved role policy.
-		const roles = p.roles ?? this.delegatePolicy().roles;
-		const data = JSON.stringify({ ...p, roles, models });
+		// A request without `roles`, `maxMinutes` or `stallMinutes` (an older client) keeps the saved ones.
+		const saved = this.delegatePolicy();
+		const data = JSON.stringify({ ...p, roles: p.roles ?? saved.roles, maxMinutes: p.maxMinutes ?? saved.maxMinutes, stallMinutes: p.stallMinutes ?? saved.stallMinutes, models });
 		this.db.query("INSERT INTO settings (key, data) VALUES ('delegate_policy', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data });
 		return this.toolsInfo();
 	}

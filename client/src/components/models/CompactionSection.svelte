@@ -178,6 +178,11 @@
 			onchange={(v) => { pct = null; void setting.save({ ...s, thresholdPercent: v }); }}
 		/>
 		<p class="hint note">{t("컨텍스트가 {percent}%를 넘으면 다음 메시지 전에 압축합니다 (기본 {default}%)", { percent: pct ?? s.thresholdPercent, default: def?.thresholdPercent ?? 90 })}</p>
+		{#if s.prepareAhead !== undefined}
+			<SettingRow label={t("요약 미리 준비")} hint={t("압축 기준에 가까워지면 요약을 미리 만들어 기다리는 시간을 줄입니다. 쓰지 않은 요약도 토큰을 씁니다.")} dim={!s.auto}>
+				<Switch checked={s.prepareAhead} label={t("요약 미리 준비")} disabled={setting.busy || !s.auto} onchange={(on) => void setting.save({ ...s, prepareAhead: on })} />
+			</SettingRow>
+		{/if}
 		{#if supportsPrompt || supportsTokens}
 			<Accordion variant="line">
 				{#snippet head()}

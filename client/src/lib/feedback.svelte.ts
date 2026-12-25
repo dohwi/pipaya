@@ -118,6 +118,25 @@ export class Feedback {
     this.startTimer(this.toastTimers, id, ms, () => this.dismissToast(id));
   }
 
+  /** The toast of the last dialog that could not open. */
+  private failedPart = 0;
+
+  /** A dialog that could not load or draw. Failed again: one toast, not a pile. */
+  partFailed(text: string, action: Toast["action"]) {
+    this.dismissFailedPart();
+    this.toast(text, "error", undefined, action);
+    this.failedPart = this.toasts.at(-1)?.id ?? 0;
+  }
+
+  /** Puts that toast away; false when it is not up. Esc asks first: it was meant for the dialog, not for the running agent. */
+  dismissFailedPart(): boolean {
+    const id = this.failedPart;
+    this.failedPart = 0;
+    if (!this.toasts.some((x) => x.id === id)) return false;
+    this.dismissToast(id);
+    return true;
+  }
+
   /** Pause a toast's auto-dismiss timer while the user hovers or expands the stack to read it. */
   pauseToast(id: number) {
     this.pauseTimer(this.toastTimers, id);

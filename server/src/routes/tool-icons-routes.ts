@@ -3,21 +3,17 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, read
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import Type from "typebox";
-import type { Configuration } from "../configuration.ts";
+import { badRequest } from "../errors.ts";
 import { isValidExtensionId } from "../extension-settings.ts";
 import type { ExtensionHost } from "../extensions/host.ts";
-import type { McpManager } from "../mcp.ts";
+import { MAX_ICON, usableIcon, type ItemIcons, type ItemIconSources } from "../item-icons.ts";
 import { errors } from "../schemas.ts";
-import { sniffImage } from "../shared/image-header.ts";
-import type { SkillService } from "../skills.ts";
 import { listSubagents, subagentIconPath } from "../subagents.ts";
 import { DEFAULT_TOOLS, isInside } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 // A small raster beside an installed definition. Never accept a filename or a URL from the request.
-const MAX_ICON = 64 * 1024;
 const MAX_TOTAL = 2 * 1024 * 1024;
-const signature = Buffer.from("89504e470d0a1a0a", "hex");
 function png(path: string): Buffer | null {
 	try {
 		const st = lstatSync(path, { throwIfNoEntry: false });
@@ -27,22 +23,14 @@ function png(path: string): Buffer | null {
 			const file = fstatSync(fd);
 			if (!file.isFile() || file.size !== st.size || file.ino !== st.ino || file.dev !== st.dev) return null;
 			const bytes = Buffer.alloc(file.size);
-			if (readSync(fd, bytes, 0, bytes.length, 0) !== bytes.length || !bytes.subarray(0, 8).equals(signature)) return null;
-			const image = sniffImage(bytes);
-			return image?.width && image.height && image.width <= 512 && image.height <= 512 ? bytes : null;
+			return readSync(fd, bytes, 0, bytes.length, 0) === bytes.length && usableIcon(bytes) ? bytes : null;
 		} finally {
 			closeSync(fd);
 		}
 	} catch { return null; }
 }
 
-interface Sources {
-	dataDir: string;
-	home?: string;
-	confineTo?: string;
-	config: Pick<Configuration, "defaultWorkdir" | "disabledSubagents">;
-	skills: Pick<SkillService, "list">;
-	mcp: Pick<McpManager, "info">;
+interface Sources extends ItemIconSources {
 	extensions: Pick<ExtensionHost, "iconSources">;
 }
 
@@ -107,8 +95,26 @@ function toolIcons({ dataDir, home = homedir(), confineTo, config, skills, mcp, 
 	return { images, keys, owners };
 }
 
-export function registerToolIconRoutes(server: FastifyInstance, sources: Sources) {
-	server.withTypeProvider<TypeBoxProvider>().get("/tool-icons", {
+const IconTarget = Type.Object({
+	kind: Type.Union([Type.Literal("mcp"), Type.Literal("skill"), Type.Literal("role")]),
+	id: Type.String({ minLength: 1, maxLength: 128, description: "MCP server or skill name; a role as `global/<name>` or `project/<name>`" }),
+	cwd: Type.Optional(Type.String({ maxLength: 4096, description: "Working folder that resolves skills and roles" })),
+	data: Type.Union([Type.String({ minLength: 1, maxLength: Math.ceil(MAX_ICON / 3) * 4, description: "base64 of a PNG, at most 512px and 64 KiB" }), Type.Null()], { description: "null removes the icon file" }),
+}, { additionalProperties: false });
+
+export function registerToolIconRoutes(server: FastifyInstance, sources: Sources, items: ItemIcons) {
+	const app = server.withTypeProvider<TypeBoxProvider>();
+	app.put("/tool-icons", {
+		schema: { description: "Save or remove the icon file of an MCP server, skill or subagent role", body: IconTarget, response: { 200: Type.Object({ ok: Type.Boolean() }), ...errors(400, 401, 403, 404, 409) } },
+		handler: async (req) => {
+			const { kind, id, cwd, data } = req.body;
+			const bytes = data === null ? null : Buffer.from(data, "base64");
+			if (data !== null && !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) throw badRequest("the icon must be a PNG of at most 512px and 64 KiB");
+			items.write(kind, id, cwd, bytes);
+			return { ok: true };
+		},
+	});
+	app.get("/tool-icons", {
 		schema: {
 			querystring: Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096 })), scope: Type.Optional(Type.Literal("server")) }, { additionalProperties: false }),
 			response: { 200: Type.Object({ images: Type.Array(Type.String()), keys: Type.Record(Type.String(), Type.Integer()), owners: Type.Record(Type.String(), Type.String()) }), ...errors(400, 401, 403) },

@@ -1,6 +1,6 @@
 import { SERVER_SETTINGS_TOOL, type SettingsOps } from "./server-settings-tool.ts";
 import { Agent, type AgentEvent, type AgentMessage, type AgentTool } from "@earendil-works/pi-agent-core";
-import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message } from "@earendil-works/pi-ai";
+import { cleanupSessionResources, createInitialSystemMessage, isContextOverflow, toToolDeclaration, type AssistantMessageEventStream, type ImageContent, type Message, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
@@ -22,7 +22,8 @@ import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTi
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
-import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
+import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
 import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
@@ -55,9 +56,10 @@ import { fitImagesInContext, imageKeys, omitImages, omittableImageKeys } from ".
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "./tool-images.ts";
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
-import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, loadSubagents, SUBAGENT_NAME, SUBAGENT_TIMEOUT_MS, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
+import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
 import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
+import { DEFAULT_NETWORK_WAIT, type NetworkWait } from "./internet-check.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
@@ -67,7 +69,7 @@ import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue }
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
-import { cliDelegate } from "./acp/delegate.ts";
+import { cliContextTokens, cliDelegate } from "./acp/delegate.ts";
 import { AgyPrewarm, AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
@@ -241,7 +243,7 @@ export class SessionManager {
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
 		/** Server defaults; a session may override switchable tools only. */
-		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable">,
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys">>,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -254,7 +256,8 @@ export class SessionManager {
 		private delegatePolicy: () => DelegatePolicyValue = () => DEFAULT_DELEGATE_POLICY,
 		/** Subagent roles the user switched off (`scope/name`); `delegate` treats them as missing. */
 		private disabledSubagents: () => string[] = () => [],
-		private delegateTimeoutMs = SUBAGENT_TIMEOUT_MS,
+		/** Tests: replaces the time limit of the delegate settings. */
+		private delegateTimeoutMs?: number,
 		/** Built-in bash command guard. */
 		private guard?: GuardSettings,
 		/** Deadline for runs to settle during `shutdown()` before being forcibly finalized as errors. */
@@ -263,6 +266,8 @@ export class SessionManager {
 		private fallbackModel?: FallbackModelSettings,
 		/** Base system prompt for new sessions (falls back to built-in DEFAULT_SYSTEM_PROMPT). */
 		private defaultSystemPrompt: () => string = () => DEFAULT_SYSTEM_PROMPT,
+		/** Tests: replaces the stall time of the delegate settings. */
+		private delegateStallMs?: number,
 	) {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
@@ -289,6 +294,18 @@ export class SessionManager {
 			hasPendingQuestions: (id) => (this.questions?.list(id).length ?? 0) > 0,
 			publish: (sessionId, payload) => this.bus.publish(sessionId, "follow_up_suggestions", payload, { ephemeral: true }),
 		});
+		if (compaction) {
+			this.ahead = new CompactionAhead({
+				store,
+				registry,
+				settings: compaction,
+				blocked: () => this.closing || !!this.ext?.has("session_before_compact"),
+				guard: (id) => this.assertBudget(this.get(id)),
+				// A run checks its budget at its next turn boundary by itself.
+				onSpent: (id) => { const l = this.live.get(id); if (l && !l.running) this.checkBudget(id, l); },
+			});
+			bus.subscribe((e) => { if (e.type === "configuration_updated" || e.type === "provider_updated") this.ahead?.refresh(); });
+		}
 		this.workdirOps = new SessionWorkdirs({
 			store,
 			bus,
@@ -336,7 +353,7 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId) => this.create(input, parentId),
+			create: (input, parentId) => this.create(input, parentId, { listUnderParent: true }),
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => {
@@ -384,6 +401,8 @@ export class SessionManager {
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">;
 
 	serverSettings?: SettingsOps;
+	/** How a model request waits for the internet connection; tests replace it. */
+	networkWait: NetworkWait = DEFAULT_NETWORK_WAIT;
 	private devicePrefsStore?: DevicePrefsOps;
 	setDevicePrefs(ops: DevicePrefsOps): void {
 		this.devicePrefsStore = ops;
@@ -1016,7 +1035,7 @@ export class SessionManager {
 		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1039,6 +1058,10 @@ export class SessionManager {
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
 		const freshName = this.peers.newName(parentId);
+		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
+		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
+		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
+		const listedUnder = opts?.clearFrom ? source?.listedUnder : maker && (makerHost && !makerHost.closed ? makerHost.id : maker.id);
 		const record: SessionRecord = {
 			serviceTier,
 			id,
@@ -1061,6 +1084,7 @@ export class SessionManager {
 			parentId,
 			closed: false,
 			scheduled: Boolean(input.scheduled),
+			...(listedUnder ? { listedUnder } : {}),
 			createdAt: now,
 			updatedAt: now,
 		};
@@ -1068,6 +1092,7 @@ export class SessionManager {
 			const previous = this.store.createReplacement(source.id, record, freshName);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
+			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));
 		} else {
 			this.store.create(record);
 			if (independent && source && this.store.describeState(source.id).purposeAuto) {
@@ -1408,10 +1433,11 @@ export class SessionManager {
 	/**
 	 * Summarizes everything before the most recent exchanges and makes the model see the summary instead. The
 	 * stored transcript is never changed. The summary is written by the configured compaction model, or by the
-	 * session's own model when none is configured.
+	 * session's own model when none is configured, unless one was prepared ahead that still fits (never with `fresh` or
+	 * instructions). `incoming` is the size of what is about to be sent on top of the transcript.
 	 */
-	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual"): Promise<CompactionOutcome> {
-		const record = this.get(id);
+	async compact(id: string, instructions?: string, reason: "manual" | "threshold" = "manual", { incoming = 0, fresh = false }: { incoming?: number; fresh?: boolean } = {}): Promise<CompactionOutcome> {
+		let record = this.get(id);
 		if (record.closed) throw conflict("session is closed; resume it first (PATCH closed=false)");
 		this.assertBudget(record);
 		if (this.rewinding.has(id)) throw conflict("cannot compact while the session is rewinding");
@@ -1421,7 +1447,8 @@ export class SessionManager {
 		if (live.running && reason === "manual") throw conflict("the session is working; compact after it finishes");
 		if (this.questions?.list(id).length) throw conflict("the session is waiting for an answer; respond first");
 		this.suggester.clear(id, { notify: true });
-		if (!this.compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
+		const compaction = this.compaction;
+		if (!compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
 
 		// Claim `live.compacting` BEFORE computing projection/uptoSeq or awaiting auth/extension hooks
 		// so a concurrent rewind/send/compact cannot race across pre-flight awaits.
@@ -1431,39 +1458,87 @@ export class SessionManager {
 		live.compactSettled = new Promise<void>((r) => { settle = r; });
 
 		try {
-			const revBefore = this.store.historyRevision(id);
-			const stored = this.store.projection(id);
-			const compactionCfg = this.compaction.forModel(record);
-			const sessionModel = this.registry.models.getModel(record.provider, record.model);
-			const keepRecentBudget = sessionModel
-				? Math.min(compactionCfg.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(sessionModel.contextWindow, compactionCfg.thresholdPercent) * 0.5)))
-				: compactionCfg.keepRecentTokens;
-			const cutAt = pickCut(stored.messages.map((m) => m.message), keepRecentBudget, reason === "threshold" && live.running, reason === "manual");
-			if (cutAt === null) throw conflict("not enough history to compact yet");
-			const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
-			const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
-
-			const target = this.compaction.resolveModel(record);
-			const model = this.registry.models.getModel(target.provider, target.model);
-			if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
-			if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
-
-			const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
-			let custom: string | undefined;
-			if (this.ext?.has("session_before_compact")) {
-				let cancelled = false;
-				await this.ext.emit("session_before_compact", {
-					sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
-				}, id, (r) => {
-					if (r.cancel) { cancelled = true; return true; }
-					if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
-				});
-				if (cancelled) throw conflict("compaction was cancelled by an extension");
-			}
-			if (controller.signal.aborted) throw conflict("compaction cancelled");
-
-			this.bus.publish(id, "compaction_started", { reason });
+			let started = false;
+			const start = () => {
+				if (!started) this.bus.publish(id, "compaction_started", { reason });
+				started = true;
+			};
+			let cancelled = false;
+			const choose = () => {
+				const target = compaction.resolveModel(record);
+				const window = this.registry.models.getModel(record.provider, record.model)?.contextWindow;
+				return { cfg: compaction.forModel(record), window, target, model: this.registry.models.getModel(target.provider, target.model) };
+			};
+			const checkWriter = async ({ target, model }: ReturnType<typeof choose>) => {
+				if (!model) throw badRequest(`model ${target.provider}/${target.model} is not available`);
+				if (!(await this.registry.models.checkAuth(target.provider))) throw badRequest(`provider ${target.provider} is not configured; set its API key first`);
+			};
+			/** After a wait or an event handler that may have changed the model or the settings. */
+			const checkDue = () => {
+				const usage = this.effectiveContextUsage(id), cfg = compaction.forModel(record);
+				const due = cfg.auto && (fresh || (usage && usage.tokens + incoming >= thresholdFor(usage.contextWindow, cfg.thresholdPercent)));
+				if (isAcpProvider(record.provider) || (reason === "threshold" && !due)) throw Object.assign(new Error("compaction is no longer due"), { aborted: true });
+			};
 			try {
+				const request = () => ({ tokens: this.effectiveContextUsage(id)?.tokens ?? 0, incoming });
+				if (fresh || instructions?.trim()) this.ahead?.cancel(id);
+				const wait = this.ahead?.wait(id, request(), controller.signal);
+				if (wait) {
+					start();
+					await wait;
+					if (controller.signal.aborted) throw conflict("compaction cancelled");
+					// Everything below goes by what is true now.
+					record = this.get(id);
+				}
+				const config = this.ahead?.config(record);
+				let choice = choose();
+				const before = this.contextUsage(id)?.tokens ?? this.effectiveContextUsage(id)?.tokens ?? 0;
+				// From this check to addCompaction() a prepared summary meets no await, event or model look-up: those can run
+				// extension code that changes the session. Without a `wait` nothing was announced, so none is used then.
+				const taken = this.ahead?.take(id, request());
+				const prepared = wait && taken;
+				if (wait && !prepared) {
+					record = this.get(id);
+					checkDue();
+					choice = choose();
+				}
+				const revBefore = this.store.historyRevision(id);
+				const stored = this.store.projection(id);
+				const cutAt = prepared
+					? stored.messages.filter((m) => m.seq <= prepared.uptoSeq).length
+					: pickCut(stored.messages.map((m) => m.message), keepRecentFor(choice.cfg, choice.window), reason === "threshold" && live.running, reason === "manual");
+				if (cutAt === null) throw conflict("not enough history to compact yet");
+				const toSummarize = stored.messages.slice(0, cutAt).map((m) => ({ ...m, message: withoutNotes([m.message])[0]! }));
+				const uptoSeq = toSummarize[toSummarize.length - 1]!.seq;
+
+				if (!prepared) await checkWriter(choice);
+
+				let custom = prepared?.summary;
+				if (!prepared && this.ext?.has("session_before_compact")) {
+					await this.ext.emit("session_before_compact", {
+						sessionId: id, reason, messages: toSummarize.map((m) => m.message), previousSummary: stored.summary, instructions,
+					}, id, (r) => {
+						if (r.cancel) { cancelled = true; return true; }
+						if (typeof r.summary === "string" && r.summary.trim()) { custom = r.summary.trim(); return true; }
+					});
+					if (cancelled) throw conflict("compaction was cancelled by an extension");
+				}
+				if (controller.signal.aborted) throw conflict("compaction cancelled");
+
+				if (!started) {
+					start();
+					if (this.ahead?.config(this.get(id)) !== config) {
+						// An event handler, a hook or a dropped summary's provider changed the model or the settings since `choice`.
+						// What is summarized stays as the hook saw it.
+						record = this.get(id);
+						checkDue();
+						choice = choose();
+						await checkWriter(choice);
+						if (controller.signal.aborted) throw conflict("compaction cancelled");
+					}
+				}
+				const { cfg: compactionCfg, target } = choice;
+				const model = choice.model!; // checked above, or by take()
 				const toSummarizeMessages = toSummarize.map((m) => m.message);
 				const summaryMaxTokens = model.maxTokens ? Math.min(compactionCfg.summaryMaxTokens, model.maxTokens) : compactionCfg.summaryMaxTokens;
 				const summaryOptions = beforeDispatch(
@@ -1513,7 +1588,9 @@ export class SessionManager {
 				const u = reply.usage;
 				this.store.addCompaction(id, {
 					uptoSeq, summary, tokensBefore: before,
-					usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
+					// A prepared summary was counted while it was written: that moves here.
+					usageRows: prepared?.usageRows,
+					usage: prepared ? null : { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, totalTokens: u.totalTokens, cost: u.cost.total },
 				});
 				resetContextPruneState(live.pruneState);
 				this.guidedMcpServers.delete(id);
@@ -1529,10 +1606,11 @@ export class SessionManager {
 				this.bus.publish(id, "context_updated", { context });
 				return outcome;
 			} catch (e) {
-				const aborted = controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
+				if (!started) throw e;
+				const aborted = cancelled || controller.signal.aborted || (e as { aborted?: boolean }).aborted === true;
 				const errorMessage = e instanceof Error ? e.message : String(e);
 				this.bus.publish(id, "compaction_failed", { aborted, ...(aborted ? {} : { errorMessage }) });
-				const err = aborted ? conflict("compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
+				const err = aborted ? conflict(cancelled ? "compaction was cancelled by an extension" : "compaction cancelled") : e instanceof HttpError ? e : new HttpError(502, "upstream_error", errorMessage);
 				reported.add(err);
 				throw err;
 			}
@@ -1550,14 +1628,19 @@ export class SessionManager {
 		return record ? this.compaction.forModel(record) : this.compaction.get();
 	}
 
-	/** Before a prompt: compact first when automatic compaction is on and the context is nearly full. */
-	private async autoCompact(id: string): Promise<void> {
+	/**
+	 * Before a prompt: compact first when automatic compaction is on and the context, together with the messages about
+	 * to be sent (not in the transcript yet), is nearly full.
+	 */
+	private async autoCompact(id: string, incoming: AgentMessage[]): Promise<void> {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto || this.live.get(id)?.acp) return;
 		const usage = this.effectiveContextUsage(id);
-		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return;
+		if (!usage) return;
+		const extra = incomingTokens(incoming, usage.contextWindow);
+		if (usage.tokens + extra < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return this.ahead?.consider(id, () => ({ ...usage, tokens: usage.tokens + extra }));
 		try {
-			await this.compact(id, undefined, "threshold");
+			await this.compact(id, undefined, "threshold", { incoming: extra });
 		} catch { /* the prompt still goes out; compact() already published why it did not happen */ }
 	}
 
@@ -1569,7 +1652,11 @@ export class SessionManager {
 		const settings = this.compactionFor(id);
 		if (!settings?.auto) return undefined;
 		const usage = this.effectiveContextUsage(id);
-		if (!usage || usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) return undefined;
+		if (!usage) return undefined;
+		if (usage.tokens < thresholdFor(usage.contextWindow, settings.thresholdPercent)) {
+			this.ahead?.consider(id, () => usage);
+			return undefined;
+		}
 		try {
 			await this.compact(id, undefined, "threshold");
 		} catch { return undefined; } // compact() already published why; the run goes on with the full context
@@ -1608,6 +1695,14 @@ export class SessionManager {
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
 		const clean: SessionPatch = { ...patch };
+		if (patch.listedUnder) {
+			const seen = new Set([id]);
+			for (let at: string | null | undefined = patch.listedUnder; at; at = this.store.get(at)?.listedUnder) {
+				if (seen.has(at)) throw badRequest("a session cannot be listed under itself");
+				seen.add(at);
+			}
+			if (!this.store.get(patch.listedUnder)) throw badRequest("listedUnder: unknown session");
+		}
 		if (patch.name !== undefined && !options?.automatic) {
 			this.peers.validateName(patch.name, current.name);
 			clean.namePinned = true;
@@ -1684,6 +1779,7 @@ export class SessionManager {
 			live.budgetWarned = false;
 		}
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		if (modelChanged || patch.closed) this.ahead?.cancel(id);
 		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
 		// Still retire the runtime and rotate its bridge lease at the existing boundary.
 		const slash = updated.model.indexOf("/");
@@ -1808,6 +1904,7 @@ export class SessionManager {
 		this.activeBtw.get(id)?.abort();
 		this.activeBtw.delete(id);
 		this.describer.abort(id);
+		this.ahead?.cancel(id);
 		this.suggester.clear(id, { forgetBackoff: true });
 		this.stopPreparingAcpSends(id);
 		this.bgBash.stopSession(id, { permanent: true });
@@ -2044,15 +2141,16 @@ export class SessionManager {
 					for (const p of result.touchedPaths) live.readTracker.delete(p);
 				}
 				const commitTx = this.store.database.transaction(() => {
-					if (result.partial) {
-						// Preserve failed / other-worktree checkpoint rows and never truncate chat on partial failure.
+					if (result.partial || result.mode === "files_only") {
+						// Keep the rows of everything not restored: a failed restore, another worktree, or a capture that
+						// was skipped (it has no snapshot); in `files_only` a later turn's snapshot may still be usable.
+						// Chat is untouched too: a partial rewind keeps its transcript, and files_only only rewinds files.
 						this.checkpoints.deletePathsFromTurn(id, opts.turnSeq, result.succeededPaths);
 					} else {
+						// files_and_chat truncates the turns and reuses their seq numbers, so all their rows must go.
 						this.checkpoints.deleteFromTurn(id, opts.turnSeq);
-						if (result.mode === "files_and_chat") {
-							this.store.truncateFrom(id, opts.turnSeq);
-							truncatedFromSeq = opts.turnSeq;
-						}
+						this.store.truncateFrom(id, opts.turnSeq);
+						truncatedFromSeq = opts.turnSeq;
 					}
 				});
 				commitTx();
@@ -2060,6 +2158,7 @@ export class SessionManager {
 					this.loadedMcpTools.delete(id);
 					this.guidedMcpServers.delete(id);
 					this.describer.abort(id);
+					this.ahead?.cancel(id);
 					this.suggester.clear(id, { notify: true });
 					if (live) {
 						live.unsubscribe();
@@ -2395,10 +2494,10 @@ export class SessionManager {
 		if (handedOver && !this.noteInHistory(id, live, handedOver)) content.push({ type: "text", text: `${HINT_OPEN}${handedOver}</pipaya-hint>` });
 		input.onAccepted?.();
 		this.run(id, live, "prompt", origin, async () => {
-			await this.autoCompact(id);
+			await this.autoCompact(id, [message]);
 			if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			live.runSystem = undefined;
-			if (this.ext?.has("before_agent_start")) {
+			if (!live.stopCause && this.ext?.has("before_agent_start")) {
 				const signal = live.acpStart?.signal;
 				const hook = this.ext.emit("before_agent_start", { sessionId: id, text: input.text }, id, (r) => {
 					if (signal?.aborted) return true;
@@ -2410,8 +2509,7 @@ export class SessionManager {
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
-			const next = this.promptOrNextQueued(live, message);
-			if (next) await live.agent.prompt(next);
+			await this.startPrompt(live, message);
 		}, question ? undefined : message, undefined, recallCandidate);
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
@@ -2475,6 +2573,20 @@ export class SessionManager {
 		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
 		throw conflict(`session is idle; use mode "prompt" (mode "${mode}" needs an active run)`);
+	}
+
+	/**
+	 * Hands the run's prompt to the agent. A run stopped while it was still being prepared (compaction, extension hooks)
+	 * had no request to abort then: it is aborted here before one is sent, so it ends like a stop during the first
+	 * request, with the message in the transcript. The budget has its own check before each request.
+	 */
+	private async startPrompt(live: Live, message: AgentMessage): Promise<void> {
+		if (live.forceStopped) return; // cut loose: the run has already ended
+		const next = this.promptOrNextQueued(live, message);
+		if (!next) return;
+		const done = live.agent.prompt(next);
+		if (live.stopCause && live.stopCause !== "budget") live.agent.abort();
+		await done;
 	}
 
 	/** If the prompt expired during startup, do not strand messages accepted while it was starting. */
@@ -2711,6 +2823,9 @@ export class SessionManager {
 				});
 				return;
 			}
+			// Stopped before the prompt reached the agent: nothing else would keep the message.
+			const rec = live.pendingPrompt && !live.acp ? this.store.get(id) : undefined;
+			if (rec) this.finalizeErrorTurn(id, rec, live, FORCE_STOP_ERROR, FORCE_STOP_ERROR);
 			this.store.clearActiveRun(id);
 			const origin = this.peers.settleRun(id, live.origin, "aborted");
 			this.goals?.onRunFinished(id, { status: "aborted", error: FORCE_STOP_ERROR, cause: "force", origin });
@@ -2735,6 +2850,7 @@ export class SessionManager {
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
 		this.activeBtw.clear();
 		this.describer.abortAll();
+		this.ahead?.cancelAll();
 		this.suggester.abortAll();
 		this.bgBashShutdown = this.bgBash.shutdown();
 		for (const id of this.live.keys()) this.ext?.notify("session_shutdown", { sessionId: id }, id);
@@ -2824,8 +2940,8 @@ export class SessionManager {
 
 	/** Wait until every active run has settled (used on shutdown and in tests). */
 	async idle(): Promise<void> {
-		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending()) {
-			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs()]);
+		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending() || this.ahead?.pendingJobs().length) {
+			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs(), ...(this.ahead?.pendingJobs() ?? [])]);
 		}
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		if (this.closing) await this.standby.clear();
@@ -2838,6 +2954,8 @@ export class SessionManager {
 	/** Agent CLI processes being stopped (a dropped ACP session); shutdown waits for them so none outlives the server. */
 	private acpClosingById = new Map<string, Promise<void>>();
 	private readonly standby = new AcpStandby();
+	/** Compaction summaries written before they are due; none without compaction settings. */
+	private ahead?: CompactionAhead;
 
 	/** A new-chat menu or unsent draft. Do not create directories, session records or bridge leases. */
 	prepareAcp(provider: string, model: string, cwd?: string): boolean {
@@ -3078,6 +3196,8 @@ export class SessionManager {
 				) {
 					this.suggester.generate(id, this.store.nextSeq(id) - 1);
 				}
+				// The next prompt may need a compaction: its summary can be written while the session is idle.
+				if (status === "ok" && !live.deferred?.length) this.ahead?.consider(id, () => this.effectiveContextUsage(id));
 				// Commands and messages queued behind them go on now (unless paused or stopped).
 				const next = this.drainDeferred(id, live, status);
 				this.pendingRuns.add(next);
@@ -3206,10 +3326,9 @@ export class SessionManager {
 			}
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
-				await this.autoCompact(id);
+				await this.autoCompact(id, batch.map((m) => m.message).filter((m) => !skipQuestionNotice(m)));
 				if (live.stopCause === "user" && live.recallCandidate) return;
-				const message = this.promptOrNextQueued(live, first.message);
-				if (message) await live.agent.prompt(message);
+				await this.startPrompt(live, first.message);
 			}, questionNotices.has(first.message) ? undefined : first.message, undefined, deferredRecall);
 			return;
 		}
@@ -3302,14 +3421,19 @@ export class SessionManager {
 	}
 
 	private async waitForRetry(live: Live, delayMs: number, signal?: AbortSignal) {
+		if (!live.stopCause && !live.forceStopped) await this.duringRetryWait(live, signal, (s) => sleepAbortable(delayMs, s));
+		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
+	}
+
+	/** Runs `work` with a signal that also fires when the retry wait ends early (stop, close, delete, shutdown, model change). */
+	private async duringRetryWait<T>(live: Live, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		const wait = new AbortController();
 		live.retryWait = wait;
 		try {
-			if (!live.stopCause && !live.forceStopped) await sleepAbortable(delayMs, signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
+			return await work(signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
 		} finally {
 			live.retryWait = undefined;
 		}
-		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
 	}
 
 	/** pi polls steering at the very start of continue(). Keep the failed request intact, then put
@@ -3342,7 +3466,8 @@ export class SessionManager {
 			const last = lastMessage();
 			if (last?.role !== "assistant" || last.stopReason !== "error") break;
 			if (switching()) {
-				if (classifyUpstreamError(last) === "permanent") break;
+				// Keys that cool down for long rule out their own connection only, not the model picked instead.
+				if (classifyUpstreamError(last, Number.POSITIVE_INFINITY) === "permanent") break;
 				const target = live.retrySelection!;
 				live.retrySelection = undefined;
 				this.dropLastReply(id, live);
@@ -3437,7 +3562,8 @@ export class SessionManager {
 
 	private async compactAndDropFailedReply(id: string, live: Live): Promise<boolean> {
 		try {
-			await this.compact(id, undefined, "threshold");
+			// The estimate was wrong here, so a prepared summary cannot be trusted to free enough.
+			await this.compact(id, undefined, "threshold", { fresh: true });
 		} catch { return false; } // compact() already published why
 		const after = live.agent.state.messages;
 		const tail = after[after.length - 1];
@@ -3579,9 +3705,18 @@ export class SessionManager {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
 			sleep: async (ms, signal) => { await this.waitForRetry(live, ms, signal); },
-			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
+			network: {
+				...this.networkWait,
+				// A stop cause without an abort (the token budget) makes every retry wait return at once: stop looking then.
+				online: async (signal) => !!live.stopCause || live.forceStopped || this.duringRetryWait(live, signal, (s) => this.networkWait.online(s)),
+				resolvesPrivate: (host, signal) => this.duringRetryWait(live, signal, (s) => this.networkWait.resolvesPrivate(host, s)),
+				// Which key a request ran on is not known here, so one key with a proxy of its own is enough.
+				proxied: (provider) => { const keys = this.toolSettings?.keys; return !!keys && (!!keys.proxy(provider) || keys.rows(provider).some((k) => !!k.proxy)); },
+				run: () => live.runStartedAt,
+			},
+			onRetry: (attempt, maxRetries, delayMs, errorMessage, source, offline) => {
 				const reason = retryReason(errorMessage);
-				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
+				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}), ...(offline ? { offline } : {}) }, { ephemeral: true });
 			},
 		});
 		const agent = new Agent({
@@ -4112,7 +4247,7 @@ export class SessionManager {
 			delegateRoles: () => this.delegatePolicy().roles,
 			delegateModels: () => this.delegatePolicy(),
 			delegateWidth: () => this.delegates.free(sessionId, this.delegatePolicy().maxConcurrent),
-			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeoutMs),
+			delegateSlot: (signal) => this.delegates.slot(sessionId, this.delegatePolicy().maxConcurrent, signal, this.delegateTimeout()),
 			chatModels: async (signal) => {
 				// ACP already refreshed before the final bridge authorization check.
 				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
@@ -4281,7 +4416,19 @@ export class SessionManager {
 			fileCheckpoint: this.fileCheckpointHooks(sessionId),
 			mcpInstructionsAtDispatch: this.mcpInstructionsAtDispatch(() => instructionsGate),
 		}, defs2);
-		const cap = Math.min(def.maxTurns, pol.maxTurns);
+		const cap = Math.min(limitOf(def.maxTurns), limitOf(pol.maxTurns));
+		// Fixed at the start: changing the setting does not move the deadline of a subagent already running.
+		const timeoutMs = this.delegateTimeout(pol);
+		const watch = new StallWatch(this.delegateStallMs ?? pol.stallMinutes * 60_000);
+		// Raw provider events count too: some models think for minutes before their first visible token.
+		const watched = (opts: SimpleStreamOptions | undefined): SimpleStreamOptions => {
+			watch.touch();
+			let queued: (() => void) | undefined;
+			return onQueue({ ...opts, onProviderStreamEvent: (data, m) => { watch.touch(); return opts?.onProviderStreamEvent?.(data, m); } } satisfies SimpleStreamOptions, (n) => {
+				queued?.();
+				queued = n.queued ? watch.hold() : undefined;
+			});
+		};
 		const tier = this.subagentTier(rec, provider, modelId);
 		// The report uses the same run and context, and counts toward the existing ceiling.
 		const oneCall = cap === 1 && tools.length > 0;
@@ -4295,16 +4442,20 @@ export class SessionManager {
 		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
 		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
 		const delegateId = cli ? undefined : randomUUID();
+		const systemPrompt = subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : "");
+		const contextUsed = (messages: AgentMessage[]) => cli ? cliContextTokens(messages as Message[], systemPrompt.length) : contextTokens(messages, systemPrompt.length) ?? 0;
 		const agent = new Agent({
 			sessionId: delegateId,
 			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
-			initialState: { systemPrompt: subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : ""), model, thinkingLevel: callThinkingLevel(this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), model), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, opts, m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			initialState: { systemPrompt, model, thinkingLevel: callThinkingLevel(this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), model), tools: oneCall ? [] : tools, messages: [] },
+			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile, watch) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
 				else if (turns >= cap - 1) limit = "maxTurns";
-				else if (performance.now() - startedAt >= this.delegateTimeoutMs - subagentReportReserveMs(this.delegateTimeoutMs)) limit = "deadline";
+				else if (performance.now() - startedAt >= timeoutMs - subagentReportReserveMs(timeoutMs)) limit = "deadline";
+				// A subagent has no compaction: report while the report still fits, instead of failing with everything lost.
+				else if (contextUsed(turn.context.messages) >= thresholdFor(agent.state.model.contextWindow)) limit = "context";
 				if (!limit || stopping) return;
 				progress(`${def.name}: reporting partial results`);
 				// The loop syncs tool declarations from this context before the provider request.
@@ -4323,11 +4474,16 @@ export class SessionManager {
 			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
+		const toolHolds = new Map<string, () => void>();
 		agent.subscribe((e) => {
+			watch.touch();
+			if (e.type === "tool_execution_start") toolHolds.set(e.toolCallId, watch.hold());
+			else if (e.type === "tool_execution_end") toolHolds.get(e.toolCallId)?.();
 			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");
-		const release = this.delegates.acquire(sessionId, { calls: pol.maxCalls, running: pol.maxConcurrent }, input.slot);
+		const release = this.delegates.acquire(sessionId, { calls: limitOf(pol.maxCalls), running: pol.maxConcurrent }, input.slot);
+		let settled = false, reclaim: (() => void) | undefined;
 		const retryStop = new AbortController();
 		const retrySignal = signal ? AbortSignal.any([signal, retryStop.signal]) : retryStop.signal;
 		startedAt = performance.now();
@@ -4379,22 +4535,30 @@ export class SessionManager {
 						});
 					}
 				} finally {
+					settled = true;
+					reclaim?.();
 					release();
 					if (delegateId) releaseProviderSession(delegateId);
 				}
 			},
-			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, this.delegateTimeoutMs,
+			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, timeoutMs, undefined,
+			() => { if (!settled) reclaim = this.delegates.abandon(sessionId); }, watch,
 		).finally(async () => { await prewarm?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
-		const timedOut = outcome === "deadline";
-		if (timedOut) limit = "deadline";
+		const timedOut = outcome === "deadline" || outcome === "stalled";
+		if (outcome === "deadline" || outcome === "stalled") limit = outcome;
 		const messages = agent.state.messages;
 		const { text: answer, error } = finalText(messages);
 		if (error && !limit) throw new Error(`subagent ${def.name} failed: ${error}`);
-		const rawText = limit ? subagentReport(messages, limit, { turns, maxRepeated: MAX_REPEATED_CALLS, timeoutMs: this.delegateTimeoutMs, timedOut }) : answer || "(the subagent returned no text)";
+		const rawText = limit ? subagentReport(messages, limit, { turns, maxRepeated: MAX_REPEATED_CALLS, timeoutMs, silentMs: watch.stalledAfterMs, timedOut }) : answer || "(the subagent returned no text)";
 		const text = capSubagentOutput(rawText);
 		const usedModel = agent.state.model;
 		return { content: [{ type: "text" as const, text }], details: { role: def.name, model: `${usedModel.provider}/${usedModel.id}`, thinking: agent.state.thinkingLevel, turns, durationMs: Math.round(performance.now() - startedAt), limited: !!limit, ...(limit && { limit }), usage: subagentUsage(messages), task: input.task.slice(0, 500) } };
+	}
+
+	/** How long one subagent may run, and a batch entry may wait for a slot (Infinity = no limit). */
+	private delegateTimeout(pol = this.delegatePolicy()): number {
+		return this.delegateTimeoutMs ?? limitOf(pol.maxMinutes) * 60_000;
 	}
 
 	private exhausted(id: string, budget: number | null | undefined): boolean {

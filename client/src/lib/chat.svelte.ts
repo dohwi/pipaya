@@ -90,11 +90,12 @@ function toolArgs(value: unknown): Record<string, unknown> {
 	return proto === null || proto === Object.prototype ? value as Record<string, unknown> : {};
 }
 
-function blocksOf(m: AssistantMessage): AssistantBlock[] {
+/** `partial`: a reply still being written. Its empty blocks stay, because the deltas that follow address blocks by index. */
+function blocksOf(m: AssistantMessage, partial = false): AssistantBlock[] {
 	const out: AssistantBlock[] = [];
 	for (const c of m.content ?? []) {
 		if (c.type === "text") {
-			if (c.text) out.push({ type: "text", text: c.text });
+			if (c.text || partial) out.push({ type: "text", text: c.text ?? "" });
 		} else if (c.type === "thinking") {
 			out.push({ type: "thinking", text: c.redacted ? "(redacted)" : c.thinking, done: true });
 		} else if (c.type === "toolCall") {
@@ -117,9 +118,9 @@ export function formatRunError(error: string | undefined | null): string {
 	return known ? t(known) : error;
 }
 
-function assistantFields(m: AssistantMessage) {
+function assistantFields(m: AssistantMessage, partial = false) {
 	return {
-		blocks: blocksOf(m),
+		blocks: blocksOf(m, partial),
 		stopReason: m.stopReason,
 		error: m.stopReason === "error" || m.stopReason === "aborted" ? m.errorMessage : undefined,
 		limit: m.stopReason === "error" ? m.pipayaLimit : undefined,
@@ -331,25 +332,29 @@ export class ChatState {
 	/** Never send /compact as a user prompt: the server must rebuild and persist model context. */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		if (this.running || this.compacting) throw new LocalizedError(t("진행 중인 작업이 끝난 뒤 압축하세요"));
+		const api = this.api;
 		this.compactRequest = true;
 		this.compactionError = "";
 		const revision = ++this.contextRevision;
 		try {
-			const result = await this.api.compactSession(this.id, customInstructions);
+			const result = await api.compactSession(this.id, customInstructions);
 			if (revision === this.contextRevision) {
 				this.contextRevision++;
 				this.context = result.context;
 			}
 			return result;
 		} catch (e) {
+			if (api !== this.api) throw e; // says nothing about the server this transcript is on now
 			this.compactionError = e instanceof ApiError && (e.status === 404 || e.status === 501)
 				? t("이 서버 버전은 컨텍스트 압축을 지원하지 않습니다. 서버를 업데이트하세요")
 				: errorText(e);
 			throw new Error(this.compactionError);
 		} finally {
-			this.compactRequest = false;
 			// A lost HTTP response may still have committed server-side. Reconcile without retrying it.
-			void this.refreshContext();
+			if (api === this.api) {
+				this.compactRequest = false;
+				void this.refreshContext();
+			}
 		}
 	}
 
@@ -401,6 +406,19 @@ export class ChatState {
 		this.ahead = entry;
 		req.catch(() => { if (this.ahead === entry) this.ahead = null; }); // a failed prefetch is retried on demand
 		return req;
+	}
+
+	/**
+	 * Its server was set up again with another address or token: later requests go through the new connection, and nothing
+	 * of the old one (a read still on its way, the timer behind it) is left running in this transcript.
+	 */
+	rebind(api: Api): void {
+		this.api = api;
+		this.dispose();
+		// Nor waited for. Whether a compaction asked for over the old connection still runs, the first load tells.
+		this.syncing = this.loadingEarlier = this.compactRequest = false;
+		this.contextRevision++;
+		this.usageRevision++;
 	}
 
 	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
@@ -580,7 +598,7 @@ export class ChatState {
 			if (st.running && partial && partial.role === "assistant") {
 				this.streamStartedAt = partial.timestamp;
 				this.startMeter(partial);
-				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
+				items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial, true) });
 			}
 
 			// These records are append-only. Keep visible ones in place while a reload fetches
@@ -752,12 +770,12 @@ export class ChatState {
 	private catchUpStream(partial: AssistantMessage): void {
 		this.startMeter(partial);
 		this.streamStartedAt = partial.timestamp;
-		const blocks = blocksOf(partial);
+		const blocks = blocksOf(partial, true);
 		const item = this.streamItem();
 		if (!item) {
 			// The run began while we were away: the bubble it was writing never arrived (its `message_start` is persisted,
 			// but the deltas that follow it are not), so start one where it belongs.
-			this.items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial) });
+			this.items.push({ kind: "assistant", key: `s${uid()}`, seq: null, streaming: true, ...assistantFields(partial, true) });
 			return;
 		}
 		// Same text already: nothing to do (the replay's own message_end may have settled it a moment ago).
@@ -1097,6 +1115,8 @@ export class ChatState {
 
 	private applyDelta(item: AssistantItem, ev: StreamDelta) {
 		const i = ev.contentIndex ?? item.blocks.length;
+		// Joined after earlier blocks began: a hole in the list would throw wherever the blocks are walked.
+		while (item.blocks.length < i) item.blocks.push({ type: "text", text: "" });
 		const cur = item.blocks[i];
 		// An in-flight batch may already be in the partial snapshot installed by load or
 		// catchUp. Never dedupe by string matching: repeated words can be intentional.

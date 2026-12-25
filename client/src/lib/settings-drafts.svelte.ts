@@ -46,3 +46,25 @@ export function keepDraft<T>(key: () => string, get: () => T | null | undefined,
 		else settingsDrafts.set(k, value);
 	});
 }
+
+/**
+ * Forms left for their list with Back (the button, a swipe or the arrow over the form): typed text waits here and is
+ * there again when the same form is opened, because a back press is easily made by accident. Cancel, Save and Delete
+ * close a form without parking it. An unchanged form is not kept, so it opens with the server's current values.
+ */
+export class ParkedForms<T extends object> {
+	constructor(private prefix: () => string) {}
+
+	/** The form to show for `id`: the parked one, else `fresh`. */
+	open(id: string, fresh: T): T {
+		const key = `${this.prefix()}:parked:${id}`;
+		const kept = settingsDrafts.get<T>(key);
+		settingsDrafts.clear(key);
+		settingsDrafts.set(`${this.prefix()}:fresh`, JSON.stringify(fresh)); // kept there: the pane may be rebuilt with the form open
+		return kept ?? fresh;
+	}
+
+	park(id: string, form: T): void {
+		if (JSON.stringify(form) !== settingsDrafts.get(`${this.prefix()}:fresh`)) settingsDrafts.set(`${this.prefix()}:parked:${id}`, form);
+	}
+}

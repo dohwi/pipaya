@@ -26,6 +26,8 @@ services:
       # What the agent can work on. Set PIPAYA_WORKSPACE_DIR to a host folder (for example ~/projects)
       # to give it a project; anything in that folder can be changed or deleted by the agent.
       - ${PIPAYA_WORKSPACE_DIR:-workspace}:/workspace
+    # An init as PID 1 reaps what the agent's commands leave behind; bun does not, and pids_limit would fill up.
+    init: true
     # Hardening: no root, no extra privileges, read-only system files, bounded resources.
     user: "10001:10001"
     read_only: true

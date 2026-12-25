@@ -1,6 +1,7 @@
 import { serverSettingsTool, type SettingsOps } from "./server-settings-tool.ts";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import { ADMIN_HELP, adminPrompt, adminResult, privilegeHint } from "./admin-handoff.ts";
+import { isUtf8 } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, realpathSync } from "node:fs";
 import { access, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -9,7 +10,7 @@ import Type, { type TSchema } from "typebox";
 import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, exifOrientation, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
-import { commandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
+import { agentCommandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
 import type { PeerNetworkRequest } from "./extensions/types.ts";
 import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
@@ -219,6 +220,8 @@ export function safePath(cwd: string, p: string): string {
 
 /** Per-path async mutex: serializes concurrent writes/edits to the same file while keeping different files parallel. */
 const pathLocks = new Map<string, Promise<void>>();
+/** How the last `write` or `edit` left a file, kept only while calls hold or wait for its lock (see `stateForWrite`). */
+const agentWrites = new Map<string, FileState>();
 
 export async function withPathLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
 	const prev = pathLocks.get(key) ?? Promise.resolve();
@@ -231,7 +234,10 @@ export async function withPathLock<T>(key: string, fn: () => Promise<T>): Promis
 		return await fn();
 	} finally {
 		release();
-		if (pathLocks.get(key) === tail) pathLocks.delete(key);
+		if (pathLocks.get(key) === tail) {
+			pathLocks.delete(key);
+			agentWrites.delete(key);
+		}
 	}
 }
 
@@ -269,6 +275,43 @@ export async function withAskLock<T>(sessionKey: string, signal: AbortSignal | u
 		release();
 		if (askLocks.get(sessionKey) === tail) askLocks.delete(sessionKey);
 	}
+}
+
+type FileState = { mtimeMs: number; size: number; ino: number } | null;
+const statOrNull = (file: string): Promise<FileState> => stat(file).catch(() => null);
+const sameState = (a: FileState, b: FileState): boolean => a?.mtimeMs === b?.mtimeMs && a?.size === b?.size && a?.ino === b?.ino;
+const changedMeanwhile = (shown: string) => new Error(`${shown} has been modified on disk while it was about to be written; re-read it with read before writing`);
+
+const stopIfAborted = (signal?: AbortSignal) => { if (signal?.aborted) throw new Error("Run aborted before the file was written"); };
+
+/**
+ * The state a `write` or `edit` starts from, once it has the lock. It may have waited long for it (the call before hashes
+ * the whole file), so the file must still be as it was at the call, or as another agent call left it since. Anything else
+ * is what somebody saved during the wait. An `edit` needs this too: its text may match only what was saved, and its result
+ * would pass for an agent's to the calls behind it.
+ */
+async function stateForWrite(key: string, file: string, shown: string, atCall: Promise<FileState>, signal?: AbortSignal): Promise<FileState> {
+	stopIfAborted(signal);
+	const [called, now] = [await atCall, await statOrNull(file)];
+	const byAgent = agentWrites.get(key);
+	if (sameState(now, called) || (byAgent && sameState(now, byAgent))) return now;
+	throw changedMeanwhile(shown);
+}
+
+/**
+ * Takes the checkpoint of a file that is about to be written. It reads the whole file, which can take long. A run that was
+ * stopped meanwhile must not write any more, and neither may it replace what somebody saved in that time. `seen` is the
+ * file as the write knows it. A checkpoint that fails does not stop the write.
+ */
+async function checkpointBefore(ctx: ToolContext, file: string, shown: string, seen: FileState, signal?: AbortSignal): Promise<unknown> {
+	let snap: unknown = null;
+	if (ctx.fileCheckpoint) {
+		try { snap = await ctx.fileCheckpoint.beforeWrite(file); } catch { snap = null; }
+	}
+	const now = await statOrNull(file);
+	stopIfAborted(signal);
+	if (!sameState(now, seen)) throw changedMeanwhile(shown);
+	return snap;
 }
 
 /**
@@ -356,6 +399,16 @@ async function atomicWriteFile(file: string, content: string): Promise<void> {
 		await unlink(tmp).catch(() => {});
 		throw e;
 	}
+}
+
+/**
+ * A file as text to edit, its BOM included. Decoding puts U+FFFD in place of bytes that are not UTF-8, and writing that
+ * back would corrupt a file in another encoding (EUC-KR, Latin-1, ...), so such a file is refused.
+ */
+async function readFileUtf8Strict(file: string, label: string): Promise<string> {
+	const bytes = await readFile(file);
+	if (!isUtf8(bytes)) throw new Error(`${label} is not valid UTF-8, so editing it as text would corrupt it. Its bytes are unchanged; change it through bash in its own encoding (e.g. iconv).`);
+	return bytes.toString("utf8");
 }
 
 /** Commands the agent runs: the filtered environment plus where this server is (see self-address.ts). */
@@ -862,20 +915,21 @@ const writeTool: ToolDef = {
 				path: Type.String({ description: "File path, relative to the working directory" }),
 				content: Type.String(),
 			}),
-			async execute(_id, params) {
+			async execute(_id, params, signal) {
 				const file = safePath(curCwd(), params.path);
 				ctx.fileTarget?.(params, file);
-				return withPathLock(realWithTail(file), async () => {
-					let snap: unknown = null;
-					if (ctx.fileCheckpoint) {
-						try { snap = await ctx.fileCheckpoint.beforeWrite(file); } catch { snap = null; }
-					}
+				const lock = realWithTail(file);
+				const atCall = statOrNull(file); // not awaited: calls take the lock in the order they were made
+				return withPathLock(lock, async () => {
+					const snap = await checkpointBefore(ctx, file, params.path, await stateForWrite(lock, file, params.path, atCall, signal), signal);
 					await mkdir(dirname(file), { recursive: true });
 					await atomicWriteFile(file, params.content);
+					const left = await statOrNull(file);
+					agentWrites.set(lock, left);
 					if (snap && ctx.fileCheckpoint) {
 						try { await ctx.fileCheckpoint.afterWrite(snap, params.content); } catch { /* checkpoint persistence must not fail a completed write */ }
 					}
-					const info = await stat(file);
+					const info = left ?? await stat(file);
 					tracker.set(canonicalPath(file), { mtimeMs: info.mtimeMs, size: info.size });
 					const bytes = Buffer.byteLength(params.content, "utf8");
 					return text(`Wrote ${bytes} bytes to ${params.path}`, {
@@ -1066,9 +1120,31 @@ function indentStyleOfLines(lines: readonly string[]): "tab" | "space" | "mixed"
 	return "none";
 }
 
-function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, label?: string): SingleEditResult {
+/** Every line break of the text is CRLF (an LF file, or a mixed one, keeps what the caller sends). */
+const isAllCrlf = (content: string) => content.includes("\r\n") && !content.replaceAll("\r\n", "").includes("\n");
+
+/** `original`: the file before the call's first edit. It tells the line ending once the edits have taken every line break out. */
+function applyOneEdit(content: string, oldText: string, newText: string, replaceAll: boolean, original: string, label?: string): SingleEditResult {
 	const prefix = label ? `${label}: ` : "";
-	const eol = content.includes("\r\n") ? "\r\n" : "\n";
+	const crlfFile = isAllCrlf(content.includes("\n") ? content : original);
+	const eol = crlfFile || content.includes("\r\n") ? "\r\n" : "\n";
+	/**
+	 * Stages 1 and 2: `next` in place of each match of `old`, just as it was sent. Only an all-CRLF file keeps its own line
+	 * endings, unless the caller spells out `\r`: there a match that starts at a line break takes the whole `\r\n`.
+	 */
+	const replaceAt = (matches: number[], old: string, next: string): string => {
+		const adapt = crlfFile && !old.includes("\r") && !next.includes("\r");
+		const inserted = adapt ? next.replaceAll("\n", "\r\n") : next;
+		const cr = adapt && old.startsWith("\n") ? 1 : 0;
+		const parts: string[] = [];
+		let cursor = 0;
+		for (const idx of matches) {
+			parts.push(content.slice(cursor, idx - cr), inserted);
+			cursor = idx + old.length;
+		}
+		parts.push(content.slice(cursor));
+		return parts.join("");
+	};
 
 	const ambiguousError = (lines: number[]) => {
 		const listed = lines.slice(0, 20).join(", ") + (lines.length > 20 ? `, ... (${lines.length} total)` : "");
@@ -1080,14 +1156,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 	if (exact.length > 0) {
 		const lines = exact.map((i) => lineNumberAt(content, i));
 		if (exact.length > 1 && !replaceAll) throw ambiguousError(lines);
-		const parts: string[] = [];
-		let cursor = 0;
-		for (const idx of exact) {
-			parts.push(content.slice(cursor, idx), newText);
-			cursor = idx + oldText.length;
-		}
-		parts.push(content.slice(cursor));
-		return { next: parts.join(""), matchLines: lines, count: exact.length, matchKind: "exact" };
+		return { next: replaceAt(exact, oldText, newText), matchLines: lines, count: exact.length, matchKind: "exact" };
 	}
 
 	// Stage 2: strip accidental `read` line-number prefixes (strict consecutive `^\s*(\d+)│` on every non-empty line)
@@ -1098,14 +1167,7 @@ function applyOneEdit(content: string, oldText: string, newText: string, replace
 		if (sMatches.length > 0) {
 			const lines = sMatches.map((i) => lineNumberAt(content, i));
 			if (sMatches.length > 1 && !replaceAll) throw ambiguousError(lines);
-			const parts: string[] = [];
-			let cursor = 0;
-			for (const idx of sMatches) {
-				parts.push(content.slice(cursor, idx), strippedNew);
-				cursor = idx + strippedOld.length;
-			}
-			parts.push(content.slice(cursor));
-			return { next: parts.join(""), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
+			return { next: replaceAt(sMatches, strippedOld, strippedNew), matchLines: lines, count: sMatches.length, matchKind: "prefix" };
 		}
 	}
 
@@ -1265,7 +1327,7 @@ const editTool: ToolDef = {
 					),
 				),
 			}),
-			async execute(_id, params) {
+			async execute(_id, params, signal) {
 				const hasSingle = params.oldText !== undefined || params.newText !== undefined;
 				const hasBatch = params.edits !== undefined;
 				if (hasSingle && hasBatch) {
@@ -1279,15 +1341,17 @@ const editTool: ToolDef = {
 
 				const file = safePath(curCwd(), params.path);
 				ctx.fileTarget?.(params, file);
-				return withPathLock(realWithTail(file), async () => {
+				const lock = realWithTail(file);
+				const atCall = statOrNull(file); // not awaited, as in `write`
+				return withPathLock(lock, async () => {
 					const key = canonicalPath(file);
-					const info = await stat(file);
+					const info = await stateForWrite(lock, file, params.path, atCall, signal) ?? await stat(file); // a missing file: the error of `stat`
 					const tracked = tracker.get(key);
 					if (tracked && (tracked.mtimeMs !== info.mtimeMs || tracked.size !== info.size)) {
 						throw new Error(`${params.path} has been modified on disk since it was last read; re-read it with read before editing`);
 					}
 
-					const original = await readFile(file, "utf8");
+					const original = await readFileUtf8Strict(file, params.path);
 					let cur = original;
 					const allMatchLines: number[] = [];
 					let totalReplacements = 0;
@@ -1297,29 +1361,28 @@ const editTool: ToolDef = {
 					if (params.edits) {
 						for (let i = 0; i < params.edits.length; i++) {
 							const e = params.edits[i]!;
-							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, `edits[${i}]`);
+							const res = applyOneEdit(cur, e.oldText, e.newText, !!e.replaceAll, original, `edits[${i}]`);
 							cur = res.next;
 							allMatchLines.push(...res.matchLines);
 							totalReplacements += res.count;
 							if (MATCH_RANK[res.matchKind] > MATCH_RANK[matchKind]) matchKind = res.matchKind;
 						}
 					} else {
-						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll);
+						const res = applyOneEdit(cur, params.oldText!, params.newText!, !!params.replaceAll, original);
 						cur = res.next;
 						allMatchLines.push(...res.matchLines);
 						totalReplacements += res.count;
 						matchKind = res.matchKind;
 					}
 
-					let snap: unknown = null;
-					if (ctx.fileCheckpoint) {
-						try { snap = await ctx.fileCheckpoint.beforeWrite(file); } catch { snap = null; }
-					}
+					const snap = await checkpointBefore(ctx, file, params.path, info, signal);
 					await atomicWriteFile(file, cur);
+					const left = await statOrNull(file);
+					agentWrites.set(lock, left);
 					if (snap && ctx.fileCheckpoint) {
 						try { await ctx.fileCheckpoint.afterWrite(snap, cur); } catch { /* checkpoint persistence must not fail a completed edit */ }
 					}
-					const nextInfo = await stat(file);
+					const nextInfo = left ?? await stat(file);
 					tracker.set(canonicalPath(file), { mtimeMs: nextInfo.mtimeMs, size: nextInfo.size });
 
 					const snippet = buildEditSnippet(cur, allMatchLines);
@@ -1709,7 +1772,7 @@ const bashTool: ToolDef = {
 
 				const timeoutS = params.timeout ?? DEFAULT_BASH_TIMEOUT_S;
 				const cwdNow = curCwd();
-				const res = await runProcess(commandArgv(commandShell, params.command), {
+				const res = await runProcess(agentCommandArgv(commandShell, params.command, cwdNow), {
 					cwd: cwdNow,
 					timeoutMs: timeoutS * 1000,
 					signal,

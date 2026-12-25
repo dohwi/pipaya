@@ -16,7 +16,9 @@ import { AgyDelegateError, AgyNativeToolError, type AgyPrewarm, agyChoice, runAg
 import { capsOf, effortFor } from "./catalog.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { forceKillProcess } from "../bg-bash.ts";
+import { tokensOf } from "../compaction.ts";
 import type { AcpProfiles } from "./profiles.ts";
+import type { StallWatch } from "../subagents.ts";
 
 // Use the official CLI solely for inference. The ordinary pipaya agent loop, never the CLI,
 // dispatches any tool proposal, including its role validation, hooks and command guard.
@@ -24,9 +26,9 @@ import type { AcpProfiles } from "./profiles.ts";
 // native tool-free mode that also disables hooks, skills and inherited MCP servers.
 /**
  * Run one subagent step on an agent CLI. `prewarm` (Antigravity) hands a process started during the previous step and
- * starts the next one, so a step waits for agy's ~3.5 s start only once per run.
+ * starts the next one, so a step waits for agy's ~3.5 s start only once per run. `watch` hears about progress and waits.
  */
-export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, prewarm?: AgyPrewarm, parentProfile?: string) {
+export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, prewarm?: AgyPrewarm, parentProfile?: string, watch?: StallWatch) {
 	const out = createAssistantMessageEventStream();
 	const msg: AssistantMessage = {
 		role: "assistant",
@@ -76,8 +78,11 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 	void (async () => {
 		const { profile, value } = profiles.resolveModel(model.id);
 		// Parallel children on the caller's account share its slot to avoid self-deadlock, so they can exceed the limit.
-		// Across accounts, mutual delegation with a limit of one on each can still wait until the delegate timeout.
-		if (parentProfile !== profile.id) release = await profiles.acquireTurn(profile.id, opts?.signal);
+		// Across accounts, mutual delegation with a limit of one on each can still wait on each other until `watch` ends the wait.
+		if (parentProfile !== profile.id) {
+			const waited = watch?.hold();
+			try { release = await profiles.acquireTurn(profile.id, opts?.signal); } finally { waited?.(); }
+		}
 		opts?.signal?.throwIfAborted();
 		const tools = getCurrentTools(ctx.messages);
 		const { transcript } = delegateTranscript(ctx);
@@ -93,13 +98,15 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			const prompt = cliPrompt(transcript, tools);
 			const open = { value: pick, ...(effort ? { effort } : {}) };
 			const once = async (p: string) => prewarm
-				? (await prewarm.take(profile.id, open, opts?.signal)).run(p, opts?.signal)
-				: runAgyInference(profiles, profile.id, { prompt: p, ...open }, opts?.signal);
+				? (await prewarm.take(profile.id, open, opts?.signal)).run(p, opts?.signal, () => watch?.touch())
+				: runAgyInference(profiles, profile.id, { prompt: p, ...open }, opts?.signal, {}, () => watch?.touch());
+			// agy ends its own silent steps (STEP_IDLE_MS); a short stall setting must not cut in before that
+			const quiet = watch?.hold();
 			// a tool of agy's own was refused before it ran: one more try with the rule spelled out, then the call fails
 			const run = await once(prompt).catch((e: unknown) => {
 				if (!(e instanceof AgyNativeToolError) || opts?.signal?.aborted) throw e;
 				return once(`${NATIVE_TOOL_RETRY}\n\n${prompt}`);
-			});
+			}).finally(() => quiet?.());
 
 			finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
 			return;
@@ -173,6 +180,8 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 				void reader.cancel().catch(() => {});
 			};
 			opts?.signal?.addEventListener("abort", kill, { once: true });
+			// print mode says nothing until the whole answer is there
+			const quiet = watch?.hold();
 			try {
 				const chunks: Buffer[] = [];
 				let size = 0;
@@ -196,6 +205,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 				usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
 				finish(JSON.parse(reply.result), tools, usage);
 			} finally {
+				quiet?.();
 				opts?.signal?.removeEventListener("abort", kill);
 				if (child.exitCode === null) {
 					kill();
@@ -244,7 +254,7 @@ export const CLI_SEEN_RESULT_CHARS = 1_500;
 const cut = (text: string, max: number, hint: string) => (text.length > max ? `${text.slice(0, max)}\n[cut: ${text.length - max} more characters; ${hint}]` : text);
 
 /** The subagent's conversation as plain JSON for a CLI's text transport: no base64 blobs, no provider-specific fields. */
-function delegateTranscript(ctx: TranscriptContext) {
+function delegateTranscript(ctx: Pick<TranscriptContext, "messages">) {
 	if (ctx.messages.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
 		throw new Error("CLI delegate accepts text only");
 	// results before the last assistant message were already read by the model
@@ -265,6 +275,11 @@ function delegateTranscript(ctx: TranscriptContext) {
 		return { role: m.role, ...("toolName" in m && { toolName: m.toolName }), content };
 	});
 	return { transcript };
+}
+
+/** Roughly what the next CLI step will carry: its results are cut, so their full size would say far too much. */
+export function cliContextTokens(messages: TranscriptContext["messages"], systemChars: number): number {
+	return Math.ceil(systemChars / 4 + tokensOf(JSON.stringify(delegateTranscript({ messages }).transcript)));
 }
 
 /** Tool declarations without what a model does not need to call them: JSON-schema bookkeeping and empty fields. */

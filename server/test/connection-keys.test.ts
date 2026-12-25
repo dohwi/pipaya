@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type Model, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
-import { classifyRefusal, COOLDOWN_MS, Cooldowns, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { COOLDOWN_MS, Cooldowns, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { classifyRefusal } from "../src/refusal.ts";
+import { classifyUpstreamError, DEFAULT_UPSTREAM_RETRY, withUpstreamRetry } from "../src/upstream-retry.ts";
 
 const model = { id: "m", name: "m", api: "openai-completions", provider: "c", baseUrl: "http://x", input: ["text"], reasoning: false, contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<any>;
 const msg = (over: Partial<AssistantMessage> = {}): AssistantMessage => ({ role: "assistant", content: [], api: "openai-completions", provider: "c", model: "m", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop", timestamp: 0, ...over } as AssistantMessage);
@@ -242,5 +244,86 @@ describe("withKeyFailover", () => {
 		const got: number[] = [];
 		await withKeyFailover(api, source(slots("a")).src).streamSimple(model, { messages: [] } as any, { onResponse: (r) => { got.push(r.status); } }).result();
 		expect(got).toEqual([500]);
+	});
+});
+
+describe("every key cooling down", () => {
+	const cooling = (cd: Cooldowns, ms: number) => {
+		cd.mark("c", "a", ms);
+		cd.mark("c", "b", ms);
+	};
+	const pausedError = async (cd: Cooldowns) => {
+		const { api, calls } = fakeApi(() => ok());
+		const r = await withKeyFailover(api, source(slots("a", "b"), cd).src).streamSimple(model, { messages: [] } as any, {}).result();
+		expect(calls).toHaveLength(0);
+		expect(r.stopReason).toBe("error");
+		expect(r.errorMessage).toContain("rate limit");
+		expect(r.errorMessage).toContain("cooling down");
+		return r;
+	};
+
+	test("the error keeps 'rate limit', the time the first key is free and that time as a field", async () => {
+		const cd = new Cooldowns();
+		cooling(cd, 30 * 60_000);
+		const r = await pausedError(cd);
+		// USAGE_LIMIT_RE in goals.ts still reads a usage limit rather than a plain block.
+		expect(/rate[\s_-]?limit/i.test(r.errorMessage ?? "")).toBe(true);
+		const soonest = Math.min(cd.get("c", "a")!, cd.get("c", "b")!);
+		expect(r.errorMessage).toContain(`${new Date(soonest).toISOString().slice(11, 16)} UTC`);
+		// The same time travels as a field, which is what the retry decision reads.
+		expect((r as unknown as Record<string, unknown>).keysFreeAt).toBe(soonest);
+	});
+
+	test("a pause longer than the retry backoff covers is permanent; a 60 s rate limit is still retried", async () => {
+		const long = new Cooldowns();
+		cooling(long, COOLDOWN_MS.quota);
+		expect(classifyUpstreamError(await pausedError(long))).toBe("permanent");
+
+		const auth = new Cooldowns();
+		cooling(auth, COOLDOWN_MS.auth);
+		expect(classifyUpstreamError(await pausedError(auth))).toBe("permanent");
+
+		// 60 s of a rate-limit pause ends within the 90 s of backoff DEFAULT_UPSTREAM_RETRY waits out.
+		const short = new Cooldowns();
+		cooling(short, COOLDOWN_MS.rate);
+		expect(classifyUpstreamError(await pausedError(short))).toBe("transient");
+
+		// A provider's own text that merely mentions a cool-down is classified as before.
+		const plain = msg({ stopReason: "error", errorMessage: "Every API key of this connection is cooling down (the first is free again at 12:34 UTC)." });
+		expect(classifyUpstreamError(plain)).toBe("unknown");
+	});
+});
+
+describe("every key cooling down through the retry wrapper", () => {
+	// The real policy's 90 s of backoff, with a sleep that returns at once, so the waits can be read back.
+	const run = async (cd: Cooldowns) => {
+		const slots: KeySlot[] = ["a", "b"].map((id) => ({ id, key: `sk-${id}-0000000000` }));
+		const failover = withKeyFailover({ stream: () => { throw new Error("no request expected"); }, streamSimple: () => { throw new Error("no request expected"); } } as any,
+			{ scope: "c", slots: async () => slots, proxyFor: () => undefined, cooldowns: cd });
+		const waits: number[] = [];
+		const retried = withUpstreamRetry(((m: any, c: any, o: any) => failover.streamSimple(m, c, o)) as any,
+			{ ...DEFAULT_UPSTREAM_RETRY, sleep: async (ms: number) => { waits.push(ms); } });
+		const result = await (await (retried as any)(model, { messages: [] }, {})).result();
+		return { result, waits };
+	};
+
+	test("a cool-down of 10 or 30 minutes is not waited out", async () => {
+		for (const ms of [COOLDOWN_MS.auth, COOLDOWN_MS.quota, 24 * 60 * 60_000]) {
+			const cd = new Cooldowns();
+			cd.mark("c", "a", ms);
+			cd.mark("c", "b", ms);
+			const { result, waits } = await run(cd);
+			expect([ms, waits]).toEqual([ms, []]);
+			expect(result.stopReason).toBe("error");
+			expect(result.errorMessage).toContain("rate limit");
+		}
+	});
+
+	test("a 60 s rate-limit pause still gets the retries, so the key is free when they are over", async () => {
+		const cd = new Cooldowns();
+		cd.mark("c", "a", COOLDOWN_MS.rate);
+		cd.mark("c", "b", COOLDOWN_MS.rate);
+		const { waits } = await run(cd);
+		expect(waits.length).toBeGreaterThan(0);
 	});
 });

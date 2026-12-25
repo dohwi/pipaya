@@ -30,10 +30,11 @@
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
-	import { isScheduledDir, tabPanes, type Tab } from "../../lib/nav";
+	import { isScheduledDir, tabPanes, underOf, type Tab } from "../../lib/nav";
 	import { isManualRoot, tabLead, tabLeads } from "../../lib/projects";
 	import { canScheduleSession } from "../../lib/agent-family";
 	import { app } from "../../lib/store.svelte";
+	import { viewport } from "../../lib/viewport.svelte";
 	import { hasDraft } from "../../lib/composer/draft-state.svelte";
 	import { startWorkspaceDrag } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
@@ -43,8 +44,11 @@
 	 * or a group of panes. Click to switch, drag to reorder; drag a tab onto a pane to split it with that pane, or a
 	 * pane's title bar onto the strip to take it out of its group as a tab of its own.
 	 */
-	/** The open folder's tabs, or every folder's of the project picked in the sidebar (each folder's run after an icon marker) */
-	const dirs = $derived(app.stripDirs);
+	/**
+	 * The open folder's tabs, every folder's of the project picked in the sidebar, and on a phone always the whole project the
+	 * open tab belongs to, whichever folders the sidebar has folded (each folder's run after an icon marker).
+	 */
+	const dirs = $derived(app.barDirs);
 	const multi = $derived(dirs.length > 1);
 	const tabs = $derived(dirs.flatMap((d) => d.tabs));
 	const fileTabs = $derived(workspaceViewer.openFiles);
@@ -53,7 +57,7 @@
 	const ids = $derived(tabs.map((x) => x.id));
 	/** The folder a tab (or a pane of one of its groups) is listed in */
 	const dirOf = (id: string) => dirs.find((d) => d.tabs.some((x) => x.id === id || tabPanes(x).includes(id)))?.path ?? null;
-	const manualProject = $derived(!!app.tabProject && app.tabProject.serverId === app.serverId && isManualRoot(app.tabProject.root));
+	const manualProject = $derived(!!app.barProject && app.barProject.serverId === app.serverId && isManualRoot(app.barProject.root));
 	/** Where a folder's run starts in a multi-folder project: an icon-only marker (tooltip names the folder), a hairline between runs */
 	const leads = $derived.by(() => {
 		const sid = app.serverId;
@@ -92,7 +96,7 @@
 	/** A tab of this strip, or a pane of one of its groups (which then steps out into a tab of its own). */
 	const takes = (id: string) => ids.includes(id) || tabs.some((x) => x.kind === "group" && tabPanes(x).includes(id));
 	/** Tabs stay in their own folder: across a project's folders only the end of the strip takes one (the end of its folder's run) */
-	const sameDir = (id: string, target: string) => dirOf(id) === dirOf(target);
+	const sameDir = (id: string, target: string) => dirOf(id) === dirOf(target) && (!ids.includes(id) || underOf(tabs, id) === underOf(tabs, target));
 	async function put(id: string, target: string | null, after: boolean) {
 		const serverId = app.serverId;
 		const path = dirOf(id);
@@ -198,6 +202,7 @@
 			isPinned: (id) => app.sidebar.isTabPinned(app.serverId!, id),
 			schedule: x.kind === "session" && canScheduleSession(x.session) ? (id) => app.openScheduleFor(id) : undefined,
 			toggleScheduled: x.kind === "session" && (x.session.scheduled || canScheduleSession(x.session)) && app.scheduledSupported(app.serverId) ? (id, scheduled) => void app.setSessionScheduled(id, scheduled) : undefined,
+			listSeparately: x.kind === "session" && x.under ? (id) => void app.setListedUnder(id, null) : undefined,
 			moveWorkdir: (x) => void chooseWorkdir(x),
 		});
 	function tabMenu(pt: Point, x: Tab) {
@@ -220,17 +225,34 @@
 		void app.activeId;
 		const host = strip;
 		if (!host) return;
+		const phone = viewport.phone;
+		// a phone re-centres whenever the strip's tabs change (a new chat lands in the middle too); elsewhere nothing scrolls for that
+		if (phone) void ids;
+		const motion = app.prefs.isReducedMotion ? "auto" : "smooth";
 		// Next frame, with the other layout reads: scrolling here forced the style pass of everything the send just changed
 		// in the middle of the effect flush. Both reads go first, the writes after (no layout thrash between them).
-		schedule(host, () => {
+		const centre = () => {
 			const on = host.querySelector<HTMLElement>(".tab.on");
 			const chip = host.querySelector<HTMLElement>('.gchip[aria-current="true"]');
+			const grouped = !activeFile && app.activeTab?.tab.kind === "group";
 			return () => {
-				on?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
-				chip?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: "smooth" });
+				if (!phone) {
+					on?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: motion });
+					chip?.scrollIntoView({ inline: "nearest", block: "nearest", behavior: motion });
+					return;
+				}
+				// the middle of the strip: a split group's chip (its tray may overflow), not the tray and the chip both
+				(grouped ? (chip ?? on) : on)?.scrollIntoView({ inline: "center", block: "nearest", behavior: motion });
 			};
-		});
-		return () => unschedule(host);
+		};
+		// tabFit narrows new tabs in the coming frame too: a centre worked out before that lands beside the middle, so a phone waits one more
+		let late = 0;
+		if (phone) late = requestAnimationFrame(() => schedule(host, centre));
+		else schedule(host, centre);
+		return () => {
+			cancelAnimationFrame(late);
+			unschedule(host);
+		};
 	});
 	/**
 	 * Keyboard focus on something the strip has scrolled out of view (a split tab's chip, a close button) brings it in.
@@ -326,7 +348,7 @@
 {#if app.serverId && app.net !== "idle"}
 	<!-- a double click on the bar's empty part starts a new chat in this folder, as in a browser's tab strip -->
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
-	<div class="bar" data-part="tabbar" class:solo={tabs.length <= 1 && tabs[0]?.kind !== "group" && fileTabs.length === 0} class:group={!activeFile && app.activeTab?.tab.kind === "group"} use:dropTarget={stripTarget} ondblclick={blankDouble}>
+	<div class="bar" data-part="tabbar" class:empty={tabs.length === 0 && fileTabs.length === 0} class:group={!activeFile && app.activeTab?.tab.kind === "group"} use:dropTarget={stripTarget} ondblclick={blankDouble}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="tabs" role="tablist" aria-label={t("탭")} bind:this={strip} onwheel={wheel} onfocusin={reveal} use:rovingKeys={{ item: '[role="tab"], .gchip' }} use:dragScroll use:tabFit={{ paused: !!drag.id }} use:slidingIndicator={{ selector: ".tab.on, .gchip.on" }} use:edgeFade>
 			{#each tabs as x (x.id)}
@@ -442,9 +464,9 @@
 		background: var(--bg-tabbar);
 		box-shadow: inset 0 -1px var(--tabbar-line); /* the hairline under the strip, drawn below the tabs so the front one covers it */
 	}
-	/* a phone with one tab or none: the strip would be a row of height for nothing ("+" and the count live in the header there) */
+	/* a phone with nothing to list: the strip would be a row of height for nothing ("+" and the count live in the header there) */
 	@media (max-width: 600px) {
-		.bar.solo {
+		.bar.empty {
 			display: none;
 		}
 	}
@@ -844,7 +866,9 @@
 	/* no hover on a touch screen: the × is always there, after the title as before */
 	@media (pointer: coarse) {
 		.x {
-			position: static;
+			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
+			right: auto;
+			top: auto;
 			flex: none;
 			opacity: 1;
 			color: var(--text-faint);
@@ -934,7 +958,9 @@
 		}
 		/* the phone strip keeps its × after the title (shown on the front tab, under a mouse, always on touch) */
 		.x {
-			position: static;
+			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
+			right: auto;
+			top: auto;
 			flex: none;
 			color: var(--text-faint);
 			width: 22px;

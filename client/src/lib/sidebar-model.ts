@@ -1,4 +1,5 @@
 import { nameSegs, tilde } from "./format";
+import { tabTree, type Tab } from "./nav";
 import type { SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -76,6 +77,8 @@ export const dirKey = (serverId: string, path: string) => `${serverId}${SEP}${pa
 /** Fold key of a project header (servers and split tabs have their own). */
 export const projectKey = (serverId: string, root: string) => `project${SEP}${serverId}${SEP}${root}`;
 export const groupKey = (id: string) => `group${SEP}${id}`;
+/** Fold key of the conversations listed under conversation `id`. */
+export const nestKey = (id: string) => `nest${SEP}${id}`;
 export const newKey = (key: string) => `new${SEP}${key}`;
 
 import { t } from "./i18n";
@@ -92,6 +95,8 @@ export interface MenuEntry {
 	title: string;
 	/** Degrees to turn the icon (see RowMenuItem) */
 	tilt?: number;
+	/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
+	extra?: boolean;
 	run: () => void;
 }
 
@@ -127,6 +132,8 @@ export interface RowActions {
 	schedule?(id: string): void;
 	/** Move a standalone conversation between its working directory and the dedicated scheduled-sessions list (conversations only, not split members) */
 	toggleScheduled?(id: string, scheduled: boolean): void;
+	/** List a conversation that sits under another one in its own folder instead (only given for one that does) */
+	listSeparately?(id: string): void;
 	/** Pick another working tree of the conversation's repository to move it to (conversations only) */
 	moveWorkdir?(x: { id: string; title: string }): void;
 }
@@ -172,24 +179,25 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		target.kind === "session" && !member && act.toggleScheduled
 			? [
 					scheduled
-						? { icon: "folder", label: t("작업 폴더로 이동"), title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
-						: { icon: "clock", label: t("예약 목록으로 이동"), title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
+						? { icon: "folder", label: t("작업 폴더로 이동"), extra: true, title: t("원래 작업 폴더로 되돌립니다"), run: () => act.toggleScheduled!(x.id, false) }
+						: { icon: "clock", label: t("예약 목록으로 이동"), extra: true, title: t("작업 폴더와 따로 예약 목록에 둡니다"), run: () => act.toggleScheduled!(x.id, true) },
 				]
 			: [];
-	// most used first, grouping in the middle, and the way out (close) last
+	// most used first, grouping in the middle, and the way out (close) last; `extra` ones fold behind "more"
 	return [
 		{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: () => act.renameTab(x.id, x.title) },
 		...(target.kind === "session" && act.sessionSettings ? [{ icon: "settings", label: t("세션 설정"), title: "", run: () => act.sessionSettings!(x.id) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.media ? [{ icon: "image", label: t("미디어 모아보기"), title: "", run: () => act.media!(x.id) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.media ? [{ icon: "image", label: t("미디어 모아보기"), extra: true, title: "", run: () => act.media!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.copySettings ? [{ icon: "copy", label: t("이 설정으로 새 대화"), extra: true, title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => act.copySettings!(x.id) } satisfies MenuEntry] : []),
 		// a pane of a split tab is pinned with its tab, not alone
 		...(member ? [] : pinEntry(x.id, act)),
 		// a pane is already grouped: it changes groups by dragging, or by leaving first
-		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
-		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
+		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), extra: true, title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), extra: true, title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
-		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
-		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), extra: true, title: t("이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), extra: true, title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
+		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), extra: true, title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
 		close,
 	];
@@ -197,7 +205,6 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 
 /** What the "+" of a server or folder does: start a conversation or a terminal, both in that place on that server. */
 export interface NewActions {
-	openWorktree?(): void;
 	prepareChat?(): void;
 	chat(): void;
 	terminal(): void;
@@ -213,14 +220,14 @@ export function newMenuEntries(os: string | undefined, act: NewActions): MenuEnt
 			title: t("서버의 셸을 이 폴더에서 엽니다 (Windows는 PowerShell)"),
 			run: act.terminal,
 		},
-		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 	];
 }
 
-/** What a folder or server header's context menu does besides the "+" entries. */
-export interface HeadActions extends NewActions {
-	/** Fold or unfold it; `folded` says which the entry offers */
-	toggle(): void;
+/**
+ * What a folder or server header's context menu does. No new chat, new terminal or fold: the row's "+" and chevron already
+ * offer those, so the menu holds only what has no visible control of its own on the row.
+ */
+export interface HeadActions {
 	/** Copy the folder's path (servers have none) */
 	copyPath?(): void;
 	/** Pin or unpin the folder (servers cannot be pinned); `pinned` says which the entry offers */
@@ -236,29 +243,36 @@ export interface HeadActions extends NewActions {
 	setProjectWorkdir?(): void;
 	/** Take the folder out of the project it is listed in */
 	leaveProject?(): void;
+	/** Open the folder's worktrees: not in the sidebar's "+", so it belongs here */
+	openWorktree?(): void;
 }
 
-/** A folder or server header's context menu: what its "+" offers, then copying the path and folding. */
-export function headMenuEntries(os: string | undefined, folded: boolean, act: HeadActions): MenuEntry[] {
+/**
+ * A folder header's context menu: pinning, renaming, the icon, its place in a project, its worktrees, its path. A server
+ * header (no folder) has nothing left to offer, so its menu is empty and a right click or long press there opens nothing.
+ */
+export function headMenuEntries(act: HeadActions): MenuEntry[] {
 	const copy = act.copyPath;
 	const pin = act.togglePin;
 	return [
-		...newMenuEntries(os, act),
 		...(pin ? [{ icon: "pin", label: act.pinned ? t("고정 해제") : t("폴더 고정"), title: t("고정하면 안에 대화가 없어도 사이드바에 남습니다"), tilt: act.pinned ? 0 : 35, /* pinning drives the pin in at the same slant as a pinned folder's icon; unpinning stands it upright */ run: pin } satisfies MenuEntry] : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: t("경로 대신 보일 이름을 붙입니다"), run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
-		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
-		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
-		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
+		...(act.joinProject ? [{ icon: "repo", label: t("프로젝트로 묶기"), extra: true, title: t("다른 폴더와 한 프로젝트 아래에 둡니다"), run: act.joinProject } satisfies MenuEntry] : []),
+		...(act.setProjectWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더로 지정"), extra: true, title: t("이 프로젝트에서 새 대화 또는 터미널을 열 때 이 폴더를 씁니다"), run: act.setProjectWorkdir } satisfies MenuEntry] : []),
+		...(act.leaveProject ? [{ icon: "unlink", label: t("프로젝트에서 빼기"), extra: true, title: t("이 폴더를 프로젝트 밖에 따로 둡니다"), run: act.leaveProject } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), extra: true, title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(copy ? [{ icon: "copy", label: t("경로 복사"), title: "", run: copy } satisfies MenuEntry] : []),
-		folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle },
 	];
 }
 
 /** What a project header's context menu does. */
-export interface ProjectActions extends NewActions {
-	/** Fold or unfold the project (omitted in the collapsed rail, which expands only the focused project). */
-	toggle?(): void;
+export interface ProjectActions {
+	/**
+	 * What the collapsed rail's tile may offer, which has no "+" of its own: a new chat or terminal in the project's home
+	 * folder (the entries come first). The sidebar's project header has a "+", so it leaves this out.
+	 */
+	create?: NewActions;
 	/** Rename the project (hand-made projects keep it in their entry, git projects in `projectNames`) */
 	rename?(): void;
 	/** Choose its icon (a server that keeps icons) */
@@ -270,24 +284,20 @@ export interface ProjectActions extends NewActions {
 	/** Undo a hand-made project, its folders going back to the automatic grouping */
 	dissolve?(): void;
 	copyPath?(): void;
-	/** Open every folder of the project (offered while one of them is folded) */
-	openAll?(): void;
-	/** Fold every folder of the project down to its row (offered while one of them lists tabs) */
-	foldAll?(): void;
+	/** Open the project's worktrees: not in the sidebar's "+", so it belongs here */
+	openWorktree?(): void;
 }
 
-/** A project header's context menu: the "+" entries, renaming and undoing a hand-made project, folding. */
-export function projectMenuEntries(os: string | undefined, folded: boolean, act: ProjectActions): MenuEntry[] {
+/** A project header's context menu: the rail's new chat / terminal first when it supplies them, then renaming, the icon, its main folder, its worktrees, its path, undoing it. */
+export function projectMenuEntries(act: ProjectActions, os?: string): MenuEntry[] {
 	return [
-		...newMenuEntries(os, act),
+		...(act.create ? newMenuEntries(os, act.create) : []),
 		...(act.rename ? [{ icon: "pencil", label: t("이름 바꾸기"), title: "", run: act.rename } satisfies MenuEntry] : []),
 		...(act.setIcon ? [{ icon: "image", label: t("아이콘 바꾸기"), title: "", run: act.setIcon } satisfies MenuEntry] : []),
-		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
+		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), extra: true, title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
+		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), extra: true, title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
 		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
-		...(act.openAll ? [{ icon: "chevron-down", label: t("폴더 모두 펼치기"), title: t("이 프로젝트의 폴더마다 탭을 펼칩니다"), run: act.openAll } satisfies MenuEntry] : []),
-		...(act.foldAll ? [{ icon: "chevron-right", label: t("폴더 모두 접기"), title: t("이 프로젝트의 폴더를 한 줄씩으로 접습니다"), run: act.foldAll } satisfies MenuEntry] : []),
-		...(act.toggle ? [folded ? { icon: "chevron-down", label: t("펼치기"), title: "", run: act.toggle } satisfies MenuEntry : { icon: "chevron-right", label: t("접기"), title: "", run: act.toggle } satisfies MenuEntry] : []),
 	];
 }
 
@@ -307,6 +317,10 @@ export interface SidebarFoldTargets {
 	groups: string[];
 }
 
+/** Split tabs, and conversations with others listed under them. */
+const tabFoldKeys = (tabs: readonly Tab[]): string[] =>
+	tabTree(tabs).flatMap(({ tab, nested }) => (tab.kind === "group" ? [groupKey(tab.id)] : nested.length ? [nestKey(tab.id)] : []));
+
 /** Every foldable node of the reachable servers; a folder with no tabs, or a project with no folders, has nothing to fold. */
 export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {
 	const out: SidebarFoldTargets = { servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [] };
@@ -317,14 +331,14 @@ export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[])
 			if (block.kind === "dir") {
 				if (block.dir.tabs.length === 0) continue;
 				out.standaloneDirs.push(dirKey(s.serverId, block.dir.path));
-				for (const tab of block.dir.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+				out.groups.push(...tabFoldKeys(block.dir.tabs));
 			} else {
 				if (!block.dirs.length) continue;
 				out.projects.push(projectKey(s.serverId, block.root));
 				for (const d of block.dirs) {
 					if (d.tabs.length === 0) continue;
 					out.projectDirs.push(dirKey(s.serverId, d.path));
-					for (const tab of d.tabs) if (tab.kind === "group") out.groups.push(groupKey(tab.group.id));
+					out.groups.push(...tabFoldKeys(d.tabs));
 				}
 			}
 		}

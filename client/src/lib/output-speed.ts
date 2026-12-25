@@ -71,16 +71,37 @@ export function tokensPerUnit(model: { provider?: string; model?: string }, kind
 const MIN_MS = 500;
 const MIN_TOKENS = 20;
 
-/** Speed of a finished reply, or null when it was too short, arrived in one piece or its timing is unknown. */
-export function measuredSpeed(item: Pick<AssistantItem, "blocks" | "usage" | "outputMs" | "visibleMs">): number | null {
+type Timed = Pick<AssistantItem, "blocks" | "usage" | "outputMs" | "visibleMs">;
+
+/** Tokens of a finished reply and the time they took, or null when it was too short, arrived in one piece or its timing is unknown. */
+function speedSample(item: Timed): { tokens: number; ms: number } | null {
 	const output = item.usage?.output ?? 0;
 	const reasoning = item.usage?.reasoning ?? 0;
 	const { outputMs = 0, visibleMs = 0 } = item;
 	// Reasoning may run (partly) out of sight before the first delta; what follows it is timed exactly.
 	const visible = output - reasoning;
-	if (reasoning > 0 && visible >= MIN_TOKENS && visibleMs >= MIN_MS) return visible / (visibleMs / 1000);
+	if (reasoning > 0 && visible >= MIN_TOKENS && visibleMs >= MIN_MS) return { tokens: visible, ms: visibleMs };
 	if (reasoning > 0 && !item.blocks.some((b) => b.type === "thinking" && b.text)) return null;
-	return output >= MIN_TOKENS && outputMs >= MIN_MS ? output / (outputMs / 1000) : null;
+	return output >= MIN_TOKENS && outputMs >= MIN_MS ? { tokens: output, ms: outputMs } : null;
+}
+
+/** Speed of one finished reply, or null when it cannot be told. */
+export function measuredSpeed(item: Timed): number | null {
+	const s = speedSample(item);
+	return s && s.tokens / (s.ms / 1000);
+}
+
+/** All tokens over all output time, so a long reply weighs more than a short one. `count`: replies that could be measured. */
+export function averageSpeed(items: Timed[]): { rate: number; count: number } | null {
+	let tokens = 0, ms = 0, count = 0;
+	for (const item of items) {
+		const s = speedSample(item);
+		if (!s) continue;
+		tokens += s.tokens;
+		ms += s.ms;
+		count++;
+	}
+	return count ? { rate: tokens / (ms / 1000), count } : null;
 }
 
 /** Only the last few seconds count, so the figure follows the stream. */

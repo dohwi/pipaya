@@ -25,7 +25,8 @@ export const workDir = (m: Member): string => ("activeDir" in m && m.activeDir) 
  */
 export type Tab =
 	| { kind: "group"; id: string; group: Group; members: Member[] }
-	| { kind: "session"; id: string; session: Session }
+	/** `under`: the tab (a conversation, or the split tab it is in) this one is listed under, right after it in the same folder */
+	| { kind: "session"; id: string; session: Session; under?: string }
 	| { kind: "terminal"; id: string; terminal: TerminalInfo };
 
 export interface DirBlock {
@@ -37,6 +38,23 @@ export interface DirBlock {
 
 /** The panes a tab shows, in layout order. */
 export const tabPanes = (t: Tab): string[] => (t.kind === "group" ? t.members.map((m) => m.id) : [t.id]);
+
+/** The tab a nested conversation is listed under. Tabs are reordered among those with the same one. */
+export const underOf = (tabs: readonly Tab[], id: string): string | undefined => {
+	const tab = tabs.find((t) => t.id === id);
+	return tab?.kind === "session" ? tab.under : undefined;
+};
+
+/** A folder's top-level tabs, each with the conversations listed under it. */
+export function tabTree(tabs: readonly Tab[]): { tab: Tab; nested: (Tab & { kind: "session" })[] }[] {
+	const out: { tab: Tab; nested: (Tab & { kind: "session" })[] }[] = [];
+	for (const tab of tabs) {
+		const last = out[out.length - 1];
+		if (tab.kind === "session" && tab.under && last?.tab.id === tab.under) last.nested.push(tab);
+		else out.push({ tab, nested: [] });
+	}
+	return out;
+}
 
 /** How many panes (conversations and terminals) a directory lists, counting each member of a group. */
 export const dirPaneCount = (d: DirBlock): number => d.tabs.reduce((n, t) => n + tabPanes(t).length, 0);
@@ -90,6 +108,24 @@ function dirOf(members: Member[], pinned?: string): string {
 }
 
 /**
+ * The conversation `s` is listed under: up the `listedUnder` chain to the top one, so there is only ever one level.
+ * `own` conversations (pinned, or in a split tab) were placed by the user: they are listed as they are, and hold what is under them.
+ */
+function hostOf(s: Session, byId: ReadonlyMap<string, Member>, own: (id: string) => boolean): Session | null {
+	if (own(s.id)) return null;
+	const seen = new Set([s.id]);
+	let cur = s;
+	while (cur.listedUnder && (cur === s || !own(cur.id))) {
+		if (seen.has(cur.listedUnder)) return null;
+		const next = byId.get(cur.listedUnder);
+		if (!next) break;
+		seen.add(next.id);
+		cur = next as Session;
+	}
+	return cur === s ? null : cur;
+}
+
+/**
  * The one place that decides how things are laid out: working directories (hand-ordered, else the order they were first opened in), each with its tabs (hand-ordered, the others after them in the order they were made). The sidebar, the tab
  * bar, the folded rail and the previous / next shortcuts all read this, so they can never disagree about the order.
  * Groups without any member left are skipped (the server dissolves them).
@@ -103,6 +139,7 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	const byId = new Map<string, Member>([...regular.map((s) => [s.id, s] as const), ...terminals.map((t) => [t.id, t] as const)]);
 	const matches = (m: Member) => (termIds.has(m.id) ? matchTerminal(m as TerminalInfo) : match(m as Session));
 	const grouped = new Set<string>();
+	const groupTab = new Map<string, string>();
 	const all: { cwd: string; tab: Tab; created: number }[] = [];
 	for (const g of groups) {
 		const members = panesOf(g.layout)
@@ -112,11 +149,23 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		members.forEach((m) => grouped.add(m.id));
 		const shown = matchGroup(g) ? members : members.filter(matches);
 		if (!shown.length) continue;
+		members.forEach((m) => groupTab.set(m.id, g.id));
 		all.push({ cwd: dirOf(members, o.groupDir?.[g.id]), tab: { kind: "group", id: g.id, group: g, members: shown }, created: g.createdAt ?? 0 });
 	}
-	for (const s of regular) {
-		if (grouped.has(s.id) || !match(s)) continue;
-		all.push({ cwd: workDir(s), tab: { kind: "session", id: s.id, session: s }, created: s.createdAt ?? 0 });
+	const pinnedTabs = new Set(o.pinnedTabs ?? []);
+	const lone = regular.filter((s) => !grouped.has(s.id) && match(s));
+	const loneIds = new Set(lone.map((s) => s.id));
+	const under = new Map<string, string>();
+	for (const s of lone) {
+		const host = s.listedUnder ? hostOf(s, byId, (id) => pinnedTabs.has(id) || grouped.has(id)) : null;
+		const tab = host && (groupTab.get(host.id) ?? (loneIds.has(host.id) ? host.id : undefined));
+		if (tab) under.set(s.id, tab);
+	}
+	const hosts = new Set(under.values());
+	for (const s of lone) {
+		const on = under.get(s.id);
+		// one with others under it stays in its own folder when its agent moves between worktrees: the whole list would jump along
+		all.push({ cwd: hosts.has(s.id) ? s.cwd : workDir(s), tab: { kind: "session", id: s.id, session: s, ...(on ? { under: on } : {}) }, created: s.createdAt ?? 0 });
 	}
 	for (const t of terminals) {
 		if (grouped.has(t.id) || !matchTerminal(t)) continue;
@@ -128,15 +177,22 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 	const trank = (id: string) => tabRank.get(id) ?? Number.MAX_SAFE_INTEGER;
 	// placed tabs keep their place; new ones go after them, oldest first (a new tab lands at the end, like an editor's)
 	// pinned tabs lead their folder; within each part the rule above applies
-	const pinnedTabs = new Set(o.pinnedTabs ?? []);
 	const pin = (id: string) => (pinnedTabs.has(id) ? 0 : 1);
 	all.sort((a, b) => pin(a.tab.id) - pin(b.tab.id) || trank(a.tab.id) - trank(b.tab.id) || a.created - b.created);
 	const by = new Map<string, { tabs: Tab[]; first: number }>();
 	// A session listed twice (a list read while an event added it too) gets one tab: every row is keyed by the tab id.
-	for (const x of uniqueBy(all, (y) => y.tab.id)) {
+	const listed = uniqueBy(all, (y) => y.tab.id);
+	const nested = new Map<string, Tab[]>();
+	for (const { tab } of listed) {
+		const on = under.get(tab.id);
+		if (on) nested.set(on, [...(nested.get(on) ?? []), tab]);
+	}
+	for (const x of listed) {
+		if (under.has(x.tab.id)) continue;
+		const tabs = [x.tab, ...(nested.get(x.tab.id) ?? [])];
 		const d = by.get(x.cwd);
-		if (d) (d.tabs.push(x.tab), (d.first = Math.min(d.first, x.created)));
-		else by.set(x.cwd, { tabs: [x.tab], first: x.created });
+		if (d) (d.tabs.push(...tabs), (d.first = Math.min(d.first, x.created)));
+		else by.set(x.cwd, { tabs, first: x.created });
 	}
 	// a pinned folder with nothing open (or nothing matching) still gets its block; a new one sorts after the others until placed
 	for (const p of o.keep ?? []) if (!by.has(p)) by.set(p, { tabs: [], first: Number.MAX_SAFE_INTEGER });
@@ -146,7 +202,7 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 		const direct = dirRank.get(path);
 		// A shared destination is already a place in its own right. A visitor must
 		// not move its resident chats, terminals or split panes to another slot.
-		const sessions = tabSessions(tabs);
+		const sessions = tabSessions(tabs.filter((t) => !under.has(t.id)));
 		const resident = sessions.some((m) => m.activeDir !== path || m.cwd === path)
 			|| tabs.some((t) => t.kind === "terminal" || (t.kind === "group" && t.members.some((m) => !("activeDir" in m))));
 		if (resident) return direct !== undefined ? [direct, 0] : [Number.POSITIVE_INFINITY, 2];

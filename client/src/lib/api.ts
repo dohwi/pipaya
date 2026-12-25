@@ -228,6 +228,8 @@ export interface PatchSessionInput {
 	accountPinned?: boolean;
 	closed?: boolean;
 	scheduled?: boolean;
+	/** List the session under another one; null: in its own folder */
+	listedUnder?: string | null;
 	/** Move the session to another working tree (main checkout or worktree) of its repository; null: back to its own folder */
 	workDir?: string | null;
 }
@@ -260,6 +262,10 @@ export function sameServerOrigin(previous: string, next: string): boolean {
 }
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+/** A call that runs an extension's code: the server gives a method or a page event 20 s and a route 30 s (`host.ts`). */
+export const CALL_METHOD_TIMEOUT_MS = 35_000;
+/** The server relays a recording to the speech service with a 60 s deadline of its own (`voice-input.ts`). */
+export const TRANSCRIBE_TIMEOUT_MS = 90_000;
 export const DEFAULT_STREAM_OPEN_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 
@@ -279,6 +285,12 @@ export function sendTimeoutMs(
 	return Math.min(10 * 60_000, Math.max(30_000, 30_000 + uploadMs));
 }
 
+/** `transcribe`: the server may take 60 s for the speech service, plus the time the recording takes to go up (as in `sendTimeoutMs`). */
+export function transcribeTimeoutMs(bytes: number): number {
+	const uploadMs = Math.ceil(Math.max(0, bytes) / (150 * 1024)) * 1000;
+	return Math.min(10 * 60_000, TRANSCRIBE_TIMEOUT_MS + uploadMs);
+}
+
 export interface SendOptions {
 	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
@@ -293,7 +305,10 @@ export interface SendOptions {
 export type EventSubscription = (() => void) & { verify?: (signal: AbortSignal) => Promise<boolean> };
 
 export interface ApiOptions {
-	/** Default per-request deadline when the caller passes no AbortSignal (0 disables). */
+	/**
+	 * The deadline every request gets, also when the caller passes its own AbortSignal (0 disables). A method that
+	 * rightly takes longer than 15 s passes its own; a stream (`btw`, EventSource) has none.
+	 */
 	timeoutMs?: number;
 	/** How long EventSource may stay in CONNECTING before counting as failed (0 disables). */
 	streamOpenTimeoutMs?: number;
@@ -446,9 +461,22 @@ export class Api {
 		return new ApiError(res.status, code ?? "http_error", message ?? res.statusText, Object.keys(data).length ? data : undefined);
 	}
 
+	private timeoutMs(override?: number): number {
+		return override ?? this.opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+	}
+
 	private defaultTimeout(override?: number): AbortSignal | undefined {
-		const ms = override ?? this.opts?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+		const ms = this.timeoutMs(override);
 		return ms > 0 ? AbortSignal.timeout(ms) : undefined;
+	}
+
+	/**
+	 * The caller's cancellation and this request's deadline, together. A server that accepts the connection and never
+	 * answers must not hold a caller that passed a signal (a skills list stuck loading): the caller's own abort still
+	 * rejects with AbortError, the deadline with a network ApiError.
+	 */
+	private deadline(signal: AbortSignal | undefined, override?: number): AbortSignal | undefined {
+		return this.combineSignals(signal, this.defaultTimeout(override));
 	}
 
 	private async req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number, options?: { headers?: Record<string, string>; keepalive?: boolean }): Promise<T> {
@@ -457,7 +485,7 @@ export class Api {
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
 			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
-			signal: this.signalFor(signal ?? this.defaultTimeout(timeoutMs)),
+			signal: this.signalFor(this.deadline(signal, timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),
 			...(options?.keepalive ? { keepalive: true } : {}),
 			body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -590,13 +618,13 @@ export class Api {
 
 	/** Public endpoint; also used to validate a URL before a token is known. */
 	async health(signal?: AbortSignal) {
-		const res = await fetch(`${this.conn.baseUrl}/health`, { signal: this.signalFor(signal) });
+		const res = await fetch(`${this.conn.baseUrl}/health`, { signal: this.signalFor(this.deadline(signal)) });
 		if (!res.ok) throw new ApiError(res.status, "http_error", res.statusText);
 		return (await res.json()) as { ok: boolean; uptimeMs?: number; runningSessions?: number; subscribers?: number } & ServerVersions;
 	}
 
 	/** Is there a newer server build, and can this server update itself? (admin token only) */
-	serverUpdateStatus = (signal?: AbortSignal) => this.req<ServerUpdateStatus>("GET", "/server/update", undefined, signal ?? AbortSignal.timeout(90_000));
+	serverUpdateStatus = (signal?: AbortSignal) => this.req<ServerUpdateStatus>("GET", "/server/update", undefined, signal, 90_000);
 	/** Update the server's code and restart it, or queue it until running sessions finish when `queue` is true. */
 	updateServer = (opts: boolean | { force?: boolean; queue?: boolean } = false) => {
 		const force = typeof opts === "boolean" ? opts : Boolean(opts.force);
@@ -612,7 +640,7 @@ export class Api {
 			restarting: boolean;
 			pending?: boolean;
 			runningSessions?: number;
-		}>("POST", "/server/update", body, AbortSignal.timeout(10 * 60_000));
+		}>("POST", "/server/update", body, undefined, 10 * 60_000);
 	};
 	/** Cancel a server update that is waiting for running sessions to finish. */
 	cancelServerUpdate = () => this.req<{ ok: boolean; cancelled: boolean }>("DELETE", "/server/update");
@@ -621,7 +649,7 @@ export class Api {
 	stableImportPreview = () => this.req<StableSeedPreview>("GET", "/server/import-stable");
 	/** Import configuration from a stable server on this machine without touching conversations (admin token only). */
 	importFromStable = (body: StableSeedImportOptions = {}) =>
-		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, AbortSignal.timeout(60_000));
+		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, undefined, 60_000);
 
 	/** Older servers ignore the view: bound their history response and read activity separately. */
 	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
@@ -667,7 +695,7 @@ export class Api {
 			`/server-extensions/${encodeURIComponent(extension)}/methods/${encodeURIComponent(method)}${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
 			params ?? {},
 			signal,
-			undefined,
+			CALL_METHOD_TIMEOUT_MS,
 			callerExtensionId ? { headers: { [EXTENSION_RPC_HEADER]: callerExtensionId } } : undefined,
 		).then((r) => r.result);
 	/** The Svelte sources a server extension carries for its own settings page (`pipaya.components`); unvalidated, run only after the user agreed. */
@@ -675,7 +703,7 @@ export class Api {
 		this.req<{ components: Record<string, string>; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }>("GET", `/server-extensions/${encodeURIComponent(extension)}/ui`, undefined, signal);
 	/** What the user did on a server extension's page (a button, a form); the server checks it against the page it holds. */
 	serverExtensionPanelEvent = (extension: string, event: unknown, signal?: AbortSignal) =>
-		this.req<{ ok: boolean }>("POST", `/server-extensions/${encodeURIComponent(extension)}/panel/event`, { event }, signal);
+		this.req<{ ok: boolean }>("POST", `/server-extensions/${encodeURIComponent(extension)}/panel/event`, { event }, signal, CALL_METHOD_TIMEOUT_MS);
 	serverExtensionEntries = (sessionId: string, extension?: string, type?: string, signal?: AbortSignal) => {
 		const q = new URLSearchParams();
 		if (extension) q.set("extension", extension);
@@ -712,7 +740,7 @@ export class Api {
 		const MAX_EXT_RESPONSE_BYTES = 4 * 1024 * 1024;
 		const res = await fetch(this.conn.baseUrl + path, {
 			method,
-			signal,
+			signal: this.signalFor(this.deadline(signal, CALL_METHOD_TIMEOUT_MS)),
 			redirect: "error",
 			credentials: "omit",
 			referrerPolicy: "no-referrer",
@@ -801,13 +829,13 @@ export class Api {
 		const form = new FormData();
 		form.append("file", blob, `voice.${blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"}`);
 		if (language) form.append("language", language);
-		return (await this.upload<{ text: string }>("/voice/transcribe", form, signal)).text;
+		return (await this.upload<{ text: string }>("/voice/transcribe", form, signal, transcribeTimeoutMs(blob.size))).text;
 	}
 	/** The connection test: the server sends a second of silence and reports what came back. */
-	testVoice = (signal?: AbortSignal) => this.req<{ text: string; status: number }>("POST", "/voice/test", {}, signal, 60_000);
+	testVoice = (signal?: AbortSignal) => this.req<{ text: string; status: number }>("POST", "/voice/test", {}, signal, 70_000);
 	/** A multipart upload: the browser sets the boundary, so no Content-Type is written here. */
-	private async upload<T>(path: string, body: FormData, signal?: AbortSignal): Promise<T> {
-		const res = await this.sendFetch(path, { method: "POST", body, signal: this.signalFor(signal ?? this.defaultTimeout(60_000)), headers: this.authHeaders() });
+	private async upload<T>(path: string, body: FormData, signal?: AbortSignal, timeoutMs = 60_000): Promise<T> {
+		const res = await this.sendFetch(path, { method: "POST", body, signal: this.signalFor(this.deadline(signal, timeoutMs)), headers: this.authHeaders() });
 		const json = await res.json().catch(() => undefined);
 		if (!res.ok) throw this.toApiError(res, json);
 		return json as T;
@@ -960,6 +988,8 @@ export class Api {
 	deleteSkill = (name: string, cwd: string, expectedPath: string) =>
 		this.req<SkillList>("DELETE", `/skills/${encodeURIComponent(name)}?${new URLSearchParams({ cwd, expectedPath })}`);
 	toolIcons = (cwd?: string | null) => this.req<import("./item-icons").IconCatalog>("GET", `/tool-icons${cwd === null ? "?scope=server" : cwd ? `?${new URLSearchParams({ cwd })}` : ""}`);
+	/** Save (base64 PNG) or remove (null) the icon file of an MCP server, skill or role. A server from before it answers 404. */
+	setItemIcon = (body: { kind: "mcp" | "skill" | "role"; id: string; cwd?: string; data: string | null }) => this.req<{ ok: boolean }>("PUT", "/tool-icons", body);
 	mcp = (signal?: AbortSignal) => this.req<McpInfo>("GET", "/mcp", undefined, signal);
 	/** Saves the whole list. A secret sent back as the mask keeps its stored value. */
 	setMcp = (servers: McpServer[]) => this.req<McpInfo>("PUT", "/mcp", { servers }, undefined, 60_000);
@@ -1091,8 +1121,7 @@ export class Api {
 				opts.onProgress,
 			);
 		}
-		const sig = opts?.signal ? this.combineSignals(opts.signal, this.defaultTimeout(timeoutMs)) : undefined;
-		return this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, payload, sig, timeoutMs);
+		return this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, payload, opts?.signal, timeoutMs);
 	};
 	/** Upload an image (base64) to use as a model icon; returns the value for a model's `icon`. */
 	uploadIcon = (data: string) => this.req<{ icon: string }>("POST", "/configuration/icons", { data });

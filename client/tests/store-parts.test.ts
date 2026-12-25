@@ -148,7 +148,7 @@ describe("sidebar folders", () => {
 		expect(sb.isDirFolded("s\u0000/a")).toBe(true);
 	});
 
-	test("folders inside a project start open, fold by hand, and fold or open all at once", () => {
+	test("folders inside a project start open and fold by hand", () => {
 		const sb = new SidebarState();
 		expect(sb.isDirFolded("s\u0000/r/a", true)).toBe(false);
 		sb.toggleDir("s\u0000/r/a", true);
@@ -156,10 +156,6 @@ describe("sidebar folders", () => {
 		expect(sb.openDirs).toEqual([]);
 		sb.toggleDir("s\u0000/r/a", true);
 		expect(sb.isDirFolded("s\u0000/r/a", true)).toBe(false);
-		sb.setProjectDirsFolded(["s\u0000/r/a", "s\u0000/r/b"], true);
-		expect(sb.isDirFolded("s\u0000/r/a", true) && sb.isDirFolded("s\u0000/r/b", true)).toBe(true);
-		sb.setProjectDirsFolded(["s\u0000/r/a", "s\u0000/r/b"], false);
-		expect(sb.foldedProjectDirs).toEqual([]);
 	});
 });
 
@@ -387,6 +383,22 @@ describe("sidebar shared part", () => {
 });
 
 describe("feedback", () => {
+	test("a dialog that failed again leaves one toast, and Esc puts only that one away, once", () => {
+		const f = new Feedback();
+		const action = { label: "reload", run: () => {} };
+		f.toast("other", "error");
+		f.partFailed("not loaded", action);
+		f.partFailed("not drawn", action);
+		expect(f.toasts.map((x) => x.text)).toEqual(["other", "not drawn"]);
+		expect(f.dismissFailedPart()).toBe(true);
+		expect(f.toasts.map((x) => x.text)).toEqual(["other"]);
+		expect(f.dismissFailedPart()).toBe(false); // the next Esc is the usual one
+		f.partFailed("not drawn", action);
+		f.dismissToast(f.toasts.at(-1)!.id); // closed by hand or timed out
+		expect(f.dismissFailedPart()).toBe(false);
+		f.dismissToast(f.toasts[0]!.id);
+	});
+
 	test("a session's toast shows in its pane while on screen, globally otherwise", () => {
 		const f = new Feedback();
 		f.toast("global", "info", null, undefined, "copy");

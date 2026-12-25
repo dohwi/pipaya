@@ -5,11 +5,12 @@
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { clock, compact, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
+	import Icon from "../ui/Icon.svelte";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
 	import { visibleFooter } from "../../lib/footer-prefs";
-	import { measuredSpeed } from "../../lib/output-speed";
+	import { averageSpeed, measuredSpeed } from "../../lib/output-speed";
 	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
 
 	const pane = getPane();
@@ -197,8 +198,8 @@
 	const acpContext = $derived(chat?.acp?.context);
 	const win = $derived(acpContext?.size ?? context?.contextWindow ?? app.effectiveModelOf(pane.id)?.contextWindow ?? 0);
 	// No server figure (the session's model is gone): fall back to the last call's usage. Explicit null must NOT resurrect pre-compaction usage.
-	const estimated = $derived(!acpContext && context === undefined);
-	const ctx = $derived(acpContext?.used ?? (estimated ? (last?.usage?.totalTokens ?? null) : context!.tokens));
+	const estimated = $derived(!acpContext && !context);
+	const ctx = $derived(acpContext?.used ?? (context ? context.tokens : (last?.usage?.totalTokens ?? null)));
 	const ctxPct = $derived(win && ctx !== null ? (ctx / win) * 100 : 0);
 
 	const sum = $derived.by(() => {
@@ -233,6 +234,7 @@
 	// Replies stored by an older server only have their total time, wait included.
 	const overall = $derived(last?.durationMs && last.outputMs === undefined && last.usage?.output ? last.usage.output / (last.durationMs / 1000) : null);
 	const tps = $derived(live ?? measured ?? overall);
+	const average = $derived(averageSpeed(calls));
 	const lastPrompt = $derived(last?.usage ? last.usage.input + (last.usage.cacheRead ?? 0) + (last.usage.cacheWrite ?? 0) : 0);
 	const lastHit = $derived(lastPrompt > 0 ? ((last!.usage!.cacheRead ?? 0) / lastPrompt) * 100 : null);
 
@@ -254,10 +256,12 @@
 		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 && !mcpHere.failed)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
 	);
 
+	const foldLabel = $derived(expanded ? t("부가 항목 접기") : t("부가 항목 더보기"));
+
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
 	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
-	const tpsLevel = $derived(speedLevel(tps));
+	const tpsLevel = $derived(speedLevel(footer.speed === "average" ? (average?.rate ?? null) : tps));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
@@ -292,7 +296,7 @@
 				].join("\n")
 			: "",
 	);
-	const tpsTip = $derived(
+	const latestTip = $derived(
 		tps === null
 			? t("출력 속도 · 응답 후 표시됩니다")
 			: live !== null
@@ -301,7 +305,25 @@
 					? t("출력 속도 {n} 토큰/초 (최근 응답, 첫 토큰 대기 제외)", { n: tps.toFixed(1) })
 					: t("출력 속도 {n} 토큰/초 (마지막 응답, 대기 시간 포함)", { n: tps.toFixed(1) }),
 	);
+	const averageTip = $derived(average ? t("평균 {n} 토큰/초 (불러온 응답 {count}개)", { n: average.rate.toFixed(1), count: average.count }) : "");
+	const tpsTip = $derived([latestTip, averageTip].filter(Boolean).join("\n"));
 	const speed = (n: number) => (n >= 100 ? n.toFixed(0) : n.toFixed(1));
+	const speedText = $derived.by(() => {
+		const one = tps === null ? null : speed(tps);
+		const avg = average && speed(average.rate);
+		if (footer.speed === "average") return avg && t("평균 {n}", { n: avg });
+		return footer.speed === "both" && one && avg ? t("{n} · 평균 {avg}", { n: one, avg }) : one;
+	});
+	/** The same figures for the context dialog, where both speeds always show. */
+	const statistics = $derived([
+		{ label: t("캐시 적중률"), value: hit === null ? null : pct(hit), unit: "%", level: hitLevel, note: lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) }) },
+		{ label: t("출력 속도"), value: tps === null ? null : speed(tps), unit: "tps", level: speedLevel(tps), note: tps === null ? "" : live !== null ? t("작성 중 추정") : measured !== null ? t("최근 응답") : t("대기 시간 포함") },
+		{ label: t("평균 속도"), value: average && speed(average.rate), unit: "tps", level: speedLevel(average?.rate ?? null), note: average ? t("응답 {n}개", { n: average.count }) : "" },
+	]);
+	const statisticsNote = $derived([
+		prompt > 0 ? t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) }) : t("응답 후 표시됩니다"),
+		average ? t("평균 속도는 불러온 응답 기준이며 첫 토큰 대기를 뺍니다") : "",
+	].filter(Boolean).join("\n"));
 </script>
 
 <!-- Reserve room before the first reply; allow narrow screens to wrap without clipping. -->
@@ -356,15 +378,15 @@
 		{:else if id === "cache"}
 			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 		{:else if id === "speed"}
-			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={tps === null} unit="tps" label={t("출력 속도 {v}", { v: tps === null ? t("측정 전") : `${speed(tps)} tps` })} title={tpsTip}>{tps === null ? "—" : speed(tps)}</StatusItem>
+			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 		{/if}
 	{/each}
-	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
+	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={foldLabel} title={foldLabel} onclick={() => (expanded = !expanded)}><Icon name={expanded ? "chevron-left" : "more"} /></button>{/if}
 </div>
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
-		<SessionContext statistics={[hitTip, tpsTip]} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
+		<SessionContext {statistics} {statisticsNote} sessionId={pane.id} cwd={app.workdirAbs} api={app.api} onclose={() => (openKey = null)} />
 	{/key}
 {/if}
 
@@ -385,19 +407,32 @@
 		color: var(--text-dim); /* 4.5:1 or better on the page in both themes (the old faint grey was 2.3 to 2.7) */
 		user-select: none;
 	}
+	/* The row unfolds sideways, so the open state points back left. An icon, not a "−": that read as an empty value ("—"). */
 	.morebtn {
 		display: none;
-		min-width: 24px;
+		width: 24px;
 		height: 24px;
-		padding: 0 4px;
+		margin-left: -4px; /* the glyph stands 5px inside its box: brings it nearer the row's own gap */
+		padding: 0;
 		border-radius: var(--radius-xs);
-		font: inherit;
-		line-height: 16px;
 		color: inherit;
 		flex: none;
-		/* "⋯" sits on the math axis, above the box's centre: measured at 4x its ink was 0.62px high; the 1px moves it down
-		   onto the row the items' values sit on (scripts/ui-ink.py, morebtn) */
-		padding-top: 1px;
+		transition: color var(--motion-fast) var(--ease);
+	}
+	.morebtn :global(svg) {
+		width: 14px; /* a chevron fills half its box: 14px gives it the weight of the 12px marks */
+		height: 14px;
+	}
+	.morebtn[aria-expanded="false"] :global(svg) {
+		stroke-width: 3; /* the dots are only as big as the stroke: at 1.9 they are 1.1px and fade out */
+	}
+	.morebtn:active {
+		color: var(--text);
+	}
+	@media (hover: hover) {
+		.morebtn:hover {
+			color: var(--text);
+		}
 	}
 	/* inside: the one-row status line scrolls sideways and so clips, and its bottom edge is the button's (scripts/ui-focus.py) */
 	.morebtn:focus-visible {
@@ -464,8 +499,8 @@
 			justify-content: center;
 		}
 	}
-	/* touch: a 40px-wide hit box around the 24px "⋯" (the look and the row stay as they are). Sideways only: the row scrolls
-	   sideways and clips anything taller, and the row's 16px padding leaves room for the 8px it reaches past the button. */
+	/* touch: a 40px-wide hit box around the 24px button (the look and the row stay as they are). Sideways only: the row scrolls
+	   sideways and clips anything taller, and the row's 16px padding leaves room for the 12px it reaches past the button; on the left it stops at the item before it. */
 	@media (pointer: coarse) {
 		.morebtn {
 			position: relative;
@@ -475,8 +510,8 @@
 			position: absolute;
 			top: -4px; /* into the row's 4px top padding: 28px high */
 			bottom: 0;
-			left: -8px;
-			right: -8px;
+			left: -4px;
+			right: -12px;
 		}
 	}
 	@container (max-width: 420px) {

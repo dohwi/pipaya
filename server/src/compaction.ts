@@ -52,6 +52,7 @@ export const CompactionSettingsSchema = Type.Object(
 		thresholdPercent: Type.Integer({ minimum: MIN_THRESHOLD_PERCENT, maximum: MAX_THRESHOLD_PERCENT, description: "Automatic compaction runs before a prompt once the context uses at least this percent of the model's context window" }),
 		keepRecentTokens: Type.Integer({ minimum: MIN_KEEP_RECENT_TOKENS, maximum: MAX_KEEP_RECENT_TOKENS, description: "Approximate tokens of recent conversation kept verbatim during compaction" }),
 		summaryMaxTokens: Type.Integer({ minimum: MIN_SUMMARY_MAX_TOKENS, maximum: MAX_SUMMARY_MAX_TOKENS, description: "Maximum output tokens allowed for the generated compaction summary" }),
+		prepareAhead: Type.Boolean({ description: "Write the summary in the background shortly before automatic compaction is due, so the chat does not wait for it. Its tokens count even when the summary is never used" }),
 		prompt: CompactionPromptSchema,
 	},
 	{ additionalProperties: false },
@@ -65,6 +66,7 @@ export const CompactionSettingsBody = Type.Object(
 		thresholdPercent: Type.Optional(CompactionSettingsSchema.properties.thresholdPercent),
 		keepRecentTokens: Type.Optional(CompactionSettingsSchema.properties.keepRecentTokens),
 		summaryMaxTokens: Type.Optional(CompactionSettingsSchema.properties.summaryMaxTokens),
+		prepareAhead: Type.Optional(CompactionSettingsSchema.properties.prepareAhead),
 		prompt: Type.Optional(Type.Partial(CompactionPromptSchema, { additionalProperties: false })),
 	},
 	{ additionalProperties: false },
@@ -117,6 +119,7 @@ export const DEFAULT_COMPACTION_SETTINGS = (): CompactionSettingsValue => ({
 	thresholdPercent: DEFAULT_THRESHOLD_PERCENT,
 	keepRecentTokens: KEEP_RECENT_TOKENS,
 	summaryMaxTokens: SUMMARY_MAX_TOKENS,
+	prepareAhead: true,
 	prompt: DEFAULT_COMPACTION_PROMPT(),
 });
 
@@ -177,8 +180,9 @@ export class CompactionSettings {
 				raw.summaryMaxTokens <= MAX_SUMMARY_MAX_TOKENS
 					? raw.summaryMaxTokens
 					: def.summaryMaxTokens;
+			const prepareAhead = typeof raw.prepareAhead === "boolean" ? raw.prepareAhead : def.prepareAhead;
 			const prompt = normalizeCompactionPrompt(raw.prompt, def.prompt);
-			return { auto, model, thresholdPercent, keepRecentTokens, summaryMaxTokens, prompt };
+			return { auto, model, thresholdPercent, keepRecentTokens, summaryMaxTokens, prepareAhead, prompt };
 		} catch {
 			return def;
 		}
@@ -197,6 +201,7 @@ export class CompactionSettings {
 			thresholdPercent: input.thresholdPercent ?? prev.thresholdPercent,
 			keepRecentTokens: input.keepRecentTokens ?? prev.keepRecentTokens,
 			summaryMaxTokens: input.summaryMaxTokens ?? prev.summaryMaxTokens,
+			prepareAhead: input.prepareAhead ?? prev.prepareAhead,
 			prompt: nextPrompt,
 		};
 		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the compaction model");
@@ -246,23 +251,65 @@ export class CompactionSettings {
 
 const contentOf = (m: AgentMessage): unknown => (m as { content?: unknown }).content;
 
-/** Rough token count (4 chars per token; images are a flat guess). Only used to choose a cut and a threshold. */
+// Hangul (syllables, compatibility jamo and jamo blocks), kana (hiragana, katakana, half-width katakana) and CJK
+// ideographs (unified, extension A, compatibility) take about one token per character with every provider, where Latin
+// text takes about four. A binary search over char codes covers whole transcripts without a match array per message.
+const DENSE_SCRIPTS: readonly (readonly [number, number])[] = [
+	[0x1100, 0x11ff], // Hangul jamo
+	[0x3040, 0x30ff], // Hiragana, katakana
+	[0x3130, 0x318f], // Hangul compatibility jamo
+	[0x3400, 0x4dbf], // CJK unified ideographs extension A
+	[0x4e00, 0x9fff], // CJK unified ideographs
+	[0xac00, 0xd7af], // Hangul syllables
+	[0xd840, 0xd8bf], // CJK ideographs beyond the basic plane: the first half of their surrogate pairs
+	[0xf900, 0xfaff], // CJK compatibility ideographs
+	[0xff66, 0xffdc], // Half-width katakana and Hangul
+];
+
+/** Characters of `text` that a model reads as roughly one token each. */
+function denseScriptChars(text: string): number {
+	if (!text) return 0;
+	let n = 0;
+	for (let i = 0; i < text.length; i++) {
+		const c = text.charCodeAt(i);
+		if (c < DENSE_SCRIPTS[0]![0]) continue;
+		let lo = 0;
+		let hi = DENSE_SCRIPTS.length - 1;
+		while (lo <= hi) {
+			const mid = (lo + hi) >> 1;
+			const range = DENSE_SCRIPTS[mid]!;
+			if (c < range[0]) hi = mid - 1;
+			else if (c > range[1]) lo = mid + 1;
+			else { n++; break; }
+		}
+	}
+	return n;
+}
+
+/** Rough token count (about 4 ASCII characters or 1 dense-script character per token; images are a flat guess). Only used to choose a cut and a threshold. */
 export function estimateTokens(m: AgentMessage): number {
 	const c = contentOf(m);
-	if (typeof c === "string") return Math.ceil(c.length / 4);
+	if (typeof c === "string") return Math.ceil(tokensOf(c));
 	if (!Array.isArray(c)) return 0;
-	let chars = 0;
+	let tokens = 0;
 	for (const part of c as { type?: string; text?: string; thinking?: string; arguments?: unknown }[]) {
-		if (part.type === "image") chars += 4800;
-		else if (part.type === "toolCall") chars += JSON.stringify(part.arguments ?? {}).length + 20;
-		else chars += (part.text ?? part.thinking ?? "").length;
+		if (part.type === "image") tokens += 1200;
+		else if (part.type === "toolCall") tokens += tokensOf(JSON.stringify(part.arguments ?? {})) + 5;
+		else tokens += tokensOf(part.text ?? part.thinking ?? "");
 	}
-	return Math.ceil(chars / 4);
+	return Math.ceil(tokens);
+}
+
+/** Tokens of one piece of text: one per dense-script character, four characters per token for everything else. */
+export function tokensOf(text: string): number {
+	if (!text) return 0;
+	const dense = denseScriptChars(text);
+	return dense + (text.length - dense) / 4;
 }
 
 /**
  * What the next request will carry. Anchors on the last real provider usage (input + output + cache, which
- * covers the system prompt and tool declarations) and adds a chars/4 estimate only for what came after it.
+ * covers the system prompt and tool declarations) and adds an `estimateTokens` estimate only for what came after it.
  * `since` is the latest compaction time: usage reported before it described the pre-compaction context, so it is
  * ignored, and with no newer reply the size is unknown (null) rather than a misleading estimate.
  */
@@ -291,13 +338,21 @@ export function anchoredContextTokens(messages: AgentMessage[], since?: number):
 }
 
 /**
- * Like `contextTokens()`, but falls back to a chars/4 estimate when `contextTokens()` returns `null`
+ * Like `contextTokens()`, but falls back to an `estimateTokens` estimate when `contextTokens()` returns `null`
  * (for example immediately after a compaction before any new provider usage has arrived).
  */
 export function effectiveContextTokens(messages: AgentMessage[], systemChars: number, since?: number): number {
 	const measured = contextTokens(messages, systemChars, since);
 	if (measured !== null) return measured;
 	return Math.ceil(systemChars / 4 + messages.reduce((n, m) => n + estimateTokens(m), 0));
+}
+
+/**
+ * Estimated size of the messages about to be sent, for the threshold check. One that does not fit the window by itself
+ * counts as nothing: no compaction makes room for it, so the provider's error should come without one first.
+ */
+export function incomingTokens(messages: AgentMessage[], contextWindow: number): number {
+	return messages.map(estimateTokens).reduce((sum, n) => (n < contextWindow ? sum + n : sum), 0);
 }
 
 /**
@@ -712,3 +767,7 @@ export function summaryMessage(summary: string, touchedFiles?: string): AgentMes
 
 /** Token level at which an automatic compaction fires: `percent` of the context window. */
 export const thresholdFor = (contextWindow: number, percent: number = DEFAULT_THRESHOLD_PERCENT): number => Math.floor((contextWindow * percent) / 100);
+
+/** Recent tokens a compaction keeps verbatim: the setting, but at most half of the threshold on a small window. */
+export const keepRecentFor = (settings: Pick<CompactionSettingsValue, "keepRecentTokens" | "thresholdPercent">, contextWindow: number | undefined): number =>
+	contextWindow === undefined ? settings.keepRecentTokens : Math.min(settings.keepRecentTokens, Math.max(4_000, Math.floor(thresholdFor(contextWindow, settings.thresholdPercent) * 0.5)));

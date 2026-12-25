@@ -203,6 +203,31 @@ describe("fallback model", () => {
 		} finally { intercept = undefined; }
 	});
 
+	test("a model picked during a reply is switched to when every key of the old connection cools down meanwhile", async () => {
+		const body = { ...echoProviderBody(upstream.baseUrl, "Keyed"), authRequired: true, keys: [{ key: "sk-test-first-000000" }, { key: "sk-test-second-00000" }] };
+		expect((await api("PUT", "/configuration/providers/keyed", body)).status).toBe(200);
+		const create = async () => (await api("POST", "/sessions", { cwd: ws, provider: "keyed", model: ECHO_MODEL.id })).json.id as string;
+		const id = await create();
+		const other = await create();
+		upstream.requests.length = 0;
+		intercept = async (b) => {
+			// Refused for good, so both keys cool down for minutes: longer than any backoff waits.
+			if (JSON.stringify(b.messages).includes("use up the keys")) return Response.json({ error: { message: "invalid api key", type: "authentication_error" } }, { status: 401 });
+			if (b.model !== ECHO_MODEL.id) return;
+			await api("PATCH", `/sessions/${id}`, { provider: "echo", model: SELECTED.id });
+			await api("POST", `/sessions/${other}/messages`, { text: "use up the keys" });
+			await untilIdle(other);
+		};
+		try {
+			await api("POST", `/sessions/${id}/messages`, { text: "!ls {}" });
+			await untilIdle(id);
+			// `id`'s first reply, the other session on each key, then `id` again: its second call never reached the keyed connection.
+			expect(requestModels()).toEqual([ECHO_MODEL.id, ECHO_MODEL.id, ECHO_MODEL.id, SELECTED.id]);
+			const last = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message;
+			expect(last).toMatchObject({ stopReason: "stop", provider: "echo", model: SELECTED.id });
+		} finally { intercept = undefined; }
+	});
+
 	test("a manual selection during the fallback countdown wins over the configured fallback", async () => {
 		await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } });
 		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;

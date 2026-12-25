@@ -5,18 +5,22 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { SILENCE_WAV, upstreamDetail } from "../src/routes/voice-routes.ts";
+import { leavingPost, within } from "./support/leaving-client.ts";
 import { MAX_AUDIO_BYTES, endpointOf, parseBase, parsePath, usesLanguagesList } from "../src/voice-input.ts";
 
 /** A stand-in transcription server: records what it got and answers what the test asks for. */
 interface FakeStt {
 	url: string;
 	requests: { path: string; authorization: string | null; fields: Record<string, string>; file: { name: string; type: string; size: number } | null }[];
-	answer: { status: number; body: string; contentType?: string };
+	/** `stall`: never finish the answer, before its headers or in the middle of its body. */
+	answer: { status: number; body: string; contentType?: string; stall?: "headers" | "body" };
+	/** The caller closed the connection of a stalled answer. */
+	hungUp: boolean;
 	stop(): void;
 }
 
 function startFakeStt(): FakeStt {
-	const state: FakeStt = { url: "", requests: [], answer: { status: 200, body: JSON.stringify({ text: "hello there" }) }, stop() {} };
+	const state: FakeStt = { url: "", requests: [], answer: { status: 200, body: JSON.stringify({ text: "hello there" }) }, hungUp: false, stop() {} };
 	const server = Bun.serve({
 		port: 0,
 		fetch: async (req) => {
@@ -30,6 +34,15 @@ function startFakeStt(): FakeStt {
 				fields,
 				file: file instanceof File ? { name: file.name, type: file.type, size: file.size } : null,
 			});
+			const { stall } = state.answer;
+			if (stall) {
+				const left = new Promise<void>((resolve) => req.signal.addEventListener("abort", () => { state.hungUp = true; resolve(); }));
+				if (stall === "headers") await left;
+				else return new Response(new ReadableStream({
+					start: (c) => c.enqueue(new TextEncoder().encode('{"text":')),
+					cancel: () => { state.hungUp = true; },
+				}), { headers: { "content-type": "application/json" } });
+			}
 			return new Response(state.answer.body, { status: state.answer.status, headers: { "content-type": state.answer.contentType ?? "application/json" } });
 		},
 	});
@@ -245,6 +258,37 @@ describe("POST /voice/test", () => {
 		expect((await api("POST", "/voice/test")).json.error.code).toBe("not_found");
 		stt.answer = { status: 200, body: JSON.stringify({ text: "ok" }) };
 	});
+});
+
+describe("a client that leaves before the answer", () => {
+	for (const path of ["/voice/transcribe", "/voice/test"]) for (const stall of ["headers", "body"] as const) {
+		test(`${path}, waiting for the ${stall}: the upstream call stops and the last test result stays`, async () => {
+			const passes = { status: 200, body: JSON.stringify({ text: "" }) };
+			stt.answer = passes;
+			expect((await api("POST", "/voice/test")).status).toBe(200);
+			const before = (await api("GET", "/voice")).json.test;
+			expect(before.ok).toBe(true);
+			let announced = 0;
+			const off = app.bus.subscribe((e) => { if (e.type === "configuration_updated") announced++; });
+			Object.assign(stt, { answer: { ...passes, stall }, hungUp: false });
+			stt.requests.length = 0;
+			try {
+				const upload = new Response(multipart(webmOf(2000)));
+				const client = await leavingPost(base, path, path === "/voice/test" ? { token }
+					: { token, contentType: upload.headers.get("content-type")!, body: new Uint8Array(await upload.arrayBuffer()) });
+				expect(await within(3000, () => stt.requests.length === 1)).toBe(true);
+				await Bun.sleep(50); // the first half of the body is on its way
+				client.leave();
+				expect(await within(4000, () => stt.hungUp)).toBe(true);
+				await Bun.sleep(50);
+				expect((await api("GET", "/voice")).json.test).toEqual(before);
+				expect(announced).toBe(0);
+			} finally {
+				off();
+				stt.answer = passes;
+			}
+		}, 10_000);
+	}
 });
 
 describe("pure helpers", () => {

@@ -3,12 +3,15 @@
 	import { app } from "../../../lib/store.svelte";
 	import { type DropOpts } from "../../../lib/dnd.svelte";
 	import { getSidebarCtx, type MenuTarget, type SidebarNode } from "../../../lib/sidebar-ctx";
+	import RowFold from "./RowFold.svelte";
 	import RowOpen from "./RowOpen.svelte";
 	import RowShell from "./RowShell.svelte";
 
 	/**
 	 * One tab of a folder: a conversation or a terminal (a split tab's header is `GroupRow`). The `body` fills the open
 	 * button (icon, label, title); `tip` is its tooltip. A `member` is a pane inside a split tab and hangs off its tree line.
+	 * `under`: listed under the conversation that made it, on the same tree line; its menu stays a lone tab's.
+	 * `foldKey`: others are listed under this one, so it gets a chevron (`holdsOpen`: one of them is open).
 	 * What rows share (the open menu, drag highlights, renaming) comes from the sidebar's context.
 	 */
 	let {
@@ -18,6 +21,9 @@
 		tip,
 		drop,
 		member = false,
+		under = false,
+		foldKey,
+		holdsOpen = false,
 		body,
 	}: {
 		n: SidebarNode;
@@ -26,12 +32,16 @@
 		tip: string;
 		drop: DropOpts;
 		member?: boolean;
+		under?: boolean;
+		foldKey?: string;
+		holdsOpen?: boolean;
 		body: Snippet<[boolean]>;
 	} = $props();
 
 	const sb = getSidebarCtx();
 	/** A pinned tab sits at the top of its folder; the panes of a split tab are pinned with it, so only a lone tab shows the mark */
-	const pinned = $derived(!member && app.sidebar.isTabPinned(n.server.id, x.id));
+	const pinned = $derived(!member && !under && app.sidebar.isTabPinned(n.server.id, x.id));
+	const folded = $derived(!!foldKey && sb.isFolded(foldKey));
 	const interactive = $derived(n.state === "online" && !n.stale);
 </script>
 
@@ -47,9 +57,10 @@
 	{drop}
 	over={sb.marks.over(x.id)}
 	{member}
-	class={["tab", target.kind === "terminal" && "term", member && "member", !app.graphOpen && n.current && x.id === app.activeId && "active"]}
+	class={["tab", target.kind === "terminal" && "term", (member || under) && "member", foldKey && "grprow", folded && "gfolded", folded && holdsOpen && "cur", !app.graphOpen && n.current && x.id === app.activeId && "active"]}
 >
-	{#if member}<span class="branch" aria-hidden="true"></span>{/if}
+	{#if foldKey}<RowFold {foldKey} />{/if}
+	{#if member || under}<span class="branch" aria-hidden="true"></span>{/if}
 	<RowOpen renaming={interactive && sb.rename.is(x.id)} onopen={() => app.openIn(n.server.id, { session: x.id })} onintent={() => app.prefetchChat(n.server.id, x.id)} title={tip}>
 		{@render body(pinned)}
 	</RowOpen>

@@ -2,7 +2,7 @@
 	import { CATALOG_ID_MAX } from "@shared/catalog-id";
 	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { keepDraft, ParkedForms } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
@@ -17,6 +17,7 @@
 	import RoleModelLogo from "./RoleModelLogo.svelte";
 	import { brandOf } from "../../lib/brand";
 	import ItemIcon from "../ui/ItemIcon.svelte";
+	import ItemIconButton from "../ui/ItemIconButton.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import ServerModelField from "../models/ServerModelField.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -26,6 +27,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { Api, errorText } from "../../lib/api";
 	import { listDetail } from "../../lib/dialog";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import { t } from "../../lib/i18n";
 	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -90,18 +92,28 @@
 	};
 	let form = $state<Form | null>(null);
 	// A restored draft picks its own tab; otherwise wait for the first successful load.
-	keepDraft(() => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`, () => form, (f) => (form = f));
+	const draftKey = () => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`;
+	keepDraft(draftKey, () => form, (f) => (form = f));
+	const parked = new ParkedForms<Form>(draftKey);
+	const formId = (f: Form) => (f.original ? `edit:${f.scope}:${f.original}` : "add");
+	const openForm = (fresh: Form) => (form = parked.open(formId(fresh), fresh));
+	function backToList() {
+		if (form) parked.park(formId(form), form);
+		form = null;
+	}
 
 	let tab = $state<Form["scope"] | null>(untrack(() => globalOnly ? "global" : form?.scope ?? null));
+	backTrail({ place: () => tab, key: (p) => p, restore: (p) => (tab = p), ready: () => !busy });
+	backSteps(() => (form ? 1 : 0), backToList, () => !busy);
 
 	const DEFAULT_TOOLS = ["read", "grep", "glob", "ls"];
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: 12, prompt: "" };
+		openForm({ original: null, name: "", scope: current.scope, description: "", model: "", thinking: null, tools: DEFAULT_TOOLS, maxTurns: list?.defaultTurns ?? 30, prompt: "" });
 	}
 	function edit(r: SubagentInfo) {
 		error = "";
-		form = { original: r.name, name: r.name, scope: r.scope, description: r.description, model: r.model ?? "", thinking: (r.thinking as ThinkingLevel | undefined) ?? null, tools: r.tools, maxTurns: r.maxTurns, prompt: r.prompt };
+		openForm({ original: r.name, name: r.name, scope: r.scope, description: r.description, model: r.model ?? "", thinking: (r.thinking as ThinkingLevel | undefined) ?? null, tools: r.tools, maxTurns: r.maxTurns, prompt: r.prompt });
 	}
 
 	const splitModel = (spec: string) => {
@@ -111,7 +123,7 @@
 	const toggleTool = (name: string) => {
 		if (form) form.tools = form.tools.includes(name) ? form.tools.filter((x) => x !== name) : [...form.tools, name];
 	};
-	const turnOptions = (n: number) => [...new Set([3, 5, 8, 12, 16, 20, 30, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: String(v) }));
+	const turnOptions = (n: number) => [...new Set([...(list?.defaultTurns === 0 ? [0] : []), 5, 12, 20, 30, 50, 100, 200, n])].sort((a, b) => a - b).map((v) => ({ value: v, label: v ? String(v) : t("제한 없음") }));
 
 	async function run(job: (a: Api) => Promise<SubagentList>): Promise<boolean> {
 		const a = api;
@@ -182,14 +194,18 @@
 	{#if form}
 		<form class="form" onsubmit={submit}>
 			<div class="fhead">
-				<ListBack label={t("서브에이전트 역할")} onclick={() => (form = null)} disabled={busy} />
+				<ListBack label={t("서브에이전트 역할")} onclick={backToList} disabled={busy} />
 				{#if editingRole}
 					<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
 				{/if}
 			</div>
 			{#if form.original}
 				<div class="ftitle">
-					{#if editingRole}<ItemIcon {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} large />{/if}
+					{#if editingRole}
+						{@const ref = splitModelRef(editingRole.model ?? "")}
+						{#snippet logo()}<RoleModelLogo model={editingRole.model ?? ""} size={28} />{/snippet}
+						<ItemIconButton {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} placeholder={brandOf(ref.provider, ref.id) ? logo : undefined} />
+					{/if}
 					<span class="name mono">{form.original}</span>
 					<InlineFacts items={[scopeText(form.scope)]} />
 				</div>
@@ -286,7 +302,7 @@
 									{#if r.enabled && r.overridden}<Badge size="sm" tone="warn">{t("프로젝트 역할이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet sub()}
-									{@const summary = r.description || [r.thinking, t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
+									{@const summary = r.description || [r.thinking, r.maxTurns > 0 && t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
 									<span title={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}

@@ -18,6 +18,18 @@ export const ICON_COLORS = {
 } as const;
 export type IconColor = keyof typeof ICON_COLORS;
 export const ICON_COLOR_NAMES = Object.keys(ICON_COLORS) as IconColor[];
+/** A colour name an agent gave, checked; left out stays automatic. */
+export function colorOf(name: string | undefined): IconColor | undefined {
+	if (name !== undefined && !Object.hasOwn(ICON_COLORS, name)) throw new Error(`color must be one of ${ICON_COLOR_NAMES.join(", ")}`);
+	return name as IconColor | undefined;
+}
+
+/** The colour of an icon nobody chose one for: always the same for the same name. */
+export function autoTone(seed: string): { hue: number; chroma: number } {
+	let h = 0;
+	for (const c of seed.normalize("NFC")) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+	return { hue: (h % 12) * 30, chroma: 0.1 };
+}
 
 /** An uploaded picture (`img:<id>`), or a tile: one letter or emoji and a colour, either left out to keep the automatic one. */
 export interface SidebarIcon {

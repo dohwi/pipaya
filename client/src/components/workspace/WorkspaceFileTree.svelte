@@ -474,15 +474,14 @@
 		const s = scope();
 		if (!s) return;
 		const { api, sid, root } = s;
-		const main: MenuItem[] = [];
-		const extra: MenuItem[] = [];
-		const action = (items: MenuItem[]) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
-			items.push({ icon, label, title: "", run: () => {
+		const items: MenuItem[] = [];
+		const action = (extra: boolean) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
+			items.push({ icon, label, title: "", extra, run: () => {
 				void Promise.resolve().then(() => current(s) ? run() : undefined).catch(report);
 			} });
 		};
-		const add = action(main);
-		const more = action(extra);
+		const add = action(false);
+		const more = action(true);
 		const can = workspaceViewer.entryActions && !missing;
 		const multi = !!path && pathsFor(path).length > 1;
 		const copy = async (relative: boolean) => {
@@ -515,11 +514,11 @@
 		if (!path) {
 			const active = workspaceViewer.activeFile;
 			if (active) add("target", t("현재 파일 찾기"), () => reveal(active));
-			if (Object.values(workspaceViewer.expandedDirs).some(Boolean)) add("chevrons-down-up", t("모두 접기"), () => {
+			if (Object.values(workspaceViewer.expandedDirs).some(Boolean)) more("chevrons-down-up", t("모두 접기"), () => {
 				workspaceViewer.expandedDirs = {};
 				selected = [];
 			});
-			if (can) add("trash", t("휴지통"), () => trash(s, pt));
+			if (can) more("trash", t("휴지통"), () => trash(s, pt));
 			more("file", hidden ? t("숨김 파일 숨기기") : t("숨김 파일 표시"), () => hidden = !hidden);
 			more("link", t("경로 복사"), () => copy(false));
 		} else {
@@ -546,17 +545,8 @@
 			}
 		}
 
-		// Reuse the anchored menu rather than stacking popovers on narrow screens.
-		const id = `workspace:${path}`;
-		if (main.length + extra.length <= 6) main.push(...extra);
-		else {
-			const back: MenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => {
-				if (current(s)) openContextMenu(pt, id, main);
-			} };
-			add("more", t("더 보기"), () => openContextMenu(pt, `${id}:more`, [back, ...extra]));
-		}
 		if (path && can) add("trash", dir ? t("빈 폴더 삭제") : t("삭제"), () => begin(dir ? "rmdir" : "delete", path, dir));
-		openContextMenu(pt, id, main);
+		openContextMenu(pt, `workspace:${path}`, items);
 	}
 
 	function listEvents(el: HTMLElement) {
@@ -643,6 +633,7 @@
 				class="trow dir wide"
 				data-file={entry.path}
 				data-dir="true"
+				aria-expanded={isOpen}
 				class:on={dropPath === entry.path}
 				onkeydown={(e) => fileKey(e, entry.path, false, true)}
 				draggable="true"
@@ -765,7 +756,7 @@
 			<Icon name="folder" />
 		</div>
 		<div class="rtools">
-			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} onclick={(e) => setFilesOpen(true, e)} />
+			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} aria-expanded={false} onclick={(e) => setFilesOpen(true, e)} />
 		</div>
 		<div class="rbody">
 			{#if workspaceViewer.changes.length > 0}
@@ -773,6 +764,7 @@
 					type="button"
 					class="rchg tap"
 					class:pending={anyPending}
+					aria-expanded={open && workspaceViewer.filter === "changed"}
 					onclick={expandToChanges}
 					title={totalAdd > 0 || totalDel > 0
 						? t("변경된 파일 {n}개 (+{add} / -{del})", {
@@ -821,7 +813,7 @@
 	<div class="ftree-in" inert={!open}>
 	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
-			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} onclick={(e) => setFilesOpen(false, e)} />
+			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
 		<div class="htitle" title={headTooltip}>
 			<span class="hname">{folderLabel || t("파일 뷰어")}</span>
@@ -841,7 +833,7 @@
 			{/if}
 			<IconButton icon="retry" label={t("새로고침")} onclick={refreshNow} />
 			{#if viewport.narrow}
-				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} onclick={() => (app.filesOpen = false)} />
+				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} aria-expanded={true} onclick={() => (app.filesOpen = false)} />
 			{/if}
 		</div>
 	</header>
@@ -879,7 +871,9 @@
 				</div>
 			{:else if workspaceViewer.search.trim()}
 				{#if workspaceViewer.searchEntries.length === 0}
-					<div class="pad-sm"><EmptyState compact>{t("일치하는 파일이 없습니다.")}</EmptyState></div>
+					<div class="pad-sm">
+						<EmptyState compact>{workspaceViewer.searchTruncated ? t("파일이 너무 많아 일부만 검색했습니다. 그중에는 일치하는 파일이 없습니다.") : t("일치하는 파일이 없습니다.")}</EmptyState>
+					</div>
 				{:else}
 					{#each visible(workspaceViewer.searchEntries) as entry (entry.path)}
 						{#if !entry.dir}
@@ -915,6 +909,9 @@
 							{/if}
 						{/if}
 					{/each}
+					{#if workspaceViewer.searchTruncated}
+						<div class="pad-sm"><EmptyState tone="plain" compact>{t("항목이 많아 일부만 표시합니다")}</EmptyState></div>
+					{/if}
 				{/if}
 			{:else if workspaceViewer.filter === "changed"}
 				{#if workspaceViewer.changes.length === 0}

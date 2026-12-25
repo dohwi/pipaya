@@ -193,7 +193,10 @@ describe("Antigravity as a subagent model", () => {
 		for (const d of [old, fresh, other, target]) mkdirSync(d);
 		writeFileSync(join(target, "precious"), "x");
 		symlinkSync(target, link);
-		const past = (Date.now() - 2 * 3_600_000) / 1000;
+		const past = (Date.now() - 6 * 3_600_000) / 1000;
+		// not old enough to be a leftover
+		const long = (Date.now() - 4 * 3_600_000) / 1000;
+		utimesSync(fresh, long, long);
 		utimesSync(old, past, past); utimesSync(other, past, past); lutimesSync(link, past, past);
 		await reapAgyDelegateDirs(root);
 		expect(existsSync(old)).toBe(false);
@@ -201,6 +204,19 @@ describe("Antigravity as a subagent model", () => {
 		expect(existsSync(other)).toBe(true);
 		expect(existsSync(join(target, "precious"))).toBe(true);
 		for (const d of [fresh, other, link, target]) rmSync(d, { recursive: true, force: true });
+	});
+
+	test("the folder of a live run is kept, however old it is", async () => {
+		writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+		const ready = await AgyReady.start(profiles(), "agyt", { value: "gemini-4-neon", effort: "low" }, undefined, { managed: [], version: async () => "1.5.28" });
+		try {
+			const [name] = leftovers();
+			const past = (Date.now() - 48 * 3_600_000) / 1000;
+			utimesSync(join(root, name!), past, past);
+			await reapAgyDelegateDirs(root);
+			expect(leftovers()).toEqual([name!]);
+		} finally { await ready.close(); }
+		expect(leftovers()).toEqual([]);
 	});
 
 	test("output is capped in bytes before lines are split", async () => {

@@ -1,23 +1,26 @@
 <script lang="ts">
 	import { t } from "../../lib/i18n";
-	import Icon from "./Icon.svelte";
 
 	/**
 	 * The corner mark: a small glyph set into its host icon's bottom-right corner (the top-right corner is the status dot's,
-	 * a `Pin`), so the marked icon reads as one new icon. The icon is knocked out in the mark's own outline (a mask, no plate
-	 * or halo: it works on any background), leaving a hair of air between the two. One look for every such mark:
+	 * a `Pin`), so the marked icon reads as one new icon. The host icon is knocked out by one round notch, concentric with the
+	 * mark and a hair of air wider (a radial-gradient mask: no plate or halo, so it works on any background and still looks
+	 * clean zoomed in, where a pin-shaped cut-out read as a ragged outline). One look for every such mark:
 	 *
 	 *  kind   pin  = the tab or folder is pinned (sidebar folders and tabs, the tab strip, tab overview)
 	 *         goal = the conversation has a goal (AgentBadge, wherever the agent's logo is drawn)
-	 *  tone   matches the host icon's activity hue (info / warn / ok / danger) when active, mixed 28% toward `--pinned` so
+	 *  tone   matches the host icon's activity hue (info / warn / ok / danger) when active, mixed 72% with `--pinned` so
 	 *         the 9px mark stays unified with the logo and `@name` yet crisper/deeper than the logo in both themes.
 	 *         `neutral` (idle icons, folders, terminals, groups) uses `--pinned`.
 	 *  quiet  the thing it marks is resting (a paused or achieved goal): steps down to `--text-dim` so it stays calm.
 	 *
-	 *  The host must be `position: relative`; its other children are the icon and get the cutout.
+	 *  The host must be `position: relative`. Its glyph (every child but this mark and a status `Pin`) takes the notch.
 	 *  The mark is a 9px box ending `--pinmark-out` (1px on line icons whose 24-unit glyph sits inside 3..21; 2px on
 	 *  full-bleed brand logos whose glyph fills 1..23) past the icon glyph's corner, whole pixels so it stays crisp at 1x.
-	 *  A host whose icon glyph is smaller than its box (a 14px glyph centred in 16px) sets `--pinmark-inset` to the gap (1px).
+	 *  A host whose icon glyph is smaller than its box (a 14px glyph centred in 16px) sets `--pinmark-inset` to the gap.
+	 *  A host whose direct child is a letter tile or a picture (`.tile`, `.pmark`) sets `--pinmark-size`, `--pinmark-out` and
+	 *  `--pinmark-notch` in one rule: its mark ends 3px out on an 8px box (notch 4.2px), so the cut only grazes the tile's
+	 *  corner and the letter stays whole.
 	 *  Only one mark per icon: a pinned conversation with a goal shows the goal's (the caller leaves the pin out).
 	 */
 	let {
@@ -39,20 +42,27 @@
 		<!-- a ring with a filled centre, sized to match the pin's painted footprint (~6.4px inside 9px) -->
 		<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.4" class="ring" /><circle cx="12" cy="12" r="2.6" class="dot" /></svg>
 	{:else}
-		<Icon name="pin" />
+		<!-- one solid silhouette that still reads at 8-9px: a cap flaring into a flange, its corners rounded by the stroke, and a
+		     round-ended needle; slanted 35deg about 12,12 so it stays concentric with the notch -->
+		<svg viewBox="0 0 24 24" aria-hidden="true">
+			<g transform="rotate(35 12 12)">
+				<path d="M8.6 3.6h6.8l-1 6.2 3 3v1.4H6.6v-1.4l3-3z" />
+				<path d="M12 14.2v6.4" class="needle" />
+			</g>
+		</svg>
 	{/if}
 </span>
 
 <style>
 	.pinmark {
 		position: absolute;
-		/* 9px box ending --pinmark-out (1px line icons, 2px full-bleed brand logos) past the glyph corner; whole pixels for 1x crispness */
+		/* the box ends --pinmark-out (1px line icons, 2px full-bleed brand logos) past the glyph corner; whole pixels for 1x crispness */
 		right: calc(var(--pinmark-inset, 0px) - var(--pinmark-out, 1px));
 		bottom: calc(var(--pinmark-inset, 0px) - var(--pinmark-out, 1px));
 		display: grid;
 		place-items: center;
-		width: 9px;
-		height: 9px;
+		width: var(--pinmark-size, 9px);
+		height: var(--pinmark-size, 9px);
 		color: var(--pinned);
 		pointer-events: none;
 		transition: color var(--motion-fast) var(--ease-std);
@@ -74,15 +84,20 @@
 	.quiet {
 		color: var(--text-dim);
 	}
-	.pinmark :global(svg) {
-		width: 9px;
-		height: 9px;
+	.pinmark > :global(svg) {
+		width: var(--pinmark-size, 9px);
+		height: var(--pinmark-size, 9px);
 	}
 	/* solid: at 9px an outlined pin's hollow is under a pixel wide and breaks into specks on a 1x screen */
-	.k-pin :global(svg) {
+	.k-pin > :global(svg) {
 		fill: currentColor;
-		stroke-width: 1.6;
-		transform: rotate(35deg);
+		stroke: currentColor;
+		stroke-width: 1.8;
+		stroke-linejoin: round;
+		stroke-linecap: round;
+	}
+	.k-pin .needle {
+		stroke-width: 2.4;
 	}
 	/* the goal: a ring at a 2.3 stroke and a filled 2.6-unit centre, close to the pin's visual weight at 9px */
 	.k-goal .ring {
@@ -99,36 +114,38 @@
 	:global(:where(.agent, .lead:has(> .agent), .ico:has(> .agent)):has(> .pinmark)) {
 		--pinmark-out: 2px;
 	}
-	/* The icon glyph beside the mark (not the status dot) is knocked out in the mark's own outline, 0.9px wider all round. Each cut
-	   image is 13px and holds the 9px mark box at 2..11 with 2px of margin for the widened outline; it sits so the mark box ends
-	   --pinmark-out past the glyph's corner, exactly over the mark: 13px at right/bottom (-2px - --pinmark-out). The glyph is its
-	   own mask box, so this holds for 14, 16 and 24px icons. Everything else of the glyph stays (plain fill minus the cut).
-	    pin   the pin's path stroked at 7.1 (its own 1.6 and about 1px of air all round) in the 24-unit space (scaled 0.375 to 9px), slanted 35deg, plus the corner
-	          outside it, so no sliver of the glyph is left between the pin and the glyph's edge
-	    goal  the ring's outer edge (r 7.4 + 2.3 / 2 = 8.55) widened by 0.9px: a disc of 8.55 + 2.4 = 10.95 units, 4.11px at 9px
-	   The host list is spelled out: a bare `:has(> .pinmark)` has every element as its subject, so each DOM change anywhere
-	   (a streamed reply, a row's state flip) made the browser re-test the whole page for it. The hosts are the icon boxes of
-	   the sidebar rows (.lead, .dicon), the tab bar / overview (.ico) and the agent badge (.agent); a new host kind has to be
-	   added here (and to PIN_HOSTS in scripts/ui-lint.py). */
+	/* A 16px project mark (a letter tile or a picture) is a filled square, not a glyph with air around it: on the 9px box its
+	   notch bit into the bottom-right letter. The mark is 8px, 3px past the corner so its box ends 1px inside the tile, and the
+	   notch 4.2px cuts only the corner. Set on the host, so the mark and its glyph inherit them. */
+	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark):has(> :is(.tile, .pmark))) {
+		--pinmark-size: 8px;
+		--pinmark-out: 3px;
+		--pinmark-notch: 4.2px;
+	}
+	/* the goal's notch is its ring's own round outline (r 7.4 + 2.3 / 2 = 8.55 of 24 at 9px) 0.9px wider: 4.11px */
+	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-goal)) {
+		--pinmark-notch: 4.11px;
+	}
+	/* The host glyph beside the mark (not the status dot) is knocked out by one circle concentric with the mark, `--pinmark-notch`
+	   in radius with a 0.1px feather (a wider one blurs when zoomed in): transparent inside, opaque past it. It is drawn in the layer's own coordinates (a radial
+	   gradient on a box as large as the mask area that is placed over the mark's centre), so the notch follows the mark's size
+	   and place without a second image or a cut-out outline to keep in step. The host list is spelled out: a bare
+	   `:has(> .pinmark)` has every element as its subject, so each DOM change anywhere (a streamed reply, a row's state flip)
+	   made the browser re-test the whole page for it. The hosts are the icon boxes of the sidebar rows (.lead, .dicon), the tab
+	   bar / overview (.ico) and the agent badge (.agent); a new host kind has to be added here (and to PIN_HOSTS in
+	   scripts/ui-lint.py). */
 	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark)) > :global(:not(.pinmark, .pin)) {
-		--pinmark-pos: calc(-2px - var(--pinmark-out, 1px));
-		-webkit-mask:
-			linear-gradient(#000, #000),
-			var(--pinmark-cut) right var(--pinmark-pos) bottom var(--pinmark-pos) / 13px 13px no-repeat;
-		-webkit-mask-composite: xor;
-		mask:
-			linear-gradient(#000, #000),
-			var(--pinmark-cut) right var(--pinmark-pos) bottom var(--pinmark-pos) / 13px 13px no-repeat;
-		mask-composite: exclude;
-		/* clipped to a rounded host (a letter tile), each layer gets its own soft edge and the two no longer cancel there: a
-		   faint arc of the tile stayed in the cut corner */
-		-webkit-mask-clip: no-clip;
-		mask-clip: no-clip;
-	}
-	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-pin)) > :global(:not(.pinmark, .pin)) {
-		--pinmark-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Cpath transform='translate(2 2) scale(.375) rotate(35 12 12)' d='M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7' stroke='%23000' stroke-width='7.1' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M8 3h5v10H4z'/%3E%3C/svg%3E");
-	}
-	:global(:where(.lead, .dicon, .ico, .agent):has(> .pinmark.k-goal)) > :global(:not(.pinmark, .pin)) {
-		--pinmark-cut: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 13 13'%3E%3Ccircle cx='6.5' cy='6.5' r='4.11'/%3E%3C/svg%3E");
+		-webkit-mask: radial-gradient(
+				circle at calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2) calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2),
+				transparent calc(var(--pinmark-notch, 4.7px) - 0.1px),
+				#000 calc(var(--pinmark-notch, 4.7px) + 0.1px)
+			)
+			no-repeat;
+		mask: radial-gradient(
+				circle at calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2) calc(100% + var(--pinmark-out, 1px) - var(--pinmark-size, 9px) / 2),
+				transparent calc(var(--pinmark-notch, 4.7px) - 0.1px),
+				#000 calc(var(--pinmark-notch, 4.7px) + 0.1px)
+			)
+			no-repeat;
 	}
 </style>

@@ -2,7 +2,7 @@
 	import { CATALOG_ID_MAX } from "@shared/catalog-id";
 	import { catalogIdError, catalogIdHint } from "../../lib/catalog-id";
 	import { untrack } from "svelte";
-	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { keepDraft, ParkedForms } from "../../lib/settings-drafts.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
@@ -19,6 +19,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { Api, errorText } from "../../lib/api";
 	import { listDetail } from "../../lib/dialog";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import { t } from "../../lib/i18n";
 	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
@@ -81,17 +82,27 @@
 		body: string;
 	};
 	let form = $state<Form | null>(null);
-	keepDraft(() => `template:${JSON.stringify([serverId, cwd])}`, () => form, (f) => (form = f));
+	const draftKey = () => `template:${JSON.stringify([serverId, cwd])}`;
+	keepDraft(draftKey, () => form, (f) => (form = f));
+	const parked = new ParkedForms<Form>(draftKey);
+	const formId = (f: Form) => (f.original ? `edit:${f.scope}:${f.original}` : "add");
+	const openForm = (fresh: Form) => (form = parked.open(formId(fresh), fresh));
+	function backToList() {
+		if (form) parked.park(formId(form), form);
+		form = null;
+	}
 
 	let tab = $state<TemplateScope | null>(untrack(() => form?.scope ?? null));
+	backTrail({ place: () => tab, key: (p) => p, restore: (p) => (tab = p), ready: () => !busy });
+	backSteps(() => (form ? 1 : 0), backToList, () => !busy);
 
 	function add() {
 		error = "";
-		form = { original: null, name: "", scope: current.scope, description: "", body: "" };
+		openForm({ original: null, name: "", scope: current.scope, description: "", body: "" });
 	}
 	function edit(tpl: TemplateInfo) {
 		error = "";
-		form = { original: tpl.name, name: tpl.name, scope: tpl.scope, description: tpl.description, body: tpl.body };
+		openForm({ original: tpl.name, name: tpl.name, scope: tpl.scope, description: tpl.description, body: tpl.body });
 	}
 
 	async function run(job: (a: Api) => Promise<TemplateList>): Promise<boolean> {
@@ -164,7 +175,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
-			<ListBack label={t("프롬프트 템플릿")} onclick={() => (form = null)} disabled={busy} />
+			<ListBack label={t("프롬프트 템플릿")} onclick={backToList} disabled={busy} />
 			{#if form.original}
 				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><InlineFacts items={[scopeText(form.scope)]} /></div>
 			{:else}

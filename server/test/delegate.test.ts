@@ -1,3 +1,5 @@
+import { cliContextTokens } from "../src/acp/delegate.ts";
+import { Database } from "bun:sqlite";
 import { registerSessionResourceCleanup } from "@earendil-works/pi-ai";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -8,7 +10,7 @@ import { openDb } from "../src/db.ts";
 import { DEFAULT_DELEGATE_POLICY } from "../src/configuration.ts";
 import { buildTools, DELEGATE_BATCH, modelList } from "../src/tools.ts";
 import { readFileSync } from "node:fs";
-import { chooseModel, DEFAULT_SUBAGENT_TURNS, DelegateLimits, freeRole, subagentUsage, listSubagents, loadSubagents, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
+import { chooseModel, DelegateLimits, StallWatch, freeRole, subagentUsage, listSubagents, loadSubagents, MAX_SUBAGENT_MINUTES, MAX_SUBAGENT_TURNS, removeSubagent, runDelegateWithinDeadline, saveSubagent } from "../src/subagents.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/openai-upstream.ts";
 
 const def = (dir: string, name: string, front: string, body = "Be brief.") => {
@@ -27,7 +29,7 @@ describe("loadSubagents", () => {
 			const defs = loadSubagents(cwd, home);
 			expect([...defs.keys()].sort()).toEqual(["explore", "runner"]);
 			const e = defs.get("explore")!;
-			expect(e).toMatchObject({ scope: "project", description: "project explore", prompt: "Be brief.", maxTurns: 30 });
+			expect(e).toMatchObject({ scope: "project", description: "project explore", prompt: "Be brief.", maxTurns: MAX_SUBAGENT_TURNS });
 			expect(e.model).toBeUndefined();
 			const g = loadSubagents(join(root, "none"), home).get("explore")!;
 			expect(g).toMatchObject({ scope: "global", model: "p/m", thinking: "medium", maxTurns: 7, tools: ["read", "grep"] }); // delegate, peer_* and ask_user are never handed down
@@ -41,7 +43,7 @@ describe("loadSubagents", () => {
 });
 
 describe("subagent editing", () => {
-	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 99, prompt: "Be brief." };
+	const input = { description: "finds: things # now", model: "p/m", thinking: "medium" as const, tools: ["read", "delegate", "grep"], maxTurns: 999, prompt: "Be brief." };
 	test.skipIf(process.platform === "win32")("legacy role links within a scope stay readable but are not edited or removed", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-role-links-"));
 		try {
@@ -95,7 +97,7 @@ describe("subagent editing", () => {
 			const home = join(root, "home"), cwd = join(root, "proj");
 			const made = saveSubagent("global", cwd, home, "explore", input, true);
 			// forbidden tools and absurd turn counts are cleaned, the YAML survives a colon and a hash
-			expect(made).toMatchObject({ description: "finds: things # now", model: "p/m", thinking: "medium", tools: ["read", "grep"], maxTurns: 30, prompt: "Be brief." });
+			expect(made).toMatchObject({ description: "finds: things # now", model: "p/m", thinking: "medium", tools: ["read", "grep"], maxTurns: MAX_SUBAGENT_TURNS, prompt: "Be brief." });
 			expect(() => saveSubagent("global", cwd, home, "explore", input, true)).toThrow(/already exists/);
 			expect(() => saveSubagent("global", cwd, home, "nope", input, false)).toThrow(/not found/);
 			expect(() => saveSubagent("global", cwd, home, "../evil", input, true)).toThrow(/role names/);
@@ -190,6 +192,53 @@ describe("delegate deadline", () => {
 	});
 });
 
+test("a CLI step is measured by the cut results it carries, not by their full size", () => {
+	const big = "x".repeat(50_000);
+	const messages = [{ role: "user", content: "go", timestamp: 0 }, ...Array.from({ length: 8 }, (_, i) => ({ role: "toolResult", toolCallId: `t${i}`, toolName: "read", content: [{ type: "text", text: big }], isError: false, timestamp: 0 }))] as never;
+	const used = cliContextTokens(messages, 0);
+	expect(used).toBeGreaterThan(8 * 12_000 / 4);
+	expect(used).toBeLessThan(8 * 13_000 / 4);
+});
+
+describe("stall watch", () => {
+	const never = () => new Promise<void>(() => {});
+	test("silence stops the work without any time limit; activity keeps it going", async () => {
+		expect(await runDelegateWithinDeadline(never, () => {}, undefined, Infinity, 5, undefined, new StallWatch(40))).toBe("stalled");
+		const watch = new StallWatch(80);
+		const beat = setInterval(() => watch.touch(), 10);
+		try { expect(await runDelegateWithinDeadline(() => Bun.sleep(300), () => {}, undefined, Infinity, 5, undefined, watch)).toBe("finished"); } finally { clearInterval(beat); }
+	});
+	test("quiet work gets the longer allowance until its last hold ends", async () => {
+		const watch = new StallWatch(40, 5_000);
+		const run = async () => {
+			const a = watch.hold(), b = watch.hold();
+			a(); a(); // releasing twice must not end the other hold
+			await Bun.sleep(150);
+			b();
+			await never();
+		};
+		const started = performance.now();
+		expect(await runDelegateWithinDeadline(run, () => {}, undefined, Infinity, 5, undefined, watch)).toBe("stalled");
+		expect(performance.now() - started).toBeGreaterThan(170);
+		// the longer allowance is still a bound
+		const stuck = new StallWatch(20, 60);
+		expect(await runDelegateWithinDeadline(() => { stuck.hold(); return never(); }, () => {}, undefined, Infinity, 5, undefined, stuck)).toBe("stalled");
+		expect(stuck.stalledAfterMs).toBe(60);
+	});
+	test("a waiter gives up only when every slot is held by work that ignored its stop", async () => {
+		const limits = new DelegateLimits();
+		const one = limits.acquire("s", { calls: Infinity, running: 2 }), two = limits.acquire("s", { calls: Infinity, running: 2 });
+		const waiting = limits.slot("s", 2);
+		const back = limits.abandon("s");
+		expect(await Promise.race([waiting.then(() => "slot"), Bun.sleep(20).then(() => "waiting")])).toBe("waiting");
+		limits.abandon("s");
+		await expect(waiting).rejects.toThrow("every subagent slot is held");
+		back(); one();
+		(await limits.slot("s", 2))();
+		two();
+	});
+});
+
 describe("chooseModel", () => {
 	test("defined: the role's model only; allowlist: listed models only; any: whatever is asked", () => {
 		const d = { policy: "defined" as const, models: [] };
@@ -206,7 +255,7 @@ describe("chooseModel", () => {
 describe("freeRole", () => {
 	test("a role with no file gets read-only tools only, the default turn budget and no instructions of its own", () => {
 		const r = freeRole("summarize");
-		expect(r).toMatchObject({ name: "summarize", tools: ["read", "grep", "glob", "ls"], maxTurns: DEFAULT_SUBAGENT_TURNS, prompt: "", file: "" });
+		expect(r).toMatchObject({ name: "summarize", tools: ["read", "grep", "glob", "ls"], maxTurns: 0, prompt: "", file: "" });
 		expect(r.tools.some((t) => ["write", "edit", "bash", "delegate", "ask_user"].includes(t) || t.startsWith("peer"))).toBe(false);
 	});
 });
@@ -329,7 +378,15 @@ describe("delegate tool", () => {
 		expect(await call(id, { role: "explore", task: "a", model: m })).toContain("switched off in the settings");
 		expect((await put({ policy: "allowlist", models: [] })).status).toBe(400);
 		expect((await put({ policy: "allowlist", models: ["echo/nope"] })).status).toBe(400);
-		expect((await put({ maxTurns: 0 })).status).toBe(400);
+		expect((await put({ maxTurns: -1 })).status).toBe(400);
+		expect((await put({ stallMinutes: 0 })).status).toBe(400); // the stuck check cannot be switched off
+		expect((await put({ maxCalls: 0, maxTurns: 0, maxMinutes: 0, stallMinutes: 20 })).json.delegate).toMatchObject({ maxCalls: 0, maxTurns: 0, maxMinutes: 0, stallMinutes: 20 });
+		expect((await put({})).json.delegate.stallMinutes).toBe(20);
+		expect((await put({ stallMinutes: DEFAULT_DELEGATE_POLICY.stallMinutes })).status).toBe(200);
+		expect((await put({ maxMinutes: MAX_SUBAGENT_MINUTES + 1 })).status).toBe(400);
+		expect((await put({ maxMinutes: 90 })).json.delegate.maxMinutes).toBe(90);
+		expect((await put({})).json.delegate.maxMinutes).toBe(90); // an older client does not know the field: it stays
+		expect((await put({ maxMinutes: DEFAULT_DELEGATE_POLICY.maxMinutes })).status).toBe(200);
 		expect((await put({ policy: "allowlist", models: [m] })).json.delegate.models).toEqual([m]);
 		expect(await call(id, { role: "explore", task: "b", model: m })).toContain("Echo: b");
 		expect(await call(id, { role: "explore", task: "c", model: "echo/other" })).toContain("not allowed for subagents");
@@ -842,5 +899,78 @@ describe("delegate usage in the session totals", () => {
 		} finally {
 			db.close();
 		}
+	});
+});
+
+describe("delegate without total limits", () => {
+	let app: Awaited<ReturnType<typeof buildApp>>, base = "", dir = "", upstream: ReturnType<typeof startEchoUpstream>;
+	const stallMs = 700;
+	const api = async (method: string, path: string, body?: unknown) => {
+		const res = await fetch(base + path, { method, headers: { authorization: "Bearer t", ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+		return (await res.json().catch(() => undefined)) as any;
+	};
+	const run = async (role: string, task: string) => {
+		const { id } = await api("POST", "/sessions", { cwd: join(dir, "ws") });
+		await api("POST", `/sessions/${id}/messages`, { text: `!delegate ${JSON.stringify({ role, task })}` });
+		for (let i = 0; i < 600 && (await api("GET", `/sessions/${id}/status`)).running; i++) await Bun.sleep(25);
+		return (await api("GET", `/sessions/${id}/messages`)).messages.map((m: any) => m.message).findLast((m: any) => m.role === "toolResult" && m.toolName === "delegate");
+	};
+	const textOf = (c: any) => (typeof c === "string" ? c : (c ?? []).map((x: any) => x.text ?? "").join(""));
+	beforeAll(async () => {
+		dir = mkdtempSync(join(tmpdir(), "pipaya-delegate-free-"));
+		mkdirSync(join(dir, "ws"), { recursive: true });
+		def(join(dir, "home", ".agents", "subagents"), "open", "tools: [read, bash]");
+		upstream = startEchoUpstream(async (body: any) => {
+			const task = textOf(body?.messages?.find((m: any) => m.role === "user")?.content);
+			const done = body.messages.filter((m: any) => m.role === "tool").length;
+			if (task === "silent") return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+			if (task === "quiet tool" && !done) return { text: "", tool: { name: "bash", args: JSON.stringify({ command: `sleep ${(stallMs * 2) / 1000}; echo built` }) } };
+			if (task === "many turns" && done < 40) return { text: "", tool: { name: "bash", args: JSON.stringify({ command: `echo ${done}` }) } };
+			if (task === "big reads" && body.tools?.length) {
+				writeFileSync(join(dir, "ws", "big.txt"), `${"word ".repeat(16)}\n`.repeat(500)); // about 10k tokens, the window is 8k
+				return { text: "", tool: { name: "read", args: JSON.stringify({ path: "big.txt" }) } };
+			}
+			if (["quiet tool", "many turns", "big reads"].includes(task)) return { text: `done after ${done}` };
+		});
+		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" }, { strictResponses: true, extensionDirs: [], home: join(dir, "home"), delegateStallMs: stallMs });
+		await app.server.listen({ host: "0.0.0.0", port: 0 });
+		base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
+		const provider = echoProviderBody(upstream.baseUrl) as any;
+		await api("PUT", "/configuration/providers/echo", provider);
+		await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id });
+	});
+	afterAll(async () => { await app?.close(); upstream?.stop(); rmSync(dir, { recursive: true, force: true }); });
+
+	test("a model that never answers is stopped as stalled", async () => {
+		const r = await run("open", "silent");
+		expect(r.details).toMatchObject({ limited: true, limit: "stalled" });
+		expect(textOf(r.content)).toContain("stopped responding");
+	}, 15_000);
+	test("a tool that is silent for longer than the stall time finishes", async () => {
+		const r = await run("open", "quiet tool");
+		expect(textOf(r.content)).toBe("done after 1");
+		expect(r.details.limited).toBe(false);
+	}, 15_000);
+	test("a role without maxTurns goes past the old default of 30", async () => {
+		const r = await run("open", "many turns");
+		expect(textOf(r.content)).toBe("done after 40");
+		expect(r.details).toMatchObject({ turns: 41, limited: false });
+	}, 30_000);
+	test("a nearly full context window switches to reporting", async () => {
+		const r = await run("open", "big reads");
+		expect(r.details).toMatchObject({ limited: true, limit: "context" });
+		expect(textOf(r.content)).toContain("context window was nearly full");
+	}, 15_000);
+	test("a policy saved before `no limit` drops the former defaults and keeps values that were picked", async () => {
+		const db = new Database(join(dir, "t.db"));
+		const put = (v: object) => db.query("INSERT INTO settings (key, data) VALUES ('delegate_policy', $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ $d: JSON.stringify({ policy: "any", models: [], maxConcurrent: 6, ...v }) });
+		const read = async () => (await api("GET", "/configuration")).tools.delegate;
+		put({ maxCalls: 50, maxTurns: 50 });
+		expect(await read()).toMatchObject({ policy: "any", roles: "defined", maxCalls: 0, maxTurns: 0, maxMinutes: 0, stallMinutes: 10 });
+		put({ maxCalls: 20, maxTurns: 100, maxMinutes: 60 });
+		expect(await read()).toMatchObject({ maxCalls: 20, maxTurns: 0, maxMinutes: 60 });
+		put({ maxCalls: 50, maxTurns: 30, maxMinutes: 30, stallMinutes: 10 }); // chosen after the change
+		expect(await read()).toMatchObject({ maxCalls: 50, maxTurns: 30, maxMinutes: 30 });
+		db.close();
 	});
 });

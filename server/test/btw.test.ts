@@ -7,6 +7,7 @@ import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { BTW_MAX_QUESTION_CHARS } from "../src/schemas.ts";
 import { snapshotBtwMessages } from "../src/sessions.ts";
+import { leavingPost, within } from "./support/leaving-client.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
 
 let app: App;
@@ -373,6 +374,35 @@ describe("POST /sessions/:id/btw", () => {
 			(app.sessions as any).registry.models.streamSimple = origStreamSimple;
 		}
 	});
+
+	test("a client that leaves mid-answer stops the model call", async () => {
+		const id = (await api("POST", "/sessions", { title: "btw-left" })).json.id as string;
+		const models = (app.sessions as any).registry.models;
+		const origStreamSimple = models.streamSimple;
+		let signal: AbortSignal | undefined;
+		models.streamSimple = (_model: any, _ctx: Context, opts?: { signal?: AbortSignal }) => {
+			signal = opts?.signal;
+			const s = createAssistantMessageEventStream();
+			const partial = fakeAssistant("");
+			s.push({ type: "start", partial: { ...partial, content: [] } });
+			s.push({ type: "text_delta", contentIndex: 0, delta: "first words", partial });
+			signal?.addEventListener("abort", () => {
+				const err = { ...partial, stopReason: "aborted" as const, errorMessage: "aborted" };
+				s.push({ type: "error", reason: "aborted", error: err });
+				s.end(err);
+			}, { once: true });
+			return s;
+		};
+		try {
+			const client = await leavingPost(base, `/sessions/${id}/btw`, { token: TOKEN, body: JSON.stringify({ question: "still there?" }) });
+			expect(await within(3000, () => client.received().includes("first words"))).toBe(true);
+			expect(signal?.aborted).toBe(false);
+			client.leave();
+			expect(await within(4000, () => signal?.aborted === true)).toBe(true);
+		} finally {
+			models.streamSimple = origStreamSimple;
+		}
+	}, 10_000);
 
 	test("limits /btw to one in-flight call per session by aborting the previous request, and aborts on session close", async () => {
 		const created = await api("POST", "/sessions", { title: "btw-concurrency" });

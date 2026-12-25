@@ -69,6 +69,8 @@ export interface DirPickerSpec {
   resetLabel?: string;
   onpick: (path: string) => void;
   onreset?: () => void;
+  /** Opened from a list ("another folder…"): Back returns to it. */
+  onback?: () => void;
 }
 
 export class UiOverlayState {
@@ -114,6 +116,8 @@ export class UiOverlayState {
   settingsTab = $state<SettingsTargetTab>("general");
   settingsServer = $state<string | "new" | null>(null);
   settingsDirect = false;
+  /** Reopens the picker the settings were opened from; Back from the first page runs it. */
+  settingsReturn: (() => void) | null = null;
   settingsFocus = $state<SettingsFocus | null>(null);
   /** Counts `openSettings` calls, so an open settings window follows a second request for the same place. */
   settingsSeq = $state(0);
@@ -203,7 +207,9 @@ export class UiOverlayState {
     tab?: SettingsTargetTab,
     server: string | "new" | null = null,
     focus: SettingsFocus | null = null,
+    onback?: () => void,
   ) {
+    if (!this.settingsOpen) this.settingsReturn = onback ?? null; // a link inside the window keeps where it came from
     this.settingsFocus = focus;
     this.settingsDirect = tab !== undefined;
     this.settingsTab = tab ?? "general";

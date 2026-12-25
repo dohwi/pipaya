@@ -69,6 +69,7 @@ describe("compaction model setting", () => {
 		thresholdPercent: 90,
 		keepRecentTokens: KEEP_RECENT_TOKENS,
 		summaryMaxTokens: SUMMARY_MAX_TOKENS,
+		prepareAhead: true,
 		prompt: DEFAULT_COMPACTION_PROMPT(),
 	};
 
@@ -677,6 +678,35 @@ describe("cut selection", () => {
 		expect(estimateTokens(user("abcd".repeat(100)))).toBe(100);
 		expect(thresholdFor(1_000_000)).toBe(900_000);
 		expect(thresholdFor(8192, 50)).toBe(4096);
+	});
+
+	test("Hangul, kana and CJK count one token per character, the rest four characters per token", () => {
+		// Provider usage measures these scripts at 1.0 (GPT) to 1.5 (Claude) tokens per character.
+		expect(estimateTokens(user("안녕하세요"))).toBe(5);
+		expect(estimateTokens(user("こんにちは"))).toBe(5);
+		expect(estimateTokens(user("日本語のテキスト"))).toBe(8);
+		expect(estimateTokens(user("漢字"))).toBe(2);
+		expect(estimateTokens(user("한".repeat(1000)))).toBe(1000);
+		// Latin text and punctuation keep the 4 characters per token estimate, also when they sit next to a dense script.
+		expect(estimateTokens(user("abcd".repeat(100) + "한"))).toBe(101);
+		expect(estimateTokens(user("한abcd"))).toBe(2);
+		// A whole message as one string and as text parts counts the same.
+		expect(estimateTokens({ role: "user", content: "한국어 텍스트" } as any)).toBe(estimateTokens(user("한국어 텍스트")));
+		// Tool call arguments carry the same script: three dense characters take about as many tokens as twelve ASCII ones.
+		const call = (text: string) => ({ role: "assistant", content: [{ type: "toolCall", name: "write", arguments: { text } }] }) as any;
+		expect(estimateTokens(call("가나다"))).toBe(estimateTokens(call("abcdabcdabcd")));
+		// 1 MB of Korean text stays a few milliseconds worth of work.
+		const big = user("가".repeat(1_000_000));
+		let best = Number.POSITIVE_INFINITY; // of several runs: a busy machine can hold up any single one
+		for (let i = 0; i < 5; i++) {
+			const started = performance.now();
+			expect(estimateTokens(big)).toBe(1_000_000);
+			best = Math.min(best, performance.now() - started);
+		}
+		expect(best).toBeLessThan(50);
+		// Rare ideographs take two UTF-16 units each, and half-width Hangul is dense like the full-width one.
+		expect(estimateTokens(user("𠀀".repeat(400)))).toBe(500);
+		expect(estimateTokens(user("ﾡ".repeat(400)))).toBe(400);
 	});
 
 	describe("contextTokens", () => {

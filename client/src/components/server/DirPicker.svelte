@@ -5,6 +5,7 @@
 	import Switch from "../ui/Switch.svelte";
 	import { splitTyped } from "../../lib/workdir-path";
 	import { DirBrowser } from "../../lib/dir-browser.svelte";
+	import { backSteps, backTrail } from "../../lib/back-steps.svelte";
 	import { msg, t, tc } from "../../lib/i18n";
 	import { onDestroy, untrack } from "svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -32,6 +33,7 @@
 		resetLabel,
 		onpick,
 		onreset,
+		onback,
 	}: {
 		mode?: "chat" | "default" | "pick";
 		onclose: () => void;
@@ -52,7 +54,14 @@
 		onpick?: (path: string) => void;
 		/** `pick` mode: called when the reset button is clicked */
 		onreset?: () => void;
+		/** `pick` mode: back to the list this was opened from */
+		onback?: () => void;
 	} = $props();
+	backSteps(() => (onback ? 1 : 0), () => {
+		const reopen = onback; // the prop goes away with the picker
+		onclose();
+		reopen?.();
+	});
 
 	/** The server being browsed: the open one, or another saved server when editing its default or a project's folder */
 	const remote = $derived((mode === "default" || mode === "pick") && !!serverId && serverId !== app.serverId);
@@ -68,6 +77,7 @@
 		return api ? { list: (path, hidden) => api.listDirs(path, hidden), mkdir: (parent, name) => api.makeDir(parent, name), errorText } : null;
 	});
 	let saving = $state(false);
+	backTrail({ place: () => browser.opened, key: (path) => path, restore: (path) => void browser.go(path), ready: () => !saving });
 	let input = $state<HTMLInputElement>();
 
 	const base = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/";

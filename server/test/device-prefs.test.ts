@@ -25,7 +25,7 @@ const report = (over: Record<string, unknown> = {}) => ({
 
 describe("change validation", () => {
 	test("accepts known values, partial objects and shortcut forms", () => {
-		expect(devicePrefChangeProblem({ values: { theme: "dark", uiScale: 120, terminal: { fontSize: 15 }, footer: { hidden: ["cost"] }, language: "en", launchDefault: { provider: "acp/claude", profile: "p1" } } })).toBeNull();
+		expect(devicePrefChangeProblem({ values: { theme: "dark", uiScale: 120, terminal: { fontSize: 15 }, footer: { hidden: ["cost"], speed: "both" }, language: "en", launchDefault: { provider: "acp/claude", profile: "p1" } } })).toBeNull();
 		expect(devicePrefChangeProblem({ keybindings: { newChat: "Mod+Shift+K", toggleSidebar: "Mod+B+V", openGraph: "", settings: null } })).toBeNull();
 		expect(devicePrefChangeProblem({ values: { sound: false, volume: 0, limitAlert: 0 } })).toBeNull(); // falsy values are values
 	});
@@ -271,7 +271,7 @@ describe("routes", () => {
 		expect((await run("failover", { codex: { enabled: true } })).codex).toEqual({ enabled: true, onSignedOut: false });
 		expect((await run("skills", { name: "pipaya-peer", enabled: false })).skills).toContainEqual({ name: "pipaya-peer", scope: "builtin", enabled: false });
 		await run("skills", { name: "pipaya-peer", enabled: true });
-		for (const [section, values] of [["notifications", { escalateMinutes: 4 }], ["delegate", { policy: "any" }], ["delegate", { maxCalls: 0 }], ["cliCompaction", { agy: { auto: false } }],
+		for (const [section, values] of [["notifications", { escalateMinutes: 4 }], ["delegate", { policy: "any" }], ["delegate", { maxCalls: -1 }], ["cliCompaction", { agy: { auto: false } }],
 			["subagents", { name: "no-such-role", enabled: false }], ["skills", { name: "no-such-skill", enabled: false }]] as const) await expect(run(section, values)).rejects.toThrow();
 	});
 	test("an agent cannot loosen the guard or make the server delete more; the refusal links to Settings", async () => {

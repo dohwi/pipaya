@@ -1,6 +1,7 @@
 <script lang="ts">
 	import EmptyState from "../ui/EmptyState.svelte";
 	import { modalLayer } from "../../lib/dialog";
+	import { backTrail } from "../../lib/back-steps.svelte";
 	import Select from "../ui/Select.svelte";
 	import { untrack } from "svelte";
 	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
@@ -79,12 +80,30 @@
 	const activity = (it: PaletteItem): Activity => (!it.status || it.status === "closed" ? "idle" : it.status);
 	const select = (i: number) => (selected = items[i]?.id ?? null);
 
+	/** The header buttons swap one chat list for another: Back returns to the list before, as it was left. */
+	const openers = { findChat, workStatus: showWorkStatus, recentChats: showRecentChats };
+	type ListPlace = { list: keyof typeof openers; query: string; filter: Filter; selected: string | null };
+	let returning: ListPlace | null = null;
+	backTrail<ListPlace>({
+		place: () => {
+			const list = spec?.closeShortcut;
+			return list === "findChat" || list === "workStatus" || list === "recentChats" ? { list, query, filter, selected } : null;
+		},
+		key: (p) => p.list,
+		restore: (p) => {
+			returning = p;
+			openers[p.list]();
+		},
+	});
+
 	// The callback identifies an opening: background pages change its rows, not its query or focus.
 	$effect(() => {
 		if (!onpick) return;
-		query = "";
-		filter = untrack(() => workStatus ? "active" : "all");
-		selected = untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
+		const left = returning;
+		returning = null;
+		query = left?.query ?? "";
+		filter = left?.filter ?? untrack(() => workStatus ? "active" : "all");
+		selected = left ? left.selected : untrack(() => workStatus ? null : spec?.items.find((i) => i.current)?.id ?? null);
 		queueMicrotask(() => {
 			if (!isPhone()) input?.focus();
 			scrollToIndex();

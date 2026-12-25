@@ -325,6 +325,34 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		expect((await api("GET", `/sessions/${kid.id}`)).status).toBe(404);
 	});
 
+	test("a peer-made session is listed under its maker, one level deep; forks are not, /clear keeps the list, PATCH takes it out", async () => {
+		const boss = await mk();
+		const make = async (by: string) => {
+			const before = (await api("GET", "/sessions?limit=200")).json.sessions.map((x: any) => x.id);
+			await api("POST", `/sessions/${by}/messages`, { text: `!peer ${JSON.stringify({ action: "create", message: "work", notify: false })}` });
+			await idle(by);
+			const kid = (await api("GET", "/sessions?limit=200")).json.sessions.find((x: any) => !before.includes(x.id));
+			await idle(kid.id);
+			return kid;
+		};
+		const under = async (id: string) => (await api("GET", `/sessions/${id}`)).json.listedUnder ?? null;
+		const kid = await make(boss);
+		expect(kid.listedUnder).toBe(boss);
+		const grandkid = await make(kid.id);
+		expect(grandkid).toMatchObject({ parentId: kid.id, listedUnder: boss });
+		const fork = (await api("POST", `/sessions/${kid.id}/fork`, {})).json;
+		expect(fork.parentId).toBe(kid.id);
+		expect(await under(fork.id)).toBeNull();
+		// a cleared maker keeps its list, a cleared peer its place
+		const next = (await api("POST", `/sessions/${boss}/clear`)).json.id;
+		expect([await under(kid.id), await under(grandkid.id)]).toEqual([next, next]);
+		expect((await api("POST", `/sessions/${grandkid.id}/clear`)).json.listedUnder).toBe(next);
+		// never under itself, something below it, or nothing that exists
+		for (const [id, to] of [[kid.id, kid.id], [next, kid.id], [kid.id, "nope"]]) expect((await api("PATCH", `/sessions/${id}`, { listedUnder: to })).status).toBe(400);
+		expect((await api("PATCH", `/sessions/${kid.id}`, { listedUnder: null })).status).toBe(200);
+		expect(await under(kid.id)).toBeNull();
+	});
+
 	test("a watcher hears a question and answers it with peer_answer", async () => {
 		const [boss, worker] = [await mk(), await mk()];
 		const wName = await nameOf(worker);

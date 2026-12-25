@@ -2,7 +2,7 @@
 
 ## Preferred: `server_settings` (no credentials)
 
-Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills`). For other links see the list in `SKILL.md`.
+Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills` and `icons`). For other links see the list in `SKILL.md`.
 
 | Section | `values` for `set` |
 |---|---|
@@ -12,13 +12,14 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `system` | Any of `model`, `tasks` (individual flags), `refreshEvery`. Changing the helper may start background title generation. |
 | `fallback`, `image` | `{model: {provider, model}}` or `{model:null}` to turn off. Fallback also accepts `thinkingLevel` inside the model. |
 | `roles` | `{role, model: {provider, model}}` or `{role, model:null}` for one named slot, not a subagent file. |
-| `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`. Not CLI compaction. |
+| `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`, `prepareAhead`. Not CLI compaction. |
 | `workdir` | `{path: absolute existing directory}` for new chats, `null` for startup default. Not `workdir` → `move` for this session. |
 | `cliCompaction` | `{claude: {auto?, thresholdPercent?}}` or `{codex: {tokenLimit?}}`; `null` = the CLI's own default. `supports` says what each CLI takes. Applies to CLIs started afterwards. |
 | `failover` | `{claude\|codex\|agy: {enabled?, onSignedOut?}}`: switch to the next account of that CLI. |
-| `delegate` | Any of `maxConcurrent` (1–8), `maxCalls`, `maxTurns` (1–50). Which roles and models are allowed is shown, not changed here. |
+| `delegate` | Any of `maxConcurrent` (1–8), `maxCalls`, `maxTurns` (0–200), `maxMinutes` (0–240, per subagent), `stallMinutes` (1–240, silence before a stuck subagent is stopped). 0 = no limit. Which roles and models are allowed is shown, not changed here. |
 | `subagents` | `{name, enabled}` for one global role. Edit the role itself as a file (`agents-md.md`). |
 | `skills` | `{name, enabled}`: the default for every folder. Project and session overrides are untouched. |
+| `icons` | `{kind: "mcp"\|"skill"\|"role", id, ...}` plus one of `shape` (with an optional `color`), `image` (a file in this session's folder or repository) or `auto: true`. `show` lists the ids, shapes and colours. See `icons.md`. |
 | `notifications` | Any of `escalateMinutes` (0, 1, 2, 3, 5, 10, 15, 30, 60), `quietPeers`. |
 | `retention` | Any of `enabled`, `days`, `onlyClosed`. Turning it on, fewer days or including open chats is refused. |
 | `schedules` | `{historyDays}` (0 = keep forever). Shortening it is refused. Tasks themselves: the `schedule` tool. |
@@ -50,7 +51,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 | `GET` / `PUT` | `/configuration/system-prompt` | `{ prompt: string \| null }` (≤ 100000 chars) — base system prompt for new sessions; `null` or `""` restores the built-in one. `GET` returns `{ saved, effective, fallback }` |
 | `PUT` | `/configuration/tools` | `{ disabled: string[] }` — the whole list of tools off by default: `glob`, `ask_user`, `peer`, `delegate`, `schedule`, `goal`, `mcp`, `sidebar`, `app_settings`, `server_settings`, plus switchable tools like `generate_image`. Locked tools (`read`, `write`, `edit`, `ls`, `grep`, `bash`, `workdir`) and unknown names return `400`. Read `GET /configuration` → `tools` first and send the full list |
 | `PATCH` | `/sessions/:id` | `{ toolOverrides: { ask_user: false, peer: true, delegate: null } }` — pin switchable tools off/on for just this chat, or use `null` to follow the server again. `{ toolOverrides: {} }` resets all tools. In the app right-click a tab or chat → Session settings. `/clear` keeps these choices. With `ask_user` explicitly off, skip clarifications and request required consent in chat only in interactive user runs, subject to stricter rules. Turning off `ask_user` also automatically approves individual CLI requests once, or denies them if no plain one-time option exists. |
-| `PUT` | `/configuration/delegate` | `{ roles?: "defined" \| "any", policy: "defined" \| "allowlist" \| "any", models: string[] (≤ 50, each 3–200 chars), maxConcurrent: 1–8, maxCalls: 1–50, maxTurns: 1–50 }` (integers) |
+| `PUT` | `/configuration/delegate` | `{ roles?: "defined" \| "any", policy: "defined" \| "allowlist" \| "any", models: string[] (≤ 50, each 3–200 chars), maxConcurrent: 1–8, maxCalls: 0–200, maxTurns: 0–200, maxMinutes?: 0–240, stallMinutes?: 1–240 }` (integers; 0 = no limit) |
 | `GET` / `PUT` | `/system-model` | `{ model: { provider, model, thinkingLevel? } \| null, tasks?: { sessionTitle?, sessionPurpose?, sessionName?, groupName?, followUpSuggestions? }, refreshEvery?: 0–100, prompts? }` — helper model for session titles, purpose, `@name`, group names and follow-up suggestions; `refreshEvery` re-checks title/purpose every N user messages (`0` = off). Omitted task flags and `prompts` keep their values |
 | `GET` / `PUT` | `/fallback-model` | `{ model: { provider, model, thinkingLevel? } \| null }` — automatic fallback model |
 | `GET` / `PUT` | `/image-model` | `{ model: { provider, model } \| null }` — enables/configures the `generate_image` tool |
@@ -72,7 +73,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 
 | Method | Path | Body / notes |
 |---|---|---|
-| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }` |
+| `GET` / `PUT` | `/compaction` | `{ auto: boolean, model: { provider, model, thinkingLevel? } \| null, thresholdPercent?: 30–95, keepRecentTokens?: 4000–100000, summaryMaxTokens?: 1024–16384, prepareAhead?: boolean, prompt?: { style?: "default" \| "concise" \| "code", instructions?, override? } }`. `prepareAhead` (default on) writes the summary in the background shortly before automatic compaction is due, so the chat waits less; its tokens count toward the chat's usage and budget even if the summary is never used. |
 | `GET` / `PUT` | `/guard` | **Admin.** Partial boolean flags: `{ wipe?, disk?, fork?, permissions?, remoteExec?, systemPower?, forcePush? }` |
 | `GET` / `PUT` | `/retention` | `{ enabled: boolean, days: 1–3650, onlyClosed: boolean }` (`GET` also returns `lastRun`, `lastDeleted`, `due`) |
 | `POST` | `/retention/run` | Run session retention cleanup now (`{ deleted }`) |
@@ -90,6 +91,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 | `GET` / `PUT` | `/extensions/:id/settings` | Shared settings of one extension (client or server). `PUT` takes `{ settings: {...}, at?, origin?, keys? }`; `GET /extensions/settings` lists all |
 | `GET` / `PUT` | `/client-settings/:key` | App settings shared by every device of this server; `PUT` takes `{ value, at?, origin? }` and replaces the whole value (read it first). Keys: `favModels` (`"<provider>\u0000<model>"` strings), `favDirs` (absolute paths), `favSkills` (`/` menu keys), `notificationPolicy` (`{ escalateMinutes: 0\|1\|2\|3\|5\|10\|15\|30\|60, quietPeers: boolean }`: minutes before an unread PC notification is also pushed to the phone; `quietPeers` silences agent-to-agent runs), `sidebar` (prefer the `sidebar` tool), `extensions` / `extensionStates` (client extensions; prefer the Extensions screen). Every open app follows a change at once |
 | `GET` / `PUT` | `/sidebar/icons` | Chosen icons of sidebar projects and folders, kept apart from `sidebar`. `PUT` takes `{ key, icon }`: `key` is a folder path, repository root or `manual:<project id>`; `icon` is `{ image: "img:<id>" }`, `{ text?, color? }` or `null` for the automatic one. Prefer the `sidebar` tool |
+| `PUT` | `/tool-icons` | Save or remove an item's icon file: `{ kind: "mcp" \| "skill" \| "role", id, cwd?, data }`. A role's `id` is `global/<name>` or `project/<name>`; `data` is a base64 PNG (at most 512 px, 64 KiB) or `null` |
 | `GET` | `/sidebar/icon-file?dir=` | The picture in a folder's `.agents/icon.png`, shrunk to 128 px; 204 without a usable one. See [icons](icons.md) |
 
 ## Agent CLI accounts, notifications, groups, languages

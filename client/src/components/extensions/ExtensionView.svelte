@@ -32,6 +32,8 @@
 <script lang="ts">
 	import { LocalizedError, msg, t } from "../../lib/i18n";
 	import { paneIn } from "../../lib/motion";
+	import { hasBackLayer } from "../../lib/dialog";
+	import { backSteps } from "../../lib/back-steps.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import { getContext, setContext, tick } from "svelte";
 	import Select from "../ui/Select.svelte";
@@ -241,9 +243,21 @@
 	let selectedTab = $state<string | undefined>();
 	let tabDir = $state(1);
 	function pickTab(ids: string[], id: string) {
-		tabDir = ids.indexOf(id) >= ids.indexOf(selectedTab ?? ids[0]) ? 1 : -1;
+		const from = ids[tabIndex];
+		if (from === undefined || from === id) return;
+		// Tabs on a panel that covers the app are steps back to its first one; beside the chat they are only a choice.
+		if (hasBackLayer()) seenTabs = [...seenTabs, from].slice(-50);
+		tabDir = ids.indexOf(id) >= tabIndex ? 1 : -1;
 		selectedTab = id;
 	}
+	let seenTabs = $state.raw<string[]>([]);
+	/** An update of the view may have dropped some. */
+	const backTabs = $derived(node.type === "tabs" ? seenTabs.filter((id) => (node as Kind<"tabs">).items.some((item) => item.id === id)) : []);
+	backSteps(() => backTabs.length, () => {
+		tabDir = -1;
+		selectedTab = backTabs.at(-1);
+		seenTabs = backTabs.slice(0, -1);
+	});
 	const tabIndex = $derived.by(() => {
 		if (node.type !== "tabs") return 0;
 		const found = node.items.findIndex((item) => item.id === selectedTab);

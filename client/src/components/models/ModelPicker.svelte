@@ -71,7 +71,7 @@
 	label={t("모델 선택")}
 	onfav={(p, id) => app.toggleFavModel(p, id)}
 	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
-	onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers))}
+	onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers), null, null, () => (open = true))}
 	onpick={pick}
 	onoption={pick}
 />

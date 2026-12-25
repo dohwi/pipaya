@@ -110,6 +110,42 @@ describe("pi compaction state", () => {
 		expect(chat.context?.tokens).toBeNull();
 	});
 
+	test("a chat that goes on through another connection does not wait for a compaction it asked for over the old one", async () => {
+		const answers: ((value: typeof result) => void)[] = [];
+		const slow = { compactSession: () => new Promise((r) => { answers.push(r); }) };
+		const { chat } = setup(slow);
+		await chat.load();
+		const old = chat.compact();
+		expect(chat.compacting).toBe(true);
+		chat.rebind(setup({ ...slow, getSession: async () => { throw new Error("no answer"); } }).api as unknown as Api);
+		expect(chat.compacting).toBe(false);
+
+		const current = chat.compact();
+		answers[0]!({ ...result, context: { ...context, tokens: 7 } });
+		await old;
+		expect(chat.compacting).toBe(true);
+		expect(chat.context?.tokens).toBe(1000);
+		answers[1]!({ ...result, context: { ...context, tokens: 9 } });
+		await current;
+		expect(chat.compacting).toBe(false);
+		expect(chat.context?.tokens).toBe(9);
+	});
+
+	test("figures the old connection still sends do not replace the ones on screen", async () => {
+		const { api: fresh } = setup();
+		let answer: ((value: unknown) => void) | undefined;
+		let late = false;
+		const { chat } = setup({ getSession: () => late ? new Promise((r) => { answer = r; }) : fresh.getSession() });
+		await chat.load();
+		const { usage } = chat;
+		late = true;
+		const refresh = chat.refreshContext();
+		chat.rebind(fresh as unknown as Api);
+		answer!({ ...await fresh.getSession(), usage: { old: true } });
+		await refresh;
+		expect(chat.usage).toEqual(usage);
+	});
+
 	test("a snapshot started before compaction cannot overwrite completed context", async () => {
 		let finishSnapshot!: (value: unknown) => void;
 		let snapshots = 0;
@@ -363,6 +399,19 @@ describe("paged transcript", () => {
 		expect(chat.hasEarlier).toBe(true);
 		expect(chat.loadingEarlier).toBe(false);
 		fail = false;
+		await chat.loadEarlier();
+		expect(chat.items).toHaveLength(112);
+	});
+	test("a page the old connection never sent does not keep the new one from loading it", async () => {
+		const ok = server();
+		const { chat } = setup({ tailMessages: (id: string, n: number, before?: number) => before === undefined ? ok(id, n, before) : new Promise(() => {}) });
+		await chat.load();
+		void chat.loadEarlier();
+		expect(chat.loadingEarlier).toBe(true);
+		void chat.load(); // and a refresh that is still on its way
+		void chat.loadEarlier();
+		chat.rebind(setup({ tailMessages: ok }).api as unknown as Api);
+		expect(chat.loadingEarlier).toBe(false);
 		await chat.loadEarlier();
 		expect(chat.items).toHaveLength(112);
 	});

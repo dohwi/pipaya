@@ -1,5 +1,9 @@
 <script lang="ts">
 	import { tick } from "svelte";
+	import { copyText } from "../../lib/clipboard";
+	import { crashReport } from "../../lib/crash-report";
+	import { t } from "../../lib/i18n";
+	import { onPartFailure } from "../../lib/part-failure";
 	import { modalCount, onModalStackChange } from "../../lib/dialog";
 	import { app } from "../../lib/store.svelte";
 	import { stageToastBox } from "../../lib/toast-stack";
@@ -21,6 +25,17 @@
 			overModal = count > 0;
 		});
 	});
+
+	/** A dialog that could not load or draw closes, and says so like any other failure. */
+	$effect(() =>
+		onPartFailure(({ error, loading }) => {
+			const text = loading ? t("화면 일부를 불러오지 못했습니다") : t("화면 일부를 표시하지 못했습니다");
+			const report = crashReport(error, { at: Date.now(), url: location.href, userAgent: navigator.userAgent });
+			app.feedback.partFailed(text, loading
+				? { label: t("새로고침"), run: () => location.reload() }
+				: { label: t("오류 정보 복사"), run: async () => ((await copyText(report)) ? app.toast(t("복사됨"), "ok") : app.toast(t("복사하지 못했습니다"), "error")) });
+		}),
+	);
 
 	function measure() {
 		const stage = document.querySelector<HTMLElement>(".stage");

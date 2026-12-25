@@ -56,6 +56,7 @@ export const DEVICE_PREF_SPECS = {
 			hidden: { kind: "strings", values: FOOTER_ITEM_IDS },
 			layout: { kind: "enum", values: ["auto", "wrap", "scroll"] },
 			align: { kind: "enum", values: ["center", "start"] },
+			speed: { kind: "enum", values: ["latest", "average", "both"] },
 		},
 	},
 	/** New-chat default connection on this device for the server the change came through. */

@@ -236,6 +236,208 @@ describe("MCP single-server REST routes", () => {
 	}, 30_000);
 });
 
+describe("MCP over HTTP connect retry", () => {
+	/** A manager whose waits between retries are milliseconds; counts the catalog refreshes it announces. */
+	const manager = (db: ReturnType<typeof openDb>) => {
+		let changes = 0;
+		const mgr = new McpManager(db, () => { changes++; });
+		mgr.reconnectDelays = [20, 20];
+		return { mgr, changes: () => changes };
+	};
+
+	test("a server that was down is retried and its tools are offered once it answers", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr, changes } = manager(db);
+		try {
+			remote.setFailInitialize(503);
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			expect(mgr.info().servers[0]?.status).toBe("error");
+			expect(mgr.toolNames()).toEqual([]);
+			const afterFirst = changes();
+
+			remote.setFailInitialize(null);
+			const ready = await until(async () => mgr.info(), (i) => i.ready === 1);
+			expect(ready.servers[0]?.status).toBe("ready");
+			expect(Object.keys(mgr.toolDefs())).toEqual(["mcp_stateful_shout"]);
+			// Recovery is announced once, so clients and sessions get the tools again.
+			expect(changes()).toBe(afterFirst + 1);
+			// A later failure of this connection must not be reported with the old reason.
+			expect((mgr as any).conns.get("stateful").error).toBeUndefined();
+			const tool = mgr.toolDefs().mcp_stateful_shout!.create("/", [], {});
+			expect((await tool.execute("c1", { text: "back" }, undefined)).content[0]).toEqual({ type: "text", text: "BACK" });
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+
+	test("the status stays error during an attempt and the attempt holds nothing up", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			remote.setFailInitialize(503);
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			expect(remote.initializeCount).toBe(1);
+
+			// Hold the retry's initialize at the server: the attempt is in flight now.
+			const gate = remote.pauseInitialize();
+			await gate.waitUntilStarted;
+			expect(remote.initializeCount).toBe(2);
+			expect(mgr.info().servers[0]?.status).toBe("error");
+
+			// Nothing waits on the attempt: the tool list stays empty, the call fails at once and waitFor() returns.
+			expect(mgr.toolDefs()).toEqual({});
+			await expect((mgr as any).call("stateful", "shout", { text: "x" }, undefined)).rejects.toThrow(/not connected/);
+			const started = Date.now();
+			await mgr.waitFor("stateful", 10_000);
+			expect(Date.now() - started).toBeLessThan(1000);
+			gate.release();
+			await Bun.sleep(50);
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+
+	test("credentials refused (401, 403) are not retried", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			for (const status of [401, 403]) {
+				remote.setFailInitialize(status);
+				mgr.add({ name: `auth${status}`, enabled: true, transport: "http", url: remote.url });
+				await mgr.waitFor(`auth${status}`, 10_000);
+				const before = remote.initializeCount;
+				await Bun.sleep(150);
+				expect([status, remote.initializeCount]).toEqual([status, before]);
+				mgr.remove(`auth${status}`);
+			}
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+
+	test("an outage whose text mentions refused credentials is retried", async () => {
+		let asked = 0;
+		const down = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => {
+			if (req.method === "POST") asked++;
+			return new Response("403 forbidden: unauthorized upstream", { status: asked % 2 ? 502 : 503 });
+		} });
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			mgr.add({ name: "gateway", enabled: true, transport: "http", url: `http://127.0.0.1:${down.port}/mcp` });
+			await mgr.waitFor("gateway", 10_000);
+			expect(await until(async () => asked, (n) => n >= 3)).toBeGreaterThanOrEqual(3);
+			expect(mgr.info().servers[0]?.status).toBe("error");
+		} finally {
+			await mgr.close();
+			db.close();
+			await down.stop(true);
+		}
+	}, 20_000);
+
+	test("removing, disabling, reloading and close() cancel the wait", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		const waitOf = (name: string) => (mgr as any).conns.get(name)?.retryTimer;
+		try {
+			remote.setFailInitialize(503);
+			for (const stop of ["disable", "reload", "remove"] as const) {
+				mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+				await mgr.waitFor("stateful", 10_000);
+				const failed = (mgr as any).conns.get("stateful");
+				expect(failed.retryTimer).toBeDefined();
+				if (stop === "disable") {
+					mgr.patch("stateful", { enabled: false });
+					expect(mgr.info().servers[0]?.status).toBe("off");
+				} else if (stop === "reload") {
+					mgr.reload("stateful");
+				} else {
+					mgr.remove("stateful");
+					expect(mgr.info().servers).toEqual([]);
+				}
+				// The dropped connection's wait is gone, so it can never connect behind the new configuration's back.
+				expect([stop, failed.retryTimer]).toEqual([stop, undefined]);
+				expect((mgr as any).conns.get("stateful")).not.toBe(failed);
+				if (stop !== "remove") mgr.remove("stateful");
+			}
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			expect(waitOf("stateful")).toBeDefined();
+			await mgr.close();
+			expect((mgr as any).conns.size).toBe(0);
+			const before = remote.initializeCount;
+			await Bun.sleep(150);
+			expect(remote.initializeCount).toBe(before);
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+
+	test("an attempt already under way is voided when the server is disabled, and its client is closed", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			remote.setFailInitialize(503);
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			const gate = remote.pauseInitialize();
+			await gate.waitUntilStarted;
+			const conn = (mgr as any).conns.get("stateful");
+			expect(conn.client).toBeDefined();
+
+			mgr.patch("stateful", { enabled: false });
+			gate.release();
+			await Bun.sleep(100);
+
+			// Nothing of the voided attempt survives: no connection, no tools, and it did not re-arm the retry.
+			expect((mgr as any).conns.size).toBe(0);
+			expect(mgr.info().servers[0]?.status).toBe("off");
+			expect(mgr.toolNames()).toEqual([]);
+			expect(conn.retryTimer).toBeUndefined();
+			const before = remote.initializeCount;
+			await Bun.sleep(150);
+			expect(remote.initializeCount).toBe(before);
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+
+	test("the retry timer does not keep the process alive", async () => {
+		const remote = startStatefulMcpHttp();
+		const db = openDb(":memory:");
+		const { mgr } = manager(db);
+		try {
+			remote.setFailInitialize(503);
+			mgr.add({ name: "stateful", enabled: true, transport: "http", url: remote.url });
+			await mgr.waitFor("stateful", 10_000);
+			const timer = (mgr as any).conns.get("stateful")?.retryTimer;
+			expect(timer).toBeDefined();
+			expect(timer.hasRef?.()).toBe(false);
+		} finally {
+			await mgr.close();
+			db.close();
+			remote.stop();
+		}
+	}, 20_000);
+});
+
 describe("MCP over HTTP auto-reconnect", () => {
 	test("isHttpSessionExpiredError matches only HTTP 404 StreamableHTTPError", () => {
 		expect(isHttpSessionExpiredError(new StreamableHTTPError(404, "Unknown or expired MCP session"))).toBe(true);

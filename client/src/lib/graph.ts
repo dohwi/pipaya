@@ -891,7 +891,7 @@ function layout(
 type Seg = { c: true; p: number[] } | { c: false; p: number[] };
 const KAPPA = 0.5523; // a quarter circle as a cubic
 /** Corner radius where a routed line turns (bus → spine → card). */
-const TURN = 12;
+const TURN = 16;
 
 /**
  * A line from the right edge of `a` to the left edge of `b` (or back out of the right side when `b` is not to its right).
@@ -1466,14 +1466,22 @@ export function springStep(x: number, v: number, to: number, dt: number, omega =
 	return [to + (d + c * dt) * e, (c - omega * (d + c * dt)) * e];
 }
 
+export const COAST_TAU = 0.22;
+
+/** One exact step of a coast: as velocity decays exponentially over `dt` seconds, return the distance and new velocity. */
+export function coastStep(v: number, dt: number): [number, number] {
+	const next = v * Math.exp(-dt / COAST_TAU);
+	return [(v - next) * COAST_TAU, next];
+}
+
 /**
  * The work running along a live line: how many sparks and how long each takes to cross. A constant speed rather than a
  * constant time, so a long line does not rush and a short one does not crawl; sparks spaced evenly, more on a longer line.
  * Durations are rounded so a card easing into place does not restart them every frame.
  */
 export function sparkPlan(length: number, call: boolean): { n: number; dur: number } {
-	const speed = call ? 220 : 130; // px per second: a call is quick, work on the structure flows calmly
-	const dur = Math.round(Math.min(call ? 2.6 : 4.2, Math.max(call ? 0.9 : 1.6, length / speed)) * 10) / 10;
+	const speed = call ? 187 : 110; // px per second: a call is quick, work on the structure flows calmly
+	const dur = Math.round(Math.min(call ? 3.1 : 5.0, Math.max(call ? 1.1 : 1.9, length / speed)) * 10) / 10;
 	const n = Math.max(call ? 2 : 1, Math.min(4, Math.round(length / (call ? 110 : 170))));
 	return { n, dur };
 }

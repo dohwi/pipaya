@@ -9,13 +9,13 @@ import { MAX_ICON_BYTES } from "../model-icons.ts";
 import Type from "typebox";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { subagentTools, listSubagents, removeSubagent, saveSubagent, subagentKey } from "../subagents.ts";
+import { MAX_SUBAGENT_TURNS, NO_LIMIT, subagentTools, listSubagents, removeSubagent, saveSubagent, subagentKey } from "../subagents.ts";
 import { TOOL_DEFS } from "../tools.ts";
 import { THINKING_LEVELS } from "../store.ts";
 const Scope = Type.Union([Type.Literal("global"), Type.Literal("project")], { description: "global: ~/.agents/subagents; project: .agents/subagents of the server's default working folder" });
 const SubagentInfo = Type.Object({
 	name: Type.String(), description: Type.String(), model: Type.Optional(Type.String()), thinking: Type.Optional(Type.String()),
-	tools: Type.Array(Type.String()), maxTurns: Type.Integer(), prompt: Type.String(), file: Type.String(), scope: Scope,
+	tools: Type.Array(Type.String()), maxTurns: Type.Integer({ description: "0 = no limit" }), prompt: Type.String(), file: Type.String(), scope: Scope,
 	overridden: Type.Boolean({ description: "A project role of the same name wins over this global one" }),
 	enabled: Type.Boolean({ description: "Switched off roles cannot be started by `delegate`" }),
 });
@@ -23,13 +23,14 @@ const SubagentList = Type.Object({
 	subagents: Type.Array(SubagentInfo),
 	tools: Type.Array(Type.String(), { description: "Tool names a subagent may be given" }),
 	projectDir: Type.String({ description: "Folder the project scope writes to" }),
+	defaultTurns: Type.Integer({ description: "`maxTurns` of a role file that does not set it (0 = no limit)" }),
 });
 const SubagentFields = {
 	description: Type.String({ maxLength: 500 }),
 	model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })),
 	thinking: Type.Optional(Type.Union(THINKING_LEVELS.map((l) => Type.Literal(l)))),
 	tools: Type.Array(Type.String({ pattern: "^[\\w.-]+$", maxLength: 80 }), { maxItems: 50 }),
-	maxTurns: Type.Integer({ minimum: 1, maximum: 30 }),
+	maxTurns: Type.Integer({ minimum: NO_LIMIT, maximum: MAX_SUBAGENT_TURNS, description: "Model calls per job; 0 = no limit" }),
 	prompt: Type.String({ maxLength: 20000, description: "The role's instructions (the file's body)" }),
 };
 const SubagentCreate = Type.Object({ name: NewCatalogId("subagent"), scope: Scope, ...SubagentFields }, { additionalProperties: false });
@@ -65,7 +66,7 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 	// Project roles live in `<cwd>/.agents/subagents`. `cwd` is the folder of the conversation asking (the footer); without it the
 	// default working folder is used (the settings page). Relative paths resolve against the default working folder.
 	const where = (cwd?: string) => (cwd?.trim() ? resolve(config.defaultWorkdir(), cwd.trim()) : config.defaultWorkdir());
-	const roles = (cwd?: string) => ({ subagents: listSubagents(where(cwd), home, config.disabledSubagents()), tools: subagentTools(Object.keys(TOOL_DEFS)), projectDir: join(where(cwd), ".agents", "subagents") });
+	const roles = (cwd?: string) => ({ subagents: listSubagents(where(cwd), home, config.disabledSubagents()), tools: subagentTools(Object.keys(TOOL_DEFS)), projectDir: join(where(cwd), ".agents", "subagents"), defaultTurns: NO_LIMIT });
 	const changed = () => bus.publish(null, "skills_updated", { name: "", scope: "global", project: "", source: "files" });
 	app.get("/configuration/subagents", {
 		schema: { querystring: SubagentCwd, response: { 200: SubagentList, ...errors(400, 401) } },

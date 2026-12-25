@@ -42,6 +42,8 @@ export interface CompactionSettings {
 	keepRecentTokens?: number;
 	/** Maximum output tokens for the summary (absent on older servers) */
 	summaryMaxTokens?: number;
+	/** Write the summary in the background shortly before auto-compaction is due (absent on older servers) */
+	prepareAhead?: boolean;
 	/** Summary prompt style, extra instructions, and optional full override (absent on older servers) */
 	prompt?: CompactionPrompt;
 }
@@ -182,6 +184,8 @@ export interface Session {
 	closed: boolean;
 	/** Dedicated to scheduled tasks: separated from regular working-directory folders while remaining active for the scheduler. */
 	scheduled?: boolean;
+	/** The session this one is listed under (an agent made it with `peer create`); missing on older servers */
+	listedUnder?: string | null;
 	/** Unix ms */
 	createdAt: number;
 	/** Unix ms */
@@ -901,8 +905,13 @@ export interface DelegatePolicy {
 	/** provider/model entries the allowlist permits */
 	models: string[];
 	maxConcurrent: number;
+	/** 0 = no limit (on servers that send `stallMinutes`); so for `maxTurns` and `maxMinutes` */
 	maxCalls: number;
 	maxTurns: number;
+	/** Minutes one subagent may run; missing on servers from before the setting */
+	maxMinutes?: number;
+	/** Minutes of silence before a subagent counts as stuck; missing on servers that do not know "no limit" either */
+	stallMinutes?: number;
 }
 
 export interface SubagentInfo {
@@ -929,6 +938,8 @@ export interface SubagentList {
 	tools: string[];
 	/** Folder the project scope writes to */
 	projectDir: string;
+	/** `maxTurns` of a role that does not set it; missing on servers that do not know 0 = no limit */
+	defaultTurns?: number;
 }
 
 export interface SubagentInput {

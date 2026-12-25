@@ -16,7 +16,9 @@ import {
 	type ManualProject,
 } from "./shared/sidebar-projects.ts";
 import { SIDEBAR_POLICY, TAB_PIN_HINT } from "./peer-sidebar.ts";
-import { ICON_COLOR_NAMES, type IconColor, type SidebarIcon, type SidebarIconMap } from "./shared/sidebar-icons.ts";
+import { shapeTile } from "./icon-tile.ts";
+import { shapeOf } from "./shared/icon-shapes.ts";
+import { colorOf, ICON_COLOR_NAMES, type IconColor, type SidebarIcon, type SidebarIconMap } from "./shared/sidebar-icons.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -53,6 +55,7 @@ export interface SidebarOps {
 		list(): SidebarIconMap;
 		set(key: string, icon: SidebarIcon | null): SidebarIconMap;
 		addFile(file: string, inside: (real: string) => boolean): Promise<string>;
+		addPng(png: Buffer): string;
 	};
 	/** Whether a picture (its real path) lies in the working folder `here` or its repository, and may be read. */
 	pictureAllowed(here: string, real: string): boolean;
@@ -111,7 +114,7 @@ const DESCRIPTION = [
 	"ungroup: separate dirs, including from git grouping. rejoin: restore automatic git grouping. dissolve: undo a hand-made project (it stays listed when idle until then, and dissolves by itself below two folders).",
 	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
 	"set_workdir: starting path for a hand-made project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
-	"set_icon (project or dir): image, or text and/or color; a text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
+	"set_icon (project or dir): image; shape (color optional); or text and/or color. A text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
 	TAB_PIN_HINT, SIDEBAR_POLICY,
 ].join("\n");
 
@@ -132,6 +135,7 @@ export const sidebarTool: ToolDef = {
 				name: Type.Optional(Type.String({ maxLength: MAX_NAME, description: "group: the new project's name; rename: the new name" })),
 				path: Type.Optional(Type.String({ maxLength: 4096, description: "set_workdir: the folder; omit to clear" })),
 				image: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "set_icon: PNG/JPEG/WebP file in this session's folder or repository" })),
+				shape: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "set_icon: built-in icon, e.g. rocket, globe, database (a wrong name lists all)" })),
 				text: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "set_icon: one letter or emoji" })),
 				color: Type.Optional(Type.Unsafe<string>({ type: "string", enum: [...ICON_COLOR_NAMES], description: "set_icon: tile color" })),
 			}),
@@ -245,11 +249,15 @@ export const sidebarTool: ToolDef = {
 						let icon: SidebarIcon | null = null;
 						if (a === "set_icon") {
 							if (p.image) {
-								if (p.text || p.color) throw new Error("give either `image` or `text`/`color`");
+								if (p.text || p.color || p.shape) throw new Error("give only one of `image`, `shape` or `text`/`color`");
 								icon = { image: await ops.icons.addFile(normDir(here, p.image), (real) => ops.pictureAllowed(here, real)) };
 								signal?.throwIfAborted();
+							} else if (p.shape) {
+								if (p.text) throw new Error("give either `shape` or `text`");
+								const label = key.startsWith("manual:") ? findProject(over.projects, key).name : key.slice(key.lastIndexOf("/") + 1);
+								icon = { image: ops.icons.addPng(shapeTile(shapeOf(p.shape), label, colorOf(p.color))) };
 							} else {
-								if (!p.text && !p.color) throw new Error("sidebar set_icon needs `image`, `text` or `color`");
+								if (!p.text && !p.color) throw new Error("sidebar set_icon needs `image`, `shape`, `text` or `color`");
 								const { image: _, ...tile } = ops.icons.list()[key] ?? {};
 								icon = { ...tile, ...(p.text ? { text: p.text } : {}), ...(p.color ? { color: p.color as IconColor } : {}) };
 							}

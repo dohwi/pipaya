@@ -24,6 +24,8 @@ export const PCM_RATE = 24_000;
 export const MAX_SESSION_MS = 10 * 60_000;
 /** How long the upstream may take to open and confirm the session. */
 const OPEN_TIMEOUT_MS = 10_000;
+/** Audio kept while the session opens: what the app held back until it was connected (30 s at most), then live speech. */
+const MAX_EARLY_BYTES = PCM_RATE * 2 * (30 + OPEN_TIMEOUT_MS / 1000);
 /** After "stop", how long the last phrase may take before the socket closes anyway. */
 const DRAIN_MS = 8_000;
 /** Silence that ends a phrase. Short, so text follows speech closely; a breath mid-sentence may split it, which reads fine. */
@@ -83,6 +85,12 @@ export class RealtimeRelay {
 	private closed = false;
 	/** Phrases the upstream committed but has not finished transcribing: "stop" waits for them. */
 	private pending = new Set<string>();
+	/** Phrases the upstream ended by itself after a silence, before it says that it committed them. */
+	private ended = new Set<string>();
+	/** Audio went up, so the commit at "stop" gets an answer: the last phrase, or an error when there was too little left. */
+	private spoke = false;
+	/** That answer is still to come. */
+	private committing = false;
 	private timers: ReturnType<typeof setTimeout>[] = [];
 	/** Audio that came before the session was ready (the first syllable must not be lost while the upstream opens). */
 	private early: Uint8Array[] = [];
@@ -121,8 +129,7 @@ export class RealtimeRelay {
 	audio(bytes: Uint8Array) {
 		if (this.closed || this.stopping || !bytes.length) return;
 		if (!this.ready) {
-			// at most five seconds wait for the session; more means it is not coming
-			if (this.earlyBytes + bytes.length > PCM_RATE * 2 * 5) return;
+			if (this.earlyBytes + bytes.length > MAX_EARLY_BYTES) return;
 			this.early.push(bytes);
 			this.earlyBytes += bytes.length;
 			return;
@@ -134,11 +141,21 @@ export class RealtimeRelay {
 	stop() {
 		if (this.closed || this.stopping) return;
 		this.stopping = true;
-		if (!this.ready) return this.finish();
+		if (!this.ready) {
+			// Still opening: what was said goes out once the session is ready (or the open timeout says why it never was).
+			if (!this.earlyBytes) this.finish();
+			return;
+		}
+		this.committing = this.spoke;
 		this.upstreamSend({ type: "input_audio_buffer.commit" });
 		this.timer(DRAIN_MS, () => this.finish());
-		// nothing buffered: the commit is refused with an error the drain ignores, and nothing is pending
-		this.timer(600, () => { if (!this.pending.size) this.finish(); });
+		// nothing was said: an upstream that does not even refuse the empty commit is not worth the whole wait
+		if (!this.spoke) this.timer(600, () => this.settle());
+	}
+
+	/** After "stop": done as soon as the last commit is answered and every phrase is in. */
+	private settle() {
+		if (this.stopping && !this.committing && !this.pending.size) this.finish();
 	}
 
 	/** The browser went away: drop everything. */
@@ -148,6 +165,7 @@ export class RealtimeRelay {
 	}
 
 	private append(bytes: Uint8Array) {
+		this.spoke = true;
 		this.upstreamSend({ type: "input_audio_buffer.append", audio: Buffer.from(bytes).toString("base64") });
 	}
 
@@ -171,26 +189,31 @@ export class RealtimeRelay {
 					this.stop();
 				}
 				return;
+			case "input_audio_buffer.speech_stopped":
+				if (e.item_id) this.ended.add(e.item_id);
+				return;
 			case "input_audio_buffer.committed":
+				this.answered(e.item_id);
 				if (e.item_id) this.pending.add(e.item_id);
 				return;
 			case "conversation.item.input_audio_transcription.delta":
 				if (e.item_id && e.delta) this.send({ type: "delta", item: e.item_id, text: e.delta });
 				return;
 			case "conversation.item.input_audio_transcription.completed":
-				if (e.item_id) this.pending.delete(e.item_id);
+				this.transcribed(e.item_id);
 				this.send({ type: "phrase", item: e.item_id ?? "", text: (e.transcript ?? "").trim() });
-				if (this.stopping && !this.pending.size) this.finish();
+				this.settle();
 				return;
 			case "conversation.item.input_audio_transcription.failed":
-				if (e.item_id) this.pending.delete(e.item_id);
+				this.transcribed(e.item_id);
 				this.send({ type: "error", code: "upstream_error", message: "a phrase could not be transcribed" });
-				if (this.stopping && !this.pending.size) this.finish();
+				this.settle();
 				return;
 			case "error": {
 				// an empty buffer at "stop" is not a failure: there was simply nothing left to say
 				if (this.stopping && /buffer.*(empty|too small)|small/i.test(e.error?.message ?? "")) {
-					if (!this.pending.size) this.finish();
+					this.committing = false;
+					this.settle();
 					return;
 				}
 				if (!this.ready) return this.fail("bad_response", e.error?.message?.slice(0, 300) ?? "the realtime server refused the session");
@@ -200,6 +223,16 @@ export class RealtimeRelay {
 			default:
 				if (e.type?.startsWith("response.")) this.fail("bad_response", "the realtime server started an answer");
 		}
+	}
+
+	/** The commit at "stop" has its answer, unless this is a phrase the upstream ended by itself: the last one is then still to come. */
+	private answered(item: string | undefined) {
+		if (!item || !this.ended.delete(item)) this.committing = false;
+	}
+
+	/** A phrase is over. One that was never announced as committed comes from an upstream that does not say so: its text is the answer. */
+	private transcribed(item: string | undefined) {
+		if (!item || !this.pending.delete(item)) this.answered(item);
 	}
 
 	private upstreamSend(msg: unknown) {
@@ -248,12 +281,14 @@ export class RealtimeRelay {
 /**
  * The connection test of the realtime mode: open a session, send the settings and wait until the upstream confirms
  * them, then close. Nothing is spoken, so nothing is transcribed. Throws an HttpError the client can explain.
+ * `signal`: the client that asked is gone.
  */
 export async function probeRealtime(
 	target: RealtimeTarget,
 	rt: RealtimeSettingsValue,
 	language: string,
 	connect: (url: string, key: string) => WebSocket = openUpstream,
+	signal?: AbortSignal,
 ): Promise<void> {
 	await new Promise<void>((resolve, reject) => {
 		let ws: WebSocket;
@@ -267,6 +302,7 @@ export async function probeRealtime(
 			if (settled) return;
 			settled = true;
 			clearTimeout(timer);
+			signal?.removeEventListener("abort", gone);
 			ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
 			try {
 				ws.close(1000);
@@ -277,6 +313,9 @@ export async function probeRealtime(
 			else resolve();
 		};
 		const timer = setTimeout(() => end(new HttpError(504, "timeout", "the realtime server did not answer in time")), OPEN_TIMEOUT_MS);
+		const gone = () => end(new HttpError(499, "aborted", "the client went away"));
+		signal?.addEventListener("abort", gone);
+		if (signal?.aborted) return gone();
 		ws.onopen = () => ws.send(JSON.stringify(sessionUpdate(rt, language)));
 		ws.onmessage = (m) => {
 			let e: { type?: string; error?: { message?: string } };
@@ -311,12 +350,12 @@ export function registerRealtimeVoice(
 		const close = (code: number, reason: string) => { if (socket.readyState === socket.OPEN) socket.close(code, reason); };
 		let relay: RealtimeRelay | null = null;
 		// audio and a stop that come while the connection is still being looked up wait for the relay
-		const early: { stop?: boolean; audio: Uint8Array[] } = { audio: [] };
+		const early: { stop?: boolean; audio: Uint8Array[]; bytes: number } = { audio: [], bytes: 0 };
 		socket.on("message", (raw: Buffer, isBinary: boolean) => {
 			if (isBinary) {
 				const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice();
 				if (relay) relay.audio(bytes);
-				else if (early.audio.length < 100) early.audio.push(bytes);
+				else if ((early.bytes += bytes.length) <= MAX_EARLY_BYTES) early.audio.push(bytes);
 				return;
 			}
 			let msg: { type?: unknown };

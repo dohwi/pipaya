@@ -50,6 +50,8 @@ export interface SessionRecord {
 	closed: boolean;
 	/** Dedicated to scheduled tasks: kept active for the scheduler while separated from regular working-directory folders in the sidebar. */
 	scheduled?: boolean;
+	/** The session this one is listed under (set by `peer create`); absent = in its own folder. Display only: grants nothing. */
+	listedUnder?: string | null;
 	createdAt: number;
 	updatedAt: number;
 }
@@ -75,6 +77,7 @@ interface SessionRow {
 	parent_id: string | null;
 	closed: number;
 	scheduled: number;
+	listed_under: string | null;
 	created_at: number;
 	updated_at: number;
 }
@@ -100,12 +103,13 @@ const toRecord = (r: SessionRow): SessionRecord => ({
 	parentId: r.parent_id,
 	closed: r.closed === 1,
 	scheduled: r.scheduled === 1,
+	...(r.listed_under ? { listedUnder: r.listed_under } : {}),
 	createdAt: r.created_at,
 	updatedAt: r.updated_at,
 });
 
 export type SessionPatch = Partial<
-	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "tokenBudget" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled">
+	Pick<SessionRecord, "title" | "name" | "namePinned" | "purpose" | "provider" | "model" | "thinkingLevel" | "serviceTier" | "accountPinned" | "tokenBudget" | "systemPrompt" | "tools" | "toolOverrides" | "closed" | "scheduled" | "listedUnder">
 >;
 
 const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
@@ -124,6 +128,7 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	toolOverrides: "tool_overrides",
 	closed: "closed",
 	scheduled: "scheduled",
+	listedUnder: "listed_under",
 };
 
 interface MessageRow { seq: number; role: string; data: string; created_at: number }
@@ -234,7 +239,7 @@ export class SessionStore {
 			   purpose_auto = excluded.purpose_auto,
 			   last_user_count = excluded.last_user_count`,
 		);
-		this.stmtLatestCompaction = db.query("SELECT upto_seq, summary, tokens_before, created_at FROM session_compactions WHERE session_id = $sid ORDER BY id DESC LIMIT 1");
+		this.stmtLatestCompaction = db.query("SELECT upto_seq, summary, tokens_before, created_at FROM session_compactions WHERE session_id = $sid AND upto_seq >= 0 ORDER BY id DESC LIMIT 1");
 		this.stmtLatestAssistantText = db.query("SELECT data FROM messages WHERE session_id = $sid AND role = 'assistant' ORDER BY seq DESC LIMIT 6");
 		this.stmtUsageMain = db.query(
 			`SELECT COUNT(*) AS turns, ${usageSums("data", "$.usage", "$.usage.cost.total", true)}
@@ -266,8 +271,8 @@ export class SessionStore {
 		this.historyCache.delete(r.id);
 		this.db
 			.query(
-				`INSERT INTO sessions (id, title, title_pinned, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, created_at, updated_at)
-				 VALUES ($id, $title, $titlePinned, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $created, $updated)`,
+				`INSERT INTO sessions (id, title, title_pinned, name, name_pinned, purpose, cwd, active_dir, provider, model, thinking_level, service_tier, account_pinned, token_budget, system_prompt, tools, tool_overrides, parent_id, scheduled, listed_under, created_at, updated_at)
+				 VALUES ($id, $title, $titlePinned, $name, $namePinned, $purpose, $cwd, $active, $provider, $model, $thinking, $tier, $pinned, $budget, $system, $tools, $overrides, $parent, $scheduled, $under, $created, $updated)`,
 			)
 			.run({
 				id: r.id,
@@ -289,6 +294,7 @@ export class SessionStore {
 				overrides: JSON.stringify(r.toolOverrides ?? {}),
 				parent: r.parentId,
 				scheduled: r.scheduled ? 1 : 0,
+				under: r.listedUnder ?? null,
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
@@ -308,9 +314,15 @@ export class SessionStore {
 		return this.db.transaction(() => {
 			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
 			this.create(replacement);
+			this.db.query("UPDATE sessions SET listed_under = ? WHERE listed_under = ?").run(replacement.id, sourceId);
 			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
 			return previous;
 		})();
+	}
+
+	/** Open sessions listed directly under `id`. */
+	listedUnder(id: string): SessionRecord[] {
+		return (this.db.query("SELECT * FROM sessions WHERE listed_under = ? AND closed = 0").all(id) as SessionRow[]).map(toRecord);
 	}
 
 	/** Hot path for tool dispatch: don't deserialize the full session and prompt. */
@@ -757,15 +769,41 @@ export class SessionStore {
 		return row ? { uptoSeq: row.upto_seq, summary: row.summary, tokensBefore: row.tokens_before, createdAt: row.created_at } : undefined;
 	}
 
-	addCompaction(sessionId: string, c: { uptoSeq: number; summary: string; tokensBefore: number; usage: Record<string, number> | null }): void {
+	/** `usageRows`: rows of `addCompactionUsage()` that were spent on this very summary. Their usage moves to it. */
+	addCompaction(sessionId: string, c: { uptoSeq: number; summary: string; tokensBefore: number; usage: Record<string, number> | null; usageRows?: number[] }): void {
 		this.db.transaction(() => {
+			let usage = c.usage;
+			for (const id of c.usageRows ?? []) {
+				const row = this.db.query("DELETE FROM session_compactions WHERE id = $id AND session_id = $sid RETURNING usage").get({ id, sid: sessionId }) as { usage: string } | null;
+				if (!row) continue;
+				const spent = parseJson<Record<string, number>>(row.usage, {});
+				usage = Object.fromEntries(Object.entries(spent).map(([k, n]) => [k, n + (usage?.[k] ?? 0)]));
+			}
 			this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
-				.run({ sid: sessionId, upto: c.uptoSeq, summary: c.summary, before: c.tokensBefore, usage: c.usage ? JSON.stringify(c.usage) : null, t: Date.now() });
+				.run({ sid: sessionId, upto: c.uptoSeq, summary: c.summary, before: c.tokensBefore, usage: usage ? JSON.stringify(usage) : null, t: Date.now() });
 			// Messages at or before uptoSeq are never sent back to the model and UI fetches with omitToolImages=true;
 			// strip bulky inline base64 toolResult images now while keeping text and user images intact.
 			this.stripToolImages(sessionId, c.uptoSeq);
 			this.stmtBumpHistoryRevision.run({ id: sessionId });
 		})();
+	}
+
+	/**
+	 * Counts tokens spent on a summary apart from the compaction it was for (it may never be applied). The row repeats the
+	 * latest compaction, so every reader, older servers included, still sees that one as the latest and a rewind removes
+	 * both together. With no compaction yet it holds nothing (`upto_seq` -1) and `latestCompaction()` skips it.
+	 * The history is unchanged, so its revision is too; the cached totals are dropped instead. Returns the row's id.
+	 */
+	addCompactionUsage(sessionId: string, usage: Record<string, number>): number | undefined {
+		const row = this.db.transaction(() => {
+			if (!this.get(sessionId)) return; // deleted while the summary was being written
+			const last = this.latestCompaction(sessionId);
+			return Number(this.db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at) VALUES ($sid, $upto, $summary, $before, $usage, $t)")
+				.run({ sid: sessionId, upto: last?.uptoSeq ?? -1, summary: last?.summary ?? "", before: last?.tokensBefore ?? 0, usage: JSON.stringify(usage), t: last?.createdAt ?? 0 }).lastInsertRowid);
+		})();
+		this.usageCache.delete(sessionId);
+		this.detailCache.delete(sessionId);
+		return row;
 	}
 
 	/**
@@ -903,7 +941,10 @@ export class SessionStore {
 		return "";
 	}
 
-	/** Copy messages with seq <= upToSeq (all when omitted) into another session. */
+	/**
+	 * Copy messages with seq <= upToSeq (all when omitted) into another session. A copy of a part leaves out what was
+	 * spent on summaries apart from a compaction (the later rows that repeat one): it may be for the part left behind.
+	 */
 	copyMessages(fromId: string, toId: string, upToSeq?: number): number {
 		this.usageCache.delete(toId);
 		return this.db.transaction(() => {
@@ -911,7 +952,8 @@ export class SessionStore {
 				SELECT $to, data FROM session_contexts WHERE session_id = $from`)
 				.run({ from: fromId, to: toId });
 			this.db.query(`INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, usage, created_at)
-				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo ORDER BY id`)
+				SELECT $to, upto_seq, summary, tokens_before, usage, created_at FROM session_compactions WHERE session_id = $from AND upto_seq <= $upTo
+				${upToSeq === undefined ? "" : "AND upto_seq >= 0 AND id IN (SELECT MIN(id) FROM session_compactions WHERE session_id = $from GROUP BY upto_seq, created_at, summary)"} ORDER BY id`)
 				.run({ from: fromId, to: toId, upTo: upToSeq ?? Number.MAX_SAFE_INTEGER });
 			const count = this.db
 				.query(

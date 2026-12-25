@@ -32,6 +32,7 @@
 	import type { WorkdirInfo } from "../../lib/types";
 	import { isPlainHttpOnOpenNetwork } from "../../lib/pairing";
 	import { keepDraft } from "../../lib/settings-drafts.svelte";
+	import { backTrail } from "../../lib/back-steps.svelte";
 
 	/**
 	 * `"new"` to add, or the id of the server being edited. `embedded` draws it as a page inside the settings window
@@ -56,6 +57,7 @@
 		dir = tabOrder.indexOf(next) > tabOrder.indexOf(tab) ? 1 : -1;
 		tab = next;
 	}
+	backTrail({ place: () => tab, key: (p) => p, restore: go });
 	let name = $state(editing?.name ?? "");
 	let url = $state(editing?.baseUrl ?? (app.servers.length ? "" : defaultServerUrl()));
 	let token = $state(editing?.token ?? "");
@@ -274,7 +276,7 @@
 		<div class="body pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
 			{#if focused && focusedAcp?.modes.length}
 				<div class="set-group">
-					<Button size="sm" onclick={() => { if (focused && editing) { app.openSessionSettings(focused.id, editing.id); app.settingsOpen = false; } }}>{t("CLI 권한 모드")} · {focused.title || focused.name}</Button>
+					<Button size="sm" onclick={() => { if (focused && editing) app.openSessionSettings(focused.id, editing.id); }}>{t("CLI 권한 모드")} · {focused.title || focused.name}</Button>
 				</div>
 			{/if}
 			{#key editing.id}<SessionLaunchSetting serverId={editing.id} />{/key}

@@ -78,16 +78,15 @@ description: Fast read-only codebase search
 model: provider/model-id
 thinking: low
 tools: [read, grep, glob, ls]
-maxTurns: 12
 ---
 Role instructions go here.
 ```
 
 - `model` and `thinking` are optional (omitting `model` inherits the parent session's model).
 - `tools` accepts an array or comma/whitespace-separated string; defaults to `["read", "grep", "glob", "ls"]`. Forbidden tools (`delegate`, `ask_user`, `peer`, `peer_*`, `schedule`, `goal`, `mcp`, `workdir`, `generate_image`) and any server-disabled tools are stripped automatically.
-- Batch independent tasks with `delegate` (`task` plus up to five `more`). Each counts separately; defaults are six concurrent per session and twelve per run. Saved policy and model limits still apply. Each extra task inherits omitted role/model/thinking from the first.
+- Batch independent tasks with `delegate` (`task` plus up to five `more`). Each counts separately; the default is six concurrent per session with no per-run limit. Saved policy and model limits still apply. Each extra task inherits omitted role/model/thinking from the first.
 - For one-shot edits use a trusted role explicitly configured with `edit`/`write` and no shell. Subagents share the caller’s working directory; file assignments are instructions, not isolation. Give exact non-overlapping paths, inspect partial work and have the caller test and commit. Prefer a peer for a separate worktree, longer work or follow-up.
-- `maxTurns` defaults to `12` (clamped `1..30` in frontmatter; server policy caps concurrency/calls/turns via `PUT /configuration/delegate`).
+- `maxTurns` is optional: omitted or `0` means no limit (at most `200`). Server policy (`PUT /configuration/delegate`) can also cap calls per run, turns and minutes, all unlimited by default. A subagent with no model output or tool progress for 10 minutes (`stallMinutes`) is stopped; a running tool gets at least 31 minutes.
 - Disk edits are detected automatically (`mtime`/`size`/`ino` fingerprint); disabling a project role via `PUT /configuration/subagents/:name/enabled` (`{ scope, enabled, cwd? }`) lets a global role of the same name show again.
 - API: `GET /configuration/subagents?cwd=`, `POST /configuration/subagents?cwd=`, `PUT /configuration/subagents/:name?cwd=`, `PUT /configuration/subagents/:name/enabled`, `DELETE /configuration/subagents/:name?scope=&cwd=`.
 
