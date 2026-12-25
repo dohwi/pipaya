@@ -13,6 +13,8 @@ export { THINKING_LEVELS, type ThinkingLevel };
 import { nameKey } from "./member-names.ts";
 import { replaceToolMessageImages } from "./tool-images.ts";
 
+export interface PeerOrigin { sourceId: string; senderId: string }
+
 export interface SessionRecord {
 	id: string;
 	title: string;
@@ -265,7 +267,14 @@ export class SessionStore {
 		});
 	}
 
-	create(r: SessionRecord): void {
+	create(r: SessionRecord, origin?: PeerOrigin): void {
+		if (origin) {
+			this.db.transaction(() => {
+				this.create(r);
+				this.db.query("INSERT INTO peer_origin (session_id, source_id, sender_id) VALUES (?, ?, ?)").run(r.id, origin.sourceId, origin.senderId);
+			})();
+			return;
+		}
 		this.usageCache.delete(r.id);
 		this.detailCache.delete(r.id);
 		this.historyCache.delete(r.id);
@@ -298,6 +307,10 @@ export class SessionStore {
 				created: r.createdAt,
 				updated: r.updatedAt,
 			});
+	}
+
+	createdByPeer(id: string, origin: PeerOrigin): boolean {
+		return !!this.db.query("SELECT 1 FROM peer_origin WHERE session_id = ? AND source_id = ? AND sender_id = ?").get(id, origin.sourceId, origin.senderId);
 	}
 
 	clearPending(id: string): boolean {
@@ -762,6 +775,20 @@ export class SessionStore {
 			.all({ sid: sessionId, n })
 			.reverse()
 			.map((r) => toStored(r as MessageRow));
+	}
+
+	/** Skip tool results in SQL. A tool-only assistant turn may still need to be skipped by the reader. */
+	*recentDialogue(id: string): Generator<StoredMessage> {
+		// A caller normally returns after the first row. Breaking out of iterate() can leave
+		// a read transaction open on this connection and prevent WAL checkpoints.
+		const latest = this.db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = ? AND seq < ? AND role IN ('user', 'assistant') ORDER BY seq DESC LIMIT 1");
+		let before = Number.MAX_SAFE_INTEGER;
+		while (true) {
+			const row = latest.get(id, before) as MessageRow | null;
+			if (!row) return;
+			before = row.seq;
+			yield toStored(row);
+		}
 	}
 
 	// ── compaction ──────────────────────────────────────────────────────────

@@ -25,10 +25,10 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
+import { THINKING_LEVELS, type DelegateCall, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, REMOTE_PEER_HELP, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -47,7 +47,7 @@ import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, typ
 import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { PeerInbox } from "./peer-inbox.ts";
-import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
+import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
 import type { MessageNote } from "./extensions/types.ts";
@@ -126,7 +126,7 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
 
 // A JSON message body cannot tag itself as a server-generated notice.
-// Only PeerHost can mark a delivery. Remote work batches too, but has no local hop chain or inbox access.
+// Only PeerHost can mark a delivery. Remote work carries hop depth, but has no local inbox access.
 const peerDeliveryKey = Symbol("peerDelivery");
 const questionNoticeKey = Symbol("questionNotice");
 /**
@@ -152,7 +152,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
-	[peerDeliveryKey]?: { hops?: number };
+	[peerDeliveryKey]?: { hops?: number; remote?: boolean };
 	[ownerScheduledKey]?: true;
 	[interactivePromptKey]?: boolean;
 };
@@ -328,7 +328,7 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerDeliveryKey]: { hops }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops, remote) => this.send(id, { [peerDeliveryKey]: { hops, remote }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
 			post: (id, text) => this.inbox.put(id, text),
 			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
@@ -353,7 +353,15 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId) => this.create(input, parentId, { listUnderParent: true }),
+			create: (input, parentId, remote) => this.create(input, parentId, { listUnderParent: true, remote }),
+			busy: id => this.adminBusy(id),
+			empty: created => this.isEmpty(created.id, created.purpose),
+			atCapacity: () => this.atCapacity(),
+			checkModel: (current, patch) => this.checkModelPatch(current, this.resolveModelPatch(current, patch)),
+			listModels: async () => {
+				await this.refreshChatModels();
+				return modelList(this.chatModelIds) || "No chat models are configured.";
+			},
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => {
@@ -1029,22 +1037,34 @@ export class SessionManager {
 
 	// ── CRUD ────────────────────────────────────────────────────────────────
 
+	private atCapacity(max = this.cfg.maxActiveSessions ?? DEFAULT_MAX_SESSIONS): boolean {
+		return max > 0 && this.store.activeCount() >= max;
+	}
+
 	/** Throws when one more active session would pass the server limit (PIPAYA_MAX_SESSIONS). */
 	private assertRoom(): void {
 		const max = this.cfg.maxActiveSessions ?? DEFAULT_MAX_SESSIONS;
-		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
+		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
 		const auto = isAutoModel(this.splitSpec(input.provider, input.model, this.registry.defaultSelection?.()?.provider).model);
-		const { provider, model } = await this.resolveModel(input.provider, input.model);
-		this.assertChatModel(provider, model);
+		let provider: string, model: string, cwd: string;
+		try {
+			({ provider, model } = await this.resolveModel(input.provider, input.model));
+			this.assertChatModel(provider, model);
+			cwd = opts?.remote && input.cwd !== undefined
+				? homeTarget(input.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir)).cwd
+				: this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined);
+		} catch (error) {
+			if (opts?.remote) peerPreflight(error);
+			throw error;
+		}
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
 		const id = randomUUID();
-		const cwd = this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined);
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
@@ -1074,7 +1094,7 @@ export class SessionManager {
 			...(!independent && source?.titlePinned ? { titlePinned: true } : {}),
 			name: keepName ?? freshName,
 			...(keepName && pinName ? { namePinned: true } : {}),
-			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
+			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : opts?.remote?.purpose ?? "",
 			cwd,
 			...(source?.activeDir && !isGone(source.activeDir) ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
@@ -1099,7 +1119,7 @@ export class SessionManager {
 			this.bus.publish(source.id, "session_updated", this.view(previous));
 			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));
 		} else {
-			this.store.create(record);
+			this.store.create(record, opts?.remote?.origin);
 			if (independent && source && this.store.describeState(source.id).purposeAuto) {
 				this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
 			}
@@ -1691,14 +1711,38 @@ export class SessionManager {
 		return this.update(id, patch);
 	}
 
-	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
-		const current = this.get(id);
+	private resolveModelPatch(current: SessionRecord, patch: SessionPatch): SessionPatch {
 		if (patch.model !== undefined && patch.provider === undefined) patch = { ...patch, ...this.splitSpec(undefined, patch.model, current.provider) };
 		// "any account" goes on the account the chat is on when that one can run the model, so a chat keeps its memory
 		if (isAutoModel(patch.model)) {
 			const provider = patch.provider ?? current.provider;
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
+		return patch;
+	}
+
+	private checkModelPatch(current: SessionRecord, patch: SessionPatch) {
+		const targetProvider = patch.provider ?? current.provider;
+		const budget = patch.tokenBudget === undefined ? current.tokenBudget : patch.tokenBudget;
+		if (budget != null && (!Number.isSafeInteger(budget) || budget <= 0)) throw badRequest("tokenBudget must be a positive integer or null");
+		if (budget != null && isAcpProvider(targetProvider)) throw badRequest("Agent CLI sessions do not support token budgets");
+		const targetModel = patch.model ?? current.model;
+		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
+		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
+		if (patch.provider !== undefined || patch.model !== undefined) {
+			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
+			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
+			this.assertChatModel(targetProvider, targetModel);
+			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
+			// A first prompt still on its way (before it is stored) counts too.
+			if ((this.store.nextSeq(current.id) > 0 || this.isRunning(current.id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
+		}
+		return { targetProvider, targetModel, targetLive, modelChanging };
+	}
+
+	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
+		const current = this.get(id);
+		patch = this.resolveModelPatch(current, patch);
 		const clean: SessionPatch = { ...patch };
 		if (patch.listedUnder) {
 			const seen = new Set([id]);
@@ -1725,23 +1769,9 @@ export class SessionManager {
 			if (current.accountPinned) clean.accountPinned = false;
 		}
 
-		const targetProvider = patch.provider ?? current.provider;
-		const budget = patch.tokenBudget === undefined ? current.tokenBudget : patch.tokenBudget;
-		if (budget != null && (!Number.isSafeInteger(budget) || budget <= 0)) throw badRequest("tokenBudget must be a positive integer or null");
-		if (budget != null && isAcpProvider(targetProvider)) throw badRequest("Agent CLI sessions do not support token budgets");
-		const targetModel = patch.model ?? current.model;
-		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
-		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
-		if (patch.provider !== undefined || patch.model !== undefined) {
-			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
-			if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
-			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
-			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
-			this.assertChatModel(targetProvider, targetModel);
-			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
-			// A first prompt still on its way (before it is stored) counts too.
-			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
-		}
+		const { targetProvider, targetModel, targetLive, modelChanging } = this.checkModelPatch(current, patch);
+		// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
+		if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
 		if (patch.thinkingLevel !== undefined || modelChanging) {
 			const base = patch.thinkingLevel ?? (modelChanging ? ((targetLive ? modelDefaultLevel(targetLive) : undefined) ?? current.thinkingLevel) : current.thinkingLevel);
 			const clamped = clampThinkingLevel(base, targetLive);
@@ -1878,9 +1908,9 @@ export class SessionManager {
 	}
 
 	/** Keep an intentionally configured session even if it has not received a message yet. */
-	isEmpty(id: string): boolean {
+	isEmpty(id: string, initialPurpose = ""): boolean {
 		const record = this.get(id);
-		if (record.tokenBudget || record.titlePinned || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
+		if (record.tokenBudget || record.titlePinned || record.namePinned || record.purpose !== initialPurpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id) || this.inbox.has(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -2426,6 +2456,7 @@ export class SessionManager {
 		const delivery = input[peerDeliveryKey];
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
+		if (delivery?.remote) this.batches.remote.add(message);
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
 			request: question,
@@ -4119,7 +4150,7 @@ export class SessionManager {
 		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
 			name: tool.name,
 			// model guidance only where the schema offers `model` (the delegate model policy decides)
-			description: `${ACP_BRIDGE_TOOLS.get(tool.name)}${tool.name === DELEGATE_TOOL && "model" in ((tool.parameters as { properties?: object }).properties ?? {}) ? " Pick `model` per task: a fast, cheap one for lookups and commands, a strong one for hard analysis." : ""}`,
+			description: `${ACP_BRIDGE_TOOLS.get(tool.name)}${tool.name === "peer" && "server" in ((tool.parameters as { properties?: object }).properties ?? {}) ? ` ${REMOTE_PEER_HELP}` : ""}${tool.name === DELEGATE_TOOL && "model" in ((tool.parameters as { properties?: object }).properties ?? {}) ? " Pick `model` per task: a fast, cheap one for lookups and commands, a strong one for hard analysis." : ""}`,
 			inputSchema: tool.parameters,
 		}));
 	}
@@ -4288,9 +4319,9 @@ export class SessionManager {
 			},
 		};
 		if (q) {
-			ctx.ask = async (toolCallId, req, signal) => {
+			ctx.ask = async (toolCallId, req, signal, origin) => {
 				if (req.adminHandoff && this.live.get(sessionId)?.unattended) throw new Error("Admin handoff unavailable in unattended runs");
-				return askQuestion(q, sessionId, toolCallId, req, signal);
+				return askQuestion(q, sessionId, toolCallId, req, signal, origin);
 			};
 		}
 		ctx.canSeeImages = () => {
@@ -4838,7 +4869,7 @@ export class SessionManager {
 				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
-				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
+				if (this.batches.hops.has(event.message) && !this.batches.remote.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
 				if (event.message.role === "assistant") live.streamOffsets = live.streamTiming = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(

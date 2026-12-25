@@ -903,15 +903,16 @@ export class ExtensionHost {
 				ext.familyDefs.set(prefix, family);
 				ext.commandFamilies.push({ prefix, ...(family.label ? { label: family.label } : {}) });
 			},
+			peerManage: true,
 			get localPeer() { return ext.localPeer ?? inactivePeer; },
 			registerPeerNetwork: (handler: PeerNetwork) => {
 				if (ext.life.signal.aborted || typeof handler !== "function" || !this.loaded.includes(ext) || ext.error || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
 				// A stale release must not revoke a later registration of the same handler.
 				const registration: PeerNetwork = (request, local) => handler(request, local);
 				ext.peerNetwork = registration;
-				ext.localPeer = async (request: PeerNetworkRequest) => {
+				ext.localPeer = async (request, source) => {
 					if (ext.peerNetwork !== registration || !this.active().includes(ext) || !this.bridge?.localPeer) return inactivePeer();
-					return this.bridge.localPeer(request);
+					return this.bridge.localPeer(request, source);
 				};
 				if (this.running.includes(ext)) this.bridge?.toolsChanged?.();
 				return () => {

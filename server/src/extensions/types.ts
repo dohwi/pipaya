@@ -412,25 +412,50 @@ export interface EventMap {
 export type EventName = keyof EventMap;
 export type EventHandler<E extends EventName> = (event: EventMap[E][0], ctx: ExtensionContext) => EventMap[E][1] | Promise<EventMap[E][1]>;
 
-export interface PeerNetworkRequest {
-	action: "servers" | "list" | "read" | "send" | "create";
-	/** Destination outbound (empty for discovery); authenticated source inbound. */
+export type PeerOperation = "get" | "abort" | "close" | "resume" | "delete" | "answer" | "cancel_queued" | "rename" | "set" | "list_models"
+	| "group_create" | "group_add" | "group_remove" | "group_dissolve" | "send" | "read" | "create";
+export interface PeerOptions {
+	toolCallId?: string;
+	answer?: string | null;
+	answers?: (string | null)[];
+	mode?: "steer" | "follow_up";
+	wake?: boolean;
+	text?: string;
+	newName?: string;
+	purpose?: string;
+	provider?: string;
+	model?: string;
+	thinkingLevel?: import("../shared/thinking.ts").ThinkingLevel;
+	group?: string;
+	members?: string[];
+	groupName?: string;
+	count?: number;
+	detail?: boolean;
+	title?: string;
+	cwd?: string;
+}
+export type PeerNetworkRequest = {
+	/** Destination outbound (empty for discovery); authenticated source alias inbound. */
 	server: string;
 	sender: string;
 	name?: string;
 	message?: string;
-	count?: number;
-}
+} & (
+	| { action: "servers" | "list" | "read" | "send" | "create"; count?: number; senderId?: string; hops?: number }
+	| { action: "manage"; op: PeerOperation; senderId: string; hops: number; options?: PeerOptions }
+);
 /** Only explicit pre-delivery rejections carry this code. All other failures have unknown delivery status. */
-export type PeerRejection = "invalid" | "missing" | "limited";
-/** Rejects with an Error carrying `peerRejection?: PeerRejection`; never forward the exception itself. */
-export type LocalPeer = (request: PeerNetworkRequest) => Promise<string>;
+export type PeerRejection = "invalid" | "missing" | "limited" | "busy" | "conflict" | "forbidden" | "unsupported";
+/** Source is derived from authentication by the bridge, never supplied by the remote agent. */
+export type PeerSource = { id: string };
+export type LocalPeer = (request: PeerNetworkRequest, source?: PeerSource) => Promise<string>;
 export type PeerNetwork = (request: PeerNetworkRequest, local: LocalPeer) => Promise<string>;
 
 export interface ExtensionAPI {
 	/** Acquire the exclusive peer bridge only while enabled. Call the returned release function on disable. Authenticate and authorize before localPeer. */
 	registerPeerNetwork?(handler: PeerNetwork): () => void;
 	localPeer?: LocalPeer;
+	readonly peerManage?: true;
 	/** typebox, so tool schemas need no import: `pi.Type.Object({ ... })`. */
 	Type: typeof import("typebox").default;
 	/** Name of this extension (file or folder name). */

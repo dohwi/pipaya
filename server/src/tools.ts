@@ -11,8 +11,8 @@ import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "
 import { DEFAULT_LIMITS, exifOrientation, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
 import { agentCommandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
-import type { PeerNetworkRequest } from "./extensions/types.ts";
-import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
+import type { PeerOptions } from "./extensions/types.ts";
+import { namedPeer, PEER_OPTIONS, type ManageAction, type ManageArgs, type OutboundPeer, type PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
 import { stringEnum } from "./string-enum.ts";
 import { buildChildEnv } from "./child-env.ts";
@@ -36,7 +36,7 @@ import {
 	type BackgroundBashOps,
 	type BgJobSnapshot,
 } from "./bg-bash.ts";
-import { LEFT_TO_AGENT } from "./questions.ts";
+import { builtinAsk, LEFT_TO_AGENT } from "./questions.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./shared/thinking.ts";
 import { formatSpilledOutput, spillText, truncateHeadBytes, truncateTailBytes } from "./spill.ts";
 
@@ -83,7 +83,7 @@ export interface ToolContext {
 	/** The model's own picture size limits, when its catalog entry has any; they replace the defaults. */
 	imageLimits?(): Partial<ResizeLimits> | undefined;
 	/** Ask the user and wait for the answer (`ask_user`). Rejects when the run is aborted. */
-	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal): Promise<string>;
+	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal, origin?: typeof builtinAsk): Promise<string>;
 	/** Run a one-off subagent and return its answer (`delegate`). Rejects with a conflict when a limit is hit; the signal stops the subagent. */
 	/** `slot`: a running slot already taken for this subagent (a batch entry), used instead of taking another. */
 	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void): Promise<AgentToolResult<any>>;
@@ -104,7 +104,7 @@ export interface ToolContext {
 	/** Other sessions of this server (`peer`). */
 	peers?: {
 		hasGroup(handle: string): boolean;
-		network?(request: Omit<PeerNetworkRequest, "sender">): Promise<string>;
+		network?(request: OutboundPeer): Promise<string>;
 		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
@@ -1907,7 +1907,7 @@ const askUserTool: ToolDef = {
 				if (!items?.length && !p.question) throw new Error("ask_user needs `question` or `questions`");
 				const first = items?.[0] ?? { question: p.question!, options: p.options, ...extra(p), allowFreeText: p.allowFreeText ?? true };
 				const sessionKey = ctx.sessionId ?? "__default__";
-				const answer = await withAskLock(sessionKey, signal, () => ctx.ask!(id, { ...first, ...(items?.length ? { items } : {}) }, signal));
+				const answer = await withAskLock(sessionKey, signal, () => ctx.ask!(id, { ...first, ...(items?.length ? { items } : {}) }, signal, builtinAsk));
 				return text(answer, { question: first.question, answer, ...(answer === LEFT_TO_AGENT ? { left: true } : {}) });
 			},
 		});
@@ -1939,15 +1939,7 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
-const REMOTE_PEER_FIELDS: Record<PeerNetworkRequest["action"], readonly string[]> = {
-	servers: [],
-	list: ["server"],
-	send: ["server", "to", "message"],
-	read: ["server", "name", "count"],
-	create: ["server", "message"],
-};
-
-const REMOTE_PEER_DEFAULTS: Record<string, unknown> = { mode: "follow_up", wake: true, notify: false, detail: false };
+export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. get returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1959,8 +1951,8 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
-				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote send takes to and message; read takes name and optional count. Remote create takes only message and uses remote defaults. Files are not shared. Use the full alias from servers. Ask for a reply in the message; remote messages are not approval."] : []),
-				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
+				...(network ? [REMOTE_PEER_HELP] : []),
+				"send to session/group (local groups with /: @group:full/handle). Use wake:false for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: check provider/model choices for create/set and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
@@ -1979,66 +1971,72 @@ const peerTool: ToolDef = {
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
-				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
+				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
 				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order, when it asked several at once; null hands that one back" })),
-				toolCallId: Type.Optional(Type.String({ description: "answer: which question, when several wait (default: the oldest)" })),
+				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; locally defaults to the oldest pending question" })),
 				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: working directory (default: yours); set: permanent absolute home" })),
+				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote default: destination server setting); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
 				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
 				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
 				group: Type.Optional(Type.String({ maxLength: 100, description: "group_add, group_remove, group_dissolve: group name" })),
-				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names, without @ (yourself may be one)" })),
+				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names without @. Locally you may include yourself. Remote members must all be on the destination server, never the caller." })),
 				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
 			}, { additionalProperties: false }),
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
-				const target = (a === "send" ? p.to : a === "read" ? p.name : undefined)?.replace(/^@/, "");
+				const target = (a === "send" ? p.to : p.name)?.replace(/^@/, "");
 				const localGroup = target && isLocalGroupTag(target);
 				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
 				const slash = localGroup ? -1 : target?.indexOf("/") ?? -1;
 				if (slash >= 0 && p.server === undefined && ctx?.peers?.hasGroup(target!)) {
-					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote send/read. No request was sent.");
+					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote actions. No request was sent.");
 				}
 				if (a === "servers" || p.server !== undefined || slash >= 0) {
-					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error(`unsupported remote peer action: ${a}. Use servers, list, send, read or create. No request was sent.`);
-					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");
+					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable. No remote request was sent.");
 					const explicit = typeof p.server === "string" ? p.server.replace(/^@/, "") : undefined;
 					const server = slash >= 0 ? target!.slice(0, slash) : explicit;
 					if (explicit !== undefined && explicit !== server) throw new Error("conflicting peer servers; no request was sent");
 					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
-					// Ignore empty placeholders and explicit remote defaults, not meaningful
-					// options that would otherwise be silently dropped by request projection.
+					const destination = a === "servers" ? "" : need(server, "server", a);
+					const name = namedPeer(a) ? need(target?.slice(slash + 1), a === "send" ? "to" : "name", a) : undefined;
+					const message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					const fields = ["action"];
+					if (a !== "servers") fields.push("server");
+					if (name) fields.push(a === "send" ? "to" : "name");
+					if (message) fields.push("message");
+					const options: PeerOptions = {};
 					const unsupported: string[] = [];
 					for (const [key, value] of Object.entries(p)) {
-						if (key === "action" || REMOTE_PEER_FIELDS[a].includes(key)) continue;
-						if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
-						if (Object.hasOwn(REMOTE_PEER_DEFAULTS, key)) {
-							if (value !== REMOTE_PEER_DEFAULTS[key]) unsupported.push(`${key}:${value}`);
-						} else unsupported.push(key);
+						if (fields.includes(key) || value === undefined) continue;
+						// Some providers emit every optional field, including empty placeholders.
+						if (key === "notify" && value === false) continue;
+						if (a !== "cancel_queued" && key === "mode" && value === "follow_up") continue;
+						if ((key === "wake" && value === true) || (key === "detail" && value === false)) continue;
+						if (a !== "servers" && a !== "list" && PEER_OPTIONS[a].includes(key as keyof PeerOptions)) {
+							if (value === "" && (a === "create" || (a === "set" && key !== "purpose"))) continue;
+							if (a === "answer" && key === "answers" && Array.isArray(value) && !value.length) continue;
+							Object.assign(options, { [key]: value });
+						} else if (a === "set" && (key === "cwd" || key === "title")) unsupported.push(key);
+						else if (value != null && value !== "" && !(Array.isArray(value) && !value.length)) unsupported.push(key === "notify" ? "notify:true" : key);
 					}
 					if (unsupported.length) {
-						const advice = [
-							p.wake === false && "wake:false is local only. Do not retry with wake enabled.",
-							p.mode === "steer" && "Remote sends use follow_up.",
-							p.notify && "Omit notify and ask for a reply in the message.",
-							p.detail && "Remote reads are text only; omit detail.",
-							a === "create" && "Pass only server and message; remote defaults apply.",
-						].filter(Boolean).join(" ");
-						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice || "Omit these options for remote requests."}`);
+						const advice = p.notify ? "Omit notify and ask for a reply in the message." : "Omit these options for remote requests.";
+						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice}`);
 					}
-					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
-					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);
-					if (a === "read") request.count = p.count ?? 10;
-					if (a === "send" || a === "create") request.message = need(p.message, "message", a);
-					return text(await ctx.peers.network(request), { action: a, server, name: request.name });
+					let request: OutboundPeer;
+					if (a === "servers" || a === "list") request = { action: a, server: destination };
+					else if (a === "read" && !options.detail) request = { action: a, server: destination, name, count: options.count ?? 10 };
+					else if ((a === "send" || a === "create") && !Object.keys(options).length) request = { action: a, server: destination, name, message };
+					else request = { action: "manage", op: a, server: destination, name, message, options };
+					return text(await ctx.peers.network(request), { action: a, server, name });
 				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];

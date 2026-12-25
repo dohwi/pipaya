@@ -1,14 +1,15 @@
-import type { PeerNetworkRequest, PeerRejection } from "./extensions/types.ts";
-import { badRequest, conflict, notFound } from "./errors.ts";
+import type { PeerNetworkRequest, PeerOperation, PeerOptions, PeerRejection, PeerSource } from "./extensions/types.ts";
+import { badRequest, conflict, HttpError, notFound } from "./errors.ts";
 import { branchOf } from "./git-info.ts";
 import { workDirOf } from "./work-tree.ts";
 import { groupHandle, mentioned, nameKey, nextMemberName, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { INBOX_OPEN } from "./peer-inbox.ts";
 import { groupTag, isLocalGroupTag, untagGroup } from "./shared/peer-handles.ts";
-import type { QuestionAnswer, QuestionRequest } from "./questions.ts";
+import { builtinAsk, type QuestionAnswer, type QuestionRequest } from "./questions.ts";
 import type { RunOrigin } from "./session-types.ts";
 import type { PeerEventData, PeerEventKind } from "./shared/events.ts";
-import type { SessionPatch, SessionRecord, SessionStore, ThinkingLevel } from "./store.ts";
+import { THINKING_LEVELS } from "./shared/thinking.ts";
+import type { PeerOrigin, SessionPatch, SessionRecord, SessionStore, StoredMessage, ThinkingLevel } from "./store.ts";
 
 /**
  * Sessions talking to each other: every active session has an `@name`, an agent can message (`peer(action=send)`) and read
@@ -16,9 +17,70 @@ import type { SessionPatch, SessionRecord, SessionStore, ThinkingLevel } from ".
  * index of those sessions (never transcripts).
  */
 
-// Tag only errors we create before dispatch, never arbitrary 404/409s from the host.
-function rejected(peerRejection: PeerRejection, message: string) {
-	return Object.assign(peerRejection === "missing" ? notFound(message) : conflict(message), { peerRejection });
+// Only our own pre-dispatch decisions can be relayed as definite rejections.
+class PeerRefusal extends HttpError {
+	constructor(readonly peerRejection: PeerRejection) {
+		super(peerRejection === "missing" ? 404 : 409, peerRejection, peerRejection);
+	}
+}
+function refuse(code: PeerRejection): never { throw new PeerRefusal(code); }
+
+/** Only for read-only checks before a remote operation, never wrap a mutation. */
+export function peerPreflight(error: unknown): never {
+	if (error instanceof HttpError && (error.status === 400 || error.status === 409)) refuse(error.code === "agent_locked" ? "conflict" : "invalid");
+	throw error;
+}
+
+export type OutboundPeer = { server: string; name?: string; message?: string } & (
+	| { action: Exclude<PeerNetworkRequest["action"], "manage">; count?: number }
+	| { action: "manage"; op: PeerOperation; options?: PeerOptions }
+);
+
+const modelKeys = ["purpose", "provider", "model", "thinkingLevel"] as const;
+export const PEER_OPTIONS: Record<PeerOperation, readonly (keyof PeerOptions)[]> = {
+	get: [], abort: [], close: [], resume: [], delete: [], list_models: [],
+	answer: ["toolCallId", "answer", "answers"], cancel_queued: ["mode", "text"], rename: ["newName"], set: modelKeys,
+	group_create: ["groupName", "members"], group_add: ["group", "members"], group_remove: ["group", "members"], group_dissolve: ["group"],
+	send: ["mode", "wake"], read: ["count", "detail"], create: ["title", "cwd", ...modelKeys],
+};
+export const namedPeer = (op: string) => op !== "list_models" && op !== "create" && !op.startsWith("group_") && op !== "servers" && op !== "list";
+const handle = (s: unknown): s is string => typeof s === "string" && SESSION_NAME_RE.test(s);
+const nonempty = (s: unknown): s is string => typeof s === "string" && !!s.trim() && s.length <= 8000;
+const answerValue = (s: unknown) => s === null || (typeof s === "string" && s.length <= 8000);
+const validCount = (n: unknown): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 40;
+const validators: Record<keyof PeerOptions, (v: unknown) => boolean> = {
+	toolCallId: nonempty, answer: answerValue,
+	answers: v => Array.isArray(v) && v.length > 0 && v.length <= 8 && Array.from(v).every(answerValue),
+	mode: v => v === "steer" || v === "follow_up", wake: v => typeof v === "boolean",
+	text: v => typeof v === "string" && v.length <= 500,
+	newName: v => typeof v === "string" && handle(v.replace(/^@/, "")),
+	purpose: v => typeof v === "string" && v.length <= 200,
+	provider: nonempty, model: nonempty, thinkingLevel: v => THINKING_LEVELS.some(level => level === v),
+	group: v => nonempty(v) && v.length <= 100, groupName: v => nonempty(v) && v.length <= 100,
+	members: v => Array.isArray(v) && v.length > 0 && v.length <= 8 && Array.from(v).every(m => typeof m === "string" && handle(m.replace(/^@/, ""))),
+	count: validCount, detail: v => typeof v === "boolean", title: v => nonempty(v) && v.length <= 100, cwd: nonempty,
+};
+
+/** Rebuild from known own fields, including when called directly by a network provider. */
+function checkedOptions(op: PeerOperation, raw: PeerOptions = {}): PeerOptions {
+	if (!Object.hasOwn(PEER_OPTIONS, op) || !raw || typeof raw !== "object" || Array.isArray(raw)) refuse("invalid");
+	const opts: PeerOptions = {};
+	for (const [key, value] of Object.entries(raw)) {
+		const k = key as keyof PeerOptions;
+		if (!PEER_OPTIONS[op].includes(k) || !validators[k](value)) refuse("invalid");
+		Object.assign(opts, { [k]: Array.isArray(value) ? value.slice() : value });
+	}
+	if ((op === "answer" && (!opts.toolCallId || (opts.answer === undefined) === (opts.answers === undefined)))
+		|| (op === "rename" && !opts.newName) || (op === "set" && !Object.keys(opts).length)
+		|| (op === "group_create" && (opts.members?.length ?? 0) < 2)
+		|| ((op === "group_add" || op === "group_remove") && (!opts.group || !opts.members))
+		|| (op === "group_dissolve" && !opts.group)
+		|| (op === "send" && opts.mode === "steer" && opts.wake === false)) refuse("invalid");
+	return opts;
+}
+
+function answerable(q: QuestionRequest): boolean {
+	return q[builtinAsk] === true && !q.permission && !q.adminHandoff && !q.sessionChange;
 }
 
 export const HINT_OPEN = "<pipaya-hint>";
@@ -123,6 +185,7 @@ export interface PeerHost {
 		onAccepted?: () => void,
 		questionNotice?: QuestionRequest,
 		hops?: number,
+		remote?: boolean,
 	): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean } | void>;
 	post?(id: string, text: string): void;
 	/** Change a session's name and tell the clients. */
@@ -142,7 +205,13 @@ export interface PeerHost {
 	/** Answer a waiting question; false when nothing matched or the answer is invalid. */
 	answer(id: string, toolCallId: string, a: QuestionAnswer): "ok" | "not_found" | "invalid";
 	/** A new session; `send` starts its first run. */
-	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string | null): Promise<SessionRecord>;
+	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }): Promise<SessionRecord>;
+	busy?(id: string): boolean;
+	/** Includes passive mail and persistent history. Unknown means leave the session alone. */
+	empty?(created: SessionRecord): boolean;
+	atCapacity?(): boolean;
+	checkModel?(current: SessionRecord, patch: SessionPatch): void;
+	listModels?(): Promise<string>;
 	/** Close (stops its work) / resume / delete a session. */
 	update(id: string, patch: SessionPatch): void;
 	remove(id: string): void;
@@ -419,7 +488,7 @@ export class PeerService {
 	private find(selfId: string, name: string, remote = false): SessionRecord {
 		const all = this.others(selfId);
 		const peer = all.find((p) => sameName(p.name, name));
-		if (!peer && remote) throw rejected("missing", "remote peer session");
+		if (!peer && remote) refuse("missing");
 		if (!peer) throw notFound(`session @${name} (sessions: ${all.map((p) => `@${p.name}`).join(", ") || "none"})`);
 		return peer;
 	}
@@ -442,51 +511,132 @@ export class PeerService {
 		this.sends.set(selfId, count);
 	}
 
-	outbound(selfId: string, request: Omit<PeerNetworkRequest, "sender">): PeerNetworkRequest {
+	outbound(selfId: string, request: OutboundPeer): PeerNetworkRequest {
 		const self = this.host.store.get(selfId);
 		if (!self?.name || self.closed) throw conflict("no active peer sender");
-		if (request.action === "send" || request.action === "create") this.reserveSend(selfId);
-		return { ...request, sender: self.name };
+		const { action, server, name, message } = request;
+		const op = action === "manage" ? request.op : action;
+		const options = action === "manage" ? checkedOptions(request.op, request.options) : {};
+		const sender = self.name;
+		const hops = this.hops.get(selfId) ?? 0;
+		if (op === "send" || op === "create") {
+			if (hops >= MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
+			this.reserveSend(selfId);
+			if (options.wake === false) this.passive.set(selfId, (this.passive.get(selfId) ?? 0) + 1);
+		}
+		if (action === "manage") {
+			return { action, op: request.op, server, ...(namedPeer(op) ? { name } : {}),
+				...(op === "send" || op === "create" ? { message } : {}), ...(Object.keys(options).length ? { options } : {}),
+				sender, senderId: selfId, hops };
+		}
+		if (action === "read") return { action, server, name, count: request.count, sender };
+		if (action === "send" || action === "create") return { action, server, ...(action === "send" ? { name } : {}), message, sender, senderId: selfId, hops };
+		return { action, server, sender };
 	}
 
-	// Bound cross-run ping-pong, even across changing senders, sessions and extension reloads.
-	private inboundWrites: number[] = [];
+	// Fixed memory even if source IDs churn. Legacy providers share one anonymous bucket.
+	private inboundWrites: { at: number; source?: string }[] = [];
+	private reserveInbound(source?: string): void {
+		const at = Date.now();
+		this.inboundWrites = this.inboundWrites.filter(w => at - w.at < 60_000);
+		if (this.inboundWrites.length >= 10 * MAX_SENDS_PER_RUN || this.inboundWrites.filter(w => w.source === source).length >= MAX_SENDS_PER_RUN) refuse("limited");
+		this.inboundWrites.push({ at, source });
+	}
 
-	/** Terminal dispatch only. The bridge authenticates the source server, not the remote agent. */
-	async localPeer(r: PeerNetworkRequest): Promise<string> {
-		if (typeof r?.server !== "string" || !/^[\p{L}\p{N}._ -]{1,100}$/u.test(r.server) || !r.server.trim()
-			|| typeof r.sender !== "string" || !SESSION_NAME_RE.test(r.sender)) throw rejected("invalid", "invalid remote peer source");
+	/** Terminal dispatch only. No exception from a mutating host call certifies non-delivery. */
+	async localPeer(request: PeerNetworkRequest, source?: PeerSource): Promise<string> {
+		try { return await this.dispatchRemote(request, source); }
+		catch (error) {
+			if (error instanceof PeerRefusal) throw error;
+			throw conflict("remote peer delivery uncertain");
+		}
+	}
+
+	private async dispatchRemote(r: PeerNetworkRequest, source?: PeerSource): Promise<string> {
+		if (typeof r?.server !== "string" || !/^[\p{L}\p{N}._ -]{1,100}$/u.test(r.server) || !r.server.trim() || !handle(r.sender)
+			|| (source !== undefined && (typeof source?.id !== "string" || !/^[A-Za-z0-9_:-]{1,200}$/.test(source.id)))) refuse("invalid");
 		if (r.action === "list") {
-			const rows = this.others("").map((peer) => `@${peer.name} · ${this.host.isRunning(peer.id) ? "working" : "idle"}`);
+			const rows = this.others("").map(peer => `@${peer.name} · ${this.host.isRunning(peer.id) ? "working" : "idle"}`);
 			return rows.join("\n").slice(0, 24000) || "No open sessions.";
 		}
-		if (r.action !== "send" && r.action !== "read" && r.action !== "create") throw rejected("invalid", "unsupported inbound peer action");
-		if (r.action !== "create" && (typeof r.name !== "string" || !SESSION_NAME_RE.test(r.name))) throw rejected("invalid", "invalid remote peer target");
-		if (r.action === "read") {
-			const count = r.count ?? 10;
-			if (!Number.isInteger(count) || count < 1 || count > 40) throw rejected("invalid", "invalid remote peer count");
-			return this.read("", r.name!, count, false, true);
+		if (r.action === "servers") refuse("invalid");
+		const managed = r.action === "manage";
+		if (managed) {
+			if (!source || typeof r.op !== "string" || !Object.hasOwn(PEER_OPTIONS, r.op) || r.senderId === undefined || r.hops === undefined) refuse("invalid");
+			if (Object.keys(r).some(k => !["action", "op", "server", "sender", "senderId", "hops", "name", "message", "options"].includes(k))) refuse("invalid");
+		} else if (r.action !== "send" && r.action !== "read" && r.action !== "create") refuse("invalid");
+		const op = managed ? r.op : r.action;
+		const text = op === "send" || op === "create";
+		if (namedPeer(op) ? !handle(r.name) : managed && r.name !== undefined) refuse("invalid");
+		if (text ? !nonempty(r.message) : managed && r.message !== undefined) refuse("invalid");
+		const opts = managed ? checkedOptions(r.op, r.options) : {};
+		if (!managed && r.action === "read" && r.count !== undefined) {
+			if (!validCount(r.count)) refuse("invalid");
+			opts.count = r.count;
 		}
-		if (typeof r.message !== "string" || !r.message.trim() || r.message.length > 8000) throw rejected("invalid", "invalid remote peer message");
-		const now = Date.now();
-		this.inboundWrites = this.inboundWrites.filter((at) => now - at < 60000);
-		if (this.inboundWrites.length >= MAX_SENDS_PER_RUN) throw rejected("limited", "remote peer message limit reached; stop and report to the user");
-		this.inboundWrites.push(now);
-		const sender = `@${r.server}/${r.sender}`;
-		const body = `[from ${sender}, another session via peer network; answer with peer(action=send) to ${sender} only if a reply is needed]\n${r.message}`;
-		if (r.action === "send") {
-			const target = this.find("", r.name!, true);
-			try { await this.host.deliver(target.id, body, "auto"); }
-			catch { throw conflict("remote peer delivery uncertain"); }
-			return `Sent to @${target.name}.`;
+		if (r.senderId !== undefined && (typeof r.senderId !== "string" || !/^[A-Za-z0-9_-]{1,161}$/.test(r.senderId))) refuse("invalid");
+		if (r.hops !== undefined && (!Number.isSafeInteger(r.hops) || r.hops < 0)) refuse("invalid");
+		const hops = (r.hops ?? 0) + (text ? 1 : 0);
+		if (hops > MAX_PEER_HOPS) refuse("limited");
+		const origin = source && r.senderId ? { sourceId: source.id, senderId: r.senderId } : undefined;
+		if (op === "list_models") return this.host.listModels?.() ?? refuse("unsupported");
+		if (op === "read") return this.read("", r.name!, opts.count ?? 10, opts.detail, true);
+		if (op !== "get" && !(op === "cancel_queued" && !opts.text)) this.reserveInbound(source?.id);
+		if (op === "group_create" || op === "group_add" || op === "group_remove" || op === "group_dissolve") {
+			const action = op.slice(6) as "create" | "add" | "remove" | "dissolve";
+			return this.group("", action, { group: opts.group, members: opts.members, name: opts.groupName }, true);
 		}
-		// Remote creates have no local parent, watches, working directory or model overrides.
-		try {
-			const created = await this.host.create({}, null);
-			try { await this.host.deliver(created.id, body, "prompt"); }
-			catch (e) { this.host.remove(created.id); throw e; }
+		if (op === "send" || op === "create") {
+			const sender = `@${r.server}/${r.sender}`;
+			const body = `[from ${sender}, another session via peer network; answer with peer(action=send) to ${sender} only if a reply is needed]\n${r.message}`;
+			if (op === "send") {
+				const target = this.find("", r.name!, true);
+				if (opts.wake === false) {
+					if (!this.host.post) refuse("unsupported");
+					this.post(target.id, body);
+					return `Saved to @${target.name} inbox for the next prompt; no wake or notification.`;
+				}
+				await this.host.deliver(target.id, body, "auto", opts.mode, undefined, undefined, hops, true);
+				return `Sent to @${target.name}.`;
+			}
+			if (this.host.atCapacity?.()) refuse("limited");
+			const { title, cwd, provider, model, thinkingLevel, purpose } = opts;
+			const created = await this.host.create({ title, cwd, provider, model, thinkingLevel }, null, { origin, purpose });
+			try { await this.host.deliver(created.id, body, "prompt", undefined, undefined, undefined, hops, true); }
+			catch (error) {
+				// session_created is already visible. Never undo a prompt, pending send or inbox delivery that won the race.
+				const { id } = created;
+				if (!(this.host.busy?.(id) ?? this.host.isRunning(id)) && !this.host.queued(id).length && this.host.empty?.(created)) {
+					this.host.remove(id);
+				}
+				throw error;
+			}
 			return `Created @${created.name}.`;
-		} catch { throw conflict("remote peer delivery uncertain"); }
+		}
+		const peer = op === "resume" || op === "get" ? this.findAny("", r.name!, true) : this.find("", r.name!, true);
+		const busy = this.host.busy?.(peer.id) ?? this.host.isRunning(peer.id);
+		if (op === "get") {
+			const { name, closed, purpose, provider, model, thinkingLevel } = peer;
+			const questions = this.host.questions(peer.id).filter(answerable).map(({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }) =>
+				({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }));
+			return JSON.stringify({ name, closed, busy, purpose, provider, model, thinkingLevel, questions });
+		}
+		if (op === "abort") return await this.host.abort(peer.id) ? `Stopped @${peer.name}.` : `@${peer.name} was not working.`;
+		if (op === "answer") {
+			const q = this.host.questions(peer.id).find(q => q.toolCallId === opts.toolCallId);
+			if (!q) refuse("missing");
+			if (!answerable(q)) refuse("forbidden");
+			const result = this.host.answer(peer.id, q.toolCallId, { requestedAt: q.requestedAt, answer: opts.answer, answers: opts.answers });
+			if (result !== "ok") refuse(result === "invalid" ? "invalid" : "missing");
+			return `Answered @${peer.name}.`;
+		}
+		if (op === "delete" && (!origin || !this.host.store.createdByPeer(peer.id, origin))) refuse("forbidden");
+		if ((op === "close" || op === "delete") && busy) refuse("busy");
+		if (op === "delete") {
+			this.host.remove(peer.id);
+			return `Deleted @${peer.name}.`;
+		}
+		return this.applyManagement(peer, op, opts, true);
 	}
 
 	/** `peer(action=send)`: to one session by name, or to every other session of a group by its handle. */
@@ -600,11 +750,12 @@ export class PeerService {
 	}
 
 	/** A session of this server by name, closed ones too (`peer(action=close|resume|delete|rename|set)` resume). */
-	private findAny(selfId: string, name: string): SessionRecord {
+	private findAny(selfId: string, name: string, remote = false): SessionRecord {
 		const n = name.replace(/^@/, "").toLowerCase();
 		const active = this.others(selfId).find((p) => sameName(p.name, n));
 		if (active) return active;
 		const closed = this.host.store.list({ limit: 1000, closed: true }).filter((r) => r.id !== selfId && sameName(r.name, n)).sort((a, b) => b.updatedAt - a.updatedAt)[0];
+		if (!closed && remote) refuse("missing");
 		if (!closed) throw notFound(`session @${n}`);
 		return closed;
 	}
@@ -612,31 +763,38 @@ export class PeerService {
 	/** `peer(action=close|resume|delete|rename|set)`: close, resume, delete, rename, change the model, or take back a queued message. */
 	manage(selfId: string, name: string, action: ManageAction, a: ManageArgs = {}): string {
 		const peer = action === "resume" ? this.findAny(selfId, name) : this.find(selfId, name.replace(/^@/, ""));
+		if (action === "delete") {
+			// Deleting loses the transcript for good: only what this session started itself, and only when it is not working.
+			if (peer.parentId !== selfId) throw conflict(`only sessions you created with peer(action=create) can be deleted; close @${peer.name} instead`);
+			if (this.host.isRunning(peer.id)) throw conflict(`@${peer.name} is still working; stop it with peer(action=abort) first`);
+			this.host.remove(peer.id);
+			return `Deleted @${peer.name}.`;
+		}
+		return this.applyManagement(peer, action, a, false);
+	}
+
+	private applyManagement(peer: SessionRecord, action: Exclude<ManageAction, "delete">, a: ManageArgs, remote: boolean): string {
 		switch (action) {
 			case "close":
-				if (this.host.isRunning(peer.id)) throw conflict(`@${peer.name} is still working; stop it with peer(action=abort) first`);
+				if (!remote && this.host.isRunning(peer.id)) throw conflict(`@${peer.name} is still working; stop it with peer(action=abort) first`);
 				this.host.update(peer.id, { closed: true });
 				return `Closed @${peer.name} (resume it later with action resume, it keeps its name).`;
 			case "resume":
 				if (!peer.closed) return `@${peer.name} is already open.`;
+				if (remote && this.host.atCapacity?.()) refuse("limited");
 				this.host.update(peer.id, { closed: false });
 				return `Resumed @${this.host.store.get(peer.id)?.name ?? peer.name}.`;
-			case "delete": {
-				// Deleting loses the transcript for good: only what this session started itself, and only when it is not working.
-				if (peer.parentId !== selfId) throw conflict(`only sessions you created with peer(action=create) can be deleted; close @${peer.name} instead`);
-				if (this.host.isRunning(peer.id)) throw conflict(`@${peer.name} is still working; stop it with peer(action=abort) first`);
-				this.host.remove(peer.id);
-				return `Deleted @${peer.name}.`;
-			}
 			case "cancel_queued": {
 				const queue = this.host.queued(peer.id, a.mode);
 				if (!a.text) return queue.length ? `Queued for @${peer.name}:\n${queue.map((q) => `- ${q.mode}: ${oneLine(q.text, 200)}`).join("\n")}\nPass \`text\` (a piece of the message) to take one back.` : `Nothing is queued for @${peer.name}.`;
 				const hit = queue.find((q) => q.text.includes(a.text!));
+				if (!hit && remote) refuse("missing");
 				if (!hit) throw notFound(`queued message containing "${oneLine(a.text, 60)}" for @${peer.name}`);
 				return this.host.cancelQueued(peer.id, hit.mode, hit.text) ? `Took back the queued ${hit.mode} message of @${peer.name}.` : "That message was already delivered.";
 			}
 			case "rename": {
 				const to = (a.newName ?? "").replace(/^@/, "");
+				if (remote && !sameName(to, peer.name) && this.taken().has(nameKey(to))) refuse("conflict");
 				this.validateName(to, peer.name);
 				this.host.rename(peer.id, to);
 				return `Renamed @${peer.name} to @${to}.`;
@@ -648,6 +806,10 @@ export class PeerService {
 				if (a.model !== undefined) patch.model = a.model;
 				if (a.thinkingLevel !== undefined) patch.thinkingLevel = a.thinkingLevel;
 				if (!Object.keys(patch).length) throw conflict("nothing to change: pass purpose, provider/model or thinkingLevel");
+				if (remote && (patch.provider !== undefined || patch.model !== undefined)) {
+					try { this.host.checkModel?.(peer, patch); }
+					catch (error) { peerPreflight(error); }
+				}
 				this.host.update(peer.id, patch);
 				return `Updated @${peer.name}: ${Object.entries(patch).map(([k, v]) => `${k}=${oneLine(String(v), 60)}`).join(", ")}.`;
 			}
@@ -655,12 +817,14 @@ export class PeerService {
 	}
 
 	/** `peer(action=group_*)`: arrange sessions into a tagged group, the way the user does in the app. */
-	group(selfId: string, action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }): string {
+	group(selfId: string, action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }, remote = false): string {
 		const own = this.host.store.get(selfId);
 		const ids = [...new Set((a.members ?? []).map((m) => {
 			const n = m.replace(/^@/, "").toLowerCase();
-			return own && sameName(own.name, n) ? own.id : this.find(selfId, n).id;
+			return own && sameName(own.name, n) ? own.id : this.find(selfId, n, remote).id;
 		}))];
+		if (remote && action === "create" && ids.length < 2) refuse("invalid");
+		if (remote && a.group && !this.localGroup(a.group.replace(/^@/, ""))) refuse("missing");
 		const need = (): string => {
 			if (!a.group) throw conflict("pass `group` (the group name)");
 			return a.group.replace(/^@/, "");
@@ -683,14 +847,14 @@ export class PeerService {
 	/** `peer(action=read)`: the latest messages of another session, text only. */
 	read(selfId: string, from: string, count: number, detail = false, remote = false): string {
 		const peer = this.find(selfId, from.replace(/^@/, ""), remote);
-		const rows = this.host.store.lastMessages(peer.id, Math.min(40, Math.max(1, count)));
+		const single = remote && count === 1;
 		const waiting = remote ? [] : this.host.questions(peer.id);
 		const status = [
 			this.host.isRunning(peer.id) ? `@${peer.name} is still working.` : "",
 			waiting.length ? `@${peer.name} waits for an answer (peer(action=answer)): ${waiting.map((q) => oneLine(q.question, 200)).join(" / ")}` : "",
 		].filter(Boolean).join("\n");
-		if (!rows.length) return `${status ? `${status}\n` : ""}@${peer.name} has no messages yet.`;
-		const lines = rows.filter(({ message }) => !remote || message.role === "assistant" || message.role === "user").map(({ message: m }) => {
+		const line = ({ message: m }: StoredMessage): string => {
+			if (remote && m.role !== "assistant" && m.role !== "user" && !(detail && m.role === "toolResult")) return "";
 			const parts = (typeof m.content === "string" ? [{ type: "text", text: m.content }] : Array.isArray(m.content) ? m.content : []) as { type: string; text?: string; name?: string; arguments?: unknown }[];
 			const body = parts.map((c, index) => {
 				// User metadata (notes with the original call/data, hints, file paths, etc.) is not transcript text.
@@ -704,7 +868,7 @@ export class PeerService {
 					if (remote && c.text?.startsWith(INBOX_OPEN)) return "";
 					return c.text;
 				}
-				if (c.type !== "toolCall" || remote) return "";
+				if (c.type !== "toolCall" || (remote && (!detail || single))) return "";
 				return detail ? `[tool ${c.name} ${oneLine(JSON.stringify(c.arguments ?? {}), 200)}]` : `[tool ${c.name}]`;
 			}).filter(Boolean).join(" ");
 			// With details a tool result shows the tool's name, whether it failed, and its output cut to a line or two.
@@ -714,7 +878,19 @@ export class PeerService {
 			}
 			if (!body.trim()) return "";
 			return `${m.role === "user" ? "user" : m.role === "assistant" ? `@${peer.name}` : m.role}: ${body}`;
-		}).filter(Boolean);
+		};
+		if (single) {
+			for (const row of this.host.store.recentDialogue(peer.id)) {
+				const visible = line(row);
+				if (!visible) continue;
+				const result = status ? `${status}\n${visible}` : visible;
+				return result.length < 32_000 ? result : `${result.slice(0, 31_960)}\n[message truncated]`;
+			}
+			return `${status ? `${status}\n` : ""}@${peer.name} has no visible messages.`;
+		}
+		const rows = this.host.store.lastMessages(peer.id, Math.min(40, Math.max(1, count)));
+		if (!rows.length) return `${status ? `${status}\n` : ""}@${peer.name} has no messages yet.`;
+		const lines = rows.map(line).filter(Boolean);
 		return `${status ? `${status}\n` : ""}${capLines(lines) || `@${peer.name} has no visible messages in this range.`}`;
 	}
 

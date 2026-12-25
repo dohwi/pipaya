@@ -21,6 +21,10 @@ The server keeps its state in one SQLite file. The schema and its migrations liv
 
 If two branches each append a step, both get the same version number. Whoever merges second must rebase and move their step to the end. If builds with both layouts were already used, add one more step that reconciles them (see the `extension_execution` / `previews` step).
 
+## Remote session ownership
+
+`peer_origin` ties remote delete authority to the creating server identity and sender session ID, not to a name or `parent_id`. Insert it in the session creation transaction only when both identities are known. Never backfill old sessions or copy the row to forks or replacements. Closing preserves the row; deleting the session cascades to it.
+
 ## One server per database
 
 Starting a server changes the database: runs left active are finalized as interrupted, and due schedules fire. `index.ts` therefore calls `lockData()` (`server/src/data-lock.ts`) before anything opens the database. It holds a lock on `pipaya.db.lock` for the life of the process, and the system releases it however the process ends. A second server waits 12 seconds, long enough for one that is stopping, and then exits with an error.

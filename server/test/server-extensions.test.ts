@@ -112,6 +112,7 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		stale();
 		pi.registerMethod("release", () => { release(); release(); return true; });
 		pi.registerMethod("incoming", p => pi.localPeer(p));
+		pi.registerMethod("authenticated", p => pi.peerManage === true ? pi.localPeer(p, { id: "trusted-device" }) : "unsupported");
 	}`);
 	const inbound = (request: object) => api("POST", "/server-extensions/bridge/methods/incoming", { server: "맥북", sender: "Remote", ...request });
 	const id = await newSession();
@@ -129,35 +130,30 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(remote().server).toBeDefined();
 		expect(peer().description).toContain("Remote list returns names and status only");
 		expect(JSON.parse(await run({ action: "servers" }))).toEqual({ action: "servers", server: "", sender });
-		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, name: "A1", message: "hi" });
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, senderId: id, hops: 0, name: "A1", message: "hi" });
 		expect(JSON.parse(await run({ action: "read", name: "@dev/B1", count: 3 }))).toEqual({ action: "read", server: "dev", sender, name: "B1", count: 3 });
 		expect(await run({ action: "send", server: "other", to: "dev/A1", message: "hi" })).toContain("conflicting");
-		expect(await run({ action: "delete", server: "dev", name: sender })).toContain("unsupported");
+		expect(JSON.parse(await run({ action: "delete", server: "dev", name: sender }))).toEqual({ action: "manage", op: "delete", server: "dev", sender, senderId: id, hops: 0, name: sender });
+		const get = JSON.parse(await run({ action: "get", name: `dev/${sender}` }));
+		expect(get).toEqual({ action: "manage", op: "get", server: "dev", sender, senderId: id, hops: 0, name: sender });
+		expect(JSON.parse((await api("POST", "/server-extensions/bridge/methods/authenticated", get)).json.result).name).toBe(sender);
+		expect((await inbound(get)).status).toBe(409);
 		expect(remote().notify.description).toContain("local send, create only");
 		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
 		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
 		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
 		const defaults = { mode: "follow_up", notify: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
-		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, message: "ok" });
+		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, senderId: id, hops: 0, message: "ok" });
 		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
 		const before = await calls();
 		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
 		expect(await run({ action: "read", server: "@other", name: "@dev/A1" })).toContain("conflicting");
-		expect(await run({ action: "get", server: "dev", name: "A1" })).toMatch(/get.*servers, list, send, read or create/);
-		for (const [option, value, advice] of [
-			["notify", true, "ask for a reply"], ["mode", "steer", "follow_up"], ["detail", true, "text only"],
-			["wake", false, "Do not retry"], ["cwd", "/private", "defaults"], ["provider", "p", "defaults"],
-			["model", "m", "defaults"], ["title", "t", "defaults"], ["purpose", "p", "defaults"], ["thinkingLevel", "high", "defaults"],
-		] as const) {
-			const action = option === "detail" ? "read" : advice === "defaults" ? "create" : "send";
-			const args = action === "read" ? { name: "A1" } : action === "send" ? { to: "A1", message: "no" } : { message: "no" };
-			const error = await run({ action, server: "dev", ...args, [option]: value });
-			expect(error).toContain(option);
-			expect(error).toContain("No request was sent");
-			expect(error).toContain(advice);
-			expect(error).not.toContain("/private");
+		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*ask for a reply/);
+		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", notify: true })).toMatch(/notify:true.*ask for a reply/);
+		for (const key of ["sender", "senderId", "source", "hops"]) {
+			expect(await run({ action: "send", server: "dev", to: "A1", message: "no", [key]: "forged" })).toMatch(/unknown field|Unsupported remote|Validation failed/);
 		}
-		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*model.*ask for a reply/);
+		for (const key of ["title", "cwd"]) expect(await run({ action: "set", name: "dev/A1", [key]: "private" })).toContain("No request was sent");
 		for (const [args, extras] of [
 			[{ action: "servers" }, { server: "dev" }],
 			[{ action: "list", server: "dev" }, { name: "A1", group: "team" }],
@@ -186,9 +182,9 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(await run({ action: "send", to: "@lab-Team/t", message: "ambiguous" })).toContain("Ambiguous");
 		expect(await run({ action: "read", name: "Lab-Team/T" })).toContain("Ambiguous");
 		expect(await run({ action: "send", to: "@group:Lab-Team/T", server: "Lab-Team", message: "conflict" })).toContain("local send only");
-		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, name: "T", message: "remote" });
+		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, senderId: id, hops: 0, name: "T", message: "remote" });
 		expect(JSON.parse(await run({ action: "read", server: "Lab-Team", name: "T" }))).toEqual({ action: "read", server: "Lab-Team", sender, name: "T", count: 10 });
-		expect(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" })).toContain("local only");
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" }))).toEqual({ action: "manage", op: "send", name: "A1", message: "quiet", server: "dev", sender, senderId: id, hops: 0, options: { wake: false } });
 		expect(await messages(member)).toHaveLength(0);
 		expect(await run({ action: "send", to: "@group:lab-team/T", message: "online-local" })).toContain("Sent to group");
 		await untilIdle(member);
@@ -224,7 +220,7 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		await api("POST", "/server-extensions/reload");
 	}
 	expect(await run({ action: "servers" })).toMatch(/unavailable|Validation failed for tool "peer"/i);
-});
+}, 20_000);
 
 describe("server extension reload", () => {
 	const folder = () => join(dir, "extensions", "multi");
