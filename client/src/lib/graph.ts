@@ -1276,8 +1276,8 @@ export function related(g: Graph, id: string): Set<string> {
 	return out;
 }
 
-/** Room kept around the graph when it is fitted: the sides, and top and bottom (the floating bar sits in the bottom one). */
-export const FIT_PAD = { x: 32, y: 72 }; // 16px bottom inset + 42px toolbar + 14px clearance
+/** Room kept around the graph when it is fitted: the same on every side. */
+export const FIT_PAD = { x: 32, y: 32 };
 /** The fitted zoom: never above 100%, never below 50% (names stay legible; zoom in for the rest). */
 export const FIT_MIN = 0.5;
 
