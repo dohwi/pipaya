@@ -1,7 +1,7 @@
 /** Files and images a user attaches: how they are named, limited, saved in the working directory and described to the model. */
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { basename, dirname, extname } from "node:path";
+import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
 import { badRequest, HttpError } from "./errors.ts";
 import { HINT_OPEN } from "./peers.ts";
 import { safePath } from "./tools.ts";
@@ -29,7 +29,8 @@ export function safeName(raw: string): string {
 	return (base || "file").slice(-120);
 }
 
-export interface SavedFile { path: string; name: string; size: number; mimeType: string }
+/** `path` is relative to `dir`, the working directory of that time (absent in messages stored before it was noted). */
+export interface SavedFile { path: string; name: string; size: number; mimeType: string; dir?: string }
 
 /** Write the files a user attached into the session's working directory and say where they went. */
 export async function saveUploads(cwd: string, files: { name: string; data: string }[]): Promise<SavedFile[]> {
@@ -47,7 +48,7 @@ export async function saveUploads(cwd: string, files: { name: string; data: stri
 		try { abs = safePath(cwd, path); } catch (e) { throw badRequest((e as Error).message); }
 		await mkdir(dirname(abs), { recursive: true });
 		await writeFile(abs, f.bytes);
-		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path) });
+		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path), dir: cwd });
 	}
 	return out;
 }
@@ -120,8 +121,9 @@ export function inlineImagesHint(saved: SavedInlineImage[]): string {
 }
 
 /**
- * The files `filesNote` and `inlineImagesHint` name in a stored message: relative to the working directory of that time,
- * or absolute. The first block is the text somebody typed, so a look-alike in there is not read.
+ * Where the files that `filesNote` and `inlineImagesHint` name in a stored message were saved, as absolute paths. A file
+ * whose folder was not noted is left out: the chat may have moved since, and another folder can hold the same path (a
+ * copied project). The first block is the text somebody typed, so a look-alike in there is not read.
  */
 export function notedUploads(content: unknown): { path: string; size: number }[] {
 	if (!Array.isArray(content)) return [];
@@ -131,7 +133,7 @@ export function notedUploads(content: unknown): { path: string; size: number }[]
 		if (block.text.startsWith(FILES_OPEN)) {
 			try {
 				const files = JSON.parse(block.text.slice(FILES_OPEN.length, block.text.indexOf("</pipaya-files>"))) as Partial<SavedFile>[];
-				for (const f of files) if (typeof f.path === "string" && typeof f.size === "number") out.push({ path: f.path, size: f.size });
+				for (const f of files) if (typeof f.path === "string" && typeof f.size === "number" && typeof f.dir === "string" && isAbsolute(f.dir)) out.push({ path: resolve(f.dir, f.path), size: f.size });
 			} catch { /* an unreadable note names nothing */ }
 		} else if (block.text.startsWith(IMAGES_OPEN)) {
 			for (const m of block.text.matchAll(/^- (?:#image\d+: )?(.+) \([^()]+, (\d+) bytes\)(?:<\/pipaya-hint>)?$/gm)) out.push({ path: m[1]!, size: Number(m[2]) });

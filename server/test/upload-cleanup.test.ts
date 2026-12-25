@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type App, buildApp } from "../src/app.ts";
@@ -52,12 +52,15 @@ async function afterRow(uploads: UploadCleanup, n: number, act: () => void) {
 
 describe("notedUploads", () => {
 	test("reads back what the two notes name, and nothing a person typed", () => {
-		const file = { path: ".pipaya/uploads/abc123-a.pdf", name: "a.pdf", size: 7, mimeType: "application/pdf" };
+		const dir = join(tmpdir(), "w");
+		const file = { path: ".pipaya/uploads/abc123-a.pdf", name: "a.pdf", size: 7, mimeType: "application/pdf", dir };
 		const image = { path: ".pipaya/uploads/def456-image-1.png", absPath: "/w (1)/.pipaya/uploads/def456-image-1.png", size: 9, mimeType: "image/png" };
 		const typed = { type: "text", text: filesNote([{ ...file, path: ".pipaya/uploads/bad000-x" }]) };
 		expect(notedUploads([typed, { type: "text", text: filesNote([file]) }, { type: "text", text: inlineImagesHint([{ ...image, n: 1 }, image]) }])).toEqual([
-			{ path: file.path, size: 7 }, { path: image.absPath, size: 9 }, { path: image.absPath, size: 9 },
+			{ path: join(dir, file.path), size: 7 }, { path: image.absPath, size: 9 }, { path: image.absPath, size: 9 },
 		]);
+		// Without the folder it was saved in (stored by an older version), or with a relative one, nobody knows which file it was.
+		for (const unknown of [undefined, "w", 1]) expect(notedUploads([typed, { type: "text", text: filesNote([{ ...file, dir: unknown as string }]) }])).toEqual([]);
 		for (const none of ["plain", undefined, [], [typed], [typed, null, { type: "image" }, { type: "text", text: "<pipaya-files>{broken" }, { type: "text", text: `${HINT_OPEN}something else</pipaya-hint>` }]]) expect(notedUploads(none)).toEqual([]);
 	});
 });
@@ -94,6 +97,44 @@ describe("attachments of a deleted chat", () => {
 		remove("a");
 		await uploads.idle();
 		expect([existsSync(before), existsSync(after)]).toEqual([false, false]);
+	});
+
+	test("only where they were saved: the same path in a folder the chat moved to is another file", async () => {
+		const { root, ws, store, uploads, chat, say, attach, remove } = setup();
+		const copy = join(root, "copy");
+		const twinOf = (file: string) => {
+			const twin = join(copy, UPLOAD_DIR, basename(file));
+			mkdirSync(dirname(twin), { recursive: true });
+			copyFileSync(file, twin);
+			const before = new Date(Date.now() - 60_000);
+			utimesSync(twin, before, before);
+			return twin;
+		};
+		// Moved by the agent or the user: the home folder is still one of the chat's own.
+		chat("a", ws, copy);
+		const file = await attach("a");
+		const twin = twinOf(file);
+		remove("a");
+		await uploads.idle();
+		expect([existsSync(file), existsSync(twin)]).toEqual([false, true]);
+
+		// A new home: the old folder is no longer the chat's, so its file stays too.
+		chat("b");
+		const left = await attach("b");
+		const leftTwin = twinOf(left);
+		store.setHome("b", copy);
+		remove("b");
+		await uploads.idle();
+		expect([existsSync(left), existsSync(leftTwin)]).toEqual([true, true]);
+
+		// Stored by a version that did not note the folder.
+		chat("c");
+		const [saved] = await saveUploads(ws, [{ name: "old.txt", data: b64("old") }]);
+		const { dir: _dir, ...old } = saved!;
+		say("c", [{ type: "text", text: "#file1" }, { type: "text", text: filesNote([old]) }]);
+		remove("c");
+		await uploads.idle();
+		expect(existsSync(join(ws, old.path))).toBe(true);
 	});
 
 	test("stay while another chat mentions them, whoever wrote it, and go with the last one", async () => {
@@ -226,8 +267,8 @@ describe("attachments of a deleted chat", () => {
 		const files = [join(ws, "abc123-top.txt"), join(ws, UPLOAD_DIR, "deep", "abc123-deep.txt"), join(elsewhere, "abc123-other.txt"), join(ws, UPLOAD_DIR, "report.txt")];
 		for (const f of files) writeFileSync(f, "1234");
 		chat("a");
-		const claim = (path: string) => ({ path, name: "x", size: 4, mimeType: "text/plain" });
-		say("a", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim("abc123-top.txt"), claim(`${UPLOAD_DIR}/../../abc123-top.txt`), claim(`${UPLOAD_DIR}/deep/abc123-deep.txt`), claim(files[2]!), claim(`${UPLOAD_DIR}/report.txt`)]) }]);
+		const claim = (path: string, dir = ws) => ({ path, name: "x", size: 4, mimeType: "text/plain", dir });
+		say("a", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim("abc123-top.txt"), claim(`${UPLOAD_DIR}/../../abc123-top.txt`), claim(`${UPLOAD_DIR}/deep/abc123-deep.txt`), claim(files[2]!), claim(`${UPLOAD_DIR}/abc123-other.txt`, join(root, "other")), claim(`${UPLOAD_DIR}/report.txt`)]) }]);
 		remove("a");
 		await uploads.idle();
 		expect(files.map((f) => existsSync(f))).toEqual([true, true, true, true]);
@@ -238,7 +279,7 @@ describe("attachments of a deleted chat", () => {
 		mkdirSync(join(linkedWs, ".pipaya"), { recursive: true });
 		symlinkSync(elsewhere, join(linkedWs, UPLOAD_DIR), "junction");
 		chat("c", linkedWs);
-		say("c", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim(`${UPLOAD_DIR}/abc123-other.txt`)]) }]);
+		say("c", [{ type: "text", text: "hi" }, { type: "text", text: filesNote([claim(`${UPLOAD_DIR}/abc123-other.txt`, linkedWs)]) }]);
 		remove("c");
 		await uploads.idle();
 		expect(existsSync(files[2]!)).toBe(true);
