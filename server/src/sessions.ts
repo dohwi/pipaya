@@ -17,7 +17,6 @@ import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
-import { hasOtherServer, UploadCleanup } from "./upload-cleanup.ts";
 import type { EventBus } from "./events.ts";
 import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
@@ -213,7 +212,6 @@ export class SessionManager {
 	readonly peers: PeerService;
 	/** Turn-level workspace file checkpoints for safe rewind. */
 	readonly checkpoints: FileCheckpoints;
-	readonly uploads: UploadCleanup;
 	/** Session ids of every group, wired by the app once the group manager exists. */
 	private groupSource: () => GroupRef[] = () => [];
 	/** Per-session deferred MCP tools loaded via `mcp_search`, in stable load order (survives idle eviction, cleared on delete). */
@@ -274,7 +272,6 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
-		this.uploads = new UploadCleanup(store.database, () => hasOtherServer(cfg.dataDir, this.home));
 		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
@@ -1449,7 +1446,6 @@ export class SessionManager {
 		if (live.compacting) throw conflict("this session is already being compacted");
 		if (live.running && reason === "manual") throw conflict("the session is working; compact after it finishes");
 		if (this.questions?.list(id).length) throw conflict("the session is waiting for an answer; respond first");
-		if (instructions) this.uploads.mention(id, instructions);
 		this.suggester.clear(id, { notify: true });
 		const compaction = this.compaction;
 		if (!compaction) throw new HttpError(501, "compaction_not_supported", "compaction is not available on this server");
@@ -1890,7 +1886,7 @@ export class SessionManager {
 	}
 
 	delete(id: string): void {
-		const record = this.get(id);
+		this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot delete while the session is rewinding");
 		const live = this.live.get(id);
 		if (live) {
@@ -1920,7 +1916,6 @@ export class SessionManager {
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
 		}
-		this.uploads.release(record);
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
 	}
@@ -2214,7 +2209,6 @@ export class SessionManager {
 
 	async send(id: string, input: SendInput): Promise<{ accepted: "prompt" | "steer" | "follow_up"; deferred?: boolean }> {
 		const record = this.get(id);
-		this.uploads.mention(id, `${input.text}\n${input.command?.instructions ?? ""}`);
 		const key = input.clientRequestId ? `${id}\0${input.clientRequestId}` : null;
 		if (key) {
 			this.pruneRecentSends();
@@ -2424,7 +2418,6 @@ export class SessionManager {
 			: requestedMode;
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
-		for (const part of content) if (part.type === "text") this.uploads.mention(id, part.text); // extensions and templates add to the text
 		const delivery = input[peerDeliveryKey];
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
@@ -2649,7 +2642,6 @@ export class SessionManager {
 		if (replacement !== undefined) {
 			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
-			this.uploads.mention(id, replacement);
 			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
 		} else if (target !== undefined) {
@@ -2853,7 +2845,6 @@ export class SessionManager {
 	shutdown(): void {
 		clearInterval(this.sweeper);
 		this.closing = true;
-		this.uploads.close();
 		void this.standby.clear();
 		for (const id of this.preparingAcpSends.keys()) this.stopPreparingAcpSends(id);
 		for (const ctrl of this.activeBtw.values()) ctrl.abort();
@@ -2952,7 +2943,6 @@ export class SessionManager {
 		while (this.pendingRuns.size > 0 || this.describer.hasPending() || this.suggester.hasPending() || this.ahead?.pendingJobs().length) {
 			await Promise.all([...this.pendingRuns, ...this.describer.pendingJobs(), ...this.suggester.pendingJobs(), ...(this.ahead?.pendingJobs() ?? [])]);
 		}
-		await this.uploads.idle();
 		if (this.bgBashShutdown) await this.bgBashShutdown;
 		if (this.closing) await this.standby.clear();
 		await Promise.all([...this.live.values()].map((l) => l.agent.waitForIdle()));
@@ -3874,7 +3864,6 @@ export class SessionManager {
 					const { seq } = saved;
 					if (saved.eventId === undefined) saved.eventId = this.bus.messageEndId(record.id, seq) ?? null;
 					this.store.replaceMessage(record.id, seq, message);
-					this.uploads.mention(record.id, stripToolMessageImages(message).content);
 					if (saved.eventId !== null) this.bus.replaceMessageEnd(saved.eventId, { seq, message: stripToolMessageImages(message) });
 					if (revised) this.bus.publish(record.id, "tool_execution_update", { toolCallId: revised.id, toolName: revised.name, args: revised.arguments, partialResult: null });
 					if (message.role === "toolResult") {
@@ -4486,14 +4475,10 @@ export class SessionManager {
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		const toolHolds = new Map<string, () => void>();
-		this.uploads.mention(sessionId, input.task); // its transcript is kept nowhere: what it reads counts like the chat's own
 		agent.subscribe((e) => {
 			watch.touch();
 			if (e.type === "tool_execution_start") toolHolds.set(e.toolCallId, watch.hold());
-			else if (e.type === "tool_execution_end") {
-				toolHolds.get(e.toolCallId)?.();
-				if (!stopping) this.uploads.mention(sessionId, stripToolResultImages(e.result)?.content);
-			}
+			else if (e.type === "tool_execution_end") toolHolds.get(e.toolCallId)?.();
 			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");
@@ -4857,16 +4842,13 @@ export class SessionManager {
 					{ persistData: { message: { role: event.message.role } } },
 				);
 				return;
-			case "tool_execution_end": {
-				const result = stripToolResultImages(event.result);
-				this.uploads.mention(sessionId, result?.content); // stored only when every call of the reply is done
+			case "tool_execution_end":
 				pub(
 					"tool_execution_end",
 					{ ...event, result: stripOversizedToolResultImages(event.result) },
-					{ persistData: { ...event, result } },
+					{ persistData: { ...event, result: stripToolResultImages(event.result) } },
 				);
 				return;
-			}
 			case "message_end": {
 				// the agent answered: a handoff note it was given has arrived
 				if (event.message.role === "assistant" && hasAssistantOutputOrTools(event.message)) this.handoffNotes.clear(sessionId);
