@@ -212,7 +212,7 @@ describe("set up from the apps", () => {
 		await api("POST", `/acp/logins/${state.id}/answer`, { code: "bad-code" });
 		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
 		expect(state.status).toBe("error");
-		expect(state.error).toContain("did not complete");
+		expect(state.error).toContain("after the code was entered");
 		expect(state.output).toEqual([]);
 
 		const again = (await api("POST", "/acp/profiles/off1/login")).json;

@@ -1,6 +1,6 @@
 import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
@@ -630,8 +630,11 @@ export class AcpProfiles {
 			return this.get(waiting.id) ?? waiting;
 		}
 		const taken = new Set(list.map((p) => p.id));
+		// Deleting an account keeps its folder (login, conversations): a number whose folder is still there is passed over,
+		// or the new account would come up signed in as the deleted one, and expiring it would delete that folder.
+		const used = (id: string) => taken.has(id) || lstatSync(this.configDir({ id }), { throwIfNoEntry: false }) !== undefined;
 		let n = 1;
-		while (taken.has(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
+		while (used(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
 		const made: AcpProfile = { id: `${agent}-${n}`, label: defaultLabel(agent, n), agent, enabled: true, autoLabel: true, pendingSince: this.now() };
 		const previous = new Map(list.map((p) => [p.id, p]));
 		previous.set(made.id, made);

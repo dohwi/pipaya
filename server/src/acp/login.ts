@@ -48,6 +48,8 @@ interface Flow extends AcpLoginState {
 	timer: ReturnType<typeof setTimeout>;
 	deadline: number;
 	deviceAuth: boolean;
+	/** A code was pasted: a failure after it is most likely about that code. */
+	answered: boolean;
 	stream: { stdout: string; stderr: string };
 }
 
@@ -86,7 +88,7 @@ export class AcpLogins {
 		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
 		const flow: Flow = {
 			id: randomUUID(), profileId, status: "running", needsCode: agent !== "codex", output: [], proc, stream: { stdout: "", stderr: "" },
-			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth: agent === "codex",
+			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth: agent === "codex", answered: false,
 			timer: setTimeout(() => this.finish(flow, "error", LOGIN_TIMEOUT_ERROR), LOGIN_TIMEOUT_MS).unref(),
 		};
 		this.flows.set(flow.id, flow);
@@ -110,7 +112,9 @@ export class AcpLogins {
 						writeFileSync(join(configDir, LOGIN_MARK), `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
 					} catch { /* status still comes from the CLI */ }
 					this.finish(flow, "done");
-				} else this.finish(flow, "error", "the sign-in command did not complete; start it again");
+				} else this.finish(flow, "error", flow.answered
+					? "the sign-in failed after the code was entered (it may be wrong or expired); start it again and paste the new code"
+					: `the sign-in command ended before it was finished (${proc.signalCode ?? `exit code ${code}`}); start it again`);
 			} finally { this.directories.delete(binding); }
 		});
 		return this.view(flow);
@@ -135,6 +139,7 @@ export class AcpLogins {
 		if (!value || /[\r\n]/.test(value) || value.length > 4000) throw badRequest("paste the code the sign-in page shows");
 		const stdin = f.proc.stdin as import("bun").FileSink;
 		f.needsCode = false;
+		f.answered = true;
 		delete f.url;
 		try {
 			stdin.write(`${value}\n`);

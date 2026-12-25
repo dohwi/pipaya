@@ -63,6 +63,22 @@ test("provider failure can end sooner; a cancelled or rebound request cannot com
 	} finally { f.close(); }
 });
 
+test("a failed sign-in says whether it ended before or after the code", async () => {
+	const f = fixture();
+	try {
+		const ended = async (id: string) => {
+			for (let i = 0; i < 200 && f.logins.get(id).status === "running"; i++) await Bun.sleep(10);
+			return f.logins.get(id).error;
+		};
+		expect(await ended(f.start("a", "claude", "process.exit(3)").id)).toContain("exit code 3");
+		const b = f.start("b", "claude", 'process.stdin.once("data", () => { console.error("secret detail"); process.exit(1); })');
+		f.logins.answer(b.id, "bad-code");
+		const error = await ended(b.id);
+		expect(error).toContain("after the code was entered");
+		expect(error).not.toMatch(/bad-code|secret detail/);
+	} finally { f.close(); }
+});
+
 test("one physical folder cannot have concurrent login processes", async () => {
 	const f = fixture();
 	try {
