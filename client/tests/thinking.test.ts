@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { availableThinkingLevels, clampThinkingLevel, createSerialQueue, startingThinkingLevel } from "../src/lib/thinking";
+import { availableThinkingLevels, clampThinkingLevel, createSerialQueue, startingThinkingLevel, stepThinkingLevel } from "../src/lib/thinking";
 import type { ModelInfo } from "../src/lib/types";
 
 const deepseekFlash: ModelInfo = {
@@ -67,6 +67,20 @@ describe("thinking level helpers", () => {
     expect(startingThinkingLevel({ ...deepseekFlash, defaultThinkingLevel: "medium" })).toBe("high");
     expect(startingThinkingLevel(plainModel)).toBeUndefined();
     expect(startingThinkingLevel(undefined)).toBeUndefined();
+  });
+
+  test("stepThinkingLevel moves one supported level and stops at both ends", () => {
+    expect(stepThinkingLevel("low", deepseekFlash, 1)).toBe("high");
+    expect(stepThinkingLevel("high", deepseekFlash, -1)).toBe("low");
+    expect(stepThinkingLevel("max", deepseekFlash, 1)).toBeUndefined();
+    expect(stepThinkingLevel("low", deepseekFlash, -1)).toBeUndefined();
+    // a level the model does not list steps to its nearest supported neighbour on that side
+    expect(stepThinkingLevel("medium", deepseekFlash, 1)).toBe("high");
+    expect(stepThinkingLevel("medium", deepseekFlash, -1)).toBe("low");
+    expect(stepThinkingLevel("max", cappedModel, -1)).toBe("medium");
+    expect(stepThinkingLevel("max", cappedModel, 1)).toBeUndefined();
+    // no restricted list: every level
+    expect(stepThinkingLevel("minimal", { thinkingLevels: [] }, -1)).toBe("off");
   });
 
   test("availableThinkingLevels preserves canonical order", () => {

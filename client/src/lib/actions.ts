@@ -51,7 +51,7 @@ import { chord } from "./chord.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
-import { availableThinkingLevels, createSerialQueue, startingThinkingLevel } from "./thinking";
+import { availableThinkingLevels, createSerialQueue, startingThinkingLevel, stepThinkingLevel } from "./thinking";
 import { t } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
@@ -114,6 +114,18 @@ function cycleThinking() {
     const level = app.effectiveOf(id).thinkingLevel;
     const l = next(own, (x) => x === level);
     if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
+  });
+}
+
+function stepThinking(dir: 1 | -1) {
+  return enqueueModelCycle(async (id) => {
+    const model = app.effectiveModelOf(id);
+    if (!model?.reasoning)
+      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
+    const l = stepThinkingLevel(app.effectiveOf(id).thinkingLevel, model, dir);
+    if (!l)
+      return void app.toast(dir === 1 ? t("이미 가장 높은 추론 강도입니다") : t("이미 가장 낮은 추론 강도입니다"), "info", id);
+    await app.chooseChatModel({ thinkingLevel: l }, id);
   });
 }
 
@@ -524,6 +536,8 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   modelPicker: () => void app.modelPickerTick++,
   cycleModel,
   cycleThinking,
+  raiseThinking: () => stepThinking(1),
+  lowerThinking: () => stepThinking(-1),
   splitRight: () => app.splitActive("right"),
   splitDown: () => app.splitActive("bottom"),
   stop: () => {
