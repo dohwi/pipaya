@@ -4,7 +4,7 @@
 	import SearchField from "../ui/SearchField.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { chatSearchMatches } from "../../lib/chat-search";
-	import { previewOfStored, type Preview } from "../../lib/tab-overview";
+	import { previewOfStored } from "../../lib/tab-overview";
 	import Button from "../ui/Button.svelte";
 	import { onMount } from "svelte";
 	import { isPhone } from "../../lib/motion";
@@ -50,20 +50,45 @@
 	let loadSeq = 0;
 	let picked = $state<Record<string, boolean>>({});
 	let query = $state("");
-	let preview = $state<{ id: string; loading: boolean; message?: Preview | null; error?: string } | null>(null);
-	let request: AbortController | undefined;
-	$effect(() => () => request?.abort());
+	let expanded = $state<string | null>(null);
+	let previews = $state<Record<string, { text?: string; error?: string }>>({});
+	const ctrl = new AbortController();
+	const waiting = new Set<string>();
+	const pending = new Set<string>();
+	$effect(() => () => ctrl.abort());
 
-	async function peek(id: string) {
-		request?.abort();
-		if (!api || preview?.id === id) { preview = null; return; }
-		const ctrl = request = new AbortController();
-		preview = { id, loading: true };
-		try {
-			const items = await api.recentMessages(id, 6, ctrl.signal);
-			if (!ctrl.signal.aborted) preview = { id, loading: false, message: previewOfStored(items) };
-		} catch (e) {
-			if (!ctrl.signal.aborted) preview = { id, loading: false, error: errorText(e) };
+	// Closed history can be large. Only queue visible rows, sharing the read with the expanded view.
+	function drain() {
+		if (!api || ctrl.signal.aborted) return;
+		for (const id of waiting) {
+			if (pending.size >= 3) break;
+			waiting.delete(id);
+			if (pending.has(id) || previews[id]) continue;
+			pending.add(id);
+			api.recentMessages(id, 6, ctrl.signal)
+				.then((items) => { previews[id] = { text: previewOfStored(items)?.text }; })
+				.catch((e) => { if (!ctrl.signal.aborted) previews[id] = { error: errorText(e) }; })
+				.finally(() => { pending.delete(id); drain(); });
+		}
+	}
+
+	function observeRow(node: HTMLElement, id: string) {
+		const observer = new IntersectionObserver(([entry]) => {
+			if (entry?.isIntersecting) {
+				waiting.add(id);
+				drain();
+			} else waiting.delete(id);
+		});
+		observer.observe(node);
+		return { destroy() { observer.disconnect(); waiting.delete(id); } };
+	}
+
+	function peek(id: string) {
+		expanded = expanded === id ? null : id;
+		if (expanded && previews[id]?.error) {
+			delete previews[id];
+			waiting.add(id);
+			drain();
 		}
 	}
 
@@ -314,19 +339,25 @@
 						<ul in:collapseIn out:collapseOut>
 							{#each g.list as s (s.id)}
 								{@const who = handleOf(s)}
-								<li class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
-									<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} aria-label={s.title ? sessionTitle(s.title) : t("제목 없음")} />
-									<button class="name" title={who?.title} aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)}>
+								{@const preview = previews[s.id]}
+								<li use:observeRow={s.id} class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
+									<label class="pick">
+										<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} />
+										<span class="name" title={who?.title}>
 											{#if who}<Handle text={who.text} />{/if}
 											<span class="title">{s.title ? sessionTitle(s.title) : t("제목 없음")}</span>
-									</button>
-									<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
+										</span>
+										<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
+										{#if expanded !== s.id && preview?.text}
+											<span class="snippet" aria-hidden="true">{preview.text}</span>
+										{/if}
+									</label>
 									<div class="actions">
-										<IconButton size="sm" icon="chat" label={t("기록 미리 보기")} tip aria-expanded={preview?.id === s.id} onclick={() => void peek(s.id)} />
+										<IconButton size="sm" icon="chat" label={t("기록 미리 보기")} tip aria-expanded={expanded === s.id} onclick={() => peek(s.id)} />
 										<IconButton size="sm" icon="arrow-up-right" label={t("다시 열기")} tip disabled={busy} onclick={() => void open(s.id)} />
 									</div>
-									{#if preview?.id === s.id}
-										<p class="preview" aria-live="polite">{preview.loading ? t("불러오는 중…") : preview.error ?? preview.message?.text ?? t("아직 메시지가 없습니다")}</p>
+									{#if expanded === s.id}
+										<p class="preview" aria-live="polite">{!preview ? t("불러오는 중…") : preview.error ?? preview.text ?? t("아직 메시지가 없습니다")}</p>
 									{/if}
 								</li>
 							{/each}
@@ -408,8 +439,6 @@
 		margin: 0;
 		padding: 0;
 	}
-	/* a whole-pixel line box (20px): the body's line-height 1.55 made every row 37.14px and the header 44.14, so the rows
-	   drifted by 0.14px each. Row = 8 + 20 + 8 = 36 + the 1px hairline above it; header = 8 + 4 + 20 + 4 + 8 = 44. */
 	.gh,
 	li {
 		line-height: 20px;
@@ -417,7 +446,7 @@
 	li {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: center;
+		align-items: flex-start;
 		gap: 12px;
 		margin: 0 3px; /* 3 + 1 border + 8 padding = the header's 12px gutter */
 		padding: 8px;
@@ -433,13 +462,34 @@
 		border-color: var(--border-strong);
 	}
 
+	.pick {
+		flex: 1;
+		min-width: 0;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
+		align-items: center;
+		column-gap: 12px;
+		margin: -8px; /* extend the checkbox hit area through the row padding */
+		padding: 8px;
+		cursor: pointer;
+		user-select: none;
+	}
+	.snippet {
+		grid-column: 2 / -1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-xs);
+		color: var(--text-dim);
+	}
+	@media (hover: hover) {
+		li:not(.on):has(.pick:hover) { background: var(--bg-hover); }
+	}
 	/* the `@name` handle before the title, as in the sidebar row (4px apart, centred on the title's line): the handle keeps
 	   its width, the title gives way */
 	.name {
 		--handle-max: 128px;
-		flex: 1;
-		text-align: left;
-		min-height: 28px;
+		min-height: 32px;
 		min-width: 0;
 		display: flex;
 		align-items: center;
