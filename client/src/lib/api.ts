@@ -483,7 +483,7 @@ export class Api {
 		const res = await this.sendFetch(path, {
 			method,
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
-			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
+			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path.endsWith("/abort") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
 			signal: this.signalFor(this.deadline(signal, timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),

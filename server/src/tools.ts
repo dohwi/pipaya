@@ -29,6 +29,7 @@ import {
 	BG_RING_BUFFER_BYTES,
 	bashJobTool,
 	cancelProcessStreams,
+	ABORT_GRACE_MS,
 	KILL_GRACE_MS,
 	OutputRingBuffer,
 	terminateProcess,
@@ -479,7 +480,7 @@ async function runProcess(
 			giveUpTimer = setTimeout(() => {
 				giveUpTimer = undefined;
 				resolveGiveUp?.();
-			}, KILL_GRACE_MS);
+			}, aborted ? ABORT_GRACE_MS : KILL_GRACE_MS);
 			giveUpTimer.unref?.();
 		}
 	};
@@ -662,7 +663,7 @@ async function runProcessSplit(
 		});
 		const gaveUp = new Promise<null>((res) => {
 			const poll = setInterval(() => {
-				if (killedAt && Date.now() - killedAt > KILL_GRACE_MS) { clearInterval(poll); res(null); }
+				if (killedAt && Date.now() - killedAt > (aborted ? ABORT_GRACE_MS : KILL_GRACE_MS)) { clearInterval(poll); res(null); }
 			}, 100);
 			void drained.finally(() => clearInterval(poll));
 		});

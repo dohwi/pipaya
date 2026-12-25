@@ -461,6 +461,12 @@ export default (pi) => { pi.on("extension_unload", () => appendFileSync(${JSON.s
 			answer({ block: false }); await Bun.sleep(0); expect(timeout.args.last).toBe(false);
 			expect((await run("ask")).blocked).toContain("did not answer"); expect(cancelledAsk).toBe(true);
 			expect(host.errors.filter(e => e.where === "on:tool_call")).toHaveLength(4);
+			// a stopped run does not wait for the decision, and the tool stays blocked
+			const stop = new AbortController(), args = { last: false }; let reason = "";
+			const waiting = host.emit("tool_call", { toolName: "held", args, hold: new Promise(() => {}) }, "s", r => { if (r.block) { reason = r.reason; return true; } }, stop.signal);
+			stop.abort(); await waiting;
+			expect({ reason, args }).toEqual({ reason: "Operation aborted", args: { last: false } });
+			expect(host.errors.filter(e => e.where === "on:tool_call")).toHaveLength(4);
 		} finally { await host.shutdown(); rmSync(exDir, { recursive: true, force: true }); }
 	});
 

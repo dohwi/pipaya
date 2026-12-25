@@ -1023,13 +1023,13 @@ export class ExtensionHost {
 	 * Runs every handler of `event` in load order. `step` folds each non-empty result into the caller's state
 	 * (and may return true to stop). A throwing handler is logged and skipped; it never breaks the agent.
 	 */
-	async emit(event: EventName, payload: any, sessionId: string | null, step?: (result: any) => boolean | void): Promise<void> {
+	async emit(event: EventName, payload: any, sessionId: string | null, step?: (result: any) => boolean | void, signal?: AbortSignal): Promise<void> {
 		for (const ext of this.active()) {
 			for (const handler of ext.handlers.get(event) ?? []) {
 				if (ext.life.signal.aborted) break;
 				try {
 					const ctx = sessionId ? this.context(sessionId, ext.name) : (null as unknown as ExtensionContext);
-					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name) : await handler(payload, ctx);
+					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name, signal) : await handler(payload, ctx);
 					if (result !== undefined && result !== null && step && step(result) === true) return;
 				} catch (e) {
 					this.recordError(ext.name, `on:${event}`, e);
@@ -1039,7 +1039,8 @@ export class ExtensionHost {
 	}
 
 	/** A missing decision must not silently authorize a tool or leave a question card open. A throw retains its existing skip semantics. */
-	private async timedToolCall(handler: (payload: any, ctx: ExtensionContext) => unknown, payload: unknown, ctx: ExtensionContext, extension: string): Promise<unknown> {
+	private async timedToolCall(handler: (payload: any, ctx: ExtensionContext) => unknown, payload: unknown, ctx: ExtensionContext, extension: string, stop?: AbortSignal): Promise<unknown> {
+		if (stop?.aborted) return { block: true, reason: "Operation aborted" };
 		const ms = this.opts.toolCallTimeoutMs ?? 60_000;
 		const lifetime = new AbortController();
 		const bounded = ctx && { ...ctx, ask: async (id: string, req: AskRequest, signal?: AbortSignal) => {
@@ -1048,8 +1049,12 @@ export class ExtensionHost {
 			return ctx.ask(id, req, active);
 		} };
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let onStop: (() => void) | undefined;
 		try {
 			const timeout = new Promise<{ block: true; reason: string }>((resolve) => {
+				// A stopped run does not wait for the decision: the tool will not run.
+				onStop = () => resolve({ block: true, reason: "Operation aborted" });
+				stop?.addEventListener("abort", onStop, { once: true });
 				timer = setTimeout(() => {
 					const reason = `Extension ${extension}: tool_call did not answer within ${ms} ms`;
 					this.recordError(extension, "on:tool_call", new Error(reason));
@@ -1059,6 +1064,7 @@ export class ExtensionHost {
 			return await Promise.race([handler(payload, bounded), timeout]);
 		} finally {
 			clearTimeout(timer);
+			if (onStop) stop?.removeEventListener("abort", onStop);
 			lifetime.abort();
 		}
 	}

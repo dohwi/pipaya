@@ -4083,10 +4083,12 @@ class AppStore {
     if (chat) {
       chat.restoreHeld();
       chat.abortRequested = true;
+      chat.stopping = chat.running;
     }
     try {
       return (await link.api.abort(id)).aborted;
     } catch (e) {
+      if (chat) chat.stopping = false;
       this.probeIfNetwork(link, e);
       this.fail(e, undefined, this.serverId === link.id ? id : null);
     }

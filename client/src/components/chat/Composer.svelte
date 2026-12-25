@@ -1697,6 +1697,7 @@
 				isCommand={isSlashCommand}
 				{compacting}
 				{running}
+				stopping={chat?.stopping ?? false}
 				{canSend}
 				{hasInput}
 				sending={paneSending}

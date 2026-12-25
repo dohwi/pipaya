@@ -4143,7 +4143,7 @@ export class SessionManager {
 		const bridgeDone = live.acp!.bridgeCallStarted(name, params);
 		let details: unknown;
 		try {
-			const blocked = await this.extensionToolCall(id, { toolCall, args: params });
+			const blocked = await this.extensionToolCall(id, { toolCall, args: params }, signal);
 			signal.throwIfAborted();
 			if (blocked) throw badRequest(blocked.reason);
 			if (name === "peer" && (params as { action: string }).action === "list_models") {
@@ -4651,7 +4651,7 @@ export class SessionManager {
 			let blocked: { block: true; reason: string } | undefined;
 			await this.ext.emit("tool_call", { sessionId, toolCallId: toolCall.id, toolName: toolCall.name, args }, sessionId, (r) => {
 				if (r.block) { blocked = { block: true, reason: r.reason ?? `"${toolCall.name}" was blocked by an extension` }; return true; }
-			});
+			}, signal);
 			if (blocked) return blocked;
 			if (this.ext.changing || revision !== this.ext.generation) return changing;
 		}

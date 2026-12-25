@@ -279,6 +279,17 @@ describe("early abort prompt recall", () => {
 	});
 });
 
+test("the stopping mark lasts until the run ends, and never carries into the next one", () => {
+	const c = chat();
+	c.apply(event("run_started", { mode: "prompt", origin: "user" }));
+	c.stopping = true;
+	c.apply(event("run_finished", { status: "aborted", error: null, durationMs: 1, origin: "user", cause: "user", usage: {} }));
+	expect(c.stopping).toBe(false);
+	c.stopping = true;
+	c.apply(event("run_started", { mode: "prompt", origin: "user" }));
+	expect(c.stopping).toBe(false);
+});
+
 describe("applyRestoredMessages", () => {
 	test("restores text and reply badge cleanly when composer is empty", () => {
 		const res = applyRestoredMessages("", 0, null, [

@@ -177,6 +177,15 @@ describe("delegate deadline", () => {
 		expect(aborted).toBe(0);
 	});
 
+	test("a stopped parent waits less than a deadline does", async () => {
+		const parent = new AbortController();
+		const run = runDelegateWithinDeadline(() => new Promise<void>(() => {}), () => {}, parent.signal, Infinity);
+		const at = performance.now();
+		parent.abort();
+		expect(await run).toBe("cancelled");
+		expect(performance.now() - at).toBeLessThan(2000);
+	});
+
 	test("returns after the grace period if work ignores abort, without releasing its slot or leaking a late rejection", async () => {
 		const limits = new DelegateLimits({ calls: 4, running: 1 });
 		const release = limits.acquire("session");

@@ -17,6 +17,7 @@
 	let {
 		compacting,
 		running,
+		stopping = false,
 		canSend,
 		hasInput,
 		sending,
@@ -37,6 +38,8 @@
 	}: {
 		compacting: boolean;
 		running: boolean;
+		/** A stop was asked for and the run has not ended yet. */
+		stopping?: boolean;
 		canSend: boolean;
 		hasInput: boolean;
 		sending: boolean;
@@ -217,7 +220,7 @@
 						</button>
 					</div>
 					{/if}
-					<button class="send stop tap" onclick={onstop} aria-label={t("중지")} title={t("작업 중지")}><Icon name="stop" /></button>
+					<button class="send stop tap" onclick={onstop} aria-busy={stopping || undefined} aria-label={t("중지")} title={t("작업 중지")}>{#if stopping}<Spinner />{:else}<Icon name="stop" />{/if}</button>
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
