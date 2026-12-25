@@ -3,7 +3,7 @@ import { errorText } from "./api";
 import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
-import { isTauri } from "./tauri";
+import { isDesktopTauri, isTauri } from "./tauri";
 import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
 import { paneToward, panesOf, type Edge } from "./layout";
@@ -34,7 +34,9 @@ import {
   hasLongerBinding,
   isBareCombo,
   isMac,
+  inLongerShortcut,
   keyName,
+  macCloseWindowKey,
   MAX_KEYS,
   nextChord,
   OVERLAY_SELECTOR,
@@ -378,16 +380,48 @@ function scrollTo(where: "top" | "bottom") {
   if (el) el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight, behavior: "smooth" });
 }
 
-/** Detached windows share fullscreen, not the main window's session shortcuts. */
-export function onWindowFullscreen(e: KeyboardEvent) {
+/** The desktop app's window, as its own close button does. A browser tab is the browser's to close. */
+async function closeAppWindow() {
+  if (!isDesktopTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("close_window").catch(() => {});
+}
+
+/** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
+const closeKeyShared = () => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, app.prefs.bindings);
+
+/**
+ * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
+ * recorded W first, Y may also follow after the release, within the usual wait of a chord.
+ */
+let closeOnRelease = false;
+/** The same wait begun with Ctrl+W, which never closes the window: it only ends. */
+let dropOnRelease = false;
+
+/**
+ * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
+ * In the middle of a chord, or when a longer shortcut uses the key, the usual rules decide instead.
+ */
+export function onCloseWindowKey(e: KeyboardEvent): boolean {
+  const { bindings, recordingKey } = app.prefs;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyShared()) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) runAction("closeWindow");
+  return true;
+}
+
+/** Detached windows share fullscreen and closing, not the main window's session shortcuts. */
+export function onWindowShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing || e.getModifierState?.("AltGraph")) return;
   const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
-  if (combo !== app.prefs.bindings.fullscreen || !combo) return;
+  const { fullscreen, closeWindow } = app.prefs.bindings;
+  if (!combo || (combo !== fullscreen && combo !== closeWindow) || macCloseWindowKey(e, app.prefs.bindings) === "leave") return;
   const target = e.target as HTMLElement | null;
   if (isBareCombo(combo) && typingTarget(e)) return;
   if (yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })) return;
   e.preventDefault();
-  if (!e.repeat) void toggleFullscreen();
+  if (!e.repeat) void (combo === fullscreen ? toggleFullscreen() : closeAppWindow());
 }
 
 /** The desktop app switches its window; a browser uses the Fullscreen API. */
@@ -472,6 +506,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
     if (app.graphOpen) return; // the chat behind the graph is not on screen
     void app.closeActive();
   },
+  closeWindow: () => void closeAppWindow(),
   reopenSession: () => {
     void app.reopenLastClosed();
   },
@@ -599,6 +634,7 @@ export function notePress(e: PointerEvent) {
 
 /** Leave a half-typed shortcut (Ctrl+B pressed, waiting for the next key) without running anything. */
 export function cancelChord() {
+  closeOnRelease = dropOnRelease = false;
   disarmPrefixAction();
   chord.prefix = null;
 }
@@ -620,14 +656,15 @@ function disarmPrefixAction() {
   prefixTimer = undefined;
 }
 
-function armPrefixAction(id: ActionId) {
+/** null: only end the wait. */
+function armPrefixAction(id: ActionId | null) {
   disarmPrefixAction();
   prefixTimer = setTimeout(() => {
     prefixTimer = undefined;
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!app.prefs.recordingKey && !topLayer()) runAction(id, true);
+    if (id && !app.prefs.recordingKey && !topLayer()) runAction(id, true);
   }, PREFIX_WAIT_MS);
 }
 
@@ -637,6 +674,8 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
+  if (!e.repeat) closeOnRelease = dropOnRelease = false;
+  if (onCloseWindowKey(e)) return;
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
   const browserNav = browserNavKeyDirection(e);
@@ -679,7 +718,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
   }
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
-    if (id) runAction(id, true);
+    if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
     else navChain.clear();
     return;
   }
@@ -689,12 +728,16 @@ export function onShortcutCapture(e: KeyboardEvent) {
     const own = actionFor(buildCombo(step.prefix, step.prefix.keys), app.prefs.bindings);
     if (own) armPrefixAction(own);
   } else if (step.kind === "run") runAction(step.id, true);
+  // ⌘W again while the first one still waits for its next key: close now.
+  else if (buildCombo(prefix, prefix.keys) === app.prefs.bindings.closeWindow && macCloseWindowKey(e, app.prefs.bindings) === "close") runAction("closeWindow", true);
   else navChain.clear();
 }
 
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
+  const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
+  if (ctrlClose && !closeKeyShared()) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
@@ -835,8 +878,18 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
-      if (id) armPrefixAction(id);
+      chord.noClose = ctrlClose;
+      if (id === "closeWindow") {
+        closeOnRelease = !ctrlClose;
+        dropOnRelease = ctrlClose;
+      } else if (id) armPrefixAction(id);
     } else {
+      if (id === "closeWindow") {
+        if (ctrlClose || e.repeat) return;
+        if (closeKeyShared()) closeOnRelease = true;
+        else runAction("closeWindow");
+        return;
+      }
       if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
@@ -868,6 +921,13 @@ export function endExtensionHold(reason: ShortcutUpReason) {
  * terminal or field that swallows the keyup cannot leave the extension holding (a microphone that never turns off).
  */
 export function onShortcutUpCapture(e: KeyboardEvent) {
+  if ((closeOnRelease || dropOnRelease) && (MODIFIER_CODE.test(e.code) || splitCombo(app.prefs.bindings.closeWindow).keys.includes(keyName(e.code)))) {
+    const drop = dropOnRelease;
+    closeOnRelease = dropOnRelease = false;
+    if (drop) armPrefixAction(null);
+    else if (chord.prefix) armPrefixAction("closeWindow");
+    else if (!topLayer() && !app.prefs.recordingKey) runAction("closeWindow");
+  }
   // The voice shortcut's key came up: a tap keeps the recording it started, a hold stops it. Capture for the same
   // reason as below: a terminal that swallows the keyup must not leave the microphone open.
   if (voiceKeyPress.active && !MODIFIER_CODE.test(e.code)) voiceKeyPress.up();

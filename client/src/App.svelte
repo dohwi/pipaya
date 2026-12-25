@@ -62,8 +62,9 @@
 	import CloseConfirm from "./components/shell/CloseConfirm.svelte";
 	import SessionCloseConfirm from "./components/shell/SessionCloseConfirm.svelte";
 	import { guardWindowClose } from "./lib/window-close";
+	import { createTrayStatus, setTrayVisible } from "./lib/tray";
 	import { createAttention } from "./lib/attention";
-	import { summarize } from "./lib/activity";
+	import { summarize, URGENCY, type Activity } from "./lib/activity";
 	import ExtensionApproval from "./components/extensions/ExtensionApproval.svelte";
 	import ExtensionDialog from "./components/extensions/ExtensionDialog.svelte";
 	import { app, SIDEBAR_W } from "./lib/store.svelte";
@@ -158,6 +159,7 @@
 		return true;
 	}));
 	onMount(() => guardWindowClose(() => app.requestClose()));
+	$effect(() => void setTrayVisible(app.prefs.tray));
 	// Focus that would fall to <body> when what held it goes away (a menu, a rename field, the folding sidebar) goes back
 	// to where it was before, else to the open pane's input (lib/focus-rescue). Not on touch: that would pop the keyboard.
 	onMount(() =>
@@ -193,16 +195,18 @@
 		const id = setTimeout(run, 500);
 		return () => clearTimeout(id);
 	});
-	// Taskbar / dock: count of sessions waiting for the user (asking, failed, finished unread).
+	// Taskbar / dock: count of sessions waiting for the user (asking, failed, finished unread). Tray: the most urgent state.
 	const setAttention = createAttention();
+	const setTray = createTrayStatus();
 	$effect(() => {
 		// every connected server, not only the one in view
-		let waiting = 0;
+		const total: Record<Activity, number> = { asking: 0, failed: 0, done: 0, working: 0, idle: 0 };
 		for (const l of Object.values(app.links)) {
 			const n = summarize(l.data, l.data.sessions);
-			waiting += n.asking + n.failed + n.done;
+			for (const s of URGENCY) total[s] += n[s];
 		}
-		setAttention(waiting);
+		setAttention(total.asking + total.failed + total.done);
+		setTray(total);
 	});
 
 	// Back button / swipe: close the top modal, else the phone drawer (left sessions or right files), before leaving the app.

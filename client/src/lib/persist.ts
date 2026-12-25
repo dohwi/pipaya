@@ -61,6 +61,7 @@ export const K = {
   dirOrder: "pipaya.dirorder", // sidebar directory order set by dragging: { <serverId>: [cwd, ...] }
   projects: "pipaya.projects", // hand-made sidebar projects: { <serverId>: [{ id, name, dirs: [cwd, ...] }, ...] }
   hints: "pipaya.hints.seen", // one-time touch hints already shown on this device: ["mic-hold", "steer-hold", ...]
+  tray: "pipaya.tray", // tray (menu bar) icon of the Windows and macOS apps: true | false
   limitStrip: "pipaya.limits.strip", // account limit strip in the header (sidebar top on a phone): "auto" | "off"
   limitAlert: "pipaya.limits.alert", // toast when a window's remaining share drops to this percent: 0 (never) | 10 | 20 | 30
   limitHidden: "pipaya.limits.hidden", // limit strip tiles left out: [tile id, ...] 

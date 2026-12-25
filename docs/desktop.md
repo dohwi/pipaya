@@ -7,7 +7,7 @@ The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It
 | File | Role |
 |---|---|
 | `src-tauri/src/lib.rs` | App setup, windows, and `local_server`: starting and stopping the sidecar |
-| `src-tauri/src/tray.rs` | Tray icon, start at login, hide on close (Windows, macOS) |
+| `src-tauri/src/tray.rs`, `tray_core.rs` | Tray icon and its state colour, start at login, hide on close (Windows, macOS). `tray_core.rs` has no OS crates: `rustc --test` runs its tests on Linux |
 | `scripts/prepare-desktop.ts` | Runs before `tauri dev` / `tauri build`; skips mobile |
 | `scripts/build-sidecar.ts` | Compiles the server to `src-tauri/binaries/pipaya-server-<target triple>` |
 | `scripts/windowless-sidecar.ts` | Marks the Windows binary as a GUI program so no console opens |
@@ -44,9 +44,14 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 
 ## Tray (Windows, macOS)
 
-- Closing the main window hides it. The app and server keep running.
+- Closing the main window (its button, or ⌘W in the Mac app) hides it. The app and server keep running.
+- On macOS a full screen window leaves full screen first and is hidden when AppKit reports the animation over (`FullscreenHide` in `tray_core.rs`): hidden earlier, it would leave a black Space.
+- A click on the icon opens the window; a right click opens the menu.
+- The icon is the Android notification silhouette, painted natively. The page sends the most urgent `Activity` over all connected servers (`src/lib/tray.ts`): asking orange, failed red, done green, working blue. Idle follows the menu bar or taskbar (black or white). Counts are in the tooltip. Windows refuses changes while there is no taskbar, so a refused one is repeated natively.
+- **Tray icon** in Settings (device setting `tray`) removes it. The page owns the setting; a `tray-hidden` file in the app data folder tells the next start. Without the icon, closing the window still hides it on macOS, where the Dock opens it again. On Windows nothing else could, so closing follows the normal exit path. "Start in Background at Login" is in the icon's menu: show the icon to change it.
+- `backgroundThrottling` is `throttle` for the main window: by default macOS suspends a page hidden for some minutes, and the icon would stop changing. WebKit has this switch from macOS 14; on older versions the icon can lag until the window is opened.
 - **Quit ... and Stop Server** shows the window first, because the page asks for confirmation when work is running.
-- **Start in Background at Login** starts the app with `--background`: no window, server on. If the tray or the server fails, the window is shown, so a hidden app is never unreachable.
+- **Start in Background at Login** starts the app with `--background`: no window, server on. If the server fails, or there is no tray icon on Windows, the window is shown, so a hidden app is never unreachable.
 - Only one instance runs; starting the app again shows the existing window.
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).

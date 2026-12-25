@@ -11,7 +11,7 @@
 	const prefix = $derived(chord.prefix);
 	const next = $derived(prefix ? chordOptions(prefix, app.prefs.bindings) : []);
 	const label = (id: string) => t(id === "focusArrows" ? msg("창 이동") : (ACTIONS.find((a) => a.id === id)?.label ?? id));
-	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && app.prefs.bindings[a.id] === recordingCombo(prefix)) : undefined);
+	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && !(a.id === "closeWindow" && chord.noClose) && app.prefs.bindings[a.id] === recordingCombo(prefix)) : undefined);
 
 	let scroller = $state<HTMLElement>();
 	let fadeStart = $state(false);
