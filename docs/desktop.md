@@ -37,6 +37,7 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - A normal exit stops the sidecar in `RunEvent::Exit`.
 - The Windows updater skips that event. `StopOnExit`, a Tauri resource, stops the sidecar instead, before the installer replaces the file. Without it the running `.exe` stays locked and the update fails.
 - CLI adapters and bridge helpers run from the same `.exe` and can outlive the app. The installer hooks end the ones started from this install folder.
+- A server started outside the app, such as by a boot task, may not let the installer stop it. The installer then renames the running file to `pipaya-server.exe.<n>.old` and installs next to it. That server keeps running the old version until it is restarted, and a later install deletes the `.old` file. The uninstaller stops with an error instead.
 - If the app crashes or is killed, its server stops by itself. The app holds the other end of the server's stdin and sets `PIPAYA_EXIT_ON_STDIN_END=1`, so the server sees the pipe close.
 - The app **terminates** the sidecar, so the server gets no chance to shut down cleanly. Anything that must survive has to be stored already; interrupted runs are finalized at the next start.
 
