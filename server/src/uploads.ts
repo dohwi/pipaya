@@ -1,5 +1,6 @@
 /** Files and images a user attaches: how they are named, limited, saved in the working directory and described to the model. */
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, resolve } from "node:path";
 import { badRequest, HttpError } from "./errors.ts";
@@ -29,7 +30,7 @@ export function safeName(raw: string): string {
 	return (base || "file").slice(-120);
 }
 
-/** `path` is relative to `dir`, the working directory of that time (absent in messages stored before it was noted). */
+/** `path` is relative to `dir`, the real location of the working directory of that time (absent in messages stored before it was noted). */
 export interface SavedFile { path: string; name: string; size: number; mimeType: string; dir?: string }
 
 /** Write the files a user attached into the session's working directory and say where they went. */
@@ -48,7 +49,7 @@ export async function saveUploads(cwd: string, files: { name: string; data: stri
 		try { abs = safePath(cwd, path); } catch (e) { throw badRequest((e as Error).message); }
 		await mkdir(dirname(abs), { recursive: true });
 		await writeFile(abs, f.bytes);
-		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path), dir: cwd });
+		out.push({ path, name: f.name, size: f.bytes.length, mimeType: mimeOf(path), dir: realpathSync(cwd) });
 	}
 	return out;
 }
@@ -77,6 +78,7 @@ const canonicalInlineMime = (raw: unknown): string => {
 	return INLINE_IMAGE_EXT.has(norm) ? norm : "application/octet-stream";
 };
 
+/** `absPath` goes through no link of the working directory: the clean-up compares it with the folder's real location. */
 export interface SavedInlineImage { path: string; absPath: string; size: number; mimeType: string; /** 1-based position among the message's images (`#imageN`) */ n?: number }
 
 /**
@@ -104,7 +106,7 @@ export async function saveInlineImages(
 			await mkdir(dirname(absPath), { recursive: true });
 			await writeFile(absPath, bytes);
 			total += bytes.length;
-			out.push({ path: relPath, absPath, size: bytes.length, mimeType, n: i + 1 });
+			out.push({ path: relPath, absPath: resolve(realpathSync(cwd), relPath), size: bytes.length, mimeType, n: i + 1 });
 		} catch {
 			// Skip malformed, oversized, or unwritable items without breaking inline image delivery.
 		}
