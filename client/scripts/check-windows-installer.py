@@ -37,7 +37,7 @@ def drop_debug_privilege():
     advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
 
     class Privileges(ctypes.Structure):
-        _fields_ = [('count', wintypes.DWORD), ('luid', wintypes.LUID), ('attributes', wintypes.DWORD)]
+        _fields_ = [('count', wintypes.DWORD), ('luid', wintypes.DWORD * 2), ('attributes', wintypes.DWORD)]
 
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     token = wintypes.HANDLE()
