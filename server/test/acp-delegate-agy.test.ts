@@ -3,7 +3,7 @@ import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AGY_DELEGATE_AGENT, AGY_DENY_COMMAND, AGY_DENY_HOOKS, AgyConversation, AgyLostError, AgyNativeToolError, AgyReady, agyChoice, agyDelegatePlatform, byteCappedLines, reapAgyDelegateDirs, runAgyInference, versionAtLeast } from "../src/acp/delegate-agy.ts";
-import { AgyDelegateSession } from "../src/acp/delegate.ts";
+import { AgyDelegateSession, CLI_SESSION_TOKENS } from "../src/acp/delegate.ts";
 import type { AcpProfile } from "../src/acp/profiles.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy-print.ts");
@@ -369,6 +369,8 @@ describe("continuing or starting over", () => {
 		const last = t.sent()[1]!;
 		expect(last).toContain("SECOND"); expect(last).toContain("WRAP-UP"); expect(last).toContain('"tools"');
 		expect(last).not.toContain("FIRST");
+		// the protocol is sent once, not again with every step
+		expect(last).toContain("NEW JSON"); expect(last).not.toContain("Act as the model");
 		await t.s.close();
 	});
 
@@ -394,13 +396,14 @@ describe("continuing or starting over", () => {
 	});
 
 	test("a rewritten transcript, an uncommitted reply or a full window starts over", async () => {
-		for (const how of ["rewritten", "uncommitted", "window", "long"]) {
+		// (the size threshold itself is `CLI_SESSION_TOKENS`, tested on its own)
+		for (const how of ["rewritten", "uncommitted", "window", "above"]) {
 			const t = setup("dies-second");
 			await t.step();
 			if (how === "uncommitted") t.messages.push(reply); else t.commit();
 			t.messages.push(user("SECOND"));
 			if (how === "rewritten") t.messages[0] = user("CHANGED");
-			if (how === "long") (t.s as unknown as { tokens: number }).tokens = 61_000;
+			if (how === "above") (t.s as unknown as { tokens: number }).tokens = CLI_SESSION_TOKENS + 1;
 			await t.step(how === "window" ? 10 : undefined);
 			expect(t.conv.starts).toBe(2);
 			// decided up front: nothing went to the old conversation

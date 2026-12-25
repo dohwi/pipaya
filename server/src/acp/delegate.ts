@@ -100,7 +100,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			// agy ends its own silent steps (STEP_IDLE_MS); a short stall setting must not cut in before that
 			const quiet = watch?.hold();
 			try {
-				const run = await own.step(profile.id, open, ctx.messages, cliPrompt(transcript, tools, AGY_SESSION_NOTE), tools, model.contextWindow, opts?.signal, () => watch?.touch());
+				const run = await own.step(profile.id, open, ctx.messages, cliWhole(transcript, tools), tools, model.contextWindow, opts?.signal, () => watch?.touch());
 				finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
 				own.commit(ctx.messages, msg, tools);
 			} finally {
@@ -233,7 +233,13 @@ const NATIVE_TOOL_RETRY = 'Your previous attempt called a tool yourself (for exa
 /** Tools one model step may ask for at once: independent lookups go out together instead of one call per model turn. */
 const MAX_CALLS = 8;
 const DELEGATE_SYSTEM =
-	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"}, or {"calls":[{"tool":"an available pipaya tool name","arguments":{...}}, ...]} to run up to 8 tools. Each step re-reads the whole transcript, so: ask for every independent lookup you need now in one step (several greps, reads of several files) instead of one per step, and only order calls across steps when one needs the result of another; keep results small (specific grep patterns, a path or glob to search in, read only the line range you need). pipaya executes the calls and returns all results. Results you already answered after are shortened in later steps: before the next calls, state in "note" the facts you will need (paths, line numbers, names), e.g. {"note":"...","calls":[...]}. Never claim to have executed a tool yourself.';
+	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"}, or {"calls":[{"tool":"an available pipaya tool name","arguments":{...}}, ...]} to run up to 8 tools in one step. Ask for every independent lookup you need in that one step (several greps, reads of several files) instead of one per step, and order calls across steps only when one needs the result of another; keep results small (specific grep patterns, a path or glob to search in, read only the line range you need). pipaya runs the calls and returns all results. Before the next calls, state in "note" the facts you will keep needing (paths, line numbers, names), e.g. {"note":"...","calls":[...]}: earlier results may be shortened later. Never claim to have executed a tool yourself.';
+
+/** How the JSON after it is laid out: `whole` sends the transcript so far, `next` only what came after the last reply. */
+const PROMPT_LAYOUT = {
+	whole: "Below, `transcript` is the conversation so far and `tools` the tools you may call.",
+	next: "Below, `transcript` holds only what came after your last reply; everything you read before is still in this conversation, and `tools` appears only if it changed.",
+} as const;
 
 /**
  * One tool result as the CLI model sees it: at most this many characters, the rest cut with a note. A CLI model re-reads
@@ -299,16 +305,25 @@ export function compactTools(tools: ReturnType<typeof getCurrentTools>) {
 	return tools.map((t) => ({ name: t.name, description: t.description, parameters: node(t.parameters) }));
 }
 
-/** The whole prompt for one step: the protocol, then the conversation and the tools as compact JSON. */
-function cliPrompt(transcript: unknown[], tools: ReturnType<typeof getCurrentTools>, note = "") {
-	return `${DELEGATE_SYSTEM}${note}\n\nReply with the JSON object only, no code fence and no other text.\n\nINPUT JSON:\n${JSON.stringify({ transcript, tools: compactTools(tools) })}`;
+/**
+ * One step's message: how to read the JSON after it, then that JSON. A new process also gets the protocol; a kept one
+ * already has it, so its steps stay to the new entries.
+ */
+function cliPrompt(part: string, json: unknown, layout: keyof typeof PROMPT_LAYOUT = "whole") {
+	const protocol = layout === "whole" ? `${DELEGATE_SYSTEM}\n\n` : "";
+	return `${protocol}${PROMPT_LAYOUT[layout]}\n\nReply with the JSON object only, no code fence and no other text.\n\n${part} JSON:\n${JSON.stringify(json)}`;
 }
 
-const AGY_SESSION_NOTE = " This conversation may continue: a later message then carries only the new transcript entries (NEW JSON), and everything before it still applies.";
+/** The whole prompt for a first step: the conversation so far and the tools as compact JSON. */
+function cliWhole(transcript: unknown[], tools: ReturnType<typeof getCurrentTools>) {
+	return cliPrompt("INPUT", { transcript, tools: compactTools(tools) });
+}
 
 /**
  * A kept conversation holds every result in full and is read again (from the cache) on each step. Past this many tokens
- * it starts over from the shortened transcript, when that is at most half as long.
+ * it may start over from the shortened transcript instead, when that is at most half as long. Do not lower this to save
+ * tokens: measured, a run that restarts every few steps costs more (a new conversation has no cache) than one that keeps
+ * growing its own.
  */
 export const CLI_SESSION_TOKENS = 60_000;
 /** Whatever the shortened transcript saves, a kept conversation never grows past this share of the model's window. */
@@ -334,7 +349,7 @@ export class AgyDelegateSession {
 		if (!h || messages.length <= h.count + 1 || digest(messages.slice(0, h.count)) !== h.sent || digest(messages[h.count]!.content) !== h.reply) return undefined;
 		const now = JSON.stringify(compactTools(tools));
 		const { transcript } = delegateTranscript({ messages }, h.count + 1);
-		const text = `Reply with the JSON object only, no code fence and no other text.\n\nNEW JSON:\n${JSON.stringify({ transcript, ...(now !== h.tools && { tools: compactTools(tools) }) })}`;
+		const text = cliPrompt("NEW", { transcript, ...(now !== h.tools && { tools: compactTools(tools) }) }, "next");
 		const size = this.tokens + tokensOf(text);
 		if (size > window * SESSION_WINDOW_SHARE || (size > CLI_SESSION_TOKENS && tokensOf(full) * 2 <= size)) return undefined;
 		return text;
