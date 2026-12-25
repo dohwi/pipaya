@@ -20,7 +20,7 @@ An in-app sign-in can be resumed from the same server and profile after leaving 
 
 Deleting an account from the settings keeps its login folder on the server. An account added later always gets a new, empty folder, so it never starts signed in as a deleted one. If accounts were added or removed on another device in the meantime, the settings refuse to save the outdated list and show the current one.
 
-Only a sign-in made for an account counts: API keys, tokens, endpoints and cloud-provider switches in the server's environment (such as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` or `OPENAI_API_KEY`) are not passed to the CLIs. After a sign-in in the app, open chats on that account start their CLI again: idle ones on the next message, running ones after the reply.
+Only a sign-in made for an account counts: each CLI is started without the variables in the server's environment known to change its own login or endpoint (such as `ANTHROPIC_API_KEY` and `CLAUDE_CODE_USE_BEDROCK` for Claude Code, or `OPENAI_API_KEY` for Codex). Other variables are still passed on. After a sign-in in the app, open chats on that account start their CLI again: idle ones on the next message, running ones after the reply.
 
 Model switches control the picker, not access to a model already assigned to an existing session. The CLI's default entry stays visible.
 
