@@ -49,6 +49,8 @@ export const AGY_DENY_HOOKS = JSON.stringify({
 });
 /** The first agy that offers `excludeDefaultComponents` and honours a workspace hook's `deny` (both checked on it). */
 export const AGY_DELEGATE_MIN_VERSION = [1, 5, 28] as const;
+/** The first agy checked to keep one conversation over several stream-json messages; older ones get a process per step. */
+export const AGY_SESSION_MIN_VERSION = [1, 6, 4] as const;
 
 /** Whether this machine can run Antigravity subagents at all: the deny hook needs a POSIX shell. */
 export const agyDelegatePlatform = (platform = process.platform) => platform !== "win32";
@@ -153,21 +155,28 @@ export interface AgyDeps {
 	hookCheck?: (env: Record<string, string>, cwd: string) => Promise<boolean>;
 }
 
-/**
- * An agy process that is started, checked (agent, strict mode, model) and waiting for its one prompt. Starting agy takes
- * about 3.5 s, so a subagent run starts the next one while pipaya runs the tools of the current step.
- */
+/** The process or its conversation is gone without an answer (no tool step seen): the step may go to a new process. */
+export class AgyLostError extends AgyDelegateError {}
+
+/** An agy process that is started and checked (agent, strict mode, model). It answers one prompt (`run`) or several (`step`). */
 const LIVE = new Set<AgyReady>();
 /** Starts in flight, by the controller that aborts them, until they have cleaned up or handed over a ready process. */
 const STARTING = new Map<AbortController, Promise<unknown>>();
 
 export class AgyReady {
 	private used = false;
+	private busy = false;
+	/** agy reports turns and usage as totals of the conversation: what was counted before the current step. */
+	private seen = { turns: 0, input: 0, output: 0, cacheRead: 0 };
+	private conversation: string | undefined;
 	private constructor(
 		private child: ReturnType<typeof Bun.spawn>,
 		private kill: () => void,
 		private dir: string,
 		private lines: AsyncGenerator<string>,
+		private budget: { size: number },
+		/** Whether this agy keeps the conversation for another `step`. */
+		readonly reusable: boolean,
 	) {}
 
 	/** Whether a live process of this server runs in this folder. */
@@ -229,7 +238,8 @@ export class AgyReady {
 			const grouped = process.platform !== "win32";
 			const child = (deps.spawn ?? Bun.spawn)([launch.command, ...args], { windowsHide: true, cwd, env, detached: grouped, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
 			const kill = () => forceKillProcess(child, grouped);
-			const lines = byteCappedLines(child.stdout as ReadableStream<Uint8Array>, OUTPUT_CAP, kill);
+			const budget = { size: 0 };
+			const lines = byteCappedLines(child.stdout as ReadableStream<Uint8Array>, OUTPUT_CAP, kill, budget);
 			signal?.addEventListener("abort", kill, { once: true });
 			if (signal?.aborted) kill();
 			const startTimer = setTimeout(kill, START_MS);
@@ -249,7 +259,7 @@ export class AgyReady {
 				if (!init || init.agent !== AGY_DELEGATE_AGENT || init.permission_mode !== "strict" || init.model !== opts.value)
 					fail("Antigravity did not start in the restricted subagent mode; check the CLI version");
 				ready = true;
-				const r = new AgyReady(child, kill, dir, lines);
+				const r = new AgyReady(child, kill, dir, lines, budget, versionAtLeast(version, AGY_SESSION_MIN_VERSION));
 				LIVE.add(r);
 				return r;
 			} catch (e) {
@@ -268,25 +278,44 @@ export class AgyReady {
 	/** Send the one prompt and read the answer; the process and its folder are gone afterwards, whatever happens. */
 	async run(prompt: string, signal: AbortSignal | undefined, onProgress?: () => void): Promise<AgyRunResult> {
 		if (this.used) fail("Antigravity subagent process was already used");
-		this.used = true;
+		try { return await this.step(prompt, signal, onProgress, true); } finally { await this.close(); }
+	}
+
+	/**
+	 * Send the next message of this process's conversation and read its answer. The process stays for another step; any
+	 * failure or abort closes it. `last` ends its input.
+	 */
+	async step(prompt: string, signal: AbortSignal | undefined, onProgress?: () => void, last = false): Promise<AgyRunResult> {
+		if (this.busy || this.closing) fail("Antigravity subagent process is not available");
+		this.used = this.busy = true;
+		let done = false, silent = false;
 		const kill = this.kill;
+		// only a process that went away by itself may be replaced: not one stopped here (shutdown, silence)
+		const lost = (message: string) => (this.closing || silent ? new AgyDelegateError(message) : new AgyLostError(message));
 		signal?.addEventListener("abort", kill, { once: true });
 		try {
 			const body = checkInput(prompt);
 			signal?.throwIfAborted();
-			if (this.child.exitCode !== null) fail("Antigravity failed to start; check the account's login and the CLI version");
+			if (this.child.exitCode !== null) throw lost("Antigravity failed to start; check the account's login and the CLI version");
+			this.budget.size = 0; // the output cap is per step
 			const stdin = this.child.stdin as import("bun").FileSink;
-			stdin.write(body);
-			await stdin.end();
-			// agy streams while it works: a step silent this long is stuck, not thinking
-			let idle = setTimeout(kill, STEP_IDLE_MS);
-			const alive = () => { clearTimeout(idle); idle = setTimeout(kill, STEP_IDLE_MS); };
-			signal?.addEventListener("abort", () => clearTimeout(idle), { once: true });
 			try {
-			let text = "", turns = -1, ok = false;
+				stdin.write(body);
+				await (last ? stdin.end() : stdin.flush());
+			} catch { signal?.throwIfAborted(); throw lost("Antigravity stopped before it took the message"); }
+			// agy streams while it works: a step silent this long is stuck, not thinking
+			const stuck = () => { silent = true; kill(); };
+			let idle = setTimeout(stuck, STEP_IDLE_MS);
+			const alive = () => { clearTimeout(idle); idle = setTimeout(stuck, STEP_IDLE_MS); };
+			try {
+			let text = "", turns = -1, ok = false, answered = false;
 			let usage = { input: 0, output: 0, cacheRead: 0 };
 			const count = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : 0);
-			for await (const line of this.lines) {
+			// not `for await`: leaving that loop would end the stream the next step reads from
+			for (;;) {
+				const next = await this.lines.next();
+				if (next.done) break;
+				const line = next.value;
 				alive();
 				onProgress?.();
 				if (!line.trim()) continue;
@@ -324,23 +353,37 @@ export class AgyReady {
 				}
 				if (e.event === "result") {
 					const r = e.result ?? {};
+					answered = true;
 					turns = count(r.num_turns);
 					ok = r.status === "SUCCESS" && typeof r.response === "string";
 					if (ok) text = r.response as string;
 					if (Array.isArray(r.denied_actions) && r.denied_actions.length) fail("Antigravity tried to run a tool of its own; the subagent call was stopped");
-					const u = (r.usage ?? {}) as Record<string, unknown>;
-					usage = { input: count(u.input_tokens), output: count(u.output_tokens), cacheRead: count(u.cache_read_tokens) };
+					// another conversation than before no longer knows the earlier steps
+					if (typeof r.conversation_id === "string") {
+						if (ok && this.conversation !== undefined && this.conversation !== r.conversation_id) throw lost("Antigravity lost the conversation");
+						this.conversation = r.conversation_id;
+					}
+					const u = r.usage as Record<string, unknown> | undefined;
+					const total = u ? { turns, input: count(u.input_tokens), output: count(u.output_tokens), cacheRead: count(u.cache_read_tokens) } : { ...this.seen, turns };
+					const since = (k: keyof typeof total) => Math.max(0, total[k] - this.seen[k]);
+					usage = { input: since("input"), output: since("output"), cacheRead: since("cacheRead") };
+					turns = total.turns - this.seen.turns;
+					this.seen = total;
 					break;
 				}
 			}
 			signal?.throwIfAborted();
+			// an error agy reported itself (usage limit, filter) would only repeat: never resent
+			if (!answered) throw lost("Antigravity did not return an answer");
 			if (!ok) fail("Antigravity did not return an answer");
 			if (turns !== 1) fail("Antigravity took more than one step; the subagent call was stopped");
+			done = true;
 			return { text, usage };
 			} finally { clearTimeout(idle); }
 		} finally {
 			signal?.removeEventListener("abort", kill);
-			await this.close();
+			this.busy = false;
+			if (!done) await this.close();
 		}
 	}
 
@@ -363,9 +406,10 @@ export class AgyReady {
 	 * folders to go. A start still running is aborted and cleans up after itself.
 	 */
 	static async closeAll(): Promise<void> {
-		for (const ac of STARTING.keys()) ac.abort();
-		await Promise.allSettled([...STARTING.values(), ...[...LIVE].map((r) => r.close())]);
-		if (LIVE.size) await Promise.allSettled([...LIVE].map((r) => r.close()));
+		while (STARTING.size || LIVE.size) {
+			for (const ac of STARTING.keys()) ac.abort();
+			await Promise.allSettled([...STARTING.values(), ...[...LIVE].map((r) => r.close())]);
+		}
 	}
 }
 
@@ -388,69 +432,68 @@ async function loginStamp(profiles: AgyProfiles, profileId: string): Promise<str
 }
 
 /**
- * The next agy process of one subagent run, started ahead while pipaya runs the current step's tools. A process is used
- * once and only for the same account login, model and effort; anything else is closed. Every process this run started
- * and did not hand to a step is tracked until it is gone, and `close` (the run's end, abort or deadline) waits for all.
+ * The agy conversation of one subagent run: one process, kept from step to step, so each step sends only what is new and
+ * agy reads the rest from its prompt cache. The caller decides whether a step continues it (`resume`) or starts over with
+ * the whole transcript (`open`). `close` (the run's end, abort or deadline) waits until every process is gone.
  */
-export class AgyPrewarm {
-	private next: { key: string; ready: Promise<AgyReady | undefined>; ac: AbortController } | undefined;
+export class AgyConversation {
+	private current: { key: string; ready: AgyReady } | undefined;
 	private pending = new Set<Promise<unknown>>();
-	private closed = false;
+	private opening = false;
+	private stop = new AbortController();
 	private closing: Promise<void> | undefined;
-	/** Steps that got a process started ahead (for the run's details and tests). */
-	hits = 0;
+	/** Processes started for this run (for tests). */
+	starts = 0;
 
 	constructor(private profiles: AgyProfiles, private deps: AgyDeps = {}) {}
 
-	/** A ready process for this step: the one started ahead when it matches, else a new one. Starts the next one too. */
-	async take(profileId: string, opts: { value: string; effort?: string }, signal: AbortSignal | undefined): Promise<AgyReady> {
-		if (this.closed) return AgyReady.start(this.profiles, profileId, opts, signal, this.deps);
+	/** Whether the running agy takes further messages. */
+	get reusable() { return this.current?.ready.reusable ?? false; }
+
+	/** The running process, if it still fits: same account login, model and effort. */
+	async resume(profileId: string, opts: { value: string; effort?: string }): Promise<AgyReady | undefined> {
 		const key = agyKey(profileId, opts, await loginStamp(this.profiles, profileId));
-		const spare = this.next;
-		this.next = undefined;
-		let ready: AgyReady | undefined;
-		if (spare && spare.key === key) {
-			// the step's own abort or deadline also stops a spare that is still starting
-			const stop = () => spare.ac.abort();
-			signal?.addEventListener("abort", stop, { once: true });
-			if (signal?.aborted) stop();
-			try { ready = await spare.ready; } finally { signal?.removeEventListener("abort", stop); }
-			if (signal?.aborted) { await ready?.close(); signal.throwIfAborted(); }
-			if (ready) this.hits++;
-		} else if (spare) this.discard(spare);
-		ready ??= await AgyReady.start(this.profiles, profileId, opts, signal, this.deps);
-		if (!signal?.aborted) this.ahead(profileId, opts, key);
+		return this.current?.key === key && !this.stop.signal.aborted ? this.current.ready : undefined;
+	}
+
+	/** A new process for the whole transcript; the previous one is stopped first. */
+	open(profileId: string, opts: { value: string; effort?: string }, signal: AbortSignal | undefined): Promise<AgyReady> {
+		if (this.opening) return Promise.reject(new AgyDelegateError("Antigravity subagent process is already starting"));
+		this.opening = true;
+		const op = this.replace(profileId, opts, signal);
+		// `close` waits for all of it, the cleanup of a start that came too late included
+		const forget = () => { this.opening = false; this.pending.delete(settled); };
+		const settled: Promise<void> = op.then(forget, forget);
+		this.pending.add(settled);
+		return op;
+	}
+
+	private async replace(profileId: string, opts: { value: string; effort?: string }, signal: AbortSignal | undefined): Promise<AgyReady> {
+		await this.drop();
+		if (this.stop.signal.aborted) fail("Antigravity subagent run has ended");
+		const key = agyKey(profileId, opts, await loginStamp(this.profiles, profileId));
+		const stop = signal ? AbortSignal.any([signal, this.stop.signal]) : this.stop.signal;
+		const ready = await AgyReady.start(this.profiles, profileId, opts, stop, this.deps);
+		this.starts++;
+		if (stop.aborted) { await ready.close(); stop.throwIfAborted(); }
+		this.current = { key, ready };
 		return ready;
 	}
 
-	private ahead(profileId: string, opts: { value: string; effort?: string }, key: string) {
-		if (this.closed) return;
-		const ac = new AbortController();
-		// a failed start ahead is not an error: the step that needs it starts its own
-		const ready = AgyReady.start(this.profiles, profileId, opts, ac.signal, this.deps).catch(() => undefined);
-		this.track(ready);
-		this.next = { key, ready, ac };
+	/** Stop the process: the next step starts over. */
+	async drop(): Promise<void> {
+		const old = this.current;
+		this.current = undefined;
+		if (!old) return;
+		const gone = old.ready.close();
+		this.pending.add(gone);
+		try { await gone; } finally { this.pending.delete(gone); }
 	}
 
-	private track(p: Promise<unknown>) {
-		this.pending.add(p);
-		void p.finally(() => this.pending.delete(p));
-	}
-
-	/** A spare nobody will use: stop it now, or as soon as it has started, and keep it tracked until it is gone. */
-	private discard(spare: { ready: Promise<AgyReady | undefined>; ac: AbortController }) {
-		spare.ac.abort();
-		this.track(spare.ready.then((r) => r?.close()).catch(() => {}));
-	}
-
-	/** End of the run: stop the spare and wait until every process this run started ahead is gone with its folder. */
 	close(): Promise<void> {
 		this.closing ??= (async () => {
-			this.closed = true;
-			const spare = this.next;
-			this.next = undefined;
-			if (spare) this.discard(spare);
-			while (this.pending.size) await Promise.allSettled([...this.pending]);
+			this.stop.abort();
+			do { await Promise.allSettled([this.drop(), ...this.pending]); } while (this.current || this.pending.size);
 		})();
 		return this.closing;
 	}
@@ -467,12 +510,12 @@ export async function runAgyInference(profiles: AgyProfiles, profileId: string, 
  * The CLI's stdout as lines, counted in raw bytes before any decoding or line splitting: past `cap` the CLI is killed
  * and the read fails, so an endless line cannot pile up in memory.
  */
-export async function* byteCappedLines(stream: ReadableStream<Uint8Array>, cap: number, kill: () => void): AsyncGenerator<string> {
+export async function* byteCappedLines(stream: ReadableStream<Uint8Array>, cap: number, kill: () => void, budget = { size: 0 }): AsyncGenerator<string> {
 	const decoder = new TextDecoder();
-	let size = 0, rest = "";
+	let rest = "";
 	for await (const chunk of stream) {
-		size += chunk.byteLength;
-		if (size > cap) { kill(); fail("CLI delegate output exceeds 1 MiB"); }
+		budget.size += chunk.byteLength;
+		if (budget.size > cap) { kill(); fail("CLI delegate output exceeds 1 MiB"); }
 		rest += decoder.decode(chunk, { stream: true });
 		let i: number;
 		while ((i = rest.indexOf("\n")) >= 0) {

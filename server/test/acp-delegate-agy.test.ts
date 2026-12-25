@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGY_DELEGATE_AGENT, AGY_DENY_COMMAND, AGY_DENY_HOOKS, AgyNativeToolError, AgyPrewarm, AgyReady, agyChoice, agyDelegatePlatform, byteCappedLines, reapAgyDelegateDirs, runAgyInference, versionAtLeast } from "../src/acp/delegate-agy.ts";
+import { AGY_DELEGATE_AGENT, AGY_DENY_COMMAND, AGY_DENY_HOOKS, AgyConversation, AgyLostError, AgyNativeToolError, AgyReady, agyChoice, agyDelegatePlatform, byteCappedLines, reapAgyDelegateDirs, runAgyInference, versionAtLeast } from "../src/acp/delegate-agy.ts";
+import { AgyDelegateSession } from "../src/acp/delegate.ts";
 import type { AcpProfile } from "../src/acp/profiles.ts";
 
 const FAKE = join(import.meta.dir, "fixtures", "fake-agy-print.ts");
@@ -243,100 +244,92 @@ describe("Antigravity as a subagent model", () => {
 		expect(leftovers()).toEqual([]);
 	});
 
-	describe("starting the next process ahead", () => {
-		const deps = { managed: [] as string[], version: async () => "1.5.28" };
-		const procs = () => readdirSync(root).filter((n) => n.startsWith("run-")).length;
+	describe("one conversation per subagent run", () => {
+		const deps = { managed: [] as string[], version: async () => "1.6.4" };
+		const procs = () => leftovers().length;
 		const open = { value: "gemini-4-neon", effort: "low" };
+		const mode = (m: string) => writeFileSync(control, JSON.stringify({ mode: m, log }));
 
-		test("each step gets a started process; the next one is ready by the following step", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			for (let i = 0; i < 3; i++) {
-				const ready = await pre.take("agyt", open, undefined);
-				expect((await ready.run("hi", undefined)).text).toContain("answer");
-			}
-			// the first step starts its own; the second and third find one started ahead
-			expect(pre.hits).toBe(2);
-			// one spare is waiting; closing the run stops it and removes its folder
+		test("steps share one process and count only their own usage", async () => {
+			mode("answer");
+			const c = new AgyConversation(profiles(), deps);
+			const usage = { input: 10, output: 5, cacheRead: 1 };
+			expect(await (await c.open("agyt", open, undefined)).step("hi", undefined)).toMatchObject({ usage });
+			for (let i = 0; i < 2; i++) expect(await (await c.resume("agyt", open))!.step("more", undefined)).toMatchObject({ usage });
+			expect(c.starts).toBe(1);
 			expect(procs()).toBe(1);
-			await pre.close();
+			await c.close();
 			expect(procs()).toBe(0);
 		});
 
-		test("another model or effort never reuses the spare", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			await (await pre.take("agyt", { ...open, effort: "high" }, undefined)).run("hi", undefined);
-			expect(pre.hits).toBe(0);
-			const seen = JSON.parse(readFileSync(log, "utf8"));
-			expect(seen.args).toContain("high");
-			await pre.close();
-			// the mismatched spare is closed in the background: give it a moment
-			for (let i = 0; i < 50 && procs(); i++) await Bun.sleep(20);
-			expect(procs()).toBe(0);
-		});
-
-		test("closing while the spare is still starting stops it too", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			await pre.close();
-			expect(procs()).toBe(0);
-			// a closed run starts nothing more
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			expect(procs()).toBe(0);
-		});
-
-		test("a new login between steps means a new process, never the spare started with the old one", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
+		test("another model, effort or login never continues the conversation", async () => {
+			mode("answer");
 			const token = join(profileHome, ".gemini", "antigravity-cli", "antigravity-oauth-token");
-			const pre = new AgyPrewarm(profiles(), deps);
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
+			const c = new AgyConversation(profiles(), deps);
+			await (await c.open("agyt", open, undefined)).step("hi", undefined);
+			expect(await c.resume("agyt", { ...open, effort: "high" })).toBeUndefined();
+			expect(await c.resume("agyt", { ...open, value: "other" })).toBeUndefined();
+			expect(await c.resume("agyt", open)).toBeDefined();
 			rmSync(token); writeFileSync(token, "TOKEN-OTHER-ACCOUNT");
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			expect(pre.hits).toBe(0);
-			await pre.close();
-			expect(procs()).toBe(0);
+			expect(await c.resume("agyt", open)).toBeUndefined();
 			writeFileSync(token, "TOKEN-FIXTURE");
-		});
-
-		test("an abort while waiting for the spare stops it; close waits until every process is gone", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			const ac = new AbortController();
-			ac.abort();
-			await expect(pre.take("agyt", open, ac.signal)).rejects.toThrow();
-			// close twice at once: both wait for the same cleanup
-			await Promise.all([pre.close(), pre.close()]);
+			// starting over stops the old process first
+			await c.open("agyt", open, undefined);
+			expect(procs()).toBe(1);
+			await c.close();
 			expect(procs()).toBe(0);
 		});
 
-		test("an abort after the spare is ready closes it instead of leaving it behind", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			await (await pre.take("agyt", open, undefined)).run("hi", undefined);
-			// give the spare time to finish starting, then abort the step that would take it
-			for (let i = 0; i < 100 && procs() < 1; i++) await Bun.sleep(20);
-			await Bun.sleep(300);
-			const ac = new AbortController();
-			const p = pre.take("agyt", open, ac.signal);
-			ac.abort();
-			await expect(p).rejects.toThrow();
-			expect(procs()).toBe(0);
-			await pre.close();
+		test("agy older than the checked version does not keep a conversation", async () => {
+			mode("answer");
+			const c = new AgyConversation(profiles(), { ...deps, version: async () => "1.6.3" });
+			await c.open("agyt", open, undefined);
+			expect(c.reusable).toBe(false);
+			await c.close();
 		});
 
-		test("shutdown stops every agy process still alive, with its folder", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "answer", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			const held = await pre.take("agyt", open, undefined);
-			expect(procs()).toBeGreaterThan(0);
+		test("a process that dies between steps is reported as lost and cleaned up", async () => {
+			mode("dies-second");
+			const c = new AgyConversation(profiles(), deps);
+			const ready = await c.open("agyt", open, undefined);
+			await ready.step("hi", undefined);
+			await expect(ready.step("more", undefined)).rejects.toBeInstanceOf(AgyLostError);
+			expect(procs()).toBe(0);
+			await c.close();
+		});
+
+		test("closing during a start or twice at once leaves nothing, and a closed run starts nothing", async () => {
+			mode("answer");
+			const c = new AgyConversation(profiles(), deps);
+			const p = c.open("agyt", open, undefined).then(() => "opened", () => "stopped");
+			await Bun.sleep(20);
+			await Promise.all([c.close(), c.close()]);
+			await p;
+			expect(procs()).toBe(0);
+			await expect(c.open("agyt", open, undefined)).rejects.toThrow();
+			expect(procs()).toBe(0);
+		});
+
+		test("shutdown stops a kept process with its folder", async () => {
+			mode("answer");
+			const c = new AgyConversation(profiles(), deps);
+			const held = await c.open("agyt", open, undefined);
+			await held.step("hi", undefined);
 			await AgyReady.closeAll();
 			expect(procs()).toBe(0);
-			await expect(held.run("hi", undefined)).rejects.toThrow();
-			await pre.close();
+			await expect(held.step("more", undefined)).rejects.toThrow();
+			await c.close();
+		});
+
+		test("an abort during a step kills the process and leaves no folder", async () => {
+			mode("hang");
+			const c = new AgyConversation(profiles(), deps);
+			const ac = new AbortController();
+			const p = (await c.open("agyt", open, ac.signal)).step("hi", ac.signal);
+			setTimeout(() => ac.abort(), 100);
+			await expect(p).rejects.toThrow();
+			expect(procs()).toBe(0);
+			await c.close();
 		});
 
 		test("several tools started at once may be retried only when every one was refused", async () => {
@@ -348,18 +341,116 @@ describe("Antigravity as a subagent model", () => {
 			writeFileSync(control, JSON.stringify({ mode: "unrelated-after-tool", log }));
 			await expect(run("unrelated-after-tool")).rejects.not.toBeInstanceOf(AgyNativeToolError);
 		});
+	});
+});
 
-		test("an abort during a step kills that process and leaves no folder behind", async () => {
-			writeFileSync(control, JSON.stringify({ mode: "hang", log }));
-			const pre = new AgyPrewarm(profiles(), deps);
-			const ac = new AbortController();
-			const ready = await pre.take("agyt", open, ac.signal);
-			const p = ready.run("hi", ac.signal);
-			setTimeout(() => ac.abort(), 100);
-			await expect(p).rejects.toThrow();
-			// the step's own process is gone at once; the spare goes with the run
-			await pre.close();
-			expect(procs()).toBe(0);
+describe("continuing or starting over", () => {
+	const open = { value: "gemini-4-neon", effort: "low" };
+	const user = (content: string) => ({ role: "user", content, timestamp: 1 });
+	const reply = { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 1 };
+	const setup = (mode: string) => {
+		writeFileSync(control, JSON.stringify({ mode, log }));
+		rmSync(`${log}.messages`, { force: true });
+		const conv = new AgyConversation(profiles(), { managed: [], version: async () => "1.6.4" });
+		const s = new AgyDelegateSession(profiles(), conv);
+		const messages: unknown[] = [user("FIRST")];
+		const step = (window = 200_000, signal?: AbortSignal) => s.step("agyt", open, messages as never, "FULL", [], window, signal, () => {});
+		const commit = () => { s.commit(messages as never, reply as never, []); messages.push(reply); };
+		const sent = () => readFileSync(`${log}.messages`, "utf8").trim().split("\n").map((l) => JSON.parse(l).message as string);
+		return { conv, s, messages, step, commit, sent };
+	};
+
+	test("only entries after the reply are sent, a late system message and changed tools included", async () => {
+		const t = setup("answer");
+		await t.step(); t.commit();
+		t.messages.push(user("SECOND"), { role: "system", content: "WRAP-UP", timestamp: 2 });
+		await t.s.step("agyt", open, t.messages as never, "FULL", [{ name: "read", description: "d", parameters: {} }] as never, 200_000, undefined, () => {});
+		expect(t.conv.starts).toBe(1);
+		const last = t.sent()[1]!;
+		expect(last).toContain("SECOND"); expect(last).toContain("WRAP-UP"); expect(last).toContain('"tools"');
+		expect(last).not.toContain("FIRST");
+		await t.s.close();
+	});
+
+	for (const [name, mode] of [["a lost process", "dies-second"], ["a reset conversation", "reset-second"], ["a refused native tool", "native-second"]] as const)
+		test(`${name} is replaced once, with everything sent again`, async () => {
+			const t = setup(mode);
+			await t.step(); t.commit(); t.messages.push(user("SECOND"));
+			await t.step();
+			expect(t.conv.starts).toBe(2);
+			expect(t.sent().length).toBe(3);
+			expect(t.sent()[2]).toContain("FULL");
+			await t.s.close();
+			expect(leftovers()).toEqual([]);
 		});
+
+	for (const mode of ["error-second", "error-reset-second"]) test(`an error agy reports itself is not sent again (${mode})`, async () => {
+		const t = setup(mode);
+		await t.step(); t.commit(); t.messages.push(user("SECOND"));
+		await expect(t.step()).rejects.toThrow("did not return an answer");
+		expect(t.conv.starts).toBe(1);
+		expect(t.sent().length).toBe(2);
+		await t.s.close();
+	});
+
+	test("a rewritten transcript, an uncommitted reply or a full window starts over", async () => {
+		for (const how of ["rewritten", "uncommitted", "window", "long"]) {
+			const t = setup("dies-second");
+			await t.step();
+			if (how === "uncommitted") t.messages.push(reply); else t.commit();
+			t.messages.push(user("SECOND"));
+			if (how === "rewritten") t.messages[0] = user("CHANGED");
+			if (how === "long") (t.s as unknown as { tokens: number }).tokens = 61_000;
+			await t.step(how === "window" ? 10 : undefined);
+			expect(t.conv.starts).toBe(2);
+			// decided up front: nothing went to the old conversation
+			expect(t.sent()).toEqual(["FULL", "FULL"]);
+			await t.s.close();
+		}
+	});
+
+	test("a reply without usage keeps the size estimate", async () => {
+		const t = setup("no-usage");
+		const size = t.s as unknown as { tokens: number };
+		size.tokens = 61_000;
+		await t.step();
+		expect(size.tokens).toBeGreaterThanOrEqual(61_000);
+		await t.s.close();
+	});
+
+	test("shutdown during a continued step starts no replacement", async () => {
+		const t = setup("hang-second");
+		await t.step(); t.commit(); t.messages.push(user("SECOND"));
+		const p = t.step().then(() => "ok", () => "failed");
+		while (t.sent().length < 2) await Bun.sleep(10);
+		await AgyReady.closeAll();
+		expect(await p).toBe("failed");
+		expect(t.conv.starts).toBe(1);
+		expect(leftovers()).toEqual([]);
+		await t.s.close();
+	});
+
+	test("overlapping starts are refused, and closing at any point of a start leaves nothing", async () => {
+		const t = setup("answer");
+		const first = t.conv.open("agyt", open, undefined);
+		await expect(t.conv.open("agyt", open, undefined)).rejects.toThrow("already starting");
+		await first; await t.s.close();
+		// close in the microtasks right after a start succeeds
+		for (let ticks = 0; ticks < 8; ticks++) {
+			const c = new AgyConversation(profiles(), { managed: [], version: async () => "1.6.4" });
+			const start = AgyReady.start;
+			let closed: Promise<void> | undefined;
+			AgyReady.start = (async (...a: Parameters<typeof start>) => {
+				const r = await start.apply(AgyReady, a);
+				let q = Promise.resolve();
+				for (let i = 0; i < ticks; i++) q = q.then(() => {});
+				void q.then(() => { closed = c.close(); });
+				return r;
+			}) as typeof start;
+			try { await c.open("agyt", open, undefined).catch(() => {}); } finally { AgyReady.start = start; }
+			await Bun.sleep(0);
+			await closed;
+			expect(leftovers()).toEqual([]);
+		}
 	});
 });
