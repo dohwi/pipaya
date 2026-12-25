@@ -11,6 +11,7 @@ type Held = Extract<Deferred, { kind: "message" }>;
 export class PeerBatches {
 	private steers = new WeakMap<AgentMessage, () => void>();
 	private parts = new WeakMap<AgentMessage, Entry[]>();
+	readonly remote = new WeakSet<AgentMessage>();
 	readonly hops = new WeakMap<AgentMessage, number>();
 	constructor(private publish: (id: string, event: "message_queued" | "message_dequeued", item: Waiting) => void) {}
 
@@ -60,10 +61,10 @@ export class PeerBatches {
 	merge(id: string, live: Live, message: AgentMessage, text: string, onStart?: () => void): boolean {
 		if (message.role !== "user" || !Array.isArray(message.content)) return false;
 		const entry = { text, content: message.content.slice(1), hops: this.hops.get(message), onStart };
-		// Keep remote batches separate: only local prompts can attach inbox mail and update hop depth.
+		// Keep remote batches separate: only local prompts can attach inbox mail.
 		// Append to the last slot only, so a removed command cannot reorder later arrivals.
 		const slot = this.slots(live, true).at(-1);
-		if (!slot || !!slot.held !== !!live.deferred?.length || this.hops.has(slot.message) !== this.hops.has(message)) {
+		if (!slot || !!slot.held !== !!live.deferred?.length || this.remote.has(slot.message) !== this.remote.has(message)) {
 			this.parts.set(message, [entry]);
 			return false;
 		}

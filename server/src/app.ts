@@ -392,7 +392,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const llm = new Llm(registry, modelRoles);
 	extensions.attach({
 		toolsChanged: () => sessions.notifyExtensionToolsChanged(),
-		localPeer: (request) => sessions.peers.localPeer(request),
+		localPeer: (request, source) => sessions.peers.localPeer(request, source),
 		cwd: (id) => { const r = store.get(id); return r ? workDirOf(r) : undefined; },
 		defaultCwd: () => configuration.defaultWorkdir(),
 		groups: {

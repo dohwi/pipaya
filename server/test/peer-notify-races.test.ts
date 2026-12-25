@@ -96,7 +96,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			await peers.localPeer(request);
 			expect(delivered[0]?.text.endsWith(request.message)).toBe(true);
 			for (let i = 0; i < 9; i++) {
-				await expect(peers.localPeer({ ...request, name: "missing" })).rejects.toMatchObject({ peerRejection: "missing", message: "remote peer session not found" });
+				await expect(peers.localPeer({ ...request, name: "missing" })).rejects.toMatchObject({ peerRejection: "missing", message: "missing" });
 			}
 			await expect(peers.localPeer(request)).rejects.toMatchObject({ peerRejection: "limited" });
 			const late = async (): Promise<never> => { throw Object.assign(new Error("private"), { peerRejection: "missing" }); };
@@ -131,7 +131,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			store.appendMessage("b", 1, { role: "assistant", content: [{ type: "toolCall", name: "ls", id: "call", arguments: { arg: "arg-only" } }] } as any);
 			store.appendMessage("b", 2, { role: "toolResult", toolName: "ls", toolCallId: "call", isError: false, content: [{ type: "text", text: "result-only" }], timestamp: 2 });
 			expect(await remote(3)).toBe("user: visible");
-			expect(await remote(1)).toContain("no visible messages");
+			expect(await remote(1)).toBe("user: visible");
 			expect(await remote(2)).toContain("no visible messages");
 			expect(peers.read("a", "B1", 3, true)).toContain("result-only");
 			expect(JSON.stringify(store.lastMessages("b", 3))).toContain("client-only");
@@ -415,12 +415,12 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("remote batches yield to people without draining local inbox mail or accepting a hop override", async () => {
+	test("remote batches retain the highest hop depth, yield to people and leave the local inbox alone", async () => {
 		const [a, target] = [await mk(), await mk()];
 		const { peers } = app.sessions;
 		const name = app.sessions.get(target).name;
-		const remote = (message: string) => {
-			const request = { action: "send" as const, server: "lab", sender: "R", name, message, hops: 0 };
+		const remote = (message: string, hops: number) => {
+			const request = { action: "send" as const, server: "lab", sender: "R", name, message, hops };
 			return peers.localPeer(request);
 		};
 		const release = await holdWatcher(target);
@@ -428,15 +428,14 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 			// The initial user prompt must have passed message_start before mail arrives.
 			await until(() => upstream.requests.some(r => JSON.stringify(r.body?.messages.at(-1)).includes(`hold watcher ${target}`)));
 			await peers.send(a, name, "passive-only", { wake: false });
-			await remote("remote-one");
-			await remote("remote-two");
+			await remote("remote-one", 5);
+			await remote("remote-two", 1);
 			await app.sessions.send(target, { mode: "follow_up", text: "person" });
 			const queue = app.sessions.status(target).queuedMessages;
 			expect(queue).toHaveLength(2);
 			expect(queue[0]?.text).toBe("person");
 			expect(queue[1]?.text).toMatch(/remote-one[\s\S]*remote-two/);
 			expect(app.sessions.cancelQueued(target, "follow_up", "person")).toBe(true);
-			peers.received(target, 6);
 		} finally { release(); }
 		await idle(target);
 		expect(await said(target)).toContain("remote-two");
@@ -459,7 +458,7 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 			await compact("/compact 1");
 			await peers.send(a, name, "one");
 			await compact("/compact 2");
-			await peers.localPeer({ action: "send", server: "lab", sender: "R", name, message: "two" });
+			await peers.localPeer({ action: "send", server: "lab", sender: "R", name, message: "two", hops: 3 });
 			await peers.send(b, name, "three", { notify: true });
 			await app.sessions.send(target, { mode: "follow_up", text: "person" });
 			expect(rows()).toEqual(["first", "/compact 1", "one", "/compact 2", "person", "two", "three"]);

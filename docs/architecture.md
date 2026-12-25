@@ -73,6 +73,12 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
 
+### Remote peers
+
+`tools.ts` routes qualified handles to the registered network provider only. `peers.ts` stamps the real sender and hop depth. The provider authenticates the source, checks permissions at the destination and passes the source ID separately to `localPeer`. The destination revalidates options, limits writes by source and globally, and dispatches locally without forwarding. Only explicit pre-dispatch refusals are safe to report as undelivered.
+
+`peer-batches.ts` keeps remote and local follow-ups apart. Both carry hop depth through consumption, but a remote prompt must never drain local inbox mail. Remote answers require the built-in `ask_user` marker and a matching pending tool call; extension questions and approvals are not eligible.
+
 ### `sessions.ts`
 
 It is large because it coordinates everything around a run. The main entry points:
