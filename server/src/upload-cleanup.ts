@@ -80,16 +80,18 @@ async function trackedIn(dir: string): Promise<Set<string> | null> {
 
 /**
  * Whether the file still holds the bytes that were attached. Its size and time do not tell: it can be edited before its
- * message gets a time, and an older file moved to its place keeps the time it had.
+ * message gets a time, and an older file moved to its place keeps the time it had. `stopped` ends the reading early.
  */
-async function isAsSaved(file: Attachment): Promise<boolean> {
+async function isAsSaved(file: Attachment, stopped: () => boolean): Promise<boolean> {
 	try {
+		if (!lstatSync(file.path).isFile()) return false; // Windows has no flag that keeps `open` from following a link
 		const fh = await open(file.path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
 		try {
 			file.seen = await fh.stat();
 			if (!file.seen.isFile() || file.seen.size !== file.size) return false;
 			const [sum, chunk] = [contentSum(), Buffer.allocUnsafe(256 * 1024)];
 			for (let pos = 0; pos <= file.size; ) { // a file that grows meanwhile ends it too
+				if (stopped()) return false;
 				const { bytesRead } = await fh.read(chunk, 0, chunk.length, pos);
 				if (!bytesRead) break;
 				sum.add(chunk.subarray(0, bytesRead));
@@ -175,7 +177,7 @@ export class UploadCleanup {
 		for (const [dir, list] of Map.groupBy(files, (f) => dirname(f.path))) {
 			if (this.closed) return;
 			const tracked = isRealFolder(dir) ? await trackedIn(dir) : null;
-			if (tracked) for (const f of list) if (!tracked.has(idOf(f.path)!) && await isAsSaved(f)) left.set(idOf(f.path)!, [...(left.get(idOf(f.path)!) ?? []), f]);
+			if (tracked) for (const f of list) if (!this.closed && !tracked.has(idOf(f.path)!) && await isAsSaved(f, () => this.closed)) left.set(idOf(f.path)!, [...(left.get(idOf(f.path)!) ?? []), f]);
 		}
 		const keepMentioned = (text: string) => { for (const id of text.match(ID) ?? []) left.delete(id); };
 		// In the order rows are added, so a message that arrives while this runs is read too. When the row read last is gone,

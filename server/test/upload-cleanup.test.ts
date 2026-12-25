@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import * as FILE_PROMISES from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type App, buildApp } from "../src/app.ts";
@@ -335,6 +336,38 @@ describe("attachments of a deleted chat", () => {
 		remove("b");
 		await afterRow(uploads, 1, () => olderFileAt(late));
 		expect(existsSync(late)).toBe(true);
+	});
+
+	test("stay when something else than a file lies there: a link is not followed, a pipe does not hang", async () => {
+		const { root, uploads, chat, attach, remove } = setup();
+		chat("a");
+		const linked = await attach("a", "linked.txt");
+		const target = join(root, "target.txt");
+		renameSync(linked, target); // the same bytes, so only the link tells
+		symlinkSync(target, linked);
+		const paths = [linked, target];
+		if (process.platform !== "win32") {
+			const pipe = await attach("a", "pipe.txt");
+			unlinkSync(pipe);
+			expect(Bun.spawnSync(["mkfifo", pipe]).exitCode).toBe(0);
+			paths.push(pipe);
+		}
+		remove("a");
+		await uploads.idle();
+		expect(paths.map((p) => lstatSync(p).isFile())).toEqual([false, true, false].slice(0, paths.length));
+	});
+
+	test("stay when the server stops while their content is compared", async () => {
+		const { uploads, chat, attach, remove } = setup();
+		chat("a");
+		const files = [await attach("a", "one.txt"), await attach("a", "two.txt")];
+		remove("a");
+		const real = FILE_PROMISES.open;
+		let opened = 0;
+		const open = spyOn(FILE_PROMISES, "open").mockImplementation(((...args: Parameters<typeof real>) => { opened++; uploads.close(); return real(...args); }) as typeof real);
+		try { await uploads.idle(); } finally { open.mockRestore(); }
+		expect(files.map((f) => existsSync(f))).toEqual([true, true]);
+		expect(opened).toBeLessThanOrEqual(1);
 	});
 
 	test("stay when their folder becomes a link to another place while the transcripts are being read", async () => {
