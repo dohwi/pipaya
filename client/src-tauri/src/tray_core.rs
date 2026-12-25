@@ -62,7 +62,7 @@ pub struct FullscreenHide {
 pub enum Step {
     Hide,
     Leave,
-    /// An animation is running: `settled` follows, or `timed_out` with this turn.
+    /// An animation is running: `settled` and `due` follow, or `timed_out` with this turn.
     Wait(u64),
     Nothing,
 }
@@ -70,11 +70,12 @@ pub enum Step {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl FullscreenHide {
     pub fn close(&mut self, fullscreen: bool) -> Step {
-        if !self.moving && !fullscreen {
-            return Step::Hide;
+        self.wanted = self.moving || fullscreen;
+        match (self.moving, fullscreen) {
+            (true, _) => Step::Wait(self.turn),
+            (false, true) => Step::Leave,
+            (false, false) => Step::Hide,
         }
-        self.wanted = true;
-        if self.moving { Step::Wait(self.turn) } else { Step::Leave }
     }
 
     /// The window is being shown: the hide is off, but an animation goes on.
@@ -89,18 +90,19 @@ impl FullscreenHide {
         self.turn
     }
 
-    /// It is over, and the window is now full screen or not.
-    pub fn settled(&mut self, fullscreen: bool) -> Step {
+    /// It is over. Returns the turn for `due`, to be asked once the window has finished its own work.
+    pub fn settled(&mut self) -> u64 {
         self.moving = false;
         self.turn += 1;
-        match (self.wanted, fullscreen) {
-            (false, _) => Step::Nothing,
-            (true, true) => Step::Leave,
-            (true, false) => {
-                self.wanted = false;
-                Step::Hide
-            }
+        self.turn
+    }
+
+    /// What is still wanted after `settled`: the window may have been shown or moved since.
+    pub fn due(&mut self, turn: u64, fullscreen: bool) -> Step {
+        if self.moving || self.turn != turn || !self.wanted {
+            return Step::Nothing;
         }
+        self.close(fullscreen)
     }
 
     /// macOS does not report an animation that failed. Hide if that is safe, else leave the window as it is.
@@ -109,7 +111,8 @@ impl FullscreenHide {
             return Step::Nothing;
         }
         self.wanted &= !fullscreen;
-        self.settled(fullscreen)
+        let turn = self.settled();
+        self.due(turn, fullscreen)
     }
 }
 
@@ -163,6 +166,12 @@ mod tests {
         assert!(!hides_on_close(true, true, true));
     }
 
+    /// The end of an animation, with nothing happening before the window is asked.
+    fn end(w: &mut FullscreenHide, fullscreen: bool) -> Step {
+        let turn = w.settled();
+        w.due(turn, fullscreen)
+    }
+
     #[test]
     fn a_full_screen_window_is_hidden_only_after_the_animation() {
         let mut w = FullscreenHide::default();
@@ -170,18 +179,18 @@ mod tests {
         assert_eq!(w.close(true), Step::Leave);
         let turn = w.moving();
         assert_eq!(w.close(false), Step::Wait(turn)); // a second close while it leaves
-        assert_eq!(w.settled(false), Step::Hide);
+        assert_eq!(end(&mut w, false), Step::Hide);
         assert_eq!(w.close(false), Step::Hide);
         // The user left full screen another way and closes during that animation.
         let turn = w.moving();
         assert_eq!(w.close(false), Step::Wait(turn));
-        assert_eq!(w.settled(false), Step::Hide);
+        assert_eq!(end(&mut w, false), Step::Hide);
         // Closed while still entering: leaves again first.
         w.moving();
         w.close(true);
-        assert_eq!(w.settled(true), Step::Leave);
+        assert_eq!(end(&mut w, true), Step::Leave);
         w.moving();
-        assert_eq!(w.settled(false), Step::Hide);
+        assert_eq!(end(&mut w, false), Step::Hide);
     }
 
     #[test]
@@ -190,19 +199,31 @@ mod tests {
         w.close(true);
         w.moving();
         w.show();
-        assert_eq!(w.settled(false), Step::Nothing);
+        assert_eq!(end(&mut w, false), Step::Nothing);
+        // Also after the animation, before the hide has run.
         w.close(true);
+        w.moving();
+        let turn = w.settled();
+        w.show();
+        assert_eq!(w.due(turn, false), Step::Nothing);
+        // Back into full screen in that gap: the old turn no longer counts.
+        w.close(true);
+        w.moving();
+        let turn = w.settled();
+        w.moving();
+        assert_eq!(w.due(turn, false), Step::Nothing);
+        assert_eq!(end(&mut w, true), Step::Leave);
         let turn = w.moving();
         w.show();
         assert_eq!(w.close(false), Step::Wait(turn));
-        assert_eq!(w.settled(false), Step::Hide);
+        assert_eq!(end(&mut w, false), Step::Hide);
     }
 
     #[test]
     fn an_animation_that_never_reports_its_end_does_not_block_closing() {
         let mut w = FullscreenHide::default();
         let old = w.moving();
-        w.settled(true);
+        w.settled();
         let turn = w.moving();
         w.close(false);
         assert_eq!(w.timed_out(old, false), Step::Nothing);

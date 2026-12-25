@@ -42,7 +42,8 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
     };
     #[cfg(target_os = "macos")]
     {
-        let fullscreen = window.is_fullscreen().unwrap_or(false);
+        // Either one: a change just asked for shows up in the first at once, in the second when it has happened.
+        let fullscreen = window.is_fullscreen().unwrap_or(false) || is_really_fullscreen(&window);
         let step = hiding(app, |h| h.close(fullscreen));
         run_step(app, &window, step)
     }
@@ -55,13 +56,24 @@ fn hiding<T>(app: &AppHandle, f: impl FnOnce(&mut FullscreenHide) -> T) -> T {
     f(&mut app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// What AppKit says. `is_fullscreen` is only what was last asked for, also when macOS refused. Main thread only.
+#[cfg(target_os = "macos")]
+fn is_really_fullscreen(window: &tauri::WebviewWindow) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+    window.ns_window().is_ok_and(|w| {
+        // SAFETY: the live NSWindow of this window, read on the main thread.
+        let w = unsafe { &*w.cast::<NSWindow>() };
+        w.styleMask().contains(NSWindowStyleMask::FullScreen)
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn run_step(app: &AppHandle, window: &tauri::WebviewWindow, step: Step) -> bool {
     match step {
         Step::Hide => window.hide().is_ok(),
         Step::Nothing | Step::Wait(_) => true,
         Step::Leave => {
-            // From here on the window no longer reports full screen, and macOS may announce the animation later.
+            // macOS announces the animation a little later.
             let turn = hiding(app, |h| h.moving());
             if window.set_fullscreen(false).is_err() {
                 hiding(app, |h| *h = FullscreenHide::default());
@@ -82,7 +94,7 @@ fn give_up_later(app: &AppHandle, turn: u64) {
         let main = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(window) = main.get_webview_window("main") {
-                let fullscreen = window.is_fullscreen().unwrap_or(false);
+                let fullscreen = is_really_fullscreen(&window);
                 let step = hiding(&main, |h| h.timed_out(turn, fullscreen));
                 run_step(&main, &window, step);
             }
@@ -105,35 +117,32 @@ fn watch_fullscreen(app: &AppHandle) {
     let ns_window = unsafe { &*ns_window.cast::<objc2::runtime::AnyObject>() };
     let events = unsafe {
         [
-            (NSWindowWillEnterFullScreenNotification, None),
-            (NSWindowWillExitFullScreenNotification, None),
-            (NSWindowDidEnterFullScreenNotification, Some(true)),
-            (NSWindowDidExitFullScreenNotification, Some(false)),
+            (NSWindowWillEnterFullScreenNotification, false),
+            (NSWindowWillExitFullScreenNotification, false),
+            (NSWindowDidEnterFullScreenNotification, true),
+            (NSWindowDidExitFullScreenNotification, true),
         ]
     };
     for (name, ended) in events {
         let app = app.clone();
-        let block = block2::RcBlock::new(move |_| match ended {
-            None => {
+        let block = block2::RcBlock::new(move |_| {
+            if !ended {
                 let turn = hiding(&app, |h| h.moving());
-                give_up_later(&app, turn);
+                return give_up_later(&app, turn);
             }
-            Some(fullscreen) => {
-                let step = hiding(&app, |h| h.settled(fullscreen));
-                if step == Step::Nothing {
-                    return;
-                }
-                // Not from inside the notification: the window's own delegate has to finish first.
-                let app = app.clone();
-                std::thread::spawn(move || {
-                    let main = app.clone();
-                    let _ = app.run_on_main_thread(move || {
-                        if let Some(window) = main.get_webview_window("main") {
-                            run_step(&main, &window, step);
-                        }
-                    });
+            let turn = hiding(&app, |h| h.settled());
+            // Not from inside the notification: the window's own delegate has to finish first.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    if let Some(window) = main.get_webview_window("main") {
+                        let fullscreen = is_really_fullscreen(&window);
+                        let step = hiding(&main, |h| h.due(turn, fullscreen));
+                        run_step(&main, &window, step);
+                    }
                 });
-            }
+            });
         });
         // SAFETY: the block takes the notification it is given, and AppKit posts these on the main thread.
         let observer = unsafe {
