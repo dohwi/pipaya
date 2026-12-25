@@ -329,7 +329,7 @@ export const en: Record<string, string> = {
 	"대기열 관리": "Manage queue",
 	"답변 {n}개 보내기": "Send {n} answers",
 	"바로 보내기: {text}": "Send now: {text}",
-	"Enter 상세 보기 · Delete로 빼기": "Enter to view · Delete to take back",
+	"Enter로 빼기 · Space 상세 보기": "Enter to take back · Space to view",
 	"자세히 보기": "Show details",
 	"빼기": "Remove",
 	"대기열에서 빼기": "Remove from queue",
