@@ -1,5 +1,7 @@
 """Exercise the actual NSIS hook with multiple running copies of the Bun image."""
 from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
 import os
 from pathlib import Path
 import shutil
@@ -29,6 +31,46 @@ SectionEnd
 '''
 
 
+def deny_access(proc):
+    """Make a process refuse to be opened, like a server that another logon session started."""
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+    descriptor = ctypes.c_void_p()
+    # An empty DACL grants nothing. Popen's own handle keeps its access, so cleanup still works.
+    if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:P', 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not advapi32.SetKernelObjectSecurity(wintypes.HANDLE(int(proc._handle)), 4, descriptor):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.LocalFree(descriptor)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    handle = kernel32.OpenProcess(0x1001, False, proc.pid)
+    error = ctypes.get_last_error()
+    if handle:
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+    if handle or error != 5:
+        raise RuntimeError(f'process can still be opened (error {error})')
+
+
+def check_unstoppable(folder, target, bun):
+    shutil.copyfile(bun, target)
+    aside = lambda: list(target.parent.glob(target.name + '.*.old'))
+    with ExitStack() as stack:
+        proc = stack.enter_context(subprocess.Popen(
+            [target, '-e', 'setInterval(() => {}, 1000)'], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW))
+        stack.callback(proc.kill)
+        deny_access(proc)
+        subprocess.run([folder / 'probe.exe'], cwd=folder, check=True, timeout=30)
+        if target.read_bytes() != b'updated' or proc.poll() is not None:
+            raise RuntimeError('image of a server that cannot be stopped was not replaced')
+        if len(aside()) != 1:
+            raise RuntimeError('locked image was not moved aside')
+    subprocess.run([folder / 'probe.exe'], cwd=folder, check=True, timeout=30)
+    if aside():
+        raise RuntimeError('old image was not removed by the next install')
+
+
 def check(folder, compiler, bun):
     target = folder / 'installed copy' / 'pipaya-server.exe'
     other = folder / 'other' / target.name
@@ -50,6 +92,7 @@ def check(folder, compiler, bun):
             raise RuntimeError('locked image was not replaced')
         if any(p.poll() is not None for p in processes[2:]):
             raise RuntimeError('unrelated Bun or another installation was stopped')
+    check_unstoppable(folder, target, bun)
 
 
 if __name__ == '__main__':
