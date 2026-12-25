@@ -67,6 +67,20 @@ fn is_really_fullscreen(window: &tauri::WebviewWindow) -> bool {
     })
 }
 
+/// tao ignores a request equal to its last one, so after an exit macOS refused only AppKit itself can be asked again.
+#[cfg(target_os = "macos")]
+fn leave_fullscreen(window: &tauri::WebviewWindow) -> bool {
+    if window.is_fullscreen().unwrap_or(false) || !is_really_fullscreen(window) {
+        return window.set_fullscreen(false).is_ok();
+    }
+    let Ok(ns_window) = window.ns_window() else {
+        return false;
+    };
+    // SAFETY: the live NSWindow of this window, used on the main thread.
+    unsafe { &*ns_window.cast::<objc2_app_kit::NSWindow>() }.toggleFullScreen(None);
+    true
+}
+
 #[cfg(target_os = "macos")]
 fn run_step(app: &AppHandle, window: &tauri::WebviewWindow, step: Step) -> bool {
     match step {
@@ -75,7 +89,7 @@ fn run_step(app: &AppHandle, window: &tauri::WebviewWindow, step: Step) -> bool 
         Step::Leave => {
             // macOS announces the animation a little later.
             let turn = hiding(app, |h| h.moving());
-            if window.set_fullscreen(false).is_err() {
+            if !leave_fullscreen(window) {
                 hiding(app, |h| *h = FullscreenHide::default());
                 return false;
             }

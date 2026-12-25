@@ -390,7 +390,10 @@ async function closeAppWindow() {
 /** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
 const closeKeyShared = () => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, app.prefs.bindings);
 
-/** ⌘W may be the first half of W+Y held together, so then the window closes when the keys come up without a Y. */
+/**
+ * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
+ * recorded W first, Y may also follow after the release, within the usual wait of a chord.
+ */
 let closeOnRelease = false;
 
 /**
@@ -870,7 +873,8 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
-      if (id && !(ctrlClose && id === "closeWindow")) armPrefixAction(id);
+      if (id === "closeWindow") closeOnRelease = !ctrlClose;
+      else if (id) armPrefixAction(id);
     } else {
       if (id === "closeWindow") {
         if (ctrlClose || e.repeat) return;
@@ -909,9 +913,10 @@ export function endExtensionHold(reason: ShortcutUpReason) {
  * terminal or field that swallows the keyup cannot leave the extension holding (a microphone that never turns off).
  */
 export function onShortcutUpCapture(e: KeyboardEvent) {
-  if (closeOnRelease) {
+  if (closeOnRelease && (MODIFIER_CODE.test(e.code) || splitCombo(app.prefs.bindings.closeWindow).keys.includes(keyName(e.code)))) {
     closeOnRelease = false;
-    if (!topLayer() && !app.prefs.recordingKey) runAction("closeWindow");
+    if (chord.prefix) armPrefixAction("closeWindow");
+    else if (!topLayer() && !app.prefs.recordingKey) runAction("closeWindow");
   }
   // The voice shortcut's key came up: a tap keeps the recording it started, a hold stops it. Capture for the same
   // reason as below: a terminal that swallows the keyup must not leave the microphone open.
