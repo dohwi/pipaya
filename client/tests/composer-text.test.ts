@@ -97,6 +97,14 @@ describe("insertToken", () => {
 		expect(insertToken("a b", 2, "#image1")).toEqual({ text: "a #image1 b", caret: 10 });
 		expect(insertToken("", 0, "#image1")).toEqual({ text: "#image1 ", caret: 8 });
 	});
+	test("leaves the caret past the token, so its menu stays closed", () => {
+		for (const [text, pos] of [["a b", 1], ["a\nb", 1], ["\nb", 0]] as const) {
+			const next = insertToken(text, pos, "#file1");
+			expect(mentionAt("file", next.text, next.caret)).toBeNull();
+		}
+		expect(insertToken("a b", 1, "#file1")).toEqual({ text: "a #file1 b", caret: 9 });
+		expect(insertToken("a\nb", 1, "#file1")).toEqual({ text: "a #file1 \nb", caret: 9 });
+	});
 });
 
 describe("knownMention", () => {

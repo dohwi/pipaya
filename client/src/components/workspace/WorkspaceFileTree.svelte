@@ -554,7 +554,8 @@
 			if (!(e.target as Element)?.closest("button, input, .renaming")) contextAt(e, el, (pt) => menu(pt, "", true));
 		}
 		function destination(e: DragEvent) {
-			const node = (e.target as HTMLElement).closest<HTMLElement>("[data-file]");
+			const at = e.target instanceof Element ? e.target : (e.target as Node).parentElement; // Firefox may target a text node
+			const node = at?.closest<HTMLElement>("[data-file]");
 			return !node ? "" : node.dataset.dir ? node.dataset.file! : parentOf(node.dataset.file!);
 		}
 		function over(e: DragEvent) {
