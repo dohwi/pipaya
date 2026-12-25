@@ -31,6 +31,30 @@ SectionEnd
 '''
 
 
+def drop_debug_privilege():
+    """CI runs elevated, and SeDebugPrivilege opens any process. Children inherit the reduced token."""
+    kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+
+    class Privileges(ctypes.Structure):
+        _fields_ = [('count', wintypes.DWORD), ('luid', wintypes.LUID), ('attributes', wintypes.DWORD)]
+
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    token = wintypes.HANDLE()
+    # TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY
+    if not advapi32.OpenProcessToken(wintypes.HANDLE(kernel32.GetCurrentProcess()), 0x28, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        state = Privileges(count=1, attributes=0)
+        if not advapi32.LookupPrivilegeValueW(None, 'SeDebugPrivilege', ctypes.byref(state.luid)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        # A token without the privilege is fine: deny_access checks the result.
+        if not advapi32.AdjustTokenPrivileges(token, False, ctypes.byref(state), 0, None, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        kernel32.CloseHandle(token)
+
+
 def deny_access(proc):
     """Make a process refuse to be opened, like a server that another logon session started."""
     kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -54,6 +78,7 @@ def deny_access(proc):
 
 
 def check_unstoppable(folder, target, bun):
+    drop_debug_privilege()
     shutil.copyfile(bun, target)
     aside = lambda: list(target.parent.glob(target.name + '.*.old'))
     with ExitStack() as stack:
