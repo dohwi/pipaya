@@ -2,7 +2,7 @@
  * Attachments go with their chat. What a user attaches is saved in the working directory (`.pipaya/uploads`, see
  * uploads.ts) and nothing else ever removes it. When a chat is deleted, the files its own messages came with are deleted
  * too, except one that something may still want: another chat, a scheduled task or a goal mentions it, git tracks it, or
- * it was changed after it was attached.
+ * it was changed after it was attached. A file saved in a folder the chat has left since stays as well.
  *
  * Runs in the background, because looking for other mentions reads every transcript once. A server that stops meanwhile
  * leaves the files where they are.
@@ -95,16 +95,16 @@ export class UploadCleanup {
 	release(chat: { id: string; cwd: string; activeDir?: string | null }): void {
 		this.sent.delete(chat.id);
 		if (this.closed) return;
-		const dirs = [...new Set([chat.cwd, chat.activeDir || chat.cwd])];
+		const folders = [chat.cwd, chat.activeDir || chat.cwd].map((dir) => resolve(dir, UPLOAD_DIR));
 		const rows = this.db.query("SELECT data, created_at AS at FROM messages WHERE session_id = ? AND role = 'user' AND instr(data, 'uploads') > 0");
 		for (const row of rows.iterate(chat.id) as Iterable<{ data: string; at: number }>) {
 			let message: { content?: unknown; timestamp?: unknown };
 			try { message = JSON.parse(row.data); } catch { continue; }
 			// Its own time: a message that waited in a queue was stored long after its files.
 			const at = typeof message.timestamp === "number" ? message.timestamp : row.at;
-			for (const { path, size } of notedUploads(message.content)) for (const dir of dirs) {
-				const file = resolve(dir, path);
-				if (dirname(file) === resolve(dir, UPLOAD_DIR) && idOf(file)) this.released.push({ path: file, size, at });
+			for (const { path, size } of notedUploads(message.content)) {
+				const file = resolve(path);
+				if (folders.includes(dirname(file)) && idOf(file)) this.released.push({ path: file, size, at });
 			}
 		}
 		if (this.released.length) this.job ??= this.run();

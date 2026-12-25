@@ -646,6 +646,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route("**/queue/change", lambda route: held.append(route), times=1)
             with page.expect_request("**/queue/change"):
                 page.keyboard.press("Control+ArrowUp")
+            for _ in range(250):  # the request is announced before its route handler runs
+                if held:
+                    break
+                page.wait_for_timeout(20)
             assert api.call("POST", f"/sessions/{sid}/queue/change", held[0].request.post_data_json)["changed"]
             expect(queue.get_by_role("option").first).to_contain_text("queue first")
             expect(selected).to_contain_text("queue first")
