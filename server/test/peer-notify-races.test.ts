@@ -415,6 +415,26 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
+	test("a remote steer leaves local inbox mail for the next local prompt", async () => {
+		const [sender, target] = [await mk(), await mk()];
+		const { peers } = app.sessions;
+		const name = app.sessions.get(target).name;
+		const release = await holdWatcher(target);
+		try {
+			await until(() => upstream.requests.some(r => JSON.stringify(r.body?.messages.at(-1)).includes(`hold watcher ${target}`)));
+			await peers.send(sender, name, "local-only", { wake: false });
+			await peers.localPeer({ action: "manage", op: "send", server: "lab", sender: "R", senderId: "remote", hops: 0,
+				name, message: "remote-steer", options: { mode: "steer" } }, { id: "lab" });
+			expect(app.sessions.status(target).queuedMessages).toMatchObject([{ mode: "steer", text: expect.stringContaining("remote-steer") }]);
+		} finally { release(); }
+		await idle(target);
+		expect(await said(target)).toContain("remote-steer");
+		expect(await said(target)).not.toContain("local-only");
+		await app.sessions.send(target, { text: "local turn" });
+		await idle(target);
+		expect(await said(target)).toContain("local-only");
+	});
+
 	test("remote batches retain the highest hop depth, yield to people and leave the local inbox alone", async () => {
 		const [a, target] = [await mk(), await mk()];
 		const { peers } = app.sessions;

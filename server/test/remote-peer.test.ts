@@ -3,9 +3,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
+import { badRequest } from "../src/errors.ts";
 import { maintainDb, MIGRATIONS, openDb } from "../src/db.ts";
 import type { PeerNetworkRequest, PeerOperation, PeerOptions, PeerRejection } from "../src/extensions/types.ts";
-import { PEER_OPTIONS, type OutboundPeer } from "../src/peers.ts";
+import { PEER_OPTIONS, type OutboundPeer, type PeerHost } from "../src/peers.ts";
 import { askQuestion, builtinAsk, type QuestionManager } from "../src/questions.ts";
 import { SessionStore } from "../src/store.ts";
 import { TOOL_DEFS, type ToolContext } from "../src/tools.ts";
@@ -13,11 +14,12 @@ import { ECHO_MODEL, echoProviderBody, startEchoUpstream } from "./support/opena
 
 const root = mkdtempSync(join(tmpdir(), "pipaya-peer-network-"));
 const ws = join(root, "work"), cwd = join(ws, "project");
-const cfg = { host: "0.0.0.0", port: 0, dataDir: root, dbPath: join(root, "fixture.sqlite"), token: "fixture", workspaceRoot: ws, restrictWorkspace: true, logLevel: "silent" };
+const cfg = { maxActiveSessions: 0, host: "0.0.0.0", port: 0, dataDir: root, dbPath: join(root, "fixture.sqlite"), token: "fixture", workspaceRoot: ws, restrictWorkspace: true, logLevel: "silent" };
 const start = () => buildApp(cfg, { home: root, extensionDirs: [], builtinSkills: false });
 let app: App, echo: ReturnType<typeof startEchoUpstream>;
 const store = () => (app.sessions as unknown as { store: SessionStore }).store;
 const peers = () => app.sessions.peers;
+const host = () => (peers() as unknown as { host: PeerHost }).host;
 const base = { server: "lab", sender: "Tester", senderId: "session-1", hops: 0 };
 const source = { id: `${"a".repeat(64)}:primary` };
 const request = (op: PeerOperation, name?: string, options?: PeerOptions): PeerNetworkRequest => ({
@@ -129,7 +131,8 @@ test("only the built-in ask_user is visible and answerable; busy close/delete re
 	const record = await created(await peers().localPeer(request("create", undefined, { title: "Task", purpose: "test", provider: "echo", model: ECHO_MODEL.id, cwd }), source));
 	const { id, name } = record;
 	expect(record).toMatchObject({ cwd, title: "Task", purpose: "test", parentId: null });
-	await app.sessions.send(id, { text: '!ask_user {"question":"Ready?"}' });
+	const question = { question: "Ready?", options: ["no", "yes"], descriptions: ["not yet", "ready now"], scale: true };
+	await app.sessions.send(id, { text: `!ask_user ${JSON.stringify(question)}` });
 	await until(() => app.sessions.status(id).pendingQuestions === 1);
 	const manager = (app.sessions as unknown as { questions: QuestionManager }).questions;
 	const stop = new AbortController();
@@ -143,7 +146,7 @@ test("only the built-in ask_user is visible and answerable; busy close/delete re
 		expect(store().get(id)).toEqual(original);
 		const status = JSON.parse(await run("get", name));
 		expect(status.busy).toBe(true);
-		expect(status.questions).toEqual([{ toolCallId: expect.any(String), question: "Ready?", allowFreeText: true }]);
+		expect(status.questions).toEqual([{ toolCallId: expect.any(String), ...question, allowFreeText: true }]);
 		for (const toolCallId of blocked) await reject(run("answer", name, { toolCallId, answer: "yes" }), "forbidden");
 		await reject(run("answer", name, { answer: "yes" }));
 		const toolCallId = status.questions[0].toolCallId;
@@ -170,6 +173,87 @@ test("only the built-in ask_user is visible and answerable; busy close/delete re
 	expect(await peers().localPeer(request("delete", name), source)).toContain("Deleted");
 });
 
+test("remote create drops only idle, empty sessions after failed delivery, including with an initial purpose", async () => {
+	const bridge = host(), { deliver, queued } = bridge;
+	let createdId = "";
+	const off = app.bus.subscribe(e => {
+		if (e.type === "session_created") createdId = e.sessionId!;
+	});
+	try {
+		for (const state of ["empty", "history", "queued", "mail"] as const) {
+			createdId = "";
+			bridge.queued = id => state === "queued" ? [{ mode: "steer", text: "waiting" }] : queued(id);
+			bridge.deliver = async id => {
+				if (state === "history") store().appendMessage(id, 0, { role: "user", content: "mine", timestamp: 1 });
+				if (state === "mail") bridge.post!(id, "mine");
+				throw badRequest("internal detail");
+			};
+			await expect(run("create", undefined, { purpose: "remote" }, "cleanup")).rejects.toThrow("remote peer delivery uncertain");
+			expect(createdId).not.toBe("");
+			expect(!!store().get(createdId)).toBe(state !== "empty");
+		}
+	} finally { off(); bridge.deliver = deliver; bridge.queued = queued; }
+});
+
+test("remote create never removes a user's run started from session_created before initial delivery", async () => {
+	let id = "";
+	let started: Promise<unknown> | undefined;
+	const off = app.bus.subscribe(e => {
+		if (e.type !== "session_created" || !e.sessionId) return;
+		id = e.sessionId;
+		started = app.sessions.send(id, { text: '!ask_user {"question":"Person first?"}' });
+	});
+	const bridge = host(), { deliver } = bridge;
+	bridge.deliver = async (...args) => { await started; return deliver(...args); };
+	try {
+		await expect(run("create", undefined, {}, "race")).rejects.toThrow("remote peer delivery uncertain");
+		expect(store().get(id)).toBeDefined();
+		expect(app.sessions.isRunning(id)).toBe(true);
+		await until(() => app.sessions.status(id).pendingQuestions === 1);
+		expect(JSON.stringify(store().lastMessages(id, 3))).toContain("Person first?");
+	} finally {
+		off();
+		bridge.deliver = deliver;
+		if (id && store().get(id)) await bridge.abort(id);
+	}
+});
+
+test("remote model and session limit refusals precede updates; failures after an update remain uncertain", async () => {
+	const a = await app.sessions.create({}), closed = await app.sessions.create({});
+	app.sessions.update(closed.id, { closed: true });
+	const bridge = host(), { update } = bridge;
+	let calls = 0;
+	bridge.update = (id, patch) => { calls++; update(id, patch); throw badRequest("after update"); };
+	try {
+		const before = store().activeCount();
+		cfg.maxActiveSessions = before;
+		await reject(run("create", undefined, {}, "capacity"), "limited");
+		await reject(peers().localPeer({ ...base, action: "create", message: "more" }, { id: "capacity" }), "limited");
+		await reject(run("resume", closed.name), "limited");
+		expect(store().activeCount()).toBe(before);
+		expect(store().get(closed.id)?.closed).toBe(true);
+		expect(await run("resume", a.name)).toContain("already open");
+		await reject(run("set", a.name, { model: "unknown", purpose: "no change" }));
+		const original = store().update(a.id, { provider: "acp-claude", model: "claude1" });
+		store().appendMessage(a.id, 0, { role: "user", content: "history", timestamp: 1 });
+		await reject(run("set", a.name, { model: `echo/${ECHO_MODEL.id}` }), "conflict");
+		expect(store().get(a.id)).toEqual(original);
+		expect(calls).toBe(0);
+		await expect(run("set", a.name, { purpose: "changed" })).rejects.toThrow("remote peer delivery uncertain");
+		expect(store().get(a.id)?.purpose).toBe("changed");
+		expect(calls).toBe(1);
+	} finally { cfg.maxActiveSessions = 0; bridge.update = update; }
+});
+
+test("full inbox refuses passive mail without writing or leaking internal errors", async () => {
+	const { id, name } = await app.sessions.create({});
+	host().post!(id, "m".repeat(63_998));
+	const next = run("send", name, { wake: false }, "full-inbox");
+	await expect(next).rejects.toThrow("remote peer delivery uncertain");
+	expect(app.sessions.isRunning(id)).toBe(false);
+	expect(store().nextSeq(id)).toBe(0);
+});
+
 test("bad model, provider or workspace never creates a directory or a session", async () => {
 	const missing = join(ws, "missing"), link = join(ws, "escape");
 	symlinkSync(root, link, "junction");
@@ -192,7 +276,11 @@ test("remote read count 1 skips tool-only rows, preserves long text, marks a cut
 	expect(await run("read", name, { count: 1, detail: true })).toBe(`user: ${body}`);
 	expect(await read(3)).toHaveLength(601);
 	expect(await run("read", name, { count: 3, detail: true })).toMatch(/arg[\s\S]*tool ERROR ls: result/);
-	store().appendMessage(id, 3, { role: "assistant", content: [{ type: "text", text: body.repeat(2) }] } as any);
+	const tools = store().lastMessages(id, 2);
+	for (let seq = 3; seq < 203; seq++) store().appendMessage(id, seq, tools[(seq - 3) % 2]!.message);
+	expect(await read(1)).toBe(`user: ${body}`);
+	expect(await run("read", name, { count: 1, detail: true })).toBe(`user: ${body}`);
+	store().appendMessage(id, 203, { role: "assistant", content: [{ type: "text", text: body.repeat(2) }] } as any);
 	const clipped = await read(1);
 	expect(clipped.length).toBeLessThan(32000);
 	expect(clipped).toEndWith("[message truncated]");
@@ -209,7 +297,7 @@ test("plain cross-server replies carry hops until the limit, independently of ma
 		await peers().localPeer(packet, { id: "other" });
 		await idle(to.id);
 	}
-	expect(() => peers().outbound(a.id, { action: "create", server: "other", message: "next" })).toThrow("limited");
+	expect(() => peers().outbound(a.id, { action: "create", server: "other", message: "next" })).toThrow(/hop limit.*stop and report to the user/);
 	await reject(peers().localPeer({ ...base, action: "send", name: b.name, hops: 6, message: "no" }, source), "limited");
 	await reject(peers().localPeer({ ...request("get", b.name), hops: 7 }, source), "limited");
 }, 15_000);

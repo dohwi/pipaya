@@ -25,9 +25,9 @@ class PeerRefusal extends HttpError {
 }
 function refuse(code: PeerRejection): never { throw new PeerRefusal(code); }
 
-/** Only for checks before a remote session is created, never wrap a mutation. */
+/** Only for read-only checks before a remote operation, never wrap a mutation. */
 export function peerPreflight(error: unknown): never {
-	if (error instanceof HttpError && (error.status === 400 || error.status === 409)) refuse("invalid");
+	if (error instanceof HttpError && (error.status === 400 || error.status === 409)) refuse(error.code === "agent_locked" ? "conflict" : "invalid");
 	throw error;
 }
 
@@ -207,6 +207,10 @@ export interface PeerHost {
 	/** A new session; `send` starts its first run. */
 	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }): Promise<SessionRecord>;
 	busy?(id: string): boolean;
+	/** Includes passive mail and persistent history. Unknown means leave the session alone. */
+	empty?(created: SessionRecord): boolean;
+	atCapacity?(): boolean;
+	checkModel?(current: SessionRecord, patch: SessionPatch): void;
 	listModels?(): Promise<string>;
 	/** Close (stops its work) / resume / delete a session. */
 	update(id: string, patch: SessionPatch): void;
@@ -516,7 +520,7 @@ export class PeerService {
 		const sender = self.name;
 		const hops = this.hops.get(selfId) ?? 0;
 		if (op === "send" || op === "create") {
-			if (hops >= MAX_PEER_HOPS) refuse("limited");
+			if (hops >= MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
 			this.reserveSend(selfId);
 			if (options.wake === false) this.passive.set(selfId, (this.passive.get(selfId) ?? 0) + 1);
 		}
@@ -595,18 +599,26 @@ export class PeerService {
 				await this.host.deliver(target.id, body, "auto", opts.mode, undefined, undefined, hops, true);
 				return `Sent to @${target.name}.`;
 			}
+			if (this.host.atCapacity?.()) refuse("limited");
 			const { title, cwd, provider, model, thinkingLevel, purpose } = opts;
 			const created = await this.host.create({ title, cwd, provider, model, thinkingLevel }, null, { origin, purpose });
 			try { await this.host.deliver(created.id, body, "prompt", undefined, undefined, undefined, hops, true); }
-			catch (e) { this.host.remove(created.id); throw e; }
+			catch (error) {
+				// session_created is already visible. Never undo a prompt, pending send or inbox delivery that won the race.
+				const { id } = created;
+				if (!(this.host.busy?.(id) ?? this.host.isRunning(id)) && !this.host.queued(id).length && this.host.empty?.(created)) {
+					this.host.remove(id);
+				}
+				throw error;
+			}
 			return `Created @${created.name}.`;
 		}
 		const peer = op === "resume" || op === "get" ? this.findAny("", r.name!, true) : this.find("", r.name!, true);
 		const busy = this.host.busy?.(peer.id) ?? this.host.isRunning(peer.id);
 		if (op === "get") {
 			const { name, closed, purpose, provider, model, thinkingLevel } = peer;
-			const questions = this.host.questions(peer.id).filter(answerable).map(({ toolCallId, question, options, recommended, multiple, allowFreeText, items }) =>
-				({ toolCallId, question, options, recommended, multiple, allowFreeText, items }));
+			const questions = this.host.questions(peer.id).filter(answerable).map(({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }) =>
+				({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }));
 			return JSON.stringify({ name, closed, busy, purpose, provider, model, thinkingLevel, questions });
 		}
 		if (op === "abort") return await this.host.abort(peer.id) ? `Stopped @${peer.name}.` : `@${peer.name} was not working.`;
@@ -769,6 +781,7 @@ export class PeerService {
 				return `Closed @${peer.name} (resume it later with action resume, it keeps its name).`;
 			case "resume":
 				if (!peer.closed) return `@${peer.name} is already open.`;
+				if (remote && this.host.atCapacity?.()) refuse("limited");
 				this.host.update(peer.id, { closed: false });
 				return `Resumed @${this.host.store.get(peer.id)?.name ?? peer.name}.`;
 			case "cancel_queued": {
@@ -793,6 +806,10 @@ export class PeerService {
 				if (a.model !== undefined) patch.model = a.model;
 				if (a.thinkingLevel !== undefined) patch.thinkingLevel = a.thinkingLevel;
 				if (!Object.keys(patch).length) throw conflict("nothing to change: pass purpose, provider/model or thinkingLevel");
+				if (remote && (patch.provider !== undefined || patch.model !== undefined)) {
+					try { this.host.checkModel?.(peer, patch); }
+					catch (error) { peerPreflight(error); }
+				}
 				this.host.update(peer.id, patch);
 				return `Updated @${peer.name}: ${Object.entries(patch).map(([k, v]) => `${k}=${oneLine(String(v), 60)}`).join(", ")}.`;
 			}

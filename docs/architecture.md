@@ -75,7 +75,9 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 
 ### Remote peers
 
-`tools.ts` routes qualified handles to the registered network provider only. `peers.ts` stamps the real sender and hop depth. The provider authenticates the source, checks permissions at the destination and passes the source ID separately to `localPeer`. The destination revalidates options, limits writes by source and globally, and dispatches locally without forwarding. Only explicit pre-dispatch refusals are safe to report as undelivered.
+`tools.ts` routes qualified handles to the registered network provider only. `peers.ts` stamps the real sender and hop depth. The provider authenticates the source, checks permissions at the destination and passes the source ID separately to `localPeer`. The destination revalidates options, limits writes by source and globally, and dispatches locally without forwarding. Only explicit pre-dispatch refusals are safe to report as undelivered. Never classify an error from a mutation as a failed preflight.
+
+A remote session becomes visible before its first prompt is delivered. If delivery fails, remove it only while idle and empty, with no queued input or passive mail. A user may already have started work in it. The sender gets an uncertain result either way.
 
 `peer-batches.ts` keeps remote and local follow-ups apart. Both carry hop depth through consumption, but a remote prompt must never drain local inbox mail. Remote answers require the built-in `ask_user` marker and a matching pending tool call; extension questions and approvals are not eligible.
 
