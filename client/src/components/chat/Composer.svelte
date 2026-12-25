@@ -60,6 +60,7 @@
 	import DropZone from "./DropZone.svelte";
 	import ReplyBadge from "./ReplyBadge.svelte";
 	import FileStrip from "./FileStrip.svelte";
+	import { keepKeyboard, typingOnTouch } from "../../lib/focus";
 	import { isTouch, uid } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { isNavShortcutEvent, navChain } from "../../lib/nav-focus";
@@ -434,7 +435,8 @@
 		const head = liveBase.before + pre + said;
 		text = head + liveBase.after;
 		caret = head.length;
-		void tick().then(() => editor?.scrollToOffset(head.length));
+		// An input locked with the keyboard up keeps its caret after the words, so typing goes on from there.
+		void tick().then(() => (editor?.isHeld() ? editor.setSelection(head.length) : editor?.scrollToOffset(head.length)));
 		voiceEnter = true;
 	});
 
@@ -1424,7 +1426,7 @@
 		capture?.cancel();
 		capture = undefined;
 		capturePhase = null;
-		if (refocus) void tick().then(() => document.getElementById(`${domId}-attach`)?.focus());
+		if (refocus && !typingOnTouch()) void tick().then(() => document.getElementById(`${domId}-attach`)?.focus());
 	}
 	function beginCapture() {
 		if (capture || !captureAllowed || !captureFormat || captureUnavailable) return;
@@ -1451,7 +1453,7 @@
 		capture = rec;
 		capturePhase = "opening";
 		void rec.start();
-		void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
+		if (!typingOnTouch()) void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
 	}
 	function finishCapture() {
 		if (capturePhase !== "recording") return;
@@ -1598,7 +1600,7 @@
 	ondrop={onDrop}
 />
 
-<div class="wrap" class:centered data-part="composer">
+<div class="wrap" class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}

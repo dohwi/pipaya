@@ -20,6 +20,7 @@
 	import Icon from "./Icon.svelte";
 	import { popupEdge } from "../../lib/composer/popup-anchor";
 	import { portal } from "../../lib/dialog";
+	import { keepKeyboard, typingOnTouch } from "../../lib/focus";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
@@ -250,7 +251,7 @@
 		it.run();
 		// the pressed row is gone or now another entry: keep the focus in the menu, on a row only for the keyboard
 		if (e.detail === 0) void tick().then(focusFirst);
-		else el?.focus();
+		else if (!typingOnTouch()) el?.focus();
 	}
 	function pick(run: () => void) {
 		const trigger = anchor;
@@ -305,6 +306,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		use:portal
+		use:keepKeyboard
 		bind:this={el}
 		class="sbmenu"
 		class:touch={shown.touch}
