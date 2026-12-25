@@ -68,11 +68,15 @@
 !macro WaitForBundledServer ASIDE
   Push $0
   Push $1
-  ; Images moved aside earlier. One that is still running stays for next time.
-  Delete "$INSTDIR\pipaya-server.exe.*.old"
-  ClearErrors
   StrCpy $1 0
   pipaya_check_server:
+    ; Images moved aside earlier. Windows refuses to delete one that still runs:
+    ; an install leaves it for next time, an uninstall waits for it.
+    Delete "$INSTDIR\pipaya-server.exe.*.old"
+    ClearErrors
+    !if ${ASIDE} = 0
+      IfFileExists "$INSTDIR\pipaya-server.exe.*.old" pipaya_server_busy
+    !endif
     IfFileExists "$INSTDIR\pipaya-server.exe" 0 pipaya_server_done
     ; GENERIC_WRITE, FILE_SHARE_READ like extraction, OPEN_EXISTING (never truncate).
     StrCpy $0 "$INSTDIR\pipaya-server.exe"

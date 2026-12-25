@@ -18,6 +18,7 @@ SilentInstall silent
 !include "hooks.nsh"
 Section
   StrCpy $INSTDIR "$EXEDIR\installed copy"
+  WriteUninstaller "$EXEDIR\remove.exe"
   !insertmacro NSIS_HOOK_PREINSTALL
   FileOpen $0 "$INSTDIR\pipaya-server.exe" w
   IfErrors failed
@@ -27,6 +28,9 @@ Section
   failed:
     Abort
   done:
+SectionEnd
+Section Uninstall
+  !insertmacro NSIS_HOOK_PREUNINSTALL
 SectionEnd
 '''
 
@@ -77,6 +81,11 @@ def deny_access(proc):
         raise RuntimeError(f'process can still be opened (error {error})')
 
 
+def uninstall(folder, target):
+    """Run only the uninstall hook. `_?=` keeps it in this process; it must come last and unquoted."""
+    return subprocess.run(f'"{folder / 'remove.exe'}" /S _?={target.parent}', cwd=folder, timeout=30).returncode
+
+
 def check_unstoppable(folder, target, bun):
     drop_debug_privilege()
     shutil.copyfile(bun, target)
@@ -86,14 +95,20 @@ def check_unstoppable(folder, target, bun):
             [target, '-e', 'setInterval(() => {}, 1000)'], cwd=folder, creationflags=subprocess.CREATE_NO_WINDOW))
         stack.callback(proc.kill)
         deny_access(proc)
+        if uninstall(folder, target) != 2 or aside():
+            raise RuntimeError('uninstall did not stop at a running server')
         subprocess.run([folder / 'probe.exe'], cwd=folder, check=True, timeout=30)
         if target.read_bytes() != b'updated' or proc.poll() is not None:
             raise RuntimeError('image of a server that cannot be stopped was not replaced')
         if len(aside()) != 1:
             raise RuntimeError('locked image was not moved aside')
+        if uninstall(folder, target) != 2:
+            raise RuntimeError('uninstall ignored a running server that was moved aside')
     subprocess.run([folder / 'probe.exe'], cwd=folder, check=True, timeout=30)
     if aside():
         raise RuntimeError('old image was not removed by the next install')
+    if uninstall(folder, target) != 0:
+        raise RuntimeError('uninstall failed without a running server')
 
 
 def check(folder, compiler, bun):
