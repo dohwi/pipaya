@@ -44,7 +44,7 @@ import { repoOf } from "./git-info.ts";
 import { folderIconKey } from "./shared/sidebar-icons.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
-import { sameName, SESSION_NAME_RE } from "./member-names.ts";
+import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { PeerInbox } from "./peer-inbox.ts";
 import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
@@ -1050,7 +1050,7 @@ export class SessionManager {
 		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
-		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
+		// Re-read after model resolution. /clear copies preferences and labels the user chose, never messages or a CLI binding.
 		const source = opts?.clearFrom ? this.get(opts.clearFrom) : opts?.copyFrom ? this.get(opts.copyFrom) : undefined;
 		const independent = Boolean(opts?.copyFrom);
 		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model || source.thinkingLevel !== input.thinkingLevel || source.serviceTier !== input.serviceTier || source.accountPinned !== input.accountPinned)) throw conflict("source changed; retry with the current settings");
@@ -1058,6 +1058,11 @@ export class SessionManager {
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
 		const freshName = this.peers.newName(parentId);
+		const keepTitle = !independent && source && !this.describer.hasAutomaticTitle(source);
+		// Peers still address a chat they made, or that made them, by its handle. A codename says nothing about the old topic:
+		// it moves too, but stays open to automatic naming.
+		const pinName = !independent && source && Boolean(source.namePinned || source.parentId || this.store.listedUnder(source.id).length);
+		const keepName = !independent && source?.name && (pinName || codenamePrefixOf(source.name) !== null) ? source.name : undefined;
 		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
 		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
 		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
@@ -1065,10 +1070,10 @@ export class SessionManager {
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: independent ? "New session" : source?.title ?? (input.title?.trim() || "New session"),
+			title: source ? (keepTitle ? source.title : "New session") : input.title?.trim() || "New session",
 			...(!independent && source?.titlePinned ? { titlePinned: true } : {}),
-			name: independent ? freshName : source?.name || freshName,
-			...(!independent && source?.name ? { namePinned: true } : {}),
+			name: keepName ?? freshName,
+			...(keepName && pinName ? { namePinned: true } : {}),
 			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
 			cwd,
 			...(source?.activeDir && !isGone(source.activeDir) ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
@@ -1089,7 +1094,7 @@ export class SessionManager {
 			updatedAt: now,
 		};
 		if (source && !independent) {
-			const previous = this.store.createReplacement(source.id, record, freshName);
+			const previous = this.store.createReplacement(source.id, record, keepName ? freshName : undefined);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
 			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));

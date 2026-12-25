@@ -3345,9 +3345,10 @@ class AppStore {
 
   /**
    * `/clear` (and its shortcut): start over in the focused pane only. The pane's session is swapped for a new one (same
-   * title, handle, tools, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
-   * outside one, and the rest of the group stays as it is. The old chat is closed (still on the server, reopened from
-   * the conversation list). Without an open chat this is a plain `startChat`.
+   * tools, working directory/worktree, model settings, solo pin/tab position, and graph pin), in a group as well as
+   * outside one, and the rest of the group stays as it is. The server keeps a title and handle the user chose and starts
+   * automatic ones over. The old chat is closed (still on the server, reopened from the conversation list). Without an
+   * open chat this is a plain `startChat`.
    */
   async clearChatInPane(): Promise<void> {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");

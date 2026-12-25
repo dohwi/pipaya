@@ -309,10 +309,13 @@ export class SessionStore {
 		return row ? this.get(row.replacement) : undefined;
 	}
 
-	/** Both histories must always have unique handles, even if the client disconnects before it closes the source. */
-	createReplacement(sourceId: string, replacement: SessionRecord, archiveName: string): SessionRecord {
+	/**
+	 * Both histories must always have unique handles, even if the client disconnects before it closes the source.
+	 * `archiveName`: the source's new handle when the replacement takes over its own; omitted, the source keeps it.
+	 */
+	createReplacement(sourceId: string, replacement: SessionRecord, archiveName?: string): SessionRecord {
 		return this.db.transaction(() => {
-			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
+			const previous = archiveName ? this.update(sourceId, { name: archiveName, namePinned: true })! : this.get(sourceId)!;
 			this.create(replacement);
 			this.db.query("UPDATE sessions SET listed_under = ? WHERE listed_under = ?").run(replacement.id, sourceId);
 			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
