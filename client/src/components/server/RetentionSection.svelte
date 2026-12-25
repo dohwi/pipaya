@@ -145,7 +145,7 @@
 	{@const s = info.settings}
 	<section class="retention set-group">
 		<div class="section-label">{t("자동 삭제")}</div>
-		<SettingRow label={t("오래된 대화 자동 삭제")} hint={t("한 시간마다 확인하며, 대화에 첨부한 파일도 함께 지웁니다. 실행 중이거나 답을 기다리는 대화는 지우지 않습니다.")}>
+		<SettingRow label={t("오래된 대화 자동 삭제")} hint={t("한 시간마다 확인합니다. 실행 중이거나 답을 기다리는 대화는 지우지 않습니다.")}>
 			<Switch checked={s.enabled} disabled={busy} label={t("오래된 대화 자동 삭제")} onchange={changeEnabled} />
 		</SettingRow>
 		<SettingRow label={t("보관 기간")} dim={!s.enabled}>
@@ -170,7 +170,7 @@
 {#if confirmOpenChats && info}
 	<Modal title={t("열린 대화도 자동 삭제할까요?")} width="s" sheet={false} portal onclose={() => (confirmOpenChats = false)}>
 		<DialogBody gap>
-			<Notice tone="warn">{t("이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 첨부한 파일도 함께 지우며 되돌릴 수 없습니다.", { days: dayLabel(info.settings.days) })}</Notice>
+			<Notice tone="warn">{t("이 서버에서 마지막 사용 후 {days} 이상 지난 열린 대화도 다음 자동 정리 때 삭제될 수 있습니다. 삭제한 대화는 되돌릴 수 없습니다.", { days: dayLabel(info.settings.days) })}</Notice>
 		</DialogBody>
 		<DialogFooter rule>
 			<Button focus onclick={() => (confirmOpenChats = false)}>{t("취소")}</Button>
@@ -184,8 +184,8 @@
 	<Modal title={t("오래된 대화 삭제")} width="m" maxHeight="680px" sheet={false} portal dismissible={!busy} onclose={() => (confirmation = null)}>
 		<DialogBody gap>
 			<p>{t("마지막 사용 후 {days} 이상 지난 대화 중 현재 {n}개가 대상입니다. 실행 중이거나 답을 기다리는 대화는 제외합니다.", { days: dayLabel(days), n: confirmation.items.length })}</p>
-			{#if onlyClosed}<p>{t("닫은 대화만 삭제합니다. 첨부한 파일도 함께 지우며 되돌릴 수 없습니다.")}</p>
-			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 첨부한 파일도 함께 지우며 되돌릴 수 없습니다.")}</Notice>{/if}
+			{#if onlyClosed}<p>{t("닫은 대화만 삭제합니다. 삭제한 대화는 되돌릴 수 없습니다.")}</p>
+			{:else}<Notice tone="warn">{t("열린 대화도 삭제 대상에 포함됩니다. 삭제한 대화는 되돌릴 수 없습니다.")}</Notice>{/if}
 			<ul class="targets">
 				{#each confirmation.items.slice(0, visibleCount) as item (item.id)}
 					<li><span>{item.title ? sessionTitle(item.title) : t("제목 없음")}</span><small>{item.closed ? t("닫힘") : t("열린 대화")} · {fullTime(item.updatedAt)}</small></li>

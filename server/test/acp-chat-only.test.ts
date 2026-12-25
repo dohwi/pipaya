@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -357,10 +357,7 @@ describe("sessions of the retired terminal mode go on as chats", () => {
 			await startApp();
 			await api("POST", `/sessions/${id}/messages`, { text: "spawn status only" }); await idle(id);
 			expect((await rows())[0]).toMatchObject({ seq, message: { content: [{ text: "late report" }] } });
-			const mention = spyOn(app!.sessions.uploads, "mention");
 			await api("POST", `/sessions/${id}/messages`, { text: "correct wait" }); await idle(id);
-			// a clean-up that has already read this row still hears what it says now
-			expect(mention).toHaveBeenCalledWith(id, [{ type: "text", text: "corrected child" }]);
 			expect(await rows()).toMatchObject([
 				{ seq, message: { toolCallId: "spawn", content: [{ text: "corrected child" }] } },
 				{ message: { toolCallId: "wait", content: [{ text: "wait corrected" }], isError: true } },
