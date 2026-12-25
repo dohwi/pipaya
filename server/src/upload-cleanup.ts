@@ -26,12 +26,15 @@ const idOf = (path: string) => /^[0-9a-f]{6}-/.exec(basename(path))?.[0];
 const GIT_TIMEOUT_MS = 5_000;
 
 /**
- * Texts outside the transcripts that can name a file: mail and notes waiting for a chat, a prompt cut off by a restart, and
- * so on. Not searched: events (they repeat the transcripts), contexts (the instructions a chat started with), notifications.
+ * Texts outside the transcripts that can name a file: mail and notes waiting for a chat, a prompt cut off by a restart, the
+ * title or role somebody gave a chat, and so on. A new column that holds such a text belongs here. Not searched: events
+ * (they repeat the transcripts), contexts (the instructions a chat started with), notifications.
  */
 const ELSEWHERE = [
-	["settings", "data"], ["client_settings", "data"], ["scheduled_tasks", "prompt"], ["session_goals", "objective"], ["active_runs", "pending_prompt"],
-	["sessions", "system_prompt"], ["session_compactions", "summary"], ["file_checkpoints", "path"], ["extension_entries", "data"], ["extension_session_data", "value"],
+	["settings", "data"], ["client_settings", "data"], ["scheduled_tasks", "prompt"], ["scheduled_tasks", "title"],
+	["session_goals", "objective"], ["active_runs", "pending_prompt"],
+	["sessions", "system_prompt"], ["sessions", "title"], ["sessions", "purpose"], ["groups", "name"],
+	["session_compactions", "summary"], ["file_checkpoints", "path"], ["extension_entries", "data"], ["extension_session_data", "value"],
 ].map(([table, column]) => `SELECT ${column} AS text FROM ${table} WHERE ${column} IS NOT NULL`).join(" UNION ALL ");
 
 /** `at`: when its message was written, which is after the file was. `seen`: the file on disk when its content was compared. */

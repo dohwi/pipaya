@@ -240,6 +240,9 @@ describe("attachments of a deleted chat", () => {
 			"a summary of what was said": (text) => void db.query("INSERT INTO session_compactions (session_id, upto_seq, summary, tokens_before, created_at) VALUES ('keeper', 0, ?, 1, ?)").run(text, at),
 			"a waiting note": (text) => void db.query("INSERT INTO settings (key, data) VALUES ('note', ?)").run(JSON.stringify(text)),
 			"a scheduled prompt": (text) => void db.query("INSERT INTO scheduled_tasks (id, session_id, prompt, kind, created_at, updated_at) VALUES ('t', 'keeper', ?, 'once', ?, ?)").run(text, at, at),
+			"the title of a scheduled task": (text) => void db.query("UPDATE scheduled_tasks SET prompt = 'x', title = ?").run(text),
+			"the title of another chat": (text) => void db.query("UPDATE sessions SET title = ? WHERE id = 'keeper'").run(text),
+			"the role of another chat": (text) => void db.query("UPDATE sessions SET purpose = ? WHERE id = 'keeper'").run(text),
 			"a prompt cut off by a restart": (text) => void db.query("INSERT INTO active_runs (session_id, origin, started_at, pending_prompt) VALUES ('keeper', 'user', ?, ?)").run(at, text),
 		};
 		for (const [what, hold] of Object.entries(holders)) {
