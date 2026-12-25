@@ -211,6 +211,8 @@ interface AgentSpec {
 	env: (configDir: string) => Record<string, string>;
 	/** Inherited variables that would sign the CLI in as someone else (an API key in the server's environment). */
 	scrub?: string[];
+	/** The same for families of names (tested in upper case). */
+	scrubPattern?: RegExp;
 	/** What to run by hand when the server cannot install it (shown in the settings). */
 	install: string;
 	login: (configDir: string) => string;
@@ -229,6 +231,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		command: "claude-agent-acp",
 		args: () => [],
 		env: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
+		// Any of these signs an empty folder in (checked with `claude auth status`), or sends the account's own login to
+		// another endpoint: the address and headers go together with the key they belong to.
+		scrub: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_HOST_AUTH_ENV_VAR", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_SESSION_IDENTITY_TOKEN", "CLAUDE_CODE_HFI_BEARER_TOKEN", "CLAUDE_TRUSTED_DEVICE_TOKEN", "USE_STAGING_OAUTH", "USE_LOCAL_OAUTH"],
+		// families that grow with CLI releases; the tool switches named CLAUDE_CODE_USE_* stay
+		scrubPattern: /^(ANTHROPIC_(\w+_)?BASE_URL|ANTHROPIC_(FOUNDRY|IDENTITY)_\w+|CLAUDE_CODE_OAUTH_\w*TOKEN\w*|CLAUDE_CODE_\w+_FILE_DESCRIPTOR|CLAUDE_CODE_USE_(?!POWERSHELL_TOOL$|NATIVE_FILE_SEARCH$|COWORK_PLUGINS$)\w+)$/,
 		install: "npm i -g @agentclientprotocol/claude-agent-acp @anthropic-ai/claude-code",
 		compaction: { auto: true, percent: true, tokens: false },
 		login: (dir) => `CLAUDE_CONFIG_DIR=${q(dir)} claude auth login`,
@@ -241,6 +248,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		command: "codex-acp",
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
+		// codex-acp signs an empty folder in with DEFAULT_AUTH_REQUEST and opens chats on MODEL_PROVIDER's endpoint without a
+		// login; CODEX_CONFIG can do the latter too (see `withoutCodexLogin`).
+		scrub: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_PROJECT", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "DEFAULT_AUTH_REQUEST", "MODEL_PROVIDER",
+			"OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_REVOKE_TOKEN_URL_OVERRIDE", "CODEX_AUTHAPI_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_APP_SERVER_LOGIN_CLIENT_ID", "CODEX_APP_SERVER_CHATGPT_BASE_URL",
+			"OPENAI_IDENTITY_TOKEN_SOURCE", "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT"],
 		install: "npm i -g @agentclientprotocol/codex-acp @openai/codex",
 		compaction: { auto: false, percent: false, tokens: true },
 		login: (dir) => `CODEX_HOME=${q(dir)} codex login --device-auth`,
@@ -259,10 +271,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		args: () => ["acp"],
 		// AGY_NO_SELF_UPDATE: its background updater flashes a console window on Windows (see tools.ts).
 		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1", ...AGY_NO_SELF_UPDATE }),
-		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR"],
+		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "ANTIGRAVITY_PROJECT_ID", "AGY_ADC_AUTH"],
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
 		compaction: { auto: false, percent: false, tokens: false },
-		login: (dir) => `HOME=${q(dir)} agy acp --login`,
+		// the same switches as `env`: without them a desktop keyring would take the login, shared by every account
+		login: (dir) => `HOME=${q(dir)} SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 agy acp --login`,
 	},
 };
 
@@ -288,8 +301,26 @@ function defaultBinDirs(): string[] {
 /** Environment for the agent process: the host's, minus pipaya's own variables, plus the profile's folder. */
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
 	const env = cleanEnv(source);
-	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase())) delete env[k];
+	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase()) || spec.scrubPattern?.test(k.toUpperCase())) delete env[k];
+	for (const k of Object.keys(env)) if (k.toUpperCase() === "CODEX_CONFIG") {
+		const config = withoutCodexLogin(env[k]!);
+		if (config) env[k] = config;
+		else delete env[k];
+	}
 	return { ...env, ...selfAddressEnv(), ...spec.env(configDir) };
+}
+
+/** Settings in codex-acp's CODEX_CONFIG that choose whose login, which login store or which endpoint is used. */
+const CODEX_LOGIN_KEYS = /^(model_providers?|profiles?|openai_base_url|chatgpt_base_url|cli_auth_credentials_store|preferred_auth_method|forced_.*)(\.|$)/;
+
+/** The server's CODEX_CONFIG without those keys; undefined when nothing usable is left. */
+function withoutCodexLogin(json: string): string | undefined {
+	try {
+		const parsed: unknown = JSON.parse(json);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+		const kept = Object.entries(parsed).filter(([k]) => !CODEX_LOGIN_KEYS.test(k));
+		return kept.length ? JSON.stringify(Object.fromEntries(kept)) : undefined;
+	} catch { return undefined; }
 }
 
 /** The name an account gets before anyone names it: "<first word of the CLI's name> <n>" ("Claude 1", "Codex 2"). */
