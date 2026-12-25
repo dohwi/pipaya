@@ -25,6 +25,8 @@ pub struct State {
     status: Mutex<(Status, String)>,
     // Consumed once: cancelling the busy-work prompt must restore hide-on-close.
     quit: AtomicBool,
+    /// A repaint is already due (see `refresh`).
+    retrying: AtomicBool,
     #[cfg(target_os = "macos")]
     hiding: Mutex<FullscreenHide>,
 }
@@ -41,7 +43,7 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
         let fullscreen = window.is_fullscreen().unwrap_or(false);
-        let step = state.hiding.lock().unwrap_or_else(|e| e.into_inner()).close(fullscreen);
+        let step = hiding(app, |h| h.close(fullscreen));
         run_step(app, &window, step)
     }
     #[cfg(not(target_os = "macos"))]
@@ -49,34 +51,107 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+fn hiding<T>(app: &AppHandle, f: impl FnOnce(&mut FullscreenHide) -> T) -> T {
+    f(&mut app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(target_os = "macos")]
 fn run_step(app: &AppHandle, window: &tauri::WebviewWindow, step: Step) -> bool {
     match step {
-        Step::Hide => return window.hide().is_ok(),
-        Step::Nothing => return true,
-        Step::Leave => {}
+        Step::Hide => window.hide().is_ok(),
+        Step::Nothing | Step::Wait(_) => true,
+        Step::Leave => {
+            // From here on the window no longer reports full screen, and macOS may announce the animation later.
+            let turn = hiding(app, |h| h.moving());
+            if window.set_fullscreen(false).is_err() {
+                hiding(app, |h| *h = FullscreenHide::default());
+                return false;
+            }
+            give_up_later(app, turn);
+            true
+        }
     }
-    if window.set_fullscreen(false).is_err() {
-        *app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()) = FullscreenHide::default();
-        return false;
-    }
-    let (app, window) = (app.clone(), window.clone());
+}
+
+/// An animation takes under a second.
+#[cfg(target_os = "macos")]
+fn give_up_later(app: &AppHandle, turn: u64) {
+    let app = app.clone();
     std::thread::spawn(move || {
-        // Twice the animation: a close while the window was still entering full screen has to wait for both.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        std::thread::sleep(std::time::Duration::from_secs(5));
         let main = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let fullscreen = window.is_fullscreen().unwrap_or(false);
-            let step = main.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).left(fullscreen);
-            run_step(&main, &window, step);
+            if let Some(window) = main.get_webview_window("main") {
+                let fullscreen = window.is_fullscreen().unwrap_or(false);
+                let step = hiding(&main, |h| h.timed_out(turn, fullscreen));
+                run_step(&main, &window, step);
+            }
         });
     });
-    true
+}
+
+/// Follow the main window into and out of full screen. The observers live as long as the app.
+#[cfg(target_os = "macos")]
+fn watch_fullscreen(app: &AppHandle) {
+    use objc2_app_kit::{
+        NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+        NSWindowWillEnterFullScreenNotification, NSWindowWillExitFullScreenNotification,
+    };
+    use objc2_foundation::NSNotificationCenter;
+    let Some(ns_window) = app.get_webview_window("main").and_then(|w| w.ns_window().ok()) else {
+        return;
+    };
+    // SAFETY: a live NSWindow, used on the main thread (setup) only to filter the notifications by sender.
+    let ns_window = unsafe { &*ns_window.cast::<objc2::runtime::AnyObject>() };
+    let events = unsafe {
+        [
+            (NSWindowWillEnterFullScreenNotification, None),
+            (NSWindowWillExitFullScreenNotification, None),
+            (NSWindowDidEnterFullScreenNotification, Some(true)),
+            (NSWindowDidExitFullScreenNotification, Some(false)),
+        ]
+    };
+    for (name, ended) in events {
+        let app = app.clone();
+        let block = block2::RcBlock::new(move |_| match ended {
+            None => {
+                let turn = hiding(&app, |h| h.moving());
+                give_up_later(&app, turn);
+            }
+            Some(fullscreen) => {
+                let step = hiding(&app, |h| h.settled(fullscreen));
+                if step == Step::Nothing {
+                    return;
+                }
+                // Not from inside the notification: the window's own delegate has to finish first.
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    let main = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(window) = main.get_webview_window("main") {
+                            run_step(&main, &window, step);
+                        }
+                    });
+                });
+            }
+        });
+        // SAFETY: the block takes the notification it is given, and AppKit posts these on the main thread.
+        let observer = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(name),
+                Some(ns_window),
+                None,
+                &block,
+            )
+        };
+        std::mem::forget(observer);
+    }
 }
 
 /// Call before showing the main window.
 #[cfg(target_os = "macos")]
 pub fn cancel_hide(app: &AppHandle) {
-    app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).show();
+    hiding(app, |h| h.show());
 }
 
 /// The page owns the setting; this copy tells the next start whether to draw the icon before the page has loaded.
@@ -89,9 +164,13 @@ fn hidden_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 pub fn install(app: &AppHandle) -> bool {
     #[cfg(windows)]
     watch_taskbar_theme(app.clone());
+    #[cfg(target_os = "macos")]
+    watch_fullscreen(app);
     let wanted = !hidden_file(app).is_ok_and(|f| f.exists());
     let shown = wanted && build(app).is_ok();
     app.state::<State>().shown.store(shown, Ordering::SeqCst);
+    // Marks the idle icon as a template on macOS.
+    refresh(app);
     shown || cfg!(target_os = "macos")
 }
 
@@ -125,9 +204,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
     }
     state.shown.store(visible, Ordering::SeqCst);
     // Windows drops changes made to a removed icon.
-    if visible {
-        let _ = refresh(app);
-    }
+    refresh(app);
     // An agent can change the setting while the window is hidden. Without a Dock nothing else would bring it back.
     if !visible && !cfg!(target_os = "macos") {
         if let Some(window) = app.get_webview_window("main") {
@@ -142,24 +219,39 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
 pub fn set_status(app: &AppHandle, status: &str, detail: &str) -> Result<(), String> {
     let status = Status::parse(status).ok_or("unknown tray status")?;
     *app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner()) = (status, detail.into());
-    if !app.state::<State>().shown.load(Ordering::SeqCst) {
-        return Ok(()); // painted when it is shown again
-    }
-    refresh(app).map_err(|e| e.to_string())
+    refresh(app);
+    Ok(())
 }
 
-/// Fails on Windows while there is no taskbar (login, Explorer restart); the page then sends the status again.
-fn refresh(app: &AppHandle) -> tauri::Result<()> {
-    if let Some(tray) = app.tray_by_id(ID) {
-        tray.set_tooltip(Some(tooltip(app)))?;
+/// Show the latest status on the icon. Main thread only. Windows refuses while there is no taskbar (login, Explorer
+/// restart) and later brings back the old icon, so it is tried again until it works or the icon is turned off.
+fn refresh(app: &AppHandle) {
+    let state = app.state::<State>();
+    if state.shown.load(Ordering::SeqCst) && paint(app).is_err() && !state.retrying.swap(true, Ordering::SeqCst) {
+        retry(app.clone(), 2);
     }
-    paint(app)
+}
+
+fn retry(app: AppHandle, seconds: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        let main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let state = main.state::<State>();
+            if state.shown.load(Ordering::SeqCst) && paint(&main).is_err() {
+                retry(main.clone(), (seconds * 2).min(30));
+            } else {
+                state.retrying.store(false, Ordering::SeqCst);
+            }
+        });
+    });
 }
 
 fn paint(app: &AppHandle) -> tauri::Result<()> {
     let Some(tray) = app.tray_by_id(ID) else {
         return Ok(());
     };
+    tray.set_tooltip(Some(tooltip(app)))?;
     let status = current_status(app);
     // A template image follows the menu bar's own black or white.
     #[cfg(target_os = "macos")]
@@ -261,9 +353,7 @@ fn watch_taskbar_theme(app: AppHandle) {
                 light = now;
                 // Tray handles belong to the main thread, and there no newer status can be painted over.
                 let main = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let _ = paint(&main);
-                });
+                let _ = app.run_on_main_thread(move || refresh(&main));
             }
         }
     });
@@ -340,8 +430,5 @@ fn build(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             _ => {}
         })
         .build(app)?;
-    // Marks the idle icon as a template on macOS. On Windows the taskbar may not be up yet at login: the icon is
-    // registered once it is, so a failure here is not a missing tray.
-    let _ = paint(app);
     Ok(())
 }

@@ -644,10 +644,13 @@ export function macCloseWindowKey(
   return e.metaKey && !e.ctrlKey ? "close" : "leave";
 }
 
-/** Whether these keys (in the order they went down, the last one just now) begin or complete a longer shortcut than the last key alone. */
-export function inLongerShortcut(mods: { mod: boolean; alt: boolean; shift: boolean }, keys: string[], bindings: Record<string, string>): boolean {
-  if (hasLongerBinding(buildCombo(mods, keys.slice(-1)), bindings)) return true;
-  return keys.length > 1 && !!actionFor(buildCombo(mods, keys), bindings, true);
+/** Whether some shortcut holds the one key of `combo` together with others, in any place (Y+W and W+Y for W). */
+export function inLongerShortcut(combo: string, bindings: Record<string, string>): boolean {
+  const me = splitCombo(combo);
+  return Object.values(bindings).some((b) => {
+    const o = splitCombo(b || "");
+    return o.keys.length > 1 && o.mods.join() === me.mods.join() && o.keys.includes(me.keys[0]);
+  });
 }
 
 export type ChordStep =

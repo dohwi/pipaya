@@ -15,22 +15,17 @@ const call = async (command: string, args: Record<string, unknown>) => {
 	await invoke(command, args);
 };
 
-/** Follows the counts, sending only changes, in order. A failed one (no taskbar yet) is sent again unless a newer one replaced it. */
-export function createTrayStatus(retryMs = 3000): (counts: Record<Activity, number>) => void {
+/** Follows the counts, sending only changes, in order. The app repaints by itself when the system refuses for a while. */
+export function createTrayStatus(): (counts: Record<Activity, number>) => void {
 	if (!hasTray()) return () => {};
 	let last = "";
 	let queue = Promise.resolve();
-	const send = (next: ReturnType<typeof trayStatus>, key: string, tries: number) => {
-		queue = queue.then(() => (last === key ? call("set_tray_status", next) : undefined)).catch(() => {
-			if (tries > 0) setTimeout(() => last === key && send(next, key, tries - 1), retryMs);
-		});
-	};
 	return (counts) => {
 		const next = trayStatus(counts);
 		const key = `${next.status}\n${next.detail}`;
 		if (key === last) return;
 		last = key;
-		send(next, key, 20);
+		queue = queue.then(() => call("set_tray_status", next)).catch(() => {});
 	};
 }
 

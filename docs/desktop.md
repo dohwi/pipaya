@@ -45,8 +45,9 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 ## Tray (Windows, macOS)
 
 - Closing the main window (its button, or ⌘W in the Mac app) hides it. The app and server keep running.
+- On macOS a full screen window leaves full screen first and is hidden when AppKit reports the animation over (`FullscreenHide` in `tray_core.rs`): hidden earlier, it would leave a black Space.
 - A click on the icon opens the window; a right click opens the menu.
-- The icon is the Android notification silhouette, painted natively. The page sends the most urgent `Activity` over all connected servers (`src/lib/tray.ts`): asking orange, failed red, done green, working blue. Idle follows the menu bar or taskbar (black or white). Counts are in the tooltip.
+- The icon is the Android notification silhouette, painted natively. The page sends the most urgent `Activity` over all connected servers (`src/lib/tray.ts`): asking orange, failed red, done green, working blue. Idle follows the menu bar or taskbar (black or white). Counts are in the tooltip. Windows refuses changes while there is no taskbar, so a refused one is repeated natively.
 - **Tray icon** in Settings (device setting `tray`) removes it. The page owns the setting; a `tray-hidden` file in the app data folder tells the next start. Without the icon, closing the window still hides it on macOS, where the Dock opens it again. On Windows nothing else could, so closing follows the normal exit path. "Start in Background at Login" is in the icon's menu: show the icon to change it.
 - `backgroundThrottling` is `throttle` for the main window: by default macOS suspends a page hidden for some minutes, and the icon would stop changing.
 - **Quit ... and Stop Server** shows the window first, because the page asks for confirmation when work is running.

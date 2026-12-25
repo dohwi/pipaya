@@ -387,16 +387,20 @@ async function closeAppWindow() {
   await invoke("close_window").catch(() => {});
 }
 
-const closeKeyInLonger = (e: KeyboardEvent) =>
-  inLongerShortcut({ mod: true, alt: e.altKey, shift: e.shiftKey }, [...[...held].filter((k) => k !== keyName(e.code)), keyName(e.code)], app.prefs.bindings);
+/** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
+const closeKeyShared = () => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, app.prefs.bindings);
+
+/** ⌘W pressed first of W+Y held together: closing waits this long for the other key. */
+const CLOSE_WAIT_MS = 400;
+let closeTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
- * In the middle of a chord, or when the key belongs to a longer shortcut, the usual rules decide instead.
+ * In the middle of a chord, or when a longer shortcut uses the key, the usual rules decide instead.
  */
 export function onCloseWindowKey(e: KeyboardEvent): boolean {
   const { bindings, recordingKey } = app.prefs;
-  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyInLonger(e)) return false;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyShared()) return false;
   e.preventDefault();
   e.stopPropagation();
   if (!e.repeat) runAction("closeWindow");
@@ -626,6 +630,7 @@ export function notePress(e: PointerEvent) {
 
 /** Leave a half-typed shortcut (Ctrl+B pressed, waiting for the next key) without running anything. */
 export function cancelChord() {
+  clearTimeout(closeTimer);
   disarmPrefixAction();
   chord.prefix = null;
 }
@@ -664,6 +669,7 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
+  if (!e.repeat && !MODIFIER_CODE.test(e.code)) clearTimeout(closeTimer);
   if (onCloseWindowKey(e)) return;
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
@@ -724,7 +730,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
   const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
-  if (ctrlClose && !closeKeyInLonger(e)) return;
+  if (ctrlClose && !closeKeyShared()) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
@@ -867,6 +873,10 @@ export function onShortcut(e: KeyboardEvent) {
       chord.prefix = prefix;
       if (id && !(ctrlClose && id === "closeWindow")) armPrefixAction(id);
     } else {
+      if (id === "closeWindow") {
+        if (!ctrlClose) closeTimer = setTimeout(() => runAction("closeWindow"), closeKeyShared() ? CLOSE_WAIT_MS : 0);
+        return;
+      }
       if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
