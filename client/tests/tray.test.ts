@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Activity } from "../src/lib/activity";
 import { setLang } from "../src/lib/i18n";
-import { bindingsFrom, DEFAULT_BINDINGS, macCloseWindowKey } from "../src/lib/keys";
+import { bindingsFrom, DEFAULT_BINDINGS, inLongerShortcut, macCloseWindowKey } from "../src/lib/keys";
 import { readSettingsDeviceCaps } from "../src/lib/settings-device";
 import { queryWords, searchSettings } from "../src/lib/settings-search";
 import { appTakesKey } from "../src/lib/terminal";
@@ -43,17 +43,30 @@ describe("tray status", () => {
 				sent.push([command, args]);
 				if (sent.length === 1) throw new Error("no tray");
 			});
-			const send = createTrayStatus();
+			const send = createTrayStatus(20);
 			send(counts({ working: 1 }));
 			send(counts({ working: 1, idle: 5 }));
+			await Bun.sleep(5);
 			send(counts({ done: 1 }));
 			await setTrayVisible(false);
-			await Bun.sleep(10);
+			await Bun.sleep(60); // the failed one is not sent again: a newer one replaced it
 			expect(sent.filter((x) => (x as [string])[0] === "set_tray_status")).toEqual([
 				["set_tray_status", { status: "working", detail: "작업 중 1" }],
 				["set_tray_status", { status: "done", detail: "작업 완료 1" }],
 			]);
 			expect(sent).toContainEqual(["set_tray_visible", { visible: false }]);
+		});
+	});
+
+	test("a status that failed is sent again until it is shown", async () => {
+		await on(WINDOWS, true, async () => {
+			const sent: unknown[] = [];
+			mockIPC((_, args) => {
+				if (sent.push(args) < 3) throw new Error("no taskbar yet");
+			});
+			createTrayStatus(5)(counts({ done: 1 }));
+			await Bun.sleep(80);
+			expect(sent).toEqual(Array(3).fill({ status: "done", detail: "작업 완료 1" }));
 		});
 	});
 
@@ -86,6 +99,13 @@ describe("close window shortcut", () => {
 		expect(macCloseWindowKey(key({ metaKey: true }), { ...bound, closeWindow: "" }, true)).toBeNull();
 		expect(macCloseWindowKey(key({ ctrlKey: true }), bound, false)).toBeNull();
 		expect(appTakesKey(key({ ctrlKey: true }), bound, false, true, false)).toBe(false);
+	});
+	test("a longer shortcut with the same key keeps it", () => {
+		const cmd = { mod: true, alt: false, shift: false };
+		expect(inLongerShortcut(cmd, ["W"], bound)).toBe(false);
+		expect(inLongerShortcut(cmd, ["W"], { ...bound, openGraph: "Mod+W+X" })).toBe(true);
+		expect(inLongerShortcut(cmd, ["Y", "W"], bound)).toBe(false);
+		expect(inLongerShortcut(cmd, ["Y", "W"], { ...bound, openGraph: "Mod+Y+W" })).toBe(true);
 	});
 	test("a shortcut the user chose keeps its keys when a settings file is restored over a new default", () => {
 		const taken = DEFAULT_BINDINGS.toggleSidebar;

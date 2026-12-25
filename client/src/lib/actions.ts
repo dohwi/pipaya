@@ -34,6 +34,7 @@ import {
   hasLongerBinding,
   isBareCombo,
   isMac,
+  inLongerShortcut,
   keyName,
   macCloseWindowKey,
   MAX_KEYS,
@@ -386,13 +387,16 @@ async function closeAppWindow() {
   await invoke("close_window").catch(() => {});
 }
 
+const closeKeyInLonger = (e: KeyboardEvent) =>
+  inLongerShortcut({ mod: true, alt: e.altKey, shift: e.shiftKey }, [...[...held].filter((k) => k !== keyName(e.code)), keyName(e.code)], app.prefs.bindings);
+
 /**
  * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
- * In the middle of a chord, or when a longer shortcut starts with the same keys, the chord rules decide instead.
+ * In the middle of a chord, or when the key belongs to a longer shortcut, the usual rules decide instead.
  */
 export function onCloseWindowKey(e: KeyboardEvent): boolean {
   const { bindings, recordingKey } = app.prefs;
-  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || hasLongerBinding(bindings.closeWindow, bindings)) return false;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyInLonger(e)) return false;
   e.preventDefault();
   e.stopPropagation();
   if (!e.repeat) runAction("closeWindow");
@@ -719,7 +723,8 @@ export function onShortcutCapture(e: KeyboardEvent) {
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
-  if (macCloseWindowKey(e, app.prefs.bindings) === "leave") return;
+  const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
+  if (ctrlClose && !closeKeyInLonger(e)) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
@@ -860,7 +865,7 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
-      if (id) armPrefixAction(id);
+      if (id && !(ctrlClose && id === "closeWindow")) armPrefixAction(id);
     } else {
       if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)

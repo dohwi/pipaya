@@ -644,6 +644,12 @@ export function macCloseWindowKey(
   return e.metaKey && !e.ctrlKey ? "close" : "leave";
 }
 
+/** Whether these keys (in the order they went down, the last one just now) begin or complete a longer shortcut than the last key alone. */
+export function inLongerShortcut(mods: { mod: boolean; alt: boolean; shift: boolean }, keys: string[], bindings: Record<string, string>): boolean {
+  if (hasLongerBinding(buildCombo(mods, keys.slice(-1)), bindings)) return true;
+  return keys.length > 1 && !!actionFor(buildCombo(mods, keys), bindings, true);
+}
+
 export type ChordStep =
   | { kind: "wait"; prefix: Recording }
   | { kind: "run"; id: ActionId }

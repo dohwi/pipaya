@@ -46,6 +46,49 @@ pub fn hides_on_close(quitting: bool, tray_shown: bool, dock: bool) -> bool {
     !quitting && (tray_shown || dock)
 }
 
+/// Hiding a full screen macOS window leaves its Space behind, black, so it leaves full screen first and is hidden once the
+/// animation is over. The window stops reporting full screen as soon as it starts leaving, so that is tracked here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Default)]
+pub struct FullscreenHide {
+    leaving: bool,
+    wanted: bool,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, PartialEq)]
+pub enum Step {
+    Hide,
+    /// Leave full screen, then ask `left` after the animation.
+    Leave,
+    Nothing,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl FullscreenHide {
+    pub fn close(&mut self, fullscreen: bool) -> Step {
+        if !self.leaving && !fullscreen {
+            return Step::Hide;
+        }
+        self.wanted = true;
+        if std::mem::replace(&mut self.leaving, true) { Step::Nothing } else { Step::Leave }
+    }
+
+    /// The window is being shown: the hide is off, but the animation still runs.
+    pub fn show(&mut self) {
+        self.wanted = false;
+    }
+
+    /// The animation is over. `fullscreen`: the user went back to full screen meanwhile.
+    pub fn left(&mut self, fullscreen: bool) -> Step {
+        self.leaving = self.wanted && fullscreen;
+        if self.leaving {
+            return Step::Leave;
+        }
+        if std::mem::take(&mut self.wanted) { Step::Hide } else { Step::Nothing }
+    }
+}
+
 /// The smallest drawn size that fills a slot of `slot` px, else the largest one.
 pub fn pick_size(sizes: &[u32], slot: u32) -> usize {
     sizes.iter().position(|s| *s >= slot).unwrap_or(sizes.len().saturating_sub(1))
@@ -94,6 +137,28 @@ mod tests {
         assert!(hides_on_close(false, false, true));
         assert!(!hides_on_close(false, false, false));
         assert!(!hides_on_close(true, true, true));
+    }
+
+    #[test]
+    fn a_full_screen_window_is_hidden_only_after_the_animation() {
+        let mut w = FullscreenHide::default();
+        assert_eq!(w.close(false), Step::Hide);
+        assert_eq!(w.close(true), Step::Leave);
+        assert_eq!(w.close(false), Step::Nothing); // a second close while it leaves
+        assert_eq!(w.left(false), Step::Hide);
+        assert_eq!(w.close(false), Step::Hide);
+        // Shown while it leaves: stays, unless closed again before the animation is over.
+        assert_eq!(w.close(true), Step::Leave);
+        w.show();
+        assert_eq!(w.left(false), Step::Nothing);
+        assert_eq!(w.close(true), Step::Leave);
+        w.show();
+        assert_eq!(w.close(false), Step::Nothing);
+        assert_eq!(w.left(false), Step::Hide);
+        // Back in full screen before it is over.
+        assert_eq!(w.close(true), Step::Leave);
+        assert_eq!(w.left(true), Step::Leave);
+        assert_eq!(w.left(false), Step::Hide);
     }
 
     #[test]

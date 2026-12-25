@@ -1,6 +1,8 @@
 //! The tray (menu bar) icon: a silhouette coloured by what the conversations are doing. A login start runs the usual
 //! webview (and its bundled server) without showing it.
 use crate::tray_core::{hides_on_close, pick_size, tint, Status};
+#[cfg(target_os = "macos")]
+use crate::tray_core::{FullscreenHide, Step};
 use auto_launch::{AutoLaunchBuilder, WindowsEnableMode};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -23,9 +25,8 @@ pub struct State {
     status: Mutex<(Status, String)>,
     // Consumed once: cancelling the busy-work prompt must restore hide-on-close.
     quit: AtomicBool,
-    /// The delayed hide still wanted (see `hide_on_close`), and a counter to tell it from earlier ones.
     #[cfg(target_os = "macos")]
-    hiding: Mutex<(Option<u64>, u64)>,
+    hiding: Mutex<FullscreenHide>,
 }
 
 pub fn hide_on_close(app: &AppHandle) -> bool {
@@ -37,52 +38,45 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
     let Some(window) = app.get_webview_window("main") else {
         return false;
     };
-    // Hiding a full screen window leaves its Space behind, black: leave full screen first, hide after the animation.
-    // The window stops reporting full screen as soon as it starts leaving, so a second close must wait for the first.
     #[cfg(target_os = "macos")]
     {
         let fullscreen = window.is_fullscreen().unwrap_or(false);
-        let turn = {
-            let mut hiding = state.hiding.lock().unwrap_or_else(|e| e.into_inner());
-            if hiding.0.is_some() {
-                return true;
-            }
-            hiding.1 += 1;
-            if fullscreen {
-                hiding.0 = Some(hiding.1);
-            }
-            hiding.1
-        };
-        if fullscreen {
-            if window.set_fullscreen(false).is_err() {
-                cancel_hide(app);
-                return false;
-            }
-            let app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(std::time::Duration::from_secs(1));
-                // On the main thread, where every show runs or is queued: none can land between the check and the hide.
-                let main = app.clone();
-                let _ = app.run_on_main_thread(move || {
-                    let state = main.state::<State>();
-                    let mut hiding = state.hiding.lock().unwrap_or_else(|e| e.into_inner());
-                    if hiding.0 == Some(turn) {
-                        hiding.0 = None;
-                        drop(hiding);
-                        let _ = window.hide();
-                    }
-                });
-            });
-            return true;
-        }
+        let step = state.hiding.lock().unwrap_or_else(|e| e.into_inner()).close(fullscreen);
+        run_step(app, &window, step)
     }
+    #[cfg(not(target_os = "macos"))]
     window.hide().is_ok()
+}
+
+#[cfg(target_os = "macos")]
+fn run_step(app: &AppHandle, window: &tauri::WebviewWindow, step: Step) -> bool {
+    match step {
+        Step::Hide => return window.hide().is_ok(),
+        Step::Nothing => return true,
+        Step::Leave => {}
+    }
+    if window.set_fullscreen(false).is_err() {
+        *app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()) = FullscreenHide::default();
+        return false;
+    }
+    let (app, window) = (app.clone(), window.clone());
+    std::thread::spawn(move || {
+        // Twice the animation: a close while the window was still entering full screen has to wait for both.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let main = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let fullscreen = window.is_fullscreen().unwrap_or(false);
+            let step = main.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).left(fullscreen);
+            run_step(&main, &window, step);
+        });
+    });
+    true
 }
 
 /// Call before showing the main window.
 #[cfg(target_os = "macos")]
 pub fn cancel_hide(app: &AppHandle) {
-    app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).0 = None;
+    app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).show();
 }
 
 /// The page owns the setting; this copy tells the next start whether to draw the icon before the page has loaded.
@@ -130,6 +124,10 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
         None => {}
     }
     state.shown.store(visible, Ordering::SeqCst);
+    // Windows drops changes made to a removed icon.
+    if visible {
+        let _ = refresh(app);
+    }
     // An agent can change the setting while the window is hidden. Without a Dock nothing else would bring it back.
     if !visible && !cfg!(target_os = "macos") {
         if let Some(window) = app.get_webview_window("main") {
@@ -144,10 +142,18 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
 pub fn set_status(app: &AppHandle, status: &str, detail: &str) -> Result<(), String> {
     let status = Status::parse(status).ok_or("unknown tray status")?;
     *app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner()) = (status, detail.into());
-    if let Some(tray) = app.tray_by_id(ID) {
-        let _ = tray.set_tooltip(Some(tooltip(app)));
+    if !app.state::<State>().shown.load(Ordering::SeqCst) {
+        return Ok(()); // painted when it is shown again
     }
-    paint(app).map_err(|e| e.to_string())
+    refresh(app).map_err(|e| e.to_string())
+}
+
+/// Fails on Windows while there is no taskbar (login, Explorer restart); the page then sends the status again.
+fn refresh(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id(ID) {
+        tray.set_tooltip(Some(tooltip(app)))?;
+    }
+    paint(app)
 }
 
 fn paint(app: &AppHandle) -> tauri::Result<()> {
