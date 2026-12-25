@@ -421,6 +421,9 @@ export interface PeerNetworkRequest {
 	message?: string;
 	count?: number;
 }
+/** Only explicit pre-delivery rejections carry this code. All other failures have unknown delivery status. */
+export type PeerRejection = "invalid" | "missing" | "limited";
+/** Rejects with an Error carrying `peerRejection?: PeerRejection`; never forward the exception itself. */
 export type LocalPeer = (request: PeerNetworkRequest) => Promise<string>;
 export type PeerNetwork = (request: PeerNetworkRequest, local: LocalPeer) => Promise<string>;
 

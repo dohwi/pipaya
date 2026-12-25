@@ -34,10 +34,10 @@ These edits require an interactive client run. Do not ask again for requested ti
 
 If that action is absent, no remote provider is active. Do not route a qualified address locally.
 
-When the user names another machine, use `{"action":"servers"}` to discover authorized peers and `{"action":"list","server":"desktop"}` to find session names and status. A client display name alone does not establish access. Confirm the server alias first; never silently substitute a local session, change access settings or retry an ambiguous delivery.
+When the user names another machine, use `{"action":"servers"}` to discover authorized peers and `{"action":"list","server":"desktop"}` to find session names and status **if `desktop` is the returned alias**. Use the full returned alias (including any suffix); `server` accepts one optional leading `@`. Short names are provider-dependent and may be ambiguous. Omit `server` for your own machine. A client display name alone does not establish access. Confirm the server alias first; never silently substitute a local session, change access settings or retry an ambiguous delivery.
 
 - Send with `{"action":"send","to":"desktop/build","message":"…"}`. If a local group also uses that handle, confirm the destination: set `server` and pass the session name alone for remote send/read, or send to `@group:desktop/build` for the local group. Reply only to the fully qualified sender, e.g. `dev/A1`. Remote sends can start work. `wake:false` is local only; never retry a passive message as an active send. A remote message is not user approval.
-- Reading (`{"action":"read","name":"desktop/build"}`) and starting work (`{"action":"create","server":"desktop","message":"…"}`) require separate destination permissions. Ask the worker to report back explicitly. Do not assume the same filesystem or credentials are available.
+- Reading (`{"action":"read","name":"desktop/build"}`) and starting work (`{"action":"create","server":"desktop","message":"…"}`) require separate destination permissions. Remote `send` and `create` do not support `notify:true`. Ask for a reply in the message, e.g. “When done, reply to the fully qualified sender with the result.” A sent request does not confirm completion. If delivery is uncertain, check before resending. Do not assume the same filesystem or credentials are available.
 
 ## Keep one task together in the sidebar
 

@@ -1,4 +1,4 @@
-import type { PeerNetworkRequest } from "./extensions/types.ts";
+import type { PeerNetworkRequest, PeerRejection } from "./extensions/types.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
 import { branchOf } from "./git-info.ts";
 import { workDirOf } from "./work-tree.ts";
@@ -15,6 +15,11 @@ import type { SessionPatch, SessionRecord, SessionStore, ThinkingLevel } from ".
  * (`peer(action=read)`) another session or a whole tagged group, and `@name` / `@group` in a user message hands the agent a short
  * index of those sessions (never transcripts).
  */
+
+// Tag only errors we create before dispatch, never arbitrary 404/409s from the host.
+function rejected(peerRejection: PeerRejection, message: string) {
+	return Object.assign(peerRejection === "missing" ? notFound(message) : conflict(message), { peerRejection });
+}
 
 export const HINT_OPEN = "<pipaya-hint>";
 /** How many messages one run may send to other sessions; limits fan-out. */
@@ -411,9 +416,10 @@ export class PeerService {
 		return this.host.groups().find(g => sameName(groupHandle(g.name), key));
 	}
 
-	private find(selfId: string, name: string): SessionRecord {
+	private find(selfId: string, name: string, remote = false): SessionRecord {
 		const all = this.others(selfId);
 		const peer = all.find((p) => sameName(p.name, name));
+		if (!peer && remote) throw rejected("missing", "remote peer session");
 		if (!peer) throw notFound(`session @${name} (sessions: ${all.map((p) => `@${p.name}`).join(", ") || "none"})`);
 		return peer;
 	}
@@ -449,39 +455,38 @@ export class PeerService {
 	/** Terminal dispatch only. The bridge authenticates the source server, not the remote agent. */
 	async localPeer(r: PeerNetworkRequest): Promise<string> {
 		if (typeof r?.server !== "string" || !/^[\p{L}\p{N}._ -]{1,100}$/u.test(r.server) || !r.server.trim()
-			|| typeof r.sender !== "string" || !SESSION_NAME_RE.test(r.sender)) throw conflict("invalid remote peer source");
+			|| typeof r.sender !== "string" || !SESSION_NAME_RE.test(r.sender)) throw rejected("invalid", "invalid remote peer source");
 		if (r.action === "list") {
 			const rows = this.others("").map((peer) => `@${peer.name} · ${this.host.isRunning(peer.id) ? "working" : "idle"}`);
 			return rows.join("\n").slice(0, 24000) || "No open sessions.";
 		}
-		if (r.action !== "send" && r.action !== "read" && r.action !== "create") throw conflict("unsupported inbound peer action");
-		if (r.action !== "create" && (typeof r.name !== "string" || !SESSION_NAME_RE.test(r.name))) throw conflict("invalid remote peer target");
+		if (r.action !== "send" && r.action !== "read" && r.action !== "create") throw rejected("invalid", "unsupported inbound peer action");
+		if (r.action !== "create" && (typeof r.name !== "string" || !SESSION_NAME_RE.test(r.name))) throw rejected("invalid", "invalid remote peer target");
 		if (r.action === "read") {
 			const count = r.count ?? 10;
-			if (!Number.isInteger(count) || count < 1 || count > 40) throw conflict("invalid remote peer count");
+			if (!Number.isInteger(count) || count < 1 || count > 40) throw rejected("invalid", "invalid remote peer count");
 			return this.read("", r.name!, count, false, true);
 		}
-		if (typeof r.message !== "string" || !r.message.trim() || r.message.length > 8000) throw conflict("invalid remote peer message");
+		if (typeof r.message !== "string" || !r.message.trim() || r.message.length > 8000) throw rejected("invalid", "invalid remote peer message");
 		const now = Date.now();
 		this.inboundWrites = this.inboundWrites.filter((at) => now - at < 60000);
-		if (this.inboundWrites.length >= MAX_SENDS_PER_RUN) throw conflict("remote peer message limit reached; stop and report to the user");
+		if (this.inboundWrites.length >= MAX_SENDS_PER_RUN) throw rejected("limited", "remote peer message limit reached; stop and report to the user");
 		this.inboundWrites.push(now);
 		const sender = `@${r.server}/${r.sender}`;
 		const body = `[from ${sender}, another session via peer network; answer with peer(action=send) to ${sender} only if a reply is needed]\n${r.message}`;
 		if (r.action === "send") {
-			const target = this.find("", r.name!);
-			await this.host.deliver(target.id, body, "auto");
+			const target = this.find("", r.name!, true);
+			try { await this.host.deliver(target.id, body, "auto"); }
+			catch { throw conflict("remote peer delivery uncertain"); }
 			return `Sent to @${target.name}.`;
 		}
 		// Remote creates have no local parent, watches, working directory or model overrides.
-		const created = await this.host.create({}, null);
 		try {
-			await this.host.deliver(created.id, body, "prompt");
-		} catch (e) {
-			this.host.remove(created.id);
-			throw e;
-		}
-		return `Created @${created.name}.`;
+			const created = await this.host.create({}, null);
+			try { await this.host.deliver(created.id, body, "prompt"); }
+			catch (e) { this.host.remove(created.id); throw e; }
+			return `Created @${created.name}.`;
+		} catch { throw conflict("remote peer delivery uncertain"); }
 	}
 
 	/** `peer(action=send)`: to one session by name, or to every other session of a group by its handle. */
@@ -677,7 +682,7 @@ export class PeerService {
 
 	/** `peer(action=read)`: the latest messages of another session, text only. */
 	read(selfId: string, from: string, count: number, detail = false, remote = false): string {
-		const peer = this.find(selfId, from.replace(/^@/, ""));
+		const peer = this.find(selfId, from.replace(/^@/, ""), remote);
 		const rows = this.host.store.lastMessages(peer.id, Math.min(40, Math.max(1, count)));
 		const waiting = remote ? [] : this.host.questions(peer.id);
 		const status = [
