@@ -17,7 +17,7 @@
 	import Modal from "../ui/Modal.svelte";
 
 	/**
-	 * The messages that were queued (follow_up) or steered but not delivered yet. Enter opens details; Delete returns a message to the composer.
+	 * The messages that were queued (follow_up) or steered but not delivered yet. Enter or Delete returns a message to the composer; Space opens its details.
 	 */
 	// ConversationDialogs keys this instance by transcript, including when a server reuses a session id.
 	const chat = untrack(() => app.chatOf(app.queueDialog));
@@ -167,7 +167,7 @@
 			select(next);
 			// A reorder may still be on its way: stay on the row that was picked, not on its number.
 			if (removing) moved = items[next] ?? null;
-		} else if (e.key === "Enter" || e.key === "Delete") {
+		} else if (e.key === "Enter" || e.key === "Delete" || e.key === " ") {
 			e.preventDefault();
 			const item = items[index];
 			if (!e.repeat && !removing && !pendingKey && item) pendingKey = { key: e.key, item };
@@ -182,7 +182,7 @@
 		// Wait for release so a held key cannot act on the returned draft after focus moves back.
 		const item = items[index];
 		if (!item || !same(item, pending.item)) return;
-		if (pending.key === "Enter") open(index);
+		if (pending.key === " ") open(index);
 		else void remove(item);
 	}
 
@@ -197,7 +197,7 @@
 <!-- The detail takes the full header (its back arrow and the copy button sit on the body's 24px gutter); the list keeps the compact one.
      Both views are as wide and tall as the other reading dialogs (SessionContext) so a long message is not a narrow
      column, and opening a row does not resize the dialog. -->
-<Modal closeShortcut="cancelQueue" dismissible={!removing} onclose={close} onescape={detail ? back : undefined} onback={detail ? back : undefined} title={view && detail ? `${view.mode === "steer" ? t("끼워 넣기") : t("대기열")} ${view.n}` : t("대기열 관리")} sub={detail ? undefined : t("Enter 상세 보기 · Delete로 빼기")} compact={!detail} headerActions={view && detail ? copyAction : undefined} width="xl" maxHeight="760px" layer={4} elevated portal safeArea>
+<Modal closeShortcut="cancelQueue" dismissible={!removing} onclose={close} onescape={detail ? back : undefined} onback={detail ? back : undefined} title={view && detail ? `${view.mode === "steer" ? t("끼워 넣기") : t("대기열")} ${view.n}` : t("대기열 관리")} sub={detail ? undefined : t("Enter로 빼기 · Space 상세 보기")} compact={!detail} headerActions={view && detail ? copyAction : undefined} width="xl" maxHeight="760px" layer={4} elevated portal safeArea>
 	{#if view && detail}
 		<DialogBody>
 			<p class="when">
@@ -240,7 +240,7 @@
 	{:else}
 		<ul bind:this={listEl} use:focusList tabindex="0" role="listbox" aria-label={t("대기열 관리")} aria-activedescendant={items.length ? optionId(index) : undefined} onkeydown={onKey} onkeyup={onKeyUp} onblur={() => (pendingKey = null)}>
 			{#each items as q, i (q.mode + "\u0000" + q.text + "\u0000" + i)}
-				<!-- Enter and clicking open the same detail view. -->
+				<!-- Space and clicking open the same detail view; Enter takes the row out. -->
 				<!-- svelte-ignore a11y_click_events_have_key_events -->
 				<li
 					class:on={i === index}
