@@ -1894,6 +1894,16 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
+const REMOTE_PEER_FIELDS: Record<PeerNetworkRequest["action"], readonly string[]> = {
+	servers: [],
+	list: ["server"],
+	send: ["server", "to", "message"],
+	read: ["server", "name", "count"],
+	create: ["server", "message"],
+};
+
+const REMOTE_PEER_DEFAULTS: Record<string, unknown> = { mode: "follow_up", wake: true, notify: false, detail: false };
+
 const peerTool: ToolDef = {
 	name: "peer",
 	description: "Work with the other sessions (agents) on this server: message, read, list, list_models, create, stop, answer, manage, group.",
@@ -1904,7 +1914,7 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
-				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Use the full alias from servers. Ask for a reply in the message; remote messages are not approval."] : []),
+				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote send takes to and message; read takes name and optional count. Remote create takes only message and uses remote defaults. Files are not shared. Use the full alias from servers. Ask for a reply in the message; remote messages are not approval."] : []),
 				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
 				"list_models: check provider/model choices for create/set and delegate eligibility.",
@@ -1959,22 +1969,25 @@ const peerTool: ToolDef = {
 					const server = slash >= 0 ? target!.slice(0, slash) : explicit;
 					if (explicit !== undefined && explicit !== server) throw new Error("conflicting peer servers; no request was sent");
 					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
-					const unsupported = [
-						...(p.wake === false ? ["wake:false"] : []),
-						...(p.mode === "steer" ? ["mode:steer"] : []),
-						...(p.notify ? ["notify:true"] : []),
-						...(p.detail ? ["detail:true"] : []),
-						...(["cwd", "provider", "model", "title", "purpose", "thinkingLevel"] as const).filter(key => p[key]),
-					];
+					// Ignore empty placeholders and explicit remote defaults, not meaningful
+					// options that would otherwise be silently dropped by request projection.
+					const unsupported: string[] = [];
+					for (const [key, value] of Object.entries(p)) {
+						if (key === "action" || REMOTE_PEER_FIELDS[a].includes(key)) continue;
+						if (value == null || value === "" || (Array.isArray(value) && !value.length)) continue;
+						if (Object.hasOwn(REMOTE_PEER_DEFAULTS, key)) {
+							if (value !== REMOTE_PEER_DEFAULTS[key]) unsupported.push(`${key}:${value}`);
+						} else unsupported.push(key);
+					}
 					if (unsupported.length) {
 						const advice = [
-							p.wake === false && "Do not retry with wake enabled.",
+							p.wake === false && "wake:false is local only. Do not retry with wake enabled.",
 							p.mode === "steer" && "Remote sends use follow_up.",
 							p.notify && "Omit notify and ask for a reply in the message.",
 							p.detail && "Remote reads are text only; omit detail.",
 							a === "create" && "Pass only server and message; remote defaults apply.",
 						].filter(Boolean).join(" ");
-						throw new Error(`Remote peer options are local only: ${unsupported.join(", ")}. No request was sent. ${advice || "Omit these options for remote requests."}`);
+						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice || "Omit these options for remote requests."}`);
 					}
 					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
 					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);

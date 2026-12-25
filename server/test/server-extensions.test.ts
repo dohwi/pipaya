@@ -137,6 +137,8 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
 		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
 		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
+		const defaults = { mode: "follow_up", notify: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
+		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, message: "ok" });
 		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
 		const before = await calls();
 		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
@@ -148,13 +150,26 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 			["model", "m", "defaults"], ["title", "t", "defaults"], ["purpose", "p", "defaults"], ["thinkingLevel", "high", "defaults"],
 		] as const) {
 			const action = option === "detail" ? "read" : advice === "defaults" ? "create" : "send";
-			const error = await run({ action, server: "dev", name: "A1", to: "A1", message: "no", [option]: value });
+			const args = action === "read" ? { name: "A1" } : action === "send" ? { to: "A1", message: "no" } : { message: "no" };
+			const error = await run({ action, server: "dev", ...args, [option]: value });
 			expect(error).toContain(option);
 			expect(error).toContain("No request was sent");
 			expect(error).toContain(advice);
 			expect(error).not.toContain("/private");
 		}
 		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*model.*ask for a reply/);
+		for (const [args, extras] of [
+			[{ action: "servers" }, { server: "dev" }],
+			[{ action: "list", server: "dev" }, { name: "A1", group: "team" }],
+			[{ action: "send", to: "@dev/A1", message: "no" }, { count: 1, name: "B1" }],
+			[{ action: "read", name: "dev/A1" }, { to: "B1", message: "no" }],
+			[{ action: "create", server: "dev", message: "no" }, { name: "A1", to: "B1", members: ["A1"], text: "hidden" }],
+		] as const) {
+			const error = await run({ ...args, ...extras });
+			for (const key of Object.keys(extras)) expect(error).toContain(key);
+			expect(error).toContain("No request was sent");
+			expect(error).not.toContain("hidden");
+		}
 		expect(await calls()).toBe(before);
 		for (const [name, expected] of [["missing", "missing"], ["/invalid", "invalid"]]) {
 			const result = await api("POST", "/server-extensions/bridge/methods/rejection", { action: "read", server: "lab", sender: "R", name });
