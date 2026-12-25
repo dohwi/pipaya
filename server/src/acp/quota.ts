@@ -187,22 +187,33 @@ const AUTH_TEXT = /sign in|signed in|log ?in|logged in|authenticat|unauthori[sz]
 
 type Talk = (write: (line: string) => void, line: Record<string, unknown>) => "done" | undefined;
 
+type RunResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; done: boolean; aborted: boolean };
+
 /**
- * Runs a CLI, feeds it lines and reads JSON lines until `onLine` says it is done (or the process ends / times out).
- * Returns the whole stdout text too, for CLIs that print one JSON document.
+ * Runs a CLI, feeds it lines and reads JSON lines until `onLine` says it is done (or the process ends / times out / is
+ * aborted). Returns the whole stdout text too, for CLIs that print one JSON document.
  */
-async function runCli(cmd: AcpQuotaCommand, cwd: string, input: string[], onLine: Talk | undefined, timeoutMs: number): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean; done: boolean }> {
+async function runCli(cmd: AcpQuotaCommand, cwd: string, input: string[], onLine: Talk | undefined, timeoutMs: number, signal?: AbortSignal): Promise<RunResult> {
+	// already abandoned (forgotten before the run): no process at all
+	if (signal?.aborted) return { stdout: "", stderr: "", code: null, timedOut: false, done: false, aborted: true };
 	const grouped = process.platform !== "win32";
 	const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd, env: cmd.env, detached: grouped, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
 	let timedOut = false;
 	let done = false;
+	let aborted = false;
+	let stopped = false;
 	const kill = () => {
+		if (stopped) return;
+		stopped = true;
 		if (grouped) {
 			try { process.kill(-proc.pid, "SIGTERM"); } catch { /* gone */ }
 			setTimeout(() => { if (isProcessGroupAlive(proc.pid)) forceKillProcess(proc, true); }, 1000);
 		} else forceKillProcess(proc, false);
 	};
 	const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+	// forgotten mid-run (deleted, or its folder changed): the CLI is stopped now, its answer is not used
+	const onAbort = () => { aborted = true; kill(); };
+	signal?.addEventListener("abort", onAbort, { once: true });
 	const write = (line: string) => {
 		try {
 			proc.stdin.write(`${line}\n`);
@@ -241,10 +252,15 @@ async function runCli(cmd: AcpQuotaCommand, cwd: string, input: string[], onLine
 		}
 		: undefined;
 	if (!onLine) try { void proc.stdin.end(); } catch { /* closed */ }
-	const [stdout, stderr] = await Promise.all([readAll(proc.stdout, onText), readAll(proc.stderr)]);
-	const code = await proc.exited;
-	clearTimeout(timer);
-	return { stdout, stderr, code, timedOut, done };
+	try {
+		const [stdout, stderr] = await Promise.all([readAll(proc.stdout, onText), readAll(proc.stderr)]);
+		const code = await proc.exited;
+		return { stdout, stderr, code, timedOut, done, aborted };
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onAbort);
+		if (proc.exitCode === null && !proc.signalCode) kill();
+	}
 }
 
 const failure = (text: string): Pick<AcpQuotaView, "status" | "error"> => {
@@ -252,7 +268,7 @@ const failure = (text: string): Pick<AcpQuotaView, "status" | "error"> => {
 	return AUTH_TEXT.test(clean) ? { status: "auth", error: clean || "not signed in" } : { status: "error", error: clean || "the CLI gave no answer" };
 };
 
-export async function readClaudeQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS): Promise<ReadOut> {
+export async function readClaudeQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS, signal?: AbortSignal): Promise<ReadOut> {
 	let result: Pick<AcpQuotaView, "status" | "windows" | "plan" | "error"> | undefined;
 	const run = await runCli(cmd, cwd, [
 		JSON.stringify({ type: "control_request", request_id: "pipaya-init", request: { subtype: "initialize" } }),
@@ -262,12 +278,13 @@ export async function readClaudeQuota(cmd: AcpQuotaCommand, cwd: string, timeout
 		if (msg.type !== "control_response" || res?.request_id !== "pipaya-usage") return undefined;
 		result = res.subtype === "success" ? parseClaudeUsage(res.response) : { ...failure(str(res.error) ?? "usage request failed"), windows: [] };
 		return "done";
-	}, timeoutMs);
+	}, timeoutMs, signal);
+	if (run.aborted) return { ...failure("the read was cancelled"), windows: [] };
 	if (result) return result;
 	return { ...failure(run.timedOut ? "the CLI did not answer in time" : run.stderr || run.stdout), windows: [] };
 }
 
-export async function readCodexQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS): Promise<ReadOut> {
+export async function readCodexQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS, signal?: AbortSignal): Promise<ReadOut> {
 	let result: Pick<AcpQuotaView, "status" | "windows" | "plan" | "error"> | undefined;
 	const run = await runCli(cmd, cwd, [
 		JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "pipaya", version: "1" } } }),
@@ -278,13 +295,15 @@ export async function readCodexQuota(cmd: AcpQuotaCommand, cwd: string, timeoutM
 		const err = rec(msg.error);
 		result = err ? { ...failure(str(err.message) ?? "rate limit request failed"), windows: [] } : parseCodexRateLimits(msg.result);
 		return "done";
-	}, timeoutMs);
+	}, timeoutMs, signal);
+	if (run.aborted) return { ...failure("the read was cancelled"), windows: [] };
 	if (result) return result;
 	return { ...failure(run.timedOut ? "the CLI did not answer in time" : run.stderr || run.stdout), windows: [] };
 }
 
-export async function readAgyQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS): Promise<ReadOut> {
-	const run = await runCli(cmd, cwd, [], undefined, timeoutMs);
+export async function readAgyQuota(cmd: AcpQuotaCommand, cwd: string, timeoutMs = QUOTA_TIMEOUT_MS, signal?: AbortSignal): Promise<ReadOut> {
+	const run = await runCli(cmd, cwd, [], undefined, timeoutMs, signal);
+	if (run.aborted) return { ...failure("the read was cancelled"), windows: [] };
 	if (run.timedOut) return { ...failure("the CLI did not answer in time"), windows: [] };
 	let doc: unknown;
 	try { doc = JSON.parse(run.stdout); } catch { /* not JSON: an error text */ }
@@ -297,8 +316,12 @@ export interface AcpQuotaSource {
 	command(profileId: string): { agent: AcpAgentKind; cwd: string; cmd: AcpQuotaCommand } | { error: AcpQuotaView["status"]; message: string };
 }
 
-type Reader = (cmd: AcpQuotaCommand, cwd: string) => Promise<ReadOut>;
-const READERS: Record<AcpAgentKind, Reader> = { claude: readClaudeQuota, codex: readCodexQuota, agy: readAgyQuota };
+type Reader = (cmd: AcpQuotaCommand, cwd: string, signal?: AbortSignal) => Promise<ReadOut>;
+const READERS: Record<AcpAgentKind, Reader> = {
+	claude: (cmd, cwd, signal) => readClaudeQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
+	codex: (cmd, cwd, signal) => readCodexQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
+	agy: (cmd, cwd, signal) => readAgyQuota(cmd, cwd, QUOTA_TIMEOUT_MS, signal),
+};
 
 const shape = (q: AcpQuotaReading) => JSON.stringify([q.status, q.plan, q.windows.map((w) => [w.id, w.usedPercent, w.resetsAt])]);
 const sameReading = (a: AcpQuotaReading | undefined, b: AcpQuotaReading) => !!a && shape(a) === shape(b);
@@ -306,18 +329,20 @@ const sameReading = (a: AcpQuotaReading | undefined, b: AcpQuotaReading) => !!a 
 /** Readings per profile, cached; concurrent asks for one profile share one CLI run. */
 export class AcpQuotas {
 	private cache = new Map<string, AcpQuotaReading>();
-	private running = new Map<string, Promise<AcpQuotaReading>>();
+	private running = new Map<string, { controller: AbortController; promise: Promise<AcpQuotaReading> }>();
 	private active = 0;
+	private closed = false;
 	private queue: (() => void)[] = [];
 
 	private async slot<T>(fn: () => Promise<T>): Promise<T> {
 		if (this.active >= MAX_PARALLEL) await new Promise<void>((r) => this.queue.push(r));
-		this.active++;
+		else this.active++;
 		try {
 			return await fn();
 		} finally {
-			this.active--;
-			this.queue.shift()?.();
+			const next = this.queue.shift();
+			if (next) next(); // hand over this slot without freeing it in between
+			else this.active--;
 		}
 	}
 
@@ -332,10 +357,23 @@ export class AcpQuotas {
 		return () => this.listeners.delete(fn);
 	}
 
-	/** Drops a profile's reading (signed out, deleted, or its folder changed). */
+	close(): void {
+		this.closed = true;
+		this.cache.clear();
+		for (const id of this.running.keys()) this.forget(id);
+	}
+
+	/**
+	 * Drops a profile's reading (signed out, deleted, or its folder changed). A CLI already reading for it is stopped, one
+	 * still waiting for a free slot never starts (even when the same id is added again meanwhile), and neither answer is
+	 * cached or handed to a caller that asked again.
+	 */
 	forget(profileId: string): void {
 		this.cache.delete(profileId);
+		const inflight = this.running.get(profileId);
+		if (!inflight) return;
 		this.running.delete(profileId);
+		inflight.controller.abort();
 	}
 
 	/**
@@ -350,30 +388,40 @@ export class AcpQuotas {
 	}
 
 	read(profileId: string, force = false): Promise<AcpQuotaReading> {
+		const cancelled = (): AcpQuotaReading => ({ profileId, status: "error", windows: [], error: "the read was cancelled", checkedAt: this.now() });
+		if (this.closed) return Promise.resolve(cancelled());
 		const hit = this.cache.get(profileId);
 		const ttl = hit?.status === "ok" || hit?.status === "unavailable" ? QUOTA_TTL_MS : QUOTA_ERROR_TTL_MS;
 		if (hit && this.now() - hit.checkedAt < (force ? QUOTA_FORCE_FLOOR_MS : ttl)) return Promise.resolve(hit);
 		const running = this.running.get(profileId);
-		if (running) return running;
+		if (running) return running.promise;
+		const controller = new AbortController();
+		const { signal } = controller;
 		const job = (async (): Promise<AcpQuotaReading> => {
 			const src = this.source.command(profileId);
 			if ("error" in src) return { profileId, status: src.error, windows: [], error: src.message, checkedAt: this.now() };
 			let out: ReadOut;
 			try {
-				out = await this.slot(() => this.readers[src.agent](src.cmd, src.cwd));
+				out = await this.slot(() => {
+					// forgotten (or replaced by a newer read of a re-added id) while waiting for a slot: no CLI starts
+					if (signal.aborted) return Promise.resolve(cancelled());
+					return this.readers[src.agent](src.cmd, src.cwd, signal);
+				});
 			} catch (e) {
 				out = { status: "error", windows: [], error: redactSecrets(e instanceof Error ? e.message : String(e)).slice(0, 300) };
 			}
 			return { profileId, ...out, checkedAt: this.now() };
 		})().then((v) => {
-			if (this.running.get(profileId) === job) {
-				const before = this.cache.get(profileId);
-				this.cache.set(profileId, v);
-				if (!sameReading(before, v)) for (const fn of this.listeners) { try { fn(profileId); } catch { /* a listener never breaks a read */ } }
-			}
+			// a forgotten profile's late answer is dropped, never cached, announced, or handed to a caller that asked again
+			if (signal.aborted) return cancelled();
+			const before = this.cache.get(profileId);
+			this.cache.set(profileId, v);
+			if (!sameReading(before, v)) for (const fn of this.listeners) { try { fn(profileId); } catch { /* a listener never breaks a read */ } }
 			return v;
-		}).finally(() => { if (this.running.get(profileId) === job) this.running.delete(profileId); });
-		this.running.set(profileId, job);
+		}).finally(() => {
+			if (this.running.get(profileId)?.controller === controller) this.running.delete(profileId);
+		});
+		this.running.set(profileId, { controller, promise: job });
 		return job;
 	}
 }

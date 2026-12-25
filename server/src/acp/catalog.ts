@@ -127,13 +127,13 @@ export function mergePerModel(before: AcpCatalog | undefined, next: Omit<AcpCata
 /** One catalog per profile, kept in the settings table so the picker lists models without starting the CLI. */
 export class AcpCatalogs {
 	private probes = new Map<string, Promise<AcpCatalog | null>>();
-	private rpcs = new Set<AcpRpc>();
+	private rpcs = new Map<string, AcpRpc>();
 	private closed = false;
 
 	/** Ends every running probe (server shutdown); later probes do nothing. */
 	async close(): Promise<void> {
 		this.closed = true;
-		await Promise.all([...this.rpcs].map((r) => r.close()));
+		await Promise.all([...this.rpcs.values()].map((r) => r.close()));
 		await Promise.all([...this.probes.values()]);
 	}
 
@@ -161,8 +161,13 @@ export class AcpCatalogs {
 		return full;
 	}
 
+	cancel(profileId: string): void {
+		this.probes.delete(profileId);
+		void this.rpcs.get(profileId)?.close();
+	}
+
 	delete(profileId: string): void {
-		this.probes.delete(profileId); // discard a late answer for a removed or rebound account
+		this.cancel(profileId);
 		this.db.query("DELETE FROM settings WHERE key = $k").run({ k: key(profileId) });
 	}
 
@@ -186,7 +191,7 @@ export class AcpCatalogs {
 				health({ kind: "fault", message: `the agent CLI could not start: ${e instanceof Error ? e.message : String(e)}` });
 				return null;
 			}
-			this.rpcs.add(rpc);
+			this.rpcs.set(profileId, rpc);
 			let timedOut = false;
 			let read: ReturnType<typeof readCatalog>;
 			const timer = setTimeout(() => { timedOut = true; void rpc.close(); }, PROBE_TIMEOUT_MS);
@@ -202,7 +207,7 @@ export class AcpCatalogs {
 				health({ kind: "ok" });
 				read = readCatalog(res);
 				if (typeof res?.sessionId === "string") {
-					await readEachModel(rpc, res.sessionId, read, () => timedOut || this.closed);
+					await readEachModel(rpc, res.sessionId, read, () => timedOut || this.closed || this.probes.get(profileId) !== run);
 					await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
 				}
 			} catch (e) {
@@ -211,7 +216,7 @@ export class AcpCatalogs {
 				return null;
 			} finally {
 				clearTimeout(timer);
-				this.rpcs.delete(rpc);
+				if (this.rpcs.get(profileId) === rpc) this.rpcs.delete(profileId);
 				await rpc.close();
 			}
 			// Publish the cache only after teardown: a live session may register the same list in the meantime.

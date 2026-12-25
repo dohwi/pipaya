@@ -23,7 +23,7 @@ const STATUS_WAIT_MS = 4000;
  * Agent profiles: official agent CLIs (Claude Code, Codex, Antigravity) a session can run on, each with its own login
  * folder. The server installs a profile's CLI itself when it is missing and runs the CLI's own login for the apps.
  */
-export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas, refresher?: Pick<AcpRefresher, "noteInterest">, failover?: AcpFailover, restartProfile?: (id: string) => void): void {
+export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles, logins: AcpLogins, bus: EventBus, { extensionCallerOf, deviceOf }: Pick<HttpAuthContext, "extensionCallerOf" | "deviceOf">, quotas?: AcpQuotas, refresher?: Pick<AcpRefresher, "noteInterest" | "forget">, failover?: AcpFailover, restartProfile?: (id: string) => void): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	// `sessionMode` is always "chat": agent CLIs run only as chats now; kept for apps that still read it
 	const result = Type.Object({ ...AcpProfilesResult.properties, failover: AcpFailoverSchema, sessionMode: Type.Literal("chat") });
@@ -78,12 +78,15 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				const p = after.get(old.id);
 				if (!p || p.agent !== old.agent || profiles.configDir(p) !== profiles.configDir(old)) {
 					logins.invalidate(old.id);
+					refresher?.forget(old.id);
 					quotas?.forget(old.id);
 					failover?.forget(old.id);
 				}
 				// a CLI that runs takes its proxy when it starts: one whose account now goes out another way starts again
-				else if ((p.proxy ?? "") !== (old.proxy ?? "")) {
-					restartProfile?.(old.id);
+				else if ((old.enabled && !p.enabled) || p.proxy !== old.proxy) {
+					logins.invalidate(old.id);
+					if (p.proxy !== old.proxy) restartProfile?.(old.id);
+					refresher?.forget(old.id);
 					quotas?.forget(old.id);
 				}
 			}
@@ -196,19 +199,25 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			// someone looks at limits: the background keeps them fresh from now on (acp/refresh.ts)
 			refresher?.noteInterest();
 			if (id && !profiles.get(id)) throw notFound("agent profile");
-			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			await Promise.race([profiles.refreshStatus(id), Bun.sleep(STATUS_WAIT_MS)]);
 			const wanted = profiles.list().filter((p) => (id ? p.id === id : true) && p.enabled && profiles.view(p, undefined, false).setup.loggedIn !== false);
 			// an extension polls: it gets what the cache holds (refreshed behind it when due) and never forces a CLI run
 			const extension = extensionCallerOf.has(req.raw);
 			const showAccount = !extension && !deviceOf.has(req.raw);
-			const list = await Promise.all(wanted.map(async (p) => {
-				const q = await (extension ? quotas.readStale(p.id) : quotas.read(p.id, refresh === "1"));
+			await Promise.all(wanted.map((p) => extension ? quotas.readStale(p.id) : quotas.read(p.id, refresh === "1")));
+			// A sibling may have kept us waiting past a login or proxy change. Assemble from current bindings and
+			// their current cache only, synchronously; forget() removes both completed and outstanding readings.
+			const list = [];
+			for (const old of wanted) {
+				const p = profiles.get(old.id);
+				const q = quotas.cached(old.id);
+				if (!q || !p?.enabled || old.agent !== p.agent || old.proxy !== p.proxy || profiles.configDir(old) !== profiles.configDir(p)) continue;
 				const v = profiles.view(p, undefined, showAccount);
 				// a CLI's error text can name the account: only the owner's apps see it
 				const { error, ...rest } = q;
 				const plan = p.agent === "agy" && q.status === "ok" ? profiles.catalogs.get(p.id)?.agyPlan : undefined;
-				return { ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label };
-			}));
+				if (v.setup.loggedIn !== false) list.push({ ...rest, ...(plan ? { plan } : {}), ...(showAccount && error ? { error } : {}), agent: p.agent, label: v.label });
+			}
 			return { quotas: list };
 		},
 	});
@@ -223,7 +232,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const id = req.body?.id;
 			if (id && !profiles.get(id)) throw notFound("agent profile");
-			await Promise.race([profiles.refreshStatus(), Bun.sleep(STATUS_WAIT_MS)]);
+			await Promise.race([profiles.refreshStatus(id), Bun.sleep(STATUS_WAIT_MS)]);
 			for (const p of profiles.list()) {
 				if ((id && p.id !== id) || !p.enabled) continue;
 				const v = profiles.view(p, undefined, false);

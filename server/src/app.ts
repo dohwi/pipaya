@@ -282,6 +282,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
 	// Automatic account switching per CLI (acp/failover.ts): which accounts spent their limit, shown in the settings.
 	const acpFailover = new AcpFailover(db);
+	teardown.onClose(() => acpQuotas.close());
 	acpProfiles.spentOf = (id) => {
 		const s = acpFailover.spentUntil(id);
 		return s ? { until: s.until, reason: s.why } : undefined;
@@ -291,7 +292,8 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		if (status === "done") sessions.restartAcpProfile(id);
 		else sessions.clearAcpStandby(id);
 		if (status === "done") {
-			if (acpProfiles.get(id)?.agent === "agy") acpProfiles.catalogs.delete(id); // the new login may have a different tier
+			acpRefresher.forget(id);
+			acpProfiles.catalogs.delete(id); // never reuse a probe or model list from the previous login
 			acpProfiles.forgetStatus(id);
 			acpQuotas.forget(id);
 			acpProfiles.clearFault(id);
@@ -315,6 +317,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			if (!gone.length) return;
 			for (const id of gone) {
 				acpLogins.invalidate(id);
+				acpRefresher.forget(id);
 				acpQuotas.forget(id);
 			}
 			bus.publish(null, "configuration_updated", { scope: "acp" });

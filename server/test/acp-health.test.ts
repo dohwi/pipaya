@@ -50,6 +50,27 @@ async function waitFor(fn: () => boolean, ms = 5000) {
 	expect(fn()).toBe(true);
 }
 
+test("background checks skip disabled and unrelated profiles; disabling discards pending model reads", async () => {
+	const { profiles } = setup(acpScript(OK_NEW));
+	const p = profiles.get("acc")!;
+	try {
+		await profiles.refreshStatus("other");
+		expect(profiles.view(p).setup.loggedIn).toBeNull();
+		await profiles.refreshStatus("acc");
+		expect(profiles.view(p).setup.loggedIn).toBe(true);
+		expect(profiles.refreshModels(p.id)).toBe(true);
+		profiles.set([{ ...p, enabled: false }]);
+		await profiles.refreshStatus();
+		expect(profiles.catalogs.probing(p.id)).toBe(false);
+		expect(profiles.catalogs.get(p.id)).toBeUndefined();
+		expect(profiles.view(p).setup.loggedIn).toBeNull();
+		expect(profiles.quotaCommand(p.id)).toHaveProperty("error");
+		profiles.set([p]);
+		await profiles.refreshStatus();
+		expect(profiles.view(p).setup.loggedIn).toBe(true);
+	} finally { await profiles.close(); }
+});
+
 test("a profile lookup error after a queued turn is granted releases its slot", async () => {
 	const { profiles } = setup("exit 0");
 	profiles.set([{ ...profiles.get("acc")!, maxConcurrent: 1 }]);

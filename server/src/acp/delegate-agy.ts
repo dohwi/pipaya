@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { forceKillProcess } from "../bg-bash.ts";
@@ -427,7 +428,8 @@ async function loginStamp(profiles: AgyProfiles, profileId: string): Promise<str
 	try {
 		const launch = profiles.launch(profileId);
 		const s = await stat(join(launch.env.HOME ?? profiles.configDir(launch.profile), ".gemini", AGY_TOKEN_FILE));
-		return `${s.ino}:${s.mtimeMs}:${s.size}`;
+		const binding = [launch.command, launch.env.HOME ?? profiles.configDir(launch.profile), ...PROXY_ENV.map((k) => launch.env[k])];
+		return `${s.dev}:${s.ino}:${s.mtimeMs}:${s.ctimeMs}:${s.size}:${createHash("sha256").update(JSON.stringify(binding)).digest("hex")}`;
 	} catch { return ""; }
 }
 
@@ -452,8 +454,9 @@ export class AgyConversation {
 
 	/** The running process, if it still fits: same account login, model and effort. */
 	async resume(profileId: string, opts: { value: string; effort?: string }): Promise<AgyReady | undefined> {
-		const key = agyKey(profileId, opts, await loginStamp(this.profiles, profileId));
-		return this.current?.key === key && !this.stop.signal.aborted ? this.current.ready : undefined;
+		const stamp = await loginStamp(this.profiles, profileId);
+		if (!stamp) return undefined;
+		return this.current?.key === agyKey(profileId, opts, stamp) && !this.stop.signal.aborted ? this.current.ready : undefined;
 	}
 
 	/** A new process for the whole transcript; the previous one is stopped first. */
@@ -471,11 +474,18 @@ export class AgyConversation {
 	private async replace(profileId: string, opts: { value: string; effort?: string }, signal: AbortSignal | undefined): Promise<AgyReady> {
 		await this.drop();
 		if (this.stop.signal.aborted) fail("Antigravity subagent run has ended");
-		const key = agyKey(profileId, opts, await loginStamp(this.profiles, profileId));
+		const stamp = await loginStamp(this.profiles, profileId);
+		if (!stamp) fail("This Antigravity account is not available or not signed in");
+		const key = agyKey(profileId, opts, stamp);
 		const stop = signal ? AbortSignal.any([signal, this.stop.signal]) : this.stop.signal;
 		const ready = await AgyReady.start(this.profiles, profileId, opts, stop, this.deps);
 		this.starts++;
-		if (stop.aborted) { await ready.close(); stop.throwIfAborted(); }
+		const current = stop.aborted ? undefined : await loginStamp(this.profiles, profileId);
+		if (stop.aborted || current !== stamp) {
+			await ready.close();
+			stop.throwIfAborted();
+			fail("Antigravity login or connection changed while starting the subagent");
+		}
 		this.current = { key, ready };
 		return ready;
 	}
