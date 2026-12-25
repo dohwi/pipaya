@@ -718,7 +718,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
   }
   if (e.key === "Enter") {
     const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
-    if (id) runAction(id, true);
+    if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
     else navChain.clear();
     return;
   }
@@ -728,6 +728,8 @@ export function onShortcutCapture(e: KeyboardEvent) {
     const own = actionFor(buildCombo(step.prefix, step.prefix.keys), app.prefs.bindings);
     if (own) armPrefixAction(own);
   } else if (step.kind === "run") runAction(step.id, true);
+  // ⌘W again while the first one still waits for its next key: close now.
+  else if (buildCombo(prefix, prefix.keys) === app.prefs.bindings.closeWindow && macCloseWindowKey(e, app.prefs.bindings) === "close") runAction("closeWindow", true);
   else navChain.clear();
 }
 
@@ -876,6 +878,7 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
+      chord.noClose = ctrlClose;
       if (id === "closeWindow") {
         closeOnRelease = !ctrlClose;
         dropOnRelease = ctrlClose;
