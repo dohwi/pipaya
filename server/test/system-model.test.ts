@@ -357,6 +357,56 @@ describe("system model", () => {
 		expect((await api("GET", `/sessions/${id}`)).json.title).toBe("Login fix");
 	});
 
+	test("clear starts automatic labels over and keeps the ones the user set", async () => {
+		const model = { provider: "echo", model: LIGHT.id };
+		const tasks = { sessionTitle: true, sessionPurpose: true, sessionName: true };
+		await api("PUT", "/system-model", { model, tasks });
+		await settle();
+		const get = async (id: string) => (await api("GET", `/sessions/${id}`)).json;
+		const say = async (id: string, text: string) => { await api("POST", `/sessions/${id}/messages`, { text }); await settle(); };
+		const clear = async (id: string) => {
+			const r = await api("POST", `/sessions/${id}/clear`);
+			expect(r.status).toBe(201);
+			await api("PATCH", `/sessions/${id}`, { closed: true });
+			return r.json;
+		};
+		try {
+			const auto = await newSession();
+			await say(auto, '{"title": "Old topic", "purpose": "old role", "name": "old-topic"}');
+			expect(await get(auto)).toMatchObject({ title: "Old topic", purpose: "old role", name: "old-topic" });
+			const next = await clear(auto);
+			expect(next).toMatchObject({ title: "New session", purpose: "" });
+			expect(next.namePinned).toBeUndefined();
+			expect(codenamePrefixOf(next.name)).not.toBeNull();
+			expect((await get(auto)).name).toBe("old-topic"); // the archived chat stays findable by its topic
+			await say(next.id, '{"title": "New topic", "purpose": "new role", "name": "new-topic"}');
+			expect(await get(next.id)).toMatchObject({ title: "New topic", purpose: "new role", name: "new-topic" });
+			// a second clear behaves like the first
+			expect(await clear(next.id)).toMatchObject({ title: "New session", purpose: "" });
+
+			const own = await newSession();
+			await say(own, '{"title": "Auto", "purpose": "auto", "name": "auto-name"}');
+			await api("PATCH", `/sessions/${own}`, { title: "Mine", purpose: "my role", name: "mine" });
+			const kept = await clear(own);
+			expect(kept).toMatchObject({ title: "Mine", purpose: "my role", name: "mine", namePinned: true });
+			await say(kept.id, '{"title": "Nope", "purpose": "nope", "name": "nope"}');
+			expect(await get(kept.id)).toMatchObject({ title: "Mine", purpose: "my role", name: "mine" });
+
+			// without the system model, the first message's text is an automatic title too; the codename moves along
+			await api("PUT", "/system-model", { model: null });
+			const plain = await newSession();
+			await say(plain, "plain first words");
+			const before = await get(plain);
+			expect(before.title).toBe("plain first words");
+			const cleared = await clear(plain);
+			expect(cleared).toMatchObject({ title: "New session", name: before.name });
+			expect((await get(plain)).name).not.toBe(before.name);
+		} finally {
+			await api("PUT", "/system-model", { model, tasks: { ...tasks, sessionName: false } });
+			await settle();
+		}
+	});
+
 	test("a title the user set is kept; only the role is filled in", async () => {
 		const id = await newSession();
 		await api("PATCH", `/sessions/${id}`, { title: "My name" });
