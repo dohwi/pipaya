@@ -48,6 +48,26 @@ describe("adding an account", () => {
 		expect(profiles.addPending("claude").id).toBe("claude-2");
 	});
 
+	test("a deleted account's folder is never handed to a new one, nor removed with it", async () => {
+		const { profiles, advance, idle } = setup();
+		const old = profiles.addPending("agy");
+		const token = join(profiles.configDir(old), ".gemini", "antigravity-cli", "antigravity-oauth-token");
+		mkdirSync(join(token, ".."), { recursive: true });
+		writeFileSync(token, JSON.stringify({ id_token_email: "old@example.com" }));
+		profiles.settle(old.id);
+		profiles.set([]);
+		const made = profiles.addPending("agy");
+		expect(made.id).toBe("agy-2");
+		await profiles.refreshStatus();
+		expect(profiles.view(profiles.get(made.id)!)).toMatchObject({ account: null, label: "Antigravity 2" });
+		expect(profiles.view(profiles.get(made.id)!).setup.loggedIn).not.toBe(true);
+		mkdirSync(profiles.configDir(made), { recursive: true });
+		expect(profiles.addPending("agy").id).toBe("agy-2"); // still waiting: its own folder does not count
+		advance(PENDING_PROFILE_MS);
+		expect(await profiles.expirePending(idle)).toEqual(["agy-2"]);
+		expect(existsSync(token)).toBe(true);
+	});
+
 	test("a saved list never marks an account pending and keeps the mark of one that stays", () => {
 		const { profiles } = setup();
 		profiles.addPending("claude");
