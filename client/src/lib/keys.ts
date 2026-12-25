@@ -61,6 +61,8 @@ export type ActionId =
   | "modelPicker"
   | "cycleModel"
   | "cycleThinking"
+  | "raiseThinking"
+  | "lowerThinking"
   | "splitRight"
   | "splitDown"
   | "stop"
@@ -274,9 +276,21 @@ const BASE: Omit<ActionDef, "group">[] = [
   },
   {
     id: "cycleThinking",
-    label: msg("추론 강도 변경"),
+    label: msg("추론 강도 순환"),
     hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다. 입력창 밖에서 Shift+Tab은 포커스를 뒤로 옮깁니다"),
     default: "Shift+Tab",
+  },
+  {
+    id: "raiseThinking",
+    label: msg("추론 강도 올리기"),
+    hint: msg("모델이 지원하는 한 단계 높은 강도로 바꿉니다. 가장 높은 강도에서 멈춥니다"),
+    default: "Mod+Shift+Period",
+  },
+  {
+    id: "lowerThinking",
+    label: msg("추론 강도 내리기"),
+    hint: msg("모델이 지원하는 한 단계 낮은 강도로 바꿉니다. 가장 낮은 강도에서 멈춥니다"),
+    default: "Mod+Shift+Comma",
   },
   {
     id: "forkSession",
@@ -477,6 +491,8 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   modelPicker: "model",
   cycleModel: "model",
   cycleThinking: "model",
+  raiseThinking: "model",
+  lowerThinking: "model",
   splitRight: "layout",
   splitDown: "layout",
   focusLeft: "pane",

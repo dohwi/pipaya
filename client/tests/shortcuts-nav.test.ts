@@ -239,6 +239,15 @@ describe("shortcut catalogue", () => {
 		expect(chordOptions(prefix, moved).some((o) => o.id === "focusArrows")).toBe(false);
 	});
 
+	test("raising and lowering the thinking level have their own default keys, shared with nothing", () => {
+		expect(actionFor("Mod+Shift+Period", DEFAULT_BINDINGS)).toBe("raiseThinking");
+		expect(actionFor("Mod+Shift+Comma", DEFAULT_BINDINGS)).toBe("lowerThinking");
+		for (const id of ["raiseThinking", "lowerThinking"] as const) {
+			expect(ACTIONS.filter((a) => a.default === DEFAULT_BINDINGS[id])).toHaveLength(1);
+			expect(ACTIONS.find((a) => a.id === id)!.group).toBe("model");
+		}
+	});
+
 	test("Shift+Tab cycles the thinking level from the composer only; elsewhere it moves focus back", () => {
 		const composer = { tagName: "DIV", isContentEditable: true, dataset: { composer: "" } };
 		expect(tabComboYieldsFocus("Shift+Tab", composer)).toBe(false);
