@@ -383,6 +383,22 @@ describe("sidebar shared part", () => {
 });
 
 describe("feedback", () => {
+	test("a dialog that failed again leaves one toast, and Esc puts only that one away, once", () => {
+		const f = new Feedback();
+		const action = { label: "reload", run: () => {} };
+		f.toast("other", "error");
+		f.partFailed("not loaded", action);
+		f.partFailed("not drawn", action);
+		expect(f.toasts.map((x) => x.text)).toEqual(["other", "not drawn"]);
+		expect(f.dismissFailedPart()).toBe(true);
+		expect(f.toasts.map((x) => x.text)).toEqual(["other"]);
+		expect(f.dismissFailedPart()).toBe(false); // the next Esc is the usual one
+		f.partFailed("not drawn", action);
+		f.dismissToast(f.toasts.at(-1)!.id); // closed by hand or timed out
+		expect(f.dismissFailedPart()).toBe(false);
+		f.dismissToast(f.toasts[0]!.id);
+	});
+
 	test("a session's toast shows in its pane while on screen, globally otherwise", () => {
 		const f = new Feedback();
 		f.toast("global", "info", null, undefined, "copy");
