@@ -426,6 +426,43 @@ describe("FileCheckpoints unit", () => {
 		expect(readFileSync(target, "utf8")).toBe("A");
 	});
 
+	test("a write or edit whose run was stopped, or whose file somebody saved, during the checkpoint writes nothing", async () => {
+		const { ws, db, session, ckpt } = makeFixture({ maxFileBytes: 4 });
+		const target = join(ws, "large.txt");
+		let during = () => {};
+		const tools = Object.fromEntries(buildTools(["write", "edit"], ws, [], {
+			sessionId: session.id,
+			getCwd: () => ws,
+			fileCheckpoint: {
+				beforeWrite: async (file) => { const snap = await ckpt.beforeWrite(session.id, 0, ws, file); during(); return snap; },
+				afterWrite: (token, content) => ckpt.afterWrite(token as any, content),
+			},
+		}).map((t) => [t.name, t]));
+		const calls = { write: { path: "large.txt", content: "agent" }, edit: { path: "large.txt", oldText: "original", newText: "agent" } };
+		for (const [name, args] of Object.entries(calls)) {
+			writeFileSync(target, "original text", "utf8");
+			const stop = new AbortController();
+			during = () => { stop.abort(); writeFileSync(target, "saved after the stop", "utf8"); };
+			await expect(tools[name]!.execute("tc", args as never, stop.signal)).rejects.toThrow("aborted");
+			expect(readFileSync(target, "utf8")).toBe("saved after the stop");
+
+			writeFileSync(target, "original text", "utf8");
+			during = () => writeFileSync(target, "saved by the user meanwhile", "utf8");
+			await expect(tools[name]!.execute("tc", args as never)).rejects.toThrow("modified on disk");
+			expect(readFileSync(target, "utf8")).toBe("saved by the user meanwhile");
+		}
+		// The same for a file that did not exist: a stopped write leaves nothing, not even its folder.
+		const stop = new AbortController();
+		during = () => stop.abort();
+		await expect(tools.write!.execute("tc", { path: "new/file.txt", content: "agent" } as never, stop.signal)).rejects.toThrow("aborted");
+		expect(existsSync(join(ws, "new"))).toBe(false);
+		expect(db.query("SELECT COUNT(*) AS n FROM file_checkpoints").get()).toEqual({ n: 0 });
+
+		during = () => {};
+		await tools.write!.execute("tc", { path: "new/file.txt", content: "agent" } as never, new AbortController().signal);
+		expect(readFileSync(join(ws, "new", "file.txt"), "utf8")).toBe("agent");
+	});
+
 	test("a second write in the same turn over a user's edit is a conflict", async () => {
 		const { ws, db, session, ckpt } = makeFixture();
 		const target = join(ws, "same-turn.txt");

@@ -2,13 +2,19 @@
  * Attachments go with their chat. What a user attaches is saved in the working directory (`.pipaya/uploads`, see
  * uploads.ts) and nothing else ever removes it. When a chat is deleted, the files its own messages came with are deleted
  * too, except one that something may still want: another chat, a scheduled task or a goal mentions it, git tracks it, or
- * it was changed after it was attached. A file saved in a folder the chat has left since stays as well.
+ * it was changed after it was attached. A file saved in a folder the chat has left since stays as well, also when the
+ * folder was a link that leads elsewhere by now.
+ *
+ * Nothing is deleted while another pipaya server is installed for the same user (stable next to canary, the desktop app
+ * next to a standalone server): its chats can work in the same folders and name the same files, and this database does
+ * not know them.
  *
  * Runs in the background, because looking for other mentions reads every transcript once. A server that stops meanwhile
  * leaves the files where they are.
  */
 import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { buildChildEnv } from "./child-env.ts";
 import { notedUploads, UPLOAD_DIR } from "./uploads.ts";
@@ -30,9 +36,25 @@ const ELSEWHERE = [
 /** `at`: when its message was written, which is right after the file was. */
 type Attachment = { path: string; size: number; at: number };
 
-/** The upload folder itself, not a link to some other place. */
+const real = (path: string): string => { try { return realpathSync(path); } catch { return resolve(path); } };
+
+/** The folder itself: neither it nor a folder above it is a link to some other place. */
 function isRealFolder(dir: string): boolean {
-	try { return realpathSync(dir) === join(realpathSync(resolve(dir, "../..")), UPLOAD_DIR); } catch { return false; }
+	try { return realpathSync(dir) === dir; } catch { return false; }
+}
+
+/**
+ * Whether another pipaya server keeps a database in one of the usual places: the data folders of `install.sh` and of the
+ * desktop apps (`app_local_data_dir` in client/src-tauri/src/lib.rs). One in a folder of its own choice is not found.
+ */
+export function hasOtherServer(dataDir: string, home = homedir(), env: Record<string, string | undefined> = process.env): boolean {
+	const appData = [join(home, ".local/share"), join(home, "Library/Application Support"), join(home, "AppData/Local"), env.XDG_DATA_HOME, env.LOCALAPPDATA];
+	const dirs = [
+		join(home, ".pipaya"), join(home, ".pipaya-canary"),
+		...appData.flatMap((base) => base ? ["work.pipaya.app", "work.pipaya.app.canary"].map((id) => join(base, id, "server")) : []),
+	];
+	const own = real(dataDir);
+	return dirs.some((dir) => existsSync(join(dir, "pipaya.db")) && real(dir) !== own);
 }
 
 /** The ids of the files git tracks in `dir`; null when there is a repository but git cannot read it. */
@@ -78,7 +100,8 @@ export class UploadCleanup {
 	/** How long reading the transcripts may hold up the server at a time (tests shorten it). */
 	stepMs = 8;
 
-	constructor(private db: Database) {}
+	/** `shared`: whether chats this database does not know may use the same files (see `hasOtherServer`). */
+	constructor(private db: Database, private shared: () => boolean = () => false) {}
 
 	/**
 	 * Call with everything a chat is given that no search might find: what it is sent (or a queued message is changed to),
@@ -95,7 +118,7 @@ export class UploadCleanup {
 	release(chat: { id: string; cwd: string; activeDir?: string | null }): void {
 		this.sent.delete(chat.id);
 		if (this.closed) return;
-		const folders = [chat.cwd, chat.activeDir || chat.cwd].map((dir) => resolve(dir, UPLOAD_DIR));
+		const folders = [chat.cwd, chat.activeDir || chat.cwd].map((dir) => join(real(dir), UPLOAD_DIR));
 		const rows = this.db.query("SELECT data, created_at AS at FROM messages WHERE session_id = ? AND role = 'user' AND instr(data, 'uploads') > 0");
 		for (const row of rows.iterate(chat.id) as Iterable<{ data: string; at: number }>) {
 			let message: { content?: unknown; timestamp?: unknown };
@@ -119,6 +142,7 @@ export class UploadCleanup {
 	}
 
 	private async sweep(files: Attachment[]): Promise<void> {
+		if (this.shared()) return;
 		const left = new Map<string, Attachment[]>();
 		for (const [dir, list] of Map.groupBy(files, (f) => dirname(f.path))) {
 			if (this.closed) return;
@@ -145,6 +169,7 @@ export class UploadCleanup {
 			lastKey = keyOf(last);
 		}
 		// Nothing waits from here on, so no message can slip in between the last look and the deletion.
+		if (this.shared()) return; // again: it may have been installed meanwhile
 		for (const ids of this.sent.values()) for (const id of ids) left.delete(id);
 		for (const { text } of this.db.query(ELSEWHERE).all() as { text: string }[]) keepMentioned(text);
 		const removed = [...left.values()].flat().filter(removeUnchanged).length;

@@ -17,7 +17,7 @@ import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
 import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
-import { UploadCleanup } from "./upload-cleanup.ts";
+import { hasOtherServer, UploadCleanup } from "./upload-cleanup.ts";
 import type { EventBus } from "./events.ts";
 import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
@@ -274,7 +274,7 @@ export class SessionManager {
 		this.sweeper = setInterval(() => this.evictIdle(), 5 * 60_000);
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
-		this.uploads = new UploadCleanup(store.database);
+		this.uploads = new UploadCleanup(store.database, () => hasOtherServer(cfg.dataDir, this.home));
 		this.inbox = new PeerInbox(store.database);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({

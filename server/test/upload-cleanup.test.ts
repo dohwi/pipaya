@@ -1,12 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type App, buildApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { HINT_OPEN } from "../src/peers.ts";
 import { SessionStore } from "../src/store.ts";
-import { UploadCleanup } from "../src/upload-cleanup.ts";
+import { hasOtherServer, UploadCleanup } from "../src/upload-cleanup.ts";
 import { filesNote, inlineImagesHint, notedUploads, saveInlineImages, saveUploads, UPLOAD_DIR } from "../src/uploads.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream, type Plan } from "./support/openai-upstream.ts";
 
@@ -15,14 +15,15 @@ afterEach(() => { for (const fn of cleanups.splice(0).reverse()) fn(); });
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 
 function setup() {
-	const root = mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-"));
+	const root = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-")));
 	cleanups.push(() => rmSync(root, { recursive: true, force: true }));
 	const ws = join(root, "ws");
 	mkdirSync(ws);
 	const db = openDb(":memory:");
 	cleanups.push(() => db.close());
 	const store = new SessionStore(db);
-	const uploads = new UploadCleanup(db);
+	const other = { installed: false };
+	const uploads = new UploadCleanup(db, () => other.installed);
 	const chat = (id: string, cwd = ws, activeDir: string | null = null) => {
 		const now = Date.now();
 		store.create({
@@ -38,7 +39,7 @@ function setup() {
 		return join(dir, saved[0]!.path);
 	};
 	const remove = (id: string) => { uploads.release(store.get(id)!); store.delete(id); };
-	return { root, ws, db, store, uploads, chat, say, attach, remove };
+	return { root, ws, db, store, other, uploads, chat, say, attach, remove };
 }
 
 /** Runs `act` right after a clean-up that was just started has read its `n`th transcript row: with `stepMs` 0 it pauses after each one. */
@@ -135,6 +136,69 @@ describe("attachments of a deleted chat", () => {
 		remove("c");
 		await uploads.idle();
 		expect(existsSync(join(ws, old.path))).toBe(true);
+	});
+
+	test("stay when the chat's folder is a link that leads to a copy by now", async () => {
+		const { root, ws, uploads, chat, say, attach, remove } = setup();
+		const [link, copy] = [join(root, "current"), join(root, "copy")];
+		symlinkSync(ws, link, "junction");
+		chat("a", link);
+		const file = basename(await attach("a", "notes.txt", link));
+		const [picture] = await saveInlineImages(link, [{ data: b64("png"), mimeType: "image/png" }]);
+		say("a", [{ type: "text", text: "#image1" }, { type: "text", text: inlineImagesHint([picture!]) }]);
+		cpSync(ws, copy, { recursive: true, preserveTimestamps: true });
+		unlinkSync(link);
+		symlinkSync(copy, link, "junction");
+		remove("a");
+		await uploads.idle();
+		for (const at of [ws, copy]) expect(readdirSync(join(at, UPLOAD_DIR)).sort()).toEqual([file, basename(picture!.path)].sort());
+
+		// While the link still leads there, the file goes as usual.
+		chat("b", link);
+		const own = await attach("b", "own.txt", link);
+		remove("b");
+		await uploads.idle();
+		expect(existsSync(own)).toBe(false);
+	});
+
+	test("stay while another server is installed, also when it appears during the search", async () => {
+		const { other, uploads, chat, say, attach, remove } = setup();
+		chat("a"); chat("b"); chat("c");
+		const [first, second] = [await attach("a"), await attach("b")];
+		say("c", "something");
+		other.installed = true;
+		remove("a");
+		await uploads.idle();
+		expect(existsSync(first)).toBe(true);
+		other.installed = false;
+		remove("b");
+		await afterRow(uploads, 1, () => { other.installed = true; });
+		expect(existsSync(second)).toBe(true);
+	});
+
+	test("another server is one with a database in a usual place, never this one", () => {
+		const { root } = setup();
+		const install = (...path: string[]) => {
+			const dir = join(root, ...path);
+			mkdirSync(dir, { recursive: true });
+			writeFileSync(join(dir, "pipaya.db"), "");
+			return dir;
+		};
+		const stable = install(".pipaya");
+		mkdirSync(join(root, ".pipaya-canary"));
+		symlinkSync(stable, join(root, "alias"), "junction");
+		expect([stable, join(root, "alias")].map((dir) => hasOtherServer(dir, root, {}))).toEqual([false, false]);
+		expect(hasOtherServer(join(root, "custom"), root, {})).toBe(true);
+		install(".pipaya-canary");
+		expect(hasOtherServer(stable, root, {})).toBe(true);
+		for (const base of [".local/share", "Library/Application Support", "AppData/Local"]) {
+			const home = join(root, "homes", base);
+			const app = install("homes", base, base, "work.pipaya.app", "server");
+			expect([hasOtherServer(app, home, {}), hasOtherServer(join(home, ".pipaya"), home, {})]).toEqual([false, true]);
+		}
+		install("data", "work.pipaya.app.canary", "server");
+		for (const name of ["XDG_DATA_HOME", "LOCALAPPDATA"]) expect(hasOtherServer(join(root, "x"), join(root, "empty"), { [name]: join(root, "data") })).toBe(true);
+		expect(hasOtherServer(join(root, "x"), join(root, "empty"), {})).toBe(false);
 	});
 
 	test("stay while another chat mentions them, whoever wrote it, and go with the last one", async () => {
@@ -322,7 +386,7 @@ describe("through the server", () => {
 	};
 
 	beforeAll(async () => {
-		dir = mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-app-"));
+		dir = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-app-")));
 		ws = join(dir, "ws");
 		mkdirSync(ws);
 		upstream = startEchoUpstream((body) => respond?.(JSON.stringify(body.messages.at(-1))));

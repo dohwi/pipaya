@@ -76,7 +76,7 @@ Bun은 서버 작업 디렉터리의 `.env`를 읽습니다. `.env.example`을 �
 | GET/PUT | `/compaction` | `{auto, model, thresholdPercent}`. 컨텍스트가 모델 창의 `thresholdPercent`%(30–95, 기본 90)에 이르면 프롬프트 전에 자동 압축합니다. `model`은 `{provider, model, thinkingLevel?}` 또는 `null`(세션 모델 그대로 사용) |
 | GET/PUT | `/system-model` | `{model, tasks?, refreshEvery?}`: 백그라운드에서 세션 제목·`purpose`(역할)·선택 `@name`·그룹 이름을 쓰는 가벼운 모델. `model`은 `{provider, model, thinkingLevel?}` 또는 `null`(끄기), `refreshEvery`(`0` = 끄기)는 사용자 메시지 N회마다 자동 작성된 제목·역할 갱신 여부 확인 |
 | GET | `/sessions?limit=&before=&beforeId=&closed=` | 세션 목록. 다음 페이지는 `nextBefore`와 `nextBeforeId`를 함께 전달 |
-| GET/PATCH/DELETE | `/sessions/:id` | 세션 조회/수정/삭제. PATCH는 `closed`도 받습니다. 세션을 삭제하면 첨부한 파일(`.pipaya/uploads`)도 지우지만, 다른 세션이 언급하거나 git이 추적하거나 나중에 고친 파일은 남깁니다. 세션이 더는 쓰지 않는 폴더의 파일과, 저장 폴더를 기록하지 않던 버전에서 첨부한 파일도 남깁니다 |
+| GET/PATCH/DELETE | `/sessions/:id` | 세션 조회/수정/삭제. PATCH는 `closed`도 받습니다. 세션을 삭제하면 첨부한 파일(`.pipaya/uploads`)도 지우지만, 다른 세션이 언급하거나 git이 추적하거나 나중에 고친 파일은 남깁니다. 세션이 더는 쓰지 않는 폴더의 파일과, 저장 폴더를 기록하지 않던 버전에서 첨부한 파일도 남깁니다. 같은 사용자에게 다른 pipaya 서버가 설치되어 있으면(예: stable과 canary) 모두 남깁니다 |
 | POST | `/sessions/:id/messages` | `{text,mode?,images?}`; 비동기 `202` |
 | GET | `/sessions/:id/messages?after=&limit=` | 저장된 대화 기록(`seq` 순) |
 | GET | `/sessions/:id/status` | 늦게 접속한 클라이언트를 위해 스트리밍 중인 부분 메시지를 포함 |
