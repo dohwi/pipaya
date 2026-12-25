@@ -1,31 +1,230 @@
-//! Desktop login starts the usual webview (and its bundled server), but without showing it.
+//! The tray (menu bar) icon: a silhouette coloured by what the conversations are doing. A login start runs the usual
+//! webview (and its bundled server) without showing it.
+use crate::tray_core::{hides_on_close, pick_size, tint, Status};
 use auto_launch::{AutoLaunchBuilder, WindowsEnableMode};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use tauri::{
+    image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
-    tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Manager,
 };
 use tauri_plugin_dialog::DialogExt;
 
 pub const BACKGROUND: &str = "--background";
+const ID: &str = "main";
+const HIDDEN_FILE: &str = "tray-hidden";
 
-// Consume the quit request once: cancelling the existing busy-work prompt must restore hide-on-close.
-struct QuitRequested(AtomicBool);
-
-pub fn hide_on_close(app: &AppHandle) -> bool {
-    let Some(quit) = app.try_state::<QuitRequested>() else {
-        return false;
-    };
-    !quit.0.swap(false, Ordering::SeqCst)
-        && app
-            .get_webview_window("main")
-            .is_some_and(|w| w.hide().is_ok())
+#[derive(Default)]
+pub struct State {
+    shown: AtomicBool,
+    status: Mutex<Status>,
+    // Consumed once: cancelling the busy-work prompt must restore hide-on-close.
+    quit: AtomicBool,
+    /// Which delayed hide is still wanted (see `hide_on_close`). Showing the window calls it off.
+    #[cfg(target_os = "macos")]
+    hide_turn: std::sync::atomic::AtomicU64,
 }
 
-pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+pub fn hide_on_close(app: &AppHandle) -> bool {
+    let state = app.state::<State>();
+    let quitting = state.quit.swap(false, Ordering::SeqCst);
+    if !hides_on_close(quitting, state.shown.load(Ordering::SeqCst), cfg!(target_os = "macos")) {
+        return false;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    // Hiding a full screen window leaves its Space behind, black: leave full screen first, hide after the animation.
+    #[cfg(target_os = "macos")]
+    if window.is_fullscreen().unwrap_or(false) {
+        if window.set_fullscreen(false).is_err() {
+            return false;
+        }
+        let turn = state.hide_turn.fetch_add(1, Ordering::SeqCst) + 1;
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if app.state::<State>().hide_turn.load(Ordering::SeqCst) == turn {
+                let _ = window.hide();
+            }
+        });
+        return true;
+    }
+    window.hide().is_ok()
+}
+
+#[cfg(target_os = "macos")]
+pub fn cancel_hide(app: &AppHandle) {
+    app.state::<State>().hide_turn.fetch_add(1, Ordering::SeqCst);
+}
+
+/// The page owns the setting; this copy tells the next start whether to draw the icon before the page has loaded.
+fn hidden_file(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    Ok(dir.join(HIDDEN_FILE))
+}
+
+/// Returns whether a window that starts hidden can be opened again.
+pub fn install(app: &AppHandle) -> bool {
+    #[cfg(windows)]
+    watch_taskbar_theme(app.clone());
+    let wanted = !hidden_file(app).is_ok_and(|f| f.exists());
+    let shown = wanted && build(app).is_ok();
+    app.state::<State>().shown.store(shown, Ordering::SeqCst);
+    shown || cfg!(target_os = "macos")
+}
+
+pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
+    let file = hidden_file(app)?;
+    if visible {
+        match std::fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+    } else if !file.exists() {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&file, "").map_err(|e| e.to_string())?;
+    }
+    let state = app.state::<State>();
+    if state.shown.load(Ordering::SeqCst) == visible {
+        return Ok(());
+    }
+    match app.tray_by_id(ID) {
+        Some(tray) => tray.set_visible(visible).map_err(|e| e.to_string())?,
+        None if visible => build(app).map_err(|e| e.to_string())?,
+        None => {}
+    }
+    state.shown.store(visible, Ordering::SeqCst);
+    // An agent can change the setting while the window is hidden. Without a Dock nothing else would bring it back.
+    if !visible && !cfg!(target_os = "macos") {
+        if let Some(window) = app.get_webview_window("main") {
+            if !window.is_visible().unwrap_or(true) {
+                crate::show_main(app);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn set_status(app: &AppHandle, status: &str, detail: &str) -> Result<(), String> {
+    let status = Status::parse(status).ok_or("unknown tray status")?;
+    let state = app.state::<State>();
+    *state.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    if let Some(tray) = app.tray_by_id(ID) {
+        let name = &app.package_info().name;
+        let tip = if detail.is_empty() { name.clone() } else { format!("{name} · {detail}") };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+    paint(app).map_err(|e| e.to_string())
+}
+
+fn paint(app: &AppHandle) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(ID) else {
+        return Ok(());
+    };
+    let status = current_status(app);
+    // A template image follows the menu bar's own black or white.
+    #[cfg(target_os = "macos")]
+    if status.color().is_none() {
+        return tray.set_icon_templated(Some(icon(status)));
+    }
+    tray.set_icon(Some(icon(status)))
+}
+
+fn current_status(app: &AppHandle) -> Status {
+    *app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn icon(status: Status) -> Image<'static> {
+    let shape = silhouette();
+    let color = status.color().unwrap_or_else(idle_color);
+    Image::new_owned(tint(shape.rgba(), color), shape.width(), shape.height())
+}
+
+/// 22pt at 2x. AppKit scales it down on a 1x display.
+#[cfg(target_os = "macos")]
+fn silhouette() -> Image<'static> {
+    let _ = pick_size;
+    tauri::include_image!("icons/tray/mac.png")
+}
+
+/// Drawn for each slot size (100/125/150/200%), because the shell's own scaling blurs a 16px glyph.
+#[cfg(windows)]
+fn silhouette() -> Image<'static> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+    let slot = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(0) as u32;
+    match pick_size(&[16, 20, 24, 32], slot) {
+        0 => tauri::include_image!("icons/tray/16.png"),
+        1 => tauri::include_image!("icons/tray/20.png"),
+        2 => tauri::include_image!("icons/tray/24.png"),
+        _ => tauri::include_image!("icons/tray/32.png"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn idle_color() -> [u8; 3] {
+    [0; 3]
+}
+
+#[cfg(windows)]
+fn idle_color() -> [u8; 3] {
+    if taskbar_is_light() { [0x1f; 3] } else { [0xff; 3] }
+}
+
+#[cfg(windows)]
+const THEME_KEY: windows::core::PCWSTR =
+    windows::core::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+
+/// The taskbar has its own light/dark choice, apart from the one for apps. Missing on old versions, where it is dark.
+#[cfg(windows)]
+fn taskbar_is_light() -> bool {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let mut value = 0u32;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            THEME_KEY,
+            windows::core::w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && value != 0
+}
+
+/// Repaint when the taskbar switches between light and dark.
+#[cfg(windows)]
+fn watch_taskbar_theme(app: AppHandle) {
+    use windows::Win32::System::Registry::{
+        RegNotifyChangeKeyValue, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_NOTIFY,
+        REG_NOTIFY_CHANGE_LAST_SET,
+    };
+    std::thread::spawn(move || {
+        let mut key = HKEY::default();
+        if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, THEME_KEY, None, KEY_NOTIFY, &mut key) }.is_err() {
+            return;
+        }
+        let mut light = taskbar_is_light();
+        // Blocks until a value under the key changes. The key stays open for as long as the app runs.
+        while unsafe { RegNotifyChangeKeyValue(key, false, REG_NOTIFY_CHANGE_LAST_SET, None, false) }.is_ok() {
+            let now = taskbar_is_light();
+            if now != light {
+                light = now;
+                let _ = paint(&app);
+            }
+        }
+    });
+}
+
+fn build(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let name = &app.package_info().name;
-    let icon = app.default_window_icon().ok_or("missing tray icon")?;
     let launch = AutoLaunchBuilder::new()
         .set_app_name(name)
         .set_app_path(
@@ -56,15 +255,16 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         app,
         &[&open, &login, &PredefinedMenuItem::separator(app)?, &quit],
     )?;
-    TrayIconBuilder::new()
-        .icon(icon.clone())
+    TrayIconBuilder::with_id(ID)
+        .icon(icon(current_status(app)))
         .tooltip(name)
         .menu(&menu)
-        // Only Windows emits DoubleClick. Keep the left-click menu elsewhere.
-        .show_menu_on_left_click(!cfg!(windows))
+        // A click opens the window, a right click the menu.
+        .show_menu_on_left_click(false)
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::DoubleClick {
+            if let TrayIconEvent::Click {
                 button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
                 ..
             } = event
             {
@@ -86,14 +286,16 @@ pub fn install(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 // The webview owns the running-work confirmation. Make it visible before requesting close.
                 crate::show_main(app);
                 if let Some(window) = app.get_webview_window("main") {
-                    let quit = app.state::<QuitRequested>();
-                    quit.0.store(true, Ordering::SeqCst);
-                    if window.close().is_err() { quit.0.store(false, Ordering::SeqCst); }
+                    let state = app.state::<State>();
+                    state.quit.store(true, Ordering::SeqCst);
+                    if window.close().is_err() { state.quit.store(false, Ordering::SeqCst); }
                 }
             }
             _ => {}
         })
         .build(app)?;
-    app.manage(QuitRequested(AtomicBool::new(false)));
+    // Marks the idle icon as a template on macOS. On Windows the taskbar may not be up yet at login: the icon is
+    // registered once it is, so a failure here is not a missing tray.
+    let _ = paint(app);
     Ok(())
 }

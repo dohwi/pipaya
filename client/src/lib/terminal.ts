@@ -1,4 +1,4 @@
-import { actionFor, buildCombo, hasLongerBinding, isMac, isNativeTextEditEvent, keyName } from "./keys";
+import { actionFor, buildCombo, hasLongerBinding, isMac, isNativeTextEditEvent, keyName, macCloseWindowKey } from "./keys";
 import { isNavAction, startsNavChord } from "./nav-focus";
 import { PROTOCOL_QUERY, PROTOCOL_VERSION } from "./protocol";
 
@@ -87,6 +87,8 @@ export function appTakesKey(
 	mac = isMac,
 	navChaining = false,
 ): boolean {
+	const close = macCloseWindowKey(e, bindings, mac);
+	if (close) return close === "close";
 	const mod = e.ctrlKey || e.metaKey;
 	const fn = /^F\d{1,2}$/.test(e.code);
 	const combo = buildCombo({ mod, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);

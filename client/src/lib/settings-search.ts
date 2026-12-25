@@ -106,6 +106,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "display", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("작업 내역 펼쳐 두기"), words: "tool calls work expand collapse verbose ctrl+o 도구 호출 작업 내역 펼치기 접기 자세히" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("동작 줄이기"), words: "reduced motion animation spark transition 동작 줄이기 애니메이션 모션 효과" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", device: "tray", label: msg("트레이 아이콘"), words: "tray menu bar menubar icon status background close window 트레이 메뉴 막대 메뉴바 아이콘 상태 표시 백그라운드 창 닫기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 세션 대화 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("그래프에서 대화 클릭"), words: "graph view session chat card modal peek quick open click 그래프 뷰 세션 대화 카드 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("완료 알림 클릭"), words: "toast notice done failed modal peek quick open click 완료 실패 알림 토스트 클릭 모달 미리보기 바로이동" }, // i18n-ok: search words in either language

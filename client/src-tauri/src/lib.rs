@@ -1,10 +1,14 @@
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
+#[cfg(any(windows, target_os = "macos", test))]
+mod tray_core;
 
 /// Brings the main window to the front.
 #[cfg(desktop)]
 fn show_main(app: &tauri::AppHandle) {
     use tauri::Manager;
+    #[cfg(target_os = "macos")]
+    tray::cancel_hide(app);
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
@@ -18,6 +22,42 @@ fn hide_to_tray(_app: tauri::AppHandle) -> bool {
     return tray::hide_on_close(&_app);
     #[cfg(not(any(windows, target_os = "macos")))]
     false
+}
+
+/// Show or remove the tray icon, and remember it for the next start.
+#[tauri::command]
+fn set_tray_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return tray::set_visible(&app, visible);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, visible);
+        Ok(())
+    }
+}
+
+/// Colour the tray icon by the most urgent `Activity`; `detail` goes into its tooltip.
+#[tauri::command]
+fn set_tray_status(app: tauri::AppHandle, status: String, detail: String) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "macos"))]
+    return tray::set_status(&app, &status, &detail);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = (app, status, detail);
+        Ok(())
+    }
+}
+
+/// The same as the window's own close button, for the page's shortcut.
+#[tauri::command]
+fn close_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(desktop)]
+    return window.close().map_err(|e| e.to_string());
+    #[cfg(not(desktop))]
+    {
+        let _ = window;
+        Ok(())
+    }
 }
 
 #[cfg(desktop)]
@@ -518,9 +558,9 @@ mod local_server {
 }
 
 /// The macOS app menu. Without one Tauri adds its default menu, whose File > Close Window (⌘W) and Window > Minimize
-/// (⌘M) take those keys before the page sees them: ⌘W closed the whole window instead of a tab and ⌘M (the model
-/// picker) minimised it. This is that default menu with both items still there but bound to no key, so the app's own
-/// shortcuts get ⌘W and ⌘M. Quit, Hide, the Edit items (copy, paste, undo …) and full screen keep their keys.
+/// (⌘M) take those keys before the page sees them, so ⌘W could not be given to another action and ⌘M (the model
+/// picker) minimised the window. This is that default menu with both items still there but bound to no key, so the app's
+/// own shortcuts get ⌘W (close the window, unless rebound) and ⌘M. Quit, Hide, the Edit items (copy, paste, undo …) and full screen keep their keys.
 #[cfg(target_os = "macos")]
 fn macos_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -824,6 +864,10 @@ pub fn run() {
         .plugin(tauri_plugin_pipaya_push::init())
         .plugin(tauri_plugin_deep_link::init());
 
+    // Before the page can call a tray command.
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.manage(tray::State::default());
+
     // Self-update is desktop only. Android installs go through the system package installer instead.
     #[cfg(desktop)]
     let builder = builder
@@ -847,6 +891,9 @@ pub fn run() {
             session_window,
             show_toast,
             hide_to_tray,
+            set_tray_visible,
+            set_tray_status,
+            close_window,
             local_server::local_server,
             local_server::restart_local_server,
             local_server::local_server_bind,
@@ -899,7 +946,7 @@ pub fn run() {
             }
             // Never leave a hidden process without a way to open it.
             #[cfg(any(windows, target_os = "macos"))]
-            let hidden = tray::install(app.handle()).is_ok() && background;
+            let hidden = tray::install(app.handle()) && background;
             #[cfg(all(desktop, not(any(windows, target_os = "macos"))))]
             let hidden = false;
             #[cfg(any(windows, target_os = "macos"))]

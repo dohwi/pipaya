@@ -121,6 +121,11 @@
 	<SettingRow label={t("동작 줄이기")} hint={t("그래프 흐름 애니메이션과 화면 전환 효과를 줄입니다")}>
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
+	{#if device.tray}
+		<SettingRow label={t("트레이 아이콘")} hint={isMac ? t("작업 상태를 색으로 보여 주고, 누르면 창을 엽니다. 꺼도 창을 닫으면 앱은 Dock에 남아 계속 실행됩니다") : t("작업 상태를 색으로 보여 주고, 누르면 창을 엽니다. 끄면 창을 닫을 때 앱과 내장 서버도 종료됩니다")}>
+			<Switch checked={app.prefs.tray} label={t("트레이 아이콘")} onchange={(on) => app.prefs.setTray(on)} />
+		</SettingRow>
+	{/if}
 </section>
 <section class="set-group"><FooterSettings /></section>
 {:else if section === "input"}

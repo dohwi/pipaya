@@ -7,6 +7,7 @@
  */
 
 import { msg } from "./i18n";
+import { isDesktopTauri } from "./tauri";
 
 export type ActionId =
   | "toggleSidebar"
@@ -20,6 +21,7 @@ export type ActionId =
   | "clearChat"
   | "closeSession"
   | "reopenSession"
+  | "closeWindow"
   | "prevRow"
   | "nextRow"
   | "prevWorkspace"
@@ -98,6 +100,9 @@ export interface ActionDef {
 /** The key that renames what has focus (a sidebar row, a pane title, a chip, the header title). Fixed, see `renameTab`. */
 export const RENAME_KEY = "F2";
 
+/** ⌘W closes the window in the Mac app. Elsewhere Ctrl+W belongs to the browser tab or the shell. */
+const MAC_APP = isDesktopTauri() && /Macintosh/.test(navigator.userAgent);
+
 const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "toggleSidebar",
@@ -165,6 +170,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("방금 닫은 대화 다시 열기"),
     hint: msg("최근에 닫은 대화를 다시 엽니다. 기록이 없으면 닫은 대화 목록을 표시합니다"),
     default: "Mod+Shift+T",
+  },
+  {
+    id: "closeWindow",
+    label: msg("창 닫기"),
+    hint: msg("데스크톱 앱의 창을 닫습니다. 창의 닫기 버튼과 같습니다"),
+    default: MAC_APP ? "Mod+W" : "",
   },
   {
     id: "prevRow",
@@ -600,6 +611,20 @@ export function actionFor(combo: string, bindings: Record<string, string>, anyOr
   if (!combo) return undefined;
   const want = anyOrder ? canonCombo(combo) : combo;
   return ACTIONS.find((a) => !a.fixed && (anyOrder ? canonCombo(bindings[a.id] ?? "") : bindings[a.id]) === want)?.id;
+}
+
+/**
+ * "Close window" in the Mac app works wherever ⌘W does in other apps: over a dialog and in a terminal too. There `Mod`
+ * must be the real ⌘, because Ctrl+W deletes a word in a shell. null: not this key, or not a Mac (the usual rules apply).
+ */
+export function macCloseWindowKey(
+  e: { code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean },
+  bindings: Record<string, string>,
+  mac = isMac,
+): "close" | "leave" | null {
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mac || !mod || buildCombo({ mod, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]) !== bindings.closeWindow) return null;
+  return e.metaKey && !e.ctrlKey ? "close" : "leave";
 }
 
 export type ChordStep =

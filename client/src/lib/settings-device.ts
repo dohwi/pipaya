@@ -6,10 +6,12 @@
  *  - `desktopSend`: `Composer.svelte` skips Enter/Mod+Enter send when `isTouch()` (`(pointer: coarse)`).
  *  - `touchHold`: `SendControls.svelte` enables send-button long-press only when `(pointer: coarse)`.
  *  - `hover`: `mention-hover.svelte.ts` opens hover cards only when `(hover: hover)`.
+ *  - `tray`: only the Windows and macOS apps draw a tray icon (`tray.ts`).
  *  - `voiceDuck`: `media-duck.ts` is a no-op on `"unsupported"` (iOS, where media volume is read-only).
  */
 import { mediaDuckCapability, type MediaDuckCapability } from "./media-duck";
 import { touchOnly } from "./settings-phone";
+import { hasTray } from "./tray";
 
 export interface SettingsDeviceCaps {
 	/** Primary pointer is coarse (touch): matches `isTouch()` / `(pointer: coarse)`. */
@@ -18,9 +20,11 @@ export interface SettingsDeviceCaps {
 	hover: boolean;
 	/** Media ducking capability on this OS/runtime. */
 	voiceDuck: MediaDuckCapability;
+	/** The app has a tray (menu bar) icon. */
+	tray?: boolean;
 }
 
-export type DeviceSettingGate = "desktopSend" | "touchHold" | "hover" | "voiceDuck";
+export type DeviceSettingGate = "desktopSend" | "touchHold" | "hover" | "voiceDuck" | "tray";
 
 export const isTouchOnlyDevice = (c: Pick<SettingsDeviceCaps, "coarse" | "hover">): boolean =>
 	touchOnly({ coarse: c.coarse, hover: c.hover });
@@ -42,6 +46,8 @@ export function settingVisibleOnDevice(gate: DeviceSettingGate, c: SettingsDevic
 			return showMentionHover(c);
 		case "voiceDuck":
 			return showVoiceDucking(c);
+		case "tray":
+			return !!c.tray;
 	}
 }
 
@@ -51,6 +57,7 @@ export function readSettingsDeviceCaps(): SettingsDeviceCaps {
 		coarse: hasMatchMedia ? matchMedia("(pointer: coarse)").matches : false,
 		hover: hasMatchMedia ? matchMedia("(hover: hover)").matches : true,
 		voiceDuck: mediaDuckCapability(),
+		tray: hasTray(),
 	};
 }
 

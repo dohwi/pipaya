@@ -3,7 +3,7 @@ import { errorText } from "./api";
 import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
-import { isTauri } from "./tauri";
+import { isDesktopTauri, isTauri } from "./tauri";
 import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
 import { paneToward, panesOf, type Edge } from "./layout";
@@ -35,6 +35,7 @@ import {
   isBareCombo,
   isMac,
   keyName,
+  macCloseWindowKey,
   MAX_KEYS,
   nextChord,
   OVERLAY_SELECTOR,
@@ -378,16 +379,33 @@ function scrollTo(where: "top" | "bottom") {
   if (el) el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight, behavior: "smooth" });
 }
 
-/** Detached windows share fullscreen, not the main window's session shortcuts. */
-export function onWindowFullscreen(e: KeyboardEvent) {
+/** The desktop app's window, as its own close button does. A browser tab is the browser's to close. */
+async function closeAppWindow() {
+  if (!isDesktopTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("close_window").catch(() => {});
+}
+
+/** Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key. */
+export function onCloseWindowKey(e: KeyboardEvent): boolean {
+  if (app.prefs.recordingKey || macCloseWindowKey(e, app.prefs.bindings) !== "close") return false;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) runAction("closeWindow");
+  return true;
+}
+
+/** Detached windows share fullscreen and closing, not the main window's session shortcuts. */
+export function onWindowShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing || e.getModifierState?.("AltGraph")) return;
   const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
-  if (combo !== app.prefs.bindings.fullscreen || !combo) return;
+  const { fullscreen, closeWindow } = app.prefs.bindings;
+  if (!combo || (combo !== fullscreen && combo !== closeWindow) || macCloseWindowKey(e, app.prefs.bindings) === "leave") return;
   const target = e.target as HTMLElement | null;
   if (isBareCombo(combo) && typingTarget(e)) return;
   if (yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })) return;
   e.preventDefault();
-  if (!e.repeat) void toggleFullscreen();
+  if (!e.repeat) void (combo === fullscreen ? toggleFullscreen() : closeAppWindow());
 }
 
 /** The desktop app switches its window; a browser uses the Fullscreen API. */
@@ -472,6 +490,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
     if (app.graphOpen) return; // the chat behind the graph is not on screen
     void app.closeActive();
   },
+  closeWindow: () => void closeAppWindow(),
   reopenSession: () => {
     void app.reopenLastClosed();
   },
@@ -637,6 +656,7 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
+  if (onCloseWindowKey(e)) return cancelChord();
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
   const browserNav = browserNavKeyDirection(e);
@@ -695,6 +715,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
+  if (macCloseWindowKey(e, app.prefs.bindings) === "leave") return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
