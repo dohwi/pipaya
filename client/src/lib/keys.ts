@@ -368,8 +368,8 @@ const BASE: Omit<ActionDef, "group">[] = [
   },
   {
     id: "toggleSendLock",
-    label: msg("전송 잠금 전환"),
-    hint: msg("작성은 계속하고 현재 대화의 메시지 전송만 잠그거나 풉니다"),
+    label: msg("입력창 잠금 전환"),
+    hint: msg("현재 대화의 입력과 전송을 잠그거나 풉니다"),
     default: "Mod+Shift+L",
   },
   {

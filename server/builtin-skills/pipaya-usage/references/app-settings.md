@@ -42,7 +42,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 
 ## `keybindings`
 
-`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks sending on this device for the current chat, or the current folder before the first message. Editing and attachments still work. Enter inserts a newline. Unlocking never sends the draft.
+`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files and sending are disabled. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 
 Use `{"action":"show"}` to find the exact action and check for fixed or conflicting bindings. If a change would unbind an unrelated action, do not silently take it; resolve the conflict first. Example after checking the device: `{"action":"set","device":"<id>","keybindings":{"newChat":"Mod+Shift+K"}}`. Check `applied` and `skipped`, then confirm with `show` on the same device. A timeout can still apply later; do not immediately overwrite a pending change. For manual editing use `[Shortcuts](pipaya://settings/keys)` (Settings → Shortcuts).
 

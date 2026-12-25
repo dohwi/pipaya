@@ -1,3 +1,4 @@
+import { SvelteSet } from "svelte/reactivity";
 import { K, read, write } from "../persist";
 import { draftStorageKey } from "./saved-drafts";
 
@@ -7,17 +8,19 @@ function load(): string[] {
 	return Array.isArray(keys) ? keys.filter(key => typeof key === "string") : [];
 }
 
-let locks = $state.raw(load());
+const locks = new SvelteSet(load());
 if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("storage", e => {
-	if (e.key === K.sendLocks || e.key === null) locks = load();
+	if (e.key !== K.sendLocks && e.key !== null) return;
+	locks.clear();
+	for (const key of load()) locks.add(key);
 });
 
 export function sendLocked(...scope: Parameters<typeof draftStorageKey>) {
-	return locks.includes(draftStorageKey(...scope));
+	return locks.has(draftStorageKey(...scope));
 }
 
 export function toggleSendLock(...scope: Parameters<typeof draftStorageKey>) {
 	const key = draftStorageKey(...scope);
-	locks = locks.includes(key) ? locks.filter(k => k !== key) : [...locks, key];
-	write(K.sendLocks, locks);
+	if (!locks.delete(key)) locks.add(key);
+	write(K.sendLocks, [...locks]);
 }

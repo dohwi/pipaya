@@ -32,6 +32,7 @@
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
@@ -179,10 +180,12 @@
 		});
 	}
 	const locked = $derived(sendLocked(pane.server, pane.id, app.workdir));
-	const lockLabel = $derived(locked ? t("전송 잠금 해제") : t("전송 잠금"));
+	const lockLabel = $derived(locked ? t("잠금 해제") : t("입력창 잠금"));
 	const lockKey = $derived(formatCombo(app.prefs.bindings.toggleSendLock ?? ""));
 	function toggleLock() {
+		if (voiceActive || capturePhase || scheduling) return;
 		toggleSendLock(pane.server, pane.id, app.workdir);
+		if (!locked) void tick().then(() => editor?.focus());
 	}
 	let lastLockTick = app.ui.toggleSendLockTick;
 	$effect(() => {
@@ -197,6 +200,7 @@
 		editor?.focus();
 	}
 	export function setText(t: string) {
+		if (locked) return;
 		text = t;
 		caret = t.length;
 		editor?.focus();
@@ -618,7 +622,7 @@
 	/** Which of the four kinds of typing owns the menu, and whether it shows (see lib/slash-menu). */
 	const menuKind = $derived(menuKindOf({ slashQuery, hasArgSuggestions: argSuggestions !== null, cdArg, fileMention: mention !== null, atMention: atMention !== null }));
 	const slashOpen = $derived(
-		menuOpen(menuKind, {
+		!locked && menuOpen(menuKind, {
 			dismissed: slashDismissed,
 			cdRows: cdRows.length,
 			fileLoaded: mentionLoaded,
@@ -789,7 +793,7 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
-		completeOnly ||= locked;
+		if (locked) return;
 		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
 		// redrawing the picked text and the late compositionend puts the typed text back.
 		editor?.commitComposition();
@@ -1040,7 +1044,7 @@
 		attached.any ? t("첨부 파일은 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.")
 		: parseSlash(text) ? t("명령은 예약할 수 없습니다. 메시지를 입력하세요.") : null);
 	function openSchedule() {
-		if (locked || scheduling || attachLoading || paneSending || sending || composerReadonly) return;
+		if (scheduling || attachLoading || paneSending || sending || composerReadonly) return;
 		if (attachFailed) return missingAttachments();
 		if (!canSchedule) return void app.toast(app.net !== "online" ? t("서버에 연결되어 있지 않습니다") : t("이 대화에서는 예약할 수 없습니다. 서버를 업데이트하세요."), "info", pane.id);
 		scheduling = { ask: !hasInput, key: pane.id, known: new Set(scheduled.map((s) => s.id)), attempt: {} };
@@ -1165,11 +1169,7 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
-		if (locked && e.key === "Enter") {
-			// Leave plain Enter to the editor, including IME commits.
-			if (!ime.composing && !e.isComposing && (e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault();
-			return;
-		}
+		if (locked) return;
 		if (slashOpen && !ime.composing && !e.isComposing) {
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
 			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
@@ -1411,7 +1411,7 @@
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
-	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+	const composerReadonly = $derived(locked || Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
 
 	let capture: AudioCapture | undefined;
 	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
@@ -1497,6 +1497,7 @@
 		if (attachFailed) missingAttachments();
 	}
 	function addPicked(picked: Iterable<File>) {
+		if (locked) return;
 		if (attachLoading) {
 			const files = [...picked];
 			return deferAttachment(() => addPicked(files));
@@ -1690,18 +1691,18 @@
 			     The conversation's scheduled tasks are the last rows of the same list (after what waits for the next turn). -->
 			{#key pane.id}<QueuedList queued={chat?.waiting ?? []} oncancel={(q) => app.cancelQueued(q, pane.id)} onopen={(q) => app.openQueue(pane.id, q)} schedules={scheduled} {goal} scheduleOf={app.serverId && pane.id ? { serverId: app.serverId, sessionId: pane.id } : null} />{/key}
 		{/if}
-		{#if reply}
+		{#if !locked && reply}
 			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
 		{/if}
-		{#if attached.images.length}
+		{#if !locked && attached.images.length}
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
-		{#if attached.files.length}
+		{#if !locked && attached.files.length}
 			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
-		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-		{#if promptHint && !voiceActive}
+		<div class="field-wrap" class:locked class:calm={voiceActive && !!text && !voice.realtime}>
+		{#if promptHint && !voiceActive && !locked}
 			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
 		{/if}
 		<ComposerEditor
@@ -1709,7 +1710,7 @@
 			bind:text
 			{parts}
 			readonly={composerReadonly}
-			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : locked ? t("전송 잠김 · Enter로 줄바꿈") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
@@ -1722,7 +1723,14 @@
 			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
-</div>
+		{#if locked}
+			<div class="unlock">
+				<Button title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+					<Icon name="lock" />{lockLabel}
+				</Button>
+			</div>
+		{/if}
+		</div>
 
 		{#if voiceActive}
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
@@ -1740,11 +1748,11 @@
 		{:else}
 		<div class="bar" data-part="composer.bar">
 			{#if canTakePhoto || showAudio}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
 				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
 			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => pickFiles(e.currentTarget)} />
 			{#if canTakePhoto}
@@ -1758,10 +1766,10 @@
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			<span class="grow"></span>
-			<VoiceInput paneId={pane.id ?? ""} />
-
-			<IconButton icon={locked ? "lock" : "unlock"} label={lockLabel} class={locked ? "on" : ""}
-				aria-pressed={locked} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
+			{#if !locked}
+				<VoiceInput paneId={pane.id ?? ""} />
+				<IconButton icon="unlock" label={lockLabel} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
+			{/if}
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
 				isCommand={!locked && isSlashCommand}
@@ -1883,6 +1891,18 @@
 	.field-wrap {
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.field-wrap.locked {
+		min-height: calc(var(--control-h) + 12px);
+	}
+	.field-wrap.locked :global(.editor) {
+		visibility: hidden;
+	}
+	.unlock {
+		position: absolute;
+		inset: 0;
+		display: grid;
+		place-items: center;
 	}
 	.field-wrap.calm {
 		opacity: 0.5;
