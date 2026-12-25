@@ -18,6 +18,7 @@
 	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
 	import { typedAfter } from "../../lib/composer/draft-base";
+	import { fileDropArea } from "../../lib/composer/file-drop";
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
@@ -27,6 +28,7 @@
 	import { workDir } from "../../lib/nav";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
+	import { topLayer } from "../../lib/dialog";
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
@@ -104,7 +106,7 @@
 	/** Message being answered: shown as a badge above the input, quoted into the prompt on send (never pasted into the text). */
 	let reply = $state<{ text: string; who?: string } | null>(null);
 	const replyPreview = $derived(reply ? reply.text.replace(/\s+/g, " ").trim() : "");
-	let dragging = $state(false);
+	let dragging = $state<"pane" | "box" | null>(null);
 	const ime = new Ime();
 
 	const running = $derived(chat?.running ?? false);
@@ -1561,19 +1563,38 @@
 	}
 
 	let inputBox = $state<HTMLDivElement>();
-	function fileTarget(e: DragEvent) {
+	/** A drag that began in this page: a transcript image reports `Files` too, but only the input box takes it. */
+	let innerDrag = false;
+	/** Set when a dragover reaches the window; a place with its own drop (the file tree) stops it before that. */
+	let dragReached = false;
+	let dragLeft: ReturnType<typeof setTimeout> | undefined;
+	function fileTarget(e: DragEvent): "pane" | "box" | null {
 		const types = e.dataTransfer?.types;
-		if (!types?.includes("Files") && !types?.includes(WORKSPACE_FILE_MIME)) return false;
-		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox?.contains(e.target)) return false;
+		const workspace = !!types?.includes(WORKSPACE_FILE_MIME);
+		if (!workspace && !types?.includes("Files")) return null;
+		if (composerReadonly || composerDisabled || !inputBox) return null;
+		const at = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null; // Firefox may target a text node
+		if (!at) return null;
 		const session = app.session(pane.id);
-		if (types.includes(WORKSPACE_FILE_MIME) && session && workDir(session) !== workspaceViewer.workDir) return false;
+		if (workspace && session && workDir(session) !== workspaceViewer.workDir) return null;
 		// Suggestion menus live inside the box in the DOM but float outside its visible bounds.
 		const r = inputBox.getBoundingClientRect();
-		return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+		const inBox = inputBox.contains(at) && e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+		const over = at.closest('[data-part="pane"]');
+		const layer = topLayer();
+		return fileDropArea({
+			workspace,
+			internal: innerDrag,
+			inBox,
+			over: !over ? "none" : over.contains(inputBox) ? "own" : "other",
+			focused: pane.focused,
+			covered: !!layer && !layer.contains(inputBox) && !inputBox.contains(layer),
+		});
 	}
 	function onDrop(e: DragEvent) {
-		dragging = false;
-		if (!fileTarget(e)) return;
+		const target = fileTarget(e);
+		dragging = null;
+		if (!target) return;
 		e.preventDefault();
 		const data = e.dataTransfer!;
 		if (data.types.includes(WORKSPACE_FILE_MIME)) {
@@ -1585,20 +1606,43 @@
 
 <svelte:window
 	onkeydown={onWindowKey}
+	onpointerdowncapture={() => (innerDrag = false)}
+	ondragstart={(e) => (innerDrag = !e.defaultPrevented)}
+	ondragovercapture={() => {
+		clearTimeout(dragLeft);
+		if (!dragging) return;
+		dragReached = false;
+		setTimeout(() => { if (!dragReached) dragging = null; });
+	}}
+	ondropcapture={() => {
+		dragging = null;
+		// After the drop's own handlers: a source removed by the drop never gets its dragend.
+		setTimeout(() => (innerDrag = false));
+	}}
 	ondragover={(e) => {
-		dragging = !!fileTarget(e);
+		dragReached = true;
+		dragging = fileTarget(e);
 		if (dragging) {
 			e.preventDefault();
 			e.dataTransfer!.dropEffect = "copy";
 		}
 	}}
 	ondragleave={(e) => {
-		if (!(e.relatedTarget instanceof Node && inputBox?.contains(e.relatedTarget))) dragging = false;
+		// Left the window. Moves inside it are settled by the next dragover, so the zone does not blink.
+		// WebKit may report no relatedTarget on those moves too, so the next dragover cancels this.
+		if (e.relatedTarget) return;
+		clearTimeout(dragLeft);
+		dragLeft = setTimeout(() => (dragging = null), 100);
 	}}
-	onblur={() => (dragging = false)}
-	ondragend={() => (dragging = false)}
+	onblur={() => (dragging = null)}
+	ondragend={() => {
+		dragging = null;
+		innerDrag = false;
+	}}
 	ondrop={onDrop}
 />
+
+{#if dragging === "pane"}<DropZone pane />{/if}
 
 <div class="wrap" class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" />
@@ -1606,7 +1650,7 @@
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
 	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
-		{#if dragging}<DropZone />{/if}
+		{#if dragging === "box"}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
 				{#if sessionDropOver && draggedSessionName}

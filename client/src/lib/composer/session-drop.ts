@@ -54,7 +54,7 @@ export interface SessionMentionInsertOpts {
 /**
  * Insert `@<name>` into `text` at the live selection (when focused), the preserved last-known caret (when grabbing a
  * sidebar row blurred the editor), or at the end (when no valid caret is known).
- * Ensures separating whitespace sits before the resulting caret so `@` autocomplete does not pop open right after drop.
+ * `insertToken` leaves the caret past the separating space, so `@` autocomplete does not pop open right after drop.
  */
 export function insertSessionMention(
 	text: string,
@@ -70,16 +70,5 @@ export function insertSessionMention(
 	const remembered = typeof opts.caret === "number" && Number.isFinite(opts.caret) ? opts.caret : null;
 	const rawPos = live ?? remembered ?? text.length;
 	const pos = Math.max(0, Math.min(Math.trunc(rawPos), text.length));
-	const next = insertToken(text, pos, `@${handle}`);
-	// When inserted right before whitespace, insertToken omits a trailing space so `@name|` would immediately re-open
-	// the `@` mention menu. Step past horizontal whitespace, or add a space before a newline to stay on the same line.
-	const ch = next.text[next.caret];
-	if (ch === " " || ch === "\t") return { text: next.text, caret: next.caret + 1 };
-	if (ch === "\n" || ch === "\r") {
-		return {
-			text: `${next.text.slice(0, next.caret)} ${next.text.slice(next.caret)}`,
-			caret: next.caret + 1,
-		};
-	}
-	return next;
+	return insertToken(text, pos, `@${handle}`);
 }

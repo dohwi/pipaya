@@ -72,8 +72,9 @@ export function insertToken(text: string, pos: number, token: string): { text: s
 	const before = text.slice(0, pos);
 	const after = text.slice(pos);
 	const pre = before && !/\s$/.test(before) ? " " : "";
-	const post = after && !/^\s/.test(after) ? " " : after ? "" : " ";
-	return { text: before + pre + token + post + after, caret: (before + pre + token + post).length };
+	const post = /^[ \t]/.test(after) ? "" : " ";
+	// Past the space, so the finished token does not reopen its suggestion menu.
+	return { text: before + pre + token + post + after, caret: (before + pre + token).length + 1 };
 }
 
 const esc = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

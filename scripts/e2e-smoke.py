@@ -1900,6 +1900,89 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 messages = api.call("GET", f"/sessions/{sid}/messages")["messages"]
                 assert sum(m.get("role") == "user" for m in messages) == count
 
+        def drop_files_anywhere():
+            # Starts on the two panes of the step before. CDP sends the browser's own drag events, with a real file.
+            cdp = ctx.new_cdp_session(page)
+            first, second = [page.locator('[data-part="pane"]').nth(i) for i in (0, 1)]
+
+            def drag(name, x, y, drop=True):
+                path = work / name
+                path.write_text("dropped")
+                data = {"items": [], "files": [str(path)], "dragOperationsMask": 1}
+                for kind in ("dragEnter", "dragOver") + (("drop",) if drop else ()):
+                    cdp.send("Input.dispatchDragEvent", {"type": kind, "x": x, "y": y, "data": data})
+
+            def middle(loc, up=0.3):
+                r = loc.bounding_box()
+                return r["x"] + r["width"] / 2, r["y"] + r["height"] * up
+
+            def chips(first_n, second_n):
+                expect(first.locator(".filechip")).to_have_count(first_n)
+                expect(second.locator(".filechip")).to_have_count(second_n)
+
+            second.locator("[data-composer]").click()
+            zone = page.get_by_text("파일을 놓아서 첨부")
+            drag("hover.txt", *middle(first), drop=False)
+            expect(first.get_by_text("파일을 놓아서 첨부")).to_be_visible()
+            expect(zone).to_have_count(1)
+            drag("other-pane.txt", *middle(first))  # the pane under the pointer, though the other one is focused
+            chips(1, 0)
+            expect(zone).to_have_count(0)
+            expect(first).to_have_class(re.compile(r"\bfocused\b"))  # attaching puts the caret there, as before
+            second.locator("[data-composer]").click()
+            expect(second).to_have_class(re.compile(r"\bfocused\b"))
+            drag("sidebar.txt", 100, 400)  # outside every pane: the focused one, once
+            chips(1, 1)
+            drag("input.txt", *middle(second.locator('[data-part="composer.box"]'), 0.5))
+            chips(1, 2)
+            # nothing attaches behind a dialog
+            page.get_by_role("button", name="설정", exact=True).click()
+            dialog = page.locator(".modal").last
+            expect(dialog).to_be_visible()
+            drag("dialog.txt", *middle(dialog), drop=False)
+            page.wait_for_timeout(200)
+            expect(zone).to_have_count(0)
+            drag("dialog.txt", *middle(dialog))
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            chips(1, 2)
+            # an image dragged inside the page is not a new file, but a cancelled drag (a row's logo) changes nothing
+            start = "stop => { if (stop) document.body.addEventListener('dragstart', (e) => e.preventDefault(), { once: true });" \
+                " document.body.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true })); }"
+            page.evaluate(start, False)
+            drag("inner.txt", 100, 400)
+            page.wait_for_timeout(200)
+            chips(1, 2)
+            page.evaluate(start, True)
+            drag("after-cancel.txt", 100, 400)
+            chips(1, 3)
+            # an embedded preview does not swallow the drop
+            page.evaluate("""() => { const f = document.createElement('iframe'); f.id = 'e2e-frame'; f.srcdoc = 'x';
+                f.style.cssText = 'position:fixed;left:20px;top:300px;width:200px;height:200px;z-index:9'; document.body.append(f); }""")
+            drag("frame.txt", 5, 280, drop=False)
+            drag("frame.txt", 100, 400)
+            chips(1, 4)
+            # ... nor when the file comes from another window straight onto it
+            page.mouse.move(600, 300)
+            leave = "pointerType => document.dispatchEvent(new PointerEvent('pointerleave', { pointerType }))"
+            page.evaluate(leave, "touch")  # a lifted finger must leave previews usable
+            expect(page.locator("html.file-drag")).to_have_count(0)
+            page.evaluate(leave, "mouse")
+            expect(page.locator("html.file-drag")).to_have_count(1)
+            drag("frame-direct.txt", 100, 400)
+            chips(1, 5)
+            page.mouse.move(610, 310)
+            expect(page.locator("html.file-drag")).to_have_count(0)
+            expect(zone).to_have_count(0)
+            page.evaluate("document.getElementById('e2e-frame').remove()")
+            # leave both inputs empty for the next step
+            for pane in (first, second):
+                while pane.locator(".filechip").count():
+                    left = pane.locator(".filechip").count()
+                    pane.get_by_role("button", name=re.compile(r"\.txt 제거$")).first.click()
+                    expect(pane.locator(".filechip")).to_have_count(left - 1)
+                pane.locator("[data-composer]").fill("")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -1934,6 +2017,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("e. phone settings: list -> section -> back", e_phone_settings)
             step("e2. grouped CLI uses chat without view switches", group_cli_menus)
             step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
+            step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("f. no page or console errors", f_no_errors)
             return None
