@@ -10,6 +10,7 @@
 	/**
 	 * Shown while the server waits to call the model again: which model does not answer, how many tries are left, a
 	 * countdown to the next try, the short cause, and the two things the user can do (stop, or pick another model).
+	 * While the server machine itself is offline it says that instead: the request goes on once the connection is back.
 	 */
 	let { retrying }: { retrying: RetryState } = $props();
 
@@ -29,7 +30,7 @@
 	});
 	const left = $derived(secondsLeft(retrying, now));
 	const head = $derived(
-		[
+		retrying.offline ? t("서버의 인터넷 연결을 기다리는 중") : [
 			who ? t("{who} 모델이 응답하지 않아 다시 시도 중", { who }) : t("모델이 응답하지 않아 다시 시도 중"),
 			`${retrying.attempt}/${retrying.maxRetries}`,
 			...(retrying.delayMs ? [left > 0 ? t("{n}초 뒤 다시 시도", { n: left }) : t("지금 다시 시도")] : []),

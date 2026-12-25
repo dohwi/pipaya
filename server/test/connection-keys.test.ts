@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type Model, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
-import { classifyRefusal, COOLDOWN_MS, Cooldowns, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { COOLDOWN_MS, Cooldowns, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { classifyRefusal } from "../src/refusal.ts";
 import { classifyUpstreamError, DEFAULT_UPSTREAM_RETRY, withUpstreamRetry } from "../src/upstream-retry.ts";
 
 const model = { id: "m", name: "m", api: "openai-completions", provider: "c", baseUrl: "http://x", input: ["text"], reasoning: false, contextWindow: 1000, maxTokens: 100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } } as unknown as Model<any>;

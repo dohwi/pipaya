@@ -15,6 +15,12 @@ test("an older server without delayMs/reason still works", () => {
 	expect(secondsLeft(r, 99999)).toBe(0);
 });
 
+test("reads the offline flag only when the server sends true", () => {
+	expect(parseRetrying({ attempt: 6, maxRetries: 6, delayMs: 15000, offline: true }, 0).offline).toBe(true);
+	expect(parseRetrying({ attempt: 1, maxRetries: 6, offline: "yes" }, 0).offline).toBeUndefined();
+	expect("offline" in parseRetrying({ attempt: 1, maxRetries: 6 }, 0)).toBe(false);
+});
+
 test("caps a long reason and ignores a non-string", () => {
 	expect(parseRetrying({ reason: "x".repeat(300) }, 0).reason.length).toBe(200);
 	expect(parseRetrying({ reason: 5 }, 0).reason).toBe("");

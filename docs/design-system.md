@@ -131,6 +131,10 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   keeps it on whole pixels and every item measures within 0.7px at 1x, 2x and 4x. Do not go back to an odd size, and do not
   nudge a mark with a margin.
 - `EmptyState`: the one "nothing here" / "불러오는 중…" line in a list or panel (`card`, `plain`, `dashed`).
+- `Guard`: an error boundary around one region of the window (sidebar, header, messages, composer), so a render error there leaves the rest usable.
+  `Lazy` has one built in and also catches a chunk that could not be fetched; pass `inline` when the part has a place in the page, nothing for a dialog.
+  Both show `PartFailed`, whose `shape` keeps the failed part's own box (side panel, rail, header, tab strip, composer, status line, or the free area of a pane), so nothing around it moves.
+  A dialog has no box in the page: it closes and an ordinary error toast says so (`lib/part-failure.ts`), never a strip of its own. One that takes no `onclose` needs `ondismiss` on its `Lazy`.
 - Composer attachments: `ComposerStrip` (the sideways-scrolling row, 16px / 12px narrow gutters) and `RemoveBadge` (the 22px "x" hanging over an item's corner), shared by the image thumbnails and the file chips.
 - `.sr-only` (`app.css`): text for a screen reader only.
 - Check by measuring: every item in a row must have the same top, height and icon/text centre (`getBoundingClientRect`), at 1440, 820 and 390.

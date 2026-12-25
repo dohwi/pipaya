@@ -19,6 +19,13 @@ describe("segmentsOf", () => {
 		const after = segmentsOf([text("a"), tool("1")], true).map((s) => s.i);
 		expect(after.slice(0, 1)).toEqual(before);
 	});
+	test("an empty text block before others draws nothing and does not split a work box; the indexes stay", () => {
+		expect(segmentsOf([text(""), tool("1")], true)).toMatchObject([{ kind: "work", i: 1 }]);
+		const segs = segmentsOf([think("a"), text(""), tool("1"), text(""), text("hi")], true);
+		expect(segs).toMatchObject([{ kind: "work", i: 0 }, { kind: "text", text: "hi", i: 4 }]);
+		expect((segs[0] as { steps: unknown[] }).steps).toHaveLength(2);
+		expect(segmentsOf([text("")], true)).toEqual([{ kind: "text", text: "", i: 0 }]); // about to be written
+	});
 	test("a live reply with nothing yet shows an empty work box; a finished one shows nothing", () => {
 		expect(segmentsOf([], true)).toEqual([{ kind: "work", steps: [], i: -1 }]);
 		expect(segmentsOf([], false)).toEqual([]);

@@ -60,6 +60,7 @@ import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedRe
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
 import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
+import { DEFAULT_NETWORK_WAIT, type NetworkWait } from "./internet-check.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
 import type { FallbackModelSettings } from "./fallback-model.ts";
 import type { GuardSettings } from "./guard.ts";
@@ -244,7 +245,7 @@ export class SessionManager {
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
 		/** Server defaults; a session may override switchable tools only. */
-		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable">,
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys">>,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -403,6 +404,8 @@ export class SessionManager {
 	private sidebarStore?: Omit<SidebarOps, "repoRoot" | "folderIconKey" | "pictureAllowed" | "allowedDir">;
 
 	serverSettings?: SettingsOps;
+	/** How a model request waits for the internet connection; tests replace it. */
+	networkWait: NetworkWait = DEFAULT_NETWORK_WAIT;
 	private devicePrefsStore?: DevicePrefsOps;
 	setDevicePrefs(ops: DevicePrefsOps): void {
 		this.devicePrefsStore = ops;
@@ -3428,14 +3431,19 @@ export class SessionManager {
 	}
 
 	private async waitForRetry(live: Live, delayMs: number, signal?: AbortSignal) {
+		if (!live.stopCause && !live.forceStopped) await this.duringRetryWait(live, signal, (s) => sleepAbortable(delayMs, s));
+		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
+	}
+
+	/** Runs `work` with a signal that also fires when the retry wait ends early (stop, close, delete, shutdown, model change). */
+	private async duringRetryWait<T>(live: Live, signal: AbortSignal | undefined, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
 		const wait = new AbortController();
 		live.retryWait = wait;
 		try {
-			if (!live.stopCause && !live.forceStopped) await sleepAbortable(delayMs, signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
+			return await work(signal ? AbortSignal.any([signal, wait.signal]) : wait.signal);
 		} finally {
 			live.retryWait = undefined;
 		}
-		return { aborted: !!live.stopCause, forceStopped: live.forceStopped };
 	}
 
 	/** pi polls steering at the very start of continue(). Keep the failed request intact, then put
@@ -3707,9 +3715,18 @@ export class SessionManager {
 			...DEFAULT_UPSTREAM_RETRY,
 			shouldSwitch: (source) => this.shouldSwitchRetry(live, source),
 			sleep: async (ms, signal) => { await this.waitForRetry(live, ms, signal); },
-			onRetry: (attempt, maxRetries, delayMs, errorMessage, source) => {
+			network: {
+				...this.networkWait,
+				// A stop cause without an abort (the token budget) makes every retry wait return at once: stop looking then.
+				online: async (signal) => !!live.stopCause || live.forceStopped || this.duringRetryWait(live, signal, (s) => this.networkWait.online(s)),
+				resolvesPrivate: (host, signal) => this.duringRetryWait(live, signal, (s) => this.networkWait.resolvesPrivate(host, s)),
+				// Which key a request ran on is not known here, so one key with a proxy of its own is enough.
+				proxied: (provider) => { const keys = this.toolSettings?.keys; return !!keys && (!!keys.proxy(provider) || keys.rows(provider).some((k) => !!k.proxy)); },
+				run: () => live.runStartedAt,
+			},
+			onRetry: (attempt, maxRetries, delayMs, errorMessage, source, offline) => {
 				const reason = retryReason(errorMessage);
-				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}) }, { ephemeral: true });
+				this.bus.publish(record.id, "run_retrying", { ...source, attempt, maxRetries, delayMs, ...(reason ? { reason } : {}), ...(offline ? { offline } : {}) }, { ephemeral: true });
 			},
 		});
 		const agent = new Agent({
