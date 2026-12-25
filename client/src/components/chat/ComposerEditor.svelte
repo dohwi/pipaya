@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from "svelte";
 	import { caretOnFirstVisualLine, caretOnLastVisualLine } from "../../lib/caret-line";
 	import type { ComposerPart } from "../../lib/composer-text";
 	import {
@@ -16,6 +17,7 @@
 		tokenBoundaryOffset,
 		type WrapAffinity,
 	} from "../../lib/composer/editor-dom";
+	import { typingOnTouch } from "../../lib/focus";
 	import { edgeNavKey } from "../../lib/composer/input-keys";
 	import { isMac } from "../../lib/keys";
 	import { navChain, shouldEdgeNavYield } from "../../lib/nav-focus";
@@ -59,6 +61,22 @@
 
 	let el: HTMLDivElement | undefined = $state();
 	let composing = $state(false);
+	/**
+	 * Locked while the on-screen keyboard is up (recording, transcribing, uploading): the field stays `contenteditable`,
+	 * because turning that off closes the keyboard, and every edit is refused or undone instead. Decided once, when
+	 * `readonly` turns on; losing the focus ends it.
+	 */
+	let held = $derived(readonly && !!el && document.activeElement === el && typingOnTouch());
+	/** `settleComposition` blurs and refocuses: that blur does not end the lock. */
+	let settling = false;
+	/** An IME composition that began while locked: all of it is refused, also when it ends after the lock. */
+	let refusing = false;
+	/** The selection before a refused edit. */
+	let heldSelection: { start: number; end: number } | null = null;
+	// A composition still open when the lock starts is committed first, or it would type through the lock and overwrite dictation.
+	$effect.pre(() => {
+		if (held && untrack(() => composing)) untrack(settleComposition);
+	});
 	let reconcileSeq = $state(0);
 	let pendingSelection: { start: number; end: number } | null = null;
 	let pendingScrollOffset: number | null = null;
@@ -264,6 +282,25 @@
 		if (composing) handleCompositionEnd(new CompositionEvent("compositionend", { data: "" }));
 	}
 
+	/** Commit a composition in progress and keep the focus (and the on-screen keyboard) and the caret. */
+	export function settleComposition() {
+		if (!el || !composing) return;
+		const { start, end } = getSelection();
+		settling = true;
+		try {
+			commitComposition();
+			el.focus({ preventScroll: true });
+		} finally {
+			settling = false;
+		}
+		setSelection(start, end);
+	}
+
+	/** Locked with the focus (and the on-screen keyboard) kept. */
+	export function isHeld(): boolean {
+		return held;
+	}
+
 	export function isOnFirstVisualLine(): boolean {
 		return el ? caretOnFirstVisualLine(el) : true;
 	}
@@ -284,6 +321,13 @@
 	 */
 	function handleBeforeInput(event: Event) {
 		const e = event as InputEvent;
+		// Redrawing the draft can end a refused composition without a `compositionend`: plain typing after the lock is let in.
+		if (refusing && !held && !e.isComposing) refusing = false;
+		if ((held || refusing) && !composing) {
+			if (e.cancelable) e.preventDefault();
+			else if (el) heldSelection = getEditorSelection(el);
+			return;
+		}
 		if (readonly || composing || e.isComposing || !e.cancelable) return;
 		const dir: DeleteDirection | null = e.inputType === "deleteContentBackward" ? "backward" : e.inputType === "deleteContentForward" ? "forward" : null;
 		if (!dir || !el) return;
@@ -307,6 +351,14 @@
 	function handleInput(event: Event) {
 		const e = event as InputEvent;
 		if (!el) return;
+		if ((held || refusing) && !composing) {
+			// An IME edit cannot be cancelled: put the draft back.
+			const at = heldSelection ?? getEditorSelection(el) ?? { start: text.length, end: text.length };
+			heldSelection = null;
+			renderEditorDom(el, parts);
+			setEditorSelection(el, Math.min(at.start, text.length), Math.min(at.end, text.length));
+			return;
+		}
 		wrapAffinity = null;
 		pendingScrollOffset = null;
 		const raw = readEditorText(el);
@@ -328,6 +380,7 @@
 	}
 
 	function handleKeyDown(e: KeyboardEvent) {
+		if (held) return; // no history, menu or send keys while locked
 		onkeydown?.(e);
 		if (e.defaultPrevented) return;
 		if (!readonly && el) {
@@ -358,6 +411,8 @@
 	}
 
 	function handleCompositionStart() {
+		refusing = held;
+		if (held) return; // refused in handleInput; live dictation keeps drawing
 		composing = true;
 		wrapAffinity = null;
 		pendingScrollOffset = null;
@@ -365,6 +420,10 @@
 	}
 
 	function handleCompositionEnd(e: CompositionEvent) {
+		if (refusing) {
+			refusing = false;
+			return;
+		}
 		composing = false;
 		if (el) {
 			// `input` already stored the composed text, so a newline that only shows up now is the filler of a syllable deleted mid-composition.
@@ -375,6 +434,7 @@
 	}
 
 	function handlePaste(e: ClipboardEvent) {
+		if (held) return e.preventDefault();
 		onpaste?.(e);
 		if (e.defaultPrevented || readonly) return;
 		e.preventDefault();
@@ -428,7 +488,7 @@
 	data-value={text}
 	data-empty={text === "" ? "" : undefined}
 	data-placeholder={placeholder}
-	contenteditable={readonly ? "false" : "true"}
+	contenteditable={readonly && !held ? "false" : "true"}
 	role={ariaAttrs.role ?? "textbox"}
 	aria-multiline="true"
 	aria-readonly={readonly ? "true" : undefined}
@@ -442,6 +502,7 @@
 	onclick={onclick}
 	onmousedown={handleMouseDown}
 	onfocus={onfocus}
+	onblur={() => { if (held && !settling && document.activeElement !== el) held = false; }}
 	onpaste={handlePaste}
 	oncopy={handleCopy}
 	oncut={handleCut}

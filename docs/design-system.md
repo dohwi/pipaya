@@ -98,6 +98,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   `input/textarea/select` no longer reset `outline`. No `0 0 0 3px var(--accent-soft)`.
   Exception: the composer box draws no ring. The caret and a 1px `--text-faint` border show focus; while working it keeps the
   `.glow-working` border, so the thinking colour stays readable as you type. Buttons inside it keep their own rings.
+- **Only the user closes the on-screen keyboard.** While it is up, pressing a composer control or a `RowMenu` item keeps the
+  text field focused (`use:keepKeyboard`, `lib/focus.ts`), and a script does not move focus to a button (`typingOnTouch`). A closed
+  keyboard stays closed. Dialogs still take focus, and the system file picker and camera hide the keyboard themselves.
 - **A jump target flashes.** Opening settings at a setting (search hit, "내 설정에서 열기", a problem's link) adds `.flash`:
   a whole card, list item or connection gets a 2px `--accent` outline that fades; a single row inside a card (`.row`, `.ff`,
   `.zoom`) in a `.set-group` gets an `--accent-soft` band across the card's full inner width (square, 6px past the row's
