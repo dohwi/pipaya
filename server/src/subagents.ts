@@ -30,6 +30,8 @@ export const DEFAULT_STALL_MINUTES = 10;
  */
 export const SUBAGENT_QUIET_WORK_MS = 31 * 60_000;
 export const SUBAGENT_ABORT_GRACE_MS = 3_000;
+/** The same when the parent run was stopped: there is no report to wait for. */
+export const SUBAGENT_CANCEL_GRACE_MS = 1_000;
 
 /** Notices when a subagent has gone silent. `touch` on every sign of life, `hold` around work that may be quiet for long. */
 export class StallWatch {
@@ -116,7 +118,7 @@ export async function runDelegateWithinDeadline(
 		grace = setTimeout(() => {
 			try { onDetach?.(); } catch { /* never block detach */ }
 			detach(reason);
-		}, graceMs);
+		}, reason === "cancelled" ? Math.min(graceMs, SUBAGENT_CANCEL_GRACE_MS) : graceMs);
 		grace.unref?.();
 	};
 	const cancel = () => stop("cancelled");

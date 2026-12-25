@@ -41,6 +41,8 @@ The CLI owns its context, retries and model calls. pipaya's compaction, overflow
 5. Session updates become pi events and go through `onAgentEvent()`, like any other chat.
 6. `live.unsubscribe()` revokes the lease and ends the process. This happens on close, delete, idle eviction, shutdown and account or model changes.
 
+A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whether or not the CLI has confirmed it. A CLI that is still cancelling winds down behind the ended run: it keeps its account slot, the next prompt waits for it, and its process is closed 5 seconds after the stop. A stop during start-up closes the process at once.
+
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
 
 ## The bridge
