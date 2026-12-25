@@ -3375,6 +3375,7 @@ export const en: Record<string, string> = {
 	"최근에 본 대화를 모아 빠르게 전환합니다. 뒤로 가기 기록과는 별개입니다": "Quickly switch between recently viewed chats, independently of Back history",
 	"제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색": "Search title, @name, role, project, folder, server, model",
 	"모든 서버의 대화를 제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델과 상태로 찾아 엽니다": "Find chats across servers by title, @name, role, project, folder, server, model, and status",
+	"그사이 계정 목록이 바뀌어 저장하지 않았습니다. 목록을 확인하고 다시 시도하세요.": "The account list changed in the meantime, so nothing was saved. Check the list and try again.",
 	"CLI 계정을 관리하려면 서버를 업데이트하세요.": "Update the server to manage CLI accounts.",
 	"계정 자동 선택": "Automatic account selection",
 	"추론 {level}": "Reasoning: {level}",

@@ -6,7 +6,7 @@ import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailo
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
 import type { AcpRefresher } from "../acp/refresh.ts";
-import { badRequest, HttpError, notFound } from "../errors.ts";
+import { badRequest, conflict, HttpError, notFound } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import type { HttpAuthContext } from "../http-hooks.ts";
 import { errors } from "../schemas.ts";
@@ -61,9 +61,18 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.put("/acp/profiles", {
-		schema: { body: AcpProfilesBody, response: { 200: result, ...errors(400, 401, 409) } },
+		schema: {
+			querystring: Type.Object({ base: Type.Optional(Type.String({ maxLength: 2000, description: "Comma-separated ids of the list this save was made from; 409 when accounts were added or removed since" })) }),
+			body: AcpProfilesBody, response: { 200: result, ...errors(400, 401, 409) },
+		},
 		handler: async (req) => {
 			const before = profiles.list();
+			// The body is the whole list: one made before another device deleted an account would bring it back, still signed
+			// in from its kept folder, and one made before an account was added would delete that.
+			if (req.query.base !== undefined) {
+				const seen = new Set(req.query.base.split(",").filter(Boolean));
+				if (seen.size !== before.length || before.some((p) => !seen.has(p.id))) throw conflict("the accounts changed in the meantime; check the list and try again", { reason: "profiles_changed" });
+			}
 			const after = new Map(profiles.set(req.body.profiles).map((p) => [p.id, p]));
 			for (const old of before) {
 				const p = after.get(old.id);

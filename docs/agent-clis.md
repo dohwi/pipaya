@@ -18,7 +18,9 @@ In **Settings → Models**, use **Default model for this connection** on the API
 
 An in-app sign-in can be resumed from the same server and profile after leaving the app or returning to its settings. The server keeps the request in memory for up to five minutes from its start; the provider can end it sooner. Reopening or double-clicking does not restart the timer. Cancelling or completing the request clears its link and code; a server restart ends pending requests.
 
-Deleting an account from the settings keeps its login folder on the server. An account added later always gets a new, empty folder, so it never starts signed in as a deleted one.
+Deleting an account from the settings keeps its login folder on the server. An account added later always gets a new, empty folder, so it never starts signed in as a deleted one. If accounts were added or removed on another device in the meantime, the settings refuse to save the outdated list and show the current one.
+
+Only a sign-in made for an account counts: API keys, tokens, endpoints and cloud-provider switches in the server's environment (such as `ANTHROPIC_API_KEY`, `CLAUDE_CODE_USE_BEDROCK` or `OPENAI_API_KEY`) are not passed to the CLIs. After a sign-in in the app, open chats on that account start their CLI again: idle ones on the next message, running ones after the reply.
 
 Model switches control the picker, not access to a model already assigned to an existing session. The CLI's default entry stays visible.
 

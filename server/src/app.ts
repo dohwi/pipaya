@@ -287,7 +287,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		return s ? { until: s.until, reason: s.why } : undefined;
 	};
 	const acpLogins = new AcpLogins((id, status) => {
-		sessions.clearAcpStandby(id);
+		// a CLI that runs keeps the login it started with: after a new one, open chats start theirs again
+		if (status === "done") sessions.restartAcpProfile(id);
+		else sessions.clearAcpStandby(id);
 		if (status === "done") {
 			if (acpProfiles.get(id)?.agent === "agy") acpProfiles.catalogs.delete(id); // the new login may have a different tier
 			acpProfiles.forgetStatus(id);

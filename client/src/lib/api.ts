@@ -1007,7 +1007,8 @@ export class Api {
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
 	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
-	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
+	/** `base`: ids of the list the change was made from; the server refuses (409) when accounts came or went since. Older servers ignore it. */
+	setAcpProfiles = (profiles: AcpProfileInput[], base?: string[]) => this.req<AcpProfilesInfo>("PUT", base ? `/acp/profiles?base=${encodeURIComponent(base.join(","))}` : "/acp/profiles", { profiles });
 	/** How each CLI compacts its own context; only the CLIs named change. */
 	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
 	/** Automatic account switching per CLI; only the CLIs named change. */
@@ -1503,6 +1504,7 @@ const ROLE_LABELS: Record<string, string> = {
  */
 export function errorText(e: unknown, fallback?: string): string {
 	if (e instanceof ApiError) {
+		if (e.data?.reason === "profiles_changed") return t("그사이 계정 목록이 바뀌어 저장하지 않았습니다. 목록을 확인하고 다시 시도하세요.");
 		if (e.data?.reason === "session_budget") return t("대화 토큰 예산에 도달했습니다. /budget으로 예산을 늘리거나 /budget off로 해제하세요.");
 		if (e.status === 0) return t("서버에 연결할 수 없습니다");
 		if (e.status === 401 || e.status === 403) return t("토큰이 거부되었습니다");

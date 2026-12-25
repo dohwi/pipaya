@@ -4015,7 +4015,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * An account's CLI must start again (its outbound proxy changed): idle chats on it end their CLI now, running ones
+	 * An account's CLI must start again (its outbound proxy changed, or it was signed in anew): idle chats on it end their CLI now, running ones
 	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
 	 */
 	restartAcpProfile(profileId: string): number {

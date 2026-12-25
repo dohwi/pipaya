@@ -204,6 +204,74 @@ describe("set up from the apps", () => {
 		expect(claude.setup.login).toBeUndefined();
 	});
 
+	test("a new sign-in starts the CLI of open chats again; a cancelled one leaves it", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const pid = async () => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "pid" })).status).toBeLessThan(300);
+			await untilIdle(id);
+			return (await transcript(id)).at(-1).content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
+		};
+		try {
+			const first = await pid();
+			expect(first).toMatch(/^\d+$/);
+			const cancelled = (await api("POST", "/acp/profiles/claude1/login")).json;
+			await api("DELETE", `/acp/logins/${cancelled.id}`);
+			expect(await pid()).toBe(first);
+			const signIn = async (code: string) => {
+				let start = await api("POST", "/acp/profiles/claude1/login");
+				for (let i = 0; start.status === 409 && i < 50; i++) { await Bun.sleep(10); start = await api("POST", "/acp/profiles/claude1/login"); }
+				let state = start.json;
+				await api("POST", `/acp/logins/${state.id}/answer`, { code });
+				for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+				return state.status;
+			};
+			expect(await signIn("bad-code")).toBe("error");
+			expect(await pid()).toBe(first);
+			expect(await signIn("good-code")).toBe("done");
+			const second = await pid();
+			expect(second).toMatch(/^\d+$/);
+			expect(second).not.toBe(first);
+			const hang = async () => {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "hang" })).status).toBeLessThan(300);
+				for (let i = 0; i < 250 && !JSON.stringify((await api("GET", `/sessions/${id}/status`)).json.streamingMessage ?? "").includes("waiting"); i++) await Bun.sleep(20);
+			};
+			// stopping a reply alone keeps the CLI
+			await hang();
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			expect(await pid()).toBe(second);
+			// a reply under way is not cut off by a sign-in: its CLI ends after the run
+			await hang();
+			expect(await signIn("good-code")).toBe("done");
+			expect((await api("GET", `/sessions/${id}/status`)).json).toMatchObject({ running: true });
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			const third = await pid();
+			expect(third).toMatch(/^\d+$/);
+			expect(third).not.toBe(second);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a list made before accounts came or went is refused and changes nothing", async () => {
+		const ids = async () => (await api("GET", "/acp/profiles")).json.profiles.map((p: any) => p.id);
+		const save = (profiles: unknown[], base: string) => api("PUT", `/acp/profiles?base=${encodeURIComponent(base)}`, { profiles });
+		const less = PROFILES.filter((p) => p.id !== "off1");
+		try {
+			expect((await save(less, "claude1,codex1,off1")).status).toBe(200);
+			// another device still shows off1 and saves its list
+			const back = await save(PROFILES, "claude1,codex1,off1");
+			expect(back.status).toBe(409);
+			expect(back.json.error?.data?.reason ?? back.json.data?.reason ?? back.json.reason ?? JSON.stringify(back.json)).toContain("profiles_changed");
+			expect(await ids()).toEqual(["claude1", "codex1"]);
+			// one that never saw codex1 would delete it
+			expect((await save(less.slice(0, 1), "claude1")).status).toBe(409);
+			expect((await save([], "")).status).toBe(409);
+			expect(await ids()).toEqual(["claude1", "codex1"]);
+			// adding an account from the current list is fine, in any order
+			expect((await save(PROFILES, "codex1,claude1")).status).toBe(200);
+		} finally { expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200); }
+	});
+
 	test("a wrong code ends the login without relaying raw CLI output; cancel stops a running one", async () => {
 		const started = await api("POST", "/acp/profiles/off1/login");
 		expect(started.status).toBe(200);
