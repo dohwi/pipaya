@@ -37,13 +37,46 @@
   System::Store L
 !macroend
 
+; A server from another logon session (a boot task, an elevated shell) can refuse
+; to be opened, so it cannot be stopped. Windows still lets a running image be
+; renamed. Move it aside and leave a writable copy under the original name: the
+; installation stays complete if setup is cancelled before it extracts files.
+; The old server keeps running until it is restarted.
+!macro MoveBundledImageAside
+  System::Store S
+  StrCpy $0 "$INSTDIR\pipaya-server.exe"
+  System::Call 'kernel32::GetTickCount() i .r1'
+  StrCpy $1 "$0.$1.old"
+  System::Call 'kernel32::MoveFileW(w r0, w r1) i .r2'
+  ${If} $2 <> 0
+    System::Call 'kernel32::CopyFileW(w r1, w r0, i 1) i .r2'
+    ${If} $2 = 0
+      ; No room for a copy: put the original back and let the caller give up.
+      System::Call 'kernel32::DeleteFileW(w r0)'
+      System::Call 'kernel32::MoveFileW(w r1, w r0)'
+    ${Else}
+      DetailPrint "Moved the running server aside: $1"
+    ${EndIf}
+  ${EndIf}
+  System::Store L
+!macroend
+
 ; Older updaters can exit without stopping their bundled server. Don't touch
 ; running processes if this installation's file is already writable.
-!macro WaitForBundledServer
+; ASIDE = 1 replaces the file of a server that cannot be stopped. Uninstall
+; passes 0: it must not report success while the server is still running.
+!macro WaitForBundledServer ASIDE
   Push $0
   Push $1
   StrCpy $1 0
   pipaya_check_server:
+    ; Images moved aside earlier. Windows refuses to delete one that still runs:
+    ; an install leaves it for next time, an uninstall waits for it.
+    Delete "$INSTDIR\pipaya-server.exe.*.old"
+    ClearErrors
+    !if ${ASIDE} = 0
+      IfFileExists "$INSTDIR\pipaya-server.exe.*.old" pipaya_server_busy
+    !endif
     IfFileExists "$INSTDIR\pipaya-server.exe" 0 pipaya_server_done
     ; GENERIC_WRITE, FILE_SHARE_READ like extraction, OPEN_EXISTING (never truncate).
     StrCpy $0 "$INSTDIR\pipaya-server.exe"
@@ -57,6 +90,12 @@
     ${OrIf} $1 = 25
       !insertmacro StopBundledImages
     ${EndIf}
+    !if ${ASIDE} = 1
+      ${If} $1 = 30
+      ${OrIf} $1 = 45
+        !insertmacro MoveBundledImageAside
+      ${EndIf}
+    !endif
     ${If} $1 >= 50
       ; Don't start copying a partial update or offer to skip the server.
       Abort "Could not release $INSTDIR\pipaya-server.exe"
@@ -70,9 +109,9 @@
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
-  !insertmacro WaitForBundledServer
+  !insertmacro WaitForBundledServer 1
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  !insertmacro WaitForBundledServer
+  !insertmacro WaitForBundledServer 0
 !macroend
