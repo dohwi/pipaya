@@ -31,9 +31,7 @@
 		onPartFailure(({ error, loading }) => {
 			const text = loading ? t("화면 일부를 불러오지 못했습니다") : t("화면 일부를 표시하지 못했습니다");
 			const report = crashReport(error, { at: Date.now(), url: location.href, userAgent: navigator.userAgent });
-			// opened again and failed again: one toast, not a pile
-			for (const old of app.feedback.toasts.filter((x) => x.text === text)) app.feedback.dismissToast(old.id);
-			app.toast(text, "error", undefined, loading
+			app.feedback.partFailed(text, loading
 				? { label: t("새로고침"), run: () => location.reload() }
 				: { label: t("오류 정보 복사"), run: async () => ((await copyText(report)) ? app.toast(t("복사됨"), "ok") : app.toast(t("복사하지 못했습니다"), "error")) });
 		}),

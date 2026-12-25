@@ -707,6 +707,11 @@ export function onShortcut(e: KeyboardEvent) {
     const overlayOpen = !!document.querySelector(OVERLAY_SELECTOR);
     // An open drawer closes itself on this Esc, and the graph covers the chat: nothing behind them may react.
     if (!overlayOpen && (app.graphOpen || (viewport.narrow && (app.sidebar.open || app.filesOpen)))) return;
+    // A dialog that could not open left a toast instead: this Esc was meant for the dialog, so it only puts the toast away.
+    if (escapeShouldStop({ busy: true, overlayOpen, target: e.target as HTMLElement | null }) && app.feedback.dismissFailedPart()) {
+      e.preventDefault();
+      return;
+    }
     // A zoomed pane shrinks back first; the next Esc is the usual "stop the agent". A rename field's Esc only cancels it.
     if (app.zoomId && escapeShouldUnzoom({ overlayOpen, target: e.target as HTMLElement | null })) {
       e.preventDefault();
