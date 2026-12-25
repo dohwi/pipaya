@@ -156,9 +156,12 @@ describe("attachments of a deleted chat", () => {
 		// While the link still leads there, the file goes as usual.
 		chat("b", link);
 		const own = await attach("b", "own.txt", link);
+		const [ownPicture] = await saveInlineImages(link, [{ data: b64("png"), mimeType: "image/png" }]);
+		say("b", [{ type: "text", text: "#image1" }, { type: "text", text: inlineImagesHint([ownPicture!]) }]);
+		expect([own, ownPicture!.absPath].map((p) => existsSync(p))).toEqual([true, true]);
 		remove("b");
 		await uploads.idle();
-		expect(existsSync(own)).toBe(false);
+		expect([own, ownPicture!.absPath].map((p) => existsSync(p))).toEqual([false, false]);
 	});
 
 	test("stay while another server is installed, also when it appears during the search", async () => {
@@ -385,7 +388,10 @@ describe("through the server", () => {
 		return id;
 	};
 
+	const appData = { XDG_DATA_HOME: process.env.XDG_DATA_HOME, LOCALAPPDATA: process.env.LOCALAPPDATA };
+
 	beforeAll(async () => {
+		for (const name of Object.keys(appData)) delete process.env[name]; // a pipaya app on this machine is no other server here
 		dir = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-upload-cleanup-app-")));
 		ws = join(dir, "ws");
 		mkdirSync(ws);
@@ -396,6 +402,7 @@ describe("through the server", () => {
 		expect((await api("PUT", "/configuration/defaults", { provider: "up", model: model.id })).status).toBe(200);
 	});
 	afterAll(async () => {
+		for (const [name, value] of Object.entries(appData)) if (value !== undefined) process.env[name] = value;
 		await app.close();
 		upstream.stop();
 		rmSync(dir, { recursive: true, force: true });

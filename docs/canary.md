@@ -29,7 +29,7 @@ On its first start, a canary server copies the configuration of the stable serve
 - It reads a consistent snapshot of stable's database, even while stable is running, and never writes to stable.
 
 Notes:
-- While both are installed, deleting a chat leaves its attached files in `.pipaya/uploads`: chats of the other server may use the same folder and files. Only servers in the default data folders are noticed.
+- While the data folders of both exist (uninstalling keeps them), deleting a chat leaves its attached files in `.pipaya/uploads`: chats of the other server may use the same folder and files. Only servers in the default data folders are noticed.
 - All clients use the same marketplace `index.json`, regardless of client or server channel. `extensions` is the default stable list. Optional `previews` contains full entries matching a stable `id` and `kind`, with a strictly newer `X.Y.Z-canary.N` than stable `X.Y.Z` and a pinned source (client URL + SHA-256 or server Git commit).
 - Enable **Use preview releases** separately for each extension in Marketplace or Extensions. This choice stays on this device across servers. It changes available installs and updates, not installed versions. Turning it off or losing a preview falls back to stable without downgrading. The switch stays available to opt out. A newer stable version is offered through the normal update flow.
 - `X.Y.Z-canary.N` sorts below stable `X.Y.Z` (semver). That is harmless: each app only reads its own channel's feed.
