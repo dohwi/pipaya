@@ -649,7 +649,7 @@ export function inLongerShortcut(combo: string, bindings: Record<string, string>
   const me = splitCombo(combo);
   return Object.values(bindings).some((b) => {
     const o = splitCombo(b || "");
-    return o.keys.length > 1 && o.mods.join() === me.mods.join() && o.keys.includes(me.keys[0]);
+    return b !== combo && o.keys.length > 1 && o.mods.join() === me.mods.join() && o.keys.includes(me.keys[0]);
   });
 }
 

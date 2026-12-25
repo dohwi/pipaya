@@ -53,6 +53,8 @@ pub fn hides_on_close(quitting: bool, tray_shown: bool, dock: bool) -> bool {
 pub struct FullscreenHide {
     moving: bool,
     wanted: bool,
+    /// Closed once more while an animation was (or seemed to be) running.
+    again: bool,
     /// Changes with every event, so a timeout can tell that nothing happened since it was set.
     turn: u64,
 }
@@ -71,6 +73,7 @@ pub enum Step {
 impl FullscreenHide {
     pub fn close(&mut self, fullscreen: bool) -> Step {
         self.wanted = self.moving || fullscreen;
+        self.again = self.moving;
         match (self.moving, fullscreen) {
             (true, _) => Step::Wait(self.turn),
             (false, true) => Step::Leave,
@@ -81,6 +84,7 @@ impl FullscreenHide {
     /// The window is being shown: the hide is off, but an animation goes on.
     pub fn show(&mut self) {
         self.wanted = false;
+        self.again = false;
     }
 
     /// An animation into or out of full screen begins. Returns the turn for `timed_out`.
@@ -105,12 +109,13 @@ impl FullscreenHide {
         self.close(fullscreen)
     }
 
-    /// macOS does not report an animation that failed. Hide if that is safe, else leave the window as it is.
+    /// macOS does not report an animation that failed. Hide if that is safe. Else the window stays, unless it was closed
+    /// again meanwhile: then macOS is asked once more.
     pub fn timed_out(&mut self, turn: u64, fullscreen: bool) -> Step {
         if !self.moving || self.turn != turn {
             return Step::Nothing;
         }
-        self.wanted &= !fullscreen;
+        self.wanted &= !fullscreen || std::mem::take(&mut self.again);
         let turn = self.settled();
         self.due(turn, fullscreen)
     }
@@ -234,6 +239,18 @@ mod tests {
         let turn = w.moving();
         assert_eq!(w.timed_out(turn, true), Step::Nothing);
         assert_eq!(w.close(true), Step::Leave);
+        // Closed again before the timeout: asked once more, and only once.
+        let turn = w.moving();
+        assert_eq!(w.close(true), Step::Wait(turn));
+        assert_eq!(w.timed_out(turn, true), Step::Leave);
+        let turn = w.moving();
+        assert_eq!(w.timed_out(turn, true), Step::Nothing);
+        // Shown after the second close: nothing is asked.
+        w.close(true);
+        let turn = w.moving();
+        w.close(true);
+        w.show();
+        assert_eq!(w.timed_out(turn, true), Step::Nothing);
     }
 
     #[test]

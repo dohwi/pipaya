@@ -395,6 +395,8 @@ const closeKeyShared = () => !topLayer() && inLongerShortcut(app.prefs.bindings.
  * recorded W first, Y may also follow after the release, within the usual wait of a chord.
  */
 let closeOnRelease = false;
+/** The same wait begun with Ctrl+W, which never closes the window: it only ends. */
+let dropOnRelease = false;
 
 /**
  * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
@@ -632,7 +634,7 @@ export function notePress(e: PointerEvent) {
 
 /** Leave a half-typed shortcut (Ctrl+B pressed, waiting for the next key) without running anything. */
 export function cancelChord() {
-  closeOnRelease = false;
+  closeOnRelease = dropOnRelease = false;
   disarmPrefixAction();
   chord.prefix = null;
 }
@@ -654,14 +656,15 @@ function disarmPrefixAction() {
   prefixTimer = undefined;
 }
 
-function armPrefixAction(id: ActionId) {
+/** null: only end the wait. */
+function armPrefixAction(id: ActionId | null) {
   disarmPrefixAction();
   prefixTimer = setTimeout(() => {
     prefixTimer = undefined;
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!app.prefs.recordingKey && !topLayer()) runAction(id, true);
+    if (id && !app.prefs.recordingKey && !topLayer()) runAction(id, true);
   }, PREFIX_WAIT_MS);
 }
 
@@ -671,7 +674,7 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
-  if (!e.repeat) closeOnRelease = false;
+  if (!e.repeat) closeOnRelease = dropOnRelease = false;
   if (onCloseWindowKey(e)) return;
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
@@ -873,8 +876,10 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
-      if (id === "closeWindow") closeOnRelease = !ctrlClose;
-      else if (id) armPrefixAction(id);
+      if (id === "closeWindow") {
+        closeOnRelease = !ctrlClose;
+        dropOnRelease = ctrlClose;
+      } else if (id) armPrefixAction(id);
     } else {
       if (id === "closeWindow") {
         if (ctrlClose || e.repeat) return;
@@ -913,9 +918,11 @@ export function endExtensionHold(reason: ShortcutUpReason) {
  * terminal or field that swallows the keyup cannot leave the extension holding (a microphone that never turns off).
  */
 export function onShortcutUpCapture(e: KeyboardEvent) {
-  if (closeOnRelease && (MODIFIER_CODE.test(e.code) || splitCombo(app.prefs.bindings.closeWindow).keys.includes(keyName(e.code)))) {
-    closeOnRelease = false;
-    if (chord.prefix) armPrefixAction("closeWindow");
+  if ((closeOnRelease || dropOnRelease) && (MODIFIER_CODE.test(e.code) || splitCombo(app.prefs.bindings.closeWindow).keys.includes(keyName(e.code)))) {
+    const drop = dropOnRelease;
+    closeOnRelease = dropOnRelease = false;
+    if (drop) armPrefixAction(null);
+    else if (chord.prefix) armPrefixAction("closeWindow");
     else if (!topLayer() && !app.prefs.recordingKey) runAction("closeWindow");
   }
   // The voice shortcut's key came up: a tap keeps the recording it started, a hold stops it. Capture for the same
