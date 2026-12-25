@@ -463,6 +463,89 @@ describe("FileCheckpoints unit", () => {
 		expect(readFileSync(join(ws, "new", "file.txt"), "utf8")).toBe("agent");
 	});
 
+	test("a write that waited for another call does not replace what somebody saved meanwhile", async () => {
+		const { ws, session, ckpt } = makeFixture();
+		const target = join(ws, "shared.txt");
+		const chat = (hold?: Promise<void>) => Object.fromEntries(buildTools(["write", "edit"], ws, [], {
+			sessionId: session.id,
+			getCwd: () => ws,
+			fileCheckpoint: {
+				beforeWrite: async (file) => { await hold; return ckpt.beforeWrite(session.id, 0, ws, file); },
+				afterWrite: (token, content) => ckpt.afterWrite(token as any, content),
+			},
+		}).map((t) => [t.name, t]));
+		const write = (tools: ReturnType<typeof chat>, content: string, signal?: AbortSignal) =>
+			tools.write!.execute("tc", { path: "shared.txt", content } as never, signal).then(() => "written", (e: Error) => e.message);
+		const gate = () => { let open!: () => void; const wait = new Promise<void>((r) => { open = r; }); return { wait, open }; };
+		const settle = () => new Promise((r) => setTimeout(r, 30));
+
+		// The first call is stopped while it holds the lock, the user saves, then the waiting one gets its turn.
+		writeFileSync(target, "original", "utf8");
+		let held = gate();
+		const stop = new AbortController();
+		const first = write(chat(held.wait), "first", stop.signal);
+		const waiting = write(chat(), "waiting");
+		await settle();
+		stop.abort();
+		writeFileSync(target, "saved by the user meanwhile", "utf8");
+		const later = write(chat(), "called after the save");
+		await settle();
+		const [a, b] = [first, waiting];
+		held.open();
+		expect(await a).toContain("aborted");
+		expect(await b).toContain("modified on disk");
+		// Called with the user's version in place, so it may replace it.
+		expect(await later).toBe("written");
+		expect(readFileSync(target, "utf8")).toBe("called after the save");
+
+		// An edit that waited: its text matches only what the user saved. Neither it nor the write behind it may touch that,
+		// whether the call before them was stopped or refused.
+		for (const abort of [true, false]) {
+			writeFileSync(target, "original", "utf8");
+			held = gate();
+			const cancel = new AbortController();
+			const before = write(chat(held.wait), "before", cancel.signal);
+			const edit = chat().edit!.execute("tc", { path: "shared.txt", oldText: "new note", newText: "" } as never).then(() => "edited", (e: Error) => e.message);
+			const behind = write(chat(), "behind");
+			await settle();
+			if (abort) cancel.abort();
+			writeFileSync(target, "original with a new note", "utf8");
+			held.open();
+			expect(await before).toContain(abort ? "aborted" : "modified on disk");
+			expect(await edit).toContain("modified on disk");
+			expect(await behind).toContain("modified on disk");
+			expect(readFileSync(target, "utf8")).toBe("original with a new note");
+		}
+
+		// Calls that only follow each other all go through, in order, for a new file too.
+		for (const start of ["original", null]) {
+			if (start === null) rmSync(target); else writeFileSync(target, start, "utf8");
+			held = gate();
+			const one = write(chat(held.wait), "one");
+			const two = chat().edit!.execute("tc", { path: "shared.txt", oldText: "one", newText: "two" } as never);
+			const three = write(chat(), "three");
+			await settle();
+			held.open();
+			expect(await one).toBe("written");
+			await two;
+			expect(await three).toBe("written");
+			expect(readFileSync(target, "utf8")).toBe("three");
+		}
+
+		// A waiting call whose own run was stopped writes nothing.
+		held = gate();
+		const holder = write(chat(held.wait), "holder");
+		const own = new AbortController();
+		const stopped = write(chat(), "stopped", own.signal);
+		own.abort();
+		held.open();
+		expect([await holder, await stopped]).toEqual(["written", expect.stringContaining("aborted")]);
+		expect(readFileSync(target, "utf8")).toBe("holder");
+
+		// An edit of a file that is not there still says so.
+		await expect(chat().edit!.execute("tc", { path: "missing.txt", oldText: "a", newText: "b" } as never)).rejects.toThrow("ENOENT");
+	});
+
 	test("a second write in the same turn over a user's edit is a conflict", async () => {
 		const { ws, db, session, ckpt } = makeFixture();
 		const target = join(ws, "same-turn.txt");
