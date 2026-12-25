@@ -19,12 +19,13 @@ const HIDDEN_FILE: &str = "tray-hidden";
 #[derive(Default)]
 pub struct State {
     shown: AtomicBool,
-    status: Mutex<Status>,
+    /// What the page last reported, and its tooltip text.
+    status: Mutex<(Status, String)>,
     // Consumed once: cancelling the busy-work prompt must restore hide-on-close.
     quit: AtomicBool,
-    /// Which delayed hide is still wanted (see `hide_on_close`). Showing the window calls it off.
+    /// The delayed hide still wanted (see `hide_on_close`), and a counter to tell it from earlier ones.
     #[cfg(target_os = "macos")]
-    hide_turn: std::sync::atomic::AtomicU64,
+    hiding: Mutex<(Option<u64>, u64)>,
 }
 
 pub fn hide_on_close(app: &AppHandle) -> bool {
@@ -37,27 +38,51 @@ pub fn hide_on_close(app: &AppHandle) -> bool {
         return false;
     };
     // Hiding a full screen window leaves its Space behind, black: leave full screen first, hide after the animation.
+    // The window stops reporting full screen as soon as it starts leaving, so a second close must wait for the first.
     #[cfg(target_os = "macos")]
-    if window.is_fullscreen().unwrap_or(false) {
-        if window.set_fullscreen(false).is_err() {
-            return false;
-        }
-        let turn = state.hide_turn.fetch_add(1, Ordering::SeqCst) + 1;
-        let app = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if app.state::<State>().hide_turn.load(Ordering::SeqCst) == turn {
-                let _ = window.hide();
+    {
+        let fullscreen = window.is_fullscreen().unwrap_or(false);
+        let turn = {
+            let mut hiding = state.hiding.lock().unwrap_or_else(|e| e.into_inner());
+            if hiding.0.is_some() {
+                return true;
             }
-        });
-        return true;
+            hiding.1 += 1;
+            if fullscreen {
+                hiding.0 = Some(hiding.1);
+            }
+            hiding.1
+        };
+        if fullscreen {
+            if window.set_fullscreen(false).is_err() {
+                cancel_hide(app);
+                return false;
+            }
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                // On the main thread, where every show runs or is queued: none can land between the check and the hide.
+                let main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let state = main.state::<State>();
+                    let mut hiding = state.hiding.lock().unwrap_or_else(|e| e.into_inner());
+                    if hiding.0 == Some(turn) {
+                        hiding.0 = None;
+                        drop(hiding);
+                        let _ = window.hide();
+                    }
+                });
+            });
+            return true;
+        }
     }
     window.hide().is_ok()
 }
 
+/// Call before showing the main window.
 #[cfg(target_os = "macos")]
 pub fn cancel_hide(app: &AppHandle) {
-    app.state::<State>().hide_turn.fetch_add(1, Ordering::SeqCst);
+    app.state::<State>().hiding.lock().unwrap_or_else(|e| e.into_inner()).0 = None;
 }
 
 /// The page owns the setting; this copy tells the next start whether to draw the icon before the page has loaded.
@@ -76,7 +101,7 @@ pub fn install(app: &AppHandle) -> bool {
     shown || cfg!(target_os = "macos")
 }
 
-pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
+fn remember(app: &AppHandle, visible: bool) -> Result<(), String> {
     let file = hidden_file(app)?;
     if visible {
         match std::fs::remove_file(&file) {
@@ -89,9 +114,15 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
         }
         std::fs::write(&file, "").map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
+    // The icon follows the switch even when the file cannot be written: the page sends the setting again at each start.
+    let remembered = remember(app, visible);
     let state = app.state::<State>();
     if state.shown.load(Ordering::SeqCst) == visible {
-        return Ok(());
+        return remembered;
     }
     match app.tray_by_id(ID) {
         Some(tray) => tray.set_visible(visible).map_err(|e| e.to_string())?,
@@ -102,22 +133,19 @@ pub fn set_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
     // An agent can change the setting while the window is hidden. Without a Dock nothing else would bring it back.
     if !visible && !cfg!(target_os = "macos") {
         if let Some(window) = app.get_webview_window("main") {
-            if !window.is_visible().unwrap_or(true) {
+            if !window.is_visible().unwrap_or(false) {
                 crate::show_main(app);
             }
         }
     }
-    Ok(())
+    remembered
 }
 
 pub fn set_status(app: &AppHandle, status: &str, detail: &str) -> Result<(), String> {
     let status = Status::parse(status).ok_or("unknown tray status")?;
-    let state = app.state::<State>();
-    *state.status.lock().unwrap_or_else(|e| e.into_inner()) = status;
+    *app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner()) = (status, detail.into());
     if let Some(tray) = app.tray_by_id(ID) {
-        let name = &app.package_info().name;
-        let tip = if detail.is_empty() { name.clone() } else { format!("{name} · {detail}") };
-        let _ = tray.set_tooltip(Some(tip));
+        let _ = tray.set_tooltip(Some(tooltip(app)));
     }
     paint(app).map_err(|e| e.to_string())
 }
@@ -136,7 +164,15 @@ fn paint(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn current_status(app: &AppHandle) -> Status {
-    *app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner())
+    app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner()).0
+}
+
+fn tooltip(app: &AppHandle) -> String {
+    let name = &app.package_info().name;
+    match app.state::<State>().status.lock().unwrap_or_else(|e| e.into_inner()).1.as_str() {
+        "" => name.clone(),
+        detail => format!("{name} · {detail}"),
+    }
 }
 
 fn icon(status: Status) -> Image<'static> {
@@ -217,7 +253,11 @@ fn watch_taskbar_theme(app: AppHandle) {
             let now = taskbar_is_light();
             if now != light {
                 light = now;
-                let _ = paint(&app);
+                // Tray handles belong to the main thread, and there no newer status can be painted over.
+                let main = app.clone();
+                let _ = app.run_on_main_thread(move || {
+                    let _ = paint(&main);
+                });
             }
         }
     });
@@ -257,7 +297,7 @@ fn build(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     TrayIconBuilder::with_id(ID)
         .icon(icon(current_status(app)))
-        .tooltip(name)
+        .tooltip(tooltip(app))
         .menu(&menu)
         // A click opens the window, a right click the menu.
         .show_menu_on_left_click(false)

@@ -25,7 +25,9 @@ export function createTrayStatus(): (counts: Record<Activity, number>) => void {
 		const key = `${next.status}\n${next.detail}`;
 		if (key === last) return;
 		last = key;
-		queue = queue.then(() => call("set_tray_status", next)).catch(() => {});
+		queue = queue.then(() => call("set_tray_status", next)).catch(() => {
+			if (last === key) last = ""; // not shown: the next report sends it again
+		});
 	};
 }
 

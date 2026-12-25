@@ -770,6 +770,10 @@ async fn session_window(
             }
             _ => return Err("Invalid session window action".into()),
         };
+        #[cfg(target_os = "macos")]
+        if target.label() == "main" {
+            tray::cancel_hide(target.app_handle());
+        }
         target.show().map_err(|e| e.to_string())?;
         target.unminimize().map_err(|e| e.to_string())?;
         target.set_focus().map_err(|e| e.to_string())
@@ -816,6 +820,10 @@ async fn graph_window(
             ("graph", "close") => return window.close().map_err(|e| e.to_string()),
             _ => return Err("Invalid graph window action".into()),
         };
+        #[cfg(target_os = "macos")]
+        if target.label() == "main" {
+            tray::cancel_hide(target.app_handle());
+        }
         target.show().map_err(|e| e.to_string())?;
         target.unminimize().map_err(|e| e.to_string())?;
         target.set_focus().map_err(|e| e.to_string())

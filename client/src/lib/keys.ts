@@ -174,7 +174,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "closeWindow",
     label: msg("창 닫기"),
-    hint: msg("데스크톱 앱의 창을 닫습니다. 창의 닫기 버튼과 같습니다"),
+    hint: msg("데스크톱 앱 창을 닫습니다. 창 닫기 버튼과 같은 동작입니다"),
     default: MAC_APP ? "Mod+W" : "",
   },
   {
@@ -611,6 +611,23 @@ export function actionFor(combo: string, bindings: Record<string, string>, anyOr
   if (!combo) return undefined;
   const want = anyOrder ? canonCombo(combo) : combo;
   return ACTIONS.find((a) => !a.fixed && (anyOrder ? canonCombo(bindings[a.id] ?? "") : bindings[a.id]) === want)?.id;
+}
+
+/** The defaults with the user's own choices (saved, or from a settings file) on top. */
+export function bindingsFrom(raw: Record<string, unknown> | null): Record<ActionId, string> {
+  const out = { ...DEFAULT_BINDINGS };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const own = new Set<ActionId>();
+    for (const [id, combo] of Object.entries(raw)) {
+      if (!isActionId(id) || typeof combo !== "string" || ACTIONS.find((a) => a.id === id)?.fixed) continue;
+      out[id] = combo;
+      own.add(id);
+    }
+    // A combo the user chose wins over a later default that landed on the same keys: that default is left unbound.
+    const chosen = new Set([...own].map((id) => out[id]).filter(Boolean));
+    for (const a of ACTIONS) if (!own.has(a.id) && chosen.has(out[a.id])) out[a.id] = "";
+  }
+  return out;
 }
 
 /**

@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type { Activity } from "../src/lib/activity";
 import { setLang } from "../src/lib/i18n";
-import { DEFAULT_BINDINGS, macCloseWindowKey } from "../src/lib/keys";
+import { bindingsFrom, DEFAULT_BINDINGS, macCloseWindowKey } from "../src/lib/keys";
 import { readSettingsDeviceCaps } from "../src/lib/settings-device";
 import { queryWords, searchSettings } from "../src/lib/settings-search";
 import { appTakesKey } from "../src/lib/terminal";
@@ -86,6 +86,12 @@ describe("close window shortcut", () => {
 		expect(macCloseWindowKey(key({ metaKey: true }), { ...bound, closeWindow: "" }, true)).toBeNull();
 		expect(macCloseWindowKey(key({ ctrlKey: true }), bound, false)).toBeNull();
 		expect(appTakesKey(key({ ctrlKey: true }), bound, false, true, false)).toBe(false);
+	});
+	test("a shortcut the user chose keeps its keys when a settings file is restored over a new default", () => {
+		const taken = DEFAULT_BINDINGS.toggleSidebar;
+		const b = bindingsFrom({ closeSession: taken });
+		expect([b.closeSession, b.toggleSidebar]).toEqual([taken, ""]);
+		expect(bindingsFrom({ nope: "Mod+W" })).toEqual(DEFAULT_BINDINGS);
 	});
 	test("outside the Mac app it has no default key", () => expect(DEFAULT_BINDINGS.closeWindow).toBe(""));
 });

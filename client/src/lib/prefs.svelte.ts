@@ -3,7 +3,7 @@
  * mirror); a settings file or backup carries them through `capture` / `apply`.
  */
 import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
-import { ACTIONS, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
+import { ACTIONS, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
 import { syncSystemBars, syncWindowTheme } from "./native-push";
 import { setDurableSetting } from "./durable-storage";
@@ -42,22 +42,7 @@ function readVolume(): number {
   return typeof v === "number" ? Math.min(MAX_VOLUME, Math.max(0, v)) : 100;
 }
 
-function readBindings(): Record<ActionId, string> {
-  const raw = read<Record<string, unknown> | null>(K.keys, null);
-  const out = { ...DEFAULT_BINDINGS };
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const own = new Set<ActionId>();
-    for (const [id, combo] of Object.entries(raw)) {
-      if (!isActionId(id) || typeof combo !== "string" || ACTIONS.find((a) => a.id === id)?.fixed) continue;
-      out[id] = combo;
-      own.add(id);
-    }
-    // A combo the user chose wins over a later default that landed on the same keys: that default is left unbound.
-    const chosen = new Set([...own].map((id) => out[id]).filter(Boolean));
-    for (const a of ACTIONS) if (!own.has(a.id) && chosen.has(out[a.id])) out[a.id] = "";
-  }
-  return out;
-}
+const readBindings = () => bindingsFrom(read<Record<string, unknown> | null>(K.keys, null));
 
 // Stored as a bare string because index.html reads it before the app boots.
 function readTheme(): ThemePref {
@@ -480,9 +465,7 @@ export class Preferences {
 
   /** Replace every shortcut (a backup restore): unnamed actions go back to their default. */
   replaceBindings(keybindings: Record<string, string>) {
-    const back = { ...DEFAULT_BINDINGS };
-    for (const [id, combo] of Object.entries(keybindings)) if (isActionId(id)) back[id] = combo;
-    this.bindings = back;
+    this.bindings = bindingsFrom(keybindings);
     this.saveBindings();
   }
 

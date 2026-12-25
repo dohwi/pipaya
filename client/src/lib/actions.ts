@@ -386,9 +386,13 @@ async function closeAppWindow() {
   await invoke("close_window").catch(() => {});
 }
 
-/** Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key. */
+/**
+ * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
+ * In the middle of a chord, or when a longer shortcut starts with the same keys, the chord rules decide instead.
+ */
 export function onCloseWindowKey(e: KeyboardEvent): boolean {
-  if (app.prefs.recordingKey || macCloseWindowKey(e, app.prefs.bindings) !== "close") return false;
+  const { bindings, recordingKey } = app.prefs;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || hasLongerBinding(bindings.closeWindow, bindings)) return false;
   e.preventDefault();
   e.stopPropagation();
   if (!e.repeat) runAction("closeWindow");
@@ -656,7 +660,7 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
-  if (onCloseWindowKey(e)) return cancelChord();
+  if (onCloseWindowKey(e)) return;
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
   const browserNav = browserNavKeyDirection(e);
