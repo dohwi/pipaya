@@ -718,6 +718,8 @@ export function onShortcut(e: KeyboardEvent) {
       app.zoomId = null;
       return;
     }
+    // Still held from closing something (a toast, a menu, a zoomed pane): only a fresh press stops the agent.
+    if (e.repeat) return;
     const chat = app.chat;
     const stop = escapeShouldStop({
       busy: !!chat && (chat.running || chat.compacting || !!(app.activeId && app.running[app.activeId])),
