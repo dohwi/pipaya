@@ -38,6 +38,7 @@
 	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
+	import { sendLocked, toggleSendLock } from "../../lib/composer/send-lock.svelte";
 	import SendControls from "./SendControls.svelte";
 	import ScheduleSheet from "./ScheduleSheet.svelte";
 	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
@@ -177,7 +178,20 @@
 			},
 		});
 	}
-	const canSend = $derived(!attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
+	const locked = $derived(sendLocked(pane.server, pane.id, app.workdir));
+	const lockLabel = $derived(locked ? t("전송 잠금 해제") : t("전송 잠금"));
+	const lockKey = $derived(formatCombo(app.prefs.bindings.toggleSendLock ?? ""));
+	function toggleLock() {
+		toggleSendLock(pane.server, pane.id, app.workdir);
+	}
+	let lastLockTick = app.ui.toggleSendLockTick;
+	$effect(() => {
+		const tick = app.ui.toggleSendLockTick;
+		if (tick === lastLockTick) return;
+		lastLockTick = tick;
+		if (pane.focused) untrack(toggleLock);
+	});
+	const canSend = $derived(!locked && !attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
@@ -775,6 +789,7 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
+		completeOnly ||= locked;
 		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
 		// redrawing the picked text and the late compositionend puts the typed text back.
 		editor?.commitComposition();
@@ -879,6 +894,7 @@
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
+		if (locked) return null;
 		if (attachFailed) return void missingAttachments(), null;
 		if (attachLoading || !draftScope) return null;
 		const saved = saveNow();
@@ -895,7 +911,7 @@
 		const plans = media;
 		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
-		if (scope !== draftScope || pane.id !== draftKey) return null;
+		if (locked || scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
 		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
 			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
@@ -977,7 +993,7 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput || capturePhase) return;
+		if (locked || !hasInput || capturePhase) return;
 		if (duringBusy || Boolean(sendingState)) {
 			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
@@ -1024,7 +1040,7 @@
 		attached.any ? t("첨부 파일은 예약할 수 없습니다. 첨부를 빼거나 지금 보내세요.")
 		: parseSlash(text) ? t("명령은 예약할 수 없습니다. 메시지를 입력하세요.") : null);
 	function openSchedule() {
-		if (scheduling || attachLoading || paneSending || sending || composerReadonly) return;
+		if (locked || scheduling || attachLoading || paneSending || sending || composerReadonly) return;
 		if (attachFailed) return missingAttachments();
 		if (!canSchedule) return void app.toast(app.net !== "online" ? t("서버에 연결되어 있지 않습니다") : t("이 대화에서는 예약할 수 없습니다. 서버를 업데이트하세요."), "info", pane.id);
 		scheduling = { ask: !hasInput, key: pane.id, known: new Set(scheduled.map((s) => s.id)), attempt: {} };
@@ -1149,6 +1165,11 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (locked && e.key === "Enter") {
+			// Leave plain Enter to the editor, including IME commits.
+			if (!ime.composing && !e.isComposing && (e.ctrlKey || e.metaKey || e.altKey)) e.preventDefault();
+			return;
+		}
 		if (slashOpen && !ime.composing && !e.isComposing) {
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
 			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
@@ -1250,6 +1271,7 @@
 	}
 
 	function enterAction(e: KeyboardEvent | null, combo: string) {
+		if (locked) return;
 		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
 		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
 		if (!e) {
@@ -1687,7 +1709,7 @@
 			bind:text
 			{parts}
 			readonly={composerReadonly}
-			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : locked ? t("전송 잠김 · Enter로 줄바꿈") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 			onkeydown={onKey}
@@ -1738,14 +1760,16 @@
 			<span class="grow"></span>
 			<VoiceInput paneId={pane.id ?? ""} />
 
+			<IconButton icon={locked ? "lock" : "unlock"} label={lockLabel} class={locked ? "on" : ""}
+				aria-pressed={locked} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
-				isCommand={isSlashCommand}
+				isCommand={!locked && isSlashCommand}
 				{compacting}
 				{running}
 				stopping={chat?.stopping ?? false}
 				{canSend}
-				{hasInput}
+				hasInput={!locked && hasInput}
 				sending={paneSending}
 				online={app.net === "online"}
 				onsend={() => void submit()}
@@ -1759,7 +1783,7 @@
 				onstop={() => app.abort(pane.id)}
 				folded={voice.visible && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
-				onschedule={canSchedule ? openSchedule : undefined}
+				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
 		</div>

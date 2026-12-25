@@ -14,11 +14,13 @@
 	let {
 		suggestions,
 		active,
+		locked,
 		disabled = false,
 		onpick,
 	}: {
 		suggestions: string[];
 		active: boolean;
+		locked: boolean;
 		disabled?: boolean;
 		onpick: (text: string, fillOnly: boolean) => void;
 	} = $props();
@@ -27,7 +29,7 @@
 		if (!active || disabled) return;
 		const pick = followUpKey(e, suggestions.length);
 		// The command and mention pickers are listboxes, not dialogs or context menus.
-		if (!pick || hasBackLayer() || topLayer() || document.querySelector(`${OVERLAY_SELECTOR}, [role=listbox]`)) return;
+		if (!pick || (locked && !pick.fillOnly) || hasBackLayer() || topLayer() || document.querySelector(`${OVERLAY_SELECTOR}, [role=listbox]`)) return;
 		const target = e.target;
 		if (target instanceof HTMLElement && !target.closest("[data-composer]")) {
 			if (target.isContentEditable || target.closest("input, textarea, select, [role=textbox], [data-terminal]")) return;
@@ -48,15 +50,15 @@
 				variant="ghost"
 				class="followup-btn tap"
 				{disabled}
-				aria-keyshortcuts={active ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
+				aria-keyshortcuts={active ? `${locked ? "" : `Control+${i + 1} `}Control+Shift+${i + 1}` : undefined}
 				title={`${t("입력창에 채우기")}${active ? ` (Ctrl+Shift+${i + 1})` : ""}`}
 				onclick={() => onpick(text, true)}
 			>
 				<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
 				<span class="ftext">{text}</span>
 			</Button>
-			{#if active && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
-			<IconButton icon="send" size="sm" label={t("바로 보내기: {text}", { text })} tip {disabled} onclick={() => onpick(text, false)} />
+			{#if active && !locked && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
+			<IconButton icon="send" size="sm" label={t("바로 보내기: {text}", { text })} tip disabled={disabled || locked} onclick={() => onpick(text, false)} />
 			</div>
 		{/each}
 	</div>
