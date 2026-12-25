@@ -129,8 +129,8 @@
 		}
 		touched = false;
 	}
-	let legendOpen = $state(false);
-	backSteps(() => (legendOpen ? 1 : 0), () => (legendOpen = false));
+	let settingsOpen = $state(false);
+	backSteps(() => (settingsOpen ? 1 : 0), () => (settingsOpen = false));
 	let pins = $state(readGraphPins());
 
 	$effect(() => {
@@ -418,7 +418,7 @@
 	function fit() {
 		coast = null;
 		if (!viewEl) return;
-		// FIT_PAD keeps the floating bar clear; a graph larger than the view opens on the chats at work
+		// a graph larger than the view opens on the chats at work
 		const to = fitView(graph, viewEl.clientWidth, viewEl.clientHeight, undefined, focusCards(graph));
 		// the first fit places the view; later ones (the graph grew, F, the button) glide there
 		if (!fitted || !motion) view = to;
@@ -872,9 +872,9 @@
 			coast = null;
 			syncViewMotion();
 		}
-		if (e.button !== 0 || (e.target as HTMLElement).closest(".bar, .legend, .empty")) return;
+		if (e.button !== 0 || (e.target as HTMLElement).closest(".panel, .empty")) return;
 		samples.length = 0;
-		if (legendOpen) legendOpen = false;
+		if (settingsOpen) settingsOpen = false;
 		if (e.pointerType === "touch") {
 			fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 			if (fingers.size === 2) {
@@ -986,10 +986,12 @@
 		if (e.ctrlKey || e.metaKey || e.altKey) return;
 		if (quick || detail) return; // the dialog has the keys
 		const target = e.target as HTMLElement | null;
-		// Close the legend popover on Escape even when focus sits on the legend toggle button.
-		if (e.key === "Escape" && legendOpen && !target?.closest("input, textarea")) {
+		// Close the settings panel on Escape even when focus sits on its button.
+		if (e.key === "Escape" && settingsOpen && !target?.closest("input, textarea")) {
 			e.preventDefault();
-			legendOpen = false;
+			settingsOpen = false;
+			// focus inside the panel would vanish with it, and the graph's keys with the focus
+			if (target?.closest(".panel")) viewEl?.closest("section")?.focus({ preventScroll: true });
 			return;
 		}
 		if (target?.closest("input, textarea, button")) return;
@@ -1111,6 +1113,7 @@
 		return [
 			t("서버 {n}개", { n: up === servers.length ? servers.length : `${up}/${servers.length}` }),
 			t("대화 {n}개", { n: chats }),
+			...(activeOnly ? [t("진행 중만 표시")] : []),
 			...(runningRoles > 0 ? [t("서브에이전트 {n}개 실행 중", { n: runningRoles })] : []),
 		].join(" · ");
 	});
@@ -1120,6 +1123,19 @@
 			? t("클릭: 대화로 이동 · {key}+클릭: 빠른 보기", { key: isMac ? "⌘" : "Ctrl" })
 			: t("클릭: 빠른 보기 · {key}+클릭: 대화로 이동", { key: isMac ? "⌘" : "Ctrl" }),
 	);
+	/** The same, as rows of the settings panel: what the hand does, and what happens. */
+	const controls = $derived.by((): [string, string][] => {
+		const mod = isMac ? "⌘" : "Ctrl";
+		const open = app.prefs.graphClick === "open";
+		return [
+			...(detached
+				? ([[t("더블클릭"), t("대화로 이동")], [t("Shift + 더블클릭"), t("새 창")]] as [string, string][])
+				: ([[t("클릭"), open ? t("대화로 이동") : t("빠른 보기")], [t("{key} + 클릭", { key: mod }), open ? t("빠른 보기") : t("대화로 이동")]] as [string, string][])),
+			[t("카드 끌기"), t("위치 옮기기")],
+			["F", t("전체 보기")],
+			["+ / −", t("확대·축소")],
+		];
+	});
 	const detailHint = t("클릭: 자세히 보기");
 	const keyHint = $derived(app.prefs.bindings.openGraph ? ` (${formatCombo(app.prefs.bindings.openGraph)})` : "");
 </script>
@@ -1141,17 +1157,16 @@
 			<span class="t">{t("그래프 뷰")}</span>
 			<span class="sub mono">{summary}</span>
 		</div>
-		{#if detached}
-			<span class="hint">{openHint}</span>
-		{:else}
+		{#if !detached}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
 			{#if isDesktopTauri() || (!isTauri() && !viewport.phone)}
 				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} onclick={popOut} />
 			{/if}
 		{/if}
+		<IconButton icon="settings" label={t("그래프 설정")} tip class={{ on: settingsOpen }} aria-expanded={settingsOpen} onclick={() => (settingsOpen = !settingsOpen)} />
 		{#if !detached || !osDrawsClose()}
-			<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} class="gclose" onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
+			<IconButton icon="x" label={t("그래프 뷰 닫기")} title={t("그래프 뷰 닫기") + (detached ? "" : keyHint)} onclick={() => detached ? closeGraphWindow() : app.toggleGraph(false)} />
 		{/if}
 	</header>
 
@@ -1380,19 +1395,43 @@
 			</div>
 		{/if}
 
-		{#if legendOpen}
-			<div class="legend" in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }} aria-label={t("보기 및 범례")}>
-				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중'이 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
+		{#if settingsOpen}
+			<!-- the wheel scrolls the panel, not the canvas under it -->
+			<div class="panel" role="group" onwheel={(e) => e.stopPropagation()} in:surfaceIn={{ y: -8 }} out:surfaceOut={{ y: -8 }} aria-label={t("그래프 설정")}>
+				<div class="lopt">
+					<span class="lopt-lbl">{t("배율")}</span>
+					<div class="zoom">
+						<button class="tbtn icon tap" onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}><Icon name="minus" /></button>
+						<span class="pct mono">{Math.round(view.k * 100)}%</span>
+						<button class="tbtn icon tap" onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
+						<button class="tbtn icon tap" onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
+					</div>
+				</div>
+				<div class="lopt">
+					<span class="lopt-lbl">{t("카드 위치")}</span>
+					<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
+				</div>
+				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
+					<span class="lopt-lbl">{t("진행 중만 표시")}</span>
+					<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
+				</div>
+				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중만 표시'가 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
 					<div class="lopt-txt">
 						<span class="lopt-lbl">{t("지난 서브에이전트")}</span>
 						{#if activeOnly}
-							<span class="lopt-sub">{t("'진행 중'이 켜져 있으면 꺼짐")}</span>
+							<span class="lopt-sub">{t("'진행 중만 표시' 중에는 꺼짐")}</span>
 						{:else if hiddenRoleCount > 0}
 							<span class="lopt-sub">{t("{n}개 숨김", { n: hiddenRoleCount })}</span>
 						{/if}
 					</div>
 					<Switch checked={showPastRoles && !activeOnly} disabled={activeOnly} label={t("지난 서브에이전트 보기")} onchange={togglePastRoles} />
 				</div>
+				<div class="lsep keys" role="separator"></div>
+				<dl class="keys">
+					{#each controls as [how, what] (how)}
+						<div class="krow"><dt>{how}</dt><dd>{what}</dd></div>
+					{/each}
+				</dl>
 				<div class="lsep" role="separator"></div>
 				<div class="lrow">
 					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-ok" d="M2 6H26" /><circle class="ld-ok" cx="17" cy="6" r="2.2" /></svg>
@@ -1416,22 +1455,6 @@
 				</div>
 			</div>
 		{/if}
-
-		<div class="bar">
-			<label class="active-toggle" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
-				<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
-				<span class="at-lbl">{t("진행 중")}</span>
-			</label>
-			<span class="sep"></span>
-			<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} aria-label={t("다시 배치")} title={t("옮긴 카드를 제자리로")}><Icon name="columns" /><span class="arrange-lbl">{t("다시 배치")}</span></button>
-			<span class="sep"></span>
-			<button class="tbtn icon tap" onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}>−</button>
-			<span class="pct mono">{Math.round(view.k * 100)}%</span>
-			<button class="tbtn icon tap" onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
-			<button class="tbtn icon tap" onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
-			<span class="sep"></span>
-			<button class="tbtn icon tap" class:on={legendOpen} onclick={() => (legendOpen = !legendOpen)} aria-label={t("보기 및 범례")} aria-expanded={legendOpen} title={t("보기 및 범례")}><Icon name="info" /></button>
-		</div>
 	</div>
 
 	</div>
@@ -1502,9 +1525,6 @@
 		line-height: 20px;
 	}
 	.separate { display: inline-flex; color: var(--text); }
-	.hint { color: var(--text-dim); font-size: var(--fs-sm); margin-right: 8px; }
-	.hint:last-child { margin-right: 0; } /* no close button after it: ends on the 16px gutter */
-	@media (max-width: 640px) { .hint { display: none; } }
 	.ttl .sub {
 		font-size: var(--fs-2xs);
 		line-height: 16px;
@@ -1514,8 +1534,7 @@
 		text-overflow: ellipsis;
 	}
 	/* The shared 38px IconButton (19px glyph). It follows the header's 4px gap, also right after the extension items. */
-	.head :global(.iconbtn.gclose) {
-		flex: none;
+	.head :global(.iconbtn:last-child) {
 		margin-right: -9.5px; /* the 19px glyph's right edge lands on the 16px gutter (DESIGN.md 5) */
 	}
 	.head :global(.iconbtn:focus-visible) {
@@ -2013,33 +2032,14 @@
 		}
 	}
 
-	/* ---- the floating bar ---- */
-	.bar {
-		position: absolute;
-		right: 16px;
-		bottom: 16px;
-		z-index: 2;
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		padding: 4px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-control);
-		background: var(--bg-elev);
-		cursor: default;
-	}
-	.bar .sep {
-		width: 1px;
-		height: 20px;
-		margin: 0 4px;
-		background: var(--border);
-	}
+	/* ---- the settings panel, under the header's gear ---- */
 	.tbtn {
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
 		height: 32px;
-		padding: 0 12px 0 8px;
+		padding: 0 8px;
+		margin-right: -8px; /* the label, not its box, ends on the panel's 16px line */
 		border-radius: var(--radius-sm);
 		color: var(--text-dim);
 		font-size: var(--fs-xs);
@@ -2048,6 +2048,7 @@
 	}
 	.tbtn.icon {
 		width: 32px;
+		margin-right: 0;
 		padding: 0;
 		justify-content: center;
 		font-size: 16px;
@@ -2065,29 +2066,22 @@
 		color: var(--disabled-fg);
 		cursor: default;
 	}
-	.tbtn.on {
-		background: var(--bg-active);
-		color: var(--text);
-	}
-	.active-toggle {
-		display: inline-flex;
+	.zoom {
+		display: flex;
 		align-items: center;
-		gap: 8px;
-		height: 32px;
-		padding: 0 8px;
-		cursor: pointer;
+		gap: 4px;
+		margin-right: -8px; /* the last 16px glyph, not its 32px box, ends on the panel's 16px line */
 	}
-	.at-lbl {
-		font-size: var(--fs-xs);
-		font-weight: 600;
-		line-height: 16px;
-		color: var(--text-dim);
-		white-space: nowrap;
-	}
-	.legend {
+	.panel {
 		position: absolute;
 		right: 16px;
-		bottom: 64px;
+		top: 8px;
+		width: 280px;
+		max-width: calc(100% - 32px);
+		max-height: calc(100% - 16px);
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		touch-action: pan-y; /* the canvas takes every other touch */
 		z-index: var(--z-popover);
 		display: flex;
 		flex-direction: column;
@@ -2104,6 +2098,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 16px;
+		min-height: 32px;
 	}
 	.lopt-txt {
 		display: flex;
@@ -2127,9 +2122,28 @@
 		color: var(--text-dim);
 	}
 	.lsep {
+		flex: none;
 		height: 1px;
 		margin: 4px 0;
 		background: var(--border);
+	}
+	dl.keys {
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+	.krow {
+		display: flex;
+		justify-content: space-between;
+		gap: 16px;
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
+	}
+	.krow dd {
+		margin: 0;
+		color: var(--text);
 	}
 	.lrow {
 		display: flex;
@@ -2174,34 +2188,6 @@
 	}
 	.ld-peer {
 		fill: var(--peer);
-	}
-	@media (max-width: 560px) {
-		.bar {
-			right: 12px;
-			bottom: 12px;
-			max-width: calc(100% - 24px);
-			overflow-x: auto;
-			scrollbar-width: none;
-		}
-		.bar::-webkit-scrollbar {
-			display: none;
-		}
-		.legend {
-			right: 12px;
-			bottom: 60px;
-		}
-		.active-toggle {
-			gap: 4px;
-			padding: 0 4px;
-		}
-		.arrange-lbl {
-			display: none;
-		}
-		.bar .tbtn:not(.icon) {
-			width: 32px;
-			padding: 0;
-			justify-content: center;
-		}
 	}
 	.pct {
 		min-width: 44px;
@@ -2319,6 +2305,10 @@
 	}
 	/* touch: the 44px hit box fills the 4px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
+		.keys,
+		dl.keys {
+			display: none; /* mouse and keyboard only */
+		}
 		.tbtn.icon.tap::after {
 			width: calc(100% + 4px);
 		}
