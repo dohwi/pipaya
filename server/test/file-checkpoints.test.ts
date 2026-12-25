@@ -498,6 +498,25 @@ describe("FileCheckpoints unit", () => {
 		expect(await later).toBe("written");
 		expect(readFileSync(target, "utf8")).toBe("called after the save");
 
+		// An edit that waited: its text matches only what the user saved. Neither it nor the write behind it may touch that,
+		// whether the call before them was stopped or refused.
+		for (const abort of [true, false]) {
+			writeFileSync(target, "original", "utf8");
+			held = gate();
+			const cancel = new AbortController();
+			const before = write(chat(held.wait), "before", cancel.signal);
+			const edit = chat().edit!.execute("tc", { path: "shared.txt", oldText: "new note", newText: "" } as never).then(() => "edited", (e: Error) => e.message);
+			const behind = write(chat(), "behind");
+			await settle();
+			if (abort) cancel.abort();
+			writeFileSync(target, "original with a new note", "utf8");
+			held.open();
+			expect(await before).toContain(abort ? "aborted" : "modified on disk");
+			expect(await edit).toContain("modified on disk");
+			expect(await behind).toContain("modified on disk");
+			expect(readFileSync(target, "utf8")).toBe("original with a new note");
+		}
+
 		// Calls that only follow each other all go through, in order, for a new file too.
 		for (const start of ["original", null]) {
 			if (start === null) rmSync(target); else writeFileSync(target, start, "utf8");
@@ -522,6 +541,9 @@ describe("FileCheckpoints unit", () => {
 		held.open();
 		expect([await holder, await stopped]).toEqual(["written", expect.stringContaining("aborted")]);
 		expect(readFileSync(target, "utf8")).toBe("holder");
+
+		// An edit of a file that is not there still says so.
+		await expect(chat().edit!.execute("tc", { path: "missing.txt", oldText: "a", newText: "b" } as never)).rejects.toThrow("ENOENT");
 	});
 
 	test("a second write in the same turn over a user's edit is a conflict", async () => {

@@ -282,12 +282,16 @@ const statOrNull = (file: string): Promise<FileState> => stat(file).catch(() => 
 const sameState = (a: FileState, b: FileState): boolean => a?.mtimeMs === b?.mtimeMs && a?.size === b?.size && a?.ino === b?.ino;
 const changedMeanwhile = (shown: string) => new Error(`${shown} has been modified on disk while it was about to be written; re-read it with read before writing`);
 
+const stopIfAborted = (signal?: AbortSignal) => { if (signal?.aborted) throw new Error("Run aborted before the file was written"); };
+
 /**
- * The state a `write` starts from, once it has the lock. It may have waited long for it (the call before hashes the whole
- * file), so the file must still be as it was when the write was called, or as another agent call left it since. Anything
- * else is what somebody saved while the write waited.
+ * The state a `write` or `edit` starts from, once it has the lock. It may have waited long for it (the call before hashes
+ * the whole file), so the file must still be as it was at the call, or as another agent call left it since. Anything else
+ * is what somebody saved during the wait. An `edit` needs this too: its text may match only what was saved, and its result
+ * would pass for an agent's to the calls behind it.
  */
-async function stateForWrite(key: string, file: string, shown: string, atCall: Promise<FileState>): Promise<FileState> {
+async function stateForWrite(key: string, file: string, shown: string, atCall: Promise<FileState>, signal?: AbortSignal): Promise<FileState> {
+	stopIfAborted(signal);
 	const [called, now] = [await atCall, await statOrNull(file)];
 	const byAgent = agentWrites.get(key);
 	if (sameState(now, called) || (byAgent && sameState(now, byAgent))) return now;
@@ -300,14 +304,12 @@ async function stateForWrite(key: string, file: string, shown: string, atCall: P
  * file as the write knows it. A checkpoint that fails does not stop the write.
  */
 async function checkpointBefore(ctx: ToolContext, file: string, shown: string, seen: FileState, signal?: AbortSignal): Promise<unknown> {
-	const stopped = () => { if (signal?.aborted) throw new Error("Run aborted before the file was written"); };
-	stopped(); // it may have waited for the lock
 	let snap: unknown = null;
 	if (ctx.fileCheckpoint) {
 		try { snap = await ctx.fileCheckpoint.beforeWrite(file); } catch { snap = null; }
 	}
 	const now = await statOrNull(file);
-	stopped();
+	stopIfAborted(signal);
 	if (!sameState(now, seen)) throw changedMeanwhile(shown);
 	return snap;
 }
@@ -919,14 +921,15 @@ const writeTool: ToolDef = {
 				const lock = realWithTail(file);
 				const atCall = statOrNull(file); // not awaited: calls take the lock in the order they were made
 				return withPathLock(lock, async () => {
-					const snap = await checkpointBefore(ctx, file, params.path, await stateForWrite(lock, file, params.path, atCall), signal);
+					const snap = await checkpointBefore(ctx, file, params.path, await stateForWrite(lock, file, params.path, atCall, signal), signal);
 					await mkdir(dirname(file), { recursive: true });
 					await atomicWriteFile(file, params.content);
-					agentWrites.set(lock, await statOrNull(file));
+					const left = await statOrNull(file);
+					agentWrites.set(lock, left);
 					if (snap && ctx.fileCheckpoint) {
 						try { await ctx.fileCheckpoint.afterWrite(snap, params.content); } catch { /* checkpoint persistence must not fail a completed write */ }
 					}
-					const info = await stat(file);
+					const info = left ?? await stat(file);
 					tracker.set(canonicalPath(file), { mtimeMs: info.mtimeMs, size: info.size });
 					const bytes = Buffer.byteLength(params.content, "utf8");
 					return text(`Wrote ${bytes} bytes to ${params.path}`, {
@@ -1339,9 +1342,10 @@ const editTool: ToolDef = {
 				const file = safePath(curCwd(), params.path);
 				ctx.fileTarget?.(params, file);
 				const lock = realWithTail(file);
+				const atCall = statOrNull(file); // not awaited, as in `write`
 				return withPathLock(lock, async () => {
 					const key = canonicalPath(file);
-					const info = await stat(file);
+					const info = await stateForWrite(lock, file, params.path, atCall, signal) ?? await stat(file); // a missing file: the error of `stat`
 					const tracked = tracker.get(key);
 					if (tracked && (tracked.mtimeMs !== info.mtimeMs || tracked.size !== info.size)) {
 						throw new Error(`${params.path} has been modified on disk since it was last read; re-read it with read before editing`);
@@ -1373,11 +1377,12 @@ const editTool: ToolDef = {
 
 					const snap = await checkpointBefore(ctx, file, params.path, info, signal);
 					await atomicWriteFile(file, cur);
-					agentWrites.set(lock, await statOrNull(file));
+					const left = await statOrNull(file);
+					agentWrites.set(lock, left);
 					if (snap && ctx.fileCheckpoint) {
 						try { await ctx.fileCheckpoint.afterWrite(snap, cur); } catch { /* checkpoint persistence must not fail a completed edit */ }
 					}
-					const nextInfo = await stat(file);
+					const nextInfo = left ?? await stat(file);
 					tracker.set(canonicalPath(file), { mtimeMs: nextInfo.mtimeMs, size: nextInfo.size });
 
 					const snippet = buildEditSnippet(cur, allMatchLines);
