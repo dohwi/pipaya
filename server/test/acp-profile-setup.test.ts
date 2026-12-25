@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpProfiles } from "../src/acp/profiles.ts";
@@ -53,7 +53,7 @@ beforeAll(async () => {
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
 	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
 		// agy's print mode (a subagent's inference) is its own fake; the scenario travels in a file, the env is rebuilt
-		const print = name === "agy" ? `[ "$1" = "--version" ] && { echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
+		const print = name === "agy" ? `[ "$1" = "--version" ] && { cat ${JSON.stringify(join(dir, "agy-version"))} 2>/dev/null || echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
 		writeFileSync(join(bin, name), `#!/bin/sh\n${print}exec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -547,6 +547,22 @@ describe("agent CLIs as subagents", () => {
 			expect(noteSeen).toBe("true");
 			// one full read (capped at 12k) plus one shortened, not two full reads
 			expect(Number(size)).toBeLessThan(20_000);
+			// an agy that keeps its conversation gets one process, and only the new entries after the first message
+			writeFileSync(join(dir, "agy-version"), "1.6.4\n");
+			utimesSync(join(bin, "agy"), new Date(1), new Date(1)); // the version is remembered per file
+			const seen = join(dir, "agy-seen.json.messages");
+			rmSync(seen, { force: true });
+			const kept = await delegate("TWO-STEPS", "gem");
+			expect(kept.isError).toBe(false);
+			const sent = readFileSync(seen, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { pid: number; message: string });
+			expect(sent.length).toBe(3);
+			expect(new Set(sent.map((m) => m.pid)).size).toBe(1);
+			for (const m of sent.slice(1)) {
+				expect(m.message).toContain("NEW JSON");
+				expect(m.message).not.toContain("TWO-STEPS");
+				expect(m.message).not.toContain('"tools"');
+				expect(m.message.match(/"toolResult"/g)?.length).toBe(1);
+			}
 			// agy reaching for a tool of its own is refused; the step is tried once more and can still succeed
 			const native = await delegate("NATIVE-ONCE", "gem");
 			expect(native.isError).toBe(false);
