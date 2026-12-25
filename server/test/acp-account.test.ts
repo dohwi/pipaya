@@ -217,8 +217,10 @@ describe("helpers", () => {
 	test("every known way to sign in through the environment is dropped; proxy, certificates and tool switches stay", () => {
 		const kept = { HTTPS_PROXY: "http://p", NODE_EXTRA_CA_CERTS: "/ca", CODEX_PATH: "/codex", CLAUDE_CODE_USE_POWERSHELL_TOOL: "1", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1" };
 		const claude = ["BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "MANTLE", "ANTHROPIC_GOOGLE_CLOUD", "GATEWAY", "SOME_NEW_CLOUD"].map((n) => `CLAUDE_CODE_USE_${n}`)
-			.concat("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "ANTHROPIC_IDENTITY_TOKEN_FILE", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR");
-		for (const [agent, names] of [["claude", claude], ["codex", []], ["agy", []]] as const) {
+			.concat("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "ANTHROPIC_IDENTITY_TOKEN_FILE", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_TRUSTED_DEVICE_TOKEN");
+		const codex = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "DEFAULT_AUTH_REQUEST", "MODEL_PROVIDER"];
+		const agy = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "AGY_ADC_AUTH"];
+		for (const [agent, names] of [["claude", claude], ["codex", codex], ["agy", agy]] as const) {
 			const spec = AGENT_SPECS[agent];
 			const env = agentEnv(spec, "/p/x", { ...kept, ...Object.fromEntries([...names, ...(spec.scrub ?? [])].map((n) => [n, "1"])) });
 			expect(env).toMatchObject(kept);
