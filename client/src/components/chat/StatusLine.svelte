@@ -5,6 +5,7 @@
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { clock, compact, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
+	import Icon from "../ui/Icon.svelte";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
@@ -255,6 +256,8 @@
 		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 && !mcpHere.failed)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
 	);
 
+	const foldLabel = $derived(expanded ? t("부가 항목 접기") : t("부가 항목 더보기"));
+
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
 	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
@@ -378,7 +381,7 @@
 			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 		{/if}
 	{/each}
-	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={expanded ? t("부가 항목 접기") : t("부가 항목 더보기")} onclick={() => (expanded = !expanded)}>{expanded ? "−" : "⋯"}</button>{/if}
+	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={foldLabel} title={foldLabel} onclick={() => (expanded = !expanded)}><Icon name={expanded ? "chevron-left" : "more"} /></button>{/if}
 </div>
 
 {#if openKey && openKey === ctxKey && app.api}
@@ -404,19 +407,32 @@
 		color: var(--text-dim); /* 4.5:1 or better on the page in both themes (the old faint grey was 2.3 to 2.7) */
 		user-select: none;
 	}
+	/* The row unfolds sideways, so the open state points back left. An icon, not a "−": that read as an empty value ("—"). */
 	.morebtn {
 		display: none;
-		min-width: 24px;
+		width: 24px;
 		height: 24px;
-		padding: 0 4px;
+		margin-left: -4px; /* the glyph stands 5px inside its box: brings it nearer the row's own gap */
+		padding: 0;
 		border-radius: var(--radius-xs);
-		font: inherit;
-		line-height: 16px;
 		color: inherit;
 		flex: none;
-		/* "⋯" sits on the math axis, above the box's centre: measured at 4x its ink was 0.62px high; the 1px moves it down
-		   onto the row the items' values sit on (scripts/ui-ink.py, morebtn) */
-		padding-top: 1px;
+		transition: color var(--motion-fast) var(--ease);
+	}
+	.morebtn :global(svg) {
+		width: 14px; /* a chevron fills half its box: 14px gives it the weight of the 12px marks */
+		height: 14px;
+	}
+	.morebtn[aria-expanded="false"] :global(svg) {
+		stroke-width: 3; /* the dots are only as big as the stroke: at 1.9 they are 1.1px and fade out */
+	}
+	.morebtn:active {
+		color: var(--text);
+	}
+	@media (hover: hover) {
+		.morebtn:hover {
+			color: var(--text);
+		}
 	}
 	/* inside: the one-row status line scrolls sideways and so clips, and its bottom edge is the button's (scripts/ui-focus.py) */
 	.morebtn:focus-visible {
@@ -483,8 +499,8 @@
 			justify-content: center;
 		}
 	}
-	/* touch: a 40px-wide hit box around the 24px "⋯" (the look and the row stay as they are). Sideways only: the row scrolls
-	   sideways and clips anything taller, and the row's 16px padding leaves room for the 8px it reaches past the button. */
+	/* touch: a 40px-wide hit box around the 24px button (the look and the row stay as they are). Sideways only: the row scrolls
+	   sideways and clips anything taller, and the row's 16px padding leaves room for the 12px it reaches past the button; on the left it stops at the item before it. */
 	@media (pointer: coarse) {
 		.morebtn {
 			position: relative;
@@ -494,8 +510,8 @@
 			position: absolute;
 			top: -4px; /* into the row's 4px top padding: 28px high */
 			bottom: 0;
-			left: -8px;
-			right: -8px;
+			left: -4px;
+			right: -12px;
 		}
 	}
 	@container (max-width: 420px) {
