@@ -1015,33 +1015,51 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             composer().press("Enter")
             expect(page.get_by_role("button", name="중지", exact=True)).to_be_visible(timeout=8000)
             running = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
-            page.evaluate("""() => { window.__h = []; const t0 = performance.now();
-                const tick = () => {
-                    const box = document.querySelector('[data-part="composer.box"]');
-                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
-                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
-                };
-                requestAnimationFrame(tick); }""")
-            running.fill("queued and sliding")
-            running.press("Alt+Enter")
-            waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
-            expect(waiting.get_by_role("listitem")).to_have_count(1, timeout=8000)
-            page.wait_for_timeout(400)
-            heights = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
-            assert len(heights) >= 3, f"the queue popped in instead of sliding: {heights}"
-            # and it closes smoothly on the way out
-            page.evaluate("window.__h = []")
-            page.evaluate("""() => { const t0 = performance.now();
-                const tick = () => {
-                    const box = document.querySelector('[data-part="composer.box"]');
-                    window.__h.push(box ? Math.round(box.getBoundingClientRect().height) : null);
-                    if (performance.now() - t0 < 700) requestAnimationFrame(tick);
-                };
-                requestAnimationFrame(tick); }""")
-            waiting.get_by_role("button", name=re.compile("취소")).first.click()
-            page.wait_for_timeout(400)
-            closing = [h for h in dict.fromkeys(page.evaluate("window.__h")) if h is not None]
-            assert len(closing) >= 3, f"the row vanished instead of closing: {closing}"
+            # A busy CI renderer can skip every intermediate frame of a fast slide. Slow only the
+            # animation clock in this Chromium step, not the app's timers or the server response.
+            clock = page.context.new_cdp_session(page)
+            try:
+                clock.send("Animation.setPlaybackRate", {"playbackRate": 0.25})
+                def capture():
+                    page.evaluate("""() => {
+                        const box = document.querySelector('[data-part="composer.box"]');
+                        const heights = window.__queueHeights = [];
+                        const tick = () => {
+                            heights.push(Math.round(box.getBoundingClientRect().height));
+                            if (window.__queueHeights === heights) requestAnimationFrame(tick);
+                        };
+                        tick();
+                    }""")
+
+                def check_slide(opening):
+                    page.wait_for_function("""opening => {
+                        const box = document.querySelector('[data-part="composer.box"]');
+                        const heights = window.__queueHeights;
+                        const delta = heights.at(-1) - heights[0];
+                        if (opening ? delta <= 0 : delta >= 0) return false;
+                        return !box.getAnimations({subtree:true}).some(a => a.effect?.target?.matches('.queued-wrap, .queued li')
+                            && (a.pending || a.playState === 'running'));
+                    }""", arg=opening, timeout=5000)
+                    heights = page.evaluate("() => { const h = window.__queueHeights; delete window.__queueHeights; return h; }")
+                    start, end = heights[0], heights[-1]
+                    assert (end > start if opening else end < start) and any(
+                        min(start, end) < h < max(start, end) for h in heights
+                    ), f"expected a {'rising' if opening else 'falling'} height through an intermediate frame: {heights}"
+
+                running.fill("queued and sliding")
+                capture()
+                running.press("Alt+Enter")
+                waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
+                expect(waiting.get_by_role("listitem")).to_have_count(1, timeout=8000)
+                check_slide(True)
+                capture()
+                waiting.get_by_role("button", name=re.compile("취소")).first.click()
+                expect(page.locator(".queued-wrap")).to_have_count(0)
+                check_slide(False)
+            finally:
+                page.evaluate("delete window.__queueHeights")
+                clock.send("Animation.setPlaybackRate", {"playbackRate": 1})
+                clock.detach()
             page.get_by_role("button", name="중지", exact=True).click()
             expect(composer()).to_be_visible()
             composer().fill("")
