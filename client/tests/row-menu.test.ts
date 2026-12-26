@@ -45,10 +45,10 @@ describe("folding a long menu", () => {
 	const ids = (spec: string, expanded = false) => foldMenu<{ id: string; extra?: boolean }>(list(spec), expanded, more, back).map((x) => x.id);
 	test("six entries stay in line, a seventh folds the extra ones", () => {
 		expect(ids("aBCDEf")).toEqual([..."aBCDEf"]);
-		expect(ids("aBCDEFg")).toEqual(["a", "more", "g"]);
+		expect(ids("aBCDEFg")).toEqual(["a", "g", "more"]);
 	});
-	test("more takes the last extra's place, so the closing entry stays last", () => {
-		expect(ids("AbcDeFg")).toEqual(["b", "c", "e", "more", "g"]);
+	test("more follows ordinary actions even when extras are interleaved", () => {
+		expect(ids("AbcDeFg")).toEqual(["b", "c", "e", "g", "more"]);
 	});
 	test("expanded lists only the extra ones, in order, under back", () => {
 		expect(ids("AbcDeFg", true)).toEqual(["back", "A", "D", "F"]);

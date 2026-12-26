@@ -43,6 +43,10 @@ A server that died during a run finalizes it at the next start (`recoverInterrup
 - **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
 - On first load the client reads a snapshot, then subscribes from the event id that came with it. After a drop it resumes from its last id and calls `catchUp()` for what a replay cannot carry.
 
+For a new chat or fork, `EventBus.commit()` stores the session, any copied history and the replay events in one synchronous transaction. It delivers `session_created` and then (for a branch) `session_forked` only after commit. A listener can read the branch immediately; a failed copy exposes neither a row nor an event.
+
+The client guards interactive launches before waiting for a connection or a POST. Navigation cancels the right to take focus, not a write already in flight. For a manual retry after an uncertain new-chat or fork response, the client reuses a request ID. `SessionRequests` matches it to the caller, source and input, not just the source: two intentional branches are still independent. This is bounded, in-memory retry protection (up to five minutes), not a guarantee across restarts. Older servers ignore the optional ID.
+
 To add an event, add its name to `server/src/shared/events.ts`. `EventSource` delivers only names registered there. Then handle it in the client and decide what happens to a client that missed it.
 
 ## Server (`server/src/`)
@@ -106,6 +110,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
+| Keyboard and command palette | `lib/keys.ts` defines bindings, `lib/actions.ts` dispatches them. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |

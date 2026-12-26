@@ -392,3 +392,9 @@ export function extractSkillNames(text: string, knownNames?: readonly string[]):
 
 /** Advertised CLI commands bypass normal prompt trimming. */
 export const promptInputText = (text: string, verbatim = false): string => verbatim ? text : text.trim();
+
+// Rewind may already have removed the message. A lock blocks focus, not draft recovery.
+export function recoverPrefill(draft: string, incoming: string, locked: boolean) {
+	const text = draft.trim() ? `${draft.trimEnd()}\n${incoming}` : incoming;
+	return { text, caret: text.length, focus: !locked };
+}

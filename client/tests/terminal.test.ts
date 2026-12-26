@@ -42,7 +42,8 @@ describe("keys in a terminal", () => {
 		expect(appTakesKey(key("KeyA"), DEFAULT_BINDINGS)).toBe(false);
 	});
 	test("Mod+Shift shortcuts still reach the app", () => {
-		expect(appTakesKey(key("KeyN", { ctrl: true, alt: true }), DEFAULT_BINDINGS)).toBe(true); // new terminal
+		expect(appTakesKey(key("KeyP", { ctrl: true, shift: true }), DEFAULT_BINDINGS)).toBe(true); // command palette
+		expect(appTakesKey(key("KeyC", {ctrl:true, shift:true}), {...DEFAULT_BINDINGS,copyLast:"Mod+Shift+C"}, true)).toBe(false);
 		expect(appTakesKey(key("KeyZ", { ctrl: true, shift: true }), DEFAULT_BINDINGS)).toBe(false); // unbound
 	});
 });

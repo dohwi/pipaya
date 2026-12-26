@@ -45,13 +45,15 @@ export const MENU_FOLD_OVER = 6;
 
 /**
  * What a menu lists now. Entries marked `extra` stay in line while the menu is short; a longer one swaps them for `more`,
- * at the place of the last of them (so closing or deleting stays last). `expanded` lists them alone, under `back`.
+ * after ordinary actions but before the footer. `expanded` lists them alone, under `back`.
  */
-export function foldMenu<T extends { extra?: boolean }>(items: T[], expanded: boolean, more: T, back: T): T[] {
+export function foldMenu<T extends { extra?: boolean; footer?: boolean }>(items: T[], expanded: boolean, more: T, back: T): T[] {
 	const extras = items.filter((it) => it.extra);
 	// one entry behind "more" would save no row
 	if (items.length <= MENU_FOLD_OVER || extras.length < 2) return items;
 	if (expanded) return [back, ...extras];
-	const last = extras.at(-1);
-	return items.flatMap((it) => (it === last ? [more] : it.extra ? [] : [it]));
+	const front = items.filter((it) => !it.extra);
+	const footer = front.findIndex((it) => it.footer);
+	front.splice(footer < 0 ? front.length : footer, 0, more);
+	return front;
 }

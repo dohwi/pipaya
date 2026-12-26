@@ -10,9 +10,9 @@ export function parseHoldToQueue(raw: unknown): boolean {
 	return raw === true;
 }
 
-/** Only a primary-button press (finger, pen or left mouse button) may start the long-press hold; a right-click never does. */
-export function isHoldPointer(e: { button?: number }): boolean {
-	return e.button === 0;
+/** Idle mouse users schedule via contextmenu. The running chooser still accepts a left-button hold. */
+export function isHoldPointer(e: { button?: number; pointerType?: string }, mode: "idle" | "running"): boolean {
+	return e.button === 0 && (mode === "running" || e.pointerType === "touch" || e.pointerType === "pen");
 }
 
 export interface SendHoldOptions {

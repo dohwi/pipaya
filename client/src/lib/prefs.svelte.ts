@@ -3,7 +3,7 @@
  * mirror); a settings file or backup carries them through `capture` / `apply`.
  */
 import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
-import { ACTIONS, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
+import { ACTIONS, canonCombo, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
 import { syncSystemBars, syncWindowTheme } from "./native-push";
 import { setDurableSetting } from "./durable-storage";
@@ -42,7 +42,11 @@ function readVolume(): number {
   return typeof v === "number" ? Math.min(MAX_VOLUME, Math.max(0, v)) : 100;
 }
 
-const readBindings = () => bindingsFrom(read<Record<string, unknown> | null>(K.keys, null));
+function reserveSend(bindings: Record<ActionId,string>, mode: SendKeyMode) {
+  if (mode === "mod-enter") for (const a of ACTIONS) if (bindings[a.id] === "Mod+Enter") bindings[a.id] = "";
+  return bindings;
+}
+const readBindings = () => reserveSend(bindingsFrom(read<Record<string, unknown> | null>(K.keys, null)), parseSendKeyMode(read(K.sendKey, "enter")));
 
 // Stored as a bare string because index.html reads it before the app boots.
 function readTheme(): ThemePref {
@@ -321,6 +325,7 @@ export class Preferences {
   setSendKey(mode: SendKeyMode) {
     this.sendKey = parseSendKeyMode(mode);
     write(K.sendKey, this.sendKey);
+    reserveSend(this.bindings, this.sendKey);
   }
 
   setCliRunningEnter(mode: RunningEnterMode) {
@@ -417,12 +422,12 @@ export class Preferences {
   setBinding(id: ActionId, combo: string): ActionId | null {
     if (ACTIONS.find((a) => a.id === id)?.fixed) return null;
     // a fixed shortcut (Esc, Enter, F2) stays with its action
-    if (fixedActionFor(combo)) return null;
+    if (fixedActionFor(combo) || (this.sendKey === "mod-enter" && combo === "Mod+Enter")) return null;
     let taken: ActionId | null = null;
     const next = { ...this.bindings, [id]: combo };
     if (combo) {
       for (const a of ACTIONS) {
-        if (a.id !== id && next[a.id] === combo) {
+        if (a.id !== id && canonCombo(next[a.id]) === canonCombo(combo)) {
           next[a.id] = "";
           taken = a.id;
         }
@@ -455,8 +460,8 @@ export class Preferences {
     if (!keybindings) return;
     const next = { ...this.bindings };
     for (const [id, combo] of Object.entries(keybindings)) {
-      if (!isActionId(id)) continue;
-      if (combo) for (const a of ACTIONS) if (a.id !== id && next[a.id] === combo && !(a.id in keybindings)) next[a.id] = "";
+      if (!isActionId(id) || ACTIONS.find(a => a.id === id)?.fixed || fixedActionFor(combo) || (this.sendKey === "mod-enter" && combo === "Mod+Enter")) continue;
+      if (combo) for (const a of ACTIONS) if (a.id !== id && canonCombo(next[a.id]) === canonCombo(combo) && !(a.id in keybindings)) next[a.id] = "";
       next[id] = combo;
     }
     this.bindings = next;
@@ -465,7 +470,7 @@ export class Preferences {
 
   /** Replace every shortcut (a backup restore): unnamed actions go back to their default. */
   replaceBindings(keybindings: Record<string, string>) {
-    this.bindings = bindingsFrom(keybindings);
+    this.bindings = reserveSend(bindingsFrom(keybindings), this.sendKey);
     this.saveBindings();
   }
 

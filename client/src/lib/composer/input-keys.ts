@@ -1,3 +1,4 @@
+import { actionFor, buildCombo, hasLongerBinding, keyName } from "../keys";
 import type { RunningEnterMode, SendKeyMode } from "../ux-prefs";
 
 /**
@@ -62,7 +63,8 @@ export type EnterPlan = "schedule" | "queue" | "newline" | "command" | "steer" |
  *  - `sendKey === "enter"` (default): `Enter` sends (or steers/queues while running per `runningEnter`), `Shift+Enter`
  *    inserts a newline, and `queueCombo` (e.g. `Alt+Enter`) performs the opposite mid-run action (queue vs steer).
  *  - `sendKey === "mod-enter"`: `Ctrl/⌘+Enter` (`Mod+Enter`) sends (or steers/queues while running), plain `Enter` and
- *    `Shift+Enter` insert a newline, and a distinct `queueCombo` performs the opposite mid-run action.
+ *    `Shift+Enter` insert a newline, and a distinct `queueCombo` performs the opposite mid-run action. `Mod+Enter`
+ *    stays the primary send even when `scheduleCombo` or `queueCombo` was bound to the same keys.
  *  - A known slash command runs locally even mid-run (`/stop`, ...); unrecognized `/...` inputs send as text.
  */
 export function enterPlan(s: {
@@ -81,18 +83,20 @@ export function enterPlan(s: {
 	const primaryRun: EnterPlan = runningEnter === "queue" ? "queue" : "steer";
 	const altRun: EnterPlan = runningEnter === "queue" ? "steer" : "queue";
 
-	if (s.scheduleCombo && s.combo !== "Enter" && s.combo === s.scheduleCombo) return "schedule";
+	const schedule = !!s.scheduleCombo && s.combo !== "Enter" && s.combo === s.scheduleCombo;
+
 	if (sendKey === "mod-enter") {
-		if (s.running && s.queueCombo && s.combo !== "Mod+Enter" && s.combo === s.queueCombo) {
-			return altRun;
-		}
+		// Mod+Enter is the primary send: a schedule (or queue) shortcut set to the same keys never takes it.
 		if (s.combo === "Mod+Enter") {
 			if (s.isCommand) return "command";
 			return s.running ? primaryRun : "send";
 		}
+		if (s.running && s.queueCombo && s.combo === s.queueCombo) return altRun;
+		if (schedule) return "schedule";
 		return "newline";
 	}
 
+	if (schedule) return "schedule";
 	if (s.running && s.queueCombo && s.combo !== "Enter" && s.combo === s.queueCombo) return altRun;
 	if (s.shift) return "newline";
 	if (s.isCommand) return "command";
@@ -141,6 +145,31 @@ export function lastPromptOf(items: readonly Item[] | undefined): string {
 		if (it.kind === "user" && !it.goal && !it.switched) return (it.text ?? "").replace(/\s+/g, " ").trim();
 	}
 	return "";
+}
+
+type ArrowLike = { key: string; code: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
+
+/**
+ * Whether an Arrow key press belongs to the app rather than to the open `/` `#` `@` menu's highlight: a Ctrl/⌘/Alt
+ * arrow some shortcut is bound to (or that starts a multi-key one), e.g. a rebindable Alt+ArrowUp / Ctrl+Alt+ArrowUp
+ * moving the focus between panes. The menu lets it through, so navigating with keys never snags on a draft that
+ * happens to start with `/`. A modified arrow nobody bound stays the menu's own (Alt+ArrowUp / Down reorder a star).
+ */
+export function menuYieldsArrow(e: ArrowLike, bindings: Record<string, string>): boolean {
+	if (e.shiftKey || !(e.altKey || e.ctrlKey || e.metaKey)) return false;
+	const name = keyName(/^Arrow/.test(e.code) ? e.code : e.key);
+	if (name !== "ArrowUp" && name !== "ArrowDown" && name !== "ArrowLeft" && name !== "ArrowRight") return false;
+	const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [name]);
+	return !!actionFor(combo, bindings) || hasLongerBinding(combo, bindings);
+}
+
+/**
+ * What `pipaya:edit-last-prompt` puts into the input: the newest prompt of the conversation, or null when the draft is
+ * not empty (typed text is never replaced) or nothing was sent yet.
+ */
+export function recallLastPrompt(prompts: readonly string[], draft: string): string | null {
+	if (draft !== "") return null;
+	return prompts[prompts.length - 1] ?? null;
 }
 
 /**

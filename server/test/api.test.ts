@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1090,5 +1090,117 @@ describe("send idempotency (clientRequestId)", () => {
 		const ok = await api("POST", `/sessions/${id}/messages`, { text: "first", mode: "prompt", clientRequestId: key });
 		expect(ok.status).toBe(202);
 		await untilIdle(id);
+	});
+});
+
+describe("idempotent creation and forking (requestId)", () => {
+	const store = () => app.sessions["store"];
+	const forksOf = async (source: string) =>
+		((await api("GET", "/sessions?limit=200")).json.sessions as { id: string; parentId: string | null }[]).filter((s) => s.parentId === source);
+
+	test("a repeated fork request returns the first fork once, with one created and one forked event", async () => {
+		const source = (await api("POST", "/sessions", { title: "fork-source" })).json.id as string;
+		await api("POST", `/sessions/${source}/messages`, { text: "first" });
+		await untilIdle(source);
+		const seen: { sessionId: string | null; type: string }[] = [];
+		// How much history the new session already had when its session_created event went out.
+		const historyAtCreated = new Map<string, number>();
+		const off = app.bus.subscribe((ev) => {
+			seen.push({ sessionId: ev.sessionId, type: ev.type });
+			if (ev.type === "session_created" && ev.sessionId) historyAtCreated.set(ev.sessionId, store().nextSeq(ev.sessionId));
+		});
+		const made: string[] = [];
+		try {
+			const key = "fork-key-1";
+			const body = { atSeq: 0, requestId: key };
+			const [a, b] = await Promise.all([api("POST", `/sessions/${source}/fork`, body), api("POST", `/sessions/${source}/fork`, body)]);
+			expect(a.status).toBe(201);
+			expect(b.status).toBe(201);
+			expect(a.json.id).toBe(b.json.id);
+			const id = a.json.id as string;
+			made.push(id);
+			const retry = await api("POST", `/sessions/${source}/fork`, body);
+			expect(retry.status).toBe(201);
+			expect(retry.json.id).toBe(id);
+
+			// exactly one session was made and forked for that id
+			expect(seen.filter((e) => e.sessionId === id && e.type === "session_created")).toHaveLength(1);
+			expect(seen.filter((e) => e.sessionId === id && e.type === "session_forked")).toHaveLength(1);
+			// the copied history was already there when clients were told about the session
+			expect(historyAtCreated.get(id)).toBe(1);
+			expect((await api("GET", `/sessions/${id}/messages`)).json.messages).toHaveLength(1);
+			expect(await forksOf(source)).toHaveLength(1);
+
+			// another key, and no key at all, each fork independently
+			for (const other of [{ atSeq: 0, requestId: "fork-key-2" }, { atSeq: 0 }]) {
+				const extra = await api("POST", `/sessions/${source}/fork`, other);
+				expect(extra.status).toBe(201);
+				expect(extra.json.id).not.toBe(id);
+				made.push(extra.json.id);
+			}
+			// the same key with a different atSeq or title is refused, not silently answered with the first fork
+			expect((await api("POST", `/sessions/${source}/fork`, { atSeq: 1, requestId: key })).status).toBe(409);
+			expect((await api("POST", `/sessions/${source}/fork`, { atSeq: 0, title: "elsewhere", requestId: key })).status).toBe(409);
+			expect(await forksOf(source)).toHaveLength(3);
+		} finally {
+			off();
+			for (const id of made) await api("DELETE", `/sessions/${id}`);
+			await api("DELETE", `/sessions/${source}`);
+		}
+	});
+
+	test("a fork whose history copy fails leaves no session behind, and the same key then succeeds", async () => {
+		const source = (await api("POST", "/sessions", { title: "fork-copy-fail" })).json.id as string;
+		await api("POST", `/sessions/${source}/messages`, { text: "first" });
+		await untilIdle(source);
+		const seen: string[] = [];
+		const off = app.bus.subscribe((ev) => seen.push(ev.type));
+		const copy = spyOn(store(), "copyMessages").mockImplementationOnce(() => {
+			throw new Error("copy failed");
+		});
+		const made: string[] = [];
+		try {
+			const key = "fork-key-copy";
+			const failed = await api("POST", `/sessions/${source}/fork`, { atSeq: 0, requestId: key });
+			expect(failed.status).toBeGreaterThanOrEqual(500);
+			expect(seen).not.toContain("session_created");
+			expect(seen).not.toContain("session_forked");
+			expect(await forksOf(source)).toEqual([]);
+			// the failed attempt is not remembered: the same key forks properly once copying works again
+			const retried = await api("POST", `/sessions/${source}/fork`, { atSeq: 0, requestId: key });
+			expect(retried.status).toBe(201);
+			made.push(retried.json.id);
+			expect((await api("GET", `/sessions/${retried.json.id}/messages`)).json.messages).toHaveLength(1);
+			expect(await forksOf(source)).toHaveLength(1);
+		} finally {
+			copy.mockRestore();
+			off();
+			for (const id of made) await api("DELETE", `/sessions/${id}`);
+			await api("DELETE", `/sessions/${source}`);
+		}
+	});
+
+	test("POST /sessions is idempotent per requestId, refuses a changed body, and does not cache failures", async () => {
+		const key = "create-key-1";
+		const first = await api("POST", "/sessions", { title: "once", requestId: key });
+		expect(first.status).toBe(201);
+		const id = first.json.id as string;
+		const made: string[] = [];
+		try {
+			const again = await api("POST", "/sessions", { title: "once", requestId: key });
+			expect(again.status).toBe(201);
+			expect(again.json.id).toBe(id);
+			expect((await api("POST", "/sessions", { title: "other", requestId: key })).status).toBe(409);
+
+			// a refused attempt is not remembered, so retrying the same key with a valid body creates the session
+			const failed = await api("POST", "/sessions", { title: "retry", tools: ["rm_rf"], requestId: "create-key-2" });
+			expect(failed.status).toBe(400);
+			const good = await api("POST", "/sessions", { title: "retry", requestId: "create-key-2" });
+			expect(good.status).toBe(201);
+			expect(good.json.id).not.toBe(id);
+			made.push(good.json.id);
+		} finally {
+			for (const target of [id, ...made]) await api("DELETE", `/sessions/${target}`);
+		}
 	});
 });

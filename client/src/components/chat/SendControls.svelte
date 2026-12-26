@@ -62,7 +62,7 @@
 		holdToQueue?: boolean;
 		/** The draft is a slash command: the send button runs it. */
 		isCommand?: boolean;
-		/** Opens the schedule sheet (hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
+		/** Opens the schedule sheet (right-click or touch-hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
 		onschedule?: () => void;
 	} = $props();
 
@@ -94,9 +94,19 @@
 		onPrimary: () => mode === "idle" ? canSend && onsend() : queueFirst ? onqueue() : onsteer(),
 	});
 
+	let lastPointer = "";
 	function pressStart(e: PointerEvent) {
-		if (!isHoldPointer(e)) return;
-		hold.start();
+		lastPointer = e.pointerType;
+		if (mode === "compacting") return;
+		if (isHoldPointer(e, mode)) hold.start();
+		else if (e.button === 0) hold.reset();
+	}
+	function scheduleContext(e: MouseEvent) {
+		if (mode !== "idle" || !online || sending || !onschedule) return;
+		e.preventDefault();
+		// Touch and pen can also emit contextmenu; their hold timer owns the gesture.
+		const pointer = (e as PointerEvent).pointerType || lastPointer;
+		if (pointer !== "touch" && pointer !== "pen") onschedule();
 	}
 	function pressEnd() {
 		hold.cancel();
@@ -225,10 +235,10 @@
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
-					<!-- not `disabled` while empty: holding it still opens the schedule sheet -->
+					<!-- not `disabled` while empty: secondary actions still open the schedule sheet -->
 					<button class="send tap" class:on={canSend} disabled={!canSend && !(onschedule && online && !sending)} aria-disabled={!canSend || undefined}
 						onpointerdown={pressStart} onpointerup={pressEnd} onpointerleave={pressEnd} onpointercancel={pressEnd}
-						oncontextmenu={(e) => coarse() && e.preventDefault()} onclick={primaryClick}
+						oncontextmenu={scheduleContext} onclick={primaryClick}
 						aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>

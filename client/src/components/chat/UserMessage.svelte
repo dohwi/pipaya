@@ -193,7 +193,9 @@
 			<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={() => onreply(header.body, header.from)} />
 		{/if}
 		{#if !app.conversation && !pane.readonly && item.seq !== null && session && item.text}
-			<IconButton icon="fork" label={t("여기서 분기해 다시 쓰기")} tip size="sm" onclick={() => app.branchEdit(session.id, item.seq!, item.text)} />
+			{@const state = app.forkState(session.id, item.seq, true)}
+			{@const pending = state === "pending"}
+			<IconButton icon={pending ? "clock" : "fork"} label={pending ? t("분기 중…") : t("여기서 분기해 다시 쓰기")} disabled={!!state} aria-busy={pending} tip size="sm" onclick={() => app.branchEdit(session.id, item.seq!, item.text)} />
 		{/if}
 		{#if checkpoint && session && !isAcpChat(session) && item.seq !== null}
 			<IconButton icon="undo" label={t("되돌리기")} tip size="sm" disabled={working} onclick={() => app.openRewind(session.id, item.seq!, item.text)} />

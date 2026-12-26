@@ -259,7 +259,7 @@
 			device,
 			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
-				const combo = app.prefs.bindings[a.id];
+				const combo = a.id === "steer" && app.prefs.sendKey === "mod-enter" ? "Mod+Enter" : app.prefs.bindings[a.id];
 				return { id: a.id, label: a.label, hint: a.hint, combo, shown: formatCombo(combo) };
 			}),
 		}),

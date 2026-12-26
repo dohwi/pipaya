@@ -15,7 +15,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
-	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
+	import { enterPlan, historyKey, lastPromptOf, menuAria, menuYieldsArrow, recallLastPrompt, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
 	import { typedAfter } from "../../lib/composer/draft-base";
 	import { fileDropArea } from "../../lib/composer/file-drop";
@@ -29,7 +29,7 @@
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { topLayer } from "../../lib/dialog";
-	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -38,6 +38,7 @@
 	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
+	import { sendLocked, toggleSendLock } from "../../lib/composer/send-lock.svelte";
 	import SendControls from "./SendControls.svelte";
 	import ScheduleSheet from "./ScheduleSheet.svelte";
 	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
@@ -177,12 +178,28 @@
 			},
 		});
 	}
-	const canSend = $derived(!attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
+	const locked = $derived(sendLocked(pane.server, pane.id, app.workdir));
+	const lockLabel = $derived(locked ? t("잠금 해제") : t("입력창 잠금"));
+	const lockKey = $derived(formatCombo(app.prefs.bindings.toggleSendLock ?? ""));
+	function toggleLock() {
+		if (voiceActive || capturePhase || scheduling) return;
+		toggleSendLock(pane.server, pane.id, app.workdir);
+		if (!locked) void tick().then(() => editor?.focus());
+	}
+	let lastLockTick = app.ui.toggleSendLockTick;
+	$effect(() => {
+		const tick = app.ui.toggleSendLockTick;
+		if (tick === lastLockTick) return;
+		lastLockTick = tick;
+		if (pane.focused) untrack(toggleLock);
+	});
+	const canSend = $derived(!locked && !attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
 	}
 	export function setText(t: string) {
+		if (locked) return;
 		text = t;
 		caret = t.length;
 		editor?.focus();
@@ -362,8 +379,12 @@
 		if (p === null || !pane.focused) return;
 		app.prefill = null;
 		// Keep what is already typed: append instead of overwriting.
-		const cur = untrack(() => text);
-		setText(cur.trim() ? `${cur.replace(/\s+$/, "")}\n${p}` : p);
+		const recovered = untrack(() => recoverPrefill(text, p, locked));
+		if (recovered.focus) setText(recovered.text);
+		else {
+			text = recovered.text;
+			caret = recovered.caret;
+		}
 	});
 
 	// A message that was not sent (its run was stopped, or it was taken back out of the queue) comes back here once,
@@ -604,7 +625,7 @@
 	/** Which of the four kinds of typing owns the menu, and whether it shows (see lib/slash-menu). */
 	const menuKind = $derived(menuKindOf({ slashQuery, hasArgSuggestions: argSuggestions !== null, cdArg, fileMention: mention !== null, atMention: atMention !== null }));
 	const slashOpen = $derived(
-		menuOpen(menuKind, {
+		!locked && menuOpen(menuKind, {
 			dismissed: slashDismissed,
 			cdRows: cdRows.length,
 			fileLoaded: mentionLoaded,
@@ -775,6 +796,7 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
+		if (locked) return;
 		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
 		// redrawing the picked text and the late compositionend puts the typed text back.
 		editor?.commitComposition();
@@ -879,6 +901,7 @@
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
+		if (locked) return null;
 		if (attachFailed) return void missingAttachments(), null;
 		if (attachLoading || !draftScope) return null;
 		const saved = saveNow();
@@ -895,7 +918,7 @@
 		const plans = media;
 		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
-		if (scope !== draftScope || pane.id !== draftKey) return null;
+		if (locked || scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
 		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
 			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
@@ -977,7 +1000,7 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput || capturePhase) return;
+		if (locked || !hasInput || capturePhase) return;
 		if (duringBusy || Boolean(sendingState)) {
 			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
@@ -1149,10 +1172,15 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (locked) return;
 		if (slashOpen && !ime.composing && !e.isComposing) {
+			// An Arrow with Ctrl/⌘/Alt that a shortcut is bound to (e.g. a rebindable Alt+ArrowUp focus move) belongs to the
+			// app, not to the menu: the key is left alone so the shortcut fires even on a draft that starts with "/".
+			const appArrow = menuYieldsArrow(e, app.prefs.bindings);
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
-			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
+			// unless the user is chaining a bound navigation shortcut onto a draft or bound the arrow to an action.
 			if (
+				!appArrow &&
 				e.altKey &&
 				!e.ctrlKey &&
 				!e.metaKey &&
@@ -1171,6 +1199,8 @@
 				}
 			}
 			const act = menuKey(e.key, { index: slashIndex, count: menuItems.length, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
+			// A bound app shortcut wins over moving the menu highlight (nothing is prevented: the app handles it).
+			if (act?.do === "move" && appArrow) return;
 			if (act?.do === "move") {
 				e.preventDefault();
 				slashIndex = act.to;
@@ -1250,6 +1280,7 @@
 	}
 
 	function enterAction(e: KeyboardEvent | null, combo: string) {
+		if (locked) return;
 		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
 		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
 		if (!e) {
@@ -1389,7 +1420,7 @@
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
-	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+	const composerReadonly = $derived(locked || Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
 
 	let capture: AudioCapture | undefined;
 	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
@@ -1475,6 +1506,7 @@
 		if (attachFailed) missingAttachments();
 	}
 	function addPicked(picked: Iterable<File>) {
+		if (locked) return;
 		if (attachLoading) {
 			const files = [...picked];
 			return deferAttachment(() => addPicked(files));
@@ -1602,6 +1634,34 @@
 			if (item) void onDropWorkspaceFile(item.path, item.dir);
 		} else if (data.files.length) addPicked(data.files);
 	}
+
+	// Hooks for commands and extensions: focus this pane's input, or bring the last prompt back into an empty draft.
+	$effect(() => {
+		const focus = () => {
+			if (!pane.focused) return;
+			editor?.focus();
+		};
+		// Only an empty draft takes the prompt: what is typed now is never replaced. The history is stepped (as one
+		// ArrowUp does), so ArrowUp then walks on from that prompt and ArrowDown returns to the empty draft.
+		const recall = () => {
+			if (!pane.focused || composerReadonly || ime.composing) return;
+			const current = editor?.currentText() ?? untrack(() => text);
+			if (recallLastPrompt(sentPrompts, current) === null) return;
+			const step = stepHistory(history, "ArrowUp", current, current, current, sentPrompts);
+			if (!step.used || step.text === undefined) return;
+			const prompt = step.text;
+			text = prompt;
+			caret = prompt.length;
+			editor?.focus();
+			queueMicrotask(() => { editor?.setSelection(prompt.length, prompt.length); syncCaret(); });
+		};
+		window.addEventListener("pipaya:focus-composer", focus);
+		window.addEventListener("pipaya:edit-last-prompt", recall);
+		return () => {
+			window.removeEventListener("pipaya:focus-composer", focus);
+			window.removeEventListener("pipaya:edit-last-prompt", recall);
+		};
+	});
 </script>
 
 <svelte:window
@@ -1668,18 +1728,19 @@
 			     The conversation's scheduled tasks are the last rows of the same list (after what waits for the next turn). -->
 			{#key pane.id}<QueuedList queued={chat?.waiting ?? []} oncancel={(q) => app.cancelQueued(q, pane.id)} onopen={(q) => app.openQueue(pane.id, q)} schedules={scheduled} {goal} scheduleOf={app.serverId && pane.id ? { serverId: app.serverId, sessionId: pane.id } : null} />{/key}
 		{/if}
-		{#if reply}
+		{#if !locked && reply}
 			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
 		{/if}
-		{#if attached.images.length}
+		{#if !locked && attached.images.length}
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
-		{#if attached.files.length}
+		{#if !locked && attached.files.length}
 			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
+		<div class="input-surface" class:locked>
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-		{#if promptHint && !voiceActive}
+		{#if promptHint && !voiceActive && !locked}
 			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
 		{/if}
 		<ComposerEditor
@@ -1700,7 +1761,7 @@
 			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
-</div>
+		</div>
 
 		{#if voiceActive}
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
@@ -1717,12 +1778,13 @@
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
+			<div class="tools" inert={locked}>
 			{#if canTakePhoto || showAudio}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
 				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
 			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => pickFiles(e.currentTarget)} />
 			{#if canTakePhoto}
@@ -1732,20 +1794,24 @@
 			{/if}
 
 			{#key app.link}
-				{#key pane.id}<ModelPicker />{/key}
+				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
+			</div>
 			<span class="grow"></span>
-			<VoiceInput paneId={pane.id ?? ""} />
-
+			{#if !locked}
+				<VoiceInput paneId={pane.id ?? ""} />
+				<IconButton icon="unlock" label={lockLabel} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
+			{/if}
+			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
-				isCommand={isSlashCommand}
+				isCommand={!locked && isSlashCommand}
 				{compacting}
 				{running}
 				stopping={chat?.stopping ?? false}
 				{canSend}
-				{hasInput}
+				hasInput={!locked && hasInput}
 				sending={paneSending}
 				online={app.net === "online"}
 				onsend={() => void submit()}
@@ -1759,11 +1825,28 @@
 				onstop={() => app.abort(pane.id)}
 				folded={voice.visible && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
-				onschedule={canSchedule ? openSchedule : undefined}
+				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
+			</div>
 		</div>
 		{/if}
+		<div class="unlock" inert={!locked}>
+			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+				<span class="lock-status">
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<path class="shackle" d="M7 11V8a5 5 0 0 1 10 0v3" />
+						<rect x="4" y="10" width="16" height="12" rx="3" />
+						<path d="M12 15v2" />
+					</svg>
+					<span class="lock-copy">
+						<strong>{t("입력창 잠김")}</strong>
+						<span>{t("눌러서 잠금 해제")}</span>
+					</span>
+				</span>
+			</Button>
+		</div>
+		</div>
 	</div>
 	{#if extensions.actions.length}
 		<div class="extension-actions" aria-label={t("확장 액션")}>
@@ -1859,6 +1942,111 @@
 	.field-wrap {
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	/* Keep queued rows outside the overlay and preserve the draft's layout without painting its text. */
+	.input-surface.locked {
+		display: block;
+		position: relative;
+		isolation: isolate;
+	}
+	.locked .field-wrap :global(.editor) {
+		visibility: hidden;
+	}
+	.locked .field-wrap {
+		opacity: 0;
+	}
+	.tools, .send-slot {
+		display: flex;
+		align-items: center;
+		gap: inherit;
+		min-width: 0;
+		transition: filter var(--motion-slow) var(--ease-std), opacity var(--motion-normal) var(--ease-std);
+	}
+	.locked .bar > [inert] {
+		filter: grayscale(1) blur(6px);
+		opacity: 0.35;
+	}
+	/* Stop and cancel remain real controls even with the composer covered. */
+	.locked .send-slot:not([inert]), .locked :global(.up-row) {
+		display: flex;
+		position: relative;
+		z-index: 2;
+	}
+	.unlock {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		border-radius: calc(var(--composer-radius) - 1px);
+		background: color-mix(in srgb, var(--accent-soft) 42%, transparent);
+		visibility: hidden;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--motion-normal) var(--ease-std), visibility var(--motion-normal);
+	}
+	.locked .unlock {
+		visibility: visible;
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.lock-status {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		transform: translateY(4px) scale(0.96);
+		transition: transform var(--motion-slow) var(--ease);
+	}
+	.locked .lock-status {
+		transform: none;
+	}
+	.lock-status svg {
+		color: var(--text);
+		width: 28px;
+		height: 28px;
+		stroke-width: 1.7;
+	}
+	.shackle {
+		transform: rotate(-24deg);
+		transform-origin: 7px 11px;
+		transition: transform var(--motion-fast) var(--ease);
+	}
+	.locked .shackle {
+		transform: none;
+		transition: transform var(--motion-slow) ease-in-out;
+	}
+	.lock-copy {
+		display: grid;
+		text-align: start;
+		font-size: var(--fs-xs);
+		line-height: 18px;
+		color: inherit;
+	}
+	.lock-copy strong {
+		font-size: var(--fs-md);
+		line-height: 20px;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.unlock :global(.btn.ghost) {
+		width: 100%;
+		height: 100%;
+		color: var(--text-dim);
+		border-radius: inherit;
+	}
+	.unlock :global(.btn.ghost:focus-visible) {
+		outline-offset: -4px;
+	}
+	.unlock :global(.ripple) {
+		display: none;
+	}
+	.unlock :global(.btn.ghost:active:not(:disabled)) {
+		background: transparent;
+		color: var(--text);
+	}
+	@media (hover: hover) {
+		.unlock :global(.btn.ghost:hover:not(:disabled)) {
+			background: transparent;
+			color: var(--text);
+		}
 	}
 	.field-wrap.calm {
 		opacity: 0.5;

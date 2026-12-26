@@ -10,6 +10,30 @@ import { msg } from "./i18n";
 import { isDesktopTauri } from "./tauri";
 
 export type ActionId =
+  | "commandPalette"
+  | "showShortcuts"
+  | "focusInput"
+  | "editLastPrompt"
+  | "searchMessages"
+  | "previousModel"
+  | "copyCode"
+  | "copyPrompt"
+  | "previousPrompt"
+  | "nextPrompt"
+  | "openFolder"
+  | "closedChats"
+  | "popOut"
+  | "scheduleList"
+  | "switchServer"
+  | "tab1"
+  | "tab2"
+  | "tab3"
+  | "tab4"
+  | "tab5"
+  | "tab6"
+  | "tab7"
+  | "tab8"
+  | "tab9"
   | "toggleSidebar"
   | "collapseAllSidebar"
   | "expandAllSidebar"
@@ -49,6 +73,9 @@ export type ActionId =
   | "focusUp"
   | "focusDown"
   | "cyclePane"
+  | "cyclePaneBack"
+  | "swapPaneNext"
+  | "swapPanePrev"
   | "ungroup"
   | "zoomPane"
   | "toggleFull"
@@ -70,6 +97,7 @@ export type ActionId =
   | "stop"
   | "steer"
   | "queueMessage"
+  | "toggleSendLock"
   | "scheduleMessage"
   | "cancelQueue"
   | "settings"
@@ -101,7 +129,12 @@ export interface ActionDef {
 export const RENAME_KEY = "F2";
 
 /** ⌘W closes the window in the Mac app. Elsewhere Ctrl+W belongs to the browser tab or the shell. */
-const MAC_APP = isDesktopTauri() && /Macintosh/.test(navigator.userAgent);
+export const isMac =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const desktop = isDesktopTauri();
+const windows = desktop && /Windows/.test(navigator.userAgent);
+const MAC_APP = desktop && /Macintosh/.test(navigator.userAgent);
 
 const BASE: Omit<ActionDef, "group">[] = [
   {
@@ -126,13 +159,13 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "toggleFiles",
     label: msg("파일 뷰어 접기 / 펼치기"),
     hint: msg("오른쪽 파일 사이드바를 접거나 펼칩니다. 좁은 화면에서는 파일 서랍을 열고 닫습니다"),
-    default: "Mod+Shift+E",
+    default: "Mod+B+F",
   },
   {
     id: "toggleDock",
     label: msg("확장 패널 접기 / 펼치기"),
     hint: msg("오른쪽 확장 패널을 접거나 펼칩니다"),
-    default: "Mod+Shift+B",
+    default: "Mod+B+E",
   },
   {
     id: "renameTab",
@@ -157,7 +190,7 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "clearChat",
     label: msg("새 대화로 비우기"),
     hint: msg("보고 있는 대화를 새 대화로 갈아 끼웁니다. 이전 대화는 닫히고 그룹의 나머지 창은 그대로입니다"),
-    default: "Mod+Shift+N",
+    default: "",
   },
   {
     id: "closeSession",
@@ -181,37 +214,37 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "prevRow",
     label: msg("사이드바 위 줄로 이동"),
     hint: msg("사이드바에서 한 줄 위 탭을 엽니다. 접힌 작업 폴더는 한 줄로 치고 마지막에 보던 탭을 엽니다"),
-    default: "Mod+Alt+Shift+BracketLeft",
+    default: windows ? "Alt+ArrowUp" : "Mod+Alt+Shift+BracketLeft",
   },
   {
     id: "nextRow",
     label: msg("사이드바 아래 줄로 이동"),
     hint: msg("사이드바에서 한 줄 아래 탭을 엽니다. 접힌 작업 폴더는 한 줄로 치고 마지막에 보던 탭을 엽니다"),
-    default: "Mod+Alt+Shift+BracketRight",
+    default: windows ? "Alt+ArrowDown" : "Mod+Alt+Shift+BracketRight",
   },
   {
     id: "prevWorkspace",
     label: msg("이전 작업 폴더로 이동"),
     hint: msg("사이드바에서 위쪽 작업 폴더로 옮겨 마지막에 보던 탭을 엽니다"),
-    default: "Mod+Alt+BracketLeft",
+    default: windows ? "Mod+Alt+ArrowUp" : "Mod+Alt+BracketLeft",
   },
   {
     id: "nextWorkspace",
     label: msg("다음 작업 폴더로 이동"),
     hint: msg("사이드바에서 아래쪽 작업 폴더로 옮겨 마지막에 보던 탭을 엽니다"),
-    default: "Mod+Alt+BracketRight",
+    default: windows ? "Mod+Alt+ArrowDown" : "Mod+Alt+BracketRight",
   },
   {
     id: "prevTab",
     label: msg("이전 탭으로 이동"),
     hint: msg("탭 바에서 왼쪽 탭으로 (끝에서는 반대쪽 끝으로)"),
-    default: "Mod+Shift+BracketLeft",
+    default: windows ? "Alt+ArrowLeft" : "Mod+Shift+BracketLeft",
   },
   {
     id: "nextTab",
     label: msg("다음 탭으로 이동"),
     hint: msg("탭 바에서 오른쪽 탭으로 (끝에서는 반대쪽 끝으로)"),
-    default: "Mod+Shift+BracketRight",
+    default: windows ? "Alt+ArrowRight" : "Mod+Shift+BracketRight",
   },
   {
     id: "navBack",
@@ -229,13 +262,13 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "tabOverview",
     label: msg("탭 모두 보기"),
     hint: msg("열린 탭을 한 화면에 모아 보고 고르거나 닫습니다"),
-    default: "Mod+Shift+A",
+    default: windows ? "Alt+A" : "Mod+Shift+A",
   },
   {
     id: "lastSession",
     label: msg("직전에 보던 대화로 돌아가기"),
     hint: msg("두 대화를 오갈 때 씁니다"),
-    default: "",
+    default: desktop ? "Mod+Tab" : "",
   },
   {
     id: "nextAttention",
@@ -271,7 +304,7 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "chatMedia",
     label: msg("미디어 모아보기"),
     hint: msg("이 대화의 이미지와 동영상을 모아 보고, 누르면 그 위치로 이동합니다"),
-    default: "Mod+Alt+M",
+    default: "",
   },
   {
     id: "modelPicker",
@@ -289,7 +322,7 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "cycleThinking",
     label: msg("추론 강도 순환"),
     hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다. 입력창 밖에서 Shift+Tab은 포커스를 뒤로 옮깁니다"),
-    default: "Shift+Tab",
+    default: "",
   },
   {
     id: "raiseThinking",
@@ -307,7 +340,7 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "forkSession",
     label: msg("대화 분기"),
     hint: msg("지금까지의 내용을 복사한 새 대화로 갈라집니다"),
-    default: "",
+    default: "Mod+Alt+B",
   },
   {
     id: "retry",
@@ -325,7 +358,7 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "copyLast",
     label: msg("마지막 답변 복사"),
     hint: msg("에이전트의 마지막 답변 텍스트를 클립보드에 복사합니다 (/copy)"),
-    default: "",
+    default: desktop ? "Mod+Shift+C" : "",
   },
   {
     id: "toggleWorkExpand",
@@ -337,13 +370,13 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "scrollTop",
     label: msg("대화 맨 위로"),
     hint: msg("대화의 처음으로 스크롤합니다"),
-    default: "",
+    default: "Mod+Home",
   },
   {
     id: "scrollBottom",
     label: msg("대화 맨 아래로"),
     hint: msg("끝으로 스크롤하고 자동 따라가기를 켭니다"),
-    default: "",
+    default: "Mod+End",
   },
   {
     id: "stop",
@@ -366,6 +399,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     default: "Alt+Enter",
   },
   {
+    id: "toggleSendLock",
+    label: msg("입력창 잠금 전환"),
+    hint: msg("현재 대화의 입력과 전송을 잠그거나 풉니다"),
+    default: "Mod+Shift+L",
+  },
+  {
     id: "scheduleMessage",
     label: msg("예약 전송"),
     hint: msg("입력한 메시지를 정한 시각에 한 번 또는 반복해서 보냅니다"),
@@ -375,37 +414,37 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "cancelQueue",
     label: msg("대기열 / 끼워 넣기 취소"),
     hint: msg("전달 대기 중인 메시지 목록을 열어 하나씩 뺍니다"),
-    default: "Mod+Backslash",
+    default: desktop ? "Mod+Shift+Q" : "Mod+Backslash",
   },
   {
     id: "splitRight",
     label: msg("오른쪽으로 분할 (좌우)"),
     hint: msg("선택한 창 오른쪽에 새 대화를 엽니다"),
-    default: "Mod+B+Backslash",
+    default: "Mod+B+V",
   },
   {
     id: "newTerminal",
     label: msg("새 터미널"),
     hint: msg("지금 작업 폴더에서 서버의 셸을 엽니다"),
-    default: "Mod+Alt+N",
+    default: "",
   },
   {
     id: "splitTerminal",
     label: msg("아래에 터미널 열기"),
     hint: msg("선택한 창 아래에 터미널을 엽니다"),
-    default: "Mod+Alt+Minus",
+    default: "",
   },
   {
     id: "splitTerminalRight",
     label: msg("오른쪽에 터미널 열기"),
     hint: msg("선택한 창 오른쪽에 터미널을 엽니다"),
-    default: "Mod+Alt+Backslash",
+    default: "Mod+B+T",
   },
   {
     id: "splitDown",
     label: msg("아래로 분할 (상하)"),
     hint: msg("선택한 창 아래에 새 대화를 엽니다"),
-    default: "Mod+B+Minus",
+    default: "Mod+B+H",
   },
   {
     id: "focusLeft",
@@ -436,6 +475,24 @@ const BASE: Omit<ActionDef, "group">[] = [
     label: msg("다음 창으로 포커스"),
     hint: msg("그룹 안의 창을 순서대로 돌아가며 선택합니다"),
     default: "F6",
+  },
+  {
+    id: "cyclePaneBack",
+    label: msg("이전 창으로 포커스"),
+    hint: msg("그룹 안의 창을 역순으로 돌아가며 선택합니다"),
+    default: "Shift+F6",
+  },
+  {
+    id: "swapPaneNext",
+    label: msg("다음 창과 자리 바꾸기"),
+    hint: msg("현재 창을 다음 창과 맞바꾸고 현재 창에 포커스를 유지합니다"),
+    default: "Mod+F6",
+  },
+  {
+    id: "swapPanePrev",
+    label: msg("이전 창과 자리 바꾸기"),
+    hint: msg("현재 창을 이전 창과 맞바꾸고 현재 창에 포커스를 유지합니다"),
+    default: "Mod+Shift+F6",
   },
   {
     id: "ungroup",
@@ -473,10 +530,34 @@ const BASE: Omit<ActionDef, "group">[] = [
     hint: msg("지금 대화(또는 새 대화)의 스킬 목록을 엽니다"),
     default: "",
   },
+  { id: "commandPalette", label: msg("명령 팔레트"), hint: "", default: "Mod+Shift+P" },
+  { id: "showShortcuts", label: msg("단축키 목록"), hint: "", default: "Mod+Slash" },
+  { id: "focusInput", label: msg("입력창으로 이동"), hint: "", default: desktop ? "Mod+L" : "" },
+  { id: "editLastPrompt", label: msg("빈 입력창에 마지막 요청 불러오기"), hint: "", default: "" },
+  { id: "searchMessages", label: msg("열린 대화 내용 검색"), hint: "", default: "Mod+Shift+F" },
+  { id: "previousModel", label: msg("이전 즐겨찾기 모델"), hint: "", default: "Mod+Shift+Y" },
+  { id: "copyCode", label: msg("마지막 코드 블록 복사"), hint: "", default: "Mod+Alt+C" },
+  { id: "copyPrompt", label: msg("마지막 사용자 메시지 복사"), hint: "", default: "" },
+  { id: "previousPrompt", label: msg("이전 사용자 메시지"), hint: "", default: "Mod+Shift+ArrowUp" },
+  { id: "nextPrompt", label: msg("다음 사용자 메시지"), hint: "", default: "Mod+Shift+ArrowDown" },
+  { id: "openFolder", label: msg("현재 작업 폴더 열기"), hint: "", default: "Mod+B+O" },
+  { id: "closedChats", label: msg("닫은 대화 목록"), hint: "", default: "Mod+Alt+T" },
+  { id: "popOut", label: msg("별도 창에서 대화 열기"), hint: "", default: desktop ? "Mod+B+W" : "" },
+  { id: "scheduleList", label: msg("예약 작업 목록"), hint: "", default: "" },
+  { id: "switchServer", label: msg("서버 전환"), hint: "", default: "Mod+Shift+S" },
+  { id: "tab1", label: msg("1번 탭으로 이동"), hint: "", default: "Mod+B+1" },
+  { id: "tab2", label: msg("2번 탭으로 이동"), hint: "", default: "Mod+B+2" },
+  { id: "tab3", label: msg("3번 탭으로 이동"), hint: "", default: "Mod+B+3" },
+  { id: "tab4", label: msg("4번 탭으로 이동"), hint: "", default: "Mod+B+4" },
+  { id: "tab5", label: msg("5번 탭으로 이동"), hint: "", default: "Mod+B+5" },
+  { id: "tab6", label: msg("6번 탭으로 이동"), hint: "", default: "Mod+B+6" },
+  { id: "tab7", label: msg("7번 탭으로 이동"), hint: "", default: "Mod+B+7" },
+  { id: "tab8", label: msg("8번 탭으로 이동"), hint: "", default: "Mod+B+8" },
+  { id: "tab9", label: msg("9번 탭으로 이동"), hint: "", default: "Mod+B+9" },
   { id: "voiceInput", label: msg("음성 입력"), hint: msg("짧게 누르면 녹음 시작/정지, 길게 누르면 누르는 동안 녹음합니다"), default: "" },
   { id: "toggleSound", label: msg("알림음 켜기 / 끄기"), hint: "", default: "" },
   { id: "settings", label: msg("설정 열기"), hint: "", default: "Mod+Comma" },
-  { id: "openGraph", label: msg("그래프 뷰 열기 / 닫기"), hint: msg("모든 서버의 대화·모델·서브에이전트를 한 화면에 봅니다. 다시 누르면 보던 대화로 돌아갑니다"), default: "Mod+G" },
+  { id: "openGraph", label: msg("그래프 뷰 열기 / 닫기"), hint: msg("모든 서버의 대화·모델·서브에이전트를 한 화면에 봅니다. 다시 누르면 보던 대화로 돌아갑니다"), default: "" },
   { id: "toggleTheme", label: msg("라이트 / 다크 전환"), hint: "", default: "" },
   { id: "zoomIn", label: msg("화면 배율 키우기"), hint: msg("앱 전체를 10%씩 확대합니다 (최대 200%)"), default: "Mod+Equal" },
   { id: "zoomOut", label: msg("화면 배율 줄이기"), hint: msg("앱 전체를 10%씩 축소합니다 (최소 50%)"), default: "Mod+Minus" },
@@ -485,6 +566,30 @@ const BASE: Omit<ActionDef, "group">[] = [
 ];
 
 const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
+  commandPalette: "general",
+  showShortcuts: "general",
+  focusInput: "chat",
+  editLastPrompt: "chat",
+  searchMessages: "nav",
+  previousModel: "model",
+  copyCode: "chat",
+  copyPrompt: "chat",
+  previousPrompt: "chat",
+  nextPrompt: "chat",
+  openFolder: "layout",
+  closedChats: "nav",
+  popOut: "layout",
+  scheduleList: "general",
+  switchServer: "nav",
+  tab1: "nav",
+  tab2: "nav",
+  tab3: "nav",
+  tab4: "nav",
+  tab5: "nav",
+  tab6: "nav",
+  tab7: "nav",
+  tab8: "nav",
+  tab9: "nav",
   prevRow: "nav",
   nextRow: "nav",
   prevWorkspace: "nav",
@@ -511,6 +616,9 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   focusUp: "pane",
   focusDown: "pane",
   cyclePane: "pane",
+  cyclePaneBack: "pane",
+  swapPaneNext: "pane",
+  swapPanePrev: "pane",
   ungroup: "pane",
   zoomPane: "pane",
   toggleFull: "pane",
@@ -530,6 +638,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   stop: "chat",
   steer: "chat",
   queueMessage: "chat",
+  toggleSendLock: "chat",
   scheduleMessage: "chat",
   cancelQueue: "chat",
 };
@@ -609,8 +718,10 @@ export const fixedActionFor = (combo: string): ActionId | undefined =>
 /** The action bound to exactly this combo (`fixed` ones such as Esc are handled elsewhere). */
 export function actionFor(combo: string, bindings: Record<string, string>, anyOrder = false): ActionId | undefined {
   if (!combo) return undefined;
-  const want = anyOrder ? canonCombo(combo) : combo;
-  return ACTIONS.find((a) => !a.fixed && (anyOrder ? canonCombo(bindings[a.id] ?? "") : bindings[a.id]) === want)?.id;
+  const exact = ACTIONS.find(a => !a.fixed && bindings[a.id] === combo);
+  if (exact || !anyOrder) return exact?.id;
+  const want = canonCombo(combo);
+  return ACTIONS.find(a => !a.fixed && canonCombo(bindings[a.id] ?? "") === want)?.id;
 }
 
 /** The defaults with the user's own choices (saved, or from a settings file) on top. */
@@ -620,12 +731,18 @@ export function bindingsFrom(raw: Record<string, unknown> | null): Record<Action
     const own = new Set<ActionId>();
     for (const [id, combo] of Object.entries(raw)) {
       if (!isActionId(id) || typeof combo !== "string" || ACTIONS.find((a) => a.id === id)?.fixed) continue;
+      if (fixedActionFor(combo)) continue;
       out[id] = combo;
       own.add(id);
     }
     // A combo the user chose wins over a later default that landed on the same keys: that default is left unbound.
-    const chosen = new Set([...own].map((id) => out[id]).filter(Boolean));
-    for (const a of ACTIONS) if (!own.has(a.id) && chosen.has(out[a.id])) out[a.id] = "";
+    const chosen = new Set<string>();
+    for (const id of own) {
+      const key = canonCombo(out[id]);
+      if (chosen.has(key)) out[id] = "";
+      else if (key) chosen.add(key);
+    }
+    for (const a of ACTIONS) if (!own.has(a.id) && chosen.has(canonCombo(out[a.id]))) out[a.id] = "";
   }
   return out;
 }
@@ -746,7 +863,7 @@ export function undoRecording(r: Recording): Recording {
 
 export const recordingIsEmpty = (r: Recording) => !r.mod && !r.alt && !r.shift && !r.keys.length;
 
-/** The saved form (keys sorted so A+B equals B+A) */
+/** The saved form preserves chord order. */
 export const recordingCombo = (r: Recording) => buildCombo(r, r.keys);
 
 /** What is shown while recording: keys in the order they were pressed */
@@ -1021,9 +1138,7 @@ export function yieldsToNativeTextEdit(o: {
   return false;
 }
 
-export const isMac =
-  typeof navigator !== "undefined" &&
-  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+
 
 const KEY_NAMES: Record<string, string> = {
   Comma: ",",

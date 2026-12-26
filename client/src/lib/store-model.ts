@@ -28,7 +28,9 @@ export interface PaletteItem {
 }
 /** A searchable list shown over the chat; opened by commands such as /tree. */
 export interface PaletteSpec {
-  closeShortcut?: "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
+  onquery?: (query: string, submit: boolean) => void;
+  cancel?: () => void;
+  closeShortcut?: "commandPalette" | "searchMessages" | "switchServer" | "findChat" | "workStatus" | "recentChats" | "workdir" | "arrangePanes";
   title: string;
   items: PaletteItem[];
   empty: string;

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyRestoredMessages, dropAttachmentToken, dropImageToken, extractSkillNames, mergeReturned, shiftAttachmentTokens, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
+import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, dropImageToken, extractSkillNames, mergeReturned, shiftAttachmentTokens, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
 
 describe("mentionAt", () => {
 	test("finds the token that ends at the caret", () => {
@@ -376,4 +376,9 @@ test("CLI send preserves the complete draft, including leading and trailing whit
 	const text = "  /review  branch\n  ";
 	expect(promptInputText(text, true)).toBe(text);
 	expect(promptInputText(text)).toBe("/review  branch");
+});
+
+test("rewind restores text even in a locked composer without taking focus", () => {
+	expect(recoverPrefill("draft ", "rewound", true)).toEqual({ text: "draft\nrewound", caret: 13, focus: false });
+	expect(recoverPrefill("", "rewound", false)).toEqual({ text: "rewound", caret: 7, focus: true });
 });

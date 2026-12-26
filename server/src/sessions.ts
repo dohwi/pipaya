@@ -1047,7 +1047,7 @@ export class SessionManager {
 		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1077,6 +1077,11 @@ export class SessionManager {
 		if (source?.closed) throw conflict("cannot clear a closed session");
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
+		const fork = opts?.fork;
+		const original = fork && this.get(fork.from);
+		if (original && (this.rewinding.has(original.id) || original.cwd !== input.cwd || original.provider !== input.provider || original.model !== input.model || original.systemPrompt !== input.systemPrompt || JSON.stringify(original.tools) !== JSON.stringify(tools))) {
+			throw conflict("source changed; retry with the current settings");
+		}
 		const freshName = this.peers.newName(parentId);
 		const keepTitle = !independent && source && !this.describer.hasAutomaticTitle(source);
 		// Peers still address a chat they made, or that made them, by its handle. A codename says nothing about the old topic:
@@ -1113,24 +1118,38 @@ export class SessionManager {
 			createdAt: now,
 			updatedAt: now,
 		};
+		if (original?.activeDir) record.activeDir = original.activeDir;
+		const view = this.view(record);
 		if (source && !independent) {
 			const previous = this.store.createReplacement(source.id, record, keepName ? freshName : undefined);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
 			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));
+			this.bus.publish(id, "session_created", view);
 		} else {
-			this.store.create(record, opts?.remote?.origin);
-			if (independent && source && this.store.describeState(source.id).purposeAuto) {
-				this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
-			}
+			// Never announce a blank branch or leave one behind if copying its history fails.
+			this.bus.commit(() => {
+				this.store.create(record, opts?.remote?.origin);
+				if (independent && source && this.store.describeState(source.id).purposeAuto) {
+					this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
+				}
+				const messages = fork && this.store.copyMessages(fork.from, id, fork.atSeq);
+				this.bus.publish(id, "session_created", view);
+				if (fork) this.bus.publish(id, "session_forked", { from: fork.from, atSeq: fork.atSeq ?? null, messages });
+			});
 			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
 		}
-		const view = this.view(record);
-		this.bus.publish(id, "session_created", view);
+		if (fork && fork.atSeq === undefined) {
+			const loaded = this.loadedMcpTools.get(fork.from);
+			if (loaded?.size) this.loadedMcpTools.set(id, new Set(loaded));
+			const guided = this.guidedMcpServers.get(fork.from);
+			if (guided?.size) this.guidedMcpServers.set(id, new Set(guided));
+		}
 		this.ext?.notify("session_start", { sessionId: id }, id);
+		if (fork) this.ext?.notify("session_fork", { sessionId: id, from: fork.from }, id);
 		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
 		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
-		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
+		// also reads the CLI's models. Forks and handoffs warm on open instead.
 		if (opts?.warm && !this.warmAcp(id, true) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
@@ -1994,7 +2013,7 @@ export class SessionManager {
 	private async forkFrom(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
 		const src = this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot fork while the session is rewinding");
-		const copy = await this.create(
+		return this.create(
 			{
 				title: title ?? `${src.title} (fork)`,
 				cwd: src.cwd,
@@ -2006,18 +2025,8 @@ export class SessionManager {
 				tools: src.tools,
 			},
 			src.id,
+			{ fork: { from: id, atSeq } },
 		);
-		const copied = this.store.copyMessages(id, copy.id, atSeq);
-		if (atSeq === undefined) {
-			const srcLoaded = this.loadedMcpTools.get(id);
-			if (srcLoaded?.size) this.loadedMcpTools.set(copy.id, new Set(srcLoaded));
-			const srcGuided = this.guidedMcpServers.get(id);
-			if (srcGuided?.size) this.guidedMcpServers.set(copy.id, new Set(srcGuided));
-		}
-		if (src.activeDir) this.store.setActiveDir(copy.id, src.activeDir); // the copy goes on in the worktree its history moved to
-		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: atSeq ?? null, messages: copied });
-		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
-		return this.get(copy.id);
 	}
 
 	/**

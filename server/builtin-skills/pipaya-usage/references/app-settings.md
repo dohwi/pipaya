@@ -42,6 +42,8 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 
 ## `keybindings`
 
+`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
+
 Use `{"action":"show"}` to find the exact action and check for fixed or conflicting bindings. If a change would unbind an unrelated action, do not silently take it; resolve the conflict first. Example after checking the device: `{"action":"set","device":"<id>","keybindings":{"newChat":"Mod+Shift+K"}}`. Check `applied` and `skipped`, then confirm with `show` on the same device. A timeout can still apply later; do not immediately overwrite a pending change. For manual editing use `[Shortcuts](pipaya://settings/keys)` (Settings → Shortcuts).
 
 `{ "<action id>": combo }`. A combo is `Mod`, then `Alt`, then `Shift` (each optional, in that order), then one to three
@@ -49,10 +51,16 @@ keys: `"Mod+K"`, `"Mod+Shift+P"`, `"Mod+B+V"` (Ctrl+B, then V). `Mod` is Ctrl on
 come from `KeyboardEvent.code` with the `Key`/`Digit` prefix dropped: `K`, `1`, `Comma`, `Period`, `Slash`, `Minus`,
 `Equal`, `BracketLeft`, `Backslash`, `Space`, `ArrowUp`, `F6`.
 
+In a split group, `F6` (`cyclePane`) and `Shift+F6` (`cyclePaneBack`) cycle focus in layout order. Add `Mod` to swap the focused pane with the next (`swapPaneNext`) or previous (`swapPanePrev`) pane instead. Both directions wrap.
+
 - `""` unbinds the action. `null` restores its default.
 - If a conflicting combo is sent, the device moves it to the new action and leaves the other action unbound. The result
   says `(taken from <id>)`.
 - The device skips fixed shortcuts (`stop` Esc, `steer` Enter, `renameTab` F2) and any combo they use.
+
+The command palette (`Mod+Shift+P`) runs app actions, including unassigned ones. `Mod+Slash` opens Shortcuts. Defaults depend on the platform: the Windows desktop app uses Alt+arrows for tabs and rows, while browsers and macOS keep their native navigation. `Mod+B` starts layout chords (V/H split, T terminal, F files, E panel, 1–9 select tabs without sending a follow-up). `Mod+Shift+F` searches open conversations on the active server after Enter. The search only shows up to 200 recent matches, using one page per conversation.
+
+Settings → Shortcuts filters changed, unassigned and previously used actions, supports key capture and swapping, and saves named presets on this device. JSON import/export and undo cover app bindings, not extensions. Resetting a group keeps other groups’ assignments. With `mod-enter` send mode the device reserves `Mod+Enter` too. Reversed multi-key combinations also conflict because simultaneously held keys match in either order.
 
 ## Over HTTP
 

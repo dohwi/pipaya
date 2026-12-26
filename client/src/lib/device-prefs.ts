@@ -42,7 +42,7 @@ export function buildReport(host: DevicePrefsHost, serverId: string, app?: strin
 		values: Object.fromEntries(Object.entries(values).filter(([k]) => k in DEVICE_PREF_SPECS)),
 		keybindings: ACTIONS.map((a) => ({
 			id: a.id,
-			combo: host.prefs.bindings[a.id] ?? "",
+			combo: a.id === "steer" && full.sendKey === "mod-enter" ? "Mod+Enter" : host.prefs.bindings[a.id] ?? "",
 			default: a.default,
 			...(a.fixed ? { fixed: true } : {}),
 			label: translate("en", a.label),

@@ -483,7 +483,7 @@ export class Api {
 		const res = await this.sendFetch(path, {
 			method,
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
-			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path.endsWith("/abort") || path === "/events/probe" || path === "/stream-tickets")
+			...(method === "POST" && (path === "/sessions" || path.endsWith("/fork") || path.endsWith("/copy-settings") || path.endsWith("/clear") || path.endsWith("/messages") || path.endsWith("/abort") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
 			signal: this.signalFor(this.deadline(signal, timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),
@@ -951,7 +951,29 @@ export class Api {
 		return [...sessions.values()];
 	}
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
-	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
+	/** Reuse an id only on a manual retry of an uncertain POST, never on a second successful creation.
+	 * Local to this connection: reconnecting to a different server cannot reuse a request. */
+	private uncertain = new Map<string, { requestId: string; until: number }>();
+	private async launch(path: string, input: object): Promise<Session> {
+		const key = JSON.stringify([path, input]);
+		const now = Date.now();
+		for (const [k, v] of this.uncertain) if (v.until <= now) this.uncertain.delete(k);
+		const attempt = this.uncertain.get(key) ?? { requestId: uid(), until: now + 5 * 60_000 };
+		try {
+			const result = await this.req<Session>("POST", path, { ...input, requestId: attempt.requestId });
+			if (!result?.id) throw new ApiError(0, "network", t("서버에 연결할 수 없습니다"));
+			this.uncertain.delete(key);
+			return result;
+		} catch (e) {
+			if ((e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.status === 408)) || (e instanceof Error && e.name === "AbortError")) {
+				this.uncertain.set(key, attempt);
+				if (this.uncertain.size > 32) this.uncertain.delete(this.uncertain.keys().next().value!);
+			} else this.uncertain.delete(key);
+			throw e;
+		}
+	}
+	// Only explicit new-chat actions share manual retries. A scheduler, split or first prompt is a separate intent.
+	createSession = (input: CreateSessionInput = {}, launch = false) => launch ? this.launch("/sessions", input) : this.req<Session>("POST", "/sessions", input);
 	copySettings = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/copy-settings`);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
@@ -1050,7 +1072,7 @@ export class Api {
 	/** Delete several at once. Ones running or waiting for the user are skipped and come back in `skipped`. */
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);
 	forkSession = (id: string, atSeq?: number, title?: string) =>
-		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
+		this.launch(`/sessions/${encodeURIComponent(id)}/fork`, { atSeq, title });
 	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
 	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean; requestId?: string }) =>
 		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);

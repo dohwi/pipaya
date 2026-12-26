@@ -48,14 +48,14 @@
 				variant="ghost"
 				class="followup-btn tap"
 				{disabled}
-				aria-keyshortcuts={active ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
+				aria-keyshortcuts={active && !disabled ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
 				title={`${t("입력창에 채우기")}${active ? ` (Ctrl+Shift+${i + 1})` : ""}`}
 				onclick={() => onpick(text, true)}
 			>
 				<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
 				<span class="ftext">{text}</span>
 			</Button>
-			{#if active && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
+			{#if active && !disabled && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
 			<IconButton icon="send" size="sm" label={t("바로 보내기: {text}", { text })} tip {disabled} onclick={() => onpick(text, false)} />
 			</div>
 		{/each}

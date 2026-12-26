@@ -15,6 +15,7 @@
 	import Spinner from "../ui/Spinner.svelte";
 	import Message from "./Message.svelte";
 	import QuestionReply from "./QuestionReply.svelte";
+	import { sendLocked } from "../../lib/composer/send-lock.svelte";
 	import FollowUpSuggestions from "./FollowUpSuggestions.svelte";
 	import WorkBox from "./WorkBox.svelte";
 	import type { ChatState } from "../../lib/chat.svelte";
@@ -545,7 +546,7 @@
 								<FollowUpSuggestions
 									suggestions={chat.suggestions}
 									active={pane.focused && !held && pane.id === chat.id && !app.graphOpen && !app.prefs.recordingKey}
-									disabled={app.isSending(pane.id)}
+									disabled={app.isSending(pane.id) || sendLocked(pane.server, pane.id)}
 									onpick={(text, fillOnly) => {
 										if (fillOnly) {
 											if (pane.id && !pane.focused) void app.openSession(pane.id);

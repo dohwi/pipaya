@@ -245,7 +245,7 @@ export interface LayoutOpts {
 	lanes?: number;
 	/** The widest a measured card may make its column (default `CARD_W_MAX`; `fitGraph` lowers it so the graph fits the view). */
 	maxW?: number;
-	/** When true, keep only active (`working`/`asking`/running-delegate) sessions plus their open spawn parents and ancestors. */
+	/** When true, keep only active (`working`/`asking`/unread `done`/running-delegate) sessions plus their open spawn parents and ancestors. */
 	activeOnly?: boolean;
 	/**
 	 * When true, also show finished subagent cards on the canvas.
@@ -356,7 +356,8 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 			const openById = new Map(allOpen.map((s) => [s.id, s]));
 			const keep = new Set<string>();
 			for (const s of allOpen) {
-				if (isLive(v.activity(s.id))) keep.add(s.id);
+				const activity = v.activity(s.id);
+				if (isLive(activity) || activity === "done") keep.add(s.id);
 			}
 			for (const r of v.runs ?? []) {
 				if (r.running && openById.has(r.sessionId)) keep.add(r.sessionId);

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { pair } from "../src/lib/layout";
 import { composerWarmTimers } from "../src/lib/acp-warm";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
@@ -14,7 +15,7 @@ beforeAll(async () => {
 	const tmp = resolve("../tmp");
 	await mkdir(tmp, { recursive: true });
 	dir = await mkdtemp(join(tmp, "first-prompt-"));
-	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
+	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "document.visibilityState": '"hidden"', "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
 		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
 			const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
 			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
@@ -59,6 +60,7 @@ function setup() {
 	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
 	const ctx = Object.create(Object.getPrototypeOf(app));
 	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+		launches: new Map(), ui: { chatPeek: null, prefill: null }, feedback: { pending: () => () => {} },
 		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
 		scheduledUnsupported: {}, staleGroups: new Set(), nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
 		toast: () => {}, probeIfNetwork: () => {}, openSession: async (id: string) => { ctx.activeId = id; },
@@ -410,7 +412,7 @@ test("slow create replies keep the new row without stealing focus from later nav
 		if (navigate) ctx.activeId = "other";
 		else {
 			api.createSession = async () => ({ ...choice, id: "other" } as Session);
-			await ctx.startChat(choice);
+			await ctx.startChat(choice, { cwd: "different" });
 		}
 		const row = { ...choice, id: "slow" } as Session;
 		ctx.sessions.push(row); // SSE landed before the HTTP reply
@@ -638,4 +640,163 @@ test("a compaction flush never sends the rest of a batch to another server's sam
 	await (ctx as any).flushHeld(chat);
 	expect(sent).toEqual(["one"]);
 	expect(chat.restored.map(m => m.text)).toEqual(["two"]);
+});
+
+function launching() {
+	const { ctx, api } = setup();
+	const link = ctx.link!;
+	Object.defineProperty(ctx, "links", { value: { test: link } });
+	Object.assign(link, { workspace: { root: "/work" }, loaded: true, online: true,
+		models: [{ provider: "p", id: "m", configured: true }], launchChoices: [{ ref: { provider: "p" }, cli: false }],
+	});
+	Object.assign(link.data, { sessions: ctx.sessions, groups: ctx.groups, terminals: ctx.terminals });
+	const source = { id: "source", cwd: "/work", provider: "p", model: "m", thinkingLevel: "medium" } as Session;
+	ctx.sessions.push(source);
+	ctx.activeId = source.id;
+	const made = { ...source, id: "made" };
+	const opened: string[] = [];
+	Object.assign(ctx, { openSession: async (id: string) => { opened.push(id); ctx.activeId = id; }, fail: () => {} });
+	return { ctx, link, api, made, opened };
+}
+
+test("repeated fork, rewrite and shortcut triggers share the source guard through opening, then release it", async () => {
+	const { ctx, api, made, opened } = launching();
+	const reply = gate<Session>(), save = gate<boolean>();
+	const posts: (number | undefined)[] = [];
+	Object.assign(api, { forkSession: (_: string, seq?: number) => { posts.push(seq); return reply.promise; } });
+	ctx.groups.push({ id: "g", name: "group", layout: pair("source", "other") } as typeof ctx.groups[number]);
+	Object.assign(ctx, { saveLayout: () => save.promise, refreshGroups: () => {} });
+	const first = ctx.branchEdit("source", 1, "original");
+	expect(ctx.forkState("source", 1, true)).toBe("pending");
+	expect(ctx.forkState("source", 0)).toBe("blocked");
+	expect(ctx.forkState("other", 1)).toBeUndefined();
+	await ctx.branchEdit("source", 1, "duplicate");
+	await ctx.fork("source");
+	ctx.sessions.push(made); // the creation event beat the response
+	reply.resolve(made);
+	await Bun.sleep(0);
+	expect(opened).toEqual(["made"]); // no layout round trip before reading the transcript
+	expect(ctx.prefill).toBe("original");
+	await ctx.fork("source", 0);
+	save.resolve(true);
+	await first;
+	expect(posts).toEqual([0]);
+	expect(opened).toEqual(["made"]);
+	expect(ctx.sessions.filter(x => x.id === made.id)).toHaveLength(1);
+	expect(ctx.forkState("source", 1, true)).toBeUndefined();
+});
+
+test("a failed fork unlocks immediately; navigation during retry keeps the new row without stealing focus or input", async () => {
+	const { ctx, api, made, opened } = launching();
+	const reply = gate<Session>();
+	Object.assign(api, { forkSession: async () => { throw Error("offline"); } });
+	expect(await ctx.fork("source", 0)).toBe(false);
+	expect(ctx.forkState("source", 0)).toBeUndefined();
+	Object.assign(api, { forkSession: () => reply.promise });
+	const pending = ctx.branchEdit("source", 1, "rewrite");
+	ctx.activeId = "elsewhere";
+	reply.resolve(made);
+	await pending;
+	expect(ctx.sessions[0]?.id).toBe(made.id);
+	expect(opened).toEqual([]);
+	expect(ctx.prefill).toBeNull();
+});
+
+test("new chat in the same folder coalesces the menu and shortcut even during profile resolution", async () => {
+	const { ctx, api, link, made, opened } = launching();
+	const profiles = gate<void>(), reply = gate<Session>();
+	let waits = 0, posts = 0;
+	Object.assign(link, { loadingLaunchProfiles: true, launchChoices: [], waitForLaunchProfiles: () => { waits++; return profiles.promise; } });
+	api.createSession = () => { posts++; return reply.promise; };
+	const first = ctx.newChatInPane();
+	await ctx.startChat();
+	expect(waits).toBe(1);
+	Object.assign(link, { loadingLaunchProfiles: false, launchChoices: [{ ref: { provider: "p" }, cli: false }] });
+	profiles.resolve();
+	await Bun.sleep(0);
+	await ctx.newChatInPane();
+	expect(posts).toBe(1);
+	reply.resolve(made);
+	await first;
+	expect(opened).toEqual(["made"]);
+	await ctx.startChat();
+	expect(posts).toBe(2);
+});
+
+test("rapid interactive pane and terminal launches issue one create and respect later navigation", async () => {
+	for (const kind of ["split", "terminal", "terminalSplit"] as const) {
+		const { ctx, api, made, opened } = launching();
+		const reply = gate<Session>();
+		const calls: string[] = [];
+		const create = () => { calls.push("create"); return reply.promise; };
+		Object.assign(api, { createSession: create, createTerminal: create });
+		Object.assign(ctx, { dropSession: () => { calls.push("layout"); } });
+		const trigger = () => kind === "split" ? ctx.splitActive("right") : kind === "terminal" ? ctx.openTerminal(".") : ctx.splitTerminal();
+		const first = trigger();
+		await trigger();
+		ctx.activeId = "elsewhere";
+		reply.resolve(made);
+		await first;
+		expect(calls).toEqual(kind === "terminal" ? ["create"] : ["create", "layout"]);
+		expect(opened).toEqual([]);
+	}
+});
+
+/** Use the real openSession navigation path (including focus invalidation), without a browser or history fetch. */
+function navigatingLaunch() {
+	const { ctx, link, api, made } = launching();
+	Object.defineProperties(ctx, { tabProject: { value: null }, allDirs: { value: [] }, dirsByServer: { value: {} } });
+	Object.assign(link.data, { closedSessions: [] });
+	Object.assign(ctx.ui, { closeChatPeek: () => { ctx.chatPeek = null; } });
+	Object.assign(ctx.feedback, { dismissSessionNotices: () => {} });
+	Object.assign(ctx, {
+		lastTabIn: {}, closedHistory: [], sidebar: { replaceTab: () => {} },
+		openSession: Object.getPrototypeOf(app).openSession, recordChatVisit: () => {},
+		revealRow: () => {}, memberDir: () => undefined, warmChat: () => {}, ensureChat: async () => {},
+		fail: (e: unknown) => { throw e; },
+	});
+	return { ctx, link, api, made };
+}
+
+test("a new-chat click after navigation can reclaim the pending launch before or after its POST", async () => {
+	for (const beforePost of [true, false]) {
+		const { ctx, link, api, made } = navigatingLaunch();
+		const wait = gate<void>();
+		let posts = 0;
+		if (beforePost) Object.assign(link, { loadingLaunchProfiles: true, launchChoices: [], waitForLaunchProfiles: () => wait.promise });
+		api.createSession = async () => { posts++; await wait.promise; return made; };
+		const original = ctx.startChat();
+		await ctx.openSession("other");
+		await ctx.startChat();
+		expect(posts).toBe(beforePost ? 0 : 1);
+		Object.assign(link, { loadingLaunchProfiles: false, launchChoices: [{ ref: { provider: "p" }, cli: false }] });
+		wait.resolve();
+		await original;
+		expect(posts).toBe(1);
+		expect(ctx.activeId).toBe("made");
+	}
+});
+
+test("a delayed clear replaces the active source before close without cancelling a newer launch or hiding a preview", async () => {
+	for (const next of ["create", "preview", "other"] as const) {
+		const { ctx, api, made } = navigatingLaunch();
+		const cleared = gate<Session>(), created = gate<Session>();
+		Object.assign(ctx.sessions[0]!, { toolOverrides: {} });
+		const atClose: (string | null)[] = [];
+		Object.assign(api, {
+			clearSession: () => cleared.promise, createSession: () => created.promise,
+			patchSession: async () => { atClose.push(ctx.activeId); return { ...ctx.sessions.find(s => s.id === "source"), closed: true }; },
+		});
+		const clearing = ctx.clearChatInPane();
+		const pending = next === "create" ? ctx.startChat() : undefined;
+		if (next === "preview") ctx.chatPeek = { server: "test", session: "preview" };
+		if (next === "other") await ctx.openSession("other");
+		cleared.resolve({ ...made, id: "replacement" });
+		await clearing;
+		expect(atClose).toEqual([next === "other" ? "other" : "replacement"]);
+		created.resolve(made);
+		await pending;
+		expect(ctx.activeId).toBe(next === "create" ? "made" : next === "other" ? "other" : "replacement");
+		expect(ctx.chatPeek?.session).toBe(next === "preview" ? "preview" : undefined);
+	}
 });

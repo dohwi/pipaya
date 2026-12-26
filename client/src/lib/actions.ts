@@ -1,3 +1,8 @@
+import { searchMessages } from "./action-palettes";
+import { lastCode, remember, usage } from "./shortcut-tools";
+import { copyText } from "./clipboard";
+import { sentPrompts } from "./composer/input-keys";
+import { popOutTab } from "./session-window-menu";
 import { tick } from "svelte";
 import { errorText } from "./api";
 import { cliValue } from "./acp-auto";
@@ -6,10 +11,10 @@ import { workspaceViewer } from "./workspace-viewer.svelte";
 import { isDesktopTauri, isTauri } from "./tauri";
 import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
-import { paneToward, panesOf, type Edge } from "./layout";
+import { paneToward, swap, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
 import { attentionTarget, stepRailTarget, stepRowTarget, stepWorkspaceTarget, type StepTarget } from "./step-session";
-import { stepFrom, tabPanes } from "./nav";
+import { adjacentPane, stepFrom, tabPanes } from "./nav";
 import { appTakesKey } from "./terminal";
 import {
   isAltNavImeBypass,
@@ -27,7 +32,7 @@ import {
   type Page,
 } from "./back-trail";
 import {
-  actionFor,
+  ACTIONS, formatCombo, isActionId, actionFor,
   buildCombo,
   escapeShouldStop,
   escapeShouldUnzoom,
@@ -54,7 +59,7 @@ import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
 import { availableThinkingLevels, createSerialQueue, startingThinkingLevel, stepThinkingLevel } from "./thinking";
-import { t } from "./i18n";
+import { t, msg } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
 
@@ -78,7 +83,7 @@ function next<T>(
   return list[(i + 1) % list.length];
 }
 
-function cycleModel() {
+function cycleModel(direction = 1) {
   return enqueueModelCycle(async (id) => {
     // Only the starred models, in the order they were starred
     const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
@@ -97,7 +102,7 @@ function cycleModel() {
     );
     if (starred.length === 1 && cur === 0)
       return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);
-    const m = starred[(cur + 1) % starred.length];
+    const m = starred[((cur < 0 && direction < 0 ? 0 : cur) + direction + starred.length) % starred.length];
     if (!m) return;
     // A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
     // clamped to a strength the target actually supports.
@@ -213,12 +218,13 @@ function stepWorkspace(step: 1 | -1) {
  * Previous / next tab of the tab bar (the open folder's or project's tabs), wrapping. A split group counts as one tab per
  * pane. From a new chat (nothing focused) forward starts at the first tab, back at the last.
  */
-function stepTab(step: 1 | -1) {
+function stepTab(step: 1 | -1, index?: number) {
   const paneIds = app.stripDirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).filter((id) => app.shows(id));
   const fileKeys = workspaceViewer.openFiles.map((p) => `file:${p}`);
   const order = [...paneIds, ...fileKeys];
   const current = workspaceViewer.activeFile ? `file:${workspaceViewer.activeFile}` : app.activeId;
-  const next = stepFrom(order, current, step);
+  const next = index === undefined ? stepFrom(order, current, step) : order[index];
+  if (index !== undefined && next === current) return;
   if (!next || next === current) {
     app.toast(t("이동할 다른 탭이 없습니다"), "info");
     return;
@@ -337,13 +343,17 @@ function focusToward(edge: Edge) {
   }
 }
 
-function cyclePane() {
+function cyclePane(step: 1 | -1, mode: "focus" | "swap") {
   const g = app.activeGroup;
-  if (!g || !app.activeId) return;
-  const ids = panesOf(g.layout).filter((x) => app.shows(x));
-  const id = stepFrom(ids, app.activeId, 1);
-  if (id && id !== app.activeId) {
-    app.zoomId = null;
+  const current = app.activeId;
+  if (!g || !current) return;
+  const id = adjacentPane(g.layout, current, step, (x) => app.shows(x));
+  if (!id) return;
+  app.zoomId = null;
+  if (mode === "swap") {
+    if (app.isFull(g.id)) app.toggleFull(g.id);
+    void app.saveLayout(g.id, swap(g.layout, current, id));
+  } else {
     void app.openSession(id);
   }
 }
@@ -467,7 +477,83 @@ export function foldAllSidebar(collapse: boolean, serverId?: string) {
   if (changed && hidden) app.toast(collapse ? t("사이드바 항목을 모두 접었습니다") : t("사이드바 항목을 모두 펼쳤습니다"));
 }
 
+function commandPalette() {
+  const recent = usage();
+  app.palette = {
+    closeShortcut: "commandPalette", title: t("명령 팔레트"), empty: msg("검색 결과가 없습니다"),
+    items: ACTIONS.filter(a => !a.fixed && a.id !== "commandPalette")
+      .sort((a,b) => (recent[b.id]?.time ?? 0) - (recent[a.id]?.time ?? 0))
+      .map(a => ({id: a.id, title: t(a.label), sub: a.hint ? t(a.hint) : undefined,
+        keywords: `${a.id} ${a.label}`, tag: formatCombo(app.prefs.bindings[a.id])})),
+    onpick: async ({id}) => { await tick(); if (isActionId(id)) runAction(id); },
+  };
+}
+
+async function copyMessage(code: boolean) {
+  const chat = app.chat;
+  if (!chat) return;
+  let text = "";
+  if (code) {
+    for (let i = chat.items.length - 1; i >= 0 && !text; i--) {
+      const item = chat.items[i];
+      if (item?.kind === "assistant") text = lastCode(item.blocks.map(b => b.type === "text" ? b.text : "").join("\n\n"));
+    }
+  } else text = sentPrompts(chat.items).at(-1) ?? "";
+  if (!text) return void app.toast(t("복사할 내용이 없습니다"), "error");
+  const ok = await copyText(text);
+  app.toast(ok ? t("복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error");
+}
+
+async function stepPrompt(direction: 1 | -1) {
+  const el = scroller(), chat = app.chat, server = app.serverId, id = app.focusedSessionId;
+  if (!el || !chat || !server || !id) return;
+  const rect = el.getBoundingClientRect();
+  const rows = [...el.querySelectorAll<HTMLElement>("[data-prompt][data-seq]")];
+  const center = (row: HTMLElement) => {
+    const r = row.getBoundingClientRect();
+    return r.top - rect.top - Math.max(24, (rect.height - r.height) / 2);
+  };
+  const row = direction < 0 ? rows.reverse().find(r => center(r) < -2) : rows.find(r => center(r) > 2);
+  let seq = row ? Number(row.dataset.seq) : null;
+  if (!row && direction < 0 && chat.hasEarlier) {
+    const first = chat.items[0];
+    await chat.loadEarlier();
+    if (app.chat !== chat || !first || !chat.items.includes(first)) return;
+    seq = chat.items.slice(0, chat.items.indexOf(first)).reverse().find(x => x.kind === "user")?.seq ?? null;
+  }
+  if (seq != null) await app.jumpToMessage(server, id, {seq});
+}
+
 const RUN: Record<ActionId, () => void | Promise<void>> = {
+  commandPalette, searchMessages,
+  showShortcuts: () => app.openSettings("keys"),
+  focusInput: () => { window.dispatchEvent(new Event("pipaya:focus-composer")); },
+  editLastPrompt: () => { window.dispatchEvent(new Event("pipaya:edit-last-prompt")); },
+  previousModel: () => cycleModel(-1),
+  copyCode: () => copyMessage(true),
+  copyPrompt: () => copyMessage(false),
+  previousPrompt: () => stepPrompt(-1), nextPrompt: () => stepPrompt(1),
+  openFolder: () => { if (app.serverId && workspaceViewer.sessionId) { app.openDir(app.serverId, app.memberDir(app.activeId) ?? app.workdir); app.filesOpen = true; } },
+  closedChats: () => { if (app.serverId) app.openSessions(app.serverId); },
+  popOut: () => {
+    const id = app.focusedSessionId;
+    if (id) popOutTab(app.serverId, {kind:"session", x:{id, title:app.session(id)?.title ?? ""}});
+  },
+  scheduleList: () => { if (app.serverId) app.schedulesDialog = true; },
+  switchServer: () => {
+    app.palette = {title:t("서버 전환"), closeShortcut:"switchServer", empty:msg("검색 결과가 없습니다"),
+      items:app.servers.map(s => ({id:s.id,title:s.name,current:s.id === app.serverId})),
+      onpick: ({id}) => app.openServer(id)};
+  },
+  tab1: () => stepTab(1, 0),
+  tab2: () => stepTab(1, 1),
+  tab3: () => stepTab(1, 2),
+  tab4: () => stepTab(1, 3),
+  tab5: () => stepTab(1, 4),
+  tab6: () => stepTab(1, 5),
+  tab7: () => stepTab(1, 6),
+  tab8: () => stepTab(1, 7),
+  tab9: () => stepTab(1, 8),
   collapseAllSidebar: () => foldAllSidebar(true),
   expandAllSidebar: () => foldAllSidebar(false),
   toggleSidebar: () => {
@@ -548,7 +634,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   focusRight: () => focusToward("right"),
   focusUp: () => focusToward("top"),
   focusDown: () => focusToward("bottom"),
-  cyclePane,
+  cyclePane: () => cyclePane(1, "focus"),
+  cyclePaneBack: () => cyclePane(-1, "focus"),
+  swapPaneNext: () => cyclePane(1, "swap"),
+  swapPanePrev: () => cyclePane(-1, "swap"),
   ungroup: () => {
     if (app.activeId && app.activeGroup) return app.leaveGroup(app.activeId);
     app.toast(t("그룹에 속한 대화가 아닙니다"), "error");
@@ -581,6 +670,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   steer: () => {}, // fixed to Enter: handled by the composer itself
   renameTab: () => {}, // fixed to F2: handled by whatever has focus (row, pane title, chip, header), see RENAME_KEY
   queueMessage: () => void app.queueSendTick++,
+  toggleSendLock: () => void app.ui.toggleSendLockTick++,
   scheduleMessage: () => void app.scheduleSendTick++,
   cancelQueue: () => app.openQueue(),
   settings: () => {
@@ -598,6 +688,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
 export function runAction(id: ActionId, fromKey = false) {
   if (fromKey && isNavAction(id)) navChain.mark();
   else navChain.clear();
+  remember(id);
   void RUN[id]();
 }
 
@@ -682,7 +773,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
   if (browserNav) {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat && !app.prefs.recordingKey) {
+    if (!e.repeat && !app.prefs.recordingKey && !e.isComposing && !topLayer() && !document.querySelector(OVERLAY_SELECTOR)) {
       cancelChord();
       navChain.mark();
       handleNavGesture(browserNav);
@@ -736,6 +827,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
+  if (app.prefs.sendKey === "mod-enter" && e.code === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return;
   const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
   if (ctrlClose && !closeKeyShared()) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
@@ -893,7 +985,7 @@ export function onShortcut(e: KeyboardEvent) {
       if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
-        if (voice.ready || voice.busy) voiceKeyPress.down();
+        if (voice.ready || voice.busy) { remember(id); voiceKeyPress.down(); }
       } else runAction(id!, true);
     }
     return;

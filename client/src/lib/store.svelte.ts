@@ -1,3 +1,4 @@
+import { SvelteMap } from "svelte/reactivity";
 import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
 import { keepAccount, sameChoice } from "./acp-auto";
@@ -161,6 +162,9 @@ export interface SendingState {
   visible: boolean;
   cancel: () => void;
 }
+
+type LaunchFocus = { server: string | null; focus: string | null; peek: PeekTarget | null };
+type PendingLaunch = { link: ServerLink; seq?: number; edit?: boolean; reclaim?: () => void };
 
 class AppStore {
   servers = $state<Server[]>(loadServers());
@@ -673,18 +677,17 @@ class AppStore {
   async startWithSettings(id: string, serverId = this.serverId) {
     const link = serverId && this.links[serverId];
     if (!link || !link.sessionById.has(id)) return;
-    const key = `copy:${serverId}\0${id}`;
-    if (this.clearing.has(key)) return;
-    this.clearing.add(key);
+    const task = this.beginLaunch(link, `copy:${id}`, t("새 대화를 만드는 중…"));
+    if (!task) return;
     try {
       const made = await link.api.copySettings(id);
       if (this.links[link.id] !== link) return;
       if (!link.data.sessions.some(s => s.id === made.id)) link.data.sessions.unshift(made);
-      await this.openAnyOn(link.id, made.id, false);
+      if (task.current()) await this.openAnyOn(link.id, made.id, false);
     } catch (e) {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
-    } finally { this.clearing.delete(key); }
+    } finally { task.finish(); }
   }
 
   openSessionSettings(id: string, serverId = this.serverId) {
@@ -1904,8 +1907,51 @@ class AppStore {
   /** The notification click still looking for its server; any later navigation drops it. */
   private noticeJump?: symbol;
   /** Only the latest navigation may take focus when a slow create finally returns. */
-  private chatLaunch?: symbol;
-  private folderLaunch?: { launch: symbol; source: string };
+  private chatLaunch?: LaunchFocus;
+  private folderLaunch?: { launch: LaunchFocus; source: string };
+  private launches = new SvelteMap<string, PendingLaunch>();
+
+  /** Claim before the first await, across menus, shortcuts and message buttons. A different launch or
+   * navigation supersedes focus, not the server write: its result still belongs in the original list. */
+  private beginLaunch(link: ServerLink, key: string, text: string, branch?: { id: string; seq?: number; edit: boolean }) {
+    const slot = `${link.id}\0${key}`;
+    const pending = this.launches.get(slot);
+    if (pending?.link === link) {
+      pending.reclaim?.();
+      return;
+    }
+    const snapshot = () => ({ server: this.serverId, focus: this.activeId, peek: this.chatPeek });
+    const launch = this.chatLaunch = snapshot();
+    const current = () => this.links[link.id] === link && this.chatLaunch === launch &&
+      this.serverId === launch.server && this.activeId === launch.focus && this.chatPeek === launch.peek;
+    let dismiss = this.feedback.pending(text, current, branch?.id);
+    // A new click after switching tabs asks to open the same in-flight chat here, not to create a second one.
+    const entry: PendingLaunch = { link, seq: branch?.seq, edit: branch?.edit };
+    this.launches.set(slot, entry);
+    const reclaim = () => {
+      if (current()) return;
+      Object.assign(launch, snapshot());
+      this.chatLaunch = launch;
+      dismiss();
+      dismiss = this.feedback.pending(text, current, branch?.id);
+    };
+    return {
+      launch, current,
+      allowReclaim: (allow: boolean) => { entry.reclaim = allow ? reclaim : undefined; },
+      finish: () => {
+        dismiss();
+        if (this.launches.get(slot) === entry) this.launches.delete(slot);
+        if (this.chatLaunch === launch) this.chatLaunch = undefined;
+      },
+    };
+  }
+
+  /** All fork entry points on one source share the guard; only the chosen message shows the clock. */
+  forkState(id: string, seq: number, edit = false): "pending" | "blocked" | undefined {
+    const entry = this.launches.get(`${this.serverId}\0fork:${id}`);
+    if (!entry || entry.link !== this.link) return;
+    return entry.edit === edit && entry.seq === (edit ? seq - 1 : seq) ? "pending" : "blocked";
+  }
 
   private get activeKey(): string {
     return `${K.active}.${this.serverId}`;
@@ -3287,18 +3333,21 @@ class AppStore {
     const link = this.link;
     if (!link) return this.newChat();
     const sid = link.id;
-    const launch = this.chatLaunch = Symbol();
-    const focus = this.activeId;
-    const current = () => this.link === link && this.activeId === focus && this.chatLaunch === launch;
-    this.preparingChat = undefined;
-    if (!selection && this.waitingForLaunch(link)) {
-      await link.waitForLaunchProfiles();
-      if (!current()) return;
-    }
-    const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
-    if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
-    if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
+    const dir = this.relPath(cwd || ".");
+    const key = JSON.stringify([dir, replaceEmpty, selection?.provider, selection?.model, selection?.thinkingLevel, selection?.serviceTier, selection?.accountPinned]);
+    const task = this.beginLaunch(link, `chat:${key}`, t("새 대화를 만드는 중…"));
+    if (!task) return;
+    const { current, launch } = task;
+    task.allowReclaim(true);
     try {
+      this.preparingChat = undefined;
+      if (!selection && this.waitingForLaunch(link)) {
+        await link.waitForLaunchProfiles();
+        if (!current()) return;
+      }
+      const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
+      if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
+      if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
       const s = await link.api.createSession({
         cwd: cwd && cwd !== "." ? cwd : undefined,
         provider: d.provider,
@@ -3306,7 +3355,8 @@ class AppStore {
         thinkingLevel: selection ? normalizeThinking(selection.thinkingLevel) : d.thinkingLevel,
         serviceTier: d.serviceTier,
         ...(selection?.accountPinned ? { accountPinned: true } : {}),
-      });
+      }, true);
+      task.allowReclaim(false);
       if (this.links[sid] !== link) return;
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
       if (!current()) return;
@@ -3327,6 +3377,7 @@ class AppStore {
       this.probeIfNetwork(link, e);
       this.fail(e, t("새 대화를 만들지 못했습니다"));
     } finally {
+      task.finish();
       if (this.folderLaunch?.launch === launch) this.folderLaunch = undefined;
     }
   }
@@ -3339,9 +3390,6 @@ class AppStore {
     const from = this.session(this.focusedSessionId);
     return this.startChat(undefined, { cwd: from ? workDir(from) : undefined });
   }
-
-  /** In-flight `/clear` calls keyed by `<serverId>\0<sessionId>`, preventing duplicate spawns on rapid repeat triggers. */
-  private clearing = new Set<string>();
 
   /**
    * `/clear` (and its shortcut): start over in the focused pane only. The pane's session is swapped for a new one (same
@@ -3357,9 +3405,8 @@ class AppStore {
     const from = this.session(this.activeId);
     if (!link || !from) return this.startChat();
     const sid = link.id;
-    const clearKey = `${sid}\u0000${from.id}`;
-    if (this.clearing.has(clearKey)) return;
-    this.clearing.add(clearKey);
+    const task = this.beginLaunch(link, `clear:${from.id}`, t("새 대화를 만드는 중…"));
+    if (!task) return;
     try {
       const { input, activeDir } = buildClearedSessionInput(from);
       let made: Session;
@@ -3401,7 +3448,8 @@ class AppStore {
       // Swap layout and focus in the same tick, and only then close the old session: the screen never passes through a
       // state where the focused session is gone or outside its group (that made the whole app flash).
       const saving = g ? this.saveLayout(g.id, replaceSession(g.layout, from.id, made.id), true, sid) : Promise.resolve();
-      const opening = this.serverId === sid ? this.openSession(made.id) : Promise.resolve();
+      const opening = this.link === link && this.activeId === from.id
+        ? this.openSession(made.id, false, true, { replacing: from.id }) : Promise.resolve();
       await Promise.all([saving, opening]);
       if (g) void this.refreshGroups(sid); // the server is the authority on who is in which group
       // The replaced session leaves the active list instead of dropping out of the group as a loose session.
@@ -3421,7 +3469,7 @@ class AppStore {
         this.fail(e, t("닫지 못했습니다"), this.serverId === sid ? from.id : null);
       }
     } finally {
-      this.clearing.delete(clearKey);
+      task.finish();
     }
   }
 
@@ -3449,20 +3497,29 @@ class AppStore {
    * Focus a session (showing its group if it has one). `reveal` false leaves the sidebar's folds alone (restoring what
    * was open on connect is not the user opening something).
    */
-  async openSession(id: string, force = false, reveal = true, options?: { created: boolean }) {
+  async openSession(id: string, force = false, reveal = true, options?: { created?: boolean; replacing?: string }) {
     if (!this.api) return;
     if (this.conversation) {
       if (this.conversation.session !== id) await this.showInMain(this.conversation.server, id);
       return;
     }
     const completed = this.unread[id] && activityOf(this, id) === "done";
-    if (reveal) this.noticeJump = undefined;
-    if (reveal || this.activeId !== id) {
-      this.pendingJump = undefined;
-      this.chatLaunch = undefined;
-      this.pendingRestoreFocus = undefined;
+    // /clear swaps the pane under the user. It is not another navigation: before closing the source,
+    // rebase a later launch onto its replacement and leave a preview over the pane alone.
+    const replacing = options?.replacing && options.replacing === this.activeId;
+    if (replacing) {
+      const pending = this.chatLaunch;
+      if (pending && pending.server === this.serverId && pending.focus === this.activeId) pending.focus = id;
+      if (this.chatPeek?.session === this.activeId && this.chatPeek.server === this.serverId) this.ui.closeChatPeek();
+    } else {
+      if (reveal) this.noticeJump = undefined;
+      if (reveal || this.activeId !== id) {
+        this.pendingJump = undefined;
+        this.chatLaunch = undefined;
+        this.pendingRestoreFocus = undefined;
+      }
+      this.ui.closeChatPeek();
     }
-    this.ui.closeChatPeek();
     // opening a chat leaves the graph, unless it is the one the graph's quick look shows
     if (this.graphPeek?.session !== id) this.graphOpen = false;
     if (reveal) this.recordChatVisit(id);
@@ -4516,10 +4573,21 @@ class AppStore {
    * chat, with the same model settings; it takes focus.
    */
   async splitActive(zone: Zone): Promise<void> {
-    const api = this.api, link = this.link;
-    if (!api) return;
+    const link = this.link;
+    if (!link) return;
+    const task = this.beginLaunch(link, `split:${this.activeId ?? ""}`, t("새 대화를 만드는 중…"));
+    if (!task) return;
+    try {
+      await this.splitFocused(link, zone, task.current);
+    } finally {
+      task.finish();
+    }
+  }
+
+  private async splitFocused(link: ServerLink, zone: Zone, current: () => boolean) {
+    const api = link.api;
     const term = this.terminal(this.activeId);
-    if (term) return this.splitWithNewChat(term.id, term.cwd, zone);
+    if (term) return this.splitWithNewChat(term.id, term.cwd, zone, current);
     let from = this.session(this.activeId);
     // A new chat has no session yet: make one from the draft (the pending model settings and working directory)
     // so there is something to split. Both halves then start empty and ready for input.
@@ -4537,7 +4605,7 @@ class AppStore {
       } catch (e) {
         return this.fail(e, t("새 대화를 만들지 못했습니다"));
       }
-      if (!this.addMade(link, from)) return;
+      if (!this.addMade(link, from) || !current()) return;
     }
     const g = this.groupOf(from.id);
     if (!this.guardGroupLimit(g)) return;
@@ -4554,7 +4622,8 @@ class AppStore {
       return this.fail(e, t("새 대화를 만들지 못했습니다"));
     }
     if (!this.addMade(link, made)) return;
-    await this.dropSession(made.id, from.id, zone);
+    await this.dropSession(made.id, from.id, zone, false);
+    if (current()) void this.openSession(made.id);
   }
 
   /**
@@ -4583,8 +4652,26 @@ class AppStore {
    * directory, else a path. `beside`: put it next to that pane (grouping them) instead of on its own.
    */
   async openTerminal(workdir?: string, beside?: { target: string; zone: Zone; focus?: boolean }): Promise<TerminalInfo | null> {
-    const api = this.api, link = this.link;
-    if (!api) return null;
+    const link = this.link;
+    if (!link) return null;
+    // The pane API can deliberately request multiple terminals, including unfocused ones.
+    if (beside) return this.createTerminal(link, workdir, beside, () => this.link === link);
+    return this.launchTerminal(link, workdir);
+  }
+
+  private async launchTerminal(link: ServerLink, cwd?: string, beside?: { target: string; zone: Zone }) {
+    const key = beside ? `term-split:${beside.target}` : `term:${this.relPath(cwd || ".")}`;
+    const task = this.beginLaunch(link, key, t("터미널을 여는 중…"));
+    if (!task) return null;
+    try {
+      return await this.createTerminal(link, cwd, beside, task.current);
+    } finally {
+      task.finish();
+    }
+  }
+
+  private async createTerminal(link: ServerLink, workdir: string | undefined, beside: { target: string; zone: Zone; focus?: boolean } | undefined, current: () => boolean): Promise<TerminalInfo | null> {
+    const api = link.api;
     if (this.terminalSupport && !this.terminalSupport.enabled) {
       this.toast(t("이 서버는 터미널이 꺼져 있습니다 (PIPAYA_TERMINAL=0)"), "error");
       return null;
@@ -4602,10 +4689,10 @@ class AppStore {
       else this.fail(e, t("터미널을 열지 못했습니다"));
       return null;
     }
-    if (link && !link.data.terminals.some((x) => x.id === made.id)) link.data.terminals.push(made);
-    if (this.link !== link) return made; // another server was opened meanwhile: leave its view alone
-    if (beside) await this.dropSession(made.id, beside.target, beside.zone, beside.focus ?? true);
-    else await this.openSession(made.id);
+    if (!link.data.terminals.some((x) => x.id === made.id)) link.data.terminals.push(made);
+    if (this.link !== link) return made;
+    if (beside) await this.dropSession(made.id, beside.target, beside.zone, false);
+    if (beside?.focus !== false && current()) await this.openSession(made.id);
     return made;
   }
 
@@ -4614,17 +4701,16 @@ class AppStore {
     const id = this.activeId;
     const cwd = this.memberDir(id);
     if (!id || !cwd) return void (await this.openTerminal(this.workdir));
-    await this.openTerminal(cwd, { target: id, zone });
+    if (this.link) await this.launchTerminal(this.link, cwd, { target: id, zone });
   }
 
-  /** Split a terminal pane with a brand-new conversation working in the same folder. */
   /** List a session just made on `link`. False when another server was opened meanwhile: its view must be left alone. */
   private addMade(link: ServerLink | null | undefined, made: Session): boolean {
     if (link && !link.data.sessions.some((x) => x.id === made.id)) link.data.sessions.unshift(made);
     return !!link && this.link === link;
   }
 
-  private async splitWithNewChat(target: string, cwd: string, zone: Zone): Promise<void> {
+  private async splitWithNewChat(target: string, cwd: string, zone: Zone, current: () => boolean): Promise<void> {
     const api = this.api, link = this.link;
     const d = this.draft;
     if (!api) return;
@@ -4633,7 +4719,8 @@ class AppStore {
     try {
       const made = await api.createSession({ cwd, provider: d.provider, model: d.model, thinkingLevel: normalizeThinking(d.thinkingLevel), serviceTier: d.serviceTier, ...(d.accountPinned ? { accountPinned: true } : {}) });
       if (!this.addMade(link, made)) return;
-      await this.dropSession(made.id, target, zone);
+      await this.dropSession(made.id, target, zone, false);
+      if (current()) void this.openSession(made.id);
     } catch (e) {
       this.fail(e, t("새 대화를 만들지 못했습니다"));
     }
@@ -4791,22 +4878,23 @@ class AppStore {
     const link = this.link;
     if (!link) return false;
     const sid = link.id;
+    const task = this.beginLaunch(link, `fork:${id}`, t("분기 중…"), { id, seq: atSeq, edit: !!onOpened });
+    if (!task) return false;
     try {
       const s = await link.api.forkSession(id, atSeq);
       if (this.links[sid] !== link) return false;
       if (!link.data.sessions.some((x) => x.id === s.id)) link.data.sessions.unshift(s);
-      if (this.serverId !== sid) return true;
+      if (!task.current()) return true;
       if (this.conversation) return this.showInMain(sid, s.id);
-      // Forked from inside a group: the branch joins that group, right beside its source.
+      // saveLayout installs its layout synchronously. Open once in that same tick, not after a
+      // round trip (and not twice via dropSession's focus followed by a forced transcript reload).
       const g = this.groupOf(id);
-      if (g && !layoutHas(g.layout, s.id) && this.guardGroupLimit(g, s.id)) {
-        await this.dropSession(s.id, id, "right");
-      }
-      if (this.serverId === sid) {
-        const opening = this.openSession(s.id, true);
-        onOpened?.();
-        await opening;
-      }
+      const saving = g && !layoutHas(g.layout, s.id) && this.guardGroupLimit(g, s.id)
+        ? this.dropSession(s.id, id, "right", false) : undefined;
+      const opening = this.openSession(s.id, true);
+      if (this.activeId === s.id) onOpened?.();
+      await Promise.all([saving, opening]);
+      if (this.link !== link || this.activeId !== s.id) return true;
       this.toast(t("새 대화로 분기했습니다"), "ok", s.id, {
         label: t("원래 대화로"),
         run: () => void this.openAnyOn(sid, id),
@@ -4816,12 +4904,15 @@ class AppStore {
       this.probeIfNetwork(link, e);
       this.fail(e, t("분기하지 못했습니다"), this.serverId === sid ? id : null);
       return false;
+    } finally {
+      task.finish();
     }
   }
 
   /** Branch from just before the user message at `seq` and put its text back in the input to rewrite. */
   async branchEdit(id: string, seq: number, text: string) {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
+    if (this.forkState(id, seq, true)) return;
     // Handed over as the branch opens: after a later await the user may be in another chat or on another server.
     const fill = () => { this.prefill = text; };
     if (seq > 0) await this.fork(id, seq - 1, fill);
