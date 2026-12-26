@@ -80,6 +80,7 @@ export const VoiceTestResult = Type.Object({
 });
 
 export const VoiceSettingsResult = Type.Object({
+	canFillCredential: Type.Optional(Type.Boolean({ description: "Supports create-only POST /voice/credential" })),
 	settings: VoiceSettingsSchema,
 	hasKey: Type.Boolean(),
 	/** A key for the realtime mode is stored (it is never sent back). Absent on an older server. */
@@ -213,6 +214,23 @@ export class VoiceSettings {
 		} catch {
 			return null;
 		}
+	}
+
+	/** Presence only. A row pinned to a different origin must not be confused with an empty slot. */
+	credentialState(mode: "file" | "realtime"): "missing" | "configured" | "legacy" | "unusable" {
+		const current = this.get();
+		const origin = voiceOriginOf(mode === "file" ? endpointOf(current) : realtimeSocketOf(current.realtime));
+		const id = mode === "file" ? VOICE_CREDENTIAL_ID : VOICE_REALTIME_CREDENTIAL_ID;
+		const row = this.db.query("SELECT data FROM credentials WHERE provider_id = ?").get(id) as { data: string } | null;
+		if (!row) return "missing";
+		try {
+			const value = JSON.parse(row.data);
+			if (origin && value?.type === "api_key" && typeof value.key === "string" && value.key.trim()) {
+				if (!value.origin) return "legacy";
+				if (value.origin === origin) return "configured";
+			}
+		} catch { /* unreadable is not absent */ }
+		return "unusable";
 	}
 
 	setTest(test: VoiceTest): void {

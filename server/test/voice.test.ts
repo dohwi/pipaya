@@ -1,12 +1,14 @@
+import { Database } from "bun:sqlite";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isAdminOnlyRoute, isExtensionForbiddenRoute } from "../src/auth-policy.ts";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { SILENCE_WAV, upstreamDetail } from "../src/routes/voice-routes.ts";
 import { leavingPost, within } from "./support/leaving-client.ts";
-import { MAX_AUDIO_BYTES, endpointOf, parseBase, parsePath, usesLanguagesList } from "../src/voice-input.ts";
+import { VoiceSettings, MAX_AUDIO_BYTES, endpointOf, parseBase, parsePath, usesLanguagesList } from "../src/voice-input.ts";
 
 /** A stand-in transcription server: records what it got and answers what the test asks for. */
 interface FakeStt {
@@ -289,6 +291,54 @@ describe("a client that leaves before the answer", () => {
 			}
 		}, 10_000);
 	}
+});
+
+describe("create-only voice credentials", () => {
+	test("reports a pre-pinning credential separately without modifying it", () => {
+		const db = new Database(":memory:", { strict: true });
+		try {
+			db.exec("CREATE TABLE credentials(provider_id TEXT, data TEXT); CREATE TABLE settings(key TEXT, data TEXT)");
+			db.query("INSERT INTO settings VALUES ('voice_input', ?)").run(JSON.stringify(settings()));
+			const fixture = JSON.stringify({ type: "api_key", key: "fixture-legacy" });
+			db.query("INSERT INTO credentials VALUES ('voice_input', ?)").run(fixture);
+			expect(new VoiceSettings(db).credentialState("file")).toBe("legacy");
+			expect(db.query("SELECT data FROM credentials").get()).toEqual({ data: fixture });
+		} finally { db.close(); }
+	});
+	test("requires an admin, rechecks the exact endpoint and never replaces a slot", async () => {
+		const path = "/voice/credential";
+		expect(isAdminOnlyRoute("POST", path)).toBe(true);
+		expect(isExtensionForbiddenRoute("POST", path)).toBe(true);
+		const before = (await api("PUT", "/voice", { settings: settings(), apiKey: "" })).json;
+		expect(before.canFillCredential).toBe(true);
+		const body = { mode: "file", endpoint: before.endpoint, key: "fixture-key" };
+		expect((await api("POST", path, body, false)).status).toBe(401);
+		const code = (await api("POST", "/pairing")).json.code;
+		const device = (await api("POST", "/pairing/redeem", { code }, false)).json.token;
+		const denied = await app.server.inject({ method: "POST", url: path, payload: body, headers: { authorization: `Bearer ${device}` } });
+		expect(denied.statusCode).toBe(403);
+		expect((await api("POST", path, { ...body, key: " " })).status).toBe(400);
+		expect((await api("POST", path, { ...body, endpoint: `${stt.url}/other` })).status).toBe(409);
+		const fills = await Promise.all([body, { ...body, key: "fixture-other" }].map(b => api("POST", path, b)));
+		expect(fills.map(r => r.status).sort()).toEqual([200, 409]);
+		expect(JSON.stringify(fills)).not.toContain("fixture-");
+		expect((await api("GET", "/voice")).json).toMatchObject({ settings: before.settings, hasKey: true });
+		const report = async () => app.sessions.serverSettings!("voice");
+		expect(await report()).toMatchObject({ credential: "configured", connectionChecked: null });
+		expect(JSON.stringify(await report())).not.toContain("fixture-");
+		const moved = (await api("PUT", "/voice", { settings: settings({ baseUrl: "https://other.example" }) })).json;
+		expect(moved.hasKey).toBe(false);
+		expect(await report()).toMatchObject({ credential: "unusable" });
+		expect((await api("POST", path, { ...body, endpoint: moved.endpoint })).status).toBe(409);
+	});
+	test("realtime uses its resolved socket including model, independently of file mode", async () => {
+		const realtime = { url: "wss://rt.example/socket", model: "live", transcribeModel: "speech", prompt: "", keywords: [] };
+		const saved = (await api("PUT", "/voice", { settings: settings({ realtime }), realtimeApiKey: "" })).json;
+		const body = { mode: "realtime", endpoint: saved.realtimeEndpoint, key: "fixture-rt" };
+		expect((await api("POST", "/voice/credential", { ...body, endpoint: realtime.url })).status).toBe(409);
+		expect((await api("POST", "/voice/credential", body)).json).toEqual({ ok: true });
+		expect((await api("GET", "/voice")).json).toMatchObject({ hasKey: true, hasRealtimeKey: true });
+	});
 });
 
 describe("pure helpers", () => {

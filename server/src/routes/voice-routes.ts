@@ -3,8 +3,8 @@ import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { clientGone } from "../client-gone.ts";
 import type { EventBus } from "../events.ts";
-import { badRequest, HttpError } from "../errors.ts";
-import { errors } from "../schemas.ts";
+import { badRequest, conflict, HttpError } from "../errors.ts";
+import { errors, Ok } from "../schemas.ts";
 import type { SqliteCredentialStore } from "../store.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 import {
@@ -221,6 +221,7 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 		const test = settings.getTest();
 		return {
 			settings: current,
+			canFillCredential: true,
 			hasKey: (await keyOf(current)).length > 0,
 			hasRealtimeKey: (await realtimeKeyOf(current)).length > 0,
 			realtimeEndpoint: realtimeSocketOf(current.realtime),
@@ -233,6 +234,31 @@ export function registerVoiceRoutes(server: FastifyInstance, settings: VoiceSett
 	app.get("/voice", {
 		schema: { response: { 200: VoiceSettingsResult, ...errors(401) } },
 		handler: async () => view(),
+	});
+	// Provisioning and backup imports must not rewrite settings or overwrite a concurrent user edit.
+	app.post("/voice/credential", {
+		schema: {
+			body: Type.Object({
+				mode: Type.Union([Type.Literal("file"), Type.Literal("realtime")]),
+				endpoint: Type.String({ minLength: 1, maxLength: 2048 }),
+				key: Type.String({ minLength: 1, maxLength: 400 }),
+			}, { additionalProperties: false }),
+			response: { 200: Ok, ...errors(400, 401, 403, 409) },
+		},
+		handler: async (req) => {
+			const { mode, endpoint, key } = req.body;
+			const origin = voiceOriginOf(endpoint);
+			if (!origin || !key.trim() || key.trim() !== key || /[\r\n\0]/.test(key)) throw badRequest("invalid credential or endpoint");
+			const id = mode === "file" ? VOICE_CREDENTIAL_ID : VOICE_REALTIME_CREDENTIAL_ID;
+			const pinned: PinnedCredential = { type: "api_key", key, origin };
+			const inserted = await credentials.insertIfMissing(id, pinned, () => {
+				const current = settings.get();
+				return endpoint === (mode === "file" ? endpointOf(current) : realtimeSocketOf(current.realtime));
+			}, () => { if (mode === settings.get().mode) settings.clearTest(); });
+			if (!inserted) throw conflict("destination changed or credential already stored");
+			bus.publish(null, "configuration_updated", { scope: "voice" });
+			return { ok: true };
+		},
 	});
 	app.put("/voice", {
 		schema: { body: VoiceSettingsBody, response: { 200: VoiceSettingsResult, ...errors(400, 401) } },
