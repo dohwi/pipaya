@@ -2,7 +2,7 @@
 	import { tick, untrack } from "svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
-	import { ACTIONS, formatCombo } from "../../lib/keys";
+	import { ACTIONS, shownBinding, formatCombo } from "../../lib/keys";
 	import Notice from "../ui/Notice.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import GeneralPane from "./GeneralPane.svelte";
@@ -259,7 +259,7 @@
 			device,
 			tools: server ? app.links[server.id]?.toolsInfo : null,
 			shortcuts: ACTIONS.map((a) => {
-				const combo = a.id === "steer" && app.prefs.sendKey === "mod-enter" ? "Mod+Enter" : app.prefs.bindings[a.id];
+				const combo = shownBinding(a.id, app.prefs.bindings, app.prefs.sendKey);
 				return { id: a.id, label: a.label, hint: a.hint, combo, shown: formatCombo(combo) };
 			}),
 		}),

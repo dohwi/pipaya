@@ -1,7 +1,8 @@
 import { searchMessages } from "./action-palettes";
 import { lastCode, remember, usage } from "./shortcut-tools";
 import { copyText } from "./clipboard";
-import { sentPrompts } from "./composer/input-keys";
+import { followUps } from "./composer/follow-ups.svelte";
+import { followUpKeypad, sentPrompts } from "./composer/input-keys";
 import { popOutTab } from "./session-window-menu";
 import { tick } from "svelte";
 import { errorText } from "./api";
@@ -38,6 +39,8 @@ import {
   escapeShouldUnzoom,
   hasLongerBinding,
   isBareCombo,
+  isFollowUp,
+  type FollowUpId,
   isMac,
   inLongerShortcut,
   keyName,
@@ -398,7 +401,7 @@ async function closeAppWindow() {
 }
 
 /** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
-const closeKeyShared = () => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, app.prefs.bindings);
+const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, followUps.forEvent(e));
 
 /**
  * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
@@ -414,7 +417,7 @@ let dropOnRelease = false;
  */
 export function onCloseWindowKey(e: KeyboardEvent): boolean {
   const { bindings, recordingKey } = app.prefs;
-  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyShared()) return false;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyShared(e)) return false;
   e.preventDefault();
   e.stopPropagation();
   if (!e.repeat) runAction("closeWindow");
@@ -481,7 +484,7 @@ function commandPalette() {
   const recent = usage();
   app.palette = {
     closeShortcut: "commandPalette", title: t("명령 팔레트"), empty: msg("검색 결과가 없습니다"),
-    items: ACTIONS.filter(a => !a.fixed && a.id !== "commandPalette")
+    items: ACTIONS.filter(a => !a.fixed && a.id !== "commandPalette" && !isFollowUp(a.id))
       .sort((a,b) => (recent[b.id]?.time ?? 0) - (recent[a.id]?.time ?? 0))
       .map(a => ({id: a.id, title: t(a.label), sub: a.hint ? t(a.hint) : undefined,
         keywords: `${a.id} ${a.label}`, tag: formatCombo(app.prefs.bindings[a.id])})),
@@ -524,7 +527,7 @@ async function stepPrompt(direction: 1 | -1) {
   if (seq != null) await app.jumpToMessage(server, id, {seq});
 }
 
-const RUN: Record<ActionId, () => void | Promise<void>> = {
+const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
   commandPalette, searchMessages,
   showShortcuts: () => app.openSettings("keys"),
   focusInput: () => { window.dispatchEvent(new Event("pipaya:focus-composer")); },
@@ -688,6 +691,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
 export function runAction(id: ActionId, fromKey = false) {
   if (fromKey && isNavAction(id)) navChain.mark();
   else navChain.clear();
+  if (isFollowUp(id)) {
+    if (followUps.pick(id)) remember(id);
+    return;
+  }
   remember(id);
   void RUN[id]();
 }
@@ -750,12 +757,16 @@ function disarmPrefixAction() {
 /** null: only end the wait. */
 function armPrefixAction(id: ActionId | null) {
   disarmPrefixAction();
+  const target = followUps.target;
+  const combo = id && app.prefs.bindings[id];
   prefixTimer = setTimeout(() => {
     prefixTimer = undefined;
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (id && !app.prefs.recordingKey && !topLayer()) runAction(id, true);
+    if (!id || app.prefs.recordingKey || topLayer()) return;
+    if (isFollowUp(id) && (target !== followUps.target || combo !== followUps.bindings[id])) return;
+    runAction(id, true);
   }, PREFIX_WAIT_MS);
 }
 
@@ -789,7 +800,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
       !topLayer() &&
       !app.prefs.recordingKey &&
       !MODIFIER_CODE.test(e.code) &&
-      !isNavShortcutEvent(e, app.prefs.bindings, { typing: typingTarget(e), terminal: inTerminal(e) })
+      !isNavShortcutEvent(e, followUps.forEvent(e), { typing: typingTarget(e), terminal: inTerminal(e) })
     ) {
       navChain.clear();
     }
@@ -807,16 +818,17 @@ export function onShortcutCapture(e: KeyboardEvent) {
     navChain.clear();
     return;
   }
+  const bindings = followUps.forEvent(e);
   if (e.key === "Enter") {
-    const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
+    const id = actionFor(buildCombo(prefix, prefix.keys), bindings);
     if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
     else navChain.clear();
     return;
   }
-  const step = nextChord(prefix, e, app.prefs.bindings);
+  const step = nextChord(prefix, e, bindings);
   if (step.kind === "wait") {
     chord.prefix = step.prefix;
-    const own = actionFor(buildCombo(step.prefix, step.prefix.keys), app.prefs.bindings);
+    const own = actionFor(buildCombo(step.prefix, step.prefix.keys), bindings);
     if (own) armPrefixAction(own);
   } else if (step.kind === "run") runAction(step.id, true);
   // ⌘W again while the first one still waits for its next key: close now.
@@ -829,7 +841,7 @@ export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
   if (app.prefs.sendKey === "mod-enter" && e.code === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return;
   const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
-  if (ctrlClose && !closeKeyShared()) return;
+  if (ctrlClose && !closeKeyShared(e)) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
@@ -837,7 +849,7 @@ export function onShortcut(e: KeyboardEvent) {
   const fromTerminal = inTerminal(e);
   // "Voice shortcut in inputs": its key belongs to the app in a text field and a terminal too, even mid-IME-composition.
   const voiceAnywhere = voice.takesKeyInInputs(e);
-  if (fromTerminal && !voiceAnywhere && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
+  if (fromTerminal && !voiceAnywhere && !appTakesKey(e, followUps.globalBindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
   // Esc stops the agent even while an IME composition is open (Korean/Japanese input leaves isComposing set). A
   // shortcut the app took from a terminal wins over the IME too: a half-composed Korean syllable must not eat it. So does
   // a Ctrl/⌘ combo anywhere (and non-printable Alt+Arrow/Bracket/Home/End/F-key combos): the last Korean syllable typed
@@ -945,14 +957,15 @@ export function onShortcut(e: KeyboardEvent) {
     (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
+  const bindings = followUps.forEvent(e);
   for (const keys of [[...held], [key]]) {
     if (!keys.length || keys.length > MAX_KEYS) continue;
     const combo = buildCombo(mods, keys);
     // Several keys down at once are one shortcut whatever order they went down in (K+J = J+K).
-    const id = actionFor(combo, app.prefs.bindings, keys.length > 1);
+    let id = actionFor(combo, bindings, keys.length > 1);
     // The start of a longer shortcut waits for its next key even when nothing is bound to these keys alone
     // (Ctrl+B+B and Ctrl+B+C are bound, Ctrl+B is not).
-    const starts = hasLongerBinding(combo, app.prefs.bindings);
+    const starts = hasLongerBinding(combo, bindings);
     // A key the app does not use may belong to an extension (built-in shortcuts always win).
     if (!id && !starts && keys.length === 1) {
       const own = extensions.shortcutFor(combo);
@@ -963,6 +976,7 @@ export function onShortcut(e: KeyboardEvent) {
         extensions.pressShortcut(own).catch(extensionShortcutFailed);
         return;
       }
+      if (!own) id = followUpKeypad(e, bindings);
     }
     if (!id && !starts) continue;
     if (yieldsToInput(combo, id)) return;
@@ -978,7 +992,7 @@ export function onShortcut(e: KeyboardEvent) {
     } else {
       if (id === "closeWindow") {
         if (ctrlClose || e.repeat) return;
-        if (closeKeyShared()) closeOnRelease = true;
+        if (closeKeyShared(e)) closeOnRelease = true;
         else runAction("closeWindow");
         return;
       }

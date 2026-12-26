@@ -86,7 +86,7 @@ export interface ToolContext {
 	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal, origin?: typeof builtinAsk): Promise<string>;
 	/** Run a one-off subagent and return its answer (`delegate`). Rejects with a conflict when a limit is hit; the signal stops the subagent. */
 	/** `slot`: a running slot already taken for this subagent (a batch entry), used instead of taking another. */
-	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void): Promise<AgentToolResult<any>>;
+	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void): Promise<AgentToolResult<any>>;
 	/** The role policy of `delegate` now: `any` lets `role` name a role with no file (read in `create`, so the tool text matches it). */
 	delegateRoles?(): "defined" | "any";
 	/** The model policy of `delegate` now (read in `create`, so the tool text lists the models a call may name). */
@@ -2176,11 +2176,18 @@ const delegateTool: ToolDef = {
 				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking };
 				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel }[] }).more ?? [])
 					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking }));
-				if (!rest.length) return ctx.delegate(id, first, signal, (t) => onUpdate?.(text(t, { running: true })));
+				if (!rest.length) return ctx.delegate(id, first, signal, (t, model) => onUpdate?.(text(t, { running: true, model })));
+				// Match batchDetails: keep the leading model stable as other lanes report progress.
+				const models: string[] = [];
 				return delegateBatch([first, ...rest], async (input, i) => {
 					// each subagent waits for a free slot of the session (and takes it) rather than failing on a full one
 					const slot = await ctx.delegateSlot?.(signal);
-					try { return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t) => onUpdate?.(text(`[${i + 1}] ${t}`, { running: true }))); }
+					try {
+						return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t, model) => {
+							models[i] = model;
+							onUpdate?.(text(t ? `[${i + 1}] ${t}` : "", { running: true, model: models.find(Boolean) }));
+						});
+					}
 					finally { slot?.(); }
 				}, ctx.delegateWidth?.() ?? 1);
 			},

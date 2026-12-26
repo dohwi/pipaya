@@ -60,6 +60,8 @@ In a split group, `F6` (`cyclePane`) and `Shift+F6` (`cyclePaneBack`) cycle focu
 
 The command palette (`Mod+Shift+P`) runs app actions, including unassigned ones. `Mod+Slash` opens Shortcuts. Defaults depend on the platform: the Windows desktop app uses Alt+arrows for tabs and rows, while browsers and macOS keep their native navigation. `Mod+B` starts layout chords (V/H split, T terminal, F files, E panel, 1–9 select tabs without sending a follow-up). `Mod+Shift+F` searches open conversations on the active server after Enter. The search only shows up to 200 recent matches, using one page per conversation.
 
+Follow-up suggestions are local to the focused, unlocked chat, not palette commands. In Settings → Shortcuts → Chat, `followUpSend1`–`followUpSend5` send the corresponding suggestion immediately (`Mod+1`–`Mod+5`); `followUpFill1`–`followUpFill5` insert it into the composer (`Mod+Shift+1`–`Mod+Shift+5`). Each can be changed or cleared independently.
+
 Settings → Shortcuts filters changed, unassigned and previously used actions, supports key capture and swapping, and saves named presets on this device. JSON import/export and undo cover app bindings, not extensions. Resetting a group keeps other groups’ assignments. With `mod-enter` send mode the device reserves `Mod+Enter` too. Reversed multi-key combinations also conflict because simultaneously held keys match in either order.
 
 ## Over HTTP

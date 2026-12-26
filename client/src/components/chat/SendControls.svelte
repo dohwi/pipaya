@@ -28,8 +28,8 @@
 		queueFirst = false,
 		acpChat = false,
 		queueKey = "",
-		steerKey = "Enter",
-		sendKey = "Enter",
+		steerKey,
+		sendKey,
 		onsteer,
 		onstop,
 		folded = false,
@@ -52,9 +52,9 @@
 		queueFirst?: boolean;
 		acpChat?: boolean;
 		/** The steer shortcut as shown to the user ("" = unbound). */
-		steerKey?: string;
+		steerKey: string;
 		/** The idle send shortcut as shown to the user ("" = hidden). */
-		sendKey?: string;
+		sendKey: string;
 		onsteer: () => void;
 		onstop: () => void;
 		folded?: boolean;
@@ -188,7 +188,7 @@
 			{:else if mode === "running"}
 				<div class="stack">
 					{#if isCommand}
-						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={t("명령 실행")}><Icon name="send" /></button>
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")}><Icon name="send" /></button>
 					{:else if hasInput}
 					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>

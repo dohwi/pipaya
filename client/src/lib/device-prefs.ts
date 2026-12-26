@@ -5,7 +5,7 @@
  */
 import { DEVICE_PREF_SPECS, devicePrefChangeProblem, type DevicePrefChange, type DevicePrefKey } from "@shared/device-prefs";
 import { getLangPref, languages, setLangPref, translate } from "./i18n";
-import { ACTIONS, DEFAULT_BINDINGS, isActionId, type ActionId } from "./keys";
+import { ACTIONS, DEFAULT_BINDINGS, isActionId, shownBinding, type ActionId } from "./keys";
 import type { FullPreferenceValues } from "./prefs.svelte";
 import { readLaunchPrefs, type LaunchDefault } from "./session-launch";
 import type { FooterPrefs } from "./footer-prefs";
@@ -42,7 +42,7 @@ export function buildReport(host: DevicePrefsHost, serverId: string, app?: strin
 		values: Object.fromEntries(Object.entries(values).filter(([k]) => k in DEVICE_PREF_SPECS)),
 		keybindings: ACTIONS.map((a) => ({
 			id: a.id,
-			combo: a.id === "steer" && full.sendKey === "mod-enter" ? "Mod+Enter" : host.prefs.bindings[a.id] ?? "",
+			combo: shownBinding(a.id, host.prefs.bindings, full.sendKey) ?? "",
 			default: a.default,
 			...(a.fixed ? { fixed: true } : {}),
 			label: translate("en", a.label),

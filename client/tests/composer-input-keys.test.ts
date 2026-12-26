@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { typedAfter } from "../src/lib/composer/draft-base";
 import { Ime } from "../src/lib/composer/ime";
-import { edgeNavKey, enterPlan, followUpKey, hangulCommit, historyKey, lastPromptOf, menuAria, sentPrompts, shouldDeferEnter } from "../src/lib/composer/input-keys";
+import { DEFAULT_BINDINGS, actionFor, ariaShortcut, bindingsForSuggestions, bindingsFrom, hasLongerBinding, nextChord, shortcutTitle, shownBinding } from "../src/lib/keys";
+import { composerBinding, edgeNavKey, enterPlan, favoriteMoveKey, followUpKeypad, followUpOwnsEnter, hangulCommit, historyKey, lastPromptOf, menuAria, sentPrompts, shouldDeferEnter } from "../src/lib/composer/input-keys";
 
 const plan = (o: Partial<Parameters<typeof enterPlan>[0]> = {}) => enterPlan({ running: false, combo: "Enter", queueCombo: "Alt+Enter", shift: false, isCommand: false, ...o });
 
@@ -253,19 +254,69 @@ describe("typedAfter", () => {
 	});
 });
 
-describe("followUpKey", () => {
-	const key = { code: "Digit1", key: "1", keyCode: 49, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, defaultPrevented: false, repeat: false, isComposing: false };
-	test("picks by display order and mirrors Shift+click", () => {
-		expect(followUpKey(key, 3)).toEqual({ index: 0, fillOnly: false });
-		expect(followUpKey({ ...key, code: "Digit3", key: "#", shiftKey: true }, 3)).toEqual({ index: 2, fillOnly: true });
-		expect(followUpKey({ ...key, code: "Numpad2", key: "2" }, 2)?.index).toBe(1);
+describe("suggestion bindings", () => {
+	const key = { code: "Numpad2", key: "2", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false };
+	test("only rows in the active list own shortcuts, not the terminal or a covered chat", () => {
+		const b = bindingsForSuggestions(DEFAULT_BINDINGS, 3);
+		expect(actionFor("Mod+1", b)).toBe("followUpSend1");
+		expect(actionFor("Mod+Shift+3", b)).toBe("followUpFill3");
+		expect(actionFor("Mod+4", b)).toBeUndefined();
+		expect(actionFor("Mod+Shift+5", bindingsForSuggestions(DEFAULT_BINDINGS, 5))).toBe("followUpFill5");
+		expect(actionFor("Mod+1", bindingsForSuggestions(b, 0))).toBeUndefined();
 	});
-	test("ignores unavailable, conflicting and repeated shortcuts", () => {
-		expect(followUpKey(key, 0)).toBeNull();
-		expect(followUpKey({ ...key, code: "Numpad1", key: "End" }, 3)).toBeNull();
-		expect(followUpKey({ ...key, code: "Numpad2", key: "ArrowDown", shiftKey: true }, 3)).toBeNull();
-		for (const change of [{ code: "Digit0" }, { code: "Digit4" }, { code: "KeyA" }, { ctrlKey: false }, { metaKey: true }, { altKey: true }, { repeat: true }, { isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }]) {
-			expect(followUpKey({ ...key, ...change }, 3)).toBeNull();
-		}
+	test("rebinding, clearing and an existing user's conflicting binding all survive scoping", () => {
+		const prefs = bindingsFrom({ followUpSend1: "Alt+7", followUpFill2: "", settings: "Mod+3", followUpFill3: "Alt+8+K" });
+		const b = bindingsForSuggestions(prefs, 3);
+		expect(actionFor("Mod+1", b)).toBeUndefined();
+		expect(actionFor("Alt+7", b)).toBe("followUpSend1");
+		expect(actionFor("Mod+Shift+2", b)).toBeUndefined();
+		expect(actionFor("Mod+3", b)).toBe("settings");
+		expect(b.followUpSend3).toBe("");
+		expect(hasLongerBinding("Alt+8", bindingsForSuggestions(prefs, 2))).toBe(false);
+		expect(hasLongerBinding("Alt+8", b)).toBe(true);
+		expect(nextChord({ keys: ["8"], mod: false, alt: true, shift: false }, { ...key, code: "KeyK", ctrlKey: false }, b))
+			.toEqual({ kind: "run", id: "followUpFill3" });
+	});
+	test("a reassigned Enter chord bypasses draft submission only for a visible suggestion", () => {
+		const b = bindingsFrom({ followUpFill3: "Mod+Enter" });
+		expect(followUpOwnsEnter("Mod+Enter", b)).toBe(true);
+		expect(followUpOwnsEnter("Mod+Enter", bindingsForSuggestions(b, 2))).toBe(false);
+		expect(followUpOwnsEnter("Enter", b)).toBe(false);
+		expect(followUpOwnsEnter("Alt+Enter", b)).toBe(false);
+	});
+	test("keypad aliases follow the assigned digit, not the row number or Num Lock navigation", () => {
+		expect(followUpKeypad(key, DEFAULT_BINDINGS)).toBe("followUpSend2");
+		expect(followUpKeypad({ ...key, key: "ArrowDown", shiftKey: true }, DEFAULT_BINDINGS)).toBeUndefined();
+		expect(followUpKeypad(key, bindingsForSuggestions(DEFAULT_BINDINGS, 1))).toBeUndefined();
+		expect(followUpKeypad(key, bindingsFrom({ followUpSend2: "" }))).toBeUndefined();
+		expect(followUpKeypad(key, bindingsFrom({ settings: "Mod+2" }))).toBeUndefined();
+		expect(followUpKeypad(key, bindingsFrom({ followUpFill1: "Mod+2" }))).toBe("followUpFill1");
+	});
+});
+
+describe("shortcut hints", () => {
+	test("labels keep the action name but omit cleared keys and non-ARIA chords", () => {
+		expect(shortcutTitle("Send", "")).toBe("Send");
+		expect(shortcutTitle("Send", "F8")).toBe("Send (F8)");
+		expect(ariaShortcut("")).toBeUndefined();
+		expect(ariaShortcut("Mod+K+L")).toBeUndefined();
+		expect(ariaShortcut("Mod+Shift+2", true)).toBe("Meta+Shift+2");
+		expect(ariaShortcut("Mod+Shift+2", false)).toBe("Control+Shift+2");
+		expect(ariaShortcut("Mod+Period", false)).toBe("Control+.");
+		expect(ariaShortcut("Alt+ArrowUp")).toBe("Alt+ArrowUp");
+	});
+	test("slash favorites yield either arrow independently, including a shortcut prefix", () => {
+		expect(favoriteMoveKey("Up", { prevRow: "Alt+ArrowUp" })).toBe("");
+		expect(favoriteMoveKey("Down", { prevRow: "Alt+ArrowUp" })).toBe("Alt+ArrowDown");
+		expect(favoriteMoveKey("Down", { settings: "Alt+ArrowDown+S" })).toBe("");
+	});
+	test("send hints follow the primary send preference and text editing rules", () => {
+		expect(shownBinding("steer", DEFAULT_BINDINGS, "mod-enter")).toBe("Mod+Enter");
+		expect(shownBinding("steer", DEFAULT_BINDINGS, "enter")).toBe("Enter");
+		expect(composerBinding("Shift+Enter", false, true)).toBe("Shift+Enter");
+		expect(composerBinding("F8", false)).toBe("F8");
+		expect(composerBinding("A", false)).toBe("");
+		expect(composerBinding("Mod+ArrowLeft", true)).toBe("");
+		expect(composerBinding("Mod+ArrowLeft", false)).toBe("Mod+ArrowLeft");
 	});
 });

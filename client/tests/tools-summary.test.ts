@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { peerTargetOf, peerTargetsOf, scheduleIdOf, splitCd, summarizeGenericArgs, toolIcon, toolSummary } from "../src/lib/tools";
 
+test("delegate puts the resolved name before the role and task, and never invents a model", () => {
+	const args = { role: "coder", task: "check header", model: "p/requested" };
+	expect(toolSummary("delegate", args, "Actual Model")).toBe("Actual Model · coder: check header");
+	expect(toolSummary("delegate", { role: "coder", task: "check header" })).toBe("coder: check header");
+});
+
 describe("toolSummary for ask_user", () => {
 	test("shows the question text, not its JSON", () => {
 		expect(toolSummary("ask_user", { question: "어느 쪽으로 할까요?" })).toBe("어느 쪽으로 할까요?");

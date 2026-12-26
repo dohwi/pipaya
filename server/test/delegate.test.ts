@@ -347,6 +347,19 @@ describe("delegate tool", () => {
 		expect((await api("GET", "/sessions")).json.length).toBe(before.length);
 	});
 
+	test("progress carries the resolved model before completion, even without a model argument", async () => {
+		const id = (await api("POST", "/sessions", { cwd: join(dir, "ws") })).json.id as string;
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
+		try {
+			for (const role of ["explore", "two"]) {
+				seen.length = 0;
+				await call(id, { role, task: "hello" });
+				expect(seen[0]).toMatchObject({ toolName: "delegate", partialResult: { details: { running: true, model: `echo/${ECHO_MODEL.id}` } } });
+			}
+		} finally { off(); }
+	});
+
 	test("`more` runs several subagents from one call at the same time; one failure does not sink the others", async () => {
 		await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 2, maxCalls: 12, maxTurns: 30 });
 		const id = (await api("POST", "/sessions", {})).json.id as string;

@@ -86,7 +86,11 @@
 	/** What kind of work the box holds at a glance: the icon of the kind the summary names first. */
 	const icon = $derived(workIcon(steps));
 	/** A box of one call (and no thoughts) also names what it touched, the way its card would. */
-	const single = $derived(tools.length === 1 && steps.length === 1 && !active ? toolSummary(tools[0]!.name, tools[0]!.args) : "");
+	const summaryOf = (step: Extract<Step, { kind: "tool" }>) => {
+		const model = step.name === "delegate" ? runOf(step.id).details?.model || step.args.model : undefined;
+		return toolSummary(step.name, step.args, typeof model === "string" ? modelRefName(app.models, model) : "");
+	};
+	const single = $derived(tools.length === 1 && steps.length === 1 && !active ? summaryOf(tools[0]!) : "");
 
 	/**
 	 * Folded by default; opening shows every step in place. The "expand work" setting (Ctrl/⌘+O) opens or folds every
@@ -103,7 +107,7 @@
 		if (!active || shown < 0) return null;
 		const s = steps[shown]!;
 		if (s.kind === "think") return { key: `k${shown}`, tool: null, text: t("생각 중"), mono: false };
-		return { key: `t${shown}`, tool: s, text: s.id ? toolSummary(s.name, s.args) || s.name : t("준비 중…"), mono: !!s.id };
+		return { key: `t${shown}`, tool: s, text: s.id ? summaryOf(s) || s.name : t("준비 중…"), mono: !!s.id };
 	});
 	/**
 	 * Live preview: the last lines of what the box is about right now. Between two steps (nothing running, the
@@ -139,7 +143,7 @@
 		const a = s.args;
 		const src = s.name === "bash" ? text(a.command) : s.name === "write" ? text(a.content) : s.name === "edit" ? text(a.newText) : "";
 		// a tool with nothing to show but its target (read, ls, grep …): say what it touched
-		return { lines: tail(src || toolSummary(s.name, a)), kind: "src" };
+		return { lines: tail(src || summaryOf(s)), kind: "src" };
 	});
 	/**
 	 * Between two steps the next one has nothing to show yet (a call still preparing, a thought with no text), so `peek` is

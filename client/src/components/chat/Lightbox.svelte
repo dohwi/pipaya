@@ -5,6 +5,7 @@
 	import { backSteps } from "../../lib/back-steps.svelte";
 	let lb: HTMLElement | undefined = $state();
 	import { t } from "../../lib/i18n";
+	import { shortcutTitle } from "../../lib/keys";
 	import { fadeIn, fadeOut } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
@@ -900,7 +901,7 @@
 				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집") + " (E)"}><Icon name="pencil" /></button>
 			{/if}
 			{#if !isVideo || supportsFileClipboard()}
-				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img || !displaySrc} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={(isVideo ? t("파일 복사") : t("이미지 복사")) + " (Ctrl+C)"}>
+				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img || !displaySrc} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={shortcutTitle(isVideo ? t("파일 복사") : t("이미지 복사"), "Mod+C")}>
 					<Icon name="copy" />
 				</button>
 			{/if}
@@ -914,11 +915,11 @@
 				class="ctl tap"
 				onclick={toggleFullscreen}
 				aria-label={fullscreen ? t("전체 화면 닫기") : t("전체 화면")}
-				title={(fullscreen ? t("전체 화면 닫기") : t("전체 화면")) + " (F)"}
+				title={fullscreen ? t("전체 화면 닫기") + " (F / Esc)" : t("전체 화면") + " (F)"}
 			>
 				<Icon name={fullscreen ? "shrink" : "expand"} />
 			</button>
-			<button class="ctl tap" onclick={closeViewer} aria-label={t("닫기")} title={t("닫기") + " (Esc)"}><Icon name="x" /></button>
+			<button class="ctl tap" onclick={closeViewer} aria-label={t("닫기")} title={fullscreen ? t("닫기") : t("닫기") + " (Esc)"}><Icon name="x" /></button>
 		</div>
 
 		{#if many && set.images.length <= 12}

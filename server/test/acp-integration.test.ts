@@ -1433,12 +1433,15 @@ describe("agent CLI sessions", () => {
 		expect((await api("PUT", "/configuration/providers/deleg-echo2", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL] })).status).toBe(200);
 		process.env.FAKE_ACP_REPORT_BRIDGE = "1";
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya delegate ${JSON.stringify({ role: "probe2", task: "alpha", more: [{ task: "beta" }, { task: "gamma" }] })}` });
 			await untilIdle(id);
 			const t = await transcript(id);
 			const reply = t.at(-1)?.content[0]?.text as string;
 			for (const [i, w] of [[1, "alpha"], [2, "beta"], [3, "gamma"]] as const) { expect(reply).toContain(`[${i}/3] probe2`); expect(reply).toContain(`answer to ${w}`); }
+			expect(seen).toContainEqual(expect.objectContaining({ toolName: "delegate", partialResult: expect.objectContaining({ details: expect.objectContaining({ model: `deleg-echo2/${ECHO_MODEL.id}` }) }) }));
 			// the CLI's card of the call carries the batch's summed usage and turns
 			const card = t.find((m) => m.role === "toolResult" && m.toolName === "delegate") as unknown as { details: { turns: number; usage: { totalTokens: number }; batch: unknown[] } };
 			expect(card.details.batch).toHaveLength(3);
@@ -1448,6 +1451,7 @@ describe("agent CLI sessions", () => {
 			const usage = (await api("GET", `/sessions/${id}/usage`)).json as { totalTokens: number };
 			expect(usage.totalTokens).toBeGreaterThanOrEqual(card.details.usage.totalTokens);
 		} finally {
+			off();
 			delete process.env.FAKE_ACP_REPORT_BRIDGE;
 			await api("DELETE", `/sessions/${id}`);
 			await api("DELETE", "/configuration/providers/deleg-echo2");

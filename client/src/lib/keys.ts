@@ -7,9 +7,22 @@
  */
 
 import { msg } from "./i18n";
+import type { SendKeyMode } from "./ux-prefs";
 import { isDesktopTauri } from "./tauri";
 
+/** One pair per suggestion the system model can return (FOLLOW_UP_MAX_COUNT_LIMIT). */
+export const FOLLOW_UP_SLOTS = [
+  { send: "followUpSend1", fill: "followUpFill1", sendLabel: msg("추천 질문 1번 바로 보내기"), fillLabel: msg("추천 질문 1번 입력창에 채우기") },
+  { send: "followUpSend2", fill: "followUpFill2", sendLabel: msg("추천 질문 2번 바로 보내기"), fillLabel: msg("추천 질문 2번 입력창에 채우기") },
+  { send: "followUpSend3", fill: "followUpFill3", sendLabel: msg("추천 질문 3번 바로 보내기"), fillLabel: msg("추천 질문 3번 입력창에 채우기") },
+  { send: "followUpSend4", fill: "followUpFill4", sendLabel: msg("추천 질문 4번 바로 보내기"), fillLabel: msg("추천 질문 4번 입력창에 채우기") },
+  { send: "followUpSend5", fill: "followUpFill5", sendLabel: msg("추천 질문 5번 바로 보내기"), fillLabel: msg("추천 질문 5번 입력창에 채우기") },
+] as const;
+export type FollowUpId = (typeof FOLLOW_UP_SLOTS)[number]["send" | "fill"];
+export const isFollowUp = (id: ActionId): id is FollowUpId => id.startsWith("followUp");
+
 export type ActionId =
+  | FollowUpId
   | "commandPalette"
   | "showShortcuts"
   | "focusInput"
@@ -321,7 +334,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "cycleThinking",
     label: msg("추론 강도 순환"),
-    hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다. 입력창 밖에서 Shift+Tab은 포커스를 뒤로 옮깁니다"),
+    hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다"),
     default: "",
   },
   {
@@ -398,6 +411,10 @@ const BASE: Omit<ActionDef, "group">[] = [
     hint: msg("기본이 대기열이면 끼워 넣고, 끼워 넣기이면 대기열에 추가합니다"),
     default: "Alt+Enter",
   },
+  ...FOLLOW_UP_SLOTS.flatMap(({ send, fill, sendLabel, fillLabel }, i) => [
+    { id: send, label: sendLabel, hint: "", default: `Mod+${i + 1}` },
+    { id: fill, label: fillLabel, hint: "", default: `Mod+Shift+${i + 1}` },
+  ]),
   {
     id: "toggleSendLock",
     label: msg("입력창 잠금 전환"),
@@ -644,12 +661,24 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
 };
 
 export const ACTIONS: ActionDef[] = BASE.map(
-  (a) => ({ ...a, group: GROUP[a.id] ?? "general" }) as ActionDef,
+  (a) => ({ ...a, group: isFollowUp(a.id) ? "chat" : GROUP[a.id] ?? "general" }) as ActionDef,
 );
 
 export const DEFAULT_BINDINGS = Object.fromEntries(
   ACTIONS.map((a) => [a.id, a.default]),
 ) as Record<ActionId, string>;
+
+/** The fixed send action follows the device's send-key preference, not its catalogue default. */
+export function shownBinding(id: ActionId, bindings: Record<ActionId, string>, sendKey?: SendKeyMode) {
+  return id === "steer" && sendKey === "mod-enter" ? "Mod+Enter" : bindings[id];
+}
+
+/** A hidden or disabled suggestion must not claim a key (or start a chord) anywhere else. */
+export function bindingsForSuggestions(bindings: Record<ActionId, string>, count: number) {
+  const scoped = { ...bindings };
+  for (const { send, fill } of FOLLOW_UP_SLOTS.slice(count)) scoped[send] = scoped[fill] = "";
+  return scoped;
+}
 
 export const isActionId = (v: string): v is ActionId =>
   ACTIONS.some((a) => a.id === v);
@@ -996,7 +1025,7 @@ export function renameShouldFallThrough(o: {
 }
 
 /**
- * Tab and Shift+Tab move focus. Bound to an action (Shift+Tab cycles the thinking level by default) they only act where
+ * Tab and Shift+Tab move focus. Bound to an action, they only act where
  * focus has nowhere to go: the composer, or nothing focused. On a sidebar row, a find field or a rename input the key
  * keeps moving focus, or the keyboard could never step backwards. Combos with Ctrl/⌘/Alt are not affected.
  */
@@ -1186,4 +1215,19 @@ export function formatCombo(combo: string): string {
         ? ""
         : "+",
   );
+}
+
+/** A missing binding leaves just the action name, never empty parentheses. */
+export function shortcutTitle(label: string, combo: string) {
+  return combo ? `${label} (${formatCombo(combo)})` : label;
+}
+
+/** ARIA lists alternatives separated by spaces; it cannot represent a multi-step chord. */
+export function ariaShortcut(combo: string, mac = isMac): string | undefined {
+  const { mods, keys } = splitCombo(combo);
+  if (keys.length !== 1) return undefined;
+  const key = keys[0]!;
+  const name = KEY_NAMES[key];
+  return [...mods.map(m => m === "Mod" ? (mac ? "Meta" : "Control") : m),
+    name?.length === 1 && !key.startsWith("Arrow") ? name : key].join("+");
 }
