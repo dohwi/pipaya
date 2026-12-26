@@ -408,7 +408,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
-			<ListBack label={t("예약 작업 목록")} onclick={backToList} disabled={busy} />
+			<ListBack title={form.original ? t("예약 수정") : t("예약 추가")} onclick={backToList} disabled={busy} />
 			{#if formError}<Notice tone="warn">{formError}</Notice>{/if}
 			<FormField label={t("대화")} group>
 				<Select label={t("대화")} value={form.sessionId} options={sessionOptions} disabled={!!form.original} placeholder={t("대화를 고르세요")} onchange={(id) => { if (form) form.sessionId = id; }} />

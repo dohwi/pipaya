@@ -92,7 +92,7 @@ SCREENS = [
     ("main", CHAT, '.statusline'),
     ("work", ["open:도구 실행"], '.work'),
     ("tab-overview", CHAT + ['[data-part="tab-count"] >> visible=true'], '[role="dialog"] .card'),
-    *[(f"settings-{n}", settings(n), f'.pane[role="tabpanel"]:has(> .phead h3:text-is("{n}"))') for n in SETTINGS],
+    *[(f"settings-{n}", settings(n), f'.pane[role="tabpanel"]:has(> .phead h3:text-is("{n}")), .modal:has(.layout.phone) > .mh h2:text-is("{n}")') for n in SETTINGS],
     ("settings-search", ["button.settings", 'fill:.searchbar input|모델'], '.hits button'),
     ("server-add", ["button.settings", 'button[title="서버 추가"]'], '[role="dialog"][aria-label="서버 추가"]'),
     ("connect", CONNECT, '.cm .tabpane'),

@@ -8,6 +8,7 @@
 	import GeneralPane from "./GeneralPane.svelte";
 	import SearchHits from "./SearchHits.svelte";
 	import SettingsNav from "./SettingsNav.svelte";
+	import type { ListHeading } from "../../lib/list-heading";
 	import ModalHeader from "../ui/ModalHeader.svelte";
 	import Shortcuts from "./Shortcuts.svelte";
 	import VoicePane from "./VoicePane.svelte";
@@ -74,6 +75,7 @@
 	type TabId = SettingsTabId;
 	/** The extension open in the "확장" panes; the sidebar lists them under their section. */
 	let extId = $state<string | null>(null);
+	let listHeading = $state.raw<ListHeading | null>(null);
 	let dir = $state(1);
 	/** A server extension to look up in the marketplace once the server tab opens (set from a client extension that needs it). */
 	let marketFor = $state<string | null>(null);
@@ -293,7 +295,7 @@
 		const focus: SettingsFocus | null = h.target.tool ? { kind: "tool", name: h.target.tool } : h.key.startsWith("item:") ? { kind: "label", text: h.title } : null;
 		searchJump = focus ? { focus, tab: h.target.tab, serverId: server?.id ?? null } : null;
 		await tick();
-		layout?.querySelector<HTMLButtonElement>("[data-return-search]")?.focus({ preventScroll: true });
+		layout?.closest(".modal")?.querySelector<HTMLButtonElement>("[data-detail-start], [data-return-search], [data-back]")?.focus({ preventScroll: true });
 	}
 
 	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
@@ -386,8 +388,8 @@
 	});
 </script>
 
-<Modal closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
-	<ModalHeader title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
+<Modal onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
 	{#if !detailPhone}
 	<div class="srvbar">
 		{#if !chips.length}
@@ -442,11 +444,13 @@
 			     ServerForm is keyed by server id below and swaps in place. Only the extensions list reads the server from a prop. -->
 			{#key tab + (tab === "srvext" ? (server?.id ?? "") : "")}
 			<div class="pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
-			{#if previousSearch}<div><Button variant="ghost" size="sm" data-return-search onclick={returnToSearch}><Icon name="chevron-left" /> {t("검색 결과로 돌아가기")}</Button></div>{/if}
-			<div class="phead">
-				<h3>{t(current.label)}</h3>
-				{#if current.sub}<p>{t(current.sub)}</p>{/if}
-			</div>
+			{#if !listHeading && !detailPhone}
+				<div class="phead" class:from-search={!!previousSearch}>
+					{#if previousSearch}<IconButton icon="chevron-left" size="sm" label={t("검색 결과로 돌아가기")} tip data-return-search onclick={returnToSearch} />{/if}
+					<h3>{t(current.label)}</h3>
+					{#if !previousSearch && current.sub}<p>{t(current.sub)}</p>{/if}
+				</div>
+			{/if}
 			{#if tab === "srvext"}
 				<Extensions serverId={server?.id ?? null} bind:selected={extId} bind:marketFor bind:installFor />
 			{:else if tab === "backup"}
@@ -499,20 +503,22 @@
 					{#key server.id}<ServerForm target={server.id} embedded section="tools" />{/key}
 				{/if}
 			{:else if tab === "sessions" && server}
-				<div class="subtabs">
-					<Segmented
-						tabs
-						variant="underline"
-						label={t("대화 세부 구역")}
-						value={sessionsSub}
-						onchange={(v) => (sessionsSub = v)}
-						options={[
-							{ id: "sessions" as const, label: t("기본 설정") },
-							{ id: "templates" as const, label: t("프롬프트 템플릿") },
-							{ id: "voice" as const, label: t("음성 입력") },
-						]}
-					/>
-				</div>
+				{#if !listHeading}
+					<div class="subtabs">
+						<Segmented
+							tabs
+							variant="underline"
+							label={t("대화 세부 구역")}
+							value={sessionsSub}
+							onchange={(v) => (sessionsSub = v)}
+							options={[
+								{ id: "sessions" as const, label: t("기본 설정") },
+								{ id: "templates" as const, label: t("프롬프트 템플릿") },
+								{ id: "voice" as const, label: t("음성 입력") },
+							]}
+						/>
+					</div>
+				{/if}
 				{#if sessionsSub === "templates"}
 					{#key server.id}<TemplatesPane serverId={server.id} />{/key}
 				{:else if sessionsSub === "voice"}
@@ -621,8 +627,12 @@
 	.phead {
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
+		align-items: center;
 		gap: 4px 12px;
+	}
+	.phead.from-search {
+		gap: 4px;
+		margin-left: -8px; /* centre the 16px glyph of the 32px Back button on the gutter */
 	}
 	/* whole-pixel line boxes: the body's 1.55 made the head 27.89px and every row under it sat on a fractional y */
 	.phead h3 {
@@ -663,7 +673,7 @@
 			grid-template-columns: minmax(0, 1fr);
 			grid-template-rows: auto minmax(0, 1fr);
 		}
-		.phead {
+		.phead:not(.from-search) {
 			display: none;
 		}
 		.pane {

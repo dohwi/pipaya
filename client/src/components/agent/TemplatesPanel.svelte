@@ -33,7 +33,7 @@
 	let {
 		serverId,
 		cwd,
-		bare = false,
+		bare: inDialog = false,
 		refresh = 0,
 		count = $bindable(null),
 	}: {
@@ -82,6 +82,8 @@
 		body: string;
 	};
 	let form = $state<Form | null>(null);
+	// In Settings only the list sits on a tinted group. A detail has the full pane, like the dialog.
+	const bare = $derived(inDialog || !!form);
 	const draftKey = () => `template:${JSON.stringify([serverId, cwd])}`;
 	keepDraft(draftKey, () => form, (f) => (form = f));
 	const parked = new ParkedForms<Form>(draftKey);
@@ -175,7 +177,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
-			<ListBack label={t("프롬프트 템플릿")} onclick={backToList} disabled={busy} />
+			<ListBack title={form.original ? t("프롬프트 템플릿 수정") : t("프롬프트 템플릿 추가")} onclick={backToList} disabled={busy} />
 			{#if form.original}
 				<div class="ftitle"><span class="name mono">/prompt:{form.original}</span><InlineFacts items={[scopeText(form.scope)]} /></div>
 			{:else}
