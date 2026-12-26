@@ -2,7 +2,15 @@
 
 ## Preferred: `server_settings` (no credentials)
 
-Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"compaction"}` before changing anything. Example: `{"action":"set","section":"compaction","values":{"thresholdPercent":85}}`. Read back the same section, verify the requested fields and report any discrepancy. This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills` and `icons`). For other links see the list in `SKILL.md`.
+Use `{"action":"show"}` to discover sections. Read the target section, change only what the user requested, then read the same section again and verify the result. HTTP authentication rules below do not apply to this tool.
+
+**Selecting an existing model** is not a `models` edit. For example, to change the internal helper used for titles and suggestions:
+
+1. Call `server_settings` with `{"action":"show","section":"system"}`.
+2. Use the requested provider and model IDs (replace the placeholders): `{"action":"set","section":"system","values":{"model":{"provider":"<provider>","model":"<id>"}}}`. Preserve a compatible `thinkingLevel` if set.
+3. Repeat step 1 and compare the saved selection. If the tool or section is unavailable, report that limitation and link to [System model](pipaya://settings/system-model) rather than assuming an admin token is missing.
+
+This affects the current server, not just this device. For device preferences and shortcuts use `app_settings` (`app-settings.md`). Each result carries `link`, the place in Settings that shows the section (none for `skills` and `icons`). For other links see the list in `SKILL.md`.
 
 | Section | `values` for `set` |
 |---|---|
