@@ -234,8 +234,10 @@ test("remote model and session limit refusals precede updates; failures after an
 		expect(store().get(closed.id)?.closed).toBe(true);
 		expect(await run("resume", a.name)).toContain("already open");
 		await reject(run("set", a.name, { model: "unknown", purpose: "no change" }));
-		const original = store().update(a.id, { provider: "acp-claude", model: "claude1" });
+		store().update(a.id, { provider: "acp-claude", model: "claude1" });
 		store().appendMessage(a.id, 0, { role: "user", content: "history", timestamp: 1 });
+		// Appending history touches updatedAt. Compare against the state just before the refused request.
+		const original = store().get(a.id);
 		await reject(run("set", a.name, { model: `echo/${ECHO_MODEL.id}` }), "conflict");
 		expect(store().get(a.id)).toEqual(original);
 		expect(calls).toBe(0);
