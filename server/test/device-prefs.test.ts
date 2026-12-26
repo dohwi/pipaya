@@ -299,7 +299,7 @@ describe("routes", () => {
 		db.query("INSERT INTO settings (key, data) VALUES ('voice_input_test', $d)").run({ d: JSON.stringify({ ok: true, at: 1, reason: null }) });
 		db.close();
 		const on = await run("voice", { enabled: true });
-		expect(on).toMatchObject({ enabled: true, model: "a", addressSet: true, connectionChecked: true });
+		expect(on).toMatchObject({ enabled: true, model: "a", addressSet: true, credential: "missing", connectionChecked: true });
 		expect(JSON.stringify(on)).not.toContain("stt.private");
 		expect(await run("voice", { realtime: { keywords: ["Pipaya"] } })).toMatchObject({ connectionChecked: null, realtime: { keywords: ["Pipaya"] } });
 		expect((await api("GET", "/voice")).json.settings.baseUrl).toBe("https://stt.private.example");

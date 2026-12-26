@@ -269,7 +269,7 @@ export function settingsOps({ itemIcons, configuration: config, acpProfiles, sys
 				const { enabled, model, language, mode, realtime } = voice.get();
 				const { url: _url, ...live } = realtime;
 				const addressSet = (mode === "realtime" ? realtimeSocketOf(realtime) : endpointOf(voice.get())) !== null;
-				return { enabled, mode, model, language, realtime: live, addressSet, connectionChecked: voice.getTest()?.ok ?? null, note: "The microphone shows only after Check connection passes in Settings. Address and API key are set there too." };
+				return { enabled, mode, model, language, realtime: live, addressSet, credential: voice.credentialState(mode), connectionChecked: voice.getTest()?.ok ?? null, note: "A null connection check means untested, not failed. File mode requires a key; realtime servers can be keyless. Addresses, keys and connection testing are in Settings." };
 			}
 		}
 	};

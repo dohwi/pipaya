@@ -81,6 +81,17 @@ export class SqliteCredentialStore implements CredentialStore {
 		return this.deleteWithCleanup(providerId);
 	}
 
+	/** Fill an empty slot only. Check the live destination and invalidate dependent state in the same transaction. */
+	insertIfMissing(providerId: string, credential: Credential, matches: () => boolean, onInsert: () => void): Promise<boolean> {
+		return this.enqueue(providerId, async () => this.db.transaction(() => {
+			if (!matches() || unsupportedCredential(providerId, credential)) return false;
+			const inserted = this.db.query("INSERT INTO credentials (provider_id, data) VALUES (?, ?) ON CONFLICT(provider_id) DO NOTHING").run(providerId, JSON.stringify(credential));
+			if (!inserted.changes) return false;
+			onInsert();
+			return true;
+		}).immediate());
+	}
+
 	/** Atomically delete a credential inside the per-provider queue only when `predicate` still holds on the latest stored value. */
 	async deleteIf(providerId: string, predicate: (current: Credential | undefined) => boolean): Promise<void> {
 		await this.enqueue(providerId, async () => {
