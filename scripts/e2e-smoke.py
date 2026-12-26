@@ -2152,6 +2152,66 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(pane.locator(".filechip")).to_have_count(left - 1)
                 pane.locator("[data-composer]").fill("")
 
+        def drag_manual_project():
+            # The active row is revealed on reload. Keep it and the pinned drag fixtures on screen
+            # even when the earlier steps left a long list of conversations open.
+            page.set_viewport_size({"width": 1280, "height": 1400})
+            root = work / "data/workspace"
+            paths = [str(root / name) for name in ("alpha", "beta", "loose", "hidden1", "hidden2")]
+            for path in paths:
+                pathlib.Path(path).mkdir(parents=True, exist_ok=True)
+            projects = [{"id": "pair", "name": "QA pair", "dirs": paths[:2]},
+                        {"id": "empty", "name": "QA empty", "dirs": paths[3:]}]
+            endpoint = "/client-settings/sidebar"
+            api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA scheduled", "scheduled": True})
+            # In a local checkout these temporary folders share a Git root; isolate the ungrouped
+            # rows so a late repository lookup cannot move the title between hover and pointerdown.
+            api.call("PUT", endpoint, {"value": {"projects": projects, "pinnedDirs": paths[:3],
+                                                 "ungrouped": [str(root), paths[2]],
+                                                 "dirOrder": [str(root)] + paths[3:] + paths[:3] + ["manual:empty"]}})
+            page.reload()
+            panel = page.locator('[data-part="sidebar"]')
+            pair = panel.locator('[data-block="project:manual:pair"]')
+            empty = panel.locator('[data-block="project:manual:empty"]')
+            expect(panel.locator(".schedblock")).to_be_visible()
+            expect(pair.locator(".dirblock")).to_have_count(2)
+            expect(empty.locator(".dirblock")).to_have_count(0)
+
+            def drag_after(source, target):
+                header = source.locator(".projtoggle").first
+                # Wait for the restored conversation and its sidebar fold before measuring a drag.
+                expect(panel.locator(".srv.stale, .folding")).to_have_count(0)
+                header.hover()
+                expect(header).to_be_in_viewport(ratio=1)
+                box = header.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+                page.mouse.down()
+                page.mouse.move(x + 10, y)
+                expect(panel.locator(".srv.dirdrag")).to_have_count(1)
+                expect(source).to_have_class(re.compile(r"\bcarried\b"))
+                expect(target).to_be_in_viewport(ratio=1)
+                end = target.evaluate("e => e.getBoundingClientRect().bottom - 5")
+                page.mouse.move(x, end, steps=8)
+                expect(target).to_have_class(re.compile(r"\bafter\b"))
+                with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(endpoint)) as saved:
+                    page.mouse.up()
+                assert saved.value.ok
+                value = api.call("GET", endpoint)["value"]
+                assert value["projects"] == projects and value["pinnedDirs"] == paths[:3], value
+
+            drag_after(pair, empty)
+            page.reload()
+            expect(empty).to_be_visible()
+            expect(pair.locator(".dirblock")).to_have_count(2)
+            assert pair.bounding_box()["y"] > empty.bounding_box()["y"]
+            drag_after(empty, pair)
+            expect(empty).to_be_visible()
+            assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
+            # A previously closed folder must appear at the moved project's new slot.
+            api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA reopened", "cwd": paths[3]})
+            expect(empty.locator(".dirblock")).to_have_count(1)
+            assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2189,6 +2249,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
             step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
+            step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

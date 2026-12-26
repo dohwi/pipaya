@@ -1,5 +1,5 @@
 /**
- * Reordering or merging sidebar blocks (a directory, a group, a server) by dragging their header, for mouse and touch
+ * Reordering or merging sidebar blocks (a directory, a project, a group, a server) by dragging their header, for mouse and touch
  * alike: mouse drags after a few pixels, touch after a long press (so a swipe still scrolls the list); Esc cancels.
  * The host can supply `resolve` to decide the drop target and placement (`before` / `after` / `over`, e.g. merging
  * folders into a project); otherwise it picks the same-kind block under the pointer (`before` / `after` by half).
@@ -13,7 +13,7 @@ import { released } from "./pointer";
 import { buzz, contextAt, swallowClick, type MenuOpener } from "./press-menu";
 
 export interface DirSrc {
-	kind: "dir" | "group" | "server";
+	kind: "dir" | "project" | "group" | "server";
 	serverId: string;
 	path: string;
 	paths: string[];
@@ -25,7 +25,7 @@ export interface BlockDragHost {
 	/** what is being carried (`kind:key`) and where it would land; both null when nothing is */
 	set(drag: string | null, drop: BlockDrop | null, serverId?: string | null): void;
 	get(): BlockDrop | null;
-	key(kind: "dir" | "group" | "server", key: string): string;
+	key(kind: DirSrc["kind"], key: string): string;
 	/** Optional custom hit-test & drop-zone resolver; returning `undefined` falls back to same-kind 50/50 before/after. */
 	resolve?(o: DirSrc, x: number, y: number): BlockDrop | null | undefined;
 	/** Called synchronously when drag activates (after creating the ghost, before the first hit-test). */
