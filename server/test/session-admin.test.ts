@@ -232,6 +232,21 @@ describe("local session settings", () => {
 		for (const action of ["get", "set"]) await expect(tool!.execute("t", { action, server: "other", name: "target", cwd })).rejects.toThrow(/remote/);
 	});
 
+	test("server_settings selects an existing system model with questions disabled", async () => {
+		const show = async () => JSON.parse(await call("server_settings", { action: "show", section: "system" }));
+		const set = (model: unknown) => call("server_settings", { action: "set", section: "system", values: { model } });
+		const before = await show();
+		app.sessions.update(boss, { toolOverrides: { ask_user: false } });
+		try {
+			const model = { provider: "echo", model: ECHO_MODEL.id };
+			await set(model);
+			expect(await show()).toMatchObject({ model, tasks: before.tasks, refreshEvery: before.refreshEvery });
+		} finally {
+			await set(before.model);
+			app.sessions.update(boss, { toolOverrides: {} });
+		}
+	});
+
 	test("server_settings models requires owner approval, preserves other models, rejects invalid patches atomically and refreshes cached peer models", async () => {
 		let upstreamIds = ["m-primary", "m-other"];
 		let refreshHits = 0;

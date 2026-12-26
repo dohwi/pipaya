@@ -4,7 +4,7 @@ import { settingsHref, type SettingsLinkTarget } from "./shared/settings-links.t
 import type { ToolDef } from "./tools.ts";
 
 export const SERVER_SETTINGS_TOOL = "server_settings";
-export const SETTINGS_HELP = "Read or change pipaya server settings without a token. Read first; change only what the user requested. show(section?) lists sections or reads one. set(section, values) patches one section. Section models lists custom connection models; refresh or patch one (owner confirmation required). Section cli also shows or hides models in the CLI picker: set {profile, value, hidden} with exact ids from show. Section icons sets the icon of an MCP server, skill or subagent role. For shortcuts and device settings use app_settings. When a result has `link`, give it to the user as [label](link) if they should look or finish by hand. Weakening the command guard or deleting more chats or task history is refused; the user does that in Settings. See pipaya-usage for schemas and more links.";
+export const SETTINGS_HELP = "Use this tool for pipaya server settings, including model selection. No HTTP request or admin token needed. show() lists sections. Read show(section), set(section, values) only as requested, then verify with show(section). Select an existing model via system (internal helper), defaults (new chats), endpoint, fallback, image, roles or compaction. Section models is for custom model metadata, not selection; edits and refresh require owner confirmation. Section cli also shows or hides models in the CLI picker: set {profile, value, hidden} with exact ids from show. Section icons sets the icon of an MCP server, skill or subagent role. For shortcuts and device settings use app_settings. When a result has `link`, give it to the user as [label](link) if they should look or finish by hand. Weakening the command guard or deleting more chats or task history is refused; the user does that in Settings. See pipaya-usage for schemas and more links.";
 /** Every section and the place in Settings that shows it (null: no single place, or managed from the chat). */
 export const SECTION_LINKS = {
 	models: "api", cli: "acp", cliCompaction: "acp", failover: "acp", defaults: "defaults", endpoint: "api", system: "system-model", fallback: "fallback-model",
@@ -16,7 +16,7 @@ const sections = Object.keys(SECTION_LINKS) as SettingsSection[];
 const parameters = Type.Object({
 	action: Type.Unsafe<"show" | "set">({ type: "string", enum: ["show", "set"] }),
 	section: Type.Optional(Type.Unsafe<SettingsSection>({ type: "string", enum: [...sections] })),
-	values: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { minProperties: 1, description: "set only: see show for the current setting and write format" })),
+	values: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { minProperties: 1, description: "set only: read the section first; see pipaya-usage for write formats" })),
 }, { additionalProperties: false });
 /** Where the call comes from: `icons` resolves project items and picture files from the session's folder. */
 export interface SettingsCaller { cwd: string; pictureAllowed(real: string): boolean; signal?: AbortSignal; confirmModels?: (question: string) => Promise<() => void> }
