@@ -64,11 +64,16 @@ export function modelRefHintOf(ref: string | undefined | null): string {
 
 /**
  * What `/model` takes for a model: its id (`provider/id` when two share it) for an API model; its name for an agent CLI
- * model, whose id holds the account's internal id ("me@x.com · Model X" when two accounts offer the model).
+ * model, qualified by CLI when the same name appears under another CLI.
  */
-export function modelArgument(m: Named & { accountName?: string }, usable: readonly (Named & { accountName?: string })[]): string {
+export function modelArgument(m: Named, usable: readonly Named[], providers: readonly { id: string; name?: string }[] = []): string {
 	const name = m.name?.trim() || bareModelId(m.provider, m.id);
-	if (isAcpProvider(m.provider)) return usable.some((o) => o !== m && isAcpProvider(o.provider) && o.name?.trim() === name) && m.accountName ? `${m.accountName} · ${name}` : name;
+	if (isAcpProvider(m.provider)) {
+		const peers = usable.filter(o => isAcpProvider(o.provider) && o.name?.trim() === name);
+		const qualified = peers.some(o => o.provider !== m.provider) ? `${providerDisplayName(providers, m.provider)} · ${name}` : name;
+		const value = bareModelId(m.provider, m.id);
+		return peers.some(o => o.provider === m.provider && bareModelId(o.provider, o.id) !== value) ? `${qualified} · ${value}` : qualified;
+	}
 	return usable.some((o) => o !== m && o.id === m.id) ? `${m.provider}/${m.id}` : m.id;
 }
 

@@ -80,7 +80,7 @@ export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel
 
 /**
  * The catalog with agent CLI accounts named by their account: the account's own model is "<account>", each other
- * model just "<model>" (the account shows in its group, never in front of the name), and `account` holds the picker's group ("<CLI> - me@x.com"). Two accounts with
+ * model just "<model>", and `account` holds the label for explicit account selection ("<CLI> - me@x.com"). Two accounts with
  * one name get " (2)", " (3)" in list order. Model ids stay as they are (they route the session).
  */
 export function accountNamedModels(models: ModelInfo[], profiles: readonly LaunchProfile[]): ModelInfo[] {
@@ -101,7 +101,7 @@ export function accountNamedModels(models: ModelInfo[], profiles: readonly Launc
 	const defaults = new Map(profiles.map(p => [`${p.provider}\0${p.id}`, p.defaultModel]));
 	const agents = new Map(profiles.map((p) => [p.provider, p.agentName]));
 	// what the server put in front of a model's name: the account's name (the owner's catalog), its public name (a paired
-	// device), or its id (older servers); whichever it is, it goes, as the account shows in the group
+	// device), or its id (older servers); whichever it is, it goes: model names do not include accounts
 	const prefixes = new Map(profiles.map((p) => [`${p.provider}\0${p.id}`, [p.label, p.publicLabel, p.id].map((x) => x?.trim()).filter((x): x is string => !!x).map((x) => `${x} · `)]));
 	return models.map((m) => {
 		if (!cliModel(m)) return m;

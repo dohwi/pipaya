@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEvent, type Model, type ProviderStreams, type StreamOptions } from "@earendil-works/pi-ai";
-import { COOLDOWN_MS, Cooldowns, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { COOLDOWN_MS, Cooldowns, KeyCapacity, retryAfterMs, withKeyFailover, type KeySlot } from "../src/connection-keys.ts";
+import { gateModels, onQueue, givingWay } from "../src/concurrency-gate.ts";
 import { classifyRefusal } from "../src/refusal.ts";
 import { classifyUpstreamError, DEFAULT_UPSTREAM_RETRY, withUpstreamRetry } from "../src/upstream-retry.ts";
 
@@ -96,6 +97,173 @@ describe("Cooldowns", () => {
 });
 
 describe("withKeyFailover", () => {
+	test("rotation spans models, skips cooling keys and does not need a per-key limit", async () => {
+		const { api, calls } = fakeApi(() => ok());
+		const list = slots("a", "b", "c");
+		const { src, cd } = source(list);
+		let rotate = true;
+		const pool = { ...src, capacity: new KeyCapacity(), roundRobin: () => rotate };
+		const start = (id: string) => withKeyFailover(api, pool).streamSimple({ ...model, id }, { messages: [] } as any, {}).result();
+		await Promise.all([start("m"), start("n"), start("m")]);
+		cd.mark("c", "a", 60_000);
+		await start("n");
+		cd.clear("c");
+		await start("m");
+		rotate = false;
+		await start("m");
+		await start("m");
+		expect(calls.map(c => c.key)).toEqual([0,1,2,1,2,0,0].map(i => list[i]!.key));
+	});
+
+	test("two keys with two and four slots run six calls across models; the seventh takes the first free slot", async () => {
+		const pending: (() => void)[] = [];
+		const { api, calls } = fakeApi(async () => {
+			await new Promise<void>(resolve => pending.push(resolve));
+			return ok();
+		});
+		const list = slots("a", "b").map((s, i) => ({ ...s, maxConcurrent: i ? 4 : 2 }));
+		const src = { ...source(list).src, capacity: new KeyCapacity() };
+		const start = (id: string, signal?: AbortSignal) => withKeyFailover(api, src).streamSimple({ ...model, id }, { messages: [] } as any, { signal }).result();
+		const runs = Array.from({ length: 7 }, (_, i) => start(String(i)));
+		const stop = new AbortController();
+		const cancelled = start("cancel", stop.signal);
+		await Bun.sleep(0);
+		expect(calls.map(c => c.key)).toEqual([0,0,1,1,1,1].map(i => list[i]!.key));
+		stop.abort();
+		expect((await cancelled).stopReason).toBe("aborted");
+		pending[4]!();
+		await Bun.sleep(0);
+		expect(calls[6]?.key).toBe(list[1]!.key);
+		pending.forEach(done => done());
+		await Promise.all(runs);
+		expect(calls.length).toBe(7);
+	});
+
+	test.each([2, 3])("when slot read %i fails after refusal, preserve the original error and release capacity", async (failAt) => {
+		const list = slots("a", "b").map(s => ({ ...s, maxConcurrent: 1 }));
+		const { src, marked } = source(list);
+		const capacity = new KeyCapacity();
+		let reads = 0;
+		const { api, calls } = fakeApi(() => fail("401 Incorrect API key provided"));
+		const pool = { ...src, capacity, slots: async () => {
+			if (++reads === failAt) throw new Error("storage unavailable");
+			return list;
+		} };
+		const result = await withKeyFailover(api, pool).streamSimple(model, { messages: [] } as any, {}).result();
+		expect(result.errorMessage).toBe("401 Incorrect API key provided");
+		expect(calls).toHaveLength(1);
+		expect(reads).toBe(failAt);
+		expect(marked).toEqual(failAt === 2 ? [] : ["a"]);
+		await Bun.sleep(0); // The output stream resolves before the forwarding loop exits its finally.
+		const release = capacity.take("c", "a", 1);
+		expect(release).toBeDefined();
+		release?.();
+	});
+
+	test.each([2, 3])("an abort wins even if slot read %i fails during a retry", async (failAt) => {
+		const list = slots("a", "b").map(s => ({ ...s, maxConcurrent: 1 }));
+		const capacity = new KeyCapacity(), controller = new AbortController();
+		let reads = 0;
+		const { api, calls } = fakeApi(() => fail("429 Too Many Requests"));
+		const pool = { ...source(list).src, capacity, slots: async () => {
+			if (++reads === failAt) { controller.abort(); throw new Error("storage unavailable"); }
+			return list;
+		} };
+		const result = await withKeyFailover(api, pool).streamSimple(model, { messages: [] } as any, { signal: controller.signal }).result();
+		expect(result.stopReason).toBe("aborted");
+		expect(calls).toHaveLength(1);
+		expect(reads).toBe(failAt);
+		const release = capacity.take("c", "a", 1);
+		expect(release).toBeDefined();
+		release?.();
+	});
+
+	test("a late refusal does not cool down the replacement in the same slot", async () => {
+		const list = slots("a", "b");
+		const { src, marked, cd } = source(list);
+		const old = list[0]!.key;
+		const { api, calls } = fakeApi(key => {
+			if (key !== old) return ok();
+			list[0] = { ...list[0]!, key: "replacement-fixture" };
+			return fail("401 Incorrect API key provided");
+		});
+		const run = () => withKeyFailover(api, src).streamSimple(model, { messages: [] } as any, {}).result();
+		expect((await run()).stopReason).toBe("stop");
+		expect(marked).toEqual([]);
+		expect(cd.get("c", "a")).toBeUndefined();
+		expect((await run()).stopReason).toBe("stop");
+		expect(calls.map(c => c.key)).toEqual([old, list[1]!.key, list[0]!.key]);
+	});
+
+	test("retries respect the current cap and a live increase wakes a queued request", async () => {
+		const capacity = new KeyCapacity();
+		const release = capacity.take("c", "b", 1)!;
+		const list = slots("a", "b");
+		const { api, calls } = fakeApi(key => {
+			if (key !== list[0]!.key) return ok();
+			list[1] = { ...list[1]!, maxConcurrent: 1 };
+			return fail("429 Too Many Requests");
+		});
+		const src = { ...source(list).src, capacity, slots: async () => list.slice() };
+		const result = withKeyFailover(api, src).streamSimple(model, { messages: [] } as any, {}).result();
+		await Bun.sleep(0);
+		expect(calls).toHaveLength(1);
+		list[1] = { ...list[1]!, maxConcurrent: 2 };
+		capacity.wake("c");
+		expect((await result).stopReason).toBe("stop");
+		expect(calls.map(c => c.key)).toEqual(list.map(s => s.key));
+		release();
+	});
+
+	test("round robin skips a saturated key and uses the unlimited one", async () => {
+		const capacity = new KeyCapacity();
+		const release = capacity.take("c", "a", 1)!;
+		const [a, b] = slots("a", "b");
+		const { api, calls } = fakeApi(() => ok());
+		const src = { ...source([{ ...a!, maxConcurrent: 1 }, b!]).src, capacity, roundRobin: () => true };
+		const run = () => withKeyFailover(api, src).streamSimple(model, { messages: [] } as any, {}).result();
+		await Promise.all([run(), run(), run()]);
+		release();
+		await run();
+		expect(calls.map(c => c.key)).toEqual([b!.key, b!.key, b!.key, a!.key]);
+	});
+
+	test("key waits report queue state, skip optional work and wake at cooldown expiry", async () => {
+		const { api, calls } = fakeApi(() => ok());
+		const capacity = new KeyCapacity();
+		const release = capacity.take("c", "a", 1)!;
+		const { src, cd } = source(slots("a", "b").map(s => ({ ...s, maxConcurrent: 1 })));
+		const wrapped = withKeyFailover(api, { ...src, capacity });
+		const gate = gateModels({ ...wrapped, getModel: () => model } as any);
+		const notices: boolean[] = [];
+		const context = { messages: [] } as any;
+		cd.mark("c", "b", 60_000);
+		let skipped = false;
+		await gate.streamSimple(model, context, givingWay({ maxTokens: 10 }, noSlot => (skipped = noSlot))).result();
+		expect(skipped).toBe(true);
+		cd.clear("c", "b");
+		cd.mark("c", "b", 100);
+		await gate.streamSimple(model, context, onQueue({ maxTokens: 10 }, n => notices.push(n.queued))).result();
+		expect(notices).toEqual([true, false]);
+		expect(calls.map(c => c.key)).toEqual([slots("b")[0]!.key]);
+		release();
+	});
+
+	test("a queued request checks the connection again after a settings change", async () => {
+		const { api, calls } = fakeApi(() => ok());
+		const capacity = new KeyCapacity();
+		const release = capacity.take("c", "a", 1)!;
+		let allowed = true;
+		const src = { ...source(slots("a").map(s => ({ ...s, maxConcurrent: 1 }))).src, capacity, allows: () => allowed };
+		const waiting = withKeyFailover(api, src).streamSimple(model, { messages: [] } as any, {}).result();
+		await Bun.sleep(0);
+		allowed = false;
+		capacity.wake("c");
+		expect((await waiting).stopReason).toBe("error");
+		expect(calls).toHaveLength(0);
+		release();
+	});
+
 	test("no keys: one keyless attempt, nothing marked", async () => {
 		const { api, calls } = fakeApi(() => ok());
 		const { src, marked } = source([]);

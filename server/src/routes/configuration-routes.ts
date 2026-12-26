@@ -161,9 +161,13 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 		handler: async (req) => config.discover(req.body),
 	});
 	app.put("/configuration/providers/:id", {
-		schema: { params: IdParams, body: CustomProviderBody, response: { 200: CustomProviderPublic, ...errors(400, 401, 409, 502) } },
+		schema: { params: IdParams, body: Type.Object({
+			...CustomProviderBody.properties,
+			createOnly: Type.Optional(Type.Boolean({ description: "Reject a duplicate custom connection ID instead of replacing its keys and settings." })),
+		}, { additionalProperties: false }), response: { 200: CustomProviderPublic, ...errors(400, 401, 409, 502) } },
 		handler: async (req) => {
-			const save = () => config.save(req.params.id, req.body);
+			const { createOnly, ...input } = req.body;
+			const save = () => config.save(req.params.id, input, createOnly);
 			const saved = await (logins ? logins.whileChanging(req.params.id, save) : save());
 			bus.publish(null, "configuration_updated", { scope: "provider", id: req.params.id, action: "saved" });
 			return saved;

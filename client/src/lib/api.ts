@@ -869,7 +869,7 @@ export class Api {
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
 	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string; keyProxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
-	saveCustomProvider = (id: string, input: CustomProviderInput) =>
+	saveCustomProvider = (id: string, input: CustomProviderInput & { createOnly?: boolean }) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);
 	/** Re-read the connection's model list from its upstream now; resolves with the updated connection. */
 	refreshCustomProvider = (id: string) =>

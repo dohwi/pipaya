@@ -1,6 +1,7 @@
 import { ACP_AGENT_KINDS, acpProviderId, AGENT_SPECS, isAcpProvider } from "../acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
+import { PRIMARY_KEY_ID } from "../connection-keys.ts";
 import { AccountEmails } from "../account-email.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
@@ -134,6 +135,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 					key: req.body.key,
 					...(origin ? { origin } : {}),
 				} as import("@earendil-works/pi-ai").Credential));
+				configuration.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+				configuration.keys.capacity.wake(id);
 				accountEmails.clear(id);
 				bus.publish(null, "provider_updated", { id, configured: true });
 			});
@@ -147,6 +150,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			if (RESERVED_CREDENTIAL_IDS.has(id)) throw notFound("provider");
 			await logins.whileChanging(id, async () => {
 				await credentials.deleteWithCleanup(id, () => accountEmails.clear(id));
+				configuration.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+				configuration.keys.capacity.wake(id);
 				bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id).catch(() => undefined)) });
 			});
 			return { ok: true };

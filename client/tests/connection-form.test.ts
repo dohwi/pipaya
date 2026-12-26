@@ -260,6 +260,8 @@ describe("request limits (maxConcurrent)", () => {
 			models: [{ id: "m", contextWindow: 1000, maxTokens: 100, reasoning: false, vision: false, maxConcurrent: 1 }] } as CustomProvider;
 		const f = formFromProvider(p);
 		expect(f.maxConcurrent).toBe("2");
+		expect(f.keyRoundRobin).toBe(false);
+		expect(formFromProvider({ ...p, keyRoundRobin: true }).keyRoundRobin).toBe(true);
 		expect(f.rows[0]!.maxConcurrent).toBe("1");
 		expect(formFromProvider({ ...p, maxConcurrent: undefined }).maxConcurrent).toBe("");
 		const before = snapshot(f);
@@ -306,6 +308,54 @@ describe("connection keys and proxy", () => {
 		expect(savedSecretMask("…9181")).toBe("••••••••9181");
 		expect(savedSecretMask("…")).toBe("••••••••"); // a short key has no ending to show
 		expect(savedSecretMask()).toBe("••••••••");
+	});
+	test("per-key limits follow the key id, mark edits and clear explicitly", async () => {
+		const { keysPayload, keysError, moveKey, newKeyRow } = await import("../src/lib/connection-form");
+		const f = formFromProvider(provider({ keys: [{ id: "primary", hint: "…abcd", maxConcurrent: 3 }, { id: "b", hint: "…efgh", maxConcurrent: 5 }] }));
+		expect(f.keys.map(k => k.maxConcurrent)).toEqual(["3", "5"]);
+		f.baseUrl = "https://new.example.test";
+		f.keys[0]!.key = "replacement";
+		expect(keysPayload(f)[0]).toMatchObject({ id: "primary", key: "replacement", maxConcurrent: 3 });
+		moveKey(f, 1, -1);
+		const before = snapshot(f);
+		f.keys[0]!.maxConcurrent = "";
+		expect(snapshot(f)).not.toBe(before);
+		f.keys[1]!.maxConcurrent = "2";
+		f.keys.push({ ...newKeyRow(), key: "fixture", maxConcurrent: "64" });
+		expect(keysPayload(f).map(k => [k.id, k.maxConcurrent])).toEqual([["b", null], ["primary", 2], [undefined, 64]]);
+		for (const bad of ["0", "65", "1.5", "-1"]) {
+			f.keys[1]!.maxConcurrent = bad;
+			expect(keysError(f)).toContain("2번째");
+		}
+	});
+	test("a new primary cap goes with its key only when authentication is on", async () => {
+		const { initialKey, keysError } = await import("../src/lib/connection-form");
+		const f = filled({ authRequired: true, primaryLimit: "3" });
+		expect(keysError(f)).toContain("1번째");
+		f.apiKey = "fixture";
+		expect(initialKey(f)).toEqual({ id: "primary", key: "fixture", maxConcurrent: 3 });
+		f.primaryLimit = "65";
+		expect(keysError(f)).toContain("1번째");
+		f.authRequired = false;
+		expect(initialKey(f)).toBeUndefined();
+		expect(keysError(f)).toBeNull();
+	});
+	test("only creation is guarded and older servers reject the new fields without an unsafe retry", async () => {
+		const { connectionPayload, unsupportedKeySettings } = await import("../src/lib/connection-form");
+		const fresh = filled({ authRequired: true, apiKey: "fixture", primaryLimit: "5", maxConcurrent: "9" });
+		expect(connectionPayload(fresh, [])).toMatchObject({ createOnly: true, maxConcurrent: 9, keys: [{ id: "primary", key: "fixture", maxConcurrent: 5 }] });
+		fresh.authRequired = false;
+		expect(connectionPayload(fresh, [])).not.toHaveProperty("keys");
+		const edit = formFromProvider(provider({ keys: [{ id: "primary", hint: "…abcd" }] }));
+		expect(connectionPayload(edit, [])).not.toHaveProperty("createOnly");
+		expect(connectionPayload(edit, [])).not.toHaveProperty("keyRoundRobin");
+		const rotating = formFromProvider(provider({ keyRoundRobin: true }));
+		rotating.keyRoundRobin = false;
+		expect(connectionPayload(rotating, []).keyRoundRobin).toBe(false);
+		expect(connectionPayload(edit, []).keys).toEqual([{ id: "primary", proxy: "" }]);
+		expect(unsupportedKeySettings("body/createOnly schema is false; body must not have additional properties")).toBe(true);
+		expect(unsupportedKeySettings("body/keys/1/maxConcurrent schema is false")).toBe(true);
+		expect(unsupportedKeySettings("body/keys/1/maxConcurrent must be integer")).toBe(false);
 	});
 	test("moving keys stays in range", async () => {
 		const { moveKey, newKeyRow } = await import("../src/lib/connection-form");

@@ -193,6 +193,10 @@ export class SessionManager {
 	private bgBashShutdown: Promise<void> | null = null;
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
+	// Only an explicitly automatic, still-empty chat can be reassigned on first send. Idle chats hold no slots.
+	private freshAuto = new Set<string>();
+	private lastCli = new Map<string, string>();
+	private startingCli = new Map<string, string>();
 	private preparingAcpSends = new Map<string, Set<AbortController>>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
@@ -1155,6 +1159,7 @@ export class SessionManager {
 			const guided = this.guidedMcpServers.get(fork.from);
 			if (guided?.size) this.guidedMcpServers.set(id, new Set(guided));
 		}
+		if (isAcpProvider(provider) && !fork && !source && (auto || (!input.model && (!input.provider ? isAutoModel(this.registry.defaultSelection?.()?.model) : this.distributes(provider))))) this.freshAuto.add(id);
 		this.ext?.notify("session_start", { sessionId: id }, id);
 		if (fork) this.ext?.notify("session_fork", { sessionId: id, from: fork.from }, id);
 		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
@@ -1771,6 +1776,7 @@ export class SessionManager {
 
 	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
 		const current = this.get(id);
+		const automaticModel = isAutoModel(patch.model) || patch.accountPinned === false;
 		patch = this.resolveModelPatch(current, patch);
 		const clean: SessionPatch = { ...patch };
 		if (patch.listedUnder) {
@@ -1843,6 +1849,10 @@ export class SessionManager {
 			live.budgetWarned = false;
 		}
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		if (!options?.automatic && (patch.model !== undefined || patch.accountPinned !== undefined || patch.closed)) {
+			if (automaticModel && isAcpProvider(updated.provider) && !updated.accountPinned && !this.store.nextSeq(id) && !patch.closed) this.freshAuto.add(id);
+			else this.freshAuto.delete(id);
+		}
 		if (modelChanged || patch.closed) this.ahead?.cancel(id);
 		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
 		// Still retire the runtime and rotate its bridge lease at the existing boundary.
@@ -1960,6 +1970,7 @@ export class SessionManager {
 				live.stopCause ??= "close";
 				live.acpStart?.abort();
 				live.forceStopped = true;
+				this.startingCli.delete(id);
 				live.running = false;
 				live.agent.abort();
 				live.cutLoose?.();
@@ -1980,6 +1991,7 @@ export class SessionManager {
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
 		}
+		this.freshAuto.delete(id);
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
 	}
@@ -2068,12 +2080,12 @@ export class SessionManager {
 			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
 		};
 		assertIdle();
+		// code empty_source: nothing to carry over, so a client switches the model of this session instead
+		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		// "any account" of the CLI the chat is on means another account of it: the same one is a model switch, not a handoff
 		const { provider, model } = await this.resolveModel(target.provider, target.model, { exclude: isAcpProvider(src.provider) ? acpProfileOf(src.model) : undefined });
 		this.assertChatModel(provider, model);
 		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
-		// code empty_source: nothing to carry over, so a client switches the model of this session instead
-		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		const revision = this.historyRevision(id);
 		const note = await this.handoffNoteFor(src, target.snapshot);
 		// The summary took a while: the source must still be there, idle, and say what was summarized.
@@ -2321,8 +2333,18 @@ export class SessionManager {
 			const legacy = this.legacyResume(record);
 			const importing = legacy ? this.resumeLegacy(id, legacy.sameConversation) : this.terminalImports.get(id);
 			if (importing) await raceAbort(importing, preparing?.signal);
+			if (preparing && !input.command && !this.isRunning(id) && this.activeSends.get(id) === 1 && !this.store.nextSeq(id) && this.freshAuto.has(id)) {
+				record = this.get(id);
+				if (!record.accountPinned && this.distributes(record.provider)) {
+					// A burst of peers may all have been created before the first one acquired a turn.
+					const model = this.accountFor(record.provider, "*" + record.model.slice(acpProfileOf(record.model).length));
+					if (model !== record.model) record = this.update(id, { model, thinkingLevel: record.thinkingLevel, serviceTier: record.serviceTier }, { automatic: true });
+					this.reserveCli(id, record.provider, model);
+				}
+			}
 			return await this.sendInnerBody(id, record, input, preparing?.signal);
 		} finally {
+			if (!this.isRunning(id) && this.activeSends.get(id) === 1) this.startingCli.delete(id);
 			const sends = this.preparingAcpSends.get(id);
 			if (preparing && sends?.delete(preparing) && !sends.size) this.preparingAcpSends.delete(id);
 			const n = (this.activeSends.get(id) ?? 1) - 1;
@@ -2858,6 +2880,7 @@ export class SessionManager {
 			if (!live.running || live.settled !== settled || this.live.get(id) !== live) return;
 			const effectiveCause = live.stopCause ?? cause;
 			live.forceStopped = true;
+			this.startingCli.delete(id);
 			live.running = false;
 			live.lastActive = Date.now();
 			this.dropQueued(id, live);
@@ -3083,6 +3106,7 @@ export class SessionManager {
 		this.suggester.park(id);
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
+		this.freshAuto.delete(id);
 		live.running = true;
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
@@ -3173,6 +3197,7 @@ export class SessionManager {
 					}
 				}
 				if (live.forceStopped) return; // run_finished was already published when it was cut loose
+				this.startingCli.delete(id);
 				live.running = false;
 				live.runGoalNote = undefined;
 				live.lastActive = Date.now();
@@ -3259,6 +3284,7 @@ export class SessionManager {
 				void next.finally(() => this.pendingRuns.delete(next));
 			} catch (unexpected) {
 				if (live.forceStopped) return;
+				this.startingCli.delete(id);
 				live.running = false;
 				live.lastActive = Date.now();
 				const reason = (unexpected instanceof Error ? unexpected.message : String(unexpected)) || "The run stopped unexpectedly.";
@@ -3907,6 +3933,7 @@ export class SessionManager {
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onAcquire: () => this.startingCli.delete(record.id),
 				onQueue: (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true }),
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
 				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
@@ -4455,7 +4482,8 @@ export class SessionManager {
 		if (cli && !this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select Antigravity, a restricted Claude Code, a PI SDK or an API model");
 		this.assertVisibleModel(provider, modelId);
 		// "*/<model>" (any account of the CLI) runs on whichever account can run it now, like a chat started on it
-		if (cli && isAutoModel(modelId)) modelId = this.accountFor(provider, modelId);
+		const autoCli = cli && isAutoModel(modelId);
+		if (autoCli) modelId = this.accountFor(provider, modelId);
 		const model = this.registry.models.getModel(provider, modelId);
 		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
 		const defs2 = this.toolDefs();
@@ -4499,13 +4527,18 @@ export class SessionManager {
 		const cliSession = cli && provider === "acp-agy" ? new AgyDelegateSession(this.acp!.profiles) : undefined;
 		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
 		const delegateId = cli ? undefined : randomUUID();
+		const pendingId = autoCli && this.distributes(provider) ? randomUUID() : undefined;
 		const systemPrompt = subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : "");
 		const contextUsed = (messages: AgentMessage[]) => cli ? cliContextTokens(messages as Message[], systemPrompt.length) : contextTokens(messages, systemPrompt.length) ?? 0;
 		const agent = new Agent({
 			sessionId: delegateId,
 			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
 			initialState: { systemPrompt, model, thinkingLevel: callThinkingLevel(this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), model), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, cliSession, parentProfile, watch) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => {
+				// A child sharing its parent’s slot never acquires another one. Count it through settlement.
+				if (pendingId && parentProfile !== acpProfileOf(m.id)) this.startingCli.delete(pendingId);
+				return cliDelegate(this.acp!.profiles, m, ctx, opts, cliSession, parentProfile, watch);
+			} : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -4548,6 +4581,7 @@ export class SessionManager {
 		const retryStop = new AbortController();
 		const retrySignal = signal ? AbortSignal.any([signal, retryStop.signal]) : retryStop.signal;
 		startedAt = performance.now();
+		if (pendingId) this.reserveCli(pendingId, provider, modelId);
 		const outcome = await runDelegateWithinDeadline(
 			async () => {
 				// A detached tool still occupies a slot until it settles; retries must not pile up stuck work.
@@ -4606,7 +4640,7 @@ export class SessionManager {
 			},
 			() => { stopping = true; retryStop.abort(); agent.abort(); void cliSession?.close(); }, signal, timeoutMs, undefined,
 			() => { if (!settled) reclaim = this.delegates.abandon(sessionId); }, watch,
-		).finally(async () => { await cliSession?.close(); });
+		).finally(async () => { if (pendingId) this.startingCli.delete(pendingId); await cliSession?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
 		const timedOut = outcome === "deadline" || outcome === "stalled";
 		if (outcome === "deadline" || outcome === "stalled") limit = outcome;
@@ -5165,6 +5199,17 @@ export class SessionManager {
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
 	}
 
+	// Drafts, picker previews and explicit account choices do not consume a turn in the rotation.
+	private reserveCli(id: string, provider: string, model: string) {
+		const account = acpProfileOf(model);
+		this.startingCli.set(id, account);
+		if (this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.roundRobin) this.lastCli.set(provider, account);
+	}
+
+	private distributes(provider: string): boolean {
+		return !!this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.distribute;
+	}
+
 	/**
 	 * The account's own model id for an "auto" model ("*" then "/<value>", listed once for all accounts of a CLI): the first account
 	 * in the settings order that can run it now (`keep` first, `exclude` never). 400 when no account can.
@@ -5174,8 +5219,12 @@ export class SessionManager {
 		if (!deps || !isAcpProvider(provider) || provider === "acp") throw badRequest(`unknown model ${provider}/${model}`);
 		const cut = model.indexOf("/");
 		const value = cut < 0 ? undefined : model.slice(cut + 1) || undefined;
-		const spent = (id: string) => !!deps.failover?.spentUntil(id);
-		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent });
+		const settings = deps.failover?.get()[provider.slice(4) as AcpAgentKind];
+		const distribute = !!settings?.distribute;
+		const after = settings?.roundRobin ? this.lastCli.get(provider) : undefined;
+		const spent = (id: string) => !!deps.failover?.spentUntil(id) || (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
+		const pending = (id: string) => [...this.startingCli.values()].filter(profile => profile === id).length;
+		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent, distribute, after, pending });
 		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
 		return value ? `${pick.id}/${value}` : pick.id;
 	}
@@ -5184,6 +5233,7 @@ export class SessionManager {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
+		if (provider && isAcpProvider(provider) && !model && this.distributes(provider)) model = "*";
 		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
 		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
 		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {

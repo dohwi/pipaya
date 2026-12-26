@@ -12,10 +12,11 @@
 	import PickerModal from "../ui/PickerModal.svelte";
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { chatModelOptions } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
 	import Segmented from "../ui/Segmented.svelte";
-	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
+	import { accountModelsFor, autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
 	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
@@ -109,8 +110,11 @@
 	 */
 	const auto = $derived(sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
 	const accountChoices = $derived(auto ? accountModelsFor(models, auto) : []);
-	/** The row that stands for the chosen model: its "any account" row when it has one. */
-	const rowOf = (s: { provider: string; model: string } | null) => (s ? (isAutoModelId(s.model) ? s.model : autoModelFor(models, s)?.id) : undefined) ?? s?.model;
+	/** A legacy or disabled auto entry can be represented by a concrete row instead. */
+	const rowOf = (s: { provider: string; model: string } | null) => {
+		if (!s || !isAcpProvider(s.provider)) return s?.model;
+		return options.find(o => o.model.provider === s.provider && cliValue(o.model.id) === cliValue(s.model))?.model.id ?? s.model;
+	};
 	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
 	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).

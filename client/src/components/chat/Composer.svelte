@@ -9,7 +9,7 @@
 	import { ApiError, errorText } from "../../lib/api";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
-	import { tick, untrack } from "svelte";
+	import { flushSync, tick, untrack } from "svelte";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import { matchMentions, peerMentions } from "../../lib/peers";
 	import { abortable } from "../../lib/abortable";
@@ -1275,10 +1275,14 @@
 
 	function enterAction(e: KeyboardEvent | null, combo: string) {
 		if (locked) return;
-		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
-		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
 		if (!e) {
-			editor?.dropLastNewline();
+			// A deferred Enter may insert a newline or fire before compositionend. Reconcile the DOM now,
+			// or clearSent() will mistake the cleaned text for a new draft typed after prepare() took its snapshot.
+			flushSync(() => {
+				if (editor?.isFocused()) editor.settleComposition();
+				else editor?.commitComposition();
+				editor?.dropLastNewline();
+			});
 			// The menu was open under the composition ("@한글"): this Enter picks its row, as it does for Latin text.
 			if (slashOpen) {
 				const index = Math.min(slashIndex, menuItems.length - 1);

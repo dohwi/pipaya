@@ -20,6 +20,8 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 
 Use `server_settings` sections `cliCompaction` and `failover` (`server-settings.md`), for every account of a CLI. Accounts, sign-in, proxies and order: `[CLI accounts](pipaya://settings/acp)`.
 
+`failover` → `{agy: {distribute: true}}` (also `claude`, `codex`) enables parallel distribution independently of refusal switching. Default off. New automatic chats and `*/<model>` workers use eligible accounts in priority order, skipping full accounts when possible. Excluded accounts do not participate. Add `roundRobin: true` to alternate eligible accounts per new automatic task rather than filling the first. Only pool accounts trusted with the same work.
+
 ## HTTP reference (authorized integrations only)
 
 | Method | Path | Body / notes |

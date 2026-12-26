@@ -215,3 +215,262 @@ describe("connection keys over the API", () => {
 		expect((await as("GET", "/configuration")).statusCode).toBe(200);
 	});
 });
+
+/* ---------- per-key request limits: keys[].maxConcurrent ---------- */
+
+/*
+ * Its own app, its own fake upstream and its own data directory, so this block depends on nothing above: it can run (or
+ * fail) on its own, and afterwards the app is closed, the fake stopped and the temp dir removed. No real account, no
+ * real endpoint: every request goes to the local fixture below.
+ */
+const CAP_MODEL = { id: "cap-model", contextWindow: 8192, maxTokens: 1024, reasoning: false, vision: false };
+/** Fake secrets: only their last four characters may ever come back (as the hint). */
+const CAP_PRIMARY = "sk-cap1-aaaaaaaaaaaa";
+const CAP_EXTRA = "sk-cap2-bbbbbbbbbbbb";
+/** How long the fixture holds a request, so overlapping calls really overlap. */
+const CAP_HOLD_MS = 80;
+
+const capSse = (model: string) => {
+	const chunk = { id: "cap", object: "chat.completion.chunk", created: 1, model, choices: [{ index: 0, delta: { role: "assistant", content: "ok" }, finish_reason: null }] };
+	const end = { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+	return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+};
+
+describe("per-key request limits (keys[].maxConcurrent)", () => {
+	let own: App;
+	let root: string;
+	let fake: ReturnType<typeof Bun.serve>;
+	let fakeBase: string;
+	let activeTotal = 0;
+	let peakTotal = 0;
+	const activeByKey = new Map<string, number>();
+	const servedByKey = new Map<string, number>();
+	const peakByKey = new Map<string, number>();
+
+	const call = async (method: any, url: string, payload?: unknown) => {
+		const r = await own.server.inject({ method, url, headers: { authorization: "Bearer test-token" }, ...(payload === undefined ? {} : { payload: payload as any }) });
+		return { status: r.statusCode, body: r.headers["content-type"]?.includes("application/json") ? r.json() : r.body };
+	};
+	const capsConn = (over: Record<string, unknown> = {}) => ({ name: "Caps", baseUrl: fakeBase, api: "openai-completions", authRequired: true, models: [CAP_MODEL], ...over });
+	const save = (id: string, keys?: unknown) => call("PUT", `/configuration/providers/${id}`, capsConn(keys === undefined ? {} : { keys }));
+	const listed = async (id: string) => (await call("GET", "/configuration")).body.providers.find((p: any) => p.id === id);
+	const complete = (provider: string, input: string) => call("POST", "/llm/complete", { provider, model: CAP_MODEL.id, input });
+	const resetTally = () => { activeTotal = 0; peakTotal = 0; activeByKey.clear(); peakByKey.clear(); servedByKey.clear(); };
+
+	beforeAll(async () => {
+		root = mkdtempSync(join(tmpdir(), "pipaya-key-caps-"));
+		fake = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
+			const path = new URL(req.url).pathname;
+			if (!path.endsWith("/chat/completions")) return new Response("not found", { status: 404 });
+			await req.json().catch(() => null);
+			const key = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "none";
+			const now = (activeByKey.get(key) ?? 0) + 1;
+			activeByKey.set(key, now);
+			peakByKey.set(key, Math.max(peakByKey.get(key) ?? 0, now));
+			servedByKey.set(key, (servedByKey.get(key) ?? 0) + 1);
+			activeTotal++;
+			peakTotal = Math.max(peakTotal, activeTotal);
+			try {
+				await Bun.sleep(CAP_HOLD_MS);
+			} finally {
+				activeTotal--;
+				activeByKey.set(key, (activeByKey.get(key) ?? 1) - 1);
+			}
+			return capSse(CAP_MODEL.id);
+		} });
+		fakeBase = `http://127.0.0.1:${fake.port}/v1`;
+		const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: root, dbPath: join(root, "db.sqlite"), token: "test-token", workspaceRoot: join(root, "workspace"), logLevel: "silent" } as Config;
+		own = await buildApp(cfg, { strictResponses: true, home: join(root, "home"), builtinSkills: false, extensionDirs: [] });
+	});
+	afterAll(async () => {
+		await own.close();
+		fake.stop(true);
+		rmSync(root, { recursive: true, force: true });
+	});
+
+	test("replacing a rejected extra key clears only its cooldown and legacy edits retain rotation", async () => {
+		const id = "caps-replaced", path = `/configuration/providers/${id}`;
+		const { body } = await call("PUT", path, capsConn({ keyRoundRobin: true, keys: [{ key: CAP_EXTRA }, { key: CAP_PRIMARY }] }));
+		const [a, b] = body.keys.map((k: { id: string }) => k.id);
+		const { cooldowns } = (own.sessions as any).toolSettings.keys;
+		for (const slot of [a, b]) cooldowns.mark(id, slot, 60_000);
+		const edited = await save(id, [{ id: b }, { id: a, key: "replacement-fixture" }]);
+		expect(edited.body.keys[0].coolingUntil).toBeGreaterThan(Date.now());
+		expect(edited.body.keys[1].coolingUntil).toBeUndefined();
+		expect(edited.body.keyRoundRobin).toBe(true);
+		expect((await call("PUT", path, capsConn({ keyRoundRobin: false }))).body.keyRoundRobin).toBeFalsy();
+	});
+
+	test("a direct primary write wakes requests blocked behind a full extra key", async () => {
+		const id = "caps-wake";
+		const { body } = await save(id, [{ key: CAP_EXTRA, maxConcurrent: 1 }]);
+		const { capacity, cooldowns } = (own.sessions as any).toolSettings.keys;
+		cooldowns.mark(id, "primary", 60_000);
+		const release = capacity.take(id, body.keys[0].id, 1);
+		const queued = complete(id, "waiting for primary");
+		try {
+			for (let i = 0; i < 100 && !capacity.waiters.has(id); i++) await Bun.sleep(5);
+			expect(capacity.waiters.has(id)).toBe(true);
+			expect((await call("PUT", `/providers/${id}/credential`, { key: CAP_PRIMARY })).status).toBe(200);
+			expect(capacity.waiters.has(id)).toBe(false);
+			expect(cooldowns.get(id, "primary")).toBeUndefined();
+			expect((await queued).status).toBe(200);
+		} finally {
+			release();
+			await queued;
+		}
+	});
+
+	test("deleting the only key wakes the waiter without sending the old credential", async () => {
+		const id = "caps-delete";
+		expect((await save(id, [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }])).status).toBe(200);
+		const { capacity, cooldowns } = (own.sessions as any).toolSettings.keys;
+		const release = capacity.take(id, "primary", 1);
+		resetTally();
+		const queued = complete(id, "withdrawn");
+		try {
+			for (let i = 0; i < 100 && !capacity.waiters.has(id); i++) await Bun.sleep(5);
+			expect(capacity.waiters.has(id)).toBe(true);
+			cooldowns.mark(id, "primary", 60_000);
+			expect((await call("DELETE", `/providers/${id}/credential`)).status).toBe(200);
+			expect(capacity.waiters.has(id)).toBe(false);
+			expect(cooldowns.get(id, "primary")).toBeUndefined();
+			expect((await queued).status).not.toBe(200);
+			expect(servedByKey.size).toBe(0);
+		} finally {
+			release();
+			await queued;
+		}
+	});
+
+	test("a failed primary write rolls back metadata, order and caps together and permits retry", async () => {
+		const id = "caps-rollback";
+		const { body: original } = await save(id, [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }, { key: CAP_EXTRA, maxConcurrent: 2 }]);
+		const db = new Database(join(root, "db.sqlite"));
+		const change = () => call("PUT", `/configuration/providers/${id}`, capsConn({ name: "Updated", keyRoundRobin: true,
+			keys: [{ id: original.keys[1].id, maxConcurrent: 4 }, { id: "primary", key: CAP_EXTRA, maxConcurrent: 3 }] }));
+		try {
+			db.run(`CREATE TRIGGER reject_cap_write BEFORE INSERT ON credentials WHEN NEW.provider_id = 'caps-rollback'
+				BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END`);
+			expect((await change()).status).toBe(500);
+			expect(await listed(id)).toEqual(original);
+		} finally {
+			db.run("DROP TRIGGER IF EXISTS reject_cap_write");
+			db.close();
+		}
+		expect((await change()).status).toBe(200);
+		expect((await listed(id)).keys.map((k: { maxConcurrent: number }) => k.maxConcurrent)).toEqual([4, 3]);
+	});
+
+	test("a key's cap is saved at its bounds (1 and 64) and out-of-range values are refused", async () => {
+		const bounds = await save("caps-v", [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }, { key: CAP_EXTRA, maxConcurrent: 64 }]);
+		expect(bounds.status).toBe(200);
+		expect(bounds.body.keys.map((k: any) => k.maxConcurrent)).toEqual([1, 64]);
+		const extra = bounds.body.keys[1].id;
+		for (const bad of [0, 65, -1, 1.5, "2", true]) {
+			expect((await save("caps-v", [{ key: "sk-new-cccccccccccc", maxConcurrent: bad }])).status).toBe(400);
+			expect((await save("caps-v", [{ id: extra, maxConcurrent: bad }])).status).toBe(400);
+			expect((await save("caps-v", [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: bad }])).status).toBe(400);
+		}
+		// a refused save writes nothing
+		expect((await listed("caps-v")).keys.map((k: any) => [k.id, k.maxConcurrent])).toEqual([["primary", 1], [extra, 64]]);
+	});
+
+	test("created with a 1-key and a 2-key: listed in order, reordered by id, secrets never echoed", async () => {
+		const created = await call("PUT", "/configuration/providers/caps-c", capsConn({ keys: [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }, { key: CAP_EXTRA, maxConcurrent: 2 }] }));
+		expect(created.status).toBe(200);
+		const [primary, extra] = created.body.keys;
+		expect(primary).toMatchObject({ id: "primary", primary: true, hint: "…aaaa", maxConcurrent: 1 });
+		expect(extra.hint).toBe("…bbbb");
+		expect(extra.maxConcurrent).toBe(2);
+		expect(JSON.stringify(created.body)).not.toContain("sk-cap1-");
+		expect(JSON.stringify(created.body)).not.toContain("sk-cap2-");
+		expect(JSON.stringify(created.body)).not.toContain("aaaaaaaaaaaa");
+		expect(JSON.stringify(created.body)).not.toContain("bbbbbbbbbbbb");
+
+		const got = await listed("caps-c");
+		expect(got.keys.map((k: any) => [k.id, k.maxConcurrent])).toEqual([["primary", 1], [extra.id, 2]]);
+		expect(JSON.stringify(got)).not.toContain("sk-cap");
+
+		// reorder by id: each cap stays with its key, and a header left out keeps the saved cap
+		const moved = await save("caps-c", [{ id: extra.id, maxConcurrent: 3 }, { id: "primary" }]);
+		expect(moved.status).toBe(200);
+		expect(moved.body.keys.map((k: any) => [k.id, k.maxConcurrent])).toEqual([[extra.id, 3], ["primary", 1]]);
+		expect((await listed("caps-c")).keys.map((k: any) => [k.id, k.maxConcurrent])).toEqual([[extra.id, 3], ["primary", 1]]);
+		expect(JSON.stringify(moved.body)).not.toContain("sk-cap");
+	});
+
+	test("a new connection cannot overwrite an existing key list, even with concurrent creates", async () => {
+		const path = "/configuration/providers/caps-create";
+		const create = () => call("PUT", path, capsConn({ createOnly: true, keys: [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 3 }, { key: CAP_EXTRA, maxConcurrent: 5 }] }));
+		expect((await Promise.all([create(), create()])).map(r => r.status).sort()).toEqual([200, 409]);
+		const original = await listed("caps-create");
+		expect(original).not.toHaveProperty("createOnly");
+		expect((await call("PUT", path, capsConn({ createOnly: true, keys: [] }))).status).toBe(409);
+		expect((await listed("caps-create")).keys).toEqual(original.keys);
+	});
+
+	test("a retyped primary on another origin takes the displayed cap, never the previous secret", async () => {
+		const saved = await save("caps-move", [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 3 }, { key: CAP_EXTRA }]);
+		expect(saved.status).toBe(200);
+		const moved = await call("PUT", "/configuration/providers/caps-move", capsConn({ baseUrl: fakeBase.replace("127.0.0.1", "localhost"), keys: [{ id: "primary", key: CAP_EXTRA, maxConcurrent: 3 }, { id: saved.body.keys[1].id }] }));
+		expect(moved.status).toBe(200);
+		expect((await listed("caps-move")).keys).toEqual([{ id: "primary", primary: true, hint: "…bbbb", maxConcurrent: 3 }]);
+	});
+
+	test("null clears a cap and an unlimited key is listed without the field", async () => {
+		const created = await save("caps-n", [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }, { key: CAP_EXTRA, maxConcurrent: 2 }]);
+		expect(created.status).toBe(200);
+		const extra = created.body.keys[1].id;
+
+		const cleared = await save("caps-n", [{ id: extra, maxConcurrent: null }, { id: "primary" }]);
+		expect(cleared.status).toBe(200);
+		expect(cleared.body.keys[0]).toMatchObject({ id: extra });
+		expect(cleared.body.keys[0]).not.toHaveProperty("maxConcurrent");
+		expect(cleared.body.keys[1]).toMatchObject({ id: "primary", maxConcurrent: 1 });
+
+		const got = await listed("caps-n");
+		expect(got.keys[0]).not.toHaveProperty("maxConcurrent");
+		expect(got.keys[1].maxConcurrent).toBe(1);
+
+		// nothing said again: the cleared key stays unlimited, the capped one keeps its cap
+		const kept = await save("caps-n", [{ id: extra }, { id: "primary" }]);
+		expect(kept.body.keys[0]).not.toHaveProperty("maxConcurrent");
+		expect(kept.body.keys[1].maxConcurrent).toBe(1);
+		// `keys` left out of the save changes nothing about them
+		const untouched = await save("caps-n");
+		expect(untouched.body.keys[0]).not.toHaveProperty("maxConcurrent");
+		expect(untouched.body.keys[1].maxConcurrent).toBe(1);
+	});
+
+	test("three requests at once: one runs on the 1-key, the other two on the 2-key", async () => {
+		const created = await save("caps-par", [{ id: "primary", key: CAP_PRIMARY, maxConcurrent: 1 }, { key: CAP_EXTRA, maxConcurrent: 2 }]);
+		expect(created.status).toBe(200);
+		resetTally();
+		const rs = await Promise.all([0, 1, 2].map((i) => complete("caps-par", `parallel ${i}`)));
+		expect(rs.map((r) => r.status)).toEqual([200, 200, 200]);
+		expect(rs.map((r) => r.body.text)).toEqual(["ok", "ok", "ok"]);
+		// never more than its cap on a key, and the cap on the first key spread the work to the second
+		expect(peakByKey.get(CAP_PRIMARY) ?? 0).toBe(1);
+		expect(peakByKey.get(CAP_EXTRA)).toBe(2);
+		expect(servedByKey.get(CAP_PRIMARY) ?? 0).toBeGreaterThanOrEqual(1);
+		expect(servedByKey.get(CAP_EXTRA) ?? 0).toBeGreaterThanOrEqual(1);
+		expect((servedByKey.get(CAP_PRIMARY) ?? 0) + (servedByKey.get(CAP_EXTRA) ?? 0)).toBe(3);
+		// every request carried one of the saved keys, never none
+		expect(servedByKey.has("none")).toBe(false);
+		// they really ran side by side, and never more than 1 + 2 at a time
+		expect(peakTotal).toBe(3);
+
+		// a raised cap lets the same key take more (4 at once, 3 and 3): never over a cap, all four answered
+		const raised = await save("caps-par", [{ id: "primary", maxConcurrent: 3 }, { id: created.body.keys[1].id, maxConcurrent: 3 }]);
+		expect(raised.status).toBe(200);
+		resetTally();
+		const more = await Promise.all([0, 1, 2, 3].map((i) => complete("caps-par", `raised ${i}`)));
+		expect(more.map((r) => r.status)).toEqual([200, 200, 200, 200]);
+		expect(peakByKey.get(CAP_PRIMARY) ?? 0).toBeLessThanOrEqual(3);
+		expect(peakByKey.get(CAP_EXTRA) ?? 0).toBeLessThanOrEqual(3);
+		expect((servedByKey.get(CAP_PRIMARY) ?? 0) + (servedByKey.get(CAP_EXTRA) ?? 0)).toBe(4);
+		expect(peakTotal).toBeGreaterThanOrEqual(2);
+		expect(peakTotal).toBeLessThanOrEqual(6);
+	}, { timeout: 15_000 });
+});

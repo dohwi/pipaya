@@ -8,6 +8,7 @@
 	import Modal from "../ui/Modal.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Switch from "../ui/Switch.svelte";
 
 	/**
@@ -50,6 +51,16 @@
 				<SettingRow label={t("로그아웃 시에도 전환")} dim={!failover.enabled} hint={t("현재 계정이 로그아웃된 상태일 때도 다음 계정으로 전환합니다.")}>
 					<Switch checked={failover.onSignedOut} label={t("로그아웃 시에도 전환")} disabled={busy || !failover.enabled} onchange={(v) => void onsavefailover({ onSignedOut: v })} />
 				</SettingRow>
+				<SettingRow label={t("병렬 실행 분산")} hint={t("자동 선택한 새 대화와 서브에이전트를 여러 계정에 분산합니다. 자동 전환에서 제외한 계정은 사용하지 않습니다.")}>
+					<Switch checked={!!failover.distribute} label={t("병렬 실행 분산")} disabled={busy} onchange={(v) => void onsavefailover({ distribute: v })} />
+				</SettingRow>
+				{#if failover.distribute}
+					<div class="section-label">{t("계정 선택 방식")}</div>
+					<Segmented label={t("계정 선택 방식")} disabled={busy} value={failover.roundRobin ? "rotate" : "priority"}
+						options={[{ id: "priority", label: t("우선순위대로") }, { id: "rotate", label: t("번갈아 사용") }] as const}
+						onchange={(v) => void onsavefailover({ roundRobin: v === "rotate" })} />
+					<p class="hint">{failover.roundRobin ? t("새 작업마다 다음 계정을 사용합니다. 한도에 도달한 계정은 건너뜁니다.") : t("앞 계정이 한도에 도달하면 다음 계정을 사용합니다.")}</p>
+				{/if}
 				{#if failover.enabled && switchableCount < 2}
 					<p class="hint">{t("자동 전환을 사용하려면 사용할 수 있는 계정이 2개 이상 필요합니다. 계정을 추가해 로그인하면 자동 전환을 사용할 수 있습니다.")}</p>
 				{/if}
