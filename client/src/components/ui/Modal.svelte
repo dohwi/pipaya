@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { schedule, unschedule } from "../../lib/frame";
-	import type { Snippet } from "svelte";
+	import { untrack, type Snippet } from "svelte";
+	import { setListHost, type ListHeading } from "../../lib/list-heading";
 	import { fadeIn, fadeOut, modalIn, modalOut, modalQuickIn } from "../../lib/motion";
 	import { RECENTRE, modalLayer, portal as lift } from "../../lib/dialog";
 	import { uiEnv } from "../../lib/ui-env.svelte";
@@ -46,6 +47,8 @@
 		divider = false,
 		compact = false,
 		onback,
+		onlistheading,
+		listInHeader,
 		headerActions,
 		headerLead,
 		titleExtra,
@@ -96,6 +99,9 @@
 		compact?: boolean;
 		/** a back arrow before the title (a step inside the dialog) */
 		onback?: () => void;
+		/** A custom header (Settings) can host the list's detail instead of the built-in one. */
+		onlistheading?: (page: ListHeading | null) => void;
+		listInHeader?: boolean;
 		/** icon buttons placed before the header's close button */
 		headerActions?: Snippet;
 		/** a mark before the title (see ModalHeader `lead`) */
@@ -106,6 +112,21 @@
 		quick?: boolean;
 		children: Snippet;
 	} = $props();
+	let listHeading = $state.raw<ListHeading | null>(null);
+	setListHost({
+		get inHeader() { return listInHeader ?? !!title; },
+		show(page) {
+			listHeading = page;
+			onlistheading?.(page);
+			return () => {
+				// A keyed replacement can mount before its predecessor leaves.
+				if (untrack(() => listHeading === page)) {
+					listHeading = null;
+					onlistheading?.(null);
+				}
+			};
+		},
+	});
 	const enter = (node: Element) => (quick ? modalQuickIn(node) : modalIn(node));
 
 	const tokens = ["xs", "s", "m", "l", "xl", "2xl", "3xl"];
@@ -235,7 +256,7 @@
 	>
 		{#if title}
 			<!-- a card that stays centred on phones (`sheet={false}`) or a full-screen sheet (`full`) is not pulled down: no handle -->
-			<ModalHeader {title} {sub} {subMono} {divider} {compact} {onback} {onclose} pull={sheet && !full} closeDisabled={!dismissible} actions={headerActions} lead={headerLead} {titleExtra} />
+			<ModalHeader detail={listHeading} {title} {sub} {subMono} {divider} {compact} {onback} {onclose} pull={sheet && !full} closeDisabled={!dismissible} actions={headerActions} lead={headerLead} {titleExtra} />
 		{/if}
 		{@render children()}
 	</div>

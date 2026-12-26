@@ -565,6 +565,36 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(settings.get_by_role("tab", name="항목별 백업")).to_have_attribute("aria-selected", "true")
             page.go_back()
             expect(settings.get_by_role("tab", name="내 설정", exact=True)).to_have_attribute("aria-selected", "true")
+            # A detail replaces the list heading, even after a search. Back takes one step at a time.
+            ext = {"name": "demo", "title": "Demo settings", "settingsId": "demo", "version": "1.0.0",
+                   "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
+            endpoint = api_base + "/server-extensions"
+            page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
+            settings.get_by_role("tab", name="서버 확장").click()
+            opener = settings.get_by_role("article", name=ext["title"]).locator(".expand")
+            back = settings.get_by_role("button", name="뒤로", exact=True)
+            search = settings.locator(".searchbar input")
+            for from_search in (False, True):
+                if from_search:
+                    search.fill("서버 확장")
+                    settings.get_by_role("option", name=re.compile("^서버 확장")).first.click()
+                opener.click()
+                expect(settings.locator(".phead")).to_have_count(0)
+                expect(back).to_be_focused()
+                heading = settings.get_by_role("heading", name=ext["title"], exact=True)
+                assert heading.evaluate("""h => {
+                    const b = h.closest('.detail-heading').querySelector('button').getBoundingClientRect();
+                    const t = h.getBoundingClientRect();
+                    return b.right <= t.left && Math.abs(b.top + b.bottom - t.top - t.bottom) < 1;
+                }"""), "extension Back must sit beside the detail title"
+                back.click()
+                expect(opener).to_be_focused()
+                expect(settings.locator(".phead h3")).to_have_text("서버 확장")
+            settings.get_by_role("button", name="검색 결과로 돌아가기").click()
+            expect(search).to_have_value("서버 확장")
+            expect(search).to_be_focused()
+            search.fill("")
+            page.unroute(endpoint)
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
@@ -621,11 +651,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 expect(tabs.get_by_role("tab", name=re.compile("^전역 2"))).to_be_visible()
                 expect(tabs.get_by_role("tab", selected=True)).to_contain_text("프로젝트 0")
                 dialog.get_by_role("button", name=f"{name} 추가").click()
+                expect(dialog.locator(".mh h2")).to_have_text(f"{name} 추가")
+                expect(dialog.locator(".mh-sub, .dbody [data-detail-start]")).to_have_count(0)
+                expect(dialog.get_by_role("button", name="뒤로", exact=True)).to_be_focused()
                 expect(dialog.get_by_role("button", name="프로젝트", exact=True)).to_have_attribute("aria-pressed", "true")
                 # Back leaves the form for its list and keeps the typed text; Cancel drops it
                 dialog.locator("form input").first.fill("half-typed")
                 page.go_back()
                 expect(dialog.locator("form")).to_have_count(0)
+                expect(dialog.locator(".mh h2")).to_have_text(name)
+                expect(dialog.locator(".mh-sub")).to_be_visible()
                 dialog.get_by_role("button", name=f"{name} 추가").click()
                 expect(dialog.locator("form input").first).to_have_value("half-typed")
                 dialog.get_by_role("button", name="취소", exact=True).click()
@@ -1554,6 +1589,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(other_tab.get_by_role("img", name="업데이트 있음")).to_have_count(0)
             extensions.tap()
             card = settings.get_by_role("article", name="Sample")
+            back = settings.get_by_role("button", name="뒤로", exact=True)
+            card.locator(".expand").tap()
+            expect(settings.locator(".mh h2")).to_have_text("Sample")
+            expect(settings.locator(".layout [data-detail-start]")).to_have_count(0)
+            expect(back).to_be_focused()
+            back.tap()
+            expect(card.locator(".expand")).to_be_focused()
             opt = card.get_by_role("switch", name="Sample 프리뷰 버전 사용")
             expect(opt).not_to_be_checked()
             expect(card.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_visible()
@@ -1619,7 +1661,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             offset = scroller.evaluate("el => el.scrollTop")
             assert offset > 0
             card.locator(".item-icon").tap()
-            back = settings.locator(".fhead .back")
+            expect(settings.locator(".mh h2")).to_have_text("MCP 서버 수정")
+            expect(settings.locator(".layout [data-detail-start]")).to_have_count(0)
             expect(back).to_be_focused()
             expect(settings.locator(".detail-card")).to_contain_text("HTTP")
             assert scroller.evaluate("el => el.scrollTop") == 0
@@ -1645,7 +1688,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             opener.tap()
             expect(name).to_have_value("browser")
             back.tap()
-            settings.get_by_role("button", name="뒤로", exact=True).tap()
+            add = settings.get_by_role("button", name="MCP 서버 추가", exact=True)
+            add.tap()
+            expect(settings.locator(".mh h2")).to_have_text("MCP 서버 추가")
+            expect(back).to_be_focused()
+            back.tap()
+            expect(add).to_be_focused()
+            back.tap()
             pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="내 설정").tap()
             settings.get_by_role("tab", name="입력", exact=True).tap()

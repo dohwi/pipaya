@@ -380,7 +380,10 @@ export function listDetail(node: HTMLElement, page: ListPage) {
 				const layer = topLayer();
 				if (navigatingTabs || (layer && !layer.contains(node))) return;
 				if (next !== null) {
-					node.querySelector<HTMLElement>("[data-detail-start]")?.focus({ preventScroll: true });
+					// A detail filling the window uses the modal's own header, outside the scrolling list.
+					const start = node.querySelector<HTMLElement>("[data-detail-start]")
+						?? node.closest(".modal")?.querySelector<HTMLElement>(":scope > header [data-detail-start]");
+					start?.focus({ preventScroll: true });
 					return;
 				}
 				const buttons = [...node.querySelectorAll<HTMLButtonElement>("button[data-list-key]:enabled")];

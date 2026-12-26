@@ -14,7 +14,7 @@ Extensions build screens by sending a JSON view tree; the host renders it with S
 | Navbar item | header right slot | `min(40%,160px)` (≤600 px: `min(36%,132px)`) | no | `NavbarItems` |
 | Status chip | under the composer | text | no | `StatusLine` |
 | Composer action | under the composer | small button | click | `Composer` |
-| Management | Settings > Extensions | list + detail page | yes | `Extensions.svelte`, `extensions/*` |
+| Management | Settings > Extensions | list → detail, with one Back arrow beside the extension name (in the sheet header on phones) | yes | `Extensions.svelte`, `ExtensionPage.svelte` |
 | Server extension page | Settings > Extensions > a server extension, above "Extension settings" | a "Current status" section | yes (buttons, forms; sent to the server extension) | `ServerDetail` via `ExtensionSurface`; the tree comes from `pi.ui.setPanel` (see `pipaya-server-extensions`), texts may be `{ko,en}` |
 | Approval | app-wide | `<dialog>` | yes | `ExtensionApproval` |
 

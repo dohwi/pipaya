@@ -181,7 +181,7 @@
 </script>
 
 <section class:set-group={!bare} class:bare use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : null} data-focus="roles">
-	{#if !bare}<div class="section-label">{t("서브에이전트 역할")}</div>{/if}
+	{#if !bare && !form}<div class="section-label">{t("서브에이전트 역할")}</div>{/if}
 	{#if !form}
 		<ExtrasIntro
 			what={t("에이전트가 delegate 도구로 일을 맡길 수 있는 서브에이전트입니다. 각자 모델, 도구, 지침을 따로 가집니다.")}
@@ -193,12 +193,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
-			<div class="fhead">
-				<ListBack label={t("서브에이전트 역할")} onclick={backToList} disabled={busy} />
-				{#if editingRole}
-					<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
-				{/if}
-			</div>
+			<ListBack title={form.original ? t("서브에이전트 역할 수정") : t("서브에이전트 역할 추가")} onclick={backToList} disabled={busy} />
 			{#if form.original}
 				<div class="ftitle">
 					{#if editingRole}
@@ -206,8 +201,13 @@
 						{#snippet logo()}<RoleModelLogo model={editingRole.model ?? ""} size={28} />{/snippet}
 						<ItemIconButton {serverId} kind="role" id={`${editingRole.scope}/${editingRole.name}`} {cwd} {refresh} off={!editingRole.enabled || editingRole.overridden} placeholder={brandOf(ref.provider, ref.id) ? logo : undefined} />
 					{/if}
-					<span class="name mono">{form.original}</span>
-					<InlineFacts items={[scopeText(form.scope)]} />
+					<div class="identity">
+						<span class="name mono">{form.original}</span>
+						<InlineFacts items={[scopeText(form.scope)]} />
+					</div>
+					{#if editingRole}
+						<Switch checked={editingRole.enabled} disabled={busy} onchange={(on) => toggle(editingRole, on)} label={editingRole.name} />
+					{/if}
 				</div>
 			{:else}
 				<FormField label={t("이름")} hint={catalogIdHint("subagent")}>
@@ -342,8 +342,8 @@
 	}
 	.role-model { overflow: hidden; text-overflow: ellipsis; }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
-	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 	.ftitle { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+	.identity { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 	.ftitle .name { font-size: var(--fs-sm); line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
 	.chips { display: flex; flex-wrap: wrap; gap: 8px; }
 	.flbl { line-height: 16px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
