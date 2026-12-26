@@ -1746,7 +1746,7 @@
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
-		<div class="bar" data-part="composer.bar">
+		<div class="bar" class:locked data-part="composer.bar">
 			{#if canTakePhoto || showAudio}
 				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
@@ -1906,6 +1906,17 @@
 		width: 100%;
 		height: 100%;
 		color: var(--text-dim);
+		border-radius: calc(var(--composer-radius) - 1px);
+	}
+	.unlock :global(.btn.ghost:focus-visible) {
+		outline-offset: -4px;
+	}
+	.unlock :global(.ripple) {
+		display: none;
+	}
+	.unlock :global(.btn.ghost:active:not(:disabled)) {
+		background: transparent;
+		color: var(--text);
 	}
 	@media (hover: hover) {
 		.unlock :global(.btn.ghost:hover:not(:disabled)) {
@@ -1940,6 +1951,23 @@
 		align-items: center;
 		gap: 4px;
 		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
+	}
+	/* Keep stop/cancel prominent. The model picker still works while editing is locked. */
+	.bar.locked :global(.iconbtn:disabled),
+	.bar.locked :global(.send:disabled:not(.stop)) {
+		color: var(--disabled-fg);
+	}
+	.bar.locked :global(.send:disabled:not(.stop)) {
+		background: var(--disabled-bg);
+	}
+	.bar.locked :global(.trigger.inline:not(:focus-visible, [aria-expanded="true"])) {
+		--text-dim: var(--text-faint);
+		filter: grayscale(1);
+	}
+	@media (hover: hover) {
+		.bar.locked :global(.trigger.inline:hover) {
+			filter: none;
+		}
 	}
 	.capture-status {
 		min-width: 0;
