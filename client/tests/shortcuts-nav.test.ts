@@ -147,7 +147,7 @@ describe("shortcut catalogue", () => {
 	test("a new chat and starting over are two actions", () => {
 		const by = Object.fromEntries(ACTIONS.map((a) => [a.id, a]));
 		expect(by.newChat.default).toBe("Mod+N");
-		expect(by.clearChat.default).toBe("Mod+Shift+N");
+		expect(by.clearChat.default).toBe("");
 		expect(by.clearChat.fixed).toBeUndefined(); // rebindable like the rest
 		expect(by.newChat.group).toBe("general");
 		expect(by.clearChat.group).toBe("general");
@@ -189,11 +189,11 @@ describe("shortcut catalogue", () => {
 		for (const combo of bound) if (combo.startsWith("Mod+B+")) expect(combo.split("+").length).toBe(3);
 	});
 
-	test("split keys pair up: \\ beside, - below, for conversations and terminals alike", () => {
-		expect(DEFAULT_BINDINGS.splitRight).toBe("Mod+B+Backslash");
-		expect(DEFAULT_BINDINGS.splitDown).toBe("Mod+B+Minus");
-		expect(DEFAULT_BINDINGS.splitTerminalRight).toBe("Mod+Alt+Backslash");
-		expect(DEFAULT_BINDINGS.splitTerminal).toBe("Mod+Alt+Minus");
+	test("split chords share the layout prefix", () => {
+		expect(DEFAULT_BINDINGS.splitRight).toBe("Mod+B+V");
+		expect(DEFAULT_BINDINGS.splitDown).toBe("Mod+B+H");
+		expect(DEFAULT_BINDINGS.splitTerminalRight).toBe("Mod+B+T");
+		expect(DEFAULT_BINDINGS.splitTerminal).toBe("");
 		expect(DEFAULT_BINDINGS.arrangePanes).toBe("Mod+B+Space");
 		// layout selection is merged into arrangePanes rather than a separate shortcut
 		expect(ACTIONS.some((a) => (a.id as string) === "chooseLayout")).toBe(false);

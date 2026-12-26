@@ -180,7 +180,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
         ctx = browser.new_context(viewport={"width": 1280, "height": 800})
         ctx.set_default_timeout(TIMEOUT)
         ctx.add_init_script("if(!sessionStorage.__seeded){localStorage.setItem('pipaya.lang','ko');sessionStorage.__seeded=1}")
-        ctx.add_init_script("if (!localStorage.getItem('pipaya.keys')) localStorage.setItem('pipaya.keys',JSON.stringify({skills:'Mod+B+S',workdir:'Alt+W'}))")
+        ctx.add_init_script("if (!localStorage.getItem('pipaya.keys')) localStorage.setItem('pipaya.keys',JSON.stringify({skills:'Mod+B+S',workdir:'Alt+W',openGraph:'Mod+G'}))")
         page = ctx.new_page()
         page.on("request", lambda r: requests.append(r.url))
         page.on("websocket", lambda w: requests.append(w.url))
@@ -363,6 +363,37 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+        def b_fork_once():
+            original = page.locator('[data-part="pane"][data-pane]').first.get_attribute('data-pane')
+            pattern = f"**/sessions/{original}/fork"
+            held = []
+            def hold(route):
+                if route.request.method == "POST":
+                    held.append(route)
+                else:
+                    route.continue_()
+            page.route(pattern, hold)
+            try:
+                button = page.get_by_role("button", name="여기서 분기", exact=True)
+                with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/fork")):
+                    button.evaluate("e => { e.click(); e.click(); e.click(); }")
+                busy = page.get_by_role("button", name="분기 중…", exact=True)
+                expect(busy).to_be_disabled()
+                expect(page.get_by_role("status").get_by_text("분기 중…", exact=True)).to_be_visible()
+                assert len(held) == 1, f"{len(held)} fork requests"
+                with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/fork")) as reply:
+                    held[0].continue_()
+                branch = reply.value.json()["id"]
+                dest = page.locator(f'[data-pane="{branch}"]')
+                expect(dest.get_by_text("Echo: hello smoke", exact=True)).to_be_visible()
+                expect(page.get_by_role("status").get_by_text("분기 중…", exact=True)).to_have_count(0)
+                page.get_by_role("button", name="원래 대화로", exact=True).click()
+                expect(page.locator(f'[data-pane="{original}"]')).to_be_visible()
+                expect(button).to_be_enabled()
+                assert [s["id"] for s in api.call("GET", "/sessions")["sessions"] if s.get("parentId") == original] == [branch]
+            finally:
+                page.unroute(pattern, hold)
+
         def b_settings_link():
             composer().fill("[단축키 열기](pipaya://settings/keys)")
             page.get_by_role("button", name="보내기", exact=True).click()
@@ -490,6 +521,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.keyboard.press("Control+f")
             expect(find).to_have_count(0)
             expect(composer()).to_be_focused()
+            page.keyboard.press("Control+Shift+p")
+            commands = page.get_by_role("dialog", name="명령 팔레트")
+            commands.get_by_role("combobox").fill("searchMessages")
+            commands.get_by_role("combobox").press("Enter")
+            across = page.get_by_role("dialog", name=re.compile("^열린 대화 내용 검색"))
+            across.get_by_role("combobox").fill("hello")
+            across.get_by_role("combobox").press("Enter")
+            expect(across.get_by_role("option").first).to_contain_text(re.compile("hello", re.I))
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
             page.keyboard.press("Control+k")
             finder = page.get_by_role("dialog", name="대화 찾기")
             finder.get_by_role("button", name="작업 현황").click()
@@ -2035,6 +2076,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)

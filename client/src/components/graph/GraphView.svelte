@@ -1411,7 +1411,7 @@
 					<span class="lopt-lbl">{t("카드 위치")}</span>
 					<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
 				</div>
-				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션만 표시")}>
+				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
 					<span class="lopt-lbl">{t("진행 중만 표시")}</span>
 					<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
 				</div>

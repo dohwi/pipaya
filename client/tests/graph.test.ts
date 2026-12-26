@@ -273,6 +273,17 @@ describe("buildGraph", () => {
 		expect(q.has(mid("p", "m2"))).toBe(true);
 	});
 
+	test("activeOnly keeps unread completions without marking them live until read", () => {
+		const states: Record<string, Activity> = { result: "done", closed: "done" };
+		const srv = server("a", [session("result"), session("closed", { closed: true })], { states });
+		const g = fitGraph([srv], { activeOnly: true }, 1280, 720);
+		expect(g.cards.get("s:a/result")?.activity).toBe("done");
+		expect(g.cards.has("s:a/closed")).toBe(false);
+		expect(focusCards(g)).toEqual([]);
+		states.result = "idle";
+		expect(buildGraph([srv], { activeOnly: true }).cards.size).toBe(0);
+	});
+
 	test("activeOnly filters out idle sessions/models/servers while preserving open spawn ancestors and running-delegate callers", () => {
 		const srvActive = server(
 			"a",

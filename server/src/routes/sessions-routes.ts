@@ -13,6 +13,7 @@ import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
 import { clientPromptKey, interactivePromptKey, type SessionManager } from "../sessions.ts";
+import { SessionRequests } from "../session-requests.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
@@ -29,6 +30,7 @@ export interface SessionRoutesDeps {
 	busy: (id: string) => boolean;
 	corsPolicy: CorsPolicy;
 	imageBodyLimit: number;
+	deviceOf: WeakMap<object, string>;
 	extensionCallerOf?: WeakMap<object, string>;
 	owner: (raw: object) => boolean;
 }
@@ -37,6 +39,8 @@ export interface SessionRoutesDeps {
 export function registerSessionRoutes(server: FastifyInstance, deps: SessionRoutesDeps): void {
 	const { sessions, store, unread, questions, credentials, configuration, compactionSettings, busy, corsPolicy, imageBodyLimit, extensionCallerOf } = deps;
 	const app = server.withTypeProvider<TypeBoxProvider>();
+	const requests = new SessionRequests(id => sessions.get(id));
+	const scope = (raw: object, source?: string) => [deps.deviceOf.get(raw), extensionCallerOf?.get(raw), source];
 
 	app.get("/workspace", {
 		schema: { response: { 200: S.WorkspaceInfo, ...S.errors(401) } },
@@ -72,10 +76,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async ({ body }) => ({ warm: sessions.prepareAcp(body.provider, body.model, body.cwd) }),
 	});
 	app.post("/sessions", {
-		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 502) } },
+		schema: { body: S.CreateSessionBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
 		handler: async (req, reply) => {
 			const extensionCaller = Boolean(extensionCallerOf?.has(req.raw));
-			return reply.status(201).send(await sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller }));
+			return reply.status(201).send(await requests.run(scope(req.raw), req.body,
+				() => sessions.create(req.body, null, { extensionCaller, warm: !extensionCaller })));
 		},
 	});
 	app.get("/sessions", {
@@ -280,8 +285,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req, reply) => reply.status(201).send(await sessions.clearedSession(req.params.id)),
 	});
 	app.post("/sessions/:id/fork", {
-		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 404) } },
-		handler: async (req, reply) => reply.status(201).send(await sessions.fork(req.params.id, req.body.atSeq, req.body.title)),
+		schema: { params: S.IdParams, body: S.ForkBody, response: { 201: S.Session, ...S.errors(400, 401, 403, 404, 409, 502) } },
+		handler: async (req, reply) => reply.status(201).send(await requests.run(scope(req.raw, req.params.id), req.body,
+			() => sessions.fork(req.params.id, req.body.atSeq, req.body.title))),
 	});
 	/** Continue in another agent family: a new session seeded with a summary (a model switch across families is refused). */
 	app.post("/sessions/:id/handoff", {

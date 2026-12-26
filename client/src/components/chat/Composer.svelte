@@ -15,7 +15,7 @@
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
-	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
+	import { enterPlan, historyKey, lastPromptOf, menuAria, menuYieldsArrow, recallLastPrompt, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
 	import { typedAfter } from "../../lib/composer/draft-base";
 	import { fileDropArea } from "../../lib/composer/file-drop";
@@ -1170,9 +1170,13 @@
 	function onKey(e: KeyboardEvent) {
 		if (locked) return;
 		if (slashOpen && !ime.composing && !e.isComposing) {
+			// An Arrow with Ctrl/⌘/Alt that a shortcut is bound to (e.g. a rebindable Alt+ArrowUp focus move) belongs to the
+			// app, not to the menu: the key is left alone so the shortcut fires even on a draft that starts with "/".
+			const appArrow = menuYieldsArrow(e, app.prefs.bindings);
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
-			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
+			// unless the user is chaining a bound navigation shortcut onto a draft or bound the arrow to an action.
 			if (
+				!appArrow &&
 				e.altKey &&
 				!e.ctrlKey &&
 				!e.metaKey &&
@@ -1191,6 +1195,8 @@
 				}
 			}
 			const act = menuKey(e.key, { index: slashIndex, count: menuItems.length, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
+			// A bound app shortcut wins over moving the menu highlight (nothing is prevented: the app handles it).
+			if (act?.do === "move" && appArrow) return;
 			if (act?.do === "move") {
 				e.preventDefault();
 				slashIndex = act.to;
@@ -1624,6 +1630,34 @@
 			if (item) void onDropWorkspaceFile(item.path, item.dir);
 		} else if (data.files.length) addPicked(data.files);
 	}
+
+	// Hooks for commands and extensions: focus this pane's input, or bring the last prompt back into an empty draft.
+	$effect(() => {
+		const focus = () => {
+			if (!pane.focused) return;
+			editor?.focus();
+		};
+		// Only an empty draft takes the prompt: what is typed now is never replaced. The history is stepped (as one
+		// ArrowUp does), so ArrowUp then walks on from that prompt and ArrowDown returns to the empty draft.
+		const recall = () => {
+			if (!pane.focused || composerReadonly || ime.composing) return;
+			const current = editor?.currentText() ?? untrack(() => text);
+			if (recallLastPrompt(sentPrompts, current) === null) return;
+			const step = stepHistory(history, "ArrowUp", current, current, current, sentPrompts);
+			if (!step.used || step.text === undefined) return;
+			const prompt = step.text;
+			text = prompt;
+			caret = prompt.length;
+			editor?.focus();
+			queueMicrotask(() => { editor?.setSelection(prompt.length, prompt.length); syncCaret(); });
+		};
+		window.addEventListener("pipaya:focus-composer", focus);
+		window.addEventListener("pipaya:edit-last-prompt", recall);
+		return () => {
+			window.removeEventListener("pipaya:focus-composer", focus);
+			window.removeEventListener("pipaya:edit-last-prompt", recall);
+		};
+	});
 </script>
 
 <svelte:window

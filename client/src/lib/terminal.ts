@@ -90,6 +90,7 @@ export function appTakesKey(
 	const close = macCloseWindowKey(e, bindings, mac);
 	if (close) return close === "close";
 	const mod = e.ctrlKey || e.metaKey;
+	if (e.shiftKey && clipboardKey(e, false)) return false;
 	const fn = /^F\d{1,2}$/.test(e.code);
 	const combo = buildCombo({ mod, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
 	// While chaining navigation shortcuts right after switching onto a terminal (before typing or clicking in it),

@@ -632,6 +632,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		busy,
 		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
+		deviceOf,
 		extensionCallerOf,
 		owner,
 	});

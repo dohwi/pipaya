@@ -118,6 +118,20 @@ export class Feedback {
     this.startTimer(this.toastTimers, id, ms, () => this.dismissToast(id));
   }
 
+  /** No flash for fast actions. Each operation dismisses only its own progress message. */
+  pending(text: string, current: () => boolean, sid?: string): () => void {
+    let id: number | undefined;
+    const timer = setTimeout(() => {
+      if (!current()) return;
+      id = seq++;
+      this.toasts.push({ id, text, tone: "info", icon: "clock", ms: 0, sid });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      if (id !== undefined) this.dismissToast(id);
+    };
+  }
+
   /** The toast of the last dialog that could not open. */
   private failedPart = 0;
 

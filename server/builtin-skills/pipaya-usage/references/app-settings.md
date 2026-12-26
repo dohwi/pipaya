@@ -58,6 +58,10 @@ In a split group, `F6` (`cyclePane`) and `Shift+F6` (`cyclePaneBack`) cycle focu
   says `(taken from <id>)`.
 - The device skips fixed shortcuts (`stop` Esc, `steer` Enter, `renameTab` F2) and any combo they use.
 
+The command palette (`Mod+Shift+P`) runs app actions, including unassigned ones. `Mod+Slash` opens Shortcuts. Defaults depend on the platform: the Windows desktop app uses Alt+arrows for tabs and rows, while browsers and macOS keep their native navigation. `Mod+B` starts layout chords (V/H split, T terminal, F files, E panel, 1–9 select tabs without sending a follow-up). `Mod+Shift+F` searches open conversations on the active server after Enter. The search only shows up to 200 recent matches, using one page per conversation.
+
+Settings → Shortcuts filters changed, unassigned and previously used actions, supports key capture and swapping, and saves named presets on this device. JSON import/export and undo cover app bindings, not extensions. Resetting a group keeps other groups’ assignments. With `mod-enter` send mode the device reserves `Mod+Enter` too. Reversed multi-key combinations also conflict because simultaneously held keys match in either order.
+
 ## Over HTTP
 
 For authorized integrations only; see `server-settings.md`.

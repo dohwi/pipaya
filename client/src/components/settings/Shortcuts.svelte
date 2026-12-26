@@ -1,4 +1,10 @@
 <script lang="ts">
+	import Button from "../ui/Button.svelte";
+	import Segmented from "../ui/Segmented.svelte";
+	import { download } from "../../lib/download";
+	import { profile, usage } from "../../lib/shortcut-tools";
+	import { read, write } from "../../lib/persist";
+	import { canonCombo } from "../../lib/keys";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import SettingRow from "../ui/SettingRow.svelte";
@@ -42,11 +48,65 @@
 		const combo = shownCombo(a.id);
 		return [t(a.label), a.label, a.hint ? t(a.hint) : "", combo, formatCombo(combo)].join("\n").toLowerCase();
 	};
+	let view = $state<"all" | "changed" | "empty" | "used">("all");
+	let searching = $state(false);
+	let conflict = $state<HTMLDivElement>();
+	$effect(() => {
+		if (pending) conflict?.scrollIntoView({block:"nearest"});
+	});
+	let undo = $state.raw<Record<string,string> | null>(null);
+	let pending = $state.raw<{description:string; apply: () => void; swap?: () => void} | null>(null);
+	const stats = usage();
+	const scope = (id: ActionId) => {
+		if (id === "queueMessage" || id === "stop") return t("작업 중");
+		if (["steer", "scheduleMessage", "editLastPrompt"].includes(id)) return t("입력창");
+		if (ACTIONS.find(a => a.id === id)?.group === "pane") return t("분할 화면");
+		if (ACTIONS.find(a => a.id === id)?.group === "chat") return t("대화");
+		return t("전역");
+	};
+	function change(fn: () => void) {
+		undo = app.prefs.changedBindings();
+		pending = null;
+		fn();
+	}
+	function resetGroup(group: string) {
+		const next = {...app.prefs.bindings};
+		const outside = new Set(ACTIONS.filter(a => a.group !== group).map(a => canonCombo(next[a.id])));
+		for (const a of ACTIONS) if (a.group === group && !a.fixed) next[a.id] = outside.has(canonCombo(a.default)) ? "" : a.default;
+		change(() => app.prefs.replaceBindings(next));
+	}
+	const snapshot = () => Object.fromEntries(ACTIONS.filter(a => !a.fixed).map(a => [a.id, app.prefs.bindings[a.id]]));
+	const presetKey = "pipaya.shortcutPresets";
+	let presets = $state.raw(read<{name:string; keys:Record<string,string>}[]>(presetKey, []));
+	let presetName = $state("");
+	let picker: HTMLInputElement;
+	function savePreset() {
+		const name = presetName.trim();
+		if (!name || presets.some(p => p.name === name)) return;
+		presets = [...presets, {name, keys:snapshot()}];
+		write(presetKey, presets);
+		presetName = "";
+	}
+	function load(value:unknown) {
+		const keys = profile(value, app.prefs.sendKey === "mod-enter");
+		if (!keys) return void app.toast(t("유효하지 않거나 충돌하는 단축키입니다"), "error");
+		pending = {description:t("앱 단축키를 교체할까요?"), apply: () => change(() => app.prefs.replaceBindings(keys))};
+	}
+	async function importFile() {
+		const file = picker.files?.[0];
+		picker.value = "";
+		if (!file) return;
+		try { load(file.size <= 32768 ? JSON.parse(await file.text()) : null); }
+		catch { load(null); }
+	}
+	function fits(changed: boolean, combo: string, used = false) {
+		return view === "all" || (view === "changed" && changed) || (view === "empty" && !combo) || (view === "used" && used);
+	}
 	const matches = (a: (typeof ACTIONS)[number]) => !q || q.split(/\s+/).every((w) => shown(a).includes(w));
-	const visible = $derived(ACTIONS.filter(matches));
+	const visible = $derived(ACTIONS.filter(a => matches(a) && fits(app.prefs.bindings[a.id] !== a.default, shownCombo(a.id), !!stats[a.id])));
 	/** Shortcuts the running extensions registered. Read-only here; an app shortcut on the same keys wins and is called out. */
 	const extra = $derived(
-		extensions.shortcutList().filter((x) => !q || q.split(/\s+/).every((w) => [x.label, x.ownerName, x.combo ?? "", formatCombo(x.combo ?? "")].join("\n").toLowerCase().includes(w))),
+		extensions.shortcutList().filter(x => fits(!!x.override, x.combo ?? "")).filter((x) => !q || q.split(/\s+/).every((w) => [x.label, x.ownerName, x.combo ?? "", formatCombo(x.combo ?? "")].join("\n").toLowerCase().includes(w))),
 	);
 	const changed = $derived(ACTIONS.some((a) => app.prefs.bindings[a.id] !== a.default) || extensions.shortcutOverrideCount > 0);
 
@@ -58,7 +118,7 @@
 
 	function start(id: ActionId) {
 		void extensions.releaseShortcut("recording").catch(() => {}); // a held extension shortcut ends: the keys now belong to this editor
-		stopExt();
+		stop();
 		recording = id;
 		note = null;
 		rec = emptyRecording();
@@ -66,6 +126,8 @@
 	}
 
 	function stop() {
+		searching = false;
+		recordingExt = null;
 		recording = null;
 		rec = emptyRecording();
 		app.prefs.recordingKey = false;
@@ -88,7 +150,13 @@
 	}
 
 	/** Give an extension shortcut a combo ("" = none). The host refuses what an extension shortcut may not use. */
-	function setExt(x: { owner: string; id: string }, combo: string) {
+	function setExt(x: { owner: string; id: string }, combo: string, confirmed = false) {
+		const other = combo && extensions.shortcutList().find(y => y.owner !== x.owner && y.combo === combo);
+		if (combo === "Mod+Enter" && app.prefs.sendKey === "mod-enter") return void app.toast(t("전송 키와 충돌합니다"), "error");
+		if (other && !confirmed) {
+			pending = {description:t('"{name}"에서 이 단축키를 가져올까요?', {name:other.label}), apply: () => { pending = null; setExt(x, combo, true); }};
+			return;
+		}
 		try {
 			const taken = extensions.setShortcutCombo(x.owner, x.id, combo, app.prefs.bindings);
 			// the combo was taken from another extension shortcut: say which one gave it up
@@ -107,13 +175,21 @@
 
 
 	function bind(id: ActionId, combo: string) {
-		const owner = fixedActionFor(combo);
+		const owner = combo === "Mod+Enter" && app.prefs.sendKey === "mod-enter" ? "steer" : fixedActionFor(combo);
 		if (owner) {
 			note = { id, text: t('"{name}"에 고정된 단축키입니다', { name: label(owner) }), bad: true };
 			return;
 		}
-		const taken = app.prefs.setBinding(id, combo);
-		note = taken ? { id, text: t('"{name}"에서 이 단축키를 가져왔습니다', { name: label(taken) }) } : null;
+		const previous = app.prefs.bindings[id];
+		const other = ACTIONS.find(a => a.id !== id && combo && canonCombo(shownCombo(a.id)) === canonCombo(combo));
+		const ext = combo && extensions.shortcutList().find(x => x.combo === combo);
+		const apply = () => change(() => app.prefs.setBinding(id, combo));
+		if (other || ext) {
+			pending = {
+				description:t('"{name}"에서 이 단축키를 가져올까요?', {name:other ? label(other.id) : ext ? ext.label : ""}), apply,
+				swap: other && previous ? () => change(() => app.prefs.replaceBindings({...app.prefs.bindings, [other.id]:previous, [id]:combo})) : undefined,
+			};
+		} else apply();
 	}
 
 	function confirm() {
@@ -124,12 +200,17 @@
 
 	/** Capture phase + stopPropagation so neither the app's shortcuts nor the dialog's Esc see the key. */
 	function onKey(e: KeyboardEvent) {
-		if (!recording && !recordingExt) return;
+		if (!searching && !recording && !recordingExt) return;
 		e.preventDefault();
 		e.stopPropagation();
 		if (e.repeat) return;
 		const plain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
-		if (e.key === "Escape" && plain) return stop();
+		if (e.key === "Escape" && plain) { if (searching) filter = ""; return stop(); }
+		if (searching) {
+			rec = recordKey(rec, e).next;
+			filter = formatCombo(recordingCombo(rec));
+			return;
+		}
 		if (e.key === "Backspace" && plain) {
 			// removes the last key; with nothing left it clears the shortcut
 			if (recordingIsEmpty(rec)) {
@@ -156,9 +237,10 @@
 
 	/** Releasing keys does nothing: the shortcut only changes when the check button is pressed. */
 	function onKeyUp(e: KeyboardEvent) {
-		if (!recording && !recordingExt) return;
+		if (!searching && !recording && !recordingExt) return;
 		e.preventDefault();
 		e.stopPropagation();
+		if (searching && rec.keys.length && !ACTIONS.some(a => shownCombo(a.id).startsWith(recordingCombo(rec) + "+"))) stop();
 	}
 
 	onDestroy(() => (app.prefs.recordingKey = false));
@@ -185,18 +267,35 @@
 		</SettingRow>
 	</section>
 
-	<SearchField label={t("단축키 검색")} bind:value={filter} />
-	{#if !visible.length}<span class="hint">{t("검색 결과가 없습니다")}</span>{/if}
+	<div class="tools">
+		<SearchField label={t("단축키 검색")} bind:value={filter} />
+		<Button size="sm" onclick={() => { stop(); searching = true; view = "all"; app.prefs.recordingKey = true; }}>{searching ? t("키를 누르세요…") : t("키로 찾기")}</Button>
+		{#if undo}<Button size="sm" onclick={() => { if (undo) app.prefs.replaceBindings(undo); undo = null; }}>{t("실행 취소")}</Button>{/if}
+	</div>
+	<Segmented label={t("단축키")} value={view} options={[{id:"all",label:t("전체")},{id:"changed",label:t("변경됨")},{id:"empty",label:t("미지정")},{id:"used",label:t("사용 기록")}]} onchange={id => view = id} />
+	{#if pending}
+		<div bind:this={conflict} class="set-group tools conflict" role="alert">
+			<span>{pending.description}</span>
+			<div class="tools choices"><Button size="sm" onclick={() => pending = null}>{t("취소")}</Button>
+			{#if pending.swap}<Button size="sm" onclick={pending.swap}>{t("서로 교환")}</Button>{/if}
+			<Button size="sm" variant="primary" onclick={pending.apply}>{t("적용")}</Button></div>
+		</div>
+	{/if}
+	{#if !visible.length && !extra.length}<span class="hint">{t("검색 결과가 없습니다")}</span>{/if}
 
 	{#each GROUPS.filter((g) => visible.some((x) => x.group === g.id)) as g (g.id)}
 	<section class="set-group shortcut">
-		<div class="group">{t(g.title)}</div>
+		<div class="tools"><span class="group">{t(g.title)}</span>
+		{#if ACTIONS.some(a => a.group === g.id && app.prefs.bindings[a.id] !== a.default)}<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} onconfirm={() => resetGroup(g.id)}>{t("그룹 초기화")}</ConfirmButton>{/if}</div>
 		<ul>
 		{#each visible.filter((x) => x.group === g.id) as a (a.id)}
 			{@const combo = shownCombo(a.id)}
 			<li>
 				<div class="what">
-					<span class="name">{t(a.label)}</span>
+					<span class="name">{t(a.label)} · <span class="sub">{scope(a.id)}</span></span>
+					{#if view === "used" && stats[a.id]}<span class="sub">{stats[a.id]?.count} · {new Date(stats[a.id]!.time).toLocaleString()}</span>{/if}
+					{#if /^Mod\+(Shift\+)?(Tab|[0-9]|L|W|T|N|P|Q|R|C|S)$/.test(combo)}<span class="sub">{t("브라우저나 운영체제가 먼저 사용할 수 있습니다")}</span>{/if}
+					{#if a.id === "voiceInput" && combo === "Backquote" && app.prefs.voiceKeyInInputs}<Button size="sm" onclick={() => bind(a.id,"Mod+Backquote")}>{formatCombo("Mod+Backquote")}</Button>{/if}
 					{#if a.hint}<span class="sub">{t(a.hint)}</span>{/if}
 					{#if a.id === "voiceInput" && combo && app.prefs.voiceKeyInInputs}<span class="sub">{t("입력창·터미널에서도 동작합니다")}</span>{:else if combo && !a.fixed && isBareCombo(combo)}<span class="sub">{t("입력창에서 글자를 쓰는 중에는 실행되지 않습니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isTerminalNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있거나 터미널에서 작업할 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{:else if combo && !a.fixed && app.prefs.nativeInputKeys && isNativeTextEditCombo(combo, isMac)}<span class="sub">{t("입력창에 글자가 있을 때는 기본 커서·삭제 단축키가 우선합니다")}</span>{/if}
 					{#if note?.id === a.id}<span class="note" class:bad={note.bad}>{note.text}</span>{/if}
@@ -214,7 +313,7 @@
 							{#if combo}{formatCombo(combo)}{:else}{t("없음")}{/if}
 						</button>
 						<button class="reset tap" disabled={!combo} onclick={() => bind(a.id, "")} title={t("단축키 없애기")} aria-label={t("{name} 단축키 없애기", { name: t(a.label) })}><Icon name="x" /></button>
-						<button class="reset tap" disabled={combo === DEFAULT_BINDINGS[a.id]} onclick={() => app.prefs.resetBindings(a.id)} title={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: t(a.label) })}><Icon name="undo" /></button>
+						<button class="reset tap" disabled={combo === DEFAULT_BINDINGS[a.id]} onclick={() => bind(a.id, a.default)} title={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: t(a.label) })}><Icon name="undo" /></button>
 					{/if}
 				{/if}
 			</li>
@@ -254,12 +353,31 @@
 	</section>
 	{/if}
 
+	<details>
+		<summary>{t("앱 단축키 프리셋")}</summary>
+		<div class="tools">
+			<SearchField label={t("프리셋 이름")} maxlength={48} bind:value={presetName} />
+			<Button size="sm" disabled={!presetName.trim() || presets.some(p => p.name === presetName.trim())} onclick={savePreset}>{t("저장")}</Button>
+			<Button size="sm" onclick={() => download(snapshot(), "pipaya-shortcuts.json", true)}>{t("내보내기")}</Button>
+			<input hidden type="file" accept=".json" bind:this={picker} onchange={importFile} />
+			<Button size="sm" onclick={() => picker.click()}>{t("가져오기")}</Button>
+		</div>
+		{#each presets as p}<div class="tools"><Button size="sm" onclick={() => load(p.keys)}>{p.name}</Button>
+			<ConfirmButton size="sm" confirmLabel={t("정말 삭제")} onconfirm={() => { presets = presets.filter(x => x !== p); write(presetKey,presets); }}>{t("삭제")}</ConfirmButton></div>{/each}
+	</details>
 	<div class="foot">
-		<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} disabled={!changed} onconfirm={() => { app.prefs.resetBindings(); extensions.resetShortcutCombos(); }}>{t("모두 기본값으로")}</ConfirmButton>
+		<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} disabled={!changed} onconfirm={() => { change(() => app.prefs.resetBindings()); extensions.resetShortcutCombos(); }}>{t("모두 기본값으로")}</ConfirmButton>
 	</div>
 </section>
 
 <style>
+	.tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+	.tools .group { flex:1; }
+	.tools :global(.searchfield) { flex:1 1 120px; }
+	.choices { margin-left:auto; }
+	.conflict { position:sticky; top:0; z-index:1; scroll-margin-top:8px; }
+	details .tools { margin-top:8px; }
+	summary { cursor:pointer; }
 	section {
 		display: flex;
 		flex-direction: column;
