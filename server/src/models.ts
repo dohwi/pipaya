@@ -113,6 +113,7 @@ export interface ModelRegistry {
 	models: MutableModels;
 	serviceTiers?: (id: string) => Promise<ServiceTier[]>;
 	/** Excluded from new model selections, but still registered for an existing session. */
+	isUnavailable?: (provider: string, id: string) => boolean;
 	isModelHidden?: (provider: string, id: string) => boolean;
 	/** Whether this model makes pictures (image generation) instead of writing text. */
 	isImageModel?: (provider: string, id: string) => boolean;

@@ -409,6 +409,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 		models: {
 			list: async (o) => (await describeModels(registry, o?.provider, (p, id) => configuration.isUnavailable(p, id)))
+				.filter(m => m.available)
 				.map(({ provider, id, name, reasoning, thinkingLevels, contextWindow, maxTokens, vision, configured }) => ({ provider, id, name, reasoning, thinkingLevels, contextWindow, maxTokens, vision, configured })),
 			complete: async ({ signal, ...input }) => {
 				const r = await llm.complete(input, signal);

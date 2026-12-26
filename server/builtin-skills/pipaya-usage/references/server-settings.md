@@ -6,6 +6,7 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 
 | Section | `values` for `set` |
 |---|---|
+| `models` | `{provider, refresh:true}` or `{provider, model, patch:{…}}` for one existing custom connection. Each write requires the server owner’s confirmation in an interactive user turn. |
 | `cli` | `{profile, value, hidden}` for **one** exact account and CLI model. See `agent-cli.md`. |
 | `defaults` | `{model: {provider, model, thinkingLevel?, serviceTier?}}` for new chats; `{model:null}` resets. |
 | `endpoint` | `{provider, profile?, model, thinkingLevel?, serviceTier?}` for one connection. CLI needs `profile`. `model:null` resets it. |
@@ -26,6 +27,8 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `guard` | `{<name>: true}` only. Turning a guard off is refused. |
 | `voice` | Any of `enabled`, `mode`, `model`, `language`, `realtime: {model?, transcribeModel?, keywords?, prompt?}`. Any change but `enabled` clears the connection check, so the microphone hides until the user presses Check connection. Address and keys: Settings only. |
 | `tools` | Read only. Use `[Agent tools](pipaya://settings/tools)` for permissions. |
+
+**Custom models.** Read `models` first and use its exact provider and upstream model IDs. To change only the OpenRouter mapping use `{"provider":"example","model":"local-id","patch":{"catalogId":"vendor/catalog-id"}}` (`null` for manual). This does not rename the upstream ID or import limits. Other patch fields: `name`, `contextWindow`, `maxTokens` (no larger than context), `reasoning`, `thinkingLevels`, `vision` (image input), `imageGeneration` (image output instead of chat), `disabled`. Omit everything else. Refresh contacts the saved upstream, adds new IDs and flags missing upstream IDs `unavailable` until they return. An existing session can keep its registered model, but new sessions (including forks, clear and scheduled new chats) and subagents cannot inherit an unavailable model. A manual `disabled:true` persists even after return; neither removes the record. Do not change a default to make a patch pass. Connection addresses, proxies and credentials belong in [Connections](pipaya://settings/api), never in tool arguments.
 
 **Refused changes are the user's to make.** When the tool refuses one, give the `link` and say which switch to use. Do not reach the same result over HTTP, by editing files or in smaller steps.
 

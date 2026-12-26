@@ -231,4 +231,153 @@ describe("local session settings", () => {
 		const [tool] = buildTools(["peer"], ws);
 		for (const action of ["get", "set"]) await expect(tool!.execute("t", { action, server: "other", name: "target", cwd })).rejects.toThrow(/remote/);
 	});
+
+	test("server_settings models requires owner approval, preserves other models, rejects invalid patches atomically and refreshes cached peer models", async () => {
+		let upstreamIds = ["m-primary", "m-other"];
+		let refreshHits = 0;
+		const mock = Bun.serve({
+			hostname: "0.0.0.0",
+			port: 0,
+			fetch(req) {
+				if (new URL(req.url).pathname.endsWith("/models")) {
+					refreshHits += 1;
+					return Response.json({ data: upstreamIds.map(id => ({ id })) });
+				}
+				return new Response("not found", { status: 404 });
+			},
+		});
+		try {
+			const provider = "mock-models";
+			const mockBaseUrl = `http://127.0.0.1:${mock.port}/v1`;
+			const primaryInit = { id: "m-primary", name: "Primary", contextWindow: 16384, maxTokens: 2048, reasoning: false, vision: false, fromUpstream: true, catalogId: "vendor/model-old", maxConcurrent: 3 };
+			const otherInit = { id: "m-other", name: "Other", contextWindow: 32768, maxTokens: 4096, reasoning: true, vision: true, fromUpstream: true };
+			expect((await api("PUT", `/configuration/providers/${provider}`, {
+				name: "Mock Models", baseUrl: mockBaseUrl, api: "openai-completions", authRequired: false, models: [primaryInit, otherInit],
+			})).statusCode).toBe(200);
+
+			type ShownModel = { id: string; name?: string; catalogId?: string | null; contextWindow?: number; maxTokens?: number; reasoning?: boolean; vision?: boolean; disabled?: boolean; unavailable?: boolean };
+			type ShownProvider = { id: string; models: ShownModel[] };
+			const showRaw = () => call("server_settings", { action: "show", section: "models" });
+			const showModels = async () => {
+				const raw = await showRaw();
+				expect(raw).not.toContain(mockBaseUrl);
+				expect(raw).not.toContain(upstream.baseUrl);
+				expect(raw).not.toContain("http://");
+				expect(raw).not.toContain("baseUrl");
+				const parsed = JSON.parse(raw) as { providers: ShownProvider[] };
+				const entry = parsed.providers.find(p => p.id === provider);
+				expect(entry).toBeDefined();
+				return entry!.models;
+			};
+
+			const initial = await showModels();
+			const edit = (patch: object) => ({ action: "set", section: "models", values: { provider, model: primaryInit.id, patch } });
+			const mapping = edit({ catalogId: "vendor/model-new" });
+			const run = app.sessions.serverSettings!;
+			await expect(run("models", mapping.values)).rejects.toThrow("owner approval");
+			for (const patch of [{}, { id: "replacement" }, { fromUpstream: false }, { name: "partial", maxTokens: 0 }, { keys: [] }, { proxy: "" }, { baseUrl: "other" }]) {
+				await expect(run("models", edit(patch).values)).rejects.toThrow(/must|property|properties|schema/i);
+			}
+			expect(await call("server_settings", mapping, true)).toContain("interactive run");
+			const denied = await change("server_settings", mapping);
+			expect(denied.question).toContain("vendor/model-new");
+			expect((await app.server.inject({
+				method: "POST", url: `/sessions/${boss}/questions/${denied.toolCallId}`,
+				headers: { authorization: "Bearer fixture", "x-pipaya-automated": "1" }, payload: { answer: "변경 승인" },
+			})).statusCode).toBe(400);
+			await answer(denied, "거절");
+			expect(await showModels()).toEqual(initial);
+
+			const interrupted = await change("server_settings", mapping);
+			await app.sessions.abortAndWait(boss);
+			expect((await api("POST", `/sessions/${boss}/questions/${interrupted.toolCallId}`, { answer: "변경 승인" })).statusCode).not.toBe(200);
+			expect(await showModels()).toEqual(initial);
+
+			// Cross-field validation and an unrelated concurrent edit both reject the entire patch.
+			await answer(await change("server_settings", edit({ name: "invalid", maxTokens: 20000 })));
+			expect(result(boss)).toContain("maxTokens");
+			expect(await showModels()).toEqual(initial);
+			const stale = await change("server_settings", mapping);
+			const other = { ...otherInit, maxTokens: 8192 };
+			expect((await api("PUT", `/configuration/providers/${provider}`, {
+				name: "Mock Models", baseUrl: mockBaseUrl, api: "openai-completions", authRequired: false, models: [primaryInit, other],
+			})).statusCode).toBe(200);
+			await answer(stale);
+			expect(result(boss)).toContain("connection changed");
+			expect((await showModels())[0]).toEqual(initial[0]);
+
+			const events: unknown[] = [];
+			const off = app.bus.subscribe(e => { if (e.type === "configuration_updated") events.push(e.data); });
+			try { await answer(await change("server_settings", mapping)); } finally { off(); }
+			expect(events).toContainEqual({ scope: "provider", id: provider, action: "saved" });
+			expect((await showModels())[0]).toEqual({ ...initial[0]!, catalogId: "vendor/model-new" });
+			const patch = { catalogId: null, name: "Primary Tuned", contextWindow: 65536, maxTokens: 4096, reasoning: true, vision: true, disabled: true };
+			await answer(await change("server_settings", edit(patch)));
+			const afterPatch = await showModels();
+			expect(afterPatch[0]).toMatchObject({ id: primaryInit.id, ...patch });
+			expect(afterPatch[1]).toMatchObject(other);
+			const saved = (await api("GET", "/configuration")).json().providers.find((p: ShownProvider) => p.id === provider);
+			expect(saved.models[0].maxConcurrent).toBe(3);
+
+			// Warm the peer list_models cache before refresh: m-other is present, disabled m-primary is excluded.
+			const beforeRefreshModels = await call("peer", { action: "list_models" });
+			expect(beforeRefreshModels).toContain("m-other");
+			expect(beforeRefreshModels).not.toContain("m-primary");
+
+			// Upstream drops m-other; extension and denied refresh must not hit upstream or mutate models.
+			const hits = refreshHits;
+			upstreamIds = ["m-kept"];
+			const refreshArgs = { action: "set", section: "models", values: { provider, refresh: true } };
+			await call("server_settings", refreshArgs, true);
+			expect(refreshHits).toBe(hits);
+			const deniedRefresh = await change("server_settings", refreshArgs);
+			expect(deniedRefresh.permission).toBe(true);
+			await answer(deniedRefresh, "거절");
+			expect(refreshHits).toBe(hits);
+
+			// Approved refresh marks missing upstream model unavailable and excludes it from cached peer list_models.
+			const db = store().database;
+			db.exec("CREATE TEMP TRIGGER fail_missing BEFORE INSERT ON settings WHEN NEW.key = 'upstream_missing:mock-models' BEGIN SELECT RAISE(ABORT, 'fixture'); END;");
+			try { await answer(await change("server_settings", refreshArgs)); } finally { db.exec("DROP TRIGGER fail_missing"); }
+			expect(await showModels()).toEqual(afterPatch);
+			const approvedRefresh = await change("server_settings", refreshArgs);
+			expect(approvedRefresh.permission).toBe(true);
+			await answer(approvedRefresh);
+			expect(refreshHits).toBe(hits + 2);
+			const afterRefresh = await showModels();
+			expect(afterRefresh.find(m => m.id === "m-other")?.unavailable).toBe(true);
+			expect(afterRefresh.find(m => m.id === "m-primary")).toMatchObject({ id: "m-primary", ...patch });
+			const afterRefreshModels = await call("peer", { action: "list_models" });
+			expect(afterRefreshModels).not.toContain("m-other");
+			expect(afterRefreshModels).toContain("m-kept");
+			const missing = { provider, model: other.id };
+			await expect(app.sessions.create(missing)).rejects.toThrow("unavailable upstream");
+			expect((await api("PUT", "/configuration/delegate", {
+				policy: "allowlist", models: [`${provider}/${other.id}`], maxConcurrent: 4, maxCalls: 12, maxTurns: 30,
+			})).statusCode).toBe(400);
+			for (const section of ["defaults", "system", "compaction", "fallback", "roles"] as const) {
+				await expect(run(section, { model: missing, ...(section === "roles" ? { role: "test" } : {}) })).rejects.toThrow(/hidden|unknown/);
+			}
+			upstreamIds = [primaryInit.id, other.id];
+			await answer(await change("server_settings", refreshArgs));
+			const returned = await call("peer", { action: "list_models" });
+			expect(returned).toContain(other.id);
+			expect(returned).not.toContain(primaryInit.id);
+
+			const nativeId = "claude-sonnet-5-6";
+			expect((await api("PUT", "/configuration/providers/mock-native", {
+				name: "Native", baseUrl: mockBaseUrl, api: "anthropic-messages", authRequired: false,
+				models: [{ ...otherInit, id: nativeId, fromUpstream: false }],
+			})).statusCode).toBe(200);
+			const levels = (thinkingLevels: string[]) => ({ action: "set", section: "models",
+				values: { provider: "mock-native", model: nativeId, patch: { thinkingLevels } } });
+			await answer(await change("server_settings", levels(["high", "low"])));
+			const native = () => JSON.parse(result(boss)).providers.find((p: ShownProvider) => p.id === "mock-native").models[0];
+			expect(native().thinkingLevels).toEqual(["low", "high"]);
+			await answer(await change("server_settings", levels(["off", "low"])));
+			expect(result(boss)).toContain("unsupported native reasoning");
+		} finally {
+			mock.stop(true);
+		}
+	});
 });
