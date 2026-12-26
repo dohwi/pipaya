@@ -1030,6 +1030,8 @@ export const en: Record<string, string> = {
 	"입력창 잠금 전환": "Toggle composer lock",
 	"현재 대화의 입력과 전송을 잠그거나 풉니다": "Lock or unlock editing and sending in this chat",
 	"입력창 잠금": "Lock composer",
+	"입력창 잠김": "Composer locked",
+	"눌러서 잠금 해제": "Press to unlock",
 	"잠금 해제": "Unlock",
 	"예약 전송": "Send later",
 	"입력한 메시지를 정한 시각에 한 번 또는 반복해서 보냅니다": "Sends the typed message at a set time, once or repeatedly",

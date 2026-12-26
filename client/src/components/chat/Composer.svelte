@@ -32,7 +32,6 @@
 	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
-	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
@@ -1794,13 +1793,21 @@
 			</div>
 		</div>
 		{/if}
-		{#if locked}
-			<div class="unlock">
-				<Button variant="ghost" class="wide" title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
-					<Icon name="lock" />{lockLabel}
-				</Button>
-			</div>
-		{/if}
+		<div class="unlock" inert={!locked}>
+			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+				<span class="lock-status">
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<path class="shackle" d="M7 11V8a5 5 0 0 1 10 0v3" />
+						<rect x="4" y="10" width="16" height="12" rx="3" />
+						<path d="M12 15v2" />
+					</svg>
+					<span class="lock-copy">
+						<strong>{t("입력창 잠김")}</strong>
+						<span>{t("눌러서 잠금 해제")}</span>
+					</span>
+				</span>
+			</Button>
+		</div>
 		</div>
 	</div>
 	{#if extensions.actions.length}
@@ -1898,9 +1905,6 @@
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.input-surface, .tools, .send-slot {
-		display: contents;
-	}
 	/* Keep queued rows outside the overlay and preserve the draft's layout without painting its text. */
 	.input-surface.locked {
 		display: block;
@@ -1910,11 +1914,17 @@
 	.locked .field-wrap :global(.editor) {
 		visibility: hidden;
 	}
-	.locked .bar > [inert] {
+	.locked .field-wrap {
+		opacity: 0;
+	}
+	.tools, .send-slot {
 		display: flex;
 		align-items: center;
 		gap: inherit;
 		min-width: 0;
+		transition: filter var(--motion-slow) var(--ease-std), opacity var(--motion-normal) var(--ease-std);
+	}
+	.locked .bar > [inert] {
 		filter: grayscale(1) blur(6px);
 		opacity: 0.35;
 	}
@@ -1928,12 +1938,61 @@
 		position: absolute;
 		inset: 0;
 		z-index: 1;
+		border-radius: calc(var(--composer-radius) - 1px);
+		background: color-mix(in srgb, var(--accent-soft) 42%, transparent);
+		visibility: hidden;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--motion-normal) var(--ease-std), visibility var(--motion-normal);
+	}
+	.locked .unlock {
+		visibility: visible;
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.lock-status {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		transform: translateY(4px) scale(0.96);
+		transition: transform var(--motion-slow) var(--ease);
+	}
+	.locked .lock-status {
+		transform: none;
+	}
+	.lock-status svg {
+		color: var(--text);
+		width: 28px;
+		height: 28px;
+		stroke-width: 1.7;
+	}
+	.shackle {
+		transform: rotate(-24deg);
+		transform-origin: 7px 11px;
+		transition: transform var(--motion-fast) var(--ease);
+	}
+	.locked .shackle {
+		transform: none;
+		transition: transform var(--motion-slow) ease-in-out;
+	}
+	.lock-copy {
+		display: grid;
+		text-align: start;
+		font-size: var(--fs-xs);
+		line-height: 18px;
+		color: inherit;
+	}
+	.lock-copy strong {
+		font-size: var(--fs-md);
+		line-height: 20px;
+		font-weight: 600;
+		color: var(--text);
 	}
 	.unlock :global(.btn.ghost) {
 		width: 100%;
 		height: 100%;
 		color: var(--text-dim);
-		border-radius: calc(var(--composer-radius) - 1px);
+		border-radius: inherit;
 	}
 	.unlock :global(.btn.ghost:focus-visible) {
 		outline-offset: -4px;
