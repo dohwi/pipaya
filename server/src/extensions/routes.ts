@@ -4,13 +4,14 @@ import Type from "typebox";
 import { badRequest, HttpError, notFound } from "../errors.ts";
 import { NewCatalogId, errors, IdParams } from "../schemas.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
-import { ROUTE_PREFIX, type ExtensionHost } from "./host.ts";
+import { withRemovalStatus, ROUTE_PREFIX, type ExtensionHost } from "./host.ts";
 import { installFromGit, removeInstalled } from "./install.ts";
 import { parseExtensionRouteRequest } from "./route-path.ts";
 import type { ExtensionCaller, RouteCallerRole } from "./types.ts";
 
 const Kind = Type.Union([Type.Literal("tool"), Type.Literal("command")]);
 const Info = Type.Object({
+	removal: Type.Optional(Type.Union([Type.Literal("managed"), Type.Literal("external"), Type.Literal("missing")])),
 	enabled: Type.Optional(Type.Boolean()),
 	conflicts: Type.Optional(Type.Array(Type.Object({
 		kind: Kind, name: Type.String(), builtin: Type.Boolean(), candidates: Type.Array(Type.String()), selected: Type.Union([Type.String(), Type.Null()]),
@@ -173,7 +174,11 @@ export function registerServerExtensionRoutes(
 		handler: async (req) => {
 			// Only what lives in the server's own extensions folder can go; `~/.agents/extensions` and extra paths are the owner's files.
 			const folder = req.params.extension.split("/")[0]!;
-			if (!host.list().some((e) => e.name.split("/")[0] === folder)) throw notFound("extension");
+			const entries = host.list().filter(e => e.name.split("/")[0] === folder);
+			if (!entries.length || (req.params.extension !== folder && !entries.some(e => e.name === req.params.extension))) throw notFound("extension");
+			if (host.changing || withRemovalStatus(entries, installDir).some(e => e.removal !== "managed")) {
+				throw new HttpError(400, "extension_not_removable", "only installed extensions can be removed; reload after manual file changes");
+			}
 			let found: boolean;
 			try { found = removeInstalled(folder, installDir, req.query.keepSettings === true); } catch (e) { throw badRequest(e instanceof Error ? e.message : String(e)); }
 			if (!found) throw badRequest("this extension is not in the server's extensions folder; delete its files by hand");
@@ -196,7 +201,7 @@ export function registerServerExtensionRoutes(
 	});
 	app.get("/server-extensions", {
 		schema: { response: { 200: Type.Object({ canManage: Type.Boolean(), extensions: Type.Array(Info), commands: Type.Array(Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), args: Type.Optional(Type.String()), extension: Type.String() })) }), ...errors(401) } },
-		handler: async req => ({ canManage: canManage(req.raw), extensions: host.list(), commands: host.commands() }),
+		handler: async req => ({ canManage: canManage(req.raw), extensions: withRemovalStatus(host.list(), installDir), commands: host.commands() }),
 	});
 	const Entry = Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), args: Type.Optional(Type.String()) });
 	app.get("/server-extensions/commands", {

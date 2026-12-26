@@ -69,6 +69,26 @@ test("UsageFeed: one read at a time, a later ask runs once after it (forced wins
 	}
 });
 
+test("a queued manual refresh waits for its own result, not the previous cached response", async () => {
+	const { mod, cleanup } = await load();
+	try {
+		let finish!: (rows: unknown[]) => void;
+		const pending = new Promise<unknown[]>(resolve => { finish = resolve; });
+		const feed = new mod.UsageFeed({ acpUsage: (force: boolean) => force ? pending : Promise.resolve([row("a", 50)]) });
+		void feed.fetch();
+		let done = false;
+		const retry = feed.fetch(true).then(() => { done = true; });
+		await new Promise(r => setTimeout(r, 0));
+		expect(done).toBe(false);
+		expect(feed.refreshing).toBe(true);
+		finish([row("a", 0)]);
+		await retry;
+		expect(feed.readings.get("acp-claude\0a").windows[0].usedPercent).toBe(0);
+	} finally {
+		await cleanup();
+	}
+});
+
 test("UsageFeed pi: its own feed per server, its own route, an old server's 404 is no subscriptions; changes route by id", async () => {
 	const { mod, ApiError, cleanup } = await load();
 	try {

@@ -4092,16 +4092,17 @@ class AppStore {
   serverCommands = $state<{ name: string; description?: string; args?: string; extension: string }[]>([]);
   async refreshServerExtensions(serverId?: string, opts?: { skipTools?: boolean }) {
     // Another server's lists are read by whoever shows them; commands and tools belong to the open one.
-    if (serverId && serverId !== this.serverId) { this.serverExtensionsTick++; return; }
+    if (serverId && serverId !== this.serverId) { this.serverExtensionsTick++; return true; }
     const api = this.api;
-    if (!api) return;
+    if (!api) return false;
     try {
       const [list, tools] = await Promise.all([api.serverExtensions(), opts?.skipTools ? Promise.resolve(null) : api.tools()]);
-      if (api !== this.api) return;
+      if (api !== this.api || !Array.isArray(list?.commands) || (!opts?.skipTools && !Array.isArray(tools?.tools))) return false;
       this.serverCommands = list.commands;
       if (tools && this.link) this.link.tools = tools.tools;
       this.serverExtensionsTick++;
-    } catch { /* unreachable: nothing to show */ }
+      return true;
+    } catch { return false; }
   }
 
   /** Questions and settings approvals asked by extensions (`sdk.dialog`, configuration changes), one at a time. */

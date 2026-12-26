@@ -1,3 +1,4 @@
+import type { ServiceTier } from "./openrouter-catalog.ts";
 import type { PeerNetworkRequest, PeerOperation, PeerOptions, PeerRejection, PeerSource } from "./extensions/types.ts";
 import { badRequest, conflict, HttpError, notFound } from "./errors.ts";
 import { branchOf } from "./git-info.ts";
@@ -121,6 +122,7 @@ export interface PeerCreateInput {
 	provider?: string;
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
+	serviceTier?: ServiceTier | null;
 	purpose?: string;
 	notify?: boolean;
 }
@@ -206,7 +208,7 @@ export interface PeerHost {
 	/** Answer a waiting question; false when nothing matched or the answer is invalid. */
 	answer(id: string, toolCallId: string, a: QuestionAnswer): "ok" | "not_found" | "invalid";
 	/** A new session; `send` starts its first run. */
-	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }): Promise<SessionRecord>;
+	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }, signal?: AbortSignal): Promise<SessionRecord>;
 	busy?(id: string): boolean;
 	/** Includes passive mail and persistent history. Unknown means leave the session alone. */
 	empty?(created: SessionRecord): boolean;
@@ -730,19 +732,21 @@ export class PeerService {
 	}
 
 	/** `peer(action=create)`: a new session that starts on `message`. The caller hears when it ends or asks something, unless `notify` is false. */
-	async create(selfId: string, input: PeerCreateInput): Promise<string> {
+	async create(selfId: string, input: PeerCreateInput, signal?: AbortSignal): Promise<string> {
 		const hops = (this.hops.get(selfId) ?? 0) + 1;
 		if (hops > MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
 		const notify = input.notify ?? true;
 		const { r, ownName } = await this.withCreateLock(selfId, async () => {
+			signal?.throwIfAborted(); // a previous create may have been waiting for owner approval
 			this.reserveSend(selfId);
 			const own = this.host.store.get(selfId);
-			const created = await this.host.create({ title: input.title, cwd: input.cwd ?? (own ? workDirOf(own) : undefined), provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel }, selfId);
+			const created = await this.host.create({ title: input.title, cwd: input.cwd ?? (own ? workDirOf(own) : undefined), provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel, serviceTier: input.serviceTier }, selfId, undefined, signal);
 			if (input.purpose) this.host.update(created.id, { purpose: input.purpose.slice(0, 200) });
 			if (notify) this.host.store.watch(created.id, selfId);
 			return { r: created, ownName: own?.name };
 		});
 		try {
+			signal?.throwIfAborted();
 			await this.host.deliver(r.id, peerMessage(ownName, input.message), "prompt", undefined, undefined, undefined, hops);
 		} catch (e) {
 			this.host.store.unwatch(r.id);

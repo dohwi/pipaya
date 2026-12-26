@@ -96,13 +96,15 @@ For new connections use `createOnly: true` to reject duplicate custom IDs (409) 
 
 ## Server extensions and shared settings
 
+In Settings → Server extensions, **Reload server extensions** rescans local files and reloads the entire host without restarting the server. Use an admin connection and only trusted code. Paired devices can **Refresh list** to read the current list and settings, not apply file changes. Check individual rows for load errors even if the reload request succeeds.
+
 | Method | Path | Body / notes |
 |---|---|---|
 | `GET` | `/server-extensions` | Loaded server extensions, tools, commands, routes |
 | `GET` | `/server-extensions/errors` | Load and runtime errors (`?extension=name`) |
 | `POST` | `/server-extensions/install` | Admin-only; `{ id, repo, ref, commit, host?, dir? }` — install a server extension from Git and reload |
 | `POST` | `/server-extensions/reload` | Admin-only; reload all server extensions without restarting the server |
-| `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall from `<dataDir>/extensions` and reload |
+| `DELETE` | `/server-extensions/:extension` | Admin-only; uninstall a `managed` package from `<dataDir>/extensions` and reload. `external` files are owner-managed; for `missing` files reload to unload stale code. |
 | `GET` / `PUT` | `/extensions/:id/settings` | Shared settings of one extension (client or server). `PUT` takes `{ settings: {...}, at?, origin?, keys? }`; `GET /extensions/settings` lists all |
 | `GET` / `PUT` | `/client-settings/:key` | App settings shared by every device of this server; `PUT` takes `{ value, at?, origin? }` and replaces the whole value (read it first). Keys: `favModels` (`"<provider>\u0000<model>"` strings), `favDirs` (absolute paths), `favSkills` (`/` menu keys), `notificationPolicy` (`{ escalateMinutes: 0\|1\|2\|3\|5\|10\|15\|30\|60, quietPeers: boolean }`: minutes before an unread PC notification is also pushed to the phone; `quietPeers` silences agent-to-agent runs), `sidebar` (prefer the `sidebar` tool), `extensions` / `extensionStates` (client extensions; prefer the Extensions screen). Every open app follows a change at once |
 | `GET` / `PUT` | `/sidebar/icons` | Chosen icons of sidebar projects and folders, kept apart from `sidebar`. `PUT` takes `{ key, icon }`: `key` is a folder path, repository root or `manual:<project id>`; `icon` is `{ image: "img:<id>" }`, `{ text?, color? }` or `null` for the automatic one. Prefer the `sidebar` tool |

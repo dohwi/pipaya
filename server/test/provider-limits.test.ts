@@ -141,6 +141,36 @@ describe("ProviderLimits", () => {
 		expect(calls.length).toBe(3);
 	});
 
+	test("a chat reading wins over a pending usage response, including an error at the same clock tick", async () => {
+		for (const status of [200, 500]) {
+			const { pl, setAnswer } = limits();
+			const events: string[] = [];
+			pl.listen(id => events.push(id));
+			setAnswer(() => {
+				pl.observeHeaders(anthropic, { "anthropic-ratelimit-unified-5h-utilization": "0.6" });
+				return Response.json({ five_hour: { utilization: 10 } }, { status });
+			});
+			const result = await pl.read("anthropic");
+			expect(result.windows[0]?.usedPercent).toBe(60);
+			expect(pl.cached("anthropic")).toBe(result);
+			expect(events).toEqual(["anthropic"]);
+		}
+	});
+
+	test("a newer chat window wins without dropping endpoint-only windows on first load or refresh", async () => {
+		const { pl, setAnswer, tick } = limits();
+		for (const weekly of [75, 0]) {
+			setAnswer(() => {
+				pl.observeHeaders(anthropic, { "anthropic-ratelimit-unified-5h-utilization": "0.6" });
+				return Response.json({ five_hour: { utilization: 10 }, seven_day: { utilization: weekly } });
+			});
+			const result = await pl.read("anthropic", true);
+			expect(result.windows.map(w => [w.id, w.usedPercent])).toEqual([["five_hour", 60], ["seven_day", weekly]]);
+			expect(pl.cached("anthropic")).toBe(result);
+			tick(11_000);
+		}
+	});
+
 	test("concurrent reads share one request", async () => {
 		const { pl, calls } = limits();
 		const [x, y] = await Promise.all([pl.read("anthropic"), pl.read("anthropic")]);

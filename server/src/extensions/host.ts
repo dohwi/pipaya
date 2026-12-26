@@ -157,6 +157,30 @@ function safeContainedFile(dir: string, rel: string, maxBytes?: number): string 
 	}
 }
 
+/** Removal targets the whole installed package, never a same-name settings folder for an external or stale entry. */
+function extensionRemoval({ name, path }: Pick<ExtensionInfo, "name" | "path">, installDir: string) {
+	const id = name.split("/")[0]!;
+	if (!existsSync(path)) return "missing";
+	if (!/^[\w.-]+$/.test(id) || id.startsWith(".")) return "external";
+	const entry = resolve(path);
+	const root = resolve(installDir, id);
+	if (!entry.startsWith(root + sep) && ![...SCRIPT_EXT].some(ext => entry === root + ext)) return "external";
+	// Also refuse a package or entry replaced with a symlink since discovery.
+	const rel = entry.slice(resolve(installDir).length + 1).split(sep).join("/");
+	return safeContainedFile(installDir, rel) ? "managed" : "external";
+}
+
+/** A multi-entry folder is a single removal target: a missing or external sibling blocks every entry. */
+export function withRemovalStatus(entries: ExtensionInfo[], installDir: string) {
+	const packages = new Map<string, ReturnType<typeof extensionRemoval>>();
+	for (const entry of entries) {
+		const id = entry.name.split("/")[0]!;
+		const status = extensionRemoval(entry, installDir);
+		if (!packages.has(id) || status !== "managed") packages.set(id, status);
+	}
+	return entries.map(entry => ({ ...entry, removal: packages.get(entry.name.split("/")[0]!)! }));
+}
+
 function assertContainedRegularFile(rootDir: string | undefined, file: string, maxBytes: number, label: string): string {
 	let st;
 	try { st = lstatSync(file); } catch { throw new Error(`${label}: the file is missing`); }

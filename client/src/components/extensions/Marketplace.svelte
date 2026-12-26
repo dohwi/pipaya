@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import { backTrail } from "../../lib/back-steps.svelte";
-	import type { ServerExt } from "../../lib/server-extension";
+	import { removalHint, type ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
 	import ItemIcon from "../ui/ItemIcon.svelte";
 	import { errorText, type Api } from "../../lib/api";
@@ -45,6 +45,7 @@
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
+	let canManage = $state(false);
 	let serverHave = $state.raw(new Map<string, ServerExt>());
 	let serverError = $state("");
 	let readingServer = $state(false);
@@ -134,8 +135,9 @@
 		readingServer = !!target;
 		if (!target) return;
 		try {
-			const { extensions } = await target.serverExtensions();
+			const { extensions, canManage: admin } = await target.serverExtensions();
 			if (target !== api) return;
+			canManage = admin === true;
 			serverHave = new Map(extensions.map((e) => [e.name, e]));
 			onservers(extensions);
 		} catch (cause) {
@@ -193,8 +195,12 @@
 		try {
 			if (entry.kind === "server") {
 				if (!api) throw new Error(t("서버에 연결되어 있지 않습니다."));
-				await api.removeServerExtension(entry.id, keepSettings);
-				await Promise.all([refreshServer(), onchanged()]);
+				if (!canManage || serverHave.get(entry.id)?.removal !== "managed") { removing = ""; return; }
+				try { await api.removeServerExtension(entry.id, keepSettings); }
+				finally {
+					removing = "";
+					await Promise.all([refreshServer(), onchanged()]);
+				}
 			} else {
 				await src.remove(entry.id, { keepSettings });
 			}
@@ -233,7 +239,9 @@
 		{#if loading}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 		<ul class="list">
 			{#each shown as entry (entry.id)}
-				{@const have = entry.kind === "server" ? serverHave.get(entry.id) : installed(entry.id)}
+				{@const serverEntry = entry.kind === "server" ? serverHave.get(entry.id) : undefined}
+				{@const have = entry.kind === "server" ? serverEntry : installed(entry.id)}
+				{@const removalProblem = serverEntry ? removalHint(serverEntry, canManage) : ""}
 				{@const repo = repoLoc(entry)?.repo}
 				{@const star = repo ? stars[repo] : undefined}
 				{@const page = entryPageUrl(entry)}
@@ -251,6 +259,7 @@
 						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
 						{#if newer && have?.version}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
+					{#if removalProblem}<p class="hint">{removalProblem}</p>{/if}
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
 					<PreviewSwitch kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
@@ -283,7 +292,7 @@
 											{working === entry.id ? t("업데이트하는 중…") : t("업데이트")}
 										</Button>
 									{/if}
-									<Button size="sm" variant="danger" disabled={busy || !serverReady} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>
+									{#if !removalProblem}<Button size="sm" variant="danger" disabled={busy || !serverReady} aria-expanded={removing === entry.id} onclick={() => (removing = entry.id)}>{t("삭제")}</Button>{/if}
 								{/if}
 							</div>
 						{/if}

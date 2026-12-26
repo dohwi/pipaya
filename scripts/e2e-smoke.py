@@ -624,8 +624,47 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             ext = {"name": "demo", "title": "Demo settings", "settingsId": "demo", "version": "1.0.0",
                    "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
             endpoint = api_base + "/server-extensions"
-            page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
+            # A reload must rescan files, not just GET the existing list. Change the same entry in place.
             settings.get_by_role("tab", name="서버 확장").click()
+            reload_ext = settings.get_by_role("button", name="서버 확장 다시 불러오기", exact=True)
+            expect(reload_ext).to_be_enabled()
+            fixture = work / "data/extensions/reload-demo.js"
+            fixture.parent.mkdir(parents=True, exist_ok=True)
+            fixture.write_text('export default () => { throw new Error("demo load failure"); };')
+            posts = []
+            def count_reload(request):
+                if request.url == endpoint + "/reload" and request.method == "POST":
+                    posts.append(request.method)
+            page.on("request", count_reload)
+            reload_ext.evaluate("el => { el.click(); el.click(); }")
+            expect(settings.get_by_text("서버 확장 1개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.")).to_be_visible()
+            expect(settings.get_by_text("demo load failure", exact=True)).to_be_visible()
+            fixture.write_text('export default () => {};')
+            reload_ext.click()
+            expect(reload_ext).to_be_enabled()
+            expect(settings.get_by_text("demo load failure", exact=True)).to_have_count(0)
+            assert len(posts) == 2, "double click must submit only one reload"
+            page.remove_listener("request", count_reload)
+            # A partial refresh must not announce success if only the tool list fails.
+            tools_url = api_base + "/tools"
+            page.route(tools_url, lambda r: r.fulfill(status=200, body="not JSON"))
+            try:
+                reload_ext.click()
+                expect(settings.get_by_text("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.")).to_be_visible()
+            finally:
+                page.unroute(tools_url)
+            reload_ext.click()
+            expect(reload_ext).to_be_enabled()
+            expect(settings.get_by_text("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.")).to_have_count(0)
+            demo = settings.get_by_role("article", name="reload-demo")
+            demo.locator(".expand").click()
+            settings.get_by_role("button", name="삭제", exact=True).click()
+            page.get_by_role("alertdialog").get_by_role("button", name="삭제", exact=True).click()
+            expect(reload_ext).to_be_enabled()
+            expect(demo).to_have_count(0)
+            assert not fixture.exists()
+            page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
+            reload_ext.click()
             opener = settings.get_by_role("article", name=ext["title"]).locator(".expand")
             back = settings.get_by_role("button", name="뒤로", exact=True)
             search = settings.locator(".searchbar input")
@@ -653,14 +692,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
-            work = page.get_by_role("dialog", name="작업 현황")
+            work_dialog = page.get_by_role("dialog", name="작업 현황")
             entry = page.get_by_role("button", name="작업 현황").first
             expect(entry).to_have_attribute("title", re.compile(r"작업 현황 \(.+J\)"))
             for open_work in (lambda: page.keyboard.press("Control+Alt+j"), entry.click):
                 open_work()
-                expect(work.get_by_text("작업이 있는 대화")).to_be_visible()
+                expect(work_dialog.get_by_text("작업이 있는 대화")).to_be_visible()
                 page.keyboard.press("Control+Alt+j")
-                expect(work).to_have_count(0)
+                expect(work_dialog).to_have_count(0)
 
         def b_scope_tabs():
             # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
@@ -1774,10 +1813,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             other_tab = settings.get_by_role("tab", name=re.compile(r"^Other"))
             expect(other_tab.get_by_role("img", name="업데이트 있음")).to_have_count(0)
             extensions.tap()
+            expect(settings.get_by_role("button", name="서버 확장 다시 불러오기")).to_have_count(0)
+            expect(settings.get_by_text(re.compile("서버 확장을 다시 불러오려면 관리자 권한"))).to_be_visible()
+            with pp.expect_request(lambda req: req.url == api_base + "/extensions/settings" and req.method == "GET"):
+                settings.get_by_role("button", name="목록 새로고침", exact=True).tap()
             card = settings.get_by_role("article", name="Sample")
             back = settings.get_by_role("button", name="뒤로", exact=True)
             card.locator(".expand").tap()
             expect(settings.locator(".mh h2")).to_have_text("Sample")
+            expect(settings.get_by_role("button", name="삭제", exact=True)).to_have_count(0)
             expect(settings.locator(".layout [data-detail-start]")).to_have_count(0)
             expect(back).to_be_focused()
             back.tap()

@@ -37,6 +37,8 @@ A model request that fails before any content is repeated for about 90 seconds (
 
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
 
+Account limits are memory-only. Ordinary reads join any refresh already running; extension polls may use a cached snapshot while it runs. A pi subscription reading received from a chat takes precedence over an outstanding endpoint request. Both usage routes assemble the response from current cache entries after all accounts finish, so a slow sibling cannot restore a discarded reading.
+
 ## Events
 
 `EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.

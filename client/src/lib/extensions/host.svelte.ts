@@ -2056,7 +2056,8 @@ export class ExtensionHost {
   }
   /** Every account an active extension reported for the limit strip, in install order. */
   get limitAccounts(): LimitAccount[] {
-    return this.limitSets.flatMap(set => (this.activeOwner(set.owner) ? set.accounts : []));
+    const byOwner = new Map(this.limitSets.map(set => [set.owner, set.accounts]));
+    return [...this.activeIds].flatMap(id => byOwner.get(id) ?? []);
   }
   /** The label an active extension put on a session, if any. */
   labelOf(sessionId: string): SessionLabel | undefined {

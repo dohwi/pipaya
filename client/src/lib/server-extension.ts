@@ -1,5 +1,5 @@
 import type { Api } from "./api";
-import { getLang } from "./i18n";
+import { getLang, t } from "./i18n";
 import { parseSettingField, SETTING_FIELD_KEYS, type SettingField } from "./extensions/schema";
 import { cleanTable, localize, localizeFields, matchLang } from "./extensions/translations";
 
@@ -53,3 +53,12 @@ export const serverProvides = (ext: Pick<ServerExt, "tools" | "commands">): stri
 
 /** The environment variable that carries one of its flags. */
 export const flagVariable = (name: string): string => `PIPAYA_FLAG_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+
+/** The server checks again on DELETE. Older servers cannot distinguish installed files from personal ones. */
+export function removalHint(ext: Pick<ServerExt, "removal">, canManage: boolean): string {
+	if (!canManage) return t("서버 확장 삭제는 관리자만 할 수 있습니다.");
+	if (ext.removal === "missing") return t("확장 파일을 찾을 수 없습니다. 목록으로 돌아가 서버 확장을 다시 불러오세요.");
+	if (ext.removal === "external") return t("이 확장은 앱에서 삭제할 수 없습니다. 서버에서 원본 파일을 직접 제거한 뒤 서버 확장을 다시 불러오세요.");
+	if (ext.removal !== "managed") return t("설치 위치를 확인할 수 없습니다. 서버를 업데이트한 뒤 다시 시도하세요.");
+	return "";
+}

@@ -683,6 +683,7 @@ export class Api {
 	setExtensionExecution = (name: string, change: ExtensionExecutionChange) => this.req<{ extensions: unknown[] }>("PUT", `/server-extensions/${encodeURIComponent(name)}/execution`, change);
 	private serverExtensionsRaw = (signal?: AbortSignal) =>
 		this.req<{ canManage?: boolean; extensions: {
+			removal?: "managed" | "external" | "missing";
 			enabled?: boolean;
 			conflicts?: { kind: "tool" | "command"; name: string; candidates: string[]; builtin: boolean; selected: string | null }[];
 			name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
@@ -1542,6 +1543,7 @@ export function errorText(e: unknown, fallback?: string): string {
 		if (e.status === 401 || e.status === 403) return t("토큰이 거부되었습니다");
 		if (e.code === "auth_throttled") return t("잘못된 토큰이 여러 번 들어와 잠시 막혔습니다. 1분 뒤 다시 시도하세요");
 		if (isUnsupportedRoute(e)) return t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요");
+		if (e.code === "extension_not_removable") return t("이 확장은 삭제할 수 없습니다. 파일을 직접 변경했다면 서버 확장을 다시 불러오세요.");
 		if (e.code === "not_found") return t("대상을 찾을 수 없습니다");
 		if (e.code === "provider_in_use") {
 			const roles = (e.data?.inUse ?? []) as { role: string; model: string }[];

@@ -38,7 +38,7 @@ export function displayTitle(input: string): string {
 /** Keep the result narrow: no prompts, transcript, credentials or tool contents. */
 export function sessionSettings(r: SessionRecord, busy: boolean) {
 	const { id, name, title, purpose, cwd, activeDir, provider, model, thinkingLevel, scheduled } = r;
-	return JSON.stringify({ id, name, title, titlePinned: !!r.titlePinned, purpose, cwd, activeDir: activeDir ?? null, workDir: workDirOf(r), provider, model, thinkingLevel, scheduled, busy });
+	return JSON.stringify({ id, name, title, titlePinned: !!r.titlePinned, purpose, cwd, activeDir: activeDir ?? null, workDir: workDirOf(r), provider, model, thinkingLevel, serviceTier: r.serviceTier ?? "auto", scheduled, busy });
 }
 
 export function assertUnchanged(before: unknown, after: unknown) {

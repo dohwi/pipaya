@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -261,6 +261,60 @@ describe("server extension reload", () => {
 
 describe("server extension removal", () => {
 	const names = async () => ((await api("GET", "/server-extensions")).json.extensions as any[]).map((e) => e.name);
+	const removal = async (name: string) => ((await api("GET", "/server-extensions")).json.extensions as any[]).find((e) => e.name === name)?.removal;
+	test("DELETE refuses an external extension even when a same-name folder sits in the server's folder", async () => {
+		const marker = join(dir, "extensions", "demo");
+		mkdirSync(marker, { recursive: true });
+		writeFileSync(join(marker, "marker.txt"), "dummy");
+		try {
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			expect((await api("DELETE", "/server-extensions/demo")).status).toBe(400);
+			expect(await removal("demo")).toBe("external");
+			expect(existsSync(join(extDir, "demo.js"))).toBe(true);
+			expect(readFileSync(join(marker, "marker.txt"), "utf8")).toBe("dummy");
+		} finally {
+			rmSync(marker, { recursive: true, force: true });
+			await api("POST", "/server-extensions/reload");
+		}
+	});
+
+	test("an installed extension moved away by hand is stale until a reload, and DELETE leaves the folder alone", async () => {
+		const code = join(dir, "extensions", "vanished.js");
+		const moved = join(dir, "vanished.moved.js");
+		const marker = join(dir, "extensions", "vanished");
+		writeFileSync(code, "export default () => {};");
+		mkdirSync(marker, { recursive: true });
+		writeFileSync(join(marker, "marker.txt"), "dummy");
+		try {
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			renameSync(code, moved);
+			expect(await names()).toContain("vanished");
+			expect((await api("DELETE", "/server-extensions/vanished")).status).toBe(400);
+			expect(await removal("vanished")).toBe("missing");
+			expect(readFileSync(join(marker, "marker.txt"), "utf8")).toBe("dummy");
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			expect(await names()).not.toContain("vanished");
+		} finally {
+			rmSync(moved, { force: true });
+			rmSync(marker, { recursive: true, force: true });
+			await api("POST", "/server-extensions/reload");
+		}
+	});
+	test("one missing entry blocks deletion of a multi-entry package until rediscovery", async () => {
+		const folder = join(dir, "extensions", "many");
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "package.json"), JSON.stringify({ pipaya: { extensions: ["a.js", "b.js"] } }));
+		for (const file of ["a.js", "b.js"]) writeFileSync(join(folder, file), "export default () => {};");
+		await api("POST", "/server-extensions/reload");
+		expect(await removal("many/a")).toBe("managed");
+		renameSync(join(folder, "b.js"), join(dir, "moved-b.js"));
+		expect(await removal("many/a")).toBe("missing");
+		expect((await api("DELETE", "/server-extensions/many%2Fa")).status).toBe(400);
+		expect(existsSync(join(folder, "a.js"))).toBe(true);
+		await api("POST", "/server-extensions/reload");
+		expect((await api("DELETE", "/server-extensions/many%2Fa")).status).toBe(200);
+		expect(await names()).not.toContain("many/a");
+	});
 	test("DELETE removes an installed folder, optionally keeping its settings", async () => {
 		const folder = join(dir, "extensions", "gone");
 		mkdirSync(folder, { recursive: true });
@@ -268,6 +322,7 @@ describe("server extension removal", () => {
 		writeFileSync(join(folder, "settings.json"), '{"a":1}');
 		expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
 		expect(await names()).toContain("gone");
+		expect(await removal("gone")).toBe("managed");
 		expect((await api("DELETE", "/server-extensions/gone?keepSettings=true")).status).toBe(200);
 		expect(await names()).not.toContain("gone");
 		expect(existsSync(join(folder, "index.js"))).toBe(false);

@@ -6,7 +6,7 @@
 	import { app } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
-	import { flagVariable, serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
+	import { removalHint, flagVariable, serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { t } from "../../lib/i18n";
 	import ExtensionPage from "./ExtensionPage.svelte";
 	import ExtensionMount from "./ExtensionMount.svelte";
@@ -27,6 +27,7 @@
 	 */
 	let {
 		ext,
+		readProblem,
 		draftKey,
 		onconfigure,
 		settings,
@@ -55,6 +56,7 @@
 		oncancelremove: () => void;
 		onremove: (keepSettings: boolean) => void;
 		ext: ServerExt;
+		readProblem: string;
 		draftKey: string;
 		onconfigure?: (change: ExtensionExecutionChange) => void;
 		/** The server this extension runs on (the one picked in settings); the open one when unset */
@@ -97,6 +99,7 @@
 	/** The page, in the language in use and validated like a client extension's UI. */
 	const shownPage = $derived(serverPanelView(page, ext.translations));
 	const run = (event: UIEvent) => onpageevent(event).then(() => {});
+	const removalProblem = $derived(readProblem || removalHint(ext, !!onconfigure));
 	const surface = $derived(shownPage.view ? { owner: ext.name, id: "page", view: shownPage.view, run } : null);
 	/**
 	 * Who may draw this page with Svelte: the client extension this one names as its client half (`pipaya.companion`). Its
@@ -169,11 +172,13 @@
 		{#if ext.version}<span class="facts">v{ext.version}</span>{/if}
 	{/snippet}
 	{#snippet control()}
-		<Button variant="danger" size="sm" disabled={busy} aria-expanded={removing} onclick={onaskremove}>{t("삭제")}</Button>
+		{#if !removalProblem}<Button variant="danger" size="sm" disabled={busy} aria-expanded={removing} onclick={onaskremove}>{t("삭제")}</Button>{/if}
 	{/snippet}
 
-	{#if removing}
-		<RemoveExtensionConfirm name={ext.name} busy={busy} onkeep={() => onremove(true)} onwipe={() => onremove(false)} oncancel={oncancelremove} />
+	{#if removalProblem}
+		<p class="hint">{removalProblem}</p>
+	{:else if removing}
+		<RemoveExtensionConfirm name={ext.name.split("/")[0] ?? ext.name} busy={busy} onkeep={() => onremove(true)} onwipe={() => onremove(false)} oncancel={oncancelremove} />
 	{/if}
 	{#if serverText(ext)}<p class="description">{serverText(ext)}</p>{/if}
 	{#if onconfigure && ext.enabled !== undefined}
