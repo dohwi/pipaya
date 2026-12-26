@@ -15,7 +15,7 @@ import { openAIImages } from "./openai-images.ts";
 import { sniffImage } from "./image-file.ts";
 import { type Config } from "./config.ts";
 import { badRequest, conflict, notFound } from "./errors.ts";
-import { builtinProvider, checkAdvertisedTier, checkServiceTier, isOpenRouterChat, modelDefaultTier, PROXY_TIER_APIS, reasoningOption, type ModelRegistry } from "./models.ts";
+import { builtinProvider, checkAdvertisedTier, checkServiceTier, isOpenRouterChat, modelDefaultTier, PROXY_TIER_APIS, reasoningOption, selectableModel, type ModelRegistry } from "./models.ts";
 import { OptionalTier, Thinking, Tier } from "./schemas.ts";
 import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
@@ -81,6 +81,10 @@ export const CustomProviderBody = Type.Object({
 		serviceTiers: Type.Optional(Type.Array(Type.Union([Type.Literal("flex"), Type.Literal("priority"), Type.Literal("ultrafast")]), { uniqueItems: true, description: "Speeds besides standard this model accepts as `service_tier`, on a proxy that passes it on (CLIProxyAPI: priority for GPT models). Left out: the speeds OpenRouter lists for the matched model; empty: none. Only for OpenAI-format connections that are not OpenRouter, whose speeds come from its catalog." })),
 	}), { maxItems: 100, description: "May be empty: a connection can be saved first and its models added afterwards." }),
 }, { additionalProperties: false });
+export const ModelMetadataPatch = Type.Partial(Type.Pick(CustomProviderBody.properties.models.items, [
+	"name", "catalogId", "contextWindow", "maxTokens", "reasoning", "thinkingLevels", "vision", "imageGeneration", "disabled",
+]), { additionalProperties: false, minProperties: 1 });
+
 /**
  * The catalog entry a saved model points at: the OpenRouter model it was matched to, else a match by id.
  * `catalogId: null` means "manual", so nothing is looked up for it.
@@ -301,7 +305,7 @@ async function readBoundedJson(res: Response, maxBytes: number): Promise<unknown
 }
 
 /** GET {baseUrl}/models. Throws a 400 with a readable reason when the list cannot be read. */
-async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], apiKey?: string, proxy?: string): Promise<{ id: string; name?: string }[]> {
+async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], apiKey?: string, proxy?: string, saved?: ReadonlySet<string>) {
 	let url: URL;
 	try { url = new URL(baseUrl); } catch { throw badRequest("baseUrl must be a valid HTTP(S) URL"); }
 	if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -330,10 +334,12 @@ async function fetchUpstreamModels(baseUrl: string, api: CustomProvider["api"], 
 		const o = item as { id?: unknown; display_name?: unknown } | null | undefined;
 		const id = typeof o === "string" ? o : typeof o?.id === "string" ? o.id : undefined;
 		if (!id || id.length > 200 || seen.has(id)) continue;
+		// Bound discovery/additions, but still look for saved IDs anywhere in the upstream response.
+		if (models.length >= MAX_MODELS && !saved?.has(id)) continue;
 		seen.add(id);
 		const name = typeof o?.display_name === "string" && o.display_name && o.display_name !== id ? o.display_name.slice(0, 200) : undefined;
 		models.push({ id, ...(name ? { name } : {}) });
-		if (models.length >= MAX_MODELS) break;
+		if (!saved && models.length >= MAX_MODELS) break;
 	}
 	if (!models.length) throw badRequest("The endpoint's /models returned no models.");
 	return models;
@@ -381,6 +387,7 @@ export class Configuration {
 		}
 		registry.serviceTiers = id => this.catalog.serviceTiers(id);
 		registry.defaultSelection = () => this.effectiveDefaults();
+		registry.isUnavailable = (provider, id) => this.isUnavailable(provider, id);
 		registry.isImageModel = (provider, id) => this.get(provider)?.models.some((m) => m.id === id && m.imageGeneration === true) ?? false;
 	}
 
@@ -453,11 +460,15 @@ export class Configuration {
 
 	setDelegatePolicy(p: Static<typeof DelegatePolicy>) {
 		const models = [...new Set(p.models)];
-		const bad = models.find((m) => !m.includes("/") || !this.registry.models.getModel(m.slice(0, m.indexOf("/")), m.slice(m.indexOf("/") + 1)));
+		const saved = this.delegatePolicy();
+		const bad = models.find(m => {
+			const cut = m.indexOf("/");
+			const provider = m.slice(0, cut), model = m.slice(cut + 1);
+			return cut < 0 || !this.registry.models.getModel(provider, model) || (this.isUnavailable(provider, model) && !saved.models.includes(m));
+		});
 		if (bad) throw badRequest(`unknown model ${bad}; use provider/model of a configured model`);
 		if (p.policy === "allowlist" && !models.length) throw badRequest("the allowlist policy needs at least one model");
 		// A request without `roles`, `maxMinutes` or `stallMinutes` (an older client) keeps the saved ones.
-		const saved = this.delegatePolicy();
 		const data = JSON.stringify({ ...p, roles: p.roles ?? saved.roles, maxMinutes: p.maxMinutes ?? saved.maxMinutes, stallMinutes: p.stallMinutes ?? saved.stallMinutes, models });
 		this.db.query("INSERT INTO settings (key, data) VALUES ('delegate_policy', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data });
 		return this.toolsInfo();
@@ -728,17 +739,7 @@ export class Configuration {
 		return httpOriginOf(model?.baseUrl);
 	}
 
-	async save(id: string, input: Static<typeof CustomProviderBody>) {
-		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
-			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
-		}
-		let url: URL;
-		try { url = new URL(input.baseUrl); } catch { throw badRequest("baseUrl must be a valid HTTP(S) URL"); }
-		if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-			throw badRequest("baseUrl must be HTTP(S) without embedded credentials, query or fragment");
-		}
-		const ids = input.models.map((m) => m.id.trim());
-		if (ids.some((m) => !m) || new Set(ids).size !== ids.length) throw badRequest("model ids must be nonempty and unique");
+	private async validateModels(input: Static<typeof CustomProviderBody>, url: URL) {
 		if (input.models.some((m) => m.maxTokens > m.contextWindow)) throw badRequest("maxTokens must not exceed contextWindow");
 		if (!input.name.trim()) throw badRequest("name must not be blank");
 		if ([input, ...input.models].some((m) => m.icon?.startsWith("img:") && !this.images.has(m.icon))) throw badRequest("icon image not found: upload it first");
@@ -766,6 +767,45 @@ export class Configuration {
 			const levels = getSupportedThinkingLevels({ reasoning: true, thinkingLevelMap: thinkingMapFor(this.catalog, input.api, m) } as Model<any>);
 			if (!levels.includes(m.defaultThinkingLevel)) throw badRequest(`${m.id.trim()}: the default thinking level must be one of ${levels.join(", ")}`);
 		}
+	}
+
+	/** A model edit must never enter save's credential, proxy or login lifecycle. */
+	async patchModel(before: CustomProvider, model: string, patch: Static<typeof ModelMetadataPatch>, check: () => void) {
+		const current = before.models.find(m => m.id === model);
+		if (!current) throw notFound("custom model");
+		const requested = { ...current, ...patch };
+		const edited = before.api === "anthropic-messages" ? normalizeMessagesModel(requested) : requested;
+		// Native levels have a canonical order. Reordering is fine, silently changing the approved set is not.
+		if (edited.reasoning !== requested.reasoning || edited.defaultThinkingLevel !== requested.defaultThinkingLevel
+			|| edited.thinkingLevels?.length !== requested.thinkingLevels?.length
+			|| edited.thinkingLevels?.some(level => !requested.thinkingLevels?.includes(level))) {
+			throw badRequest("unsupported native reasoning settings");
+		}
+		await this.validateModels({ ...before, models: [edited] }, new URL(before.baseUrl));
+		const next = { ...before, models: before.models.map(m => m === current ? edited : m) };
+		const runtime = this.buildProvider(next);
+		check();
+		const defaults = this.effectiveDefaults();
+		if (defaults?.provider === before.id && defaults.model === model && (edited.disabled || edited.imageGeneration)) {
+			throw conflict("change the default model first");
+		}
+		this.db.query("UPDATE custom_providers SET data = $data WHERE id = $id").run({ id: before.id, data: JSON.stringify(next) });
+		this.registry.models.setProvider(runtime);
+		this.publishedRefresh.set(before.id, ++this.nextRefresh);
+	}
+
+	async save(id: string, input: Static<typeof CustomProviderBody>) {
+		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
+			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
+		}
+		let url: URL;
+		try { url = new URL(input.baseUrl); } catch { throw badRequest("baseUrl must be a valid HTTP(S) URL"); }
+		if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+			throw badRequest("baseUrl must be HTTP(S) without embedded credentials, query or fragment");
+		}
+		const ids = input.models.map((m) => m.id.trim());
+		if (ids.some((m) => !m) || new Set(ids).size !== ids.length) throw badRequest("model ids must be nonempty and unique");
+		await this.validateModels(input, url);
 		const { keys: _keys, proxy: _proxy, ...fields } = input;
 		const p: CustomProvider = { ...fields, id, name: input.name.trim(), baseUrl: url.toString().replace(/\/$/, ""), models: input.models.map(({ compaction, ...m }) => {
 			const own = m.imageGeneration ? undefined : cleanModelCompaction(compaction);
@@ -862,16 +902,20 @@ export class Configuration {
 
 	isUnavailable(providerId: string, modelId: string): boolean { return this.missing.get(providerId)?.has(modelId) ?? false; }
 
-	private setMissing(provider: string, models: Set<string>): void {
+	private writeMissing(provider: string, models: Set<string>): void {
 		const key = `upstream_missing:${provider}`;
 		if (models.size) {
 			this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data")
 				.run({ key, data: JSON.stringify([...models]) });
-			this.missing.set(provider, models);
 		} else {
 			this.db.query("DELETE FROM settings WHERE key = ?").run(key);
-			this.missing.delete(provider);
 		}
+	}
+
+	private setMissing(provider: string, models: Set<string>): void {
+		this.writeMissing(provider, models);
+		if (models.size) this.missing.set(provider, models);
+		else this.missing.delete(provider);
 	}
 
 	/** Re-read the model list of every connection that was not checked for a minute, in the background. Never throws. */
@@ -891,7 +935,7 @@ export class Configuration {
 	 * An unreachable upstream changes nothing; with `strict` the reason is thrown (a 400) instead of resolving false.
 	 * Resolves true when something changed.
 	 */
-	async refresh(id: string, strict = false): Promise<boolean> {
+	async refresh(id: string, strict = false, check?: () => void): Promise<boolean> {
 		const p = this.get(id);
 		if (!p) {
 			if (strict) throw notFound("custom provider");
@@ -905,21 +949,21 @@ export class Configuration {
 			if (strict) throw badRequest("This connection needs an API key before its model list can be read.");
 			return false;
 		}
+		check?.();
 		let listed: { id: string; name?: string }[];
-		try { listed = await fetchUpstreamModels(p.baseUrl, p.api, apiKey, this.keys.proxyFor(id, slot)); } catch (e) {
+		try { listed = await fetchUpstreamModels(p.baseUrl, p.api, apiKey, this.keys.proxyFor(id, slot), new Set(p.models.map(m => m.id))); } catch (e) {
 			if (strict) throw e;
 			return false;
 		}
+		check?.();
 		if (!this.open || revision < (this.publishedRefresh.get(id) ?? 0)) return false;
 		const current = this.get(id);
 		if (!current) return false;
-		this.publishedRefresh.set(id, revision);
 		const ids = new Set(listed.map((m) => m.id));
 		const have = new Set(current.models.map((m) => m.id));
 		const gone = new Set(current.models.filter((m) => m.fromUpstream && !ids.has(m.id)).map((m) => m.id));
 		const before = this.missing.get(id);
-		let changed = gone.size !== (before?.size ?? 0) || [...gone].some((m) => !before?.has(m));
-		if (changed) this.setMissing(id, gone);
+		const changed = gone.size !== (before?.size ?? 0) || [...gone].some((m) => !before?.has(m));
 		// A model typed in by hand that the upstream does list is one of its own from now on, so it is flagged if it ever disappears.
 		const adopted = current.models.some((m) => !m.fromUpstream && ids.has(m.id));
 		const room = Math.max(0, MAX_MODELS - current.models.length);
@@ -927,11 +971,16 @@ export class Configuration {
 		if (added.length || adopted) {
 			const models = current.models.map((m) => (!m.fromUpstream && ids.has(m.id) ? { ...m, fromUpstream: true } : m));
 			const next: CustomProvider = { ...current, models: [...models, ...added] };
-			this.db.query("UPDATE custom_providers SET data = $data WHERE id = $id").run({ id, data: JSON.stringify(next) });
-			this.registry.models.setProvider(this.buildProvider(next));
-			changed = true;
-		}
-		return changed;
+			const runtime = this.buildProvider(next);
+			this.db.transaction(() => {
+				this.db.query("UPDATE custom_providers SET data = $data WHERE id = $id").run({ id, data: JSON.stringify(next) });
+				if (changed) this.writeMissing(id, gone);
+			})();
+			if (changed) this.missing.set(id, gone);
+			this.registry.models.setProvider(runtime);
+		} else if (changed) this.setMissing(id, gone);
+		this.publishedRefresh.set(id, revision);
+		return changed || added.length > 0 || adopted;
 	}
 
 	/** Re-read one connection's model list now (the refresh button). Unlike the background refresh, failures are reported. */
@@ -971,7 +1020,7 @@ export class Configuration {
 	}
 
 	async setDefaults(selection: DefaultModelSelection | null) {
-		if (selection && !this.registry.models.getModel(selection.provider, selection.model)) throw badRequest("unknown provider/model");
+		if (selection && !selectableModel(this.registry, selection, this.defaults())) throw badRequest("unknown provider/model or unavailable upstream");
 		if (selection && this.registry.isModelHidden?.(selection.provider, selection.model)) throw badRequest("model is hidden from new selections");
 		if (selection && this.registry.isImageModel?.(selection.provider, selection.model)) throw badRequest("an image model cannot be the chat default; set it as the image model instead");
 		if (selection?.serviceTier) await checkServiceTier(this.registry, selection.provider, selection.model, selection.serviceTier);

@@ -4,7 +4,7 @@ import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
 import { codenamePrefixOf, nameKey, SESSION_NAME_RE } from "./member-names.ts";
-import { reasoningOption, type ModelRegistry } from "./models.ts";
+import { reasoningOption, selectableModel, type ModelRegistry } from "./models.ts";
 import { inBackground } from "./concurrency-gate.ts";
 import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
 import { COMPLETION_RETRY, completeWithUpstreamRetry } from "./upstream-retry.ts";
@@ -354,7 +354,7 @@ export class SystemModelSettings {
 		};
 		if (next.model && isAcpProvider(next.model.provider)) throw badRequest("an agent CLI profile cannot be the system model");
 		// A patch that leaves the model untouched still works if its connection disappeared.
-		if (input.model && !this.registry.models.getModel(input.model.provider, input.model.model)) {
+		if (input.model && !selectableModel(this.registry, input.model, prev.model)) {
 			throw badRequest(`unknown model ${input.model.provider}/${input.model.model}`);
 		}
 		this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: KEY, data: JSON.stringify(next) });

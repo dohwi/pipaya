@@ -10,7 +10,7 @@ import { badRequest } from "./errors.ts";
 import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, exifOrientation } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
-import type { ModelRegistry } from "./models.ts";
+import { selectableModel, type ModelRegistry } from "./models.ts";
 import { safePath, type ToolContext, type ToolDef } from "./tools.ts";
 
 /**
@@ -69,7 +69,7 @@ export class ImageModelSettings {
 
 	set(next: ImageModelValue): ImageModelValue {
 		if (next.model) {
-			if (!this.registry.models.getModel(next.model.provider, next.model.model)) throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
+			if (!selectableModel(this.registry, next.model, this.get().model)) throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 			if (!this.registry.isImageModel?.(next.model.provider, next.model.model)) throw badRequest(`${next.model.provider}/${next.model.model} is not an image model`);
 		}
 		this.db.query("INSERT INTO settings (key, data) VALUES ($key, $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ key: KEY, data: JSON.stringify(next) });

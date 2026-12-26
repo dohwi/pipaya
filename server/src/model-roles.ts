@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import { badRequest } from "./errors.ts";
-import type { ModelRegistry } from "./models.ts";
+import { selectableModel, type ModelRegistry } from "./models.ts";
 
 /**
  * Named model slots ("light", "summary", "explore", ...). The server and extensions refer to a ROLE, never to a
@@ -29,25 +29,26 @@ export class ModelRoles {
 
 	/** Replaces the table. Every entry must name a model that exists now, so a typo fails here and not mid-run. */
 	set(roles: RoleTable): RoleTable {
-		for (const [name, selection] of Object.entries(roles)) this.validate(name, selection);
+		const saved = this.list();
+		for (const [name, selection] of Object.entries(roles)) this.validate(name, selection, saved[name]);
 		return this.save(roles);
 	}
 
 	/** An unrelated slot may point to a model that has since disappeared or been hidden. */
 	setOne(name: string, selection: RoleTable[string] | null): RoleTable {
-		this.validate(name, selection);
 		const roles = this.list();
+		this.validate(name, selection, roles[name]);
 		if (selection) roles[name] = selection;
 		else delete roles[name];
 		return this.save(roles);
 	}
 
-	private validate(name: string, selection: RoleTable[string] | null) {
+	private validate(name: string, selection: RoleTable[string] | null, saved?: RoleTable[string]) {
 		if (!ROLE_NAME.test(name)) throw badRequest(`invalid role name "${name}": use ${ROLE_NAME.source}`);
 		if (!selection) return;
 		const { provider, model } = selection;
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`role "${name}": model ${provider}/${model} is hidden from new selections`);
-		if (!this.registry.models.getModel(provider, model)) throw badRequest(`role "${name}": unknown model ${provider}/${model}`);
+		if (!selectableModel(this.registry, selection, saved)) throw badRequest(`role "${name}": unknown model ${provider}/${model}`);
 	}
 
 	private save(roles: RoleTable): RoleTable {

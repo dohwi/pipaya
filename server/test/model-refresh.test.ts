@@ -133,6 +133,61 @@ describe("live model list", () => {
 		expect((await api("PUT", `/configuration/providers/${id}`, { ...body, models: [row] })).status).toBe(200);
 	});
 
+	test("refresh checks saved IDs beyond the discovery cap and preserves unavailable slots in full saves", async () => {
+		const provider = "long-list", path = `/configuration/providers/${provider}`;
+		const previous = listed;
+		const endpoint = { baseUrl: `http://127.0.0.1:${upstream.port}/many`, api: "openai-completions" };
+		const saved = { provider, model: "pinned" }, manual = { provider, model: "typed" };
+		const image = { provider, model: "picture" };
+		try {
+			listed = [...Array.from({ length: 120 }, (_, i) => `listed-${i}`), saved.model, manual.model, image.model];
+			expect((await api("POST", "/configuration/discover", endpoint)).body.models).toHaveLength(100);
+			expect((await api("PUT", path, { ...endpoint, name: "Many", authRequired: false,
+				models: [model(saved.model, { fromUpstream: true }), model(manual.model), model(image.model, { imageGeneration: true })] })).status).toBe(200);
+			const first = (await api("POST", `${path}/refresh`)).body.models;
+			expect(first).toHaveLength(100);
+			expect(first[0].unavailable).toBeUndefined();
+			expect(first[1].fromUpstream).toBe(true);
+			const chat = await app.sessions.create(saved);
+			expect((await api("PUT", "/configuration/defaults", saved)).status).toBe(200);
+			expect((await api("PUT", "/fallback-model", { model: saved })).status).toBe(200);
+			expect((await api("PUT", "/image-model", { model: image })).status).toBe(200);
+			expect((await api("PUT", "/compaction", { model: saved, auto: true })).status).toBe(200);
+			expect((await api("PUT", "/system-model", { model: saved })).status).toBe(200);
+			expect((await api("PUT", "/model-roles", { roles: { light: saved } })).status).toBe(200);
+			listed = listed.slice(0, 120);
+			const missing = (await api("POST", `${path}/refresh`)).body.models;
+			expect(missing[0].unavailable).toBe(true);
+			expect(missing[1].unavailable).toBe(true);
+			expect(missing[2].unavailable).toBe(true);
+			expect((await api("PUT", "/configuration/defaults", { ...saved, thinkingLevel: "off" })).status).toBe(200);
+			expect((await api("PUT", "/configuration/defaults", manual)).status).toBe(400);
+			expect((await api("PUT", "/fallback-model", { model: saved })).status).toBe(200);
+			expect((await api("PUT", "/fallback-model", { model: manual })).status).toBe(400);
+			expect((await api("PUT", "/image-model", { model: image })).status).toBe(200);
+			expect((await api("PUT", "/image-model", { model: null })).status).toBe(200);
+			expect((await api("PUT", "/image-model", { model: image })).status).toBe(400);
+			expect(app.sessions.get(chat.id)).toMatchObject(saved);
+			await expect(app.sessions.create(saved)).rejects.toThrow("unavailable upstream");
+			const compact = await api("PUT", "/compaction", { model: saved, auto: false });
+			expect(compact.body.settings).toMatchObject({ model: saved, auto: false });
+			expect((await api("PUT", "/system-model", { model: saved, tasks: { sessionTitle: false } })).status).toBe(200);
+			const roles = { light: saved, summary: { provider, model: "listed-1" } };
+			expect((await api("PUT", "/model-roles", { roles })).body.roles).toEqual(roles);
+			expect((await api("PUT", "/model-roles", { roles: { ...roles, summary: saved } })).status).toBe(400);
+			expect((await api("PUT", "/compaction", { model: manual, auto: false })).status).toBe(400);
+			expect((await api("PUT", "/system-model", { model: manual })).status).toBe(400);
+		} finally {
+			listed = previous;
+			await api("PUT", "/configuration/defaults", null);
+			await api("PUT", "/fallback-model", { model: null });
+			await api("PUT", "/image-model", { model: null });
+			await api("PUT", "/compaction", { model: null, auto: true });
+			await api("PUT", "/system-model", { model: null, tasks: { sessionTitle: true } });
+			await api("PUT", "/model-roles", { roles: {} });
+		}
+	});
+
 	test("a restarted server reads every connection's model list on its own", async () => {
 		listed = ["one", "two", "three"];
 		await app.close();

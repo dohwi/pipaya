@@ -3,7 +3,7 @@ import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
-import type { ModelRegistry } from "./models.ts";
+import { selectableModel, type ModelRegistry } from "./models.ts";
 import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
 
 /**
@@ -36,7 +36,7 @@ export class FallbackModelSettings {
 
 	set(next: FallbackModelValue): FallbackModelValue {
 		if (next.model) {
-			if (!this.registry.models.getModel(next.model.provider, next.model.model)) {
+			if (!selectableModel(this.registry, next.model, this.get().model)) {
 				throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 			}
 			if (this.registry.isImageModel?.(next.model.provider, next.model.model)) {

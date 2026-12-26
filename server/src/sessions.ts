@@ -205,6 +205,7 @@ export class SessionManager {
 	/** Chat models usable now (provider/model), refreshed on demand by list_models, at most every few seconds. */
 	private chatModelIds: string[] = [];
 	private chatModelsAt = 0;
+	private modelRevision = 0;
 	private refreshingModels?: Promise<void>;
 	private closing = false;
 	private sweeper: ReturnType<typeof setInterval>;
@@ -304,8 +305,17 @@ export class SessionManager {
 				// A run checks its budget at its next turn boundary by itself.
 				onSpent: (id) => { const l = this.live.get(id); if (l && !l.running) this.checkBudget(id, l); },
 			});
-			bus.subscribe((e) => { if (e.type === "configuration_updated" || e.type === "provider_updated") this.ahead?.refresh(); });
 		}
+		bus.subscribe((e) => {
+			if (e.type !== "configuration_updated" && e.type !== "provider_updated") return;
+			const scope = (e.data as { scope?: string }).scope;
+			if (e.type === "provider_updated" || scope === "provider" || scope === "acp") {
+				this.modelRevision++;
+				this.chatModelsAt = 0;
+				this.chatModelIds = [];
+			}
+			this.ahead?.refresh();
+		});
 		this.workdirOps = new SessionWorkdirs({
 			store,
 			bus,
@@ -437,7 +447,7 @@ export class SessionManager {
 	}
 
 	/** Only direct client turns, never extensions, scheduled, peer, goal or mixed-origin turns. */
-	private interactiveChange(self: string, tool: "peer" | "sidebar", signal?: AbortSignal) {
+	private interactiveChange(self: string, tool: "peer" | "sidebar" | typeof SERVER_SETTINGS_TOOL, signal?: AbortSignal) {
 		const live = this.live.get(self);
 		signal?.throwIfAborted();
 		if (this.closing || !live?.running || live.stopCause || !live.clientPrompt || live.origin !== "user" || live.unattended
@@ -447,14 +457,14 @@ export class SessionManager {
 		return live;
 	}
 
-	/** Retargeting an existing scheduled chat can change which instructions run unattended. Never auto-approve. */
-	private async confirmHomeChange(self: string, question: string, signal?: AbortSignal) {
-		const q = this.questions, live = this.interactiveChange(self, "peer", signal), run = live.settled, generation = this.ext?.generation;
+	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
+	private async confirmOwnerChange(self: string, tool: "peer" | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal) {
+		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
 		const check = () => {
-			if (live !== this.interactiveChange(self, "peer", signal) || live.settled !== run || generation !== this.ext?.generation
+			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation
 				|| this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
 				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
-				throw conflict("home change requires enabled questions and an uninterrupted user run");
+				throw conflict("change requires enabled questions and an uninterrupted user run");
 			}
 		};
 		if (!q) throw conflict("session change confirmation unavailable");
@@ -504,7 +514,7 @@ export class SessionManager {
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmHomeChange(self, question, signal);
+			const check = await this.confirmOwnerChange(self, "peer", question, signal);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -4318,7 +4328,9 @@ export class SessionManager {
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(sessionId),
 			devicePrefs: this.devicePrefsStore,
-			serverSettings: this.serverSettings,
+			serverSettings: this.serverSettings && ((section, values, caller) => this.serverSettings!(section, values, caller && {
+				...caller, confirmModels: question => this.confirmOwnerChange(sessionId, SERVER_SETTINGS_TOOL, question, caller.signal),
+			})),
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;
@@ -4370,7 +4382,7 @@ export class SessionManager {
 	}
 
 	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
-		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.registry.isModelHidden?.(provider, model)) return null;
+		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.excludedModel(provider, model)) return null;
 		const registered = this.registry.models.getModel(provider, model);
 		return registered && await this.registry.models.checkAuth(provider) ? registered : null;
 	}
@@ -5125,8 +5137,10 @@ export class SessionManager {
 
 	private async readChatModels(): Promise<void> {
 		try {
+			const revision = this.modelRevision;
 			const all = await this.registry.models.getAvailable();
-			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
+			if (revision !== this.modelRevision) return this.readChatModels();
+			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.excludedModel(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
 			this.chatModelsAt = Date.now();
 		} catch { /* keep the last list: the tool text only loses its hint */ }
 	}
@@ -5142,7 +5156,12 @@ export class SessionManager {
 		return this.registry.models.getModel(model.slice(0, i), model.slice(i + 1)) ? { provider: model.slice(0, i), model: model.slice(i + 1) } : { provider, model };
 	}
 
+	private excludedModel(provider: string, model: string) {
+		return this.registry.isModelHidden?.(provider, model) || this.registry.isUnavailable?.(provider, model);
+	}
+
 	private assertVisibleModel(provider: string, model: string): void {
+		if (this.registry.isUnavailable?.(provider, model)) throw badRequest(`model ${provider}/${model} is unavailable upstream`);
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
 	}
 
@@ -5181,7 +5200,7 @@ export class SessionManager {
 			if (!(await this.registry.models.checkAuth(p))) throw badRequest(`provider ${p} is not configured; set its API key first`);
 			return { provider: p, model: m };
 		}
-		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
+		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.excludedModel(m.provider, m.id));
 		const found = m ? available.find((x) => x.id === m) : available[0];
 		// an "any account" model found by its id alone still goes on an account
 		const pick = found && isAutoModel(found.id) ? { provider: found.provider, id: this.accountFor(found.provider, found.id, opts) } : found;

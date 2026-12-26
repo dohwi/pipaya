@@ -113,11 +113,19 @@ export interface ModelRegistry {
 	models: MutableModels;
 	serviceTiers?: (id: string) => Promise<ServiceTier[]>;
 	/** Excluded from new model selections, but still registered for an existing session. */
+	isUnavailable?: (provider: string, id: string) => boolean;
 	isModelHidden?: (provider: string, id: string) => boolean;
 	/** Whether this model makes pictures (image generation) instead of writing text. */
 	isImageModel?: (provider: string, id: string) => boolean;
 	/** Persisted defaults take priority over startup environment defaults. */
 	defaultSelection?: () => { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null } | null;
+}
+
+type ModelId = { provider: string; model: string };
+/** Full-form saves may retain a missing upstream model in its original slot, never assign it to another. */
+export function selectableModel(reg: ModelRegistry, { provider, model }: ModelId, saved?: ModelId | null) {
+	const unchanged = saved?.provider === provider && saved.model === model;
+	return (unchanged || !reg.isUnavailable?.(provider, model)) && !!reg.models.getModel(provider, model);
 }
 
 /** Reasoning strengths this model accepts, weakest first; empty when it has no reasoning. */
