@@ -116,4 +116,16 @@ describe("GET /providers/usage", () => {
 		expect((await api("DELETE", "/providers/anthropic/credential")).statusCode).toBe(200);
 		expect(await usage()).toEqual([]);
 	});
+
+	test("a pending usage response cannot restore readings discarded by a new login", async () => {
+		const login = { type: "oauth", access: "mock", refresh: "r", expires: Date.now() + 3600_000 } as Credential;
+		signIn("anthropic", login);
+		usageAnswer = () => {
+			signIn("anthropic", { ...login, access: "replacement" } as Credential);
+			return Response.json({ five_hour: { utilization: 90 } });
+		};
+		expect(await usage()).toEqual([]);
+		usageAnswer = () => Response.json({ five_hour: { utilization: 5 } });
+		expect((await usage())[0]?.windows[0]?.usedPercent).toBe(5);
+	});
 });

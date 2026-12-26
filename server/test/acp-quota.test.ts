@@ -205,6 +205,17 @@ describe("AcpQuotas", () => {
 		expect(n).toBe(2);
 	});
 
+	test("ordinary reads join a forced refresh even inside the normal TTL; extension polls still return immediately", async () => {
+		const { q, tick, calls } = setup(async () => ok);
+		const before = await q.read("a");
+		tick(11_000);
+		const refresh = q.read("a", true);
+		const ordinary = q.read("a");
+		expect(await q.readStale("a")).toBe(before);
+		expect(await ordinary).toBe(await refresh);
+		expect(calls()).toBe(2);
+	});
+
 	test("caches a reading; concurrent asks share one CLI run; refresh honours a short floor", async () => {
 		let release!: () => void;
 		const gate = new Promise<void>((r) => { release = r; });

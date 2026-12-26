@@ -86,6 +86,31 @@ function makeHost(store: SessionStore, overrides: Partial<PeerHost> = {}) {
 }
 
 describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
+	test("Stop during a speed approval cancels even a plain create queued behind it", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			const stop = new AbortController(), started = Promise.withResolvers<void>();
+			let calls = 0;
+			const { peers, delivered } = makeHost(store, {
+				create: async (_input, _parent, _remote, signal) => {
+					calls++;
+					started.resolve();
+					if (!signal?.aborted) await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+					throw signal!.reason;
+				},
+			});
+			const first = peers.create("a", { message: "first", serviceTier: "priority" }, stop.signal);
+			await started.promise;
+			const next = peers.create("a", { message: "queued" }, stop.signal);
+			stop.abort(new Error("stopped"));
+			const results = await Promise.allSettled([first, next]);
+			expect(results.map(r => r.status)).toEqual(["rejected", "rejected"]);
+			expect(calls).toBe(1);
+			expect(delivered).toHaveLength(0);
+		} finally { db.close(); }
+	});
+
 	test("only pre-dispatch rejections carry peer codes; long remote reads stay bounded", async () => {
 		const { db, store, seed } = makeStore();
 		try {

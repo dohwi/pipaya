@@ -64,6 +64,69 @@ beforeAll(async () => {
 	boss = (await create("manager")).id;
 });
 afterAll(async () => { await app?.close(); upstream?.stop(); rmSync(root, { recursive: true, force: true }); });
+describe("owner-confirmed agent speed", () => {
+	test("only an explicit approved local child speed is persisted; refusal or a stale target leaves it alone", async () => {
+		const model = { ...ECHO_MODEL, serviceTiers: ["priority"] };
+		expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [model] })).statusCode).toBe(200);
+		expect(await call("peer", { action: "list_models" })).toContain("serviceTier: auto/default/priority");
+		const input = { action: "create", message: "child task", serviceTier: "priority", notify: false };
+		const children = () => store().list({ limit: 100 }).filter(r => r.parentId === boss);
+		expect(await call("peer", { ...input, serviceTier: "ultrafast" })).toContain("not available");
+		expect(await call("peer", input, true)).toContain("interactive run");
+		await answer(await change("peer", input), "거절");
+		expect(children()).toHaveLength(0);
+		app.sessions.update(boss, { toolOverrides: { ask_user: false } });
+		const approval = await change("peer", input);
+		expect(approval.question).toContain("priority");
+		expect(approval.question).toContain(ECHO_MODEL.id);
+		expect(approval.permission).toBe(true);
+		expect(children()).toHaveLength(0);
+		await answer(approval);
+		app.sessions.update(boss, { toolOverrides: {} });
+		expect(result(boss)).not.toContain("changed during confirmation");
+		expect(children()).toHaveLength(1);
+		const { id, name } = children()[0]!;
+		await idle(id);
+		expect(app.sessions.get(id).serviceTier).toBe("priority");
+		const update = { action: "set", name, serviceTier: "auto" };
+		expect(await call("peer", { ...update, name: "manager" })).toContain("idle child");
+		expect(await call("peer", { ...update, purpose: "other" })).toContain("separately");
+		const stale = await change("peer", update);
+		app.sessions.update(id, { purpose: "changed" });
+		await answer(stale);
+		expect(app.sessions.get(id).serviceTier).toBe("priority");
+		await answer(await change("peer", update));
+		expect(app.sessions.get(id).serviceTier).toBeNull();
+		expect(JSON.parse(await call("peer", { action: "get", name })).serviceTier).toBe("auto");
+		await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl));
+	});
+
+	test("an approved delegate tier reaches only the subagent request, never the parent", async () => {
+		const policy = (await api("GET", "/configuration")).json().tools.delegate;
+		const provider = echoProviderBody(upstream.baseUrl);
+		try {
+			await api("PUT", "/configuration/providers/echo", { ...provider, models: [{ ...ECHO_MODEL, serviceTiers: ["priority"] }] });
+			await api("PUT", "/configuration/delegate", { ...policy, roles: "any" });
+			const input = { role: "lookup", task: "check this", serviceTier: "priority" };
+			const start = upstream.requests.length;
+			const paid = () => upstream.requests.slice(start).filter(r => r.body.service_tier === "priority");
+			await answer(await change("delegate", input), "거절");
+			expect(paid()).toHaveLength(0);
+			await answer(await change("delegate", input));
+			expect(paid()).toHaveLength(1);
+			expect(app.sessions.get(boss).serviceTier).toBeNull();
+			app.sessions.update(boss, { serviceTier: "priority" });
+			const offset = upstream.requests.length;
+			await answer(await change("delegate", { ...input, serviceTier: "auto" }));
+			expect(upstream.requests.slice(offset).map(r => r.body.service_tier)).toEqual(["priority", undefined, "priority"]);
+		} finally {
+			app.sessions.update(boss, { serviceTier: null });
+			await api("PUT", "/configuration/delegate", policy);
+			await api("PUT", "/configuration/providers/echo", provider);
+		}
+	});
+});
+
 
 describe("local session settings", () => {
 	test("permanent home and title update together, retain identity, reload tools and persist across restart", async () => {

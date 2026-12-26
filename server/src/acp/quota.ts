@@ -395,11 +395,11 @@ export class AcpQuotas {
 	read(profileId: string, force = false): Promise<AcpQuotaReading> {
 		const cancelled = (): AcpQuotaReading => ({ profileId, status: "error", windows: [], error: "the read was cancelled", checkedAt: this.now() });
 		if (this.closed) return Promise.resolve(cancelled());
+		const running = this.running.get(profileId);
+		if (running) return running.promise;
 		const hit = this.cache.get(profileId);
 		const ttl = hit?.status === "ok" || hit?.status === "unavailable" ? QUOTA_TTL_MS : QUOTA_ERROR_TTL_MS;
 		if (hit && this.now() - hit.checkedAt < (force ? QUOTA_FORCE_FLOOR_MS : ttl)) return Promise.resolve(hit);
-		const running = this.running.get(profileId);
-		if (running) return running.promise;
 		const controller = new AbortController();
 		const { signal } = controller;
 		const job = (async (): Promise<AcpQuotaReading> => {

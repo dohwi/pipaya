@@ -135,3 +135,17 @@ test("a lane refused by the per-run limit gives its waited-for slot back", async
 	slot();
 	limits.forget("s");
 });
+
+test("delegate speed is per task: omission inherits normally, auto clears, never copy the first override", async () => {
+	const tiers: (string | null | undefined)[] = [];
+	const tool = buildTools(["delegate"], tmpdir(), [], {
+		delegate: async (_id, input) => {
+			tiers.push(input.serviceTier);
+			return { content: [{ type: "text", text: "done" }], details: {} };
+		},
+	})[0]!;
+	await tool.execute("c", { role: "a", task: "one", serviceTier: "priority", more: [
+		{ task: "two" }, { task: "three", serviceTier: "auto" }, { task: "four", serviceTier: "default" },
+	] });
+	expect(tiers).toEqual(["priority", undefined, null, "default"]);
+});

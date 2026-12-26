@@ -28,7 +28,9 @@ Where they are read from (each entry is a file or a folder; names starting with 
 
 The server ships no extensions of its own: install them from the marketplace (`pipaya-marketplace`; the default ones are folders of `pipaya-extensions`). `ask_user` and `peer` are built in: an older extension that only added one of them is not loaded. `examples/extensions/todo.ts` is a small one to copy from.
 
-Reload without a restart: `POST /server-extensions/reload`. Loaded extensions, their tools, commands, methods and load errors: `GET /server-extensions`, `GET /server-extensions/errors[?extension=name]`. A load error disables only the failing extension.
+Reload without a restart as admin: Settings → Server extensions → **Reload server extensions**, or `POST /server-extensions/reload`. Loaded extensions, their tools, commands, methods and load errors: `GET /server-extensions`, `GET /server-extensions/errors[?extension=name]`. A load error disables only the failing extension.
+
+`GET /server-extensions` reports `removal` per entry. Only an admin can remove a `managed` package from the server's installation folder. For `external` entries (such as `~/.agents/extensions`) manage files at their source. `missing` means the host still has an entry whose file is gone. Reload after manual changes; refreshing the list alone does not unload code.
 
 The server owner can stop or restart a package without deleting files or settings (`PUT /server-extensions/:extension/execution` with `{enabled: false}` or `{enabled: true}`). This reloads the host. Stop affects every entry in the same package. Old tool calls are rejected; use the supplied abort signal and close timers and listeners on unload. Server extensions are trusted code, not sandboxed processes. Stopping an extension cannot undo side effects.
 

@@ -14,6 +14,7 @@ import { agentCommandArgv, pickCommandShell, shellNote } from "./command-shell.t
 import type { PeerOptions } from "./extensions/types.ts";
 import { namedPeer, PEER_OPTIONS, type ManageAction, type ManageArgs, type OutboundPeer, type PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
+import type { ServiceTier } from "./openrouter-catalog.ts";
 import { stringEnum } from "./string-enum.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
@@ -86,7 +87,7 @@ export interface ToolContext {
 	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal, origin?: typeof builtinAsk): Promise<string>;
 	/** Run a one-off subagent and return its answer (`delegate`). Rejects with a conflict when a limit is hit; the signal stops the subagent. */
 	/** `slot`: a running slot already taken for this subagent (a batch entry), used instead of taking another. */
-	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void): Promise<AgentToolResult<any>>;
+	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void): Promise<AgentToolResult<any>>;
 	/** The role policy of `delegate` now: `any` lets `role` name a role with no file (read in `create`, so the tool text matches it). */
 	delegateRoles?(): "defined" | "any";
 	/** The model policy of `delegate` now (read in `create`, so the tool text lists the models a call may name). */
@@ -97,6 +98,7 @@ export interface ToolContext {
 	delegateSlot?(signal?: AbortSignal): Promise<() => void>;
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
 	chatModels?(signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
+	modelSpeed?(provider: string, id: string): string;
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
@@ -110,7 +112,8 @@ export interface ToolContext {
 		list(): string;
 		abort(name: string): Promise<string>;
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
-		create(input: PeerCreateInput): Promise<string>;
+		speed?(name: string, tier: ServiceTier | null, signal?: AbortSignal): Promise<string>;
+		create(input: PeerCreateInput, signal?: AbortSignal): Promise<string>;
 		manage(name: string, action: ManageAction, a?: ManageArgs): string;
 		settings?(name: string, edit?: { title?: string; cwd?: string }, signal?: AbortSignal): Promise<string>;
 		group(action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }): string;
@@ -1920,17 +1923,22 @@ const PEER_NOTE = " Sessions are the user's @names.";
 /** Lists cost tokens on every turn: past this many ids the rest are only counted. */
 const MODEL_LIST_CAP = 40;
 /** "p: a, b; q: c" for provider/model ids (shorter than repeating each provider), capped; empty when there are none. */
-export function modelList(ids: readonly string[]): string {
+export function modelList(ids: readonly string[], speed?: (provider: string, id: string) => string): string {
 	const by = new Map<string, string[]>();
 	for (const id of ids.slice(0, MODEL_LIST_CAP)) {
 		const i = id.indexOf("/");
 		if (i <= 0) continue;
-		const p = id.slice(0, i);
-		by.set(p, [...(by.get(p) ?? []), id.slice(i + 1)]);
+		const p = id.slice(0, i), model = id.slice(i + 1);
+		by.set(p, [...(by.get(p) ?? []), model + (speed?.(p, model) ?? "")]);
 	}
 	const more = ids.length > MODEL_LIST_CAP ? ` (and ${ids.length - MODEL_LIST_CAP} more)` : "";
 	return [...by].map(([p, ms]) => `${p}: ${ms.join(", ")}`).join("; ") + more;
 }
+
+const speedOption = (scope: string) => Type.Optional(stringEnum(["auto", "default", "flex", "priority", "ultrafast"], {
+	description: `${scope} Omit unless the user explicitly requests a speed for this target. Requires owner confirmation. auto = no override sent, default = standard, priority = fast. May cost extra.`,
+}));
+const toolTier = (tier?: ServiceTier | "auto") => tier === "auto" ? null : tier;
 
 const PEER_ACTIONS = ["servers", "send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "get", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
 type PeerAction = (typeof PEER_ACTIONS)[number];
@@ -1954,7 +1962,7 @@ const peerTool: ToolDef = {
 				...(network ? [REMOTE_PEER_HELP] : []),
 				"send to session/group (local groups with /: @group:full/handle). Use wake:false for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
-				"list_models: check provider/model choices for create/set and delegate eligibility.",
+				"list_models: check provider/model choices, speed support and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
 				"answer pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
 				"create returns @name; local create reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
@@ -1983,6 +1991,7 @@ const peerTool: ToolDef = {
 				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote: path on destination relative to its default folder, ~/ or absolute); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
 				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
+				serviceTier: speedOption("Local create or standalone set on your idle child session only."),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
 				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
@@ -1992,6 +2001,7 @@ const peerTool: ToolDef = {
 			}, { additionalProperties: false }),
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
+				if (p.serviceTier !== undefined && a !== "create" && a !== "set") throw new Error("serviceTier requires local create or set");
 				const target = (a === "send" ? p.to : p.name)?.replace(/^@/, "");
 				const localGroup = target && isLocalGroupTag(target);
 				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
@@ -2040,7 +2050,7 @@ const peerTool: ToolDef = {
 				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];
-					const list = modelList(ids);
+					const list = modelList(ids, ctx?.modelSpeed);
 					const cli = (ctx?.noDelegateProviders?.() ?? []).filter((p) => ids.some((id) => id.startsWith(`${p}/`)));
 					const note = cli.length ? ` (${cli.join(", ")}: sessions only, not for delegate)` : "";
 					return text(list ? `Available chat models (provider: models): ${list}${note}` : "No chat models are configured.", { action: a });
@@ -2048,6 +2058,10 @@ const peerTool: ToolDef = {
 				const peers = ctx?.peers;
 				if (!peers) throw new Error("messaging other sessions is not available in this session");
 				const name = () => need(p.name, "name", a);
+				if (a === "set" && p.serviceTier !== undefined) {
+					if (!peers.speed || Object.keys(p).some(k => !["action", "name", "serviceTier"].includes(k))) throw new Error("set serviceTier separately on your local child session");
+					return text(await peers.speed(name(), toolTier(p.serviceTier)!, signal), { action: a, name: p.name });
+				}
 				if (a === "get" || (a === "set" && (p.title !== undefined || p.cwd !== undefined))) {
 					if (!peers.settings) throw new Error("session settings unavailable");
 					const keys = a === "get" ? ["action", "name"] : ["action", "name", "title", "cwd"];
@@ -2063,7 +2077,7 @@ const peerTool: ToolDef = {
 					case "answer": return text(peers.answer(name(), { answer: p.answer, answers: p.answers, toolCallId: p.toolCallId }), { action: a, name: p.name });
 					case "create": {
 						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, ...rest } = p;
-						return text(await peers.create({ ...rest, message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"] }), { action: a });
+						return text(await peers.create({ ...rest, serviceTier: toolTier(p.serviceTier), message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"] }, signal), { action: a });
 					}
 					case "close": case "resume": case "delete": case "cancel_queued": case "rename": case "set":
 						return text(peers.manage(name(), a, { mode: p.mode, text: p.text, newName: p.newName, purpose: p.purpose, provider: p.provider, model: p.model, thinkingLevel: p.thinkingLevel as ManageArgs["thinkingLevel"] }), { action: a, name: p.name });
@@ -2165,19 +2179,21 @@ const delegateTool: ToolDef = {
 				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
+				serviceTier: speedOption("API subagent only; applies to this task alone."),
 				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Reasoning strength. Omit to use the role's own level, else the session's (same model) or the model's default" })),
 				more: Type.Optional(Type.Array(Type.Object({
 					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
+					serviceTier: speedOption("API subagent only; not inherited from the first task."),
 					thinking: Type.Optional(stringEnum(THINKING_LEVELS)),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields default to this call's. Answers come back together, in order.` })),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields except serviceTier default to this call's. Answers come back together, in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
-				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking };
-				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel }[] }).more ?? [])
-					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking }));
+				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking, serviceTier: toolTier(p.serviceTier) };
+				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | "auto" }[] }).more ?? [])
+					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking, serviceTier: toolTier(m.serviceTier) }));
 				if (!rest.length) return ctx.delegate(id, first, signal, (t, model) => onUpdate?.(text(t, { running: true, model })));
 				// Match batchDetails: keep the leading model stable as other lanes report progress.
 				let firstModel: string | undefined;

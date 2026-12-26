@@ -18,7 +18,7 @@ import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
 import type { EventBus } from "./events.ts";
-import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
+import { callThinkingLevel, checkServiceTier, takesServiceTier, ownTiers, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
@@ -367,7 +367,7 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId, remote) => this.create(input, parentId, { listUnderParent: true, remote }),
+			create: (input, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, remote, signal }),
 			busy: id => this.adminBusy(id),
 			empty: created => this.isEmpty(created.id, created.purpose),
 			atCapacity: () => this.atCapacity(),
@@ -451,7 +451,7 @@ export class SessionManager {
 	}
 
 	/** Only direct client turns, never extensions, scheduled, peer, goal or mixed-origin turns. */
-	private interactiveChange(self: string, tool: "peer" | "sidebar" | typeof SERVER_SETTINGS_TOOL, signal?: AbortSignal) {
+	private interactiveChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | "sidebar" | typeof SERVER_SETTINGS_TOOL, signal?: AbortSignal) {
 		const live = this.live.get(self);
 		signal?.throwIfAborted();
 		if (this.closing || !live?.running || live.stopCause || !live.clientPrompt || live.origin !== "user" || live.unattended
@@ -462,14 +462,14 @@ export class SessionManager {
 	}
 
 	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
-	private async confirmOwnerChange(self: string, tool: "peer" | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal) {
+	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal, requireAsk = false) {
 		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
 		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
 			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
 				throw conflict("change requires an uninterrupted user run");
 			}
-			if (tool === "peer" && (this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
+			if (requireAsk && (this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
 				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL)))) {
 				throw conflict("change requires enabled questions and an uninterrupted user run");
 			}
@@ -486,6 +486,30 @@ export class SessionManager {
 			}
 			return check;
 		});
+	}
+
+	private async confirmSpeed(self: string, tool: "peer" | typeof DELEGATE_TOOL, target: string, provider: string, model: string, tier: ServiceTier | null, signal?: AbortSignal) {
+		this.interactiveChange(self, tool, signal);
+		const selected = this.registry.models.getModel(provider, model);
+		if (!takesServiceTier(selected)) throw badRequest("model does not support speed selection");
+		if (tier !== null) await checkServiceTier(this.registry, provider, model, tier);
+		const label = tier === null ? "자동" : tier === "default" ? "표준" : tier === "priority" ? "fast (priority)" : tier;
+		const check = await this.confirmOwnerChange(self, tool, `${target} 응답 속도를 지정할까요?\n모델: ${quoted(`${provider}/${model}`)}\n속도: ${label}\n추가 요금이 들거나 사용량이 더 빨리 줄 수 있습니다.`, signal);
+		return () => {
+			check();
+			if (this.registry.models.getModel(provider, model) !== selected) throw conflict("model changed during confirmation");
+		};
+	}
+
+	private async peerSpeed(self: string, name: string, tier: ServiceTier | null, signal?: AbortSignal) {
+		const target = this.localSession(name);
+		const { id, provider, model } = target;
+		if (target.parentId !== self || this.adminBusy(id)) throw conflict("speed changes require an idle child session you created");
+		const check = await this.confirmSpeed(self, "peer", `하위 세션 @${target.name}`, provider, model, tier, signal);
+		check();
+		assertUnchanged(target, this.localSession(name));
+		if (this.adminBusy(id)) throw conflict("child session is busy");
+		return sessionSettings(this.update(id, { serviceTier: tier }), false);
 	}
 
 	private async peerSettings(self: string, name: string, edit?: SessionEdit, signal?: AbortSignal): Promise<string> {
@@ -521,7 +545,7 @@ export class SessionManager {
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmOwnerChange(self, "peer", question, signal);
+			const check = await this.confirmOwnerChange(self, "peer", question, signal, true);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -1064,7 +1088,7 @@ export class SessionManager {
 		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1092,7 +1116,12 @@ export class SessionManager {
 		const id = randomUUID();
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
-		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		if (opts?.listUnderParent && parentId && input.serviceTier !== undefined) {
+			const check = await this.confirmSpeed(parentId, "peer", "새 하위 세션", provider, model, input.serviceTier, opts.signal);
+			check();
+			this.assertRoom();
+		} else if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		opts?.signal?.throwIfAborted();
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
 		// Re-read after model resolution. /clear copies preferences and labels the user chose, never messages or a CLI binding.
@@ -4348,6 +4377,12 @@ export class SessionManager {
 				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
 				return this.chatModelIds;
 			},
+			modelSpeed: (provider, id) => {
+				const model = this.registry.models.getModel(provider, id);
+				if (!takesServiceTier(model)) return "";
+				const extra = model?.api === "acp" ? "priority; peer only" : ownTiers(model)?.join("/") ?? "catalog";
+				return ` [serviceTier: auto/default/${extra}]`;
+			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
@@ -4358,7 +4393,8 @@ export class SessionManager {
 				list: () => this.peers.list(sessionId),
 				abort: (name) => this.peers.abort(sessionId, name),
 				answer: (name, a) => this.peers.answer(sessionId, name, a),
-				create: (input) => this.peers.create(sessionId, input),
+				speed: (name, tier, signal) => this.peerSpeed(sessionId, name, tier, signal),
+				create: (input, signal) => this.peers.create(sessionId, input, signal),
 				manage: (name, action, a) => this.peers.manage(sessionId, name, action, a),
 				settings: (name, edit, signal) => this.peerSettings(sessionId, name, edit, signal),
 				group: (action, a) => this.peers.group(sessionId, action, a),
@@ -4479,7 +4515,7 @@ export class SessionManager {
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
 	 */
-	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void) {
+	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void) {
 		const rec = this.store.get(sessionId);
 		if (!rec) throw notFound("session");
 		let requestedThinking: ThinkingLevel | undefined;
@@ -4488,16 +4524,20 @@ export class SessionManager {
 			requestedThinking = input.thinking;
 		}
 		const name = input.role.replace(/\.md$/, "");
-		const defs = loadSubagents(rec.cwd, this.home, this.disabledSubagents());
 		const pol = this.delegatePolicy();
-		let def = defs.get(name);
-		if (!def && pol.roles === "any") {
-			// Free role: a name with no file is a general read-only subagent. A role file that exists but is switched off stays refused.
-			if (!SUBAGENT_NAME.test(name)) throw badRequest(`subagent role "${input.role}": role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)`);
-			if (loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
-			def = freeRole(name);
-		}
-		if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
+		const resolveRole = () => {
+			const defs = loadSubagents(rec.cwd, this.home, this.disabledSubagents());
+			let def = defs.get(name);
+			if (!def && pol.roles === "any") {
+				// Free role: a name with no file is a general read-only subagent. A role file that exists but is switched off stays refused.
+				if (!SUBAGENT_NAME.test(name)) throw badRequest(`subagent role "${input.role}": role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)`);
+				if (loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
+				def = freeRole(name);
+			}
+			if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
+			return def;
+		};
+		const def = resolveRole();
 		const spec = chooseModel(pol, input.model, def.model);
 		let provider = rec.provider, modelId = rec.model;
 		if (!spec && !this.cliCanDelegate(provider)) {
@@ -4527,6 +4567,14 @@ export class SessionManager {
 			const hint = await this.delegateModelHint(modelId, pol, def, !!input.model && input.model !== def.model, signal);
 			throw badRequest(`model ${provider}/${modelId} is not available for subagents${hint}`);
 		}
+		if (input.serviceTier !== undefined) {
+			if (cli) throw badRequest("headless CLI delegates do not support speed selection");
+			const check = await this.confirmSpeed(sessionId, DELEGATE_TOOL, `서브에이전트 ${quoted(name)} (이번 작업만)`, provider, modelId, input.serviceTier, signal);
+			check();
+			assertUnchanged(pol, this.delegatePolicy());
+			assertUnchanged(def, resolveRole());
+			this.assertVisibleModel(provider, modelId);
+		}
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -4555,7 +4603,7 @@ export class SessionManager {
 				queued = n.queued ? watch.hold() : undefined;
 			});
 		};
-		const tier = this.subagentTier(rec, provider, modelId);
+		const tier = input.serviceTier === undefined ? this.subagentTier(rec, provider, modelId) : input.serviceTier;
 		// The report uses the same run and context, and counts toward the existing ceiling.
 		const oneCall = cap === 1 && tools.length > 0;
 		const readOnly = new Set(names.filter((n) => (n === "read" || n === "grep" || n === "glob" || n === "ls") && defs2[n] === TOOL_DEFS[n]));
