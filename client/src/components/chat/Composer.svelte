@@ -29,7 +29,7 @@
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
 	import { topLayer } from "../../lib/dialog";
-	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -379,8 +379,12 @@
 		if (p === null || !pane.focused) return;
 		app.prefill = null;
 		// Keep what is already typed: append instead of overwriting.
-		const cur = untrack(() => text);
-		setText(cur.trim() ? `${cur.replace(/\s+$/, "")}\n${p}` : p);
+		const recovered = untrack(() => recoverPrefill(text, p, locked));
+		if (recovered.focus) setText(recovered.text);
+		else {
+			text = recovered.text;
+			caret = recovered.caret;
+		}
 	});
 
 	// A message that was not sent (its run was stopped, or it was taken back out of the queue) comes back here once,
