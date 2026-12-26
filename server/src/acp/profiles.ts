@@ -475,7 +475,7 @@ export class AcpProfiles {
 		}
 		this.forgetStatus(id);
 		const loggedIn = await this.loggedIn(p);
-		if (loggedIn !== false && !this.closed && this.status.has(this.statusKey(p.agent, this.configDir(p)))) this.refreshModels(id, onDone);
+		if (p.pendingSince === undefined && loggedIn !== false && !this.closed && this.status.has(this.statusKey(p.agent, this.configDir(p)))) this.refreshModels(id, onDone);
 	}
 	/** Checks a new list against the saved one before it is saved (may throw: the list is then not saved). */
 	private guard: ((before: ProfileBinding[], after: ProfileBinding[]) => void) | undefined;
@@ -486,7 +486,10 @@ export class AcpProfiles {
 		if (!row) return [];
 		try {
 			const parsed: unknown = JSON.parse(row.data);
-			return Array.isArray(parsed) ? (parsed as AcpProfile[]) : [];
+			if (!Array.isArray(parsed)) return [];
+			// Older servers saved an email as soon as a CLI wrote it, even halfway through a first login.
+			for (const p of parsed as AcpProfile[]) if (p.pendingSince !== undefined && followsAccount(p)) p.label = publicLabel(p);
+			return parsed as AcpProfile[];
 		} catch {
 			return [];
 		}
@@ -576,24 +579,29 @@ export class AcpProfiles {
 			const configDir = p.configDir?.trim();
 			if (configDir && !isAbsolute(configDir)) throw badRequest(`configDir of ${p.id} must be an absolute path`);
 			const hidden = [...new Set((p.hiddenModels ?? []).map((v) => v.trim()).filter((v) => v && v !== "default"))];
-			const modelOptions = this.cleanModelOptions(p, previous.get(p.id));
+			const old = previous.get(p.id);
+			const modelOptions = this.cleanModelOptions(p, old);
 			// only the server marks an account pending: a saved list keeps the mark of an account that stays, never adds one
-			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
+			const pendingSince = old?.agent === p.agent ? old.pendingSince : undefined;
+			// A whole-list save can race a completed login. An automatic name is not a client edit.
+			const folder = configDir ? { configDir: resolve(configDir) } : {};
+			const keepName = old?.agent === p.agent && followsAccount(old) && followsAccount(p)
+				&& this.configDir(old) === this.configDir({ id: p.id, ...folder });
 			let proxy: string | undefined;
 			try {
-				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy ?? previous.get(p.id)?.proxy, ALL_PROXY_SCHEMES), previous.get(p.id)?.proxy);
+				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy ?? old?.proxy, ALL_PROXY_SCHEMES), old?.proxy);
 			} catch (e) {
 				throw badRequest(`${label}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 			return {
-				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
+				id: p.id, label: keepName ? old.label : label, agent: p.agent, ...folder, enabled: p.enabled,
 				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
 				...(hidden.length ? { hiddenModels: hidden } : {}),
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 				...(proxy ? { proxy } : {}),
 				...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
-				...((p.autoSwitch ?? previous.get(p.id)?.autoSwitch) === false ? { autoSwitch: false } : {}),
+				...((p.autoSwitch ?? old?.autoSwitch) === false ? { autoSwitch: false } : {}),
 			};
 		});
 		const dirs = new Map<string, string>();
@@ -664,8 +672,9 @@ export class AcpProfiles {
 		const list = this.list();
 		const waiting = list.find((p) => p.agent === agent && p.pendingSince !== undefined);
 		if (waiting) {
-			this.mark(waiting.id, this.now());
-			return this.get(waiting.id) ?? waiting;
+			waiting.pendingSince = this.now();
+			this.persistProfiles(list);
+			return waiting;
 		}
 		const taken = new Set(list.map((p) => p.id));
 		// Deleting an account keeps its folder (login, conversations): a number whose folder is still there is passed over,
@@ -681,12 +690,22 @@ export class AcpProfiles {
 
 	/** A pending account starting a sign-in gets five fresh minutes (counted from now, not from when it was added). */
 	touchPending(id: string): void {
-		if (this.get(id)?.pendingSince !== undefined) this.mark(id, this.now());
+		const list = this.list();
+		const p = list.find((p) => p.id === id);
+		if (p?.pendingSince === undefined) return;
+		p.pendingSince = this.now();
+		this.persistProfiles(list);
 	}
 
-	/** Signed in: the account stays for good. */
+	/** Publish a first login and its name together, including when a terminal login is found by the sweep. */
 	settle(id: string): void {
-		if (this.get(id)?.pendingSince !== undefined) this.mark(id, undefined);
+		const list = this.list();
+		const p = list.find((p) => p.id === id);
+		if (p?.pendingSince === undefined) return;
+		delete p.pendingSince;
+		if (followsAccount(p)) p.label = this.account(p)?.email.slice(0, 60) || publicLabel(p);
+		this.persistProfiles(list);
+		this.onChange?.();
 	}
 
 	/**
@@ -741,16 +760,6 @@ export class AcpProfiles {
 		this.status.delete(key);
 		this.checking.delete(key);
 		this.statusStops.get(key)?.();
-	}
-
-	private mark(id: string, since: number | undefined): void {
-		const list = this.list();
-		const next = list.map((p) => {
-			if (p.id !== id) return p;
-			const { pendingSince: _, ...rest } = p;
-			return since === undefined ? rest : { ...rest, pendingSince: since };
-		});
-		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
 	}
 
 	configDir(p: Pick<AcpProfile, "id" | "configDir">): string {
@@ -815,6 +824,7 @@ export class AcpProfiles {
 	quotaCommand(id: string): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
 		const p = this.get(id);
 		if (!p?.enabled || this.closed) return { error: "error", message: "unknown or disabled agent profile" };
+		if (p.pendingSince !== undefined) return { error: "auth", message: "not signed in" };
 		const out = this.quotaCommandOf(p);
 		return "cmd" in out ? { ...out, cmd: this.viaProxy(p, out.cmd) } : out;
 	}
@@ -862,19 +872,21 @@ export class AcpProfiles {
 	/** Checks enabled profiles only (cached for a minute), so `views()` can report it; names follow their accounts. */
 	async refreshStatus(id?: string): Promise<void> {
 		if (this.closed) return;
-		await Promise.all(this.list().filter((p) => p.enabled && (!id || p.id === id)).map((p) => this.loggedIn(p)));
+		await Promise.all(this.list().filter((p) => p.enabled && p.pendingSince === undefined && (!id || p.id === id)).map((p) => this.loggedIn(p)));
 		this.syncLabels();
 	}
 
 	/** Who a profile's folder is signed in as (identity fields only, never a token). */
 	account(p: AcpProfile): AcpAccount | null {
+		// CLI files can contain a previous or partial identity before the first sign-in has finished.
+		if (p.pendingSince !== undefined) return null;
 		const dir = this.configDir(p);
 		return readAccount(p.agent, dir, [join(dir, ".gemini")]);
 	}
 
 	/**
 	 * A profile whose name follows its account takes the account's email as its name once the CLI's files tell it (after a
-	 * login in the app or in a terminal). Stored as the account card’s name; catalog and extension output use the profile id instead.
+	 * login in the app or in a terminal). Catalog and extension output use the public label instead.
 	 */
 	syncLabels(): void {
 		const list = this.list();
@@ -887,7 +899,7 @@ export class AcpProfiles {
 			return { ...p, label: email, autoLabel: true };
 		});
 		if (!changed) return;
-		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
+		this.persistProfiles(next);
 		this.onChange?.();
 	}
 
@@ -974,7 +986,7 @@ export class AcpProfiles {
 			setup: {
 				installed: Boolean(launch), installing: this.tools.installing(p.agent),
 				...(installError ? { installError } : {}),
-				loggedIn: cached ? cached.loggedIn : null,
+				loggedIn: p.pendingSince !== undefined ? false : cached?.loggedIn ?? null,
 				...(login ? { login } : {}),
 				...(p.pendingSince !== undefined ? { pending: true } : {}),
 				...(fault ? { fault: { message: fault.message, at: fault.at } } : {}),
@@ -983,7 +995,7 @@ export class AcpProfiles {
 	}
 
 	private modelsView(p: AcpProfile) {
-		const c = this.catalogs.get(p.id);
+		const c = p.pendingSince === undefined ? this.catalogs.get(p.id) : undefined;
 		const hidden = new Set(p.hiddenModels ?? []);
 		const caps = (value?: string) => { const k = capsOf(c, value); return { levels: levelsOf(k.efforts), fast: k.fast, known: k.known }; };
 		return {
@@ -1023,7 +1035,7 @@ export class AcpProfiles {
 	/** Launch eligibility without reading account identity or running a status subprocess. */
 	canLaunch(provider: string, id: string): boolean {
 		const p = this.get(id);
-		if (!p?.enabled || acpProviderId(p.agent) !== provider) return false;
+		if (!p?.enabled || p.pendingSince !== undefined || acpProviderId(p.agent) !== provider) return false;
 		const dir = this.configDir(p);
 		return Boolean(this.resolve(p.agent, dir)) && this.status.get(this.statusKey(p.agent, dir))?.loggedIn !== false;
 	}
@@ -1085,6 +1097,7 @@ export class AcpProfiles {
 		const p = this.get(id);
 		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
 		if (!p.enabled) throw badRequest(`this ${AGENT_SPECS[p.agent].name} account is switched off in the settings`);
+		if (p.pendingSince !== undefined) throw badRequest("finish signing in to this account first");
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
@@ -1159,13 +1172,16 @@ export class AcpProfiles {
 	 */
 	ownerModelNames(): Map<string, string> {
 		const out = new Map<string, string>();
-		for (const p of this.list()) for (const m of this.models(p, p.label.trim() || undefined)) out.set(`${m.provider}/${m.id}`, m.name);
+		for (const p of this.list()) {
+			if (p.pendingSince !== undefined) continue;
+			for (const m of this.models(p, p.label.trim() || undefined)) out.set(`${m.provider}/${m.id}`, m.name);
+		}
 		return out;
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
 	providers(): Provider[] {
-		const enabled = this.list().filter((p) => p.enabled);
+		const enabled = this.list().filter((p) => p.enabled && p.pendingSince === undefined);
 		return ACP_AGENT_KINDS.map((agent) => createProvider({
 			id: acpProviderId(agent),
 			name: AGENT_SPECS[agent].provider,

@@ -266,9 +266,12 @@ describe("AcpQuotas", () => {
 		const t = setup(async () => ok);
 		expect(await t.q.read("missing")).toMatchObject({ status: "error", error: "not installed", windows: [] });
 		await t.q.read("p");
+		const dropped: string[] = [];
+		t.q.listen((id) => { if (!t.q.cached(id)) dropped.push(id); });
 		t.q.forget("p");
 		expect(t.q.cached("p")).toBeUndefined();
 		t.q.forget("never-read"); // forgetting an unknown profile changes nothing
+		expect(dropped).toEqual(["p"]);
 		let release!: () => void;
 		const slow = setup(async () => { await new Promise<void>((r) => { release = r; }); return ok; });
 		const run = slow.q.read("p");

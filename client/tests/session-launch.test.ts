@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accountNamedModels, DEFAULT_LAUNCH_PREFS, endpointModels, fetchNamedModels, launchChoices, launchConnection, launchKey, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
+import { accountNamedModels, DEFAULT_LAUNCH_PREFS, endpointModels, fetchNamedModels, launchChoices, launchConnection, launchKey, launchProfileOf, needsLaunchProfiles, readLaunchPrefs, resolveLaunch, type LaunchProfile } from "../src/lib/session-launch";
 import { launchPreview } from "../src/components/settings/launch-preview";
 import { newMenuEntries } from "../src/lib/sidebar-model";
 import type { AcpProfile, ModelInfo } from "../src/lib/types";
@@ -71,6 +71,14 @@ describe("launch choices", () => {
 });
 
 describe("account-named models", () => {
+	test("a pending login cannot name or launch a previous account's models on an older server", () => {
+		const waiting = launchProfileOf({ ...account("agy-1", "Antigravity 1"), label: "gone@example.test",
+			setup: { installed: true, loggedIn: true, pending: true } } as AcpProfile);
+		expect(waiting.label).toBeUndefined();
+		expect(launchChoices(models, providers, [waiting]).filter((c) => c.cli)).toEqual([]);
+		expect(accountNamedModels(models, [waiting])).toEqual([models[0], models[2]]);
+	});
+
 	test("an account's models carry its name and the picker group '<CLI> - <name>'; ids and other models stay", () => {
 		const list = [model("studio", "x"), model(cli.provider, "agy-1", { api: "acp", name: "agy-1" }), model(cli.provider, "agy-1/fast", { api: "acp", name: "agy-1 · Fast" }),
 			model(cli.provider, "agy-2", { api: "acp", name: "agy-2" }), model(cli.provider, "agy-2/fast", { api: "acp", name: "agy-2 · Fast" }), model(cli.provider, "gone", { api: "acp" })];
