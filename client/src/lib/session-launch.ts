@@ -18,7 +18,7 @@ export type LaunchProfile = Pick<AcpProfile, "id" | "agentName" | "provider" | "
 	// Optional wire fields for older servers.
 	publicLabel?: string;
 	defaultModel?: { id: string; name: string };
-	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn" | "fault">;
+	setup: Pick<AcpProfile["setup"], "installed" | "loggedIn" | "fault" | "pending">;
 };
 export interface LaunchChoice {
 	ref: LaunchRef;
@@ -58,7 +58,9 @@ export function readLaunchPrefs(value: unknown): LaunchPrefs {
 
 /** Only the display name, id and launch status of a profile; never other account or login metadata. */
 export const launchProfileOf = ({ id, label, publicLabel, provider, agentName, enabled, setup, models }: AcpProfile): LaunchProfile => ({
-	id, label, publicLabel, provider, agentName, enabled, defaultModel: models?.defaultModel, setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.fault ? { fault: setup.fault } : {}) },
+	id, label: setup.pending ? undefined : label, publicLabel, provider, agentName, enabled,
+	defaultModel: setup.pending ? undefined : models?.defaultModel,
+	setup: { installed: setup.installed, loggedIn: setup.loggedIn, ...(setup.pending ? { pending: true } : {}), ...(setup.fault ? { fault: setup.fault } : {}) },
 });
 
 /**
@@ -83,9 +85,13 @@ export const accountName = (p: Pick<LaunchProfile, "id" | "label" | "publicLabel
  */
 export function accountNamedModels(models: ModelInfo[], profiles: readonly LaunchProfile[]): ModelInfo[] {
 	if (!profiles.length) return models;
+	// Older servers also list models for accounts that have not finished their first sign-in.
+	const pending = new Set(profiles.filter((p) => p.setup.pending).map((p) => `${p.provider}\0${p.id}`));
+	if (pending.size) models = models.filter((m) => !pending.has(`${m.provider}\0${m.id.split("/", 1)[0]}`));
 	const names = new Map<string, string>();
 	const seen = new Map<string, number>();
 	for (const p of profiles) {
+		if (p.setup.pending) continue;
 		const base = accountName(p);
 		const key = `${p.provider}\0${base}`;
 		const n = (seen.get(key) ?? 0) + 1;
@@ -122,7 +128,7 @@ export function launchChoices(models: readonly ModelInfo[], providers: readonly 
 		if (cli && m.id !== ref.profile) continue;
 		if (!cli && groups.has(m.provider)) continue;
 		const profile = cli ? accounts.get(launchKey(ref)) : undefined;
-		if (cli && (!profile?.enabled || !profile.setup.installed || profile.setup.loggedIn === false)) continue;
+		if (cli && (!profile?.enabled || profile.setup.pending || !profile.setup.installed || profile.setup.loggedIn === false)) continue;
 		const group = { id: m.provider, label: profile?.agentName || names.get(m.provider) || m.provider };
 		const label = profile ? accountName(profile) : group.label;
 		const choice = { ref, label, cli, group };

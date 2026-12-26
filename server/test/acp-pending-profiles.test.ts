@@ -3,8 +3,9 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGY_TOKEN_FILE } from "../src/acp/account.ts";
 import { LOGIN_MARK } from "../src/acp/login.ts";
-import { AcpProfiles, PENDING_PROFILE_MS } from "../src/acp/profiles.ts";
+import { AcpProfiles, defaultLabel, PENDING_PROFILE_MS, type AcpAgentKind } from "../src/acp/profiles.ts";
 
 /**
  * "계정 추가" works like a new chat: one account per CLI waits for its first sign-in and is handed back while it waits;
@@ -25,7 +26,7 @@ function setup(status = 1) {
 	const profiles = new AcpProfiles(db, dir, [bin]);
 	let now = 1_000_000;
 	profiles.now = () => now;
-	return { profiles, advance: (ms: number) => { now += ms; }, idle: () => false };
+	return { profiles, db, advance: (ms: number) => { now += ms; }, idle: () => false };
 }
 
 describe("adding an account", () => {
@@ -133,6 +134,12 @@ describe("removing accounts nobody signed in", () => {
 		expect(await profiles.expirePending(idle)).toEqual([]);
 		expect(existsSync(profiles.configDir(p))).toBe(true);
 		expect(profiles.get(p.id)?.pendingSince).toBeDefined();
+		expect(profiles.view(p).setup.fault).toBeDefined();
+		writeFileSync(join(profiles.configDir(p), "signed-in"), "");
+		await profiles.recheck(p.id);
+		expect(profiles.view(p).setup.fault).toBeUndefined();
+		expect(profiles.view(p).models.loading).toBe(false);
+		expect(profiles.get(p.id)?.pendingSince).toBeDefined();
 	});
 
 	test("disabling during the last login check keeps the pending folder and suspends checks", async () => {
@@ -197,14 +204,80 @@ describe("removing accounts nobody signed in", () => {
 	});
 });
 
+function writeIdentity(dir: string, agent: AcpAgentKind, email: string) {
+	mkdirSync(agent === "agy" ? join(dir, ".gemini", "antigravity-cli") : dir, { recursive: true });
+	if (agent === "agy") writeFileSync(join(dir, ".gemini", AGY_TOKEN_FILE), JSON.stringify({ id_token_email: email }));
+	else if (agent === "claude") writeFileSync(join(dir, ".claude.json"), JSON.stringify({ oauthAccount: { emailAddress: email } }));
+	else {
+		const claims = Buffer.from(JSON.stringify({ email })).toString("base64url");
+		writeFileSync(join(dir, "auth.json"), JSON.stringify({ tokens: { id_token: `fixture.${claims}.fixture` } }));
+	}
+}
+
+describe("adding an account after deleting another of the same CLI", () => {
+	for (const agent of ["claude", "codex", "agy"] as const) test(`${agent}: identity and models wait for the first completed login`, () => {
+		const { profiles } = setup();
+		const kept = { id: `${agent}-1`, label: "Work", agent, enabled: true };
+		const gone = { id: `${agent}-2`, label: "Old", agent, enabled: true };
+		profiles.set([kept, gone]);
+		writeIdentity(profiles.configDir(kept), agent, "work@example.test");
+		writeIdentity(profiles.configDir(gone), agent, "old@example.test");
+		profiles.set([kept]);
+		const made = profiles.addPending(agent);
+		expect(made.id).toBe(`${agent}-3`);
+		const dir = profiles.configDir(made);
+		expect(existsSync(dir)).toBe(false);
+		const model = `acp-${agent}/${made.id}`;
+		// While the CLI waits for a code, its files appear to name the other account.
+		writeIdentity(dir, agent, "work@example.test");
+		writeFileSync(join(dir, LOGIN_MARK), "");
+		profiles.syncLabels();
+		const waiting = profiles.get(made.id)!;
+		expect(waiting.label).toBe(defaultLabel(agent, 3));
+		expect(profiles.view(waiting, "flow")).toMatchObject({ account: null, sameAccountAs: [], setup: { pending: true, login: "flow", loggedIn: false } });
+		expect(profiles.view(waiting).accountAlias).toBeUndefined();
+		expect(profiles.view(kept).sameAccountAs).toEqual([]);
+		expect(profiles.ownerModelNames().has(model)).toBe(false);
+		expect(profiles.canLaunch(`acp-${agent}`, made.id)).toBe(false);
+		expect(() => profiles.launch(made.id)).toThrow(/signing in/);
+		expect(profiles.quotaCommand(made.id)).toMatchObject({ error: "auth" });
+
+		writeIdentity(dir, agent, "current@example.test");
+		profiles.settle(made.id);
+		expect(profiles.ownerModelNames().get(model)).toBe("current@example.test");
+		// A save prepared before login must not put the pending name back.
+		profiles.set([kept, { ...waiting, maxConcurrent: 2 }]);
+		const signed = profiles.get(made.id)!;
+		expect(profiles.view(signed)).toMatchObject({ label: "current@example.test", account: { email: "current@example.test" }, maxConcurrent: 2 });
+		expect(signed.pendingSince).toBeUndefined();
+		writeIdentity(profiles.configDir(kept), agent, "current@example.test");
+		expect(profiles.view(kept)).toMatchObject({ label: "Work", sameAccountAs: [made.id] });
+		expect(profiles.view(signed).sameAccountAs).toEqual([kept.id]);
+		expect(profiles.account(gone)?.email).toBe("old@example.test");
+	});
+
+	test("a pending name saved by an older server is safe before the first refresh, without overwriting a manual name", () => {
+		const { profiles, db } = setup();
+		const p = profiles.addPending("claude");
+		db.query("UPDATE settings SET data = ? WHERE key = 'acp_profiles'").run(JSON.stringify([{ ...p, label: "deleted@example.test" }]));
+		expect(profiles.get(p.id)?.label).toBe("Claude 1");
+		expect(profiles.addPending("claude").label).toBe("Claude 1");
+		profiles.set([{ ...p, label: "Work", autoLabel: false }]);
+		writeIdentity(profiles.configDir(p), p.agent, "new@example.test");
+		expect(profiles.addPending("claude").label).toBe("Work");
+		profiles.settle(p.id);
+		expect(profiles.get(p.id)?.label).toBe("Work");
+	});
+});
+
 describe("POST /acp/profiles/add", () => {
 	test("taps in a row, even at once, leave one account; the running sign-in is handed back", async () => {
 		const { buildApp } = await import("../src/app.ts");
 		const dir = join(root, `app-${n++}`);
 		const bin = join(dir, "bin");
 		mkdirSync(bin, { recursive: true });
-		// `auth login` waits like a real sign-in; `auth status` says signed out
-		writeFileSync(join(bin, "claude-agent-acp"), `#!/bin/sh\ncase "$*" in *"auth login"*) echo "https://example.test/oauth?x=1 "; sleep 30;; esac\nexit 1\n`, { mode: 0o755 });
+		const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
+		writeFileSync(join(bin, "claude-agent-acp"), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`, { mode: 0o755 });
 		const app = await buildApp(
 			{ host: "127.0.0.1", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "t", workspaceRoot: dir, logLevel: "silent" },
 			{ strictResponses: true, home: dir, acpBinDirs: [bin], extensionDirs: [], builtinSkills: false },
@@ -228,6 +301,34 @@ describe("POST /acp/profiles/add", () => {
 			// starting the sign-in again resumes the same one
 			expect((await call("POST", "/acp/profiles/claude-1/login")).json.id).toBe(login.json.id);
 			expect((await call("POST", "/acp/profiles/add", { agent: "nope" })).status).toBe(400);
+
+			// A refresh, cancellation and resumed first login all see the same neutral name, even with CLI metadata.
+			const folder = join(dir, "acp-profiles", "claude-1");
+			writeIdentity(folder, "claude", "old@example.test");
+			const waiting = { label: "Claude 1", account: null, setup: { pending: true, loggedIn: false } };
+			expect((await call("GET", "/acp/profiles")).json.profiles[0]).toMatchObject(waiting);
+			expect((await call("GET", "/acp/usage")).json.quotas).toEqual([]);
+			expect((await call("GET", "/models?provider=acp-claude")).json.models).toEqual([]);
+			expect((await call("DELETE", `/acp/logins/${login.json.id}`)).json.status).toBe("cancelled");
+			expect((await call("POST", "/acp/profiles/add", { agent: "claude" })).json.profiles[0]).toMatchObject(waiting);
+			let retry = await call("POST", "/acp/profiles/claude-1/login");
+			for (let i = 0; retry.status === 409 && i < 50; i++) {
+				await Bun.sleep(10);
+				retry = await call("POST", "/acp/profiles/claude-1/login");
+			}
+			expect(retry.status).toBe(200);
+			expect(retry.json.id).not.toBe(login.json.id);
+			writeIdentity(folder, "claude", "new@example.test");
+			const path = `/acp/logins/${retry.json.id}`;
+			let state = await call("POST", `${path}/answer`, { code: "good-code" });
+			for (let i = 0; i < 200 && state.json.status === "running"; i++) {
+				await Bun.sleep(10);
+				state = await call("GET", path);
+			}
+			expect(state.json.status).toBe("done");
+			// No intervening profile read or model probe is needed to publish the new name.
+			expect((await call("GET", "/models?provider=acp-claude")).json.models).toContainEqual(expect.objectContaining({ id: "claude-1", name: "new@example.test" }));
+			expect((await call("GET", "/acp/profiles")).json.profiles[0]).toMatchObject({ label: "new@example.test", setup: { loggedIn: true } });
 		} finally {
 			await app.close();
 		}

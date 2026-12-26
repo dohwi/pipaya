@@ -1,15 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { ACP_COMPACT, ProfileLoadOrder, profileLogin, compactPercentOf, groupProfilesByAgent, nextProfile, percentToCompact, planLabel, profileInput, swapProfileInAgent, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
+import { ACP_COMPACT, ProfileLoadOrder, profileLogin, compactPercentOf, groupProfilesByAgent, pendingProfile, percentToCompact, planLabel, profileInput, swapProfileInAgent, tokenLimitOf, withModelShown } from "../src/lib/acp-profiles";
 import type { AcpProfile } from "../src/lib/types";
 
-describe("new agent CLI account", () => {
-	test("takes the next free id across every CLI and a default name that follows the account", () => {
-		expect(nextProfile("claude", "Claude Code", [])).toEqual({ id: "claude-1", label: "Claude 1", agent: "claude", enabled: true, autoLabel: true });
-		expect(nextProfile("claude", "Claude Code", ["claude-1", "codex-2"]).id).toBe("claude-2");
-		// ids from before (claude1) are not taken twice
-		expect(nextProfile("claude", "Claude Code", ["claude1", "claude-2"]).id).toBe("claude-3");
-		expect(nextProfile("agy", "Antigravity", ["claude-1"]).label).toBe("Antigravity 1");
-	});
+test("pending accounts from older servers ignore an old login, even on a save or a retry", () => {
+	const p = {
+		id: "claude-2", agent: "claude", agentName: "Claude Code", enabled: true, autoLabel: true,
+		label: "old@example.test", publicLabel: "Claude 2", account: { email: "old@example.test" }, accountAlias: "claude-old",
+		sameAccountAs: ["claude-1"], setup: { pending: true, loggedIn: true, login: "flow" }, spent: { reason: "auth", until: 1 },
+		models: { list: [{ id: "old" }], fetchedAt: 1 }, hiddenModels: [],
+	} as unknown as AcpProfile;
+	const waiting = pendingProfile(p);
+	expect(waiting).toMatchObject({ label: "Claude 2", account: null, sameAccountAs: [], models: { list: [] }, setup: { loggedIn: false, login: "flow" } });
+	expect(waiting.accountAlias).toBeUndefined();
+	expect(profileInput(waiting).label).toBe("Claude 2");
+	expect(profileLogin(p, "ok")).toBe("first");
+	expect(pendingProfile({ ...p, publicLabel: undefined }).label).toBe("Claude Code");
+	expect(pendingProfile({ ...p, autoLabel: false, label: "Work" }).label).toBe("Work");
+	delete p.setup.pending;
+	expect(pendingProfile(p)).toBe(p);
 });
 
 describe("model visibility", () => {
@@ -132,10 +140,12 @@ describe("unified agent grouping and per-CLI ordering", () => {
 	test("a delayed background fetch started before a write is rejected after the write commits", () => {
 		const order = new ProfileLoadOrder();
 		const read1 = order.startRead();
+		const refresh = order.current; // a failed refresh doesn't invalidate a pending GET
 		expect(order.acceptRead(read1)).toBe(true);
 		// A write (save/add/delete) commits while read1 is still in flight
 		order.invalidate();
 		expect(order.acceptRead(read1)).toBe(false);
+		expect(order.acceptRead(refresh)).toBe(false);
 		// A subsequent read after the write is accepted, invalidating any earlier read
 		const read2 = order.startRead();
 		const read3 = order.startRead();

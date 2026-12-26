@@ -357,6 +357,10 @@ export class AcpQuotas {
 		return () => this.listeners.delete(fn);
 	}
 
+	private notify(profileId: string): void {
+		for (const fn of this.listeners) { try { fn(profileId); } catch { /* a listener never breaks a read */ } }
+	}
+
 	close(): void {
 		this.closed = true;
 		this.cache.clear();
@@ -369,11 +373,12 @@ export class AcpQuotas {
 	 * cached or handed to a caller that asked again.
 	 */
 	forget(profileId: string): void {
-		this.cache.delete(profileId);
+		const removed = this.cache.delete(profileId);
 		const inflight = this.running.get(profileId);
-		if (!inflight) return;
 		this.running.delete(profileId);
-		inflight.controller.abort();
+		inflight?.controller.abort();
+		// Clients retain the last label and plan until told the reading went away.
+		if (removed) this.notify(profileId);
 	}
 
 	/**
@@ -416,7 +421,7 @@ export class AcpQuotas {
 			if (signal.aborted) return cancelled();
 			const before = this.cache.get(profileId);
 			this.cache.set(profileId, v);
-			if (!sameReading(before, v)) for (const fn of this.listeners) { try { fn(profileId); } catch { /* a listener never breaks a read */ } }
+			if (!sameReading(before, v)) this.notify(profileId);
 			return v;
 		}).finally(() => {
 			if (this.running.get(profileId)?.controller === controller) this.running.delete(profileId);
