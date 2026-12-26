@@ -48,8 +48,13 @@ export class DeviceTokens {
 		this.revokeHooks.push(fn);
 	}
 
-	/** Forget the tokens of devices that have not connected (or, never having connected, were paired) for `idleDays`. */
-	private expireIdle(): void {
+	/** Whether a device has not connected (or, never having connected, was paired) for `idleDays`. */
+	private idleTooLong(row: { created_at: number; last_used_at: number | null }): boolean {
+		return this.idleDays > 0 && this.now() - (row.last_used_at ?? row.created_at) >= this.idleDays * DAY_MS;
+	}
+
+	/** Revoke every device that has been idle for too long. Also run on a timer: an open stream makes no request that would notice. */
+	expireIdle(): void {
 		if (this.idleDays <= 0) return;
 		const cutoff = this.now() - this.idleDays * DAY_MS;
 		const stale = this.db.query("SELECT id FROM device_tokens WHERE COALESCE(last_used_at, created_at) <= ?").all(cutoff) as { id: string }[];
@@ -70,21 +75,31 @@ export class DeviceTokens {
 		if (!token || !token.startsWith(DEVICE_TOKEN_PREFIX) || token.length > 200) return null;
 		const row = this.db.query("SELECT id, created_at, last_used_at FROM device_tokens WHERE hash = ?").get(hashOf(token)) as { id: string; created_at: number; last_used_at: number | null } | null;
 		if (!row) return null;
-		const t = this.now();
-		if (this.idleDays > 0 && t - (row.last_used_at ?? row.created_at) >= this.idleDays * DAY_MS) {
+		if (this.idleTooLong(row)) {
 			this.revoke(row.id);
 			return null;
 		}
-		if (t - (this.touched.get(row.id) ?? 0) >= LAST_USED_GRANULARITY_MS) {
-			this.touched.set(row.id, t);
-			this.db.query("UPDATE device_tokens SET last_used_at = ? WHERE id = ?").run(t, row.id);
-		}
-		return row.id;
+		return this.touch(row.id) ? row.id : null;
 	}
 
-	/** Whether this device id still has a token (it was not revoked). */
+	/** The device does something, also over a connection that is already open. False when it has no access any more. */
+	touch(id: string): boolean {
+		const t = this.now();
+		const last = this.touched.get(id);
+		if (last !== undefined && t >= last && t - last < LAST_USED_GRANULARITY_MS) return true;
+		if (!this.has(id)) return false;
+		if (!this.db.query("UPDATE device_tokens SET last_used_at = ? WHERE id = ?").run(t, id).changes) return false;
+		this.touched.set(id, t);
+		return true;
+	}
+
+	/** Whether this device id can still get in: it was not revoked and has not been idle for too long. Not a use of the token. */
 	has(id: string): boolean {
-		return this.db.query("SELECT 1 FROM device_tokens WHERE id = ?").get(id) !== null;
+		const row = this.db.query("SELECT created_at, last_used_at FROM device_tokens WHERE id = ?").get(id) as { created_at: number; last_used_at: number | null } | null;
+		if (!row) return false;
+		if (!this.idleTooLong(row)) return true;
+		this.revoke(id);
+		return false;
 	}
 
 	/** Days of silence after which a device must pair again; 0 = never. Shown next to the list. */
@@ -110,7 +125,10 @@ export class DeviceTokens {
 		this.touched.delete(id);
 		for (const socket of this.sockets.get(id) ?? []) socket.destroy();
 		this.sockets.delete(id);
-		if (removed) for (const fn of this.revokeHooks) fn(id);
+		if (removed) for (const fn of this.revokeHooks) {
+			// One that fails must not keep the others, or the next idle device, from being dealt with.
+			try { fn(id); } catch (e) { console.error("[devices] cleaning up after a revoked device failed:", e); }
+		}
 		return removed;
 	}
 
