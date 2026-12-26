@@ -10,6 +10,8 @@
 		tilt?: number;
 		/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
 		extra?: boolean;
+		/** Final action, separated from the main list and kept below More. */
+		footer?: boolean;
 		run: () => void;
 	}
 	type MenuItems = RowMenuItem[] | (() => RowMenuItem[]);
@@ -45,6 +47,7 @@
 	const more: RowMenuItem = { icon: "more", label: t("더 보기"), title: "", run: () => turn(true) };
 	const back: RowMenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => turn(false) };
 	const items = $derived(foldMenu(typeof shown?.items === "function" ? shown.items() : shown?.items ?? [], expanded, more, back));
+	const footerAt = $derived(items.findIndex((it) => it.footer));
 	const position = $derived.by(() => {
 		if (!shown) return null;
 		const r = shown.rect;
@@ -67,7 +70,8 @@
 				line: look.getPropertyValue("--composer-line"),
 			};
 		}
-		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10, window.innerHeight - 16);
+		// A section break adds a 1px rule and one more 4px gap.
+		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10 + (footerAt > 0 ? 5 : 0), window.innerHeight - 16);
 		return {
 			width: WIDTH,
 			left: r.right + GAP + WIDTH <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - WIDTH),
@@ -326,7 +330,10 @@
 		onkeydown={keys}
 	>
 		<!-- not keyed: two entries may read alike (no ids to tell them apart), and a repeated key would break the list -->
-		{#each items as it}{@render menuItem(it)}{/each}
+		{#each items as it, i}
+			{#if i > 0 && i === footerAt}<div class="divider" role="separator"></div>{/if}
+			{@render menuItem(it)}
+		{/each}
 	</div>
 {/if}
 
@@ -351,6 +358,7 @@
 		visibility: hidden;
 		transition: visibility 0s var(--motion-slow); /* after the exit (--motion-fast) */
 	}
+	.divider { border-top: 1px solid var(--border); margin: 0 8px; }
 	.mi {
 		display: flex;
 		align-items: center;
