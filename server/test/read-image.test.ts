@@ -144,6 +144,20 @@ describe("resizeToFit", () => {
 	test("returns null for bytes that are not a picture", async () => {
 		expect(await resizeToFit(Buffer.from("not an image"))).toBeNull();
 	});
+	test("keeps a transparent picture as PNG, even when JPEG would be smaller", async () => {
+		// Same noise, but the outer border is fully transparent: JPEG has no alpha and would fill it in.
+		const px = noisePx(200, 200);
+		for (let y = 0; y < 200; y++) for (let x = 0; x < 200; x++) {
+			if (x > 10 && x < 189 && y > 10 && y < 189) continue;
+			px[(y * 200 + x) * 4 + 3] = 0;
+		}
+		const cutout = Buffer.from(new photon.PhotonImage(px, 200, 200).get_bytes());
+		const opaque = noisePng(200, 200);
+		const limits = { maxWidth: 128, maxHeight: 128, maxBytes: 512 * 1024 };
+		const kept = await resizeToFit(cutout, limits);
+		expect(kept!.mimeType).toBe("image/png");
+		expect((await resizeToFit(opaque, limits))!.mimeType).toBe("image/jpeg");
+	});
 });
 
 describe("exifOrientation", () => {
