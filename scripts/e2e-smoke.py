@@ -2164,7 +2164,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                         {"id": "empty", "name": "QA empty", "dirs": paths[3:]}]
             endpoint = "/client-settings/sidebar"
             api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA scheduled", "scheduled": True})
+            # In a local checkout these temporary folders share a Git root; isolate the ungrouped
+            # rows so a late repository lookup cannot move the title between hover and pointerdown.
             api.call("PUT", endpoint, {"value": {"projects": projects, "pinnedDirs": paths[:3],
+                                                 "ungrouped": [str(root), paths[2]],
                                                  "dirOrder": [str(root)] + paths[3:] + paths[:3] + ["manual:empty"]}})
             page.reload()
             panel = page.locator('[data-part="sidebar"]')
@@ -2176,14 +2179,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
             def drag_after(source, target):
                 header = source.locator(".projtoggle").first
-                # Locator hover waits for the fold animation and scrolls the header into view.
+                # Wait for the restored conversation and its sidebar fold before measuring a drag.
+                expect(panel.locator(".srv.stale, .folding")).to_have_count(0)
                 header.hover()
                 expect(header).to_be_in_viewport(ratio=1)
                 box = header.bounding_box()
                 x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
                 page.mouse.down()
                 page.mouse.move(x + 10, y)
-                expect(page.locator("html.dnd")).to_have_count(1)
+                expect(panel.locator(".srv.dirdrag")).to_have_count(1)
+                expect(source).to_have_class(re.compile(r"\bcarried\b"))
                 expect(target).to_be_in_viewport(ratio=1)
                 end = target.evaluate("e => e.getBoundingClientRect().bottom - 5")
                 page.mouse.move(x, end, steps=8)
