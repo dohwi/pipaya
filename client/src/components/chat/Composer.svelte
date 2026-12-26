@@ -1725,7 +1725,7 @@
 		/>
 		{#if locked}
 			<div class="unlock">
-				<Button title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+				<Button variant="ghost" class="wide" title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
 					<Icon name="lock" />{lockLabel}
 				</Button>
 			</div>
@@ -1901,8 +1901,17 @@
 	.unlock {
 		position: absolute;
 		inset: 0;
-		display: grid;
-		place-items: center;
+	}
+	.unlock :global(.btn.ghost) {
+		width: 100%;
+		height: 100%;
+		color: var(--text-dim);
+	}
+	@media (hover: hover) {
+		.unlock :global(.btn.ghost:hover:not(:disabled)) {
+			background: transparent;
+			color: var(--text);
+		}
 	}
 	.field-wrap.calm {
 		opacity: 0.5;
