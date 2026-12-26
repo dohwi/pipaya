@@ -49,6 +49,9 @@ export type ActionId =
   | "focusUp"
   | "focusDown"
   | "cyclePane"
+  | "cyclePaneBack"
+  | "swapPaneNext"
+  | "swapPanePrev"
   | "ungroup"
   | "zoomPane"
   | "toggleFull"
@@ -445,6 +448,24 @@ const BASE: Omit<ActionDef, "group">[] = [
     default: "F6",
   },
   {
+    id: "cyclePaneBack",
+    label: msg("이전 창으로 포커스"),
+    hint: msg("그룹 안의 창을 역순으로 돌아가며 선택합니다"),
+    default: "Shift+F6",
+  },
+  {
+    id: "swapPaneNext",
+    label: msg("다음 창과 자리 바꾸기"),
+    hint: msg("현재 창을 다음 창과 맞바꾸고 현재 창에 포커스를 유지합니다"),
+    default: "Mod+F6",
+  },
+  {
+    id: "swapPanePrev",
+    label: msg("이전 창과 자리 바꾸기"),
+    hint: msg("현재 창을 이전 창과 맞바꾸고 현재 창에 포커스를 유지합니다"),
+    default: "Mod+Shift+F6",
+  },
+  {
     id: "ungroup",
     label: msg("현재 창을 그룹에서 빼기"),
     hint: msg("선택한 창만 그룹에서 떼어 냅니다. 대화는 닫히지 않습니다"),
@@ -518,6 +539,9 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   focusUp: "pane",
   focusDown: "pane",
   cyclePane: "pane",
+  cyclePaneBack: "pane",
+  swapPaneNext: "pane",
+  swapPanePrev: "pane",
   ungroup: "pane",
   zoomPane: "pane",
   toggleFull: "pane",

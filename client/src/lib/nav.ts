@@ -1,4 +1,4 @@
-import { panesOf } from "./layout";
+import { panesOf, type Layout } from "./layout";
 import type { TerminalInfo } from "./terminal";
 import type { Group, Session } from "./types";
 import { uniqueBy } from "./unique";
@@ -307,3 +307,9 @@ export function stepFrom(order: readonly string[], current: string | null, step:
 	return order[(i + step + order.length) % order.length]!;
 }
 
+
+/** Focus and swap follow the same wrapping layout order, skipping unavailable panes. */
+export function adjacentPane(layout: Layout, current: string, step: 1 | -1, shows: (id: string) => boolean): string | null {
+	const ids = panesOf(layout).filter(shows);
+	return ids.length > 1 && ids.includes(current) ? stepFrom(ids, current, step) : null;
+}

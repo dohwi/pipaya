@@ -51,6 +51,8 @@ keys: `"Mod+K"`, `"Mod+Shift+P"`, `"Mod+B+V"` (Ctrl+B, then V). `Mod` is Ctrl on
 come from `KeyboardEvent.code` with the `Key`/`Digit` prefix dropped: `K`, `1`, `Comma`, `Period`, `Slash`, `Minus`,
 `Equal`, `BracketLeft`, `Backslash`, `Space`, `ArrowUp`, `F6`.
 
+In a split group, `F6` (`cyclePane`) and `Shift+F6` (`cyclePaneBack`) cycle focus in layout order. Add `Mod` to swap the focused pane with the next (`swapPaneNext`) or previous (`swapPanePrev`) pane instead. Both directions wrap.
+
 - `""` unbinds the action. `null` restores its default.
 - If a conflicting combo is sent, the device moves it to the new action and leaves the other action unbound. The result
   says `(taken from <id>)`.
