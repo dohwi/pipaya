@@ -36,8 +36,8 @@
 	import { pickProjectWorkdir, setManualProjectWorkdir } from "../../lib/project-workdir-picker";
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
-	import { blockDrag } from "../../lib/block-drag";
-	import { applyDirDrop, leaveToStandalone, resolveDirDrop, resolveGapDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
+	import { blockDrag, type DirSrc } from "../../lib/block-drag";
+	import { applyDirDrop, leaveToStandalone, moveManualProject, resolveDirDrop, resolveGapDrop, type BlockDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
@@ -310,12 +310,19 @@
 		drop: (id: string) => void app.groupWith(id, m.id),
 	});
 	/* ---- reordering & merging directories by dragging their header ---- */
-	const bid = (kind: "dir" | "group" | "server", key: string) => `${kind}:${key}`;
-	function runDirDrop(serverId: string, dragPath: string, drop: { id: string; place: "before" | "after" | "over" }) {
+	const bid = (kind: DirSrc["kind"], key: string) => `${kind}:${key}`;
+	function runDirDrop(serverId: string, dragPath: string, drop: BlockDrop, kind: DirSrc["kind"] = "dir") {
 		const n = nodes.find((item) => item.server.id === serverId);
 		if (!n) return;
 		const sid = n.server.id;
 		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
+		if (kind === "project") {
+			const members = n.projectLabels.get(dragPath)?.manual?.dirs;
+			if (!members) return;
+			const order = moveManualProject(n.blocks, rawDirOrder, dragPath, drop, members);
+			if (order) app.sidebar.setDirOrder(sid, orderWithHomes(order, n.dirs));
+			return;
+		}
 		const res = applyDirDrop(
 			{
 				blocks: n.blocks,
@@ -398,7 +405,7 @@
 		get: () => marks.block,
 		key: bid,
 		onStart: (o, node) => {
-			if (o.kind !== "dir") return;
+			if (o.kind !== "dir" && o.kind !== "project") return;
 			clearDragCollapse();
 			const srv = node.closest<HTMLElement>(".srv");
 			if (!srv) return;
@@ -439,12 +446,12 @@
 			};
 			void tick().then(() => {
 				if (dragCollapseGen !== gen || !dragCollapse) return;
-				const landed = blockSelector(`dir:${o.path}`) ?? blockSelector(drop.id) ?? (node.isConnected ? node : null);
+				const landed = blockSelector(bid(o.kind, o.path)) ?? blockSelector(drop.id) ?? (node.isConnected ? node : null);
 				clearDragCollapse(landed ?? undefined, 0);
 			});
 		},
 		resolve: (o, x, y) => {
-			if (o.kind !== "dir") return undefined; // servers/groups keep the default 50/50 fallback
+			if (o.kind !== "dir" && o.kind !== "project") return undefined; // servers/groups keep the default 50/50 fallback
 			const n = nodes.find((item) => item.server.id === o.serverId);
 			if (!n) return null;
 			const ptEl = document.elementFromPoint(x, y);
@@ -455,7 +462,7 @@
 			let direct = ptEl?.closest<HTMLElement>('[data-block^="dir:"], [data-block^="project:"]') ?? null;
 			if (direct && direct.dataset.server !== o.serverId) direct = null;
 
-			if (!direct) {
+			if (!direct || o.kind === "project") {
 				let srv = ptEl?.closest<HTMLElement>('[data-block^="server:"]') ?? null;
 				if (srv && srv.dataset.block !== `server:${o.serverId}`) return null;
 				if (srv && ptEl?.closest(".srvhead")) return null;
@@ -472,6 +479,22 @@
 				}
 				const fold = srv?.querySelector<HTMLElement>(":scope > .fold");
 				if (!fold) return null;
+				if (o.kind === "project") {
+					// Treat expanded projects (including all their children) as one drop target.
+					let previous: string | undefined;
+					for (const child of fold.children) {
+						if (!(child instanceof HTMLElement) || child.dataset.server !== o.serverId) continue;
+						const id = child.dataset.block;
+						if (!id || (!id.startsWith("dir:") && !id.startsWith("project:"))) continue;
+						if (id.startsWith("dir:") && isScheduledDir(id.slice(4))) continue;
+						const r = child.getBoundingClientRect();
+						if (y < r.top + r.height / 2) {
+							return id === bid(o.kind, o.path) || previous === bid(o.kind, o.path) ? null : { id, place: "before" };
+						}
+						previous = id;
+					}
+					return previous && previous !== bid(o.kind, o.path) ? { id: previous, place: "after" } : null;
+				}
 				const fr = fold.getBoundingClientRect();
 				if (y >= fr.top && y <= fr.bottom && (x < fr.left + 1 || x > fr.right - 1)) {
 					direct = directAt(Math.min(Math.max(x, fr.left + 4), fr.right - 4), y);
@@ -506,8 +529,8 @@
 				app.moveServer(o.path, drop.id.slice("server:".length), drop.place === "after");
 				return;
 			}
-			if (o.kind !== "dir") return;
-			runDirDrop(o.serverId, o.path, drop);
+			if (o.kind !== "dir" && o.kind !== "project") return;
+			runDirDrop(o.serverId, o.path, drop, o.kind);
 		},
 	});
 	/**

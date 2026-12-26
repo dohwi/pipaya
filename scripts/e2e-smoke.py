@@ -2152,6 +2152,53 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(pane.locator(".filechip")).to_have_count(left - 1)
                 pane.locator("[data-composer]").fill("")
 
+        def drag_manual_project():
+            # Use pinned paths rather than sessions so the empty project has no visible children.
+            root = work / "data/workspace"
+            paths = [str(root / name) for name in ("alpha", "beta", "loose", "hidden1", "hidden2")]
+            for path in paths:
+                pathlib.Path(path).mkdir(parents=True, exist_ok=True)
+            projects = [{"id": "pair", "name": "QA pair", "dirs": paths[:2]},
+                        {"id": "empty", "name": "QA empty", "dirs": paths[3:]}]
+            endpoint = "/client-settings/sidebar"
+            api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA scheduled", "scheduled": True})
+            api.call("PUT", endpoint, {"value": {"projects": projects, "pinnedDirs": paths[:3],
+                                                 "dirOrder": paths[3:] + paths[:3] + ["manual:empty"]}})
+            page.reload()
+            panel = page.locator('[data-part="sidebar"]')
+            pair = panel.locator('[data-block="project:manual:pair"]')
+            empty = panel.locator('[data-block="project:manual:empty"]')
+            expect(panel.locator(".schedblock")).to_be_visible()
+            expect(pair.locator(".dirblock")).to_have_count(2)
+            expect(empty.locator(".dirblock")).to_have_count(0)
+
+            def drag_after(source, target):
+                x, y = source.locator(".projtoggle").first.evaluate("e => { const r=e.getBoundingClientRect(); return [r.x+36,r.y+r.height/2] }")
+                page.mouse.move(x, y)
+                page.mouse.down()
+                page.mouse.move(x + 10, y)
+                end = target.evaluate("e => e.getBoundingClientRect().bottom - 3")
+                page.mouse.move(x, end, steps=8)
+                expect(target).to_have_class(re.compile(r"\bafter\b"))
+                with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(endpoint)) as saved:
+                    page.mouse.up()
+                assert saved.value.ok
+                value = api.call("GET", endpoint)["value"]
+                assert value["projects"] == projects and value["pinnedDirs"] == paths[:3], value
+
+            drag_after(pair, empty)
+            page.reload()
+            expect(empty).to_be_visible()
+            expect(pair.locator(".dirblock")).to_have_count(2)
+            assert pair.bounding_box()["y"] > empty.bounding_box()["y"]
+            drag_after(empty, pair)
+            expect(empty).to_be_visible()
+            assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
+            # A previously closed folder must appear at the moved project's new slot.
+            api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA reopened", "cwd": paths[3]})
+            expect(empty.locator(".dirblock")).to_have_count(1)
+            assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2189,6 +2236,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("e3. follow-up keys only send from the focused pane", follow_up_shortcuts)
             step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
+            step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

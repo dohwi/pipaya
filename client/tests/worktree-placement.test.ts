@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { moveManualProject } from "../src/lib/dir-drop";
 import { findSessionNeighbour } from "../src/lib/store/groups-ops";
 import { orderWithHomes, sidebarDirs } from "../src/lib/nav";
 import { flattenBlocks, projectBlocks, worktreePlacement, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
@@ -65,6 +66,31 @@ test("dragging a neighbour before a moved project survives a render and the retu
 		const dirs = sidebarDirs([session(home, active), session(other)], [], [], { dirOrder });
 		expect(dirs.map((d) => d.path)).toEqual([other, active ?? home]);
 	}
+});
+
+test("a visible worktree cannot pull its closed home out of an explicitly moved project", () => {
+	const holding = [{ path: wt, orderHome: home, tabs: [] }];
+	const moved = [wt, "manual:work", other, home];
+	expect(orderWithHomes(moved, holding)).toEqual(moved);
+	expect(orderWithHomes([other, wt], holding)).toEqual([other, home, wt]);
+});
+
+test("dragging a manual project past a visitor to a sibling checkout survives redraw and return", () => {
+	const sibling = "/app-y";
+	const info = { ...repos, [sibling]: { root: home, top: sibling, branch: "feat/y" } };
+	const members = [other, wt];
+	const over = { projects: [{ id: "work", name: "Work", dirs: members }] };
+	function draw(dirOrder: string[], active: string | null) {
+		const dirs = sidebarDirs([session(other), session(wt, active), session("/end")], [], [], {
+			dirOrder, mayFollowHome: worktreePlacement(info, over),
+		});
+		return { dirs, blocks: projectBlocks(dirs, info, over) };
+	}
+	const { dirs, blocks } = draw([other, wt, sibling, "/end"], sibling);
+	const moved = moveManualProject(blocks, dirs.map(d => d.path), "manual:work", { id: `project:${home}`, place: "after" }, members)!;
+	const saved = orderWithHomes(moved, dirs);
+	expect(flattenBlocks(draw(saved, sibling).blocks).map(d => d.path)).toEqual([sibling, other, "/end"]);
+	expect(flattenBlocks(draw(saved, null).blocks).map(d => d.path)).toEqual([other, wt, "/end"]);
 });
 
 test("closing a conversation follows the rendered order, including a separated worktree", () => {
