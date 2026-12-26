@@ -170,7 +170,7 @@ test("a remote create with no cwd gets a definite refusal for an unusable defaul
 		for (const path of [file, join(file, "child")]) {
 			sessionManager.defaultWorkdir = () => path;
 			await reject(run("create", undefined, {}, "bad-default"));
-			await reject(peers().localPeer({ action: "create", server: "lab", sender: "Tester", message: "hello" }, source));
+			await reject(peers().localPeer({ action: "create", server: "lab", sender: "Tester", message: "hello" }, { id: "bad-default" }));
 		}
 		expect(store().activeCount()).toBe(count);
 	} finally { sessionManager.defaultWorkdir = original; }
