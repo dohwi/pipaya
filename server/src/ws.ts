@@ -63,7 +63,7 @@ export interface WebSocketOptions {
 
 export async function registerWebSocket(
 	server: FastifyInstance,
-	deps: { bus: EventBus; sessions: SessionManager; questions: QuestionManager; owner: (raw: object) => boolean },
+	deps: { bus: EventBus; sessions: SessionManager; questions: QuestionManager; owner: (raw: object) => boolean; touch: (raw: object) => boolean },
 	opts: WebSocketOptions = {},
 ): Promise<void> {
 	const heartbeatMs = opts.heartbeatMs ?? HEARTBEAT_MS;
@@ -211,6 +211,7 @@ export async function registerWebSocket(
 				return send({ type: "ack", id, ok: false, error: { code: "unknown_op", message: `unknown op "${String(msg.op)}"` } });
 			}
 			try {
+				if (!deps.touch(req.raw)) return; // its access ended while the socket was open
 				send({ type: "ack", id, ok: true, result: await handler(msg) });
 			} catch (e) {
 				const err = e instanceof HttpError ? e : new HttpError(500, "internal_error", "internal server error");

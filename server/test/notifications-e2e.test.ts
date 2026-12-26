@@ -86,6 +86,47 @@ describe("notifications end to end", () => {
 		expect(pushes).toHaveLength(0);
 	});
 
+	/** A phone with its own token that reports in for push. `idleFor` sets how long ago the token was last used. */
+	const pairedPhone = async (id: string) => {
+		const { json: made } = await call("POST", "/pairing");
+		const { json: paired } = await call("POST", "/pairing/redeem", { code: made.code, name: id });
+		const report = { platform: "android", focused: false, enabled: true, visibleSessionIds: [], push: { provider: "fcm", token: id } };
+		const r = await app.server.inject({ method: "PUT", url: `/notifications/devices/${id}`, headers: { authorization: `Bearer ${paired.token}`, "content-type": "application/json" }, payload: JSON.stringify(report) });
+		expect(r.statusCode).toBe(200);
+		return {
+			idleFor: (days: number) => {
+				const db = new Database(join(dir, "db"));
+				try { expect(db.query("UPDATE device_tokens SET last_used_at = ? WHERE name = ?").run(Date.now() - days * 24 * 3600_000, id).changes).toBe(1); } finally { db.close(); }
+			},
+		};
+	};
+	const listed = async () => ((await call("GET", "/notifications/devices")).json.devices as { id: string }[]).map((d) => d.id);
+
+	test("a paired phone past the idle limit is not pushed any more", async () => {
+		await reset(0);
+		const { idleFor } = await pairedPhone("paired");
+		// Phones are pushed one after the other, so once this one has its push the paired one before it is dealt with.
+		await device("phone3", "android", false, { provider: "fcm", token: "last" });
+		const pushedTo = async (runs: number) => {
+			for (let i = 0; i < 300 && pushes.filter((p) => p.token === "last").length < runs; i++) await wait(10);
+			return pushes.map((p) => p.token);
+		};
+		idleFor(89); finishRun("idle1");
+		expect(await pushedTo(1)).toEqual(["paired", "last"]);
+		idleFor(91); finishRun("idle2");
+		expect(await pushedTo(2)).toEqual(["paired", "last", "last"]);
+		expect(await listed()).toEqual(["phone3"]);
+	});
+
+	test("the device list leaves out a paired device past the idle limit, whoever else notices it first", async () => {
+		await reset(0);
+		const { idleFor } = await pairedPhone("quiet");
+		idleFor(89);
+		expect(await listed()).toEqual(["quiet"]);
+		idleFor(91);
+		expect(await listed()).toEqual([]);
+	});
+
 	test("an invalid token is cleared after one try and not retried", async () => {
 		await reset(0);
 		await device("phone2", "android", false, { provider: "fcm", token: "dead" });

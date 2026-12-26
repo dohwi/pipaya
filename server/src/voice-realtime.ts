@@ -340,6 +340,7 @@ export function registerRealtimeVoice(
 	server: FastifyInstance,
 	settings: VoiceSettings,
 	target: (rt: RealtimeSettingsValue) => Promise<RealtimeTarget | { error: string }>,
+	touch: (raw: object) => boolean,
 	connect?: (url: string, key: string) => WebSocket,
 ): void {
 	server.get(REALTIME_SOCKET, { websocket: true }, (socket, req) => {
@@ -352,6 +353,11 @@ export function registerRealtimeVoice(
 		// audio and a stop that come while the connection is still being looked up wait for the relay
 		const early: { stop?: boolean; audio: Uint8Array[]; bytes: number } = { audio: [], bytes: 0 };
 		socket.on("message", (raw: Buffer, isBinary: boolean) => {
+			try {
+				if (!touch(req.raw)) return close(1008, "access ended");
+			} catch {
+				return close(1011, "internal error");
+			}
 			if (isBinary) {
 				const bytes = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength).slice();
 				if (relay) relay.audio(bytes);

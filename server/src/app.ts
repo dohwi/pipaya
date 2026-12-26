@@ -216,6 +216,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		quietPeers: () => clientSettings.quietPeers(),
 		isGoalActive: (id) => goalActive(id),
 	});
+	// Bind ownership before any startup await can yield to an overdue notification timer.
+	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);
+	notifications.isTokenActive = (id) => deviceTokens.has(id);
+	const streamTickets = new StreamTickets();
+	deviceTokens.onRevoke((id) => {
+		streamTickets.revokeDevice(id);
+		notifications.forgetByTokenId(id);
+	});
 	teardown.onClose(() => notifications.close());
 	const unread = new UnreadTracker(db, bus, (id) => notifications.watching(id), () => clientSettings.quietPeers(), (id) => goalActive(id));
 	teardown.onClose(() => unread.dispose());
@@ -510,16 +518,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], exposedHeaders: ["etag", "x-pipaya-file-path"], maxAge: CORS_MAX_AGE_S });
 	registerCompression(server);
 
-	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);
-	notifications.isTokenActive = (id) => deviceTokens.has(id);
-	const streamTickets = new StreamTickets();
 	const authThrottle = new AuthThrottle();
 	const delegatedDevices = new Map<string, string>();
 	const internalCalls = new WeakSet<object>();
-	deviceTokens.onRevoke((id) => {
-		streamTickets.revokeDevice(id);
-		notifications.forgetByTokenId(id);
-	});
+
 	const internalToken = `internal_${randomBytes(24).toString("hex")}`;
 	server.addHook("onRequest", async (req) => {
 		if (req.headers["x-pipaya-internal"] === internalToken) internalCalls.add(req.raw);
@@ -879,11 +881,13 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerClientSettingsRoutes(server, clientSettings, bus);
 	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens);
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
-	await registerWebSocket(server, { bus, sessions, questions, owner }, opts.websocket);
-	registerTerminalRoutes(server, terminals);
+	/** Whoever opened a socket does something over it: a use of a paired device's access, or false when that has ended. */
+	const touch = (raw: object) => { const device = deviceOf.get(raw); return !device || deviceTokens.touch(device); };
+	await registerWebSocket(server, { bus, sessions, questions, owner, touch }, opts.websocket);
+	registerTerminalRoutes(server, terminals, touch);
 	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
-	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
+	registerRealtimeVoice(server, voice, realtimeTarget, touch, opts.realtimeConnect);
 
 	await extensions.load();
 	mcp.start();
@@ -894,13 +898,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// The events table holds replay payloads, and closed sessions accumulate bulky inline toolResult images; prune both
 	// and incrementally reclaim SQLite pages / truncate the WAL. Also at startup: a server restarted more often than the
 	// 6 hour timer would otherwise never prune.
-	const runStorageMaintenance = () => {
+	const runMaintenance = () => {
 		try { bus.prune(EVENT_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old events failed"); }
 		try { store.pruneClosedToolImages(Date.now() - CLOSED_TOOL_IMAGE_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old closed tool images failed"); }
+		try { deviceTokens.expireIdle(); } catch (e) { server.log.warn({ err: e }, "expiring idle devices failed"); }
 		try { maintainDb(db); } catch (e) { server.log.warn({ err: e }, "sqlite maintenance failed"); }
 	};
-	runStorageMaintenance();
-	const prune = setInterval(runStorageMaintenance, 6 * 3600_000);
+	runMaintenance();
+	const prune = setInterval(runMaintenance, 6 * 3600_000);
 	prune.unref?.();
 	teardown.onClose(() => clearInterval(prune));
 
