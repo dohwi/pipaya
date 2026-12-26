@@ -1701,7 +1701,8 @@
 			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
-		<div class="field-wrap" class:locked class:calm={voiceActive && !!text && !voice.realtime}>
+		<div class="input-surface" class:locked>
+		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
 		{#if promptHint && !voiceActive && !locked}
 			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
 		{/if}
@@ -1723,13 +1724,6 @@
 			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
-		{#if locked}
-			<div class="unlock">
-				<Button variant="ghost" class="wide" title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
-					<Icon name="lock" />{lockLabel}
-				</Button>
-			</div>
-		{/if}
 		</div>
 
 		{#if voiceActive}
@@ -1746,7 +1740,8 @@
 		{:else if uploadActive && sendingState}
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
-		<div class="bar" class:locked data-part="composer.bar">
+		<div class="bar" data-part="composer.bar">
+			<div class="tools" inert={locked}>
 			{#if canTakePhoto || showAudio}
 				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
@@ -1762,14 +1757,16 @@
 			{/if}
 
 			{#key app.link}
-				{#key pane.id}<ModelPicker />{/key}
+				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
+			</div>
 			<span class="grow"></span>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} />
 				<IconButton icon="unlock" label={lockLabel} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
 			{/if}
+			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
 				isCommand={!locked && isSlashCommand}
@@ -1794,8 +1791,17 @@
 				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
+			</div>
 		</div>
 		{/if}
+		{#if locked}
+			<div class="unlock">
+				<Button variant="ghost" class="wide" title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+					<Icon name="lock" />{lockLabel}
+				</Button>
+			</div>
+		{/if}
+		</div>
 	</div>
 	{#if extensions.actions.length}
 		<div class="extension-actions" aria-label={t("확장 액션")}>
@@ -1892,15 +1898,36 @@
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	.field-wrap.locked {
-		min-height: calc(var(--control-h) + 12px);
+	.input-surface, .tools, .send-slot {
+		display: contents;
 	}
-	.field-wrap.locked :global(.editor) {
+	/* Keep queued rows outside the overlay and preserve the draft's layout without painting its text. */
+	.input-surface.locked {
+		display: block;
+		position: relative;
+		isolation: isolate;
+	}
+	.locked .field-wrap :global(.editor) {
 		visibility: hidden;
+	}
+	.locked .bar > [inert] {
+		display: flex;
+		align-items: center;
+		gap: inherit;
+		min-width: 0;
+		filter: grayscale(1) blur(6px);
+		opacity: 0.35;
+	}
+	/* Stop and cancel remain real controls even with the composer covered. */
+	.locked .send-slot:not([inert]), .locked :global(.up-row) {
+		display: flex;
+		position: relative;
+		z-index: 2;
 	}
 	.unlock {
 		position: absolute;
 		inset: 0;
+		z-index: 1;
 	}
 	.unlock :global(.btn.ghost) {
 		width: 100%;
@@ -1951,23 +1978,6 @@
 		align-items: center;
 		gap: 4px;
 		padding: 4px 8px 8px calc(var(--composer-line) - 9px); /* measured: the 19px glyph in its 38px button lands on the text line (17), not 1.5px after it */
-	}
-	/* Keep stop/cancel prominent. The model picker still works while editing is locked. */
-	.bar.locked :global(.iconbtn:disabled),
-	.bar.locked :global(.send:disabled:not(.stop)) {
-		color: var(--disabled-fg);
-	}
-	.bar.locked :global(.send:disabled:not(.stop)) {
-		background: var(--disabled-bg);
-	}
-	.bar.locked :global(.trigger.inline:not(:focus-visible, [aria-expanded="true"])) {
-		--text-dim: var(--text-faint);
-		filter: grayscale(1);
-	}
-	@media (hover: hover) {
-		.bar.locked :global(.trigger.inline:hover) {
-			filter: none;
-		}
 	}
 	.capture-status {
 		min-width: 0;

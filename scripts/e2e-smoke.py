@@ -320,6 +320,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             composer().press("Control+Shift+l")
             unlock = page.get_by_role("button", name="잠금 해제", exact=True)
             expect(unlock).to_be_visible()
+            centers = unlock.evaluate("""button => [button, button.closest('[data-part="composer.box"]')].map(el => {
+                const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
+            })""")
+            assert all(abs(a - b) < 1 for a, b in zip(*centers)), centers
+            expect(page.locator('[data-part="composer.bar"] [inert] .trigger.inline')).to_have_count(1)
             draft = page.locator("[data-composer]")
             expect(draft).to_be_hidden()
             expect(draft).to_have_attribute("aria-readonly", "true")
