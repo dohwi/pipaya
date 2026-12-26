@@ -65,11 +65,13 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 - The next account does not know the conversation, so recent transcript is sent with the prompt.
 - One run never returns to an account it already tried.
 
+Automatic login checks skip disabled accounts. A targeted usage or refresh request checks only that account. Removing, disabling or rebinding a profile invalidates scheduled and in-flight background reads. A new login discards the old plan and catalog before probing again. Explicit sign-in remains available while disabled.
+
 ## Subagents on a CLI
 
 Here the CLI is used **for inference only**. pipaya's loop runs the tools, under the role's allowlist, hooks and command guard. The CLI's own tools must stay disabled; if that cannot be guaranteed, the run must fail. The version and platform checks in `delegate-agy.ts` exist for this reason, so do not relax them without testing the real CLI. Limits and roles: [delegate.md](delegate.md).
 
-`AgyDelegateSession` (`delegate.ts`) decides per step whether to continue agy's conversation or start it over; `AgyConversation` (`delegate-agy.ts`) owns the process. A step may continue only if the transcript is exactly what agy saw plus its own reply. Claude Code still runs one process per step.
+`AgyDelegateSession` (`delegate.ts`) decides per step whether to continue agy's conversation or start it over; `AgyConversation` (`delegate-agy.ts`) owns the process. A step may continue only if the transcript is exactly what agy saw plus its own reply. The full prompt is built lazily for restarts and size checks; continued steps format only new entries. A changed login or proxy invalidates reuse. Claude Code still runs one process per step.
 
 ## Rules
 

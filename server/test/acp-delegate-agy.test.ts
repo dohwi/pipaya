@@ -280,6 +280,21 @@ describe("Antigravity as a subagent model", () => {
 			expect(procs()).toBe(0);
 		});
 
+		test("a proxy change invalidates a kept process and a change during startup sends no prompt", async () => {
+			mode("answer");
+			const env = { HTTPS_PROXY: "http://one.invalid" };
+			const c = new AgyConversation(profiles(env), deps);
+			try {
+				await c.open("agyt", open, undefined);
+				env.HTTPS_PROXY = "http://two.invalid";
+				expect(await c.resume("agyt", open)).toBeUndefined();
+			} finally { await c.close(); }
+			const other = new AgyConversation(profiles(env), { ...deps, hookCheck: async () => { env.HTTPS_PROXY = ""; return true; } });
+			await expect(other.open("agyt", open, undefined)).rejects.toThrow("connection changed");
+			await other.close();
+			expect(procs()).toBe(0);
+		});
+
 		test("agy older than the checked version does not keep a conversation", async () => {
 			mode("answer");
 			const c = new AgyConversation(profiles(), { ...deps, version: async () => "1.6.3" });
@@ -354,17 +369,18 @@ describe("continuing or starting over", () => {
 		const conv = new AgyConversation(profiles(), { managed: [], version: async () => "1.6.4" });
 		const s = new AgyDelegateSession(profiles(), conv);
 		const messages: unknown[] = [user("FIRST")];
-		const step = (window = 200_000, signal?: AbortSignal) => s.step("agyt", open, messages as never, "FULL", [], window, signal, () => {});
+		let builds = 0;
+		const step = (window = 200_000, signal?: AbortSignal) => s.step("agyt", open, messages as never, () => { builds++; return "FULL"; }, [], window, signal, () => {});
 		const commit = () => { s.commit(messages as never, reply as never, []); messages.push(reply); };
 		const sent = () => readFileSync(`${log}.messages`, "utf8").trim().split("\n").map((l) => JSON.parse(l).message as string);
-		return { conv, s, messages, step, commit, sent };
+		return { conv, s, messages, step, commit, sent, builds: () => builds };
 	};
 
 	test("only entries after the reply are sent, a late system message and changed tools included", async () => {
 		const t = setup("answer");
 		await t.step(); t.commit();
 		t.messages.push(user("SECOND"), { role: "system", content: "WRAP-UP", timestamp: 2 });
-		await t.s.step("agyt", open, t.messages as never, "FULL", [{ name: "read", description: "d", parameters: {} }] as never, 200_000, undefined, () => {});
+		await t.s.step("agyt", open, t.messages as never, () => "FULL", [{ name: "read", description: "d", parameters: {} }] as never, 200_000, undefined, () => {});
 		expect(t.conv.starts).toBe(1);
 		const last = t.sent()[1]!;
 		expect(last).toContain("SECOND"); expect(last).toContain("WRAP-UP"); expect(last).toContain('"tools"');
@@ -412,13 +428,23 @@ describe("continuing or starting over", () => {
 		}
 	});
 
-	test("a reply without usage keeps the size estimate", async () => {
+	test("without usage, estimate deltas locally and reset the estimate when restarting", async () => {
 		const t = setup("no-usage");
-		const size = t.s as unknown as { tokens: number };
-		size.tokens = 61_000;
-		await t.step();
-		expect(size.tokens).toBeGreaterThanOrEqual(61_000);
-		await t.s.close();
+		try {
+			const size = t.s as unknown as { tokens: number };
+			await t.step(); t.commit(); t.messages.push(user("SECOND"));
+			const initial = size.tokens;
+			await t.step(); t.commit(); t.messages.push(user("THIRD"));
+			expect(size.tokens).toBeGreaterThan(initial);
+			expect(t.builds()).toBe(1);
+			expect(t.sent()[1]!.split("NEW JSON:")[0]!.length).toBeLessThan(40);
+			size.tokens = CLI_SESSION_TOKENS + 1;
+			await t.step(); t.commit(); t.messages.push(user("FOURTH"));
+			expect(size.tokens).toBe(initial);
+			await t.step();
+			expect(t.builds()).toBe(2);
+			expect(t.conv.starts).toBe(2);
+		} finally { await t.s.close(); }
 	});
 
 	test("shutdown during a continued step starts no replacement", async () => {

@@ -151,6 +151,23 @@ describe("reading from the CLI", () => {
 		const out = await readAgyQuota(script(`console.error("Error: Please sign in to view account usage."); process.exit(1);`), root);
 		expect(out.status).toBe("auth");
 	});
+	test("an aborted read starts no CLI at all and reports the cancellation", async () => {
+		const abort = new AbortController();
+		abort.abort();
+		// a binary that does not exist would reject if anything were spawned
+		const r = await readAgyQuota({ command: join(root, "missing-binary"), args: [], env: {} }, root, 1000, abort.signal);
+		expect(r.status).toBe("error");
+		expect(r.error).toContain("cancelled");
+	});
+	test("aborting mid-run stops the CLI at once; its answer is a cancellation, not a timeout", async () => {
+		const abort = new AbortController();
+		const cmd = script(`setInterval(() => {}, 1000);`);
+		setTimeout(() => abort.abort(), 100);
+		const started = Date.now();
+		const r = await readClaudeQuota(cmd, root, 10_000, abort.signal);
+		expect(r).toEqual({ status: "error", error: "the read was cancelled", windows: [] });
+		expect(Date.now() - started).toBeLessThan(5000);
+	});
 	test("a binary that cannot start rejects (AcpQuotas turns that into an error reading, below)", async () => {
 		await expect(readAgyQuota({ command: join(root, "missing-binary"), args: [], env: {} }, root)).rejects.toThrow();
 	});
@@ -169,6 +186,24 @@ describe("AcpQuotas", () => {
 		);
 		return { q, tick: (ms: number) => { now += ms; }, calls: () => calls };
 	};
+
+	test("a completed sibling disappears from a pending batch on forget; closing prevents any later work", async () => {
+		let release!: () => void;
+		const wait = new Promise<void>((r) => { release = r; });
+		let n = 0;
+		const t = setup(async () => { if (++n === 2) await wait; return ok; });
+		const a = t.q.read("a");
+		const b = t.q.read("b");
+		await a;
+		expect(t.q.cached("a")).toBeDefined();
+		t.q.forget("a");
+		release(); await b;
+		expect(t.q.cached("a")).toBeUndefined();
+		expect(t.q.cached("b")).toBeDefined();
+		t.q.close();
+		expect((await t.q.readStale("b")).status).toBe("error");
+		expect(n).toBe(2);
+	});
 
 	test("caches a reading; concurrent asks share one CLI run; refresh honours a short floor", async () => {
 		let release!: () => void;
@@ -233,12 +268,75 @@ describe("AcpQuotas", () => {
 		await t.q.read("p");
 		t.q.forget("p");
 		expect(t.q.cached("p")).toBeUndefined();
+		t.q.forget("never-read"); // forgetting an unknown profile changes nothing
 		let release!: () => void;
 		const slow = setup(async () => { await new Promise<void>((r) => { release = r; }); return ok; });
 		const run = slow.q.read("p");
 		slow.q.forget("p"); // deleted mid-flight: the late answer is not cached
 		release();
-		await run;
+		expect((await run).status).toBe("error");
 		expect(slow.q.cached("p")).toBeUndefined();
+		expect(slow.calls()).toBe(1);
+	});
+	/** A reader that records which profile's CLI it was asked to start and, for the ones it holds, only answers when released. */
+	const started = () => {
+		const ids: string[] = [];
+		const held: (() => void)[] = [];
+		let signal: AbortSignal | undefined;
+		const q = new AcpQuotas(
+			{ command: (id) => ({ agent: "agy", cwd: root, cmd: { command: id, args: [], env: {} } }) },
+			{
+				claude: async () => ok,
+				codex: async () => ok,
+				agy: async (cmd, _cwd, s) => {
+					ids.push(cmd.command);
+					signal = s;
+					if (cmd.command !== "p" || ids.length === 1) await new Promise<void>((r) => held.push(r));
+					return { status: "ok", windows: [{ id: cmd.command, label: "5-hour", usedPercent: 1, windowMinutes: 300, resetsAt: null }] };
+				},
+			},
+			() => 0,
+		);
+		return { q, ids, release: () => { for (const r of held.splice(0)) r(); }, signal: () => signal };
+	};
+	test("forget while a read waits its turn: that read starts no CLI and caches nothing", async () => {
+		const t = started();
+		const holding = ["a", "b", "c"].map((id) => t.q.read(id)); // the three slots
+		const queued = t.q.read("p"); // waits its turn
+		t.q.forget("p"); // deleted before its CLI could start
+		t.release();
+		await Promise.all(holding);
+		await Bun.sleep(0);
+		expect(t.ids).toEqual(["a", "b", "c"]);
+		expect(await queued).toMatchObject({ status: "error", error: "the read was cancelled", windows: [] });
+		expect(t.q.cached("p")).toBeUndefined();
+	});
+	test("forget while a read waits its turn: a re-added id starts exactly one new CLI, the queued one none", async () => {
+		const t = started();
+		const holding = ["a", "b", "c"].map((id) => t.q.read(id));
+		const queued = t.q.read("p");
+		t.q.forget("p");
+		const readded = t.q.read("p"); // added again while the queue still waits
+		t.release();
+		await Promise.all(holding);
+		expect((await queued).status).toBe("error");
+		expect((await readded).windows[0]?.id).toBe("p");
+		expect(t.ids.filter((id) => id === "p")).toHaveLength(1);
+		expect(t.q.cached("p")?.windows[0]?.id).toBe("p");
+	});
+	test("forget aborts the CLI in flight; its late answer reaches neither the cache nor a newer caller", async () => {
+		const t = started();
+		const stale = t.q.read("p");
+		expect(t.ids).toEqual(["p"]);
+		t.q.forget("p");
+		expect(t.signal()?.aborted).toBe(true);
+		const fresh = t.q.read("p"); // the id came back: a new read, not the old one
+		t.release();
+		const [late, re] = await Promise.all([stale, fresh]);
+		expect(late).toMatchObject({ status: "error", error: "the read was cancelled" });
+		expect(late.windows).toEqual([]);
+		expect(re.windows[0]?.id).toBe("p");
+		expect(t.q.cached("p")?.windows[0]?.id).toBe("p");
+		expect(t.ids).toEqual(["p", "p"]);
 	});
 });

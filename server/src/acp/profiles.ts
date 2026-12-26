@@ -1,6 +1,6 @@
 import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
-import { existsSync, lstatSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmdirSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
@@ -377,6 +377,7 @@ export class AcpProfiles {
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
 	private status = new Map<string, { at: number; loggedIn: boolean | null; refused?: boolean }>();
+	private statusStops = new Map<string, () => void>();
 	private checking = new Map<string, Promise<boolean | null>>();
 	/** The last time a profile's CLI failed to start or answer, per profile id (memory only: a restart checks again). */
 	private faults = new Map<string, AcpFault>();
@@ -408,6 +409,8 @@ export class AcpProfiles {
 	/** Shutdown: ends running model reads, and nothing reports after. */
 	async close(): Promise<void> {
 		this.closed = true;
+		this.checking.clear();
+		for (const stop of this.statusStops.values()) stop();
 		await this.catalogs.close();
 	}
 
@@ -426,7 +429,7 @@ export class AcpProfiles {
 		if (health.kind === "auth") {
 			const key = this.statusKey(p.agent, this.configDir(p));
 			const was = this.status.get(key)?.loggedIn;
-			this.checking.delete(key);
+			this.forgetStatusOf(p);
 			this.status.set(key, { at: Date.now(), loggedIn: false, refused: p.agent === "agy" });
 			const cleared = this.faults.delete(id);
 			if (was !== false || cleared) this.onHealth?.();
@@ -464,6 +467,7 @@ export class AcpProfiles {
 	async recheck(id: string, onDone: () => void = () => {}): Promise<void> {
 		const p = this.get(id);
 		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
+		if (!p.enabled || this.closed) return;
 		this.faults.delete(id);
 		if (this.status.get(this.statusKey(p.agent, this.configDir(p)))?.refused) {
 			this.refreshModels(id, onDone);
@@ -471,7 +475,7 @@ export class AcpProfiles {
 		}
 		this.forgetStatus(id);
 		const loggedIn = await this.loggedIn(p);
-		if (loggedIn !== false) this.refreshModels(id, onDone);
+		if (loggedIn !== false && !this.closed && this.status.has(this.statusKey(p.agent, this.configDir(p)))) this.refreshModels(id, onDone);
 	}
 	/** Checks a new list against the saved one before it is saved (may throw: the list is then not saved). */
 	private guard: ((before: ProfileBinding[], after: ProfileBinding[]) => void) | undefined;
@@ -616,6 +620,9 @@ export class AcpProfiles {
 				this.catalogs.delete(old.id);
 				this.faults.delete(old.id);
 				this.forgetStatusOf(old);
+			} else if ((old.enabled && !now.enabled) || old.proxy !== now.proxy) {
+				this.catalogs.cancel(old.id);
+				this.forgetStatusOf(old);
 			}
 		}
 		this.onChange?.();
@@ -684,11 +691,18 @@ export class AcpProfiles {
 
 	/**
 	 * Removes pending accounts nobody signed in within five minutes (`busy`: a sign-in is still running for it) and their
-	 * folders. Returns the removed ids.
+	 * empty managed folders. Never recursively delete CLI data. Returns the removed ids.
 	 */
 	async expirePending(busy: (p: AcpProfile) => boolean): Promise<string[]> {
-		const due = (p: AcpProfile) => p.pendingSince !== undefined && p.pendingSince <= this.now() - PENDING_PROFILE_MS && !busy(p);
+		const due = (p: AcpProfile) => p.enabled && p.pendingSince !== undefined && p.pendingSince <= this.now() - PENDING_PROFILE_MS && !busy(p);
 		const candidates = this.list().filter(due);
+		const identity = (p: AcpProfile) => {
+			try {
+				const dir = lstatSync(this.configDir(p), { bigint: true });
+				return dir.isDirectory() ? `${dir.dev}:${dir.ino}:${dir.ctimeNs}` : undefined;
+			} catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : undefined; }
+		};
+		const before = new Map(candidates.map((p) => [p.id, identity(p)]));
 		if (!candidates.length) return [];
 		// the CLI's own check first: someone may have signed it in from a terminal
 		await Promise.all(candidates.map((p) => { this.forgetStatusOf(p); return this.loggedIn(p); }));
@@ -696,8 +710,13 @@ export class AcpProfiles {
 		const gone: AcpProfile[] = [];
 		// read again: the list may have changed (added again, signed in, deleted) while the CLI answered
 		for (const p of this.list().filter(due)) {
+			// A cancelled check is not proof that the replacement account is signed out.
+			if (!candidates.some((old) => old.id === p.id && old.agent === p.agent && old.pendingSince === p.pendingSince && old.proxy === p.proxy && this.configDir(old) === this.configDir(p))) continue;
+			const status = this.status.get(this.statusKey(p.agent, this.configDir(p)));
+			if (!status || !before.get(p.id) || before.get(p.id) !== identity(p)) continue;
 			if (this.signedIn(p)) this.settle(p.id);
-			else gone.push(p);
+			// Only agy uses file presence alone. A failed status command proves nothing about the folder.
+			else if (p.agent === "agy" ? !existsSync(join(this.configDir(p), ".gemini", AGY_TOKEN_FILE)) : status.loggedIn === false) gone.push(p);
 		}
 		if (!gone.length) return [];
 		const ids = new Set(gone.map((p) => p.id));
@@ -705,7 +724,9 @@ export class AcpProfiles {
 		for (const p of gone) {
 			this.forgetStatusOf(p);
 			// only the server's own folder for it: a folder someone pointed the account at is theirs
-			if (!p.configDir) try { rmSync(this.configDir(p), { recursive: true, force: true }); } catch { /* removed next time it is reused */ }
+			if (!p.configDir && before.get(p.id) !== "absent" && before.get(p.id) === identity(p)) {
+				try { rmdirSync(this.configDir(p)); } catch { /* nonempty or changed: leave it reserved */ }
+			}
 		}
 		return [...ids];
 	}
@@ -719,6 +740,7 @@ export class AcpProfiles {
 		const key = this.statusKey(p.agent, this.configDir(p));
 		this.status.delete(key);
 		this.checking.delete(key);
+		this.statusStops.get(key)?.();
 	}
 
 	private mark(id: string, since: number | undefined): void {
@@ -792,7 +814,7 @@ export class AcpProfiles {
 	 */
 	quotaCommand(id: string): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
 		const p = this.get(id);
-		if (!p) return { error: "error", message: "unknown agent profile" };
+		if (!p?.enabled || this.closed) return { error: "error", message: "unknown or disabled agent profile" };
 		const out = this.quotaCommandOf(p);
 		return "cmd" in out ? { ...out, cmd: this.viaProxy(p, out.cmd) } : out;
 	}
@@ -832,16 +854,15 @@ export class AcpProfiles {
 	forgetStatus(id: string): void {
 		const p = this.get(id);
 		if (!p) return;
-		const key = this.statusKey(p.agent, this.configDir(p));
-		this.status.delete(key);
+		this.forgetStatusOf(p);
 		if (this.faults.get(id)?.source === "status") this.faults.delete(id);
-		this.checking.delete(key);
 		this.syncLabels();
 	}
 
-	/** Checks every profile's login (cached for a minute), so `views()` can report it; names follow their accounts. */
-	async refreshStatus(): Promise<void> {
-		await Promise.all(this.list().map((p) => this.loggedIn(p)));
+	/** Checks enabled profiles only (cached for a minute), so `views()` can report it; names follow their accounts. */
+	async refreshStatus(id?: string): Promise<void> {
+		if (this.closed) return;
+		await Promise.all(this.list().filter((p) => p.enabled && (!id || p.id === id)).map((p) => this.loggedIn(p)));
 		this.syncLabels();
 	}
 
@@ -888,12 +909,16 @@ export class AcpProfiles {
 			try {
 				const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
 				let timedOut = false;
-				const timer = setTimeout(() => { timedOut = true; proc.kill(); }, STATUS_TIMEOUT_MS);
-				const code = await proc.exited;
-				clearTimeout(timer);
+				const stop = () => { if (proc.exitCode === null && !proc.signalCode) proc.kill(); };
+				this.statusStops.set(key, stop);
+				const timer = setTimeout(() => { timedOut = true; stop(); }, STATUS_TIMEOUT_MS);
+				const code = await proc.exited.finally(() => {
+					clearTimeout(timer);
+					if (this.statusStops.get(key) === stop) this.statusStops.delete(key);
+				});
 				if (timedOut) fault = `the login check did not answer within ${STATUS_TIMEOUT_MS / 1000}s`;
 				// 126/127: could not be executed (a wrapper or the runner); a signal: it was killed. Neither says anything about the login.
-				else if (code >= 126 || proc.signalCode) fault = `the login check failed to run (${proc.signalCode ?? `exit code ${code}`})`;
+				else if ((code !== 0 && code !== 1) || proc.signalCode) fault = `the login check failed to run (${proc.signalCode ?? `exit code ${code}`})`;
 				else return code === 0;
 			} catch (e) {
 				fault = `the login check could not start: ${e instanceof Error ? e.message : String(e)}`;

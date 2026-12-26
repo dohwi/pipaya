@@ -99,6 +99,55 @@ describe("removing accounts nobody signed in", () => {
 		expect(profiles.addPending("claude").id).toBe("claude-1");
 	});
 
+	test("a login folder created during expiry is never mistaken for a signed-out account", async () => {
+		const { profiles, advance, idle } = setup();
+		const p = profiles.addPending("claude");
+		advance(PENDING_PROFILE_MS);
+		const sweep = profiles.expirePending(idle);
+		mkdirSync(profiles.configDir(p), { recursive: true });
+		const marker = join(profiles.configDir(p), "signed-in");
+		writeFileSync(marker, "");
+		expect(await sweep).toEqual([]);
+		expect(existsSync(marker)).toBe(true);
+		expect(await profiles.expirePending(idle)).toEqual([]);
+		expect(profiles.get(p.id)?.pendingSince).toBeUndefined();
+	});
+
+	test("expiration leaves nonempty folders reserved, never reusing CLI data", async () => {
+		const { profiles, advance, idle } = setup();
+		const p = profiles.addPending("claude");
+		mkdirSync(profiles.configDir(p), { recursive: true });
+		const marker = join(profiles.configDir(p), "unexpected");
+		writeFileSync(marker, "");
+		advance(PENDING_PROFILE_MS);
+		expect(await profiles.expirePending(idle)).toEqual([p.id]);
+		expect(existsSync(marker)).toBe(true);
+		expect(profiles.addPending("claude").id).not.toBe(p.id);
+	});
+
+	for (const code of [2, 127]) test(`unknown login status (${code}) cannot expire an account`, async () => {
+		const { profiles, advance, idle } = setup(code);
+		const p = profiles.addPending("claude");
+		mkdirSync(profiles.configDir(p), { recursive: true });
+		advance(PENDING_PROFILE_MS);
+		expect(await profiles.expirePending(idle)).toEqual([]);
+		expect(existsSync(profiles.configDir(p))).toBe(true);
+		expect(profiles.get(p.id)?.pendingSince).toBeDefined();
+	});
+
+	test("disabling during the last login check keeps the pending folder and suspends checks", async () => {
+		const { profiles, advance, idle } = setup();
+		const p = profiles.addPending("claude");
+		const dir = profiles.configDir(p);
+		mkdirSync(dir, { recursive: true });
+		advance(PENDING_PROFILE_MS);
+		const sweep = profiles.expirePending(idle);
+		profiles.set([{ ...p, enabled: false }]);
+		expect(await sweep).toEqual([]);
+		expect(await profiles.expirePending(idle)).toEqual([]);
+		expect(existsSync(dir)).toBe(true);
+	});
+
 	test("adding again or starting a sign-in gives five fresh minutes", async () => {
 		const { profiles, advance, idle } = setup();
 		profiles.addPending("claude");
