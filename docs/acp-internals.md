@@ -57,6 +57,8 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 
 ## Account switching
 
+For automatic model choices, `distribute` independently enables capacity-aware selection. `SessionManager` rechecks a fresh automatic chat on its first send and counts pending starts until the account semaphore takes over. Idle chats reserve nothing. Optional round robin advances once per new automatic task reservation, not for model previews. A concrete account selection never opts into this routing.
+
 `failover.ts` decides whether to switch and to whom; `SessionManager.recoverOnOtherAccount()` does it.
 
 - Off by default, and set per CLI. The order of accounts in the settings is their priority.

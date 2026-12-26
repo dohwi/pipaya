@@ -1,7 +1,7 @@
 import { SvelteMap } from "svelte/reactivity";
 import { forgetServerNotes, saveSessionNote } from "./session-note";
 import { modelDisplayName, providerDisplayName } from "./model-name";
-import { keepAccount, sameChoice } from "./acp-auto";
+import { isAutoModelId, keepAccount, sameChoice } from "./acp-auto";
 import { usageChanged } from "./account-limit-view.svelte";
 import {
   Api,
@@ -1226,8 +1226,12 @@ class AppStore {
     if (!source || !this.link) return false;
     if (this.isSending(id)) return false;
     const previous = this.effectiveOf(id);
-    // "any account" in a chat on an account of that CLI is the same model there: the chat keeps its memory
-    if (patch.model !== undefined) patch = { ...patch, model: keepAccount(this.models, { provider: source.provider, model: source.model }, { provider: patch.provider ?? previous.provider, model: patch.model }) };
+    // Send the wildcard directly to PATCH only for a known-empty chat. The server picks an
+    // eligible account on first send. A loading transcript is not evidence of an empty chat.
+    const chat = this.chatOf(id);
+    const freshAuto = chat?.ready && !chat.loadError && !chat.hasEarlier && !chat.items.length
+      && isAcpProvider(source.provider) && (patch.provider ?? previous.provider) === source.provider && isAutoModelId(patch.model);
+    if (patch.model !== undefined && !freshAuto) patch = { ...patch, model: keepAccount(this.models, { provider: source.provider, model: source.model }, { provider: patch.provider ?? previous.provider, model: patch.model }) };
     const choice = { ...previous, ...patch };
     const target = this.models.find((m) => m.provider === choice.provider && m.id === choice.model);
     const modelChanged = choice.provider !== previous.provider || choice.model !== previous.model;
@@ -1246,7 +1250,7 @@ class AppStore {
     if (choice.serviceTier !== undefined) choice.serviceTier = clampServiceTier(choice.serviceTier, target);
     if (!choice.accountPinned || !isAcpProvider(choice.provider)) delete choice.accountPinned;
     const key = this.sendKey(this.serverId, id);
-    if (!sameAgentFamily(source, choice, this.models)) {
+    if (!freshAuto && !sameAgentFamily(source, choice, this.models)) {
       this.nextConnections = updateChoice(this.nextConnections, key, { choice, requestId: uid() });
       return true;
     }

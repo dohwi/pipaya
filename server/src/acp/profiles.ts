@@ -1,3 +1,4 @@
+import { afterLast } from "../rotation.ts";
 import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
 import { existsSync, lstatSync, mkdirSync, rmdirSync, statSync } from "node:fs";
@@ -1067,19 +1068,43 @@ export class AcpProfiles {
 	 * wins whenever it offers the model, spent or not (switching moves it at the turn), so changing models in a chat does
 	 * not change its account; `exclude` is never picked.
 	 * undefined when no account can run it.
+	 *
+	 * `distribute` (a CLI switched on for it, failover.ts) spreads new chats instead of always taking the first account:
+	 * after `keep`, only accounts that take part in automatic switching (`autoSwitch !== false`) are chosen from, the first
+	 * in priority order whose turns have room (`maxConcurrent`, counted from `turns`: active and waiting here plus
+	 * `pending(id)`, the turns other sessions are about to start on it; unlimited has room always). When every one is full
+	 * the one least over its limit is taken (a tie keeps the priority order), so no chat is refused.
 	 */
-	pickAccount(agent: AcpAgentKind, value: string | undefined, opts: { keep?: string; exclude?: string; spent?: (id: string) => boolean } = {}): AcpProfile | undefined {
+	pickAccount(agent: AcpAgentKind, value: string | undefined, opts: { keep?: string; exclude?: string; spent?: (id: string) => boolean; distribute?: boolean; after?: string; pending?: (id: string) => number } = {}): AcpProfile | undefined {
 		// the chat's own account stays while it offers the model at all: a spent one is left to automatic switching at the turn
 		const kept = opts.keep === undefined ? undefined : this.get(opts.keep);
 		if (kept && kept.agent === agent && kept.enabled && kept.id !== opts.exclude && (value === undefined || offersModel(kept, this.catalogs.get(kept.id), value))) return kept;
-		const usable = this.list().filter((p) => {
+		const usable = afterLast(this.list(), opts.distribute ? opts.after : undefined).filter((p) => {
 			if (p.agent !== agent || !p.enabled || p.pendingSince !== undefined || p.id === opts.exclude) return false;
 			if (this.faults.has(p.id) || opts.spent?.(p.id)) return false;
 			const dir = this.configDir(p);
 			if (!this.resolve(p.agent, dir) || this.status.get(this.statusKey(p.agent, dir))?.loggedIn === false) return false;
 			return value === undefined || offersModel(p, this.catalogs.get(p.id), value);
 		});
-		return usable.find((p) => p.autoSwitch !== false) ?? usable[0];
+		if (!opts.distribute) return usable.find((p) => p.autoSwitch !== false) ?? usable[0];
+		// only accounts that may be moved to; a hand-picked `keep` above is the person's own choice and stays
+		const pool = usable.filter((p) => p.autoSwitch !== false);
+		if (!pool.length) return undefined;
+		// turns over the limit (negative = room left); unlimited never runs out and wins by being first in priority order
+		const overflow = (p: AcpProfile) => {
+			if (p.maxConcurrent === undefined) return -Infinity;
+			const { active, waiting } = this.turns.state(p.id);
+			return active + waiting + (opts.pending?.(p.id) ?? 0) - p.maxConcurrent;
+		};
+		const room = pool.find((p) => overflow(p) < 0);
+		if (room) return room;
+		let best = pool[0]!;
+		let bestOverflow = overflow(best);
+		for (const p of pool.slice(1)) {
+			const o = overflow(p);
+			if (o < bestOverflow) { best = p; bestOverflow = o; }
+		}
+		return best;
 	}
 
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */

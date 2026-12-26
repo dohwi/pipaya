@@ -6,13 +6,14 @@
 	import type { ProxyCheckResult } from "../../lib/types";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import FormField from "../ui/FormField.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 
 	/**
-	 * A saved connection's way out: its outbound proxy and its API keys in priority order. Requests run on the first key
-	 * that is not cooling down and move to the next when the upstream refuses one (rate limit, used-up credit, rejected key)
+	 * A saved connection's way out: its outbound proxy and its API keys in priority order. Requests run on a key with room
+	 * according to the selection policy and move to the next when the upstream refuses one (rate limit, used-up credit, rejected key)
 	 * before any output. Edits go into `form` and are saved with the connection. "IP 확인" asks the server which public
 	 * address the connection (or one key) leaves from, through what is typed now.
 	 */
@@ -60,14 +61,21 @@
 	<div class="section-label">{t("API 키와 프록시")}</div>
 	<FormField label={t("프록시")} hint={t("이 연결의 모든 요청이 이 주소를 거쳐 나갑니다. API 연결은 http:// 와 https:// 프록시만 쓸 수 있습니다. 비워 두면 서버에서 바로 나갑니다.")}>
 		<div class="inline">
-			<input class="field mono" bind:value={form.proxy} placeholder="http://user:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
+			<input class="field mono" bind:value={form.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 			<Button size="sm" disabled={busy || checks.conn === "running"} onclick={() => check("conn")}>{t("IP 확인")}</Button>
 		</div>
 	</FormField>
 	{@render checkLine("conn")}
 
+	{#if form.keys.length > 1}
+		<FormField group label={t("키 선택 방식")} hint={form.keyRoundRobin ? t("채팅 요청마다 다음 키를 사용합니다. 한도에 도달한 키는 건너뜁니다.") : t("앞 키가 한도에 도달하면 다음 키를 사용합니다.")}>
+			<Segmented label={t("키 선택 방식")} value={form.keyRoundRobin ? "rotate" : "priority"}
+				options={[{ id: "priority", label: t("우선순위대로") }, { id: "rotate", label: t("번갈아 사용") }] as const}
+				onchange={(v) => (form.keyRoundRobin = v === "rotate")} />
+		</FormField>
+	{/if}
 	{#if form.keys.length}
-		<p class="hint note">{t("위에서부터 차례로 씁니다. 키가 요청 한도·사용량 초과·거부로 답을 시작하지 못하면 잠시 쉬게 하고 다음 키로 같은 요청을 다시 보냅니다.")}</p>
+		<p class="hint note">{t("각 키의 동시 요청 수를 비워 두면 연결과 모델의 한도만 적용합니다. 응답 전에 한도 초과나 키 거부가 발생하면 다음 키로 재시도합니다.")}</p>
 		<ul class="keys">
 			{#each form.keys as k, i (k.uid)}
 				{@const until = cooling(k)}
@@ -93,13 +101,16 @@
 						<FormField label={t("이름")}>
 							<input class="field" bind:value={k.label} placeholder={t("예: 개인 키")} autocomplete="off" />
 						</FormField>
-						<FormField label={k.id ? t("API 키 (바꿀 때만 입력)") : t("API 키")}>
-							<input class="field mono" class:saved-secret={!!k.id} type="password" bind:value={k.key} placeholder={k.id ? savedSecretMask(k.hint) : t("API 키")} autocomplete="off" autocapitalize="off" spellcheck="false" />
+						<FormField label={t("이 키의 동시 요청 수")}>
+							<input class="field mono" inputmode="numeric" bind:value={k.maxConcurrent} placeholder={t("제한 없음")} autocomplete="off" />
 						</FormField>
 					</div>
+					<FormField label={k.id ? t("API 키 (바꿀 때만 입력)") : t("API 키")}>
+						<input class="field mono" class:saved-secret={!!k.id} type="password" bind:value={k.key} placeholder={k.id ? savedSecretMask(k.hint) : t("API 키")} autocomplete="off" autocapitalize="off" spellcheck="false" />
+					</FormField>
 					<FormField label={t("이 키의 프록시")} hint={t("비워 두면 연결의 프록시를 씁니다.")}>
 						<div class="inline">
-							<input class="field mono" bind:value={k.proxy} placeholder="http://user:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
+							<input class="field mono" bind:value={k.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 							<Button size="sm" disabled={busy || checks[String(k.uid)] === "running"} onclick={() => check(String(k.uid), k)}>{t("IP 확인")}</Button>
 						</div>
 					</FormField>

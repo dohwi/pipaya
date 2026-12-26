@@ -16,7 +16,7 @@ Use `{"action":"show"}` to discover sections, then `{"action":"show","section":"
 | `compaction` | Any of `model`, `auto`, `thresholdPercent`, `keepRecentTokens`, `summaryMaxTokens`, `prepareAhead`. Not CLI compaction. |
 | `workdir` | `{path: absolute existing directory}` for new chats, `null` for startup default. Not `workdir` → `move` for this session. |
 | `cliCompaction` | `{claude: {auto?, thresholdPercent?}}` or `{codex: {tokenLimit?}}`; `null` = the CLI's own default. `supports` says what each CLI takes. Applies to CLIs started afterwards. |
-| `failover` | `{claude\|codex\|agy: {enabled?, onSignedOut?}}`: switch to the next account of that CLI. |
+| `failover` | `{claude\|codex\|agy: {enabled?, onSignedOut?, distribute?, roundRobin?}}`: switch to the next account of that CLI. |
 | `delegate` | Any of `maxConcurrent` (1–8), `maxCalls`, `maxTurns` (0–200), `maxMinutes` (0–240, per subagent), `stallMinutes` (1–240, silence before a stuck subagent is stopped). 0 = no limit. Which roles and models are allowed is shown, not changed here. |
 | `subagents` | `{name, enabled}` for one global role. Edit the role itself as a file (`agents-md.md`). |
 | `skills` | `{name, enabled}`: the default for every folder. Project and session overrides are untouched. |
@@ -63,11 +63,13 @@ These routes describe server behavior, not extra privileges. Use only an already
 
 ## Custom providers
 
+For new connections use `createOnly: true` to reject duplicate custom IDs (409) rather than replace an existing connection. `keys[].maxConcurrent` (1–64) independently caps chat streams on each API key, including `primary`. Omit it to keep a saved cap (unlimited on a new key), send `null` to remove it. `keyRoundRobin: true` rotates available keys per chat request even without a cap; otherwise fill the first available key. Shared connection and model limits still apply.
+
 | Method | Path | Body / notes |
 |---|---|---|
 | `GET` | `/providers` | Built-in and custom providers with auth status and login methods |
 | `POST` | `/configuration/discover` | `{ baseUrl, api, providerId?, apiKey? }` — query upstream `/models` (omit `apiKey` if stored on `providerId`) |
-| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, maxConcurrent?, models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers?, maxConcurrent? }] }`. `maxConcurrent` (1–64, optional; unset = no limit): most requests at once, counted server-wide across every chat, subagent, `/btw`, helper call and image generation. On the connection it is shared by all its models; on a model it is a tighter limit inside that. Extra requests wait in line (the chat shows that it is waiting) instead of being sent and hitting `429` |
+| `PUT` | `/configuration/providers/:id` | `{ name, baseUrl, api, authRequired, createOnly?, maxConcurrent?, keyRoundRobin?, keys?: [{ id?, label?, key?, proxy?, maxConcurrent? }], models: [{ id, name?, contextWindow, maxTokens, reasoning, vision, imageGeneration?, imageApi?, icon?, disabled?, fromUpstream?, thinkingLevels?, catalogId?, defaultThinkingLevel?, defaultServiceTier?, serviceTiers?, maxConcurrent? }] }`. `maxConcurrent` (1–64, optional; unset = no limit): most requests at once, counted server-wide across every chat, subagent, `/btw`, helper call and image generation. On the connection it is shared by all its models; on a model it is a tighter limit inside that. Extra requests wait in line (the chat shows that it is waiting) instead of being sent and hitting `429` |
 | `POST` | `/configuration/providers/:id/refresh` | Refresh upstream model list for a custom provider |
 | `DELETE` | `/configuration/providers/:id` | Delete an unreferenced custom provider |
 | `DELETE` | `/providers/:id/credential` | Remove a stored provider credential (for adding keys or OAuth logins, direct the user to **Settings → Models** (PI SDK for subscription sign-ins, API for keys)) |
@@ -101,7 +103,7 @@ These routes describe server behavior, not extra privileges. Use only an already
 
 | Method | Path | Body / notes |
 |---|---|---|
-| `PUT` | `/acp/failover` | **Admin.** `{ claude?, codex?, agy?: { enabled?, onSignedOut? } }` — switch a chat to the next account of the same CLI when its account runs out of usage (or, with `onSignedOut`, is signed out). See `agent-cli.md` for the other `/acp/*` routes |
+| `PUT` | `/acp/failover` | **Admin.** `{ claude?, codex?, agy?: { enabled?, onSignedOut?, distribute?, roundRobin? } }` — switch a chat to the next account of the same CLI when its account runs out of usage (or, with `onSignedOut`, is signed out). See `agent-cli.md` for the other `/acp/*` routes |
 | `GET` | `/notifications/devices` | Devices that get notifications (`id`, `name`, `os`, `app`, `enabled`, `live`, `push`). `DELETE /notifications/devices/:id` removes one; `POST .../:id/test` sends a test notification |
 | `PUT` / `DELETE` | `/notifications/rules/:owner/:id` | `{ event, title, body? }` — an extra notification on an event (`owner` is an extension id; `pipaya` is reserved) |
 | `PATCH` | `/groups/:id` | `{ name?, layout? }` — rename a split-window group (`GET /groups` lists them) |

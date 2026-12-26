@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createAssistantMessageEventStream, type AssistantMessage, type AssistantMessageEventStream, type AssistantImages, type MutableModels, type Model, type Api, type Context, type SimpleStreamOptions } from "@earendil-works/pi-ai";
 
 /**
@@ -146,6 +147,13 @@ function limitsFrom(models: MutableModels, ref: Ref): Limits {
 	return { provider: limitOf(m?.providerMaxConcurrent), model: limitOf(m?.maxConcurrent) };
 }
 
+// A nested provider pool (e.g. per API key) needs the same queue observers, but transport options must stay clean.
+const dispatchHooks = new AsyncLocalStorage<GateHooks | undefined>();
+export function nestedGate() {
+	const hooks = dispatchHooks.getStore();
+	return { notify: hooks?.[GATE_ON_QUEUE], priority: hooks?.[GATE_PRIORITY], giveWay: hooks?.[GATE_GIVE_WAY] };
+}
+
 const stripHooks = <T>(opts: T): T => {
 	if (!opts || typeof opts !== "object" || !(GATE_PRIORITY in opts || GATE_ON_QUEUE in opts || GATE_BEFORE_DISPATCH in opts || GATE_GIVE_WAY in opts)) return opts;
 	const { [GATE_PRIORITY]: _p, [GATE_ON_QUEUE]: _q, [GATE_BEFORE_DISPATCH]: _d, [GATE_GIVE_WAY]: _g, ...rest } = opts as T & GateHooks;
@@ -222,7 +230,7 @@ function gateStream(sems: Semaphores, models: MutableModels, call: StreamFn, gra
 				// A session threshold can change during provider backoff or while waiting for a slot.
 				options?.[GATE_BEFORE_DISPATCH]?.();
 				signal?.addEventListener("abort", onAbort, { once: true });
-				const inner = call(model, context, stripHooks(options));
+				const inner = dispatchHooks.run(options, () => call(model, context, stripHooks(options)));
 				dispatch?.resolve(out);
 				let last: AssistantMessage | undefined;
 				for await (const ev of inner) {

@@ -11,7 +11,7 @@
 	import { recentreOn } from "../../lib/dialog";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { sheetPull } from "../../lib/sheet";
-	import { errorText, type Api } from "../../lib/api";
+	import { ApiError, errorText, type Api } from "../../lib/api";
 	import { indexCatalog } from "../../lib/catalog-match";
 	import ConnectionFields from "./ConnectionFields.svelte";
 	import ConnectionKeys from "./ConnectionKeys.svelte";
@@ -23,7 +23,7 @@
 	import ModelPage from "./ModelPage.svelte";
 	import type { CatalogInfo, CatalogModel, ConnectionResult, CustomProvider } from "../../lib/types";
 	import { directRouter, proxyTierApi } from "../../lib/service-tier";
-	import { applyMatch, collectModels, formFromProvider, headerError, keysError, keysPayload, newForm, newRow, parseLimit, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
+	import { applyMatch, collectModels, formFromProvider, headerError, initialKey, keysError, connectionPayload, newForm, newRow, unsupportedKeySettings, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
 
 	/**
 	 * The add / edit dialog for one custom (OpenAI- or Anthropic-compatible) connection: its address and format, and
@@ -144,8 +144,8 @@
 		try {
 			// A key typed into a new connection, else the first new key typed into the list, else the saved ones (the server picks).
 			// A key typed into a list row goes out through that row's own proxy first, exactly as it will once saved.
-			const row = f.apiKey.trim() ? undefined : f.keys.find((k) => !k.id && k.key.trim());
-			const typed = f.apiKey.trim() || row?.key.trim() || "";
+			const row = f.keys.find((k) => !k.id && k.key.trim());
+			const typed = initialKey(f)?.key || row?.key.trim() || "";
 			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(typed ? { apiKey: typed } : {}), ...(row ? { keyProxy: row.proxy.trim() } : {}), proxy: f.proxy.trim() }), ensureCatalog()]);
 			f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
 			const have = new Set(f.rows.map((r) => r.id.trim()));
@@ -285,22 +285,10 @@
 		const out = res.out;
 		busy = true;
 		try {
-			// A new connection's single key goes through the credential route below (as before); an existing one sends its list.
-			await a.saveCustomProvider(f.id, { name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired, ...(f.icon ? { icon: f.icon } : {}), ...(parseLimit(f.maxConcurrent) ? { maxConcurrent: parseLimit(f.maxConcurrent)! } : {}), proxy: f.proxy.trim(), ...(f.isNew ? {} : { keys: keysPayload(f) }), models: out });
-			if (f.isNew && f.authRequired && f.apiKey.trim()) {
-				try {
-					await a.setCredential(f.id, f.apiKey.trim());
-				} catch (err) {
-					// The connection exists now: stay in the dialog as an edit so the key can be added from the list.
-					f.isNew = false;
-					f.apiKey = "";
-					formError = t("연결은 저장했지만 키를 저장하지 못했습니다: {error}", { error: errorText(err) });
-					return;
-				}
-			}
+			await a.saveCustomProvider(f.id, connectionPayload(f, out));
 			onsaved();
 		} catch (err) {
-			formError = errorText(err);
+			formError = err instanceof ApiError && err.status === 400 && unsupportedKeySettings(err.message) ? t("서버 업데이트 필요") : errorText(err);
 		} finally {
 			busy = false;
 		}

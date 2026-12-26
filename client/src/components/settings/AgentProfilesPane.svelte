@@ -752,7 +752,7 @@
 
 {#if network && networkProfile}
 	{#key networkProfile.id}
-		<AcpNetworkSheet name={networkProfile.label} proxy={networkProfile.proxy ?? ""} autoSwitch={networkProfile.autoSwitch !== false} switching={!!info?.failover?.[networkProfile.agent]?.enabled}
+		<AcpNetworkSheet name={networkProfile.label} proxy={networkProfile.proxy ?? ""} autoSwitch={networkProfile.autoSwitch !== false} switching={!!(info?.failover?.[networkProfile.agent]?.enabled || info?.failover?.[networkProfile.agent]?.distribute)}
 			{busy} error={sheetError} oncheck={checkProxy} onsave={saveNetwork} onclose={closeNetwork} />
 	{/key}
 {/if}

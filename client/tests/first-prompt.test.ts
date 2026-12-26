@@ -68,6 +68,29 @@ function setup() {
 	return { ctx: ctx as typeof store, entries, snapshot, loading, calls, api, loadingChat: () => draftLoads.get(link), emit: (e: PipayaEvent) => ctx.handle(e) };
 }
 
+test("automatic CLI picks patch an empty chat in place and keep the account until history is known", async () => {
+	for (const [ready, itemCount, expected] of [[true, 0, "*/small"], [false, 0, "c1/small"], [true, 1, "c1/small"]] as const) {
+		const { ctx, api } = setup();
+		const state = ctx as any;
+		const provider = "acp-claude";
+		const source = { id: "s", provider, model: "c1/big", runtime: "acp" };
+		state.sessions.push(source);
+		state.link.sessionById = new Map([["s", source]]);
+		state.chats.s = { ready, items: Array.from({ length: itemCount }, () => ({ kind: "user" })) };
+		state.configureQueues = new Map();
+		Object.defineProperty(state, "nextConnections", { value: {}, writable: true });
+		state.link.models = ["c1/big", "c1/small", "*/small"].map(id => ({ provider, id, acpAuto: id.startsWith("*"), configured: true }));
+		const patches: string[] = [];
+		Object.assign(api, { patchSession: async (_id: string, patch: { model: string }) => {
+			patches.push(patch.model);
+			return { ...source, model: "c1/small" };
+		} });
+		expect(await ctx.chooseChatModel({ provider, model: "*/small" }, "s")).toBe(true);
+		expect(patches).toEqual([expected]);
+		expect(state.nextConnections).toEqual({});
+	}
+});
+
 test("ordinary chat opens from two reads, without waiting on optional records or dropping buffered questions", async () => {
 	const { ctx, api, snapshot, loading, entries } = setup();
 	const reads: string[] = [];

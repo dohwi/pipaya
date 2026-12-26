@@ -47,6 +47,7 @@ describe("maxConcurrent on a connection", () => {
 	test("is validated: 0, negative, fractional and too large are refused", async () => {
 		for (const bad of [0, -1, 1.5, 65, "2"]) {
 			expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), maxConcurrent: bad })).status).toBe(400);
+			expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), keys: [{ id: "primary", maxConcurrent: bad }] })).status).toBe(400);
 			expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [{ ...ECHO_MODEL, maxConcurrent: bad }] })).status).toBe(400);
 		}
 	});
@@ -60,9 +61,10 @@ describe("maxConcurrent on a connection", () => {
 	});
 
 	test("set to 2: is saved, returned, and never more than 2 requests reach the upstream", async () => {
-		const r = await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), maxConcurrent: 2 });
+		const r = await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), maxConcurrent: 2, keyRoundRobin: true });
 		expect(r.status).toBe(200);
 		expect(r.json.maxConcurrent).toBe(2);
+		expect(r.json.keyRoundRobin).toBe(true);
 		expect((await api("GET", "/configuration")).json.providers.find((p: any) => p.id === "echo").maxConcurrent).toBe(2);
 		peak = 0;
 		const rs = await Promise.all(Array.from({ length: 6 }, (_, i) => complete(`limited ${i}`)));

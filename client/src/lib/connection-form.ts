@@ -1,7 +1,7 @@
 import { t } from "./i18n";
 import { directRouter, proxyTierApi } from "./service-tier";
 import { compact } from "./format";
-import { THINKING_LEVELS, type ApiFormat, type CatalogModel, type CustomModel, type CustomProvider, type CustomProviderKeyInput, type ThinkingLevel } from "./types";
+import { THINKING_LEVELS, type ApiFormat, type CatalogModel, type CustomModel, type CustomProvider, type CustomProviderInput, type CustomProviderKeyInput, type ThinkingLevel } from "./types";
 
 /** One model line of the connection dialog, as typed (numbers are strings until validated). */
 export interface Row {
@@ -41,6 +41,8 @@ export interface Row {
 
 /** One API key line of the connection dialog. A saved key has `id` and its `hint`; a new one only what was typed. */
 export interface KeyRow {
+	maxConcurrent: string;
+	initialLimit?: number;
 	/** The saved key's id; undefined = typed in this dialog, not saved yet */
 	id?: string;
 	label: string;
@@ -60,7 +62,7 @@ export interface KeyRow {
 export const savedSecretMask = (hint = ""): string => "••••••••" + hint.replace(/^…/, "");
 
 let nextUid = 0;
-export const newKeyRow = (): KeyRow => ({ label: "", key: "", proxy: "", uid: ++nextUid });
+export const newKeyRow = (): KeyRow => ({ maxConcurrent: "", label: "", key: "", proxy: "", uid: ++nextUid });
 
 /** The first problem with a typed proxy address, or null ("" = none is fine). The server checks it again. */
 export function proxyError(raw: string): string | null {
@@ -87,6 +89,10 @@ export interface Form {
 	apiKey: string;
 	/** Most requests the connection runs at once, as typed; "" = no limit */
 	maxConcurrent: string;
+	/** Only used for the first key when creating a connection. */
+	primaryLimit: string;
+	keyRoundRobin: boolean;
+	initialRoundRobin?: boolean;
 	/** The connection's outbound proxy as typed; "" = none */
 	proxy: string;
 	/** An existing connection's keys in priority order (a new connection uses `apiKey`) */
@@ -170,6 +176,8 @@ export function newForm(preset?: LocalPreset): Form {
 		authRequired: false,
 		apiKey: "",
 		maxConcurrent: "",
+		primaryLimit: "",
+		keyRoundRobin: false,
 		proxy: "",
 		keys: [],
 		rows: [],
@@ -188,8 +196,11 @@ export function formFromProvider(p: CustomProvider): Form {
 		icon: p.icon,
 		apiKey: "",
 		maxConcurrent: p.maxConcurrent ? String(p.maxConcurrent) : "",
+		keyRoundRobin: !!p.keyRoundRobin,
+		initialRoundRobin: !!p.keyRoundRobin,
+		primaryLimit: "",
 		proxy: p.proxy ?? "",
-		keys: (p.keys ?? []).map((k) => ({ id: k.id, label: k.label ?? "", key: "", proxy: k.proxy ?? "", hint: k.hint, coolingUntil: k.coolingUntil, uid: ++nextUid })),
+		keys: (p.keys ?? []).map((k) => ({ id: k.id, initialLimit: k.maxConcurrent, maxConcurrent: k.maxConcurrent ? String(k.maxConcurrent) : "", label: k.label ?? "", key: "", proxy: k.proxy ?? "", hint: k.hint, coolingUntil: k.coolingUntil, uid: ++nextUid })),
 		rows: p.models.map((m) => ({
 			id: m.id,
 			name: m.name ?? "",
@@ -237,7 +248,7 @@ export function ctxLabel(r: Row): string {
 	return Number.isFinite(ctx) && ctx > 0 ? compact(ctx) : "";
 }
 
-/** The first problem with the connection's own fields (name, id, address, request limit), or null. */
+/** The first problem with the connection's own fields (name, id, address, request limits), or null. */
 export function headerError(f: Pick<Form, "name" | "id" | "baseUrl"> & Partial<Pick<Form, "maxConcurrent">>): string | null {
 	if (!f.name.trim()) return t("이름을 입력하세요.");
 	if (!ID_PATTERN.test(f.id)) return t("ID는 영문 소문자로 시작하고 소문자·숫자·-·_ 만 쓸 수 있습니다.");
@@ -247,25 +258,64 @@ export function headerError(f: Pick<Form, "name" | "id" | "baseUrl"> & Partial<P
 }
 
 /** The first problem with the proxies and keys, or null. */
-export function keysError(f: Pick<Form, "proxy" | "keys">): string | null {
+export function keysError(f: Pick<Form, "proxy" | "keys" | "isNew" | "authRequired" | "apiKey" | "primaryLimit">): string | null {
+	const invalid = (n: number) => t("{n}번째 API 키: {error}", { n, error: t("동시 요청 수는 1부터 {max}까지의 정수여야 합니다.", { max: MAX_CONCURRENT }) });
+	if (f.isNew && f.authRequired && f.primaryLimit.trim()) {
+		if (!f.apiKey.trim()) return t("{n}번째 API 키를 입력하세요.", { n: 1 });
+		if (parseLimit(f.primaryLimit) === null) return invalid(1);
+	}
 	const p = proxyError(f.proxy);
 	if (p) return p;
 	for (const [i, k] of f.keys.entries()) {
 		if (!k.id && !k.key.trim()) return t("{n}번째 API 키를 입력하세요.", { n: i + 1 });
+		if (parseLimit(k.maxConcurrent) === null) return invalid(i + 1);
 		const e = proxyError(k.proxy);
 		if (e) return t("{n}번째 API 키: {error}", { n: i + 1, error: e });
 	}
 	return null;
 }
 
+/** A newly typed primary key and its cap must be saved together. Do not include a hidden credential. */
+export function initialKey(f: Form): CustomProviderKeyInput | undefined {
+	if (!f.isNew || !f.authRequired || !f.apiKey.trim()) return undefined;
+	const maxConcurrent = parseLimit(f.primaryLimit);
+	return { id: "primary", key: f.apiKey.trim(), ...(maxConcurrent ? { maxConcurrent } : {}) };
+}
+
 /** The keys part of a save: the order, labels and proxies of saved keys (by id) and the secrets of new ones. */
 export function keysPayload(f: Pick<Form, "keys">): CustomProviderKeyInput[] {
-	return f.keys.map((k) => ({
-		...(k.id ? { id: k.id } : {}),
-		...(k.label.trim() ? { label: k.label.trim() } : {}),
-		...(k.key.trim() ? { key: k.key.trim() } : {}),
-		proxy: k.proxy.trim(),
-	}));
+	return f.keys.map((k) => {
+		const key = k.key.trim();
+		const limit = parseLimit(k.maxConcurrent);
+		// Retyping the primary key on an origin change creates fresh metadata, even for the same ID.
+		return {
+			...(k.id ? { id: k.id } : {}),
+			...(limit !== k.initialLimit || (key && k.id) ? { maxConcurrent: limit ?? null } : {}),
+			...(k.label.trim() ? { label: k.label.trim() } : {}),
+			...(key ? { key } : {}),
+			proxy: k.proxy.trim(),
+		};
+	});
+}
+
+/** Build the full replacement only after validating both the connection and individual keys. */
+export function connectionPayload(f: Form, models: CustomModel[]): CustomProviderInput & { createOnly?: boolean } {
+	const first = initialKey(f);
+	const keys = f.isNew ? (first ? [first] : undefined) : keysPayload(f);
+	const maxConcurrent = parseLimit(f.maxConcurrent);
+	return {
+		...(f.isNew ? { createOnly: true } : {}),
+		name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired,
+		...(f.icon ? { icon: f.icon } : {}),
+		...(maxConcurrent ? { maxConcurrent } : {}),
+		...(f.keyRoundRobin || f.initialRoundRobin ? { keyRoundRobin: f.keyRoundRobin } : {}),
+		proxy: f.proxy.trim(), ...(keys ? { keys } : {}), models,
+	};
+}
+
+// Older servers reject unknown fields. Never retry without the create guard or the requested key caps.
+export function unsupportedKeySettings(message: string): boolean {
+	return /body\/(?:createOnly|keyRoundRobin|keys\/\d+\/maxConcurrent) schema is false/.test(message);
 }
 
 /** Move a key up (-1) or down (+1) in the priority order; out of range does nothing. */
@@ -347,4 +397,4 @@ export function ownCompaction(c: CustomModel["compaction"]): CustomModel["compac
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */
-export const snapshot = (f: Form) => JSON.stringify([f.name, f.icon, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);
+export const snapshot = (f: Form) => JSON.stringify([f.name, f.icon, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.primaryLimit, f.keyRoundRobin, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);

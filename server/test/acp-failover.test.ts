@@ -214,6 +214,46 @@ describe("concurrent ACP turns per account", () => {
 		expect((await configure()).json.profiles[0].maxConcurrent).toBeUndefined();
 	});
 
+	test("round robin advances on first send, not on empty drafts or follow-ups", async () => {
+		await configure(3);
+		const saved = await api("PUT", "/acp/failover", { claude: { distribute: true, roundRobin: true } });
+		expect(saved.json.failover.claude.roundRobin).toBe(true);
+		try {
+			for (let i = 0; i < 4; i++) {
+				const r = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude" });
+				ids.push(r.json.id);
+			}
+			for (const id of ids) await say(id, "hello");
+			await say(ids[0]!, "again");
+			expect(ids.map(id => app.sessions.get(id).model)).toEqual(["c1", "c2", "c3", "c1"]);
+		} finally {
+			await api("PUT", "/acp/failover", { claude: { distribute: false, roundRobin: false } });
+		}
+	});
+
+	test("automatic peers created together use the next account at first send, then stay there", async () => {
+		await configure(1);
+		const saved = await api("PUT", "/acp/failover", { claude: { distribute: true, enabled: false } });
+		expect(saved.json.failover.claude.distribute).toBe(true);
+		try {
+			for (let i = 0; i < 2; i++) {
+				const r = await api("POST", "/sessions", { cwd: ws, provider: "acp-claude" });
+				expect(r.json.model).toBe("c1");
+				ids.push(r.json.id);
+			}
+			// The picker sends a concrete model plus an explicit Auto bit on a strength-only change.
+			expect((await api("PATCH", `/sessions/${ids[1]}`, { model: "c1", accountPinned: false, thinkingLevel: "high" })).status).toBe(200);
+			await Promise.all(ids.map(id => app.sessions.send(id, { text: "ask permission" })));
+			await Promise.all(ids.map(running));
+			expect(ids.map(id => app.sessions.get(id).model)).toEqual(["c1", "c2"]);
+			await Promise.all(ids.map(answer));
+			await say(ids[1]!, "hello");
+			expect(app.sessions.get(ids[1]!).model).toBe("c2");
+		} finally {
+			await api("PUT", "/acp/failover", { claude: { distribute: false } });
+		}
+	});
+
 	test("the third waits for one of two turns to finish; another profile runs independently", async () => {
 		await configure(2);
 		const a = await start(), b = await start();
@@ -317,7 +357,7 @@ describe("automatic account switching in a chat", () => {
 	test("on: the chat goes on with the next account, the prompt is asked again there with the transcript, and stays there", async () => {
 		const put = await api("PUT", "/acp/failover", { claude: { enabled: true } });
 		expect(put.status).toBe(200);
-		expect(put.json.failover.claude).toEqual({ enabled: true, onSignedOut: false });
+		expect(put.json.failover.claude).toMatchObject({ enabled: true, onSignedOut: false });
 		expect(put.json.failover.codex.enabled).toBe(false);
 		const id = await chat();
 		await say(id, "first question");
@@ -681,6 +721,18 @@ describe("one model for every account of a CLI (*/<model>)", () => {
 		// none left
 		deps().failover.mark("c3", "limit", Date.now() + 60_000);
 		expect((await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "*/big" })).status).toBe(400);
+	});
+
+	test("an empty source takes an automatic model on the sole eligible account before first send", async () => {
+		for (const id of ["c2", "c3"]) deps().failover.mark(id, "limit", Date.now() + 60_000);
+		const provider = "acp-claude";
+		const { id } = (await api("POST", "/sessions", { cwd: ws, provider, model: "c1/big" })).json;
+		const choice = { provider, model: "*/small" };
+		const reply = await api("POST", `/sessions/${id}/handoff`, choice);
+		expect(reply.json.error.code).toBe("empty_source");
+		expect((await api("PATCH", `/sessions/${id}`, choice)).json.model).toBe("c1/small");
+		await say(id, "hello");
+		expect(texts(await transcript(id)).at(-1)).toBe("hello");
 	});
 
 	test("switching models in a chat keeps its account; a pinned chat is not moved by switching", async () => {

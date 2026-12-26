@@ -11,6 +11,8 @@ import {
 	type ProviderStreams,
 	type StreamOptions,
 } from "@earendil-works/pi-ai";
+import { afterLast } from "./rotation.ts";
+import { ABORT_GRACE_MS, nestedGate, type GiveWay } from "./concurrency-gate.ts";
 import { mapRows, parseJson } from "./json-column.ts";
 import { proxiedFetch } from "./proxy-url.ts";
 import type { SqliteCredentialStore } from "./credential-store.ts";
@@ -18,12 +20,12 @@ import { classifyRefusal, type RefusalKind } from "./refusal.ts";
 import { KEYS_FREE_AT } from "./upstream-retry.ts";
 
 /**
- * Several API keys per custom connection, tried in priority order, each with its own optional outbound proxy, plus one
+ * Several API keys per custom connection, in priority or round-robin order, each with its own cap and proxy, plus one
  * proxy for the whole connection. The connection's original single key (the `credentials` row under the connection's
  * id, managed by PUT /providers/:id/credential) stays where it is and shows up here as the key `primary`; the extra keys
  * live in `connection_keys`. Every key is pinned to the origin of the base URL it was saved for, like the primary one.
  *
- * A request runs on the first key that is not cooling down. When the upstream refuses it before anything was streamed
+ * A chat uses the first eligible key with room, or waits if all are full. When the upstream refuses it before anything was streamed
  * (rate limit, used-up quota, rejected key), that key cools down and the same request is sent again with the next one.
  * Once output has started the request is never switched: the person already sees part of that answer.
  */
@@ -42,6 +44,7 @@ const MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 interface KeyRow {
 	id: string;
 	position: number;
+	maxConcurrent?: number;
 	label?: string;
 	key?: string;
 	proxy?: string;
@@ -51,6 +54,7 @@ interface KeyRow {
 /** A key a request can run on: the secret, where it may be sent, and the proxy it leaves through. */
 export interface KeySlot {
 	id: string;
+	maxConcurrent?: number;
 	label?: string;
 	/** The secret. Never sent to the apps. */
 	key: string;
@@ -61,6 +65,7 @@ export interface KeySlot {
 /** What the apps see of one key. */
 export interface PublicKey {
 	id: string;
+	maxConcurrent?: number;
 	label?: string;
 	/** The last characters of the key, e.g. "…a1b2" */
 	hint: string;
@@ -129,8 +134,87 @@ export class Cooldowns {
 
 type PinnedCredential = { type?: string; key?: string; origin?: string };
 
+/** Shared across all models and API implementations of a connection. Never retain credentials in the pool. */
+export class KeyCapacity {
+	readonly last = new Map<string, string>();
+	private active = new Map<string, number>();
+	private waiters = new Map<string, Map<() => void, boolean>>();
+	private optional = new Map<string, Set<GiveWay>>();
+
+	wake(scope: string) {
+		const waiting = this.waiters.get(scope);
+		this.waiters.delete(scope);
+		// Resume foreground callers before background helpers, FIFO within each group.
+		for (const background of [false, true]) waiting?.forEach((bg, notify) => { if (bg === background) notify(); });
+	}
+
+	wait(scope: string, signal: AbortSignal | undefined, limit: number, wakeAt: number) {
+		signal?.throwIfAborted();
+		const hooks = nestedGate();
+		if (hooks.giveWay) {
+			hooks.giveWay(true);
+			throw new Error("no free slot");
+		}
+		const notice = (queued: boolean) => {
+			try { hooks.notify?.({ queued, active: limit, limit, scope: "provider" }); } catch { /* observers cannot break the call */ }
+		};
+		return new Promise<void>((resolve) => {
+			const waiting = this.waiters.get(scope) ?? new Map<() => void, boolean>();
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			this.waiters.set(scope, waiting);
+			const notify = () => {
+				signal?.removeEventListener("abort", notify);
+				if (!waiting.delete(notify)) return;
+				if (timer) clearTimeout(timer);
+				notice(false);
+				if (!waiting.size && this.waiters.get(scope) === waiting) this.waiters.delete(scope);
+				resolve();
+			};
+			waiting.set(notify, hooks.priority === "background");
+			signal?.addEventListener("abort", notify, { once: true });
+			if (Number.isFinite(wakeAt)) timer = setTimeout(notify, Math.min(2_147_483_647, Math.max(1, wakeAt - Date.now())));
+			notice(true);
+			for (const ask of this.optional.get(scope) ?? []) if (ask(false)) break;
+		});
+	}
+
+	// Count even unlimited attempts so a newly enabled limit includes in-flight work.
+	take(scope: string, id: string, limit?: number, signal?: AbortSignal) {
+		const key = `${scope}\0${id}`;
+		const n = this.active.get(key) ?? 0;
+		if (limit && n >= limit) return undefined;
+		this.active.set(key, n + 1);
+		const { giveWay } = nestedGate();
+		if (giveWay) {
+			const optional = this.optional.get(scope) ?? new Set<GiveWay>();
+			optional.add(giveWay);
+			this.optional.set(scope, optional);
+		}
+		let released = false, timer: ReturnType<typeof setTimeout> | undefined;
+		const abort = () => { timer = setTimeout(release, ABORT_GRACE_MS); timer.unref?.(); };
+		const release = () => {
+			if (released) return;
+			released = true;
+			if (timer) clearTimeout(timer);
+			signal?.removeEventListener("abort", abort);
+			if (giveWay) {
+				const optional = this.optional.get(scope);
+				optional?.delete(giveWay);
+				if (!optional?.size) this.optional.delete(scope);
+			}
+			const left = this.active.get(key)! - 1;
+			if (left) this.active.set(key, left);
+			else this.active.delete(key);
+			this.wake(scope);
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+		return release;
+	}
+}
+
 export class ConnectionKeys {
 	readonly cooldowns: Cooldowns;
+	readonly capacity = new KeyCapacity();
 
 	constructor(private db: Database, private credentials: SqliteCredentialStore, now: () => number = Date.now) {
 		this.cooldowns = new Cooldowns(now);
@@ -169,6 +253,8 @@ export class ConnectionKeys {
 		this.db.query("DELETE FROM connection_keys WHERE provider_id = ?").run(providerId);
 		this.db.query("DELETE FROM connection_proxies WHERE provider_id = ?").run(providerId);
 		this.cooldowns.clear(providerId);
+		this.capacity.last.delete(providerId);
+		this.capacity.wake(providerId);
 	}
 
 	/**
@@ -190,14 +276,14 @@ export class ConnectionKeys {
 
 	/** Every usable key of the connection for requests to `origin`, in priority order (cooling ones included). */
 	async slots(providerId: string, origin: string | null): Promise<KeySlot[]> {
-		const rows = this.rows(providerId);
 		const primaryKey = await this.primary(providerId, origin);
+		const rows = this.rows(providerId);
 		const out: { slot: KeySlot; position: number }[] = [];
 		const primaryRow = rows.find((r) => r.id === PRIMARY_KEY_ID);
-		if (primaryKey) out.push({ slot: { id: PRIMARY_KEY_ID, key: primaryKey, ...(primaryRow?.label ? { label: primaryRow.label } : {}), ...(primaryRow?.proxy ? { ownProxy: primaryRow.proxy } : {}) }, position: primaryRow?.position ?? -1 });
+		if (primaryKey) out.push({ slot: { id: PRIMARY_KEY_ID, key: primaryKey, maxConcurrent: primaryRow?.maxConcurrent, ...(primaryRow?.label ? { label: primaryRow.label } : {}), ...(primaryRow?.proxy ? { ownProxy: primaryRow.proxy } : {}) }, position: primaryRow?.position ?? -1 });
 		for (const r of rows) {
 			if (r.id === PRIMARY_KEY_ID || !r.key || !origin || r.origin !== origin) continue;
-			out.push({ slot: { id: r.id, key: r.key, ...(r.label ? { label: r.label } : {}), ...(r.proxy ? { ownProxy: r.proxy } : {}) }, position: r.position });
+			out.push({ slot: { id: r.id, key: r.key, maxConcurrent: r.maxConcurrent, ...(r.label ? { label: r.label } : {}), ...(r.proxy ? { ownProxy: r.proxy } : {}) }, position: r.position });
 		}
 		return out.sort((a, b) => a.position - b.position).map((o) => o.slot);
 	}
@@ -217,6 +303,8 @@ export class ConnectionKeys {
 /* ---------- running requests on the keys ---------- */
 
 export interface FailoverSource {
+	capacity?: KeyCapacity;
+	roundRobin?: () => boolean;
 	/** The connection id (also the cool-down scope). */
 	scope: string;
 	/** The keys to try, in priority order; empty = run keyless with whatever key auth resolved. */
@@ -276,55 +364,87 @@ export function withKeyFailover(base: ProviderStreams, src: FailoverSource): Pro
 				out.push({ type: "error", reason: "error", error: errorMessageFor(model, `Could not read the connection's API keys: ${e instanceof Error ? e.message : String(e)}`) });
 				return out.end();
 			}
-			// Keyless connection: one attempt with whatever auth resolved, through the connection's proxy. A single key is
-			// never paused either: with nothing to switch to, the caller's own retry and backoff handle a refusal as before.
-			const single = slots.length <= 1;
-			const queue: (KeySlot | undefined)[] = !slots.length ? [undefined] : single ? slots : slots.filter((s) => src.cooldowns.get(src.scope, s.id) === undefined);
-			if (!queue.length) {
-				const soonest = Math.min(...slots.map((s) => src.cooldowns.get(src.scope, s.id) ?? Date.now()));
-				const error = errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`);
-				out.push({ type: "error", reason: "error", error: { ...error, [KEYS_FREE_AT]: soonest } as AssistantMessage });
-				return out.end();
-			}
-			for (let i = 0; i < queue.length; i++) {
-				const slot = queue[i];
-				if (signal?.aborted) {
-					out.push({ type: "error", reason: "aborted", error: errorMessageFor(model, "Request aborted", "aborted") });
+			const tried = new Set<string>();
+			const keyed = slots.length > 0;
+			for (;;) {
+				signal?.throwIfAborted();
+				if ((src.allows && !src.allows(model)) || (keyed && !slots.length)) {
+					out.push({ type: "error", reason: "error", error: errorMessageFor(model, STALE_MODEL_ERROR) });
 					return out.end();
 				}
-				const seen: { response?: ProviderResponse } = {};
-				let inner: AssistantMessageEventStream;
-				try { inner = call(model, context, attemptOptions(options, slot, src.proxyFor(slot), seen)); } catch (e) {
-					out.push({ type: "error", reason: "error", error: errorMessageFor(model, e instanceof Error ? e.message : String(e)) });
+				const single = slots.length <= 1;
+				const rotation = src.roundRobin?.() ? src.capacity?.last : undefined;
+				const queue = afterLast(slots, rotation?.get(src.scope)).filter(s => !tried.has(s.id) && (single || !src.cooldowns.get(src.scope, s.id)));
+				if (keyed && !queue.length) {
+					const soonest = Math.min(...slots.map(s => src.cooldowns.get(src.scope, s.id) ?? Date.now()));
+					const error = errorMessageFor(model, `Every API key of this connection is cooling down after a rate limit, quota or key error (the first is free again at ${clock(soonest)} UTC).`);
+					out.push({ type: "error", reason: "error", error: { ...error, [KEYS_FREE_AT]: soonest } as AssistantMessage });
 					return out.end();
 				}
-				// `start` and the empty `*_start` events are held back until real output (a delta, an end, done) arrives, so
-				// a refusal right after them can still move to the next key without the consumer having seen anything.
-				const held: AssistantMessageEvent[] = [];
-				let started = false;
-				let retry = false;
-				for await (const ev of inner) {
-					if (!started) {
-						if (HOLDABLE.has(ev.type)) { held.push(ev); continue; }
-						if (ev.type === "error" && ev.reason === "error" && slot && !single) {
-							const kind = classifyRefusal(ev.error.errorMessage, seen.response?.status);
-							if (kind) {
-								// The last key's refusal cools it too, so the next request skips it at once.
-								const ms = (kind === "rate" ? retryAfterMs(seen.response?.headers) : undefined) ?? COOLDOWN_MS[kind];
-								if (src.cooldowns.mark(src.scope, slot.id, ms)) src.onCooldown?.(slot, kind, ms);
-								if (i < queue.length - 1 && !signal?.aborted) { retry = true; break; }
-							}
-						}
-						started = true;
-						for (const h of held) out.push(h);
+				let release: (() => void) | undefined;
+				const slot = queue.find(s => !src.capacity || (release = src.capacity.take(src.scope, s.id, s.maxConcurrent, signal)));
+				if (keyed && !slot) {
+					const next = Math.min(...slots.map(s => tried.has(s.id) ? Infinity : src.cooldowns.get(src.scope, s.id) ?? Infinity));
+					// An unlimited key would already have been taken above. Sum only eligible, saturated keys.
+					const total = queue.reduce((n, key) => n + (key.maxConcurrent ?? 0), 0);
+					await src.capacity!.wait(src.scope, signal, total, next);
+					signal?.throwIfAborted();
+					// Re-read after waiting: keys, origin, priority and cooldowns may have changed.
+					slots = await src.slots();
+					continue;
+				}
+				if (slot) {
+					// One turn per request. A retry must not move the cursor past a newer concurrent call.
+					if (!tried.size) rotation?.set(src.scope, slot.id);
+					tried.add(slot.id);
+				}
+				try {
+					const seen: { response?: ProviderResponse } = {};
+					let inner: AssistantMessageEventStream;
+					try { inner = call(model, context, attemptOptions(options, slot, src.proxyFor(slot), seen)); } catch (e) {
+						out.push({ type: "error", reason: "error", error: errorMessageFor(model, e instanceof Error ? e.message : String(e)) });
+						return out.end();
 					}
-					out.push(ev);
-				}
-				if (retry) continue;
-				if (!started) for (const h of held) out.push(h);
-				return out.end();
+					// `start` and the empty `*_start` events are held back until real output (a delta, an end, done) arrives, so
+					// a refusal right after them can still move to the next key without the consumer having seen anything.
+					const held: AssistantMessageEvent[] = [];
+					let started = false;
+					let retry: Extract<AssistantMessageEvent, { type: "error" }> | undefined;
+					for await (const ev of inner) {
+						if (!started) {
+							if (HOLDABLE.has(ev.type)) { held.push(ev); continue; }
+							if (ev.type === "error" && ev.reason === "error" && slot && !single) {
+								const kind = classifyRefusal(ev.error.errorMessage, seen.response?.status);
+								if (kind) {
+									// The last key's refusal cools it too, so the next request skips it at once.
+									const ms = (kind === "rate" ? retryAfterMs(seen.response?.headers) : undefined) ?? COOLDOWN_MS[kind];
+									// Slot IDs survive edits. An old request must not pause a replacement credential.
+									let snapshot: KeySlot[] | undefined;
+									try { snapshot = await src.slots(); } catch { /* Forward the original refusal; don't retry unknown keys. */ }
+									signal?.throwIfAborted();
+									const current = snapshot?.find(s => s.id === slot.id);
+									if (current?.key === slot.key && src.cooldowns.mark(src.scope, slot.id, ms)) src.onCooldown?.(slot, kind, ms);
+									if (snapshot && queue.length > 1 && !signal?.aborted) { retry = ev; break; }
+								}
+							}
+							started = true;
+							for (const h of held) out.push(h);
+						}
+						out.push(ev);
+					}
+					if (!retry) {
+						if (!started) for (const h of held) out.push(h);
+						return out.end();
+					}
+					// Closing the iterator can yield to a settings edit. Recheck immediately before the next take.
+					try { slots = await src.slots(); } catch {
+						signal?.throwIfAborted();
+						for (const h of held) out.push(h);
+						out.push(retry);
+						return out.end();
+					}
+				} finally { release?.(); }
 			}
-			out.end();
 		})().catch(() => {
 			const aborted = options?.signal?.aborted;
 			out.push({ type: "error", reason: aborted ? "aborted" : "error", error: errorMessageFor(model, aborted ? "Request aborted" : "The connection stream ended unexpectedly", aborted ? "aborted" : "error") });

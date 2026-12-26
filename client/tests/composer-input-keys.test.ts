@@ -99,6 +99,18 @@ describe("Ime", () => {
 		expect(ime.inserted()).toBeNull();
 		expect(ime.end("녕")).toBeNull();
 	});
+	test("a timer ends Hangul composition only when it releases a pending Enter", () => {
+		const ime = new Ime();
+		ime.start();
+		ime.update("ㅇ");
+		ime.deferEnter("Alt+Enter");
+		expect(ime.release()).toBe("Alt+Enter");
+		expect(ime.composing).toBe(false);
+		expect(ime.end("ㅇ")).toBeNull();
+		ime.start();
+		expect(ime.release()).toBeNull();
+		expect(ime.composing).toBe(true);
+	});
 	test("an Enter that confirms a conversion is used up by it", () => {
 		const ime = new Ime();
 		ime.start();

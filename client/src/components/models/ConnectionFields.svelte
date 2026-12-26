@@ -13,7 +13,8 @@
 
 	/**
 	 * The connection's own settings: its logo, name and id, the endpoint, the API format, whether a key is needed (and, for a
-	 * new one, the key), and how many requests it runs at once. Edits go straight into `form`; the id follows the name until the user types one (`onname`).
+	 * new one, the key), how many requests it runs at once, and how many of those one key may run at once. Edits go straight
+	 * into `form`; the id follows the name until the user types one (`onname`).
 	 */
 	let { form, onname, connection, onpicklogo }: {
 		form: Form;
@@ -60,15 +61,18 @@
 		<Switch checked={form.authRequired} label={t("API 키 필요")} describedby="auth-req-d" onchange={(on) => { form.authRequired = on; }} />
 	</div>
 	{#if form.isNew && form.authRequired}
-		<div in:collapseIn out:collapseOut>
+		<div class="first-key" in:collapseIn out:collapseOut>
 			<FormField label={t("API 키")} hint={t("키를 더 넣거나 순서를 정하는 건 저장한 뒤 연결 수정에서 할 수 있습니다.")}>
 				<input class="field mono" type="password" bind:value={form.apiKey} placeholder={t("API 키")} autocomplete="off" autocapitalize="off" spellcheck="false" />
+			</FormField>
+			<FormField label={t("이 키의 동시 요청 수")} hint={t("비워 두면 연결과 모델의 한도만 적용합니다.")}>
+				<input class="field mono" inputmode="numeric" bind:value={form.primaryLimit} placeholder={t("제한 없음")} autocomplete="off" />
 			</FormField>
 		</div>
 	{/if}
 	{#if form.isNew}
 		<FormField label={t("프록시")} hint={t("이 연결의 모든 요청이 이 주소를 거쳐 나갑니다. API 연결은 http:// 와 https:// 프록시만 쓸 수 있습니다. 비워 두면 서버에서 바로 나갑니다.")}>
-			<input class="field mono" bind:value={form.proxy} placeholder="http://user:pass@host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
+			<input class="field mono" bind:value={form.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 		</FormField>
 	{/if}
 	<FormField label={t("동시 요청 수")} hint={t("이 연결로 한 번에 보낼 수 있는 최대 요청 수입니다. 모든 대화·서브에이전트·보조 호출에 함께 적용되고, 넘치는 요청은 차례를 기다립니다. 비워 두면 제한하지 않습니다.")}>
@@ -90,6 +94,7 @@
 </section>
 
 <style>
+	.first-key { display: flex; flex-direction: column; gap: 12px; }
 	.switchrow {
 		display: flex;
 		flex-direction: row;

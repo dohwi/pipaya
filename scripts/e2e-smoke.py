@@ -890,13 +890,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route(pattern, delay)
             try:
                 editor = page.locator('[data-part="composer"] [contenteditable="true"]').first
-                for edit, expected in (("replace", "next draft"), ("undo", "")):
+                for edit, expected in (("replace", "next draft"), ("append", " + pending"), ("undo", "")):
                     body = "edit before ack " + edit
                     editor.fill(body)
                     with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/messages")):
                         editor.press("Enter")
                     if edit == "replace":
                         editor.fill(expected)
+                    elif edit == "append":
+                        editor.press("End")
+                        page.keyboard.type(expected)
+                        expect(editor).to_have_attribute("data-value", body + expected)
                     else:
                         editor.press("End")
                         page.keyboard.type("X")
@@ -1050,6 +1054,49 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(page.get_by_role("button", name="dot.png 크게 보기")).to_have_count(0)
             expect(page.get_by_role("button", name="note.txt 미리보기")).to_have_count(0)
             expect(composer()).to_have_attribute("data-value", "")
+
+        def b3_queue_hangul_ime():
+            # Hold the run open so an echo cannot remove the queued row before we inspect it.
+            composer().fill("!bash sleep 60")
+            composer().press("Enter")
+            field = page.get_by_role("textbox", name=re.compile("작업 중 · Enter"))
+            expect(field).to_be_empty()
+            waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
+            thumb = page.get_by_role("button", name="dot.png 크게 보기")
+            sid = page.locator(".pane[data-pane]").first.get_attribute("data-pane")
+            for timer in (False, True):
+                page.locator('[data-part="composer.bar"] input[type="file"][multiple]').set_input_files(str(work / "dot.png"))
+                expect(thumb).to_be_visible()
+                draft = "#image1 정렬 확인 ㅇㅇ"
+                field.fill(draft)
+                field.press("End")
+                # Simulate the browser's extra paragraph in the same task as the commit, or no compositionend at all.
+                field.evaluate("""(el, timer) => {
+                    const compose = (type, data) => el.dispatchEvent(new CompositionEvent(type, { bubbles: true, data }));
+                    compose('compositionstart', '');
+                    compose('compositionupdate', 'ㅇ');
+                    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', altKey: true, bubbles: true,
+                        cancelable: true, isComposing: true, keyCode: 229 }));
+                    if (timer) return;
+                    compose('compositionend', 'ㅇ');
+                    const line = document.createElement('div');
+                    line.append(document.createElement('br'));
+                    el.append(line);
+                    el.dispatchEvent(new InputEvent('input', { inputType: 'insertParagraph', bubbles: true }));
+                }""", timer)
+                expect(waiting.get_by_role("listitem")).to_have_count(1)
+                expect(waiting).to_contain_text(draft)
+                expect(thumb).to_have_count(0)
+                expect(field).to_be_empty()
+                expect(field).to_be_focused()
+                if timer:
+                    field.evaluate("el => el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'ㅇ' }))")
+                expect(field).to_have_attribute("data-value", "")
+                assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "follow_up", "text": draft})["cancelled"]
+                expect(waiting).to_have_count(0)
+            page.get_by_role("button", name="중지", exact=True).click()
+            expect(composer()).to_be_visible()
+            composer().fill("")
 
         def b3_previews():
             # Start after the reloaded session has settled, not the transient new-chat composer.
@@ -1803,7 +1850,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             pp = state["phone"]
             mobile_settings = pp.get_by_role("dialog", name="설정")
             expect(picker.locator("summary.pk-group")).to_have_count(0)
-            expect(picker.locator(".pk-group").filter(has_text="demo")).to_be_visible()
+            expect(picker.locator(".pk-group").filter(has_text="Claude Code CLI")).to_be_visible()
+            expect(picker.locator(".pk-group").filter(has_text="demo")).to_have_count(0)
             expect(picker.get_by_role("switch", name="계정 잔량 표시")).to_have_count(0)
             mobile_settings.get_by_role("button", name="닫기", exact=True).last.tap()
             # the limit strip already read the accounts (always on where there are CLI accounts): a later read that fails
@@ -2286,6 +2334,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             step("b0b. a queued message slides the strip above the input", b0b_queue_moves)
             step("b2. unsent input survives a reload", b2_draft_survives_reload)
             step("b3. attached picture and file survive a reload", b3_attachments_survive_reload)
+            step("b3q. Alt+Enter mid-Hangul queues once and empties the input", b3_queue_hangul_ime)
             step("b3p. sent files open without a reload and empty unknown files show a fallback", b3_previews)
             step("b4. annotate, restore and send a draft image", b4_annotate_attachment)
             step("c. stream auth (ticket, no token in URLs)", c_stream_auth)

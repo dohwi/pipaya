@@ -50,6 +50,7 @@ beforeAll(async () => {
 	writeFileSync(join(home, ".agents", "AGENTS.md"), "# global rules\n");
 	mkdirSync(join(home, ".agents", "subagents"), { recursive: true });
 	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
+	writeFileSync(join(home, ".agents", "subagents", "spread.md"), "---\nname: spread\ndescription: automatic worker\nmodel: acp-claude/*\ntools: [read]\n---\nBe brief.");
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
 	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
 		// agy's print mode (a subagent's inference) is its own fake; the scenario travels in a file, the env is rebuilt
@@ -440,6 +441,35 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("a staggered automatic delegate counts a sibling sharing the parent turn", async () => {
+		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
+		const second = { ...profiles[0]!, id: "claude2", label: "Claude 2" };
+		for (const id of ["claude1", "claude2"]) {
+			mkdirSync(join(dir, "acp-profiles", id), { recursive: true });
+			writeFileSync(join(dir, "acp-profiles", id, ".fake-login"), "ok");
+		}
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		expect((await api("PUT", "/acp/profiles", { profiles: [...profiles, second].map(p => ({ ...p, maxConcurrent: 2 })) })).status).toBe(200);
+		await api("PUT", "/acp/failover", { claude: { distribute: true } });
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const run = () => app.sessions.callBridgeTool(id, "probe", "delegate", { role: "spread", task: "inspect sample.txt" }, new AbortController().signal);
+		try {
+			await app.sessions.send(id, { text: "ask permission" });
+			await until(() => app.sessions.status(id).pendingQuestions, "parent holding slot");
+			const launched = spyOn(AcpProfiles.prototype, "launch");
+			try {
+				const first = run();
+				await until(() => launched.mock.calls.some(([p]) => p === "claude1"), "first worker started", 2500);
+				const results = await Promise.all([first, run()]);
+				expect(launched.mock.calls.some(([p]) => p === "claude2")).toBe(true);
+				for (const result of results) expect(JSON.stringify(result)).toContain("verified fixture");
+			} finally { launched.mockRestore(); }
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/failover", { claude: { distribute: false } });
+			await api("PUT", "/acp/profiles", { profiles });
+		}
+	}, 15000);
 	test("a bridge delegate shares its own parent's slot but waits for a different account", async () => {
 		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
 		expect((await api("PUT", "/acp/profiles", { profiles: profiles.map(p => ({ ...p, maxConcurrent: 1 })) })).status).toBe(200);

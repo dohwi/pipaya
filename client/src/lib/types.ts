@@ -538,6 +538,8 @@ export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
 
 /** Automatic account switching of one CLI: a chat whose account spent its limit goes on with the next account. */
 export interface AcpFailoverEntry {
+	distribute?: boolean;
+	roundRobin?: boolean;
 	enabled: boolean;
 	/** Also switch when the chat's account turns out signed out. */
 	onSignedOut: boolean;
@@ -672,7 +674,7 @@ export interface ModelInfo {
 	icon?: string;
 	/** A usable credential exists for this model's provider */
 	configured: boolean;
-	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
+	/** Client-side: the agent CLI account a model runs on, for account-specific controls ("<CLI> - me@x.com"). */
 	account?: string;
 	/** Client-side: that account's own name alone ("me@x.com", "me@x.com (2)"), for places that show the CLI apart. */
 	accountName?: string;
@@ -797,6 +799,7 @@ export interface CatalogInfo {
 
 /** Body of PUT /configuration/providers/:id */
 export interface CustomProviderInput {
+	keyRoundRobin?: boolean;
 	name: string;
 	baseUrl: string;
 	api: ApiFormat;
@@ -814,6 +817,8 @@ export interface CustomProviderInput {
 
 /** One key in a save: a saved key by `id` (its secret kept unless `key` is typed), or a new one with its `key`. */
 export interface CustomProviderKeyInput {
+	/** Omit to preserve a saved cap, null to remove. */
+	maxConcurrent?: number | null;
 	id?: string;
 	label?: string;
 	key?: string;
@@ -823,6 +828,7 @@ export interface CustomProviderKeyInput {
 
 /** One saved key as the server shows it: never the secret. */
 export interface CustomProviderKey {
+	maxConcurrent?: number;
 	id: string;
 	label?: string;
 	/** The key's last four characters ("…a1b2") */

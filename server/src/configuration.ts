@@ -37,13 +37,16 @@ import Value from "typebox/value";
 /** Upper bound of a connection's or model's request limit (a seat count, not a throughput knob). */
 export const MAX_CONCURRENT_LIMIT = 64;
 
+const KeyLimit = Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT });
 const KeyInput = Type.Object({
+	maxConcurrent: Type.Optional(Type.Union([KeyLimit, Type.Null()], { description: "Concurrent chat requests on this key across models. Omit to keep, null to remove." })),
 	id: Type.Optional(Type.String({ minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]+$", description: "A saved key's id (from the connection's `keys`); left out = a new key" })),
 	label: Type.Optional(Type.String({ maxLength: 60 })),
 	key: Type.Optional(Type.String({ maxLength: 2000, description: "The secret. Required for a new key; for a saved one, left out or empty keeps it. Never sent back." })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "This key's own outbound proxy (wins over the connection's). Empty = none (the connection's applies)." })),
 }, { additionalProperties: false });
 export const PublicConnectionKey = Type.Object({
+	maxConcurrent: Type.Optional(KeyLimit),
 	id: Type.String(),
 	label: Type.Optional(Type.String()),
 	hint: Type.String({ description: "The key's last four characters, e.g. …a1b2" }),
@@ -58,9 +61,10 @@ export const CustomProviderBody = Type.Object({
 	api: Type.Union([Type.Literal("openai-completions"), Type.Literal("openai-responses"), Type.Literal("anthropic-messages")]),
 	authRequired: Type.Boolean(),
 	icon: Type.Optional(Type.String({ minLength: 1, maxLength: 40, description: "The connection's own logo, shown beside its name (picker group, connection card): an uploaded image (`img:…`, POST /configuration/icons) or a mark the apps know. Left out = the pipaya mark. Models keep their maker's logo." })),
+	keyRoundRobin: Type.Optional(Type.Boolean({ description: "Rotate eligible keys per chat request, even without a per-key limit. New connections default to priority order. Omit to preserve the saved mode." })),
 	maxConcurrent: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_CONCURRENT_LIMIT, description: "Most requests this connection runs at once, across every session, subagent and helper call; more wait in line instead of being sent. Left out = no limit." })),
 	proxy: Type.Optional(Type.String({ maxLength: PROXY_URL_MAX, description: "Outbound proxy every request of this connection goes through (http://user:pass@host:port; http/https only). Empty = none; left out = keep the saved one. A password sent as the mask the server answers with keeps the saved one." })),
-	keys: Type.Optional(Type.Array(KeyInput, { maxItems: MAX_CONNECTION_KEYS, description: "The connection's API keys in priority order: a request runs on the first one that is not cooling down and moves to the next when the upstream refuses it (rate limit, quota, rejected key) before any output. Keys left out are deleted; left out entirely = keep the saved keys. `primary` is the key saved with PUT /providers/:id/credential." })),
+	keys: Type.Optional(Type.Array(KeyInput, { maxItems: MAX_CONNECTION_KEYS, description: "The connection's API keys in priority order: a request runs on an available key according to keyRoundRobin and moves to the next when the upstream refuses it (rate limit, quota, rejected key) before any output. Keys left out are deleted; left out entirely = keep the saved keys. `primary` is the key saved with PUT /providers/:id/credential." })),
 	models: Type.Array(Type.Object({
 		id: Type.String({ minLength: 1, maxLength: 200 }),
 		name: Type.Optional(Type.String({ minLength: 1, maxLength: 200 })),
@@ -689,7 +693,7 @@ export class Configuration {
 		return (await this.keys.slots(id, origin)).map((s) => {
 			const proxy = maskProxyUrl(s.ownProxy);
 			const until = this.keys.cooldowns.get(id, s.id);
-			return { id: s.id, ...(s.label ? { label: s.label } : {}), hint: keyHint(s.key), ...(proxy ? { proxy } : {}), ...(until ? { coolingUntil: until } : {}), ...(s.id === PRIMARY_KEY_ID ? { primary: true as const } : {}) };
+			return { id: s.id, ...(s.maxConcurrent ? { maxConcurrent: s.maxConcurrent } : {}), ...(s.label ? { label: s.label } : {}), hint: keyHint(s.key), ...(proxy ? { proxy } : {}), ...(until ? { coolingUntil: until } : {}), ...(s.id === PRIMARY_KEY_ID ? { primary: true as const } : {}) };
 		});
 	}
 
@@ -704,7 +708,7 @@ export class Configuration {
 		const saved = new Map(this.keys.rows(id).map((r) => [r.id, r]));
 		const primaryNow = sameOrigin ? (await this.keys.slots(id, origin)).find((s) => s.id === PRIMARY_KEY_ID) : undefined;
 		const seen = new Set<string>();
-		const rows: { id: string; label?: string; key?: string; proxy?: string; origin?: string }[] = [];
+		const rows: { id: string; maxConcurrent?: number; label?: string; key?: string; proxy?: string; origin?: string }[] = [];
 		let primaryKey: string | undefined;
 		let keepPrimary = false;
 		for (const [i, k] of input.keys.entries()) {
@@ -722,12 +726,14 @@ export class Configuration {
 			catch (e) { throw badRequest(`key ${i + 1}: ${e instanceof Error ? e.message : String(e)}`); }
 			const rid = k.id ?? `k${randomUUID().replaceAll("-", "").slice(0, 12)}`;
 			seen.add(rid);
+			const limit = k.maxConcurrent === undefined ? before?.maxConcurrent : k.maxConcurrent;
+			const meta = { id: rid, ...(limit ? { maxConcurrent: limit } : {}), ...(label ? { label } : {}), ...(keyProxy ? { proxy: keyProxy } : {}) };
 			if (rid === PRIMARY_KEY_ID) {
 				keepPrimary = true;
 				if (secret) primaryKey = secret;
-				rows.push({ id: rid, ...(label ? { label } : {}), ...(keyProxy ? { proxy: keyProxy } : {}) });
+				rows.push(meta);
 			} else {
-				rows.push({ id: rid, ...(label ? { label } : {}), key: secret ?? before!.key!, ...(keyProxy ? { proxy: keyProxy } : {}), origin });
+				rows.push({ ...meta, key: secret ?? before!.key!, origin });
 			}
 		}
 		return { proxy, rows, primaryKey, dropPrimary: !keepPrimary };
@@ -795,7 +801,18 @@ export class Configuration {
 		this.publishedRefresh.set(before.id, ++this.nextRefresh);
 	}
 
-	async save(id: string, input: Static<typeof CustomProviderBody>) {
+	private saving = new Set<string>();
+
+	async save(id: string, input: Static<typeof CustomProviderBody>, createOnly = false) {
+		// Guard the check through the async validation and credential write, not just the final upsert.
+		if (this.saving.has(id)) throw conflict("this connection is already being saved; try again");
+		if (createOnly && this.get(id)) throw conflict("connection ID already exists; choose another ID or edit the existing connection");
+		this.saving.add(id);
+		try { return await this.saveProvider(id, input, createOnly); }
+		finally { this.saving.delete(id); }
+	}
+
+	private async saveProvider(id: string, input: Static<typeof CustomProviderBody>, createOnly: boolean) {
 		if (!/^[a-z][a-z0-9_-]{0,63}$/.test(id) || RESERVED_CREDENTIAL_IDS.has(id) || isAcpProvider(id)) {
 			throw badRequest("provider id must be lowercase letters, digits, _ or - (start with a letter, max 64, not reserved)");
 		}
@@ -821,26 +838,35 @@ export class Configuration {
 		const plan = await this.planKeys(id, url.origin, previousOrigin === url.origin, input);
 		const runtime = this.buildProvider(p); // build before writing so invalid configs never persist
 		await this.ensureCustomPin(id, previousOrigin);
-		// Changing a provider's origin (or shadowing a built-in provider with a different origin) must never forward the old API key to the new host.
-		await this.credentials.deleteIf(id, (c) => c?.type === "oauth" || (previousOrigin !== url.origin && c?.type === "api_key" && (c as { origin?: string }).origin !== url.origin));
 		const previous = this.get(id);
+		if (p.keyRoundRobin === undefined && previous?.keyRoundRobin) p.keyRoundRobin = true;
 		const missing = this.missing.get(id);
-		this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
-			.run({ id, data: JSON.stringify(p) });
-		this.keys.setProxy(id, plan.proxy);
+		const previousKeys = this.keys.rows(id);
+		await this.credentials.commitProvider(id, (current) => {
+			// A newly entered ID must not overwrite a built-in provider's saved login either.
+			if (createOnly && (current || this.get(id))) throw conflict("connection ID already in use");
+			this.db.query("INSERT INTO custom_providers (id, data) VALUES ($id, $data) ON CONFLICT(id) DO UPDATE SET data = $data")
+				.run({ id, data: JSON.stringify(p) });
+			this.keys.setProxy(id, plan.proxy);
+			if (plan.rows) this.keys.writeRows(id, plan.rows);
+			else this.keys.dropOtherOrigins(id, url.origin, previousOrigin !== url.origin);
+			if (plan.primaryKey) return { key: plan.primaryKey, origin: url.origin };
+			// A saved credential must never follow the connection to another origin.
+			if (current?.type === "oauth" || (current?.type === "api_key" && (plan.dropPrimary ||
+				(previousOrigin !== url.origin && (current as { origin?: string }).origin !== url.origin)))) return null;
+			return undefined;
+		});
+		// In-memory state and queued requests only see committed changes.
 		if (previousOrigin !== url.origin) this.keys.cooldowns.clear(id);
-		if (plan.rows) {
-			this.keys.writeRows(id, plan.rows);
-			for (const k of this.keys.rows(id)) if (!plan.rows.some((r) => r.id === k.id)) this.keys.cooldowns.clear(id, k.id);
-			if (plan.primaryKey) {
-				const key = plan.primaryKey;
-				await this.credentials.modify(id, async () => ({ type: "api_key", key, origin: url.origin } as import("@earendil-works/pi-ai").Credential));
-				this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
-			} else if (plan.dropPrimary) {
-				await this.credentials.deleteIf(id, (c) => c?.type === "api_key");
-				this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+		else if (plan.rows) {
+			const saved = new Map(plan.rows.map(r => [r.id, r]));
+			for (const k of previousKeys) {
+				const row = saved.get(k.id);
+				if (!row || row.key !== k.key) this.keys.cooldowns.clear(id, k.id);
 			}
-		} else this.keys.dropOtherOrigins(id, url.origin, previousOrigin !== url.origin);
+			if (plan.primaryKey || plan.dropPrimary) this.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+		}
+		this.keys.capacity.wake(id);
 		this.registry.models.setProvider(runtime);
 		this.publishedRefresh.set(id, ++this.nextRefresh);
 		this.pruneIcons();
@@ -1098,6 +1124,8 @@ export class Configuration {
 			slots: () => this.keys.slots(p.id, origin),
 			proxyFor: (slot: Parameters<ConnectionKeys["proxyFor"]>[1]) => this.keys.proxyFor(p.id, slot),
 			cooldowns: this.keys.cooldowns,
+			capacity: this.keys.capacity,
+			roundRobin: () => !!this.get(p.id)?.keyRoundRobin,
 			// The model's own address, not this closure's: a model object (or this provider) kept from before a base URL
 			// change must never carry the connection's current keys or proxy to its old host, nor its old ones to the new.
 			allows: (m: { baseUrl: string }) => {
