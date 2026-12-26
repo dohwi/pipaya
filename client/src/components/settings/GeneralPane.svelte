@@ -3,7 +3,7 @@
 	import { app, type ThemePref } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
-	import { formatCombo, isMac } from "../../lib/keys";
+	import { formatCombo, isMac, shownBinding } from "../../lib/keys";
 	import { getLangPref, languageName, languages, msg, setLangPref, systemLang, t } from "../../lib/i18n";
 	import type { ReducedMotionPref, RunningEnterMode, SendKeyMode, SessionOpenMode } from "../../lib/ux-prefs";
 	import Icon from "../ui/Icon.svelte";
@@ -49,7 +49,12 @@
 			: t("답변 속 도구 호출을 한 줄 요약 대신 모두 펼쳐 보여 줍니다"),
 	);
 	const langOptions = $derived([{ tag: "system", name: t("시스템") }, ...languages()]);
-	const mod = isMac ? "⌘" : "Ctrl";
+	const zoomHint = $derived([
+		app.prefs.bindings.zoomIn && `${t("확대")} ${formatCombo(app.prefs.bindings.zoomIn)}`,
+		app.prefs.bindings.zoomOut && `${t("축소")} ${formatCombo(app.prefs.bindings.zoomOut)}`,
+		app.prefs.bindings.zoomReset && `${t("100%로")} ${formatCombo(app.prefs.bindings.zoomReset)}`,
+	].filter(Boolean).join(" · "));
+	const mod = formatCombo("Mod");
 	const modEnterLabel = formatCombo("Mod+Enter");
 	const sessionOpenOptions = $derived<{ id: SessionOpenMode; label: string }[]>([
 		{ id: "peek", label: t("미리 보기") },
@@ -69,7 +74,7 @@
 	]);
 	const queueComboLabel = $derived(formatCombo(app.prefs.bindings.queueMessage ?? ""));
 	const runningEnterHint = $derived.by(() => {
-		const primary = app.prefs.sendKey === "mod-enter" ? modEnterLabel : "Enter";
+		const primary = formatCombo(shownBinding("steer", app.prefs.bindings, app.prefs.sendKey));
 		return queueComboLabel
 			? t("작업 중 {key}를 눌렀을 때의 기본 동작입니다. 반대 동작은 {alt}(으)로 실행합니다", { key: primary, alt: queueComboLabel })
 			: t("작업 중 {key}를 눌렀을 때의 기본 동작입니다", { key: primary });
@@ -107,7 +112,7 @@
 		</Segmented>
 	</SettingRow>
 	<div class="zoom">
-		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch}<small class="hint">{t("단축키 Ctrl/⌘ + · − · 0")}</small>{/if}</div>
+		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch && zoomHint}<small class="hint">{zoomHint}</small>{/if}</div>
 		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)}>
 			{#snippet trailing()}<Button size="sm" disabled={app.prefs.uiScale === 100} onclick={() => app.prefs.setUiScale(100)}>{t("100%로")}</Button>{/snippet}
 		</RangeField>
@@ -218,6 +223,7 @@
 		gap: 4px;
 	}
 	.ztext .hint {
+		overflow-wrap: anywhere;
 		line-height: 16px;
 	}
 	section {

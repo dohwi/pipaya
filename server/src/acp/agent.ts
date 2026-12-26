@@ -361,6 +361,8 @@ export class AcpAgent {
 		for (const call of this.batch) {
 			this.state.pendingToolCalls.add(call.id);
 			this.emit({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.arguments });
+			const model = this.bridgeModel(call);
+			if (model) this.emit({ type: "tool_execution_update", toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: { content: [], details: { model } } });
 		}
 		this.batch = [];
 	}
@@ -593,8 +595,9 @@ export class AcpAgent {
 				this.opts.onToolCallChanged?.(entry.result);
 			}
 		} else {
+			const model = this.bridgeModel(call);
 			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
-				partialResult: { content, details } });
+				partialResult: { content, details: model ? { ...details, model } : details } });
 			if (finalStatus(entry.wire.status)) this.finishCall(u.toolCallId, entry.wire.status === "failed");
 		}
 		if (observe && this.kind === "codex") {
@@ -1212,11 +1215,23 @@ export class AcpAgent {
 	private bridgeDetails: { key: string; details: Record<string, unknown> }[] = [];
 	/** How many bridge calls of this turn ran with each tool and arguments, whatever they returned. */
 	private bridgeStarts = new Map<string, number>();
+	/** Live only: never persist a provisional match before the turn's duplicate check. */
+	private bridgeModels = new Map<string, string>();
+	private bridgeModel(call: ToolCall) {
+		if (!this.bridgeModels.size || call.name !== "delegate") return;
+		const key = bridgeKey(call.name, call.arguments);
+		const model = this.bridgeModels.get(key);
+		if (!model || this.bridgeStarts.get(key) !== 1) return;
+		for (const e of this.calls.values()) {
+			if (e.turn === this.turnId && e.call.id !== call.id && e.call.name === call.name && bridgeKey(call.name, e.call.arguments) === key) return;
+		}
+		return model;
+	}
 	/**
 	 * The bridge started running one of pipaya's tools for this turn: the turn does not yield until it is done. The
 	 * returned function ends it, with the tool's details to put on the card.
 	 */
-	bridgeCallStarted(name: string, args: unknown): (details?: unknown) => void {
+	bridgeCallStarted(name: string, args: unknown) {
 		this.bridgeCalls++;
 		this.sawTool = true;
 		const turn = this.turnId;
@@ -1224,7 +1239,7 @@ export class AcpAgent {
 		// every call of the turn counts for matching, also one that fails or returns nothing
 		this.bridgeStarts.set(key, (this.bridgeStarts.get(key) ?? 0) + 1);
 		let done = false;
-		return (details) => {
+		const finish = (details?: unknown) => {
 			if (done) return;
 			done = true; this.bridgeCalls--;
 			// details belong to the turn the call started in; a call that outlived its turn keeps them to itself
@@ -1232,6 +1247,15 @@ export class AcpAgent {
 				this.bridgeDetails.push({ key, details: details as Record<string, unknown> });
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 		};
+		finish.progress = (model: unknown) => {
+			if (done || !this.accepting || turn !== this.turnId || typeof model !== "string" || this.bridgeModels.get(key) === model) return;
+			this.bridgeModels.set(key, model);
+			for (const e of this.calls.values()) {
+				if (e.turn === turn && !e.result && this.state.pendingToolCalls.has(e.call.id) && e.call.name === name && bridgeKey(name, e.call.arguments) === key)
+					this.toolUpdate({ toolCallId: e.call.id }, false);
+			}
+		};
+		return finish;
 	}
 	/**
 	 * At the end of a turn, put the details pipaya's tools returned on the CLI's finished card of the same call. Matched
@@ -1239,6 +1263,7 @@ export class AcpAgent {
 	 * calls) is ambiguous, so none of those cards gets details rather than possibly the wrong ones.
 	 */
 	private attachBridgeDetails() {
+		this.bridgeModels.clear();
 		if (!this.bridgeDetails.length) { this.bridgeStarts.clear(); return; }
 		const cards = new Map<string, AcpCallEntry[]>();
 		for (const e of this.calls.values()) {

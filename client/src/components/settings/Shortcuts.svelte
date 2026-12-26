@@ -16,7 +16,7 @@
 	import { appConflict } from "../../lib/extensions/shortcuts";
 	import { errorText } from "../../lib/api";
 	import Icon from "../ui/Icon.svelte";
-	import { ACTIONS, DEFAULT_BINDINGS, MAX_KEYS, emptyRecording, isBareCombo, isMac, isNativeTextEditCombo, isTerminalNativeTextEditCombo, fixedActionFor, formatCombo, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type ActionId } from "../../lib/keys";
+	import { ACTIONS, shownBinding, DEFAULT_BINDINGS, MAX_KEYS, emptyRecording, isBareCombo, isMac, isNativeTextEditCombo, isTerminalNativeTextEditCombo, fixedActionFor, formatCombo, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type ActionId } from "../../lib/keys";
 
 	/** `filter` narrows the list by name, hint or key; the Settings search hands it over when a shortcut result is opened. */
 	let { filter = $bindable("") }: { filter?: string } = $props();
@@ -43,7 +43,7 @@
 	const label = (id: ActionId) => t(ACTIONS.find((a) => a.id === id)?.label ?? id);
 	const q = $derived(filter.trim().toLowerCase());
 	/** Both the shown language and the Korean source text match, so either can be searched. */
-	const shownCombo = (id: ActionId) => id === "steer" && app.prefs.sendKey === "mod-enter" ? "Mod+Enter" : app.prefs.bindings[id];
+	const shownCombo = (id: ActionId) => shownBinding(id, app.prefs.bindings, app.prefs.sendKey);
 	const shown = (a: (typeof ACTIONS)[number]) => {
 		const combo = shownCombo(a.id);
 		return [t(a.label), a.label, a.hint ? t(a.hint) : "", combo, formatCombo(combo)].join("\n").toLowerCase();

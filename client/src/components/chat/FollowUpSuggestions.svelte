@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { followUpKey } from "../../lib/composer/input-keys";
-	import { hasBackLayer, topLayer } from "../../lib/dialog";
-	import { OVERLAY_SELECTOR } from "../../lib/keys";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
+	import { ariaShortcut, FOLLOW_UP_SLOTS, formatCombo, shortcutTitle } from "../../lib/keys";
+	import { app } from "../../lib/store.svelte";
 	import Button from "../ui/Button.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -23,40 +23,34 @@
 		onpick: (text: string, fillOnly: boolean) => void;
 	} = $props();
 
-	function onKeyDown(e: KeyboardEvent) {
-		if (!active || disabled) return;
-		const pick = followUpKey(e, suggestions.length);
-		// The command and mention pickers are listboxes, not dialogs or context menus.
-		if (!pick || hasBackLayer() || topLayer() || document.querySelector(`${OVERLAY_SELECTOR}, [role=listbox]`)) return;
-		const target = e.target;
-		if (target instanceof HTMLElement && !target.closest("[data-composer]")) {
-			if (target.isContentEditable || target.closest("input, textarea, select, [role=textbox], [data-terminal]")) return;
-		}
-		e.preventDefault();
-		onpick(suggestions[pick.index]!, pick.fillOnly);
-	}
+	const enabled = $derived(active && !disabled);
+	$effect(() => {
+		if (enabled && suggestions.length) return followUps.register({ suggestions, onpick });
+	});
 </script>
-
-<svelte:window onkeydown={onKeyDown} />
 
 {#if suggestions.length > 0}
 	<div class="followups" role="group" aria-label={t("추천 후속 질문")}>
 		{#each suggestions as text, i (text)}
+			{@const slot = enabled && FOLLOW_UP_SLOTS[i]}
+			{@const fill = slot ? app.prefs.bindings[slot.fill] : ""}
+			{@const send = slot ? app.prefs.bindings[slot.send] : ""}
+			{@const label = t("바로 보내기: {text}", { text })}
 			<div class="suggestion">
-			<Button
-				size="sm"
-				variant="ghost"
-				class="followup-btn tap"
-				{disabled}
-				aria-keyshortcuts={active && !disabled ? `Control+${i + 1} Control+Shift+${i + 1}` : undefined}
-				title={`${t("입력창에 채우기")}${active ? ` (Ctrl+Shift+${i + 1})` : ""}`}
-				onclick={() => onpick(text, true)}
-			>
-				<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
-				<span class="ftext">{text}</span>
-			</Button>
-			{#if active && !disabled && i < 9}<span class="shortcut mono" aria-hidden="true">Ctrl+{i + 1}</span>{/if}
-			<IconButton icon="send" size="sm" label={t("바로 보내기: {text}", { text })} tip {disabled} onclick={() => onpick(text, false)} />
+				<Button
+					size="sm"
+					variant="ghost"
+					class="followup-btn tap"
+					{disabled}
+					aria-keyshortcuts={ariaShortcut(fill)}
+					title={shortcutTitle(t("입력창에 채우기"), fill)}
+					onclick={() => onpick(text, true)}
+				>
+					<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
+					<span class="ftext">{text}</span>
+				</Button>
+				{#if send}<span class="shortcut mono" aria-hidden="true">{formatCombo(send)}</span>{/if}
+				<IconButton icon="send" size="sm" {label} title={shortcutTitle(label, send)} aria-keyshortcuts={ariaShortcut(send)} {disabled} onclick={() => onpick(text, false)} />
 			</div>
 		{/each}
 	</div>
@@ -111,6 +105,8 @@
 		}
 	}
 	.shortcut {
+		max-width: 45%;
+		overflow-wrap: anywhere;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 	}

@@ -69,6 +69,8 @@ Automatic login checks skip disabled accounts. A targeted usage or refresh reque
 
 ## Subagents on a CLI
 
+For a `delegate` invoked through the bridge, the running card shows the resolved model when the call and its arguments match uniquely in the current turn. This live hint is not persisted; final details still require a unique match over the whole turn.
+
 Here the CLI is used **for inference only**. pipaya's loop runs the tools, under the role's allowlist, hooks and command guard. The CLI's own tools must stay disabled; if that cannot be guaranteed, the run must fail. The version and platform checks in `delegate-agy.ts` exist for this reason, so do not relax them without testing the real CLI. Limits and roles: [delegate.md](delegate.md).
 
 `AgyDelegateSession` (`delegate.ts`) decides per step whether to continue agy's conversation or start it over; `AgyConversation` (`delegate-agy.ts`) owns the process. A step may continue only if the transcript is exactly what agy saw plus its own reply. The full prompt is built lazily for restarts and size checks; continued steps format only new entries. A changed login or proxy invalidates reuse. Claude Code still runs one process per step.

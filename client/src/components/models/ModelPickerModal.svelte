@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { ActionId } from "../../lib/keys";
+	import { favoriteMoveKey } from "../../lib/composer/input-keys";
+	import { ariaShortcut, shortcutTitle, type ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
@@ -140,6 +141,8 @@
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
 	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
 	/** Arrows only when there is an order to change: two or more favorites on screen. */
+	const moveUpKey = favoriteMoveKey("Up");
+	const moveDownKey = favoriteMoveKey("Down");
 	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
 	let favEl = $state<HTMLElement | null>(null);
 
@@ -254,10 +257,10 @@
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowUp" title={`${t("위로")} (Alt+↑)`}>
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} title={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
 					<Icon name="arrow-up" />
 				</button>
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowDown" title={`${t("아래로")} (Alt+↓)`}>
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} title={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
 					<Icon name="arrow-down" />
 				</button>
 			{/if}

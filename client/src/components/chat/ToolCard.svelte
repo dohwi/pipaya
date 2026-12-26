@@ -35,7 +35,6 @@
 
 	const native = $derived(name === "subagent");
 	const heading = $derived(native ? [t("서브에이전트"), str(args.role).trim()].filter(Boolean).join(" · ") : toolLabel(name, args));
-	const summary = $derived(toolSummary(name, args));
 	/** A shell summary drops its leading `cd <folder> &&`; hovering it still says the whole line, folder included */
 	const fullLine = $derived(name === "bash" && splitCd(str(args.command)).dir ? str(args.command).split("\n", 1)[0] : undefined);
 
@@ -223,6 +222,7 @@
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
 	const delegateRef = $derived(name === "delegate" ? str(run.details?.model) || str(args.model) : name === "subagent" ? str(args.model) : "");
 	const delegateModel = $derived(name === "subagent" ? delegateRef : modelRefName(app.models, delegateRef));
+	const summary = $derived(toolSummary(name, args, delegateModel));
 	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
 	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 

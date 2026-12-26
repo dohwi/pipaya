@@ -66,6 +66,8 @@
 - 저장: `settings.delegate_policy`, API `PUT /configuration/delegate`, 조회는 `GET /configuration`의 `tools.delegate`.
 - 도구 스위치(`delegate`)로 기능 전체를 끌 수 있다(`TOGGLEABLE_TOOLS`).
 
+실행이 시작되면 `delegate` 요약 줄에 실제 모델명을 역할 앞에 표시한다. 역할 파일이나 부모 모델을 쓴 경우에도 서버가 진행 이벤트로 모델을 보내며, 대체 모델로 바뀌면 갱신한다. 병렬 호출은 결과 카드와 마찬가지로 첫 작업의 모델을 대표로 표시한다.
+
 ## 그래프 뷰 (`GET /delegates`, `client/src/components/graph/`)
 
 - 사이드바 아래 "그래프 뷰" 또는 명령 팔레트의 그래프 뷰(설정 > 단축키 `openGraph`). 저장된 모든 서버를 서버 → 프로바이더 → 모델 → 대화 → 서브에이전트 역할 순서의 열로 그린다. 분기한 대화는 부모 오른쪽 열에 놓인다.

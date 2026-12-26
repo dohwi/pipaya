@@ -18,6 +18,7 @@
 		type WrapAffinity,
 	} from "../../lib/composer/editor-dom";
 	import { typingOnTouch } from "../../lib/focus";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
 	import { edgeNavKey } from "../../lib/composer/input-keys";
 	import { isMac } from "../../lib/keys";
 	import { navChain, shouldEdgeNavYield } from "../../lib/nav-focus";
@@ -49,7 +50,7 @@
 		ariaLabel?: string;
 		ariaAttrs?: Record<string, string>;
 		oninput?: () => void;
-		onkeydown?: (e: KeyboardEvent) => void;
+		onkeydown?: (e: KeyboardEvent) => "shortcut" | void;
 		onkeyup?: (e: KeyboardEvent) => void;
 		onclick?: () => void;
 		onfocus?: () => void;
@@ -381,14 +382,13 @@
 
 	function handleKeyDown(e: KeyboardEvent) {
 		if (held) return; // no history, menu or send keys while locked
-		onkeydown?.(e);
-		if (e.defaultPrevented) return;
+		if (onkeydown?.(e) === "shortcut" || e.defaultPrevented) return;
 		if (!readonly && el) {
 			const edge = edgeNavKey(e, composing, isMac);
 			if (
 				edge &&
 				!shouldEdgeNavYield(e, {
-					bindings: app.prefs.bindings,
+					bindings: followUps.forEvent(e),
 					target: el,
 					nativeInputKeys: app.prefs.nativeInputKeys,
 					navChaining: navChain.active,

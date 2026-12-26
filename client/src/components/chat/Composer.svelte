@@ -15,7 +15,8 @@
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
-	import { enterPlan, historyKey, lastPromptOf, menuAria, menuYieldsArrow, recallLastPrompt, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
+	import { composerBinding, enterPlan, followUpOwnsEnter, historyKey, lastPromptOf, menuAria, menuYieldsArrow, recallLastPrompt, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
 	import { typedAfter } from "../../lib/composer/draft-base";
 	import { fileDropArea } from "../../lib/composer/file-drop";
@@ -67,7 +68,7 @@
 	import { isTouch, uid } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { isNavShortcutEvent, navChain } from "../../lib/nav-focus";
-	import { buildCombo, formatCombo, keyName } from "../../lib/keys";
+	import { buildCombo, formatCombo, keyName, shortcutTitle, shownBinding } from "../../lib/keys";
 	import { msg, t } from "../../lib/i18n";
 	import { uniqueBy } from "../../lib/unique";
 	import { voice } from "../../lib/voice.svelte";
@@ -180,7 +181,8 @@
 	}
 	const locked = $derived(sendLocked(pane.server, pane.id, app.workdir));
 	const lockLabel = $derived(locked ? t("잠금 해제") : t("입력창 잠금"));
-	const lockKey = $derived(formatCombo(app.prefs.bindings.toggleSendLock ?? ""));
+	const nativeDraft = $derived(app.prefs.nativeInputKeys && text.length > 0);
+	const lockKey = $derived(locked ? app.prefs.bindings.toggleSendLock : composerBinding(app.prefs.bindings.toggleSendLock, nativeDraft));
 	function toggleLock() {
 		if (voiceActive || capturePhase || scheduling) return;
 		toggleSendLock(pane.server, pane.id, app.workdir);
@@ -1126,30 +1128,20 @@
 			submitBusy = false;
 		}
 	}
-	const sendKeyLabel = $derived(app.prefs.sendKey === "mod-enter" ? formatCombo("Mod+Enter") : "Enter");
-	const rawQueueCombo = $derived(app.prefs.bindings.queueMessage ?? "");
-	const altComboUsable = $derived(
-		Boolean(rawQueueCombo) &&
-			rawQueueCombo !== "Enter" &&
-			!(app.prefs.sendKey === "mod-enter" && rawQueueCombo === "Mod+Enter"),
-	);
-	const altRunKey = $derived(altComboUsable ? formatCombo(rawQueueCombo) : "");
+	const sendKeyLabel = $derived(isTouch() ? "" : formatCombo(shownBinding("steer", app.prefs.bindings, app.prefs.sendKey)));
+	const altRunKey = $derived(isTouch() ? "" : formatCombo(composerBinding(app.prefs.bindings.queueMessage, nativeDraft, true)));
 	const steerKey = $derived(runningEnter === "queue" ? altRunKey : sendKeyLabel);
 	const queueKey = $derived(runningEnter === "queue" ? sendKeyLabel : altRunKey);
 	const runningHint = $derived.by(() => {
+		if (!sendKeyLabel) return t("작업 중 · / 명령");
 		if (runningEnter === "queue") {
 			return altRunKey
 				? t("작업 중 · {sendKey} 대기열 / {altKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
 				: t("작업 중 · {sendKey} 대기열 · / 명령", { sendKey: sendKeyLabel });
 		}
-		if (app.prefs.sendKey === "mod-enter") {
-			return altRunKey
-				? t("작업 중 · {sendKey} 끼워 넣기 / {altKey} 대기열 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
-				: t("작업 중 · {sendKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel });
-		}
 		return altRunKey
-			? t("작업 중 · Enter 끼워 넣기 / {key} 대기열 · / 명령", { key: altRunKey })
-			: t("작업 중 · Enter 끼워 넣기 · / 명령");
+			? t("작업 중 · {sendKey} 끼워 넣기 / {altKey} 대기열 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
+			: t("작업 중 · {sendKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel });
 	});
 
 	// ── Up/Down in the input walks back through the prompts already sent in this conversation ──
@@ -1176,7 +1168,7 @@
 		if (slashOpen && !ime.composing && !e.isComposing) {
 			// An Arrow with Ctrl/⌘/Alt that a shortcut is bound to (e.g. a rebindable Alt+ArrowUp focus move) belongs to the
 			// app, not to the menu: the key is left alone so the shortcut fires even on a draft that starts with "/".
-			const appArrow = menuYieldsArrow(e, app.prefs.bindings);
+			const appArrow = menuYieldsArrow(e, followUps.globalBindings);
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
 			// unless the user is chaining a bound navigation shortcut onto a draft or bound the arrow to an action.
 			if (
@@ -1188,7 +1180,7 @@
 				(e.key === "ArrowUp" || e.key === "ArrowDown") &&
 				menuKind === "slash" &&
 				!argSuggestions &&
-				!(navChain.active && isNavShortcutEvent(e, app.prefs.bindings, { typing: true }))
+				!(navChain.active && isNavShortcutEvent(e, followUps.globalBindings, { typing: true }))
 			) {
 				const row = menuItems[slashIndex];
 				if (row?.pinKey && (row.canMoveUp !== undefined || row.canMoveDown !== undefined)) {
@@ -1235,6 +1227,8 @@
 		}
 		if (e.key !== "Enter") return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+		// Let the window dispatch an assigned follow-up, without sending the draft or inserting a newline.
+		if (!ime.composing && followUpOwnsEnter(combo, followUps.forEvent(e))) return "shortcut";
 		// Phones: Enter inserts a newline, the buttons send (a keyboard on a tablet still has the schedule shortcut). Desktop: Enter sends.
 		if (isTouch() && (combo === "Enter" || combo !== app.prefs.bindings.scheduleMessage)) return;
 		if (ime.composing || e.isComposing || e.keyCode === 229) {
@@ -1800,8 +1794,8 @@
 			</div>
 			<span class="grow"></span>
 			{#if !locked}
-				<VoiceInput paneId={pane.id ?? ""} />
-				<IconButton icon="unlock" label={lockLabel} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock} />
+				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
+				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
 			{/if}
 			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
@@ -1832,7 +1826,7 @@
 		</div>
 		{/if}
 		<div class="unlock" inert={!locked}>
-			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={lockKey ? `${lockLabel} (${lockKey})` : lockLabel} onclick={toggleLock}>
+			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock}>
 				<span class="lock-status">
 					<svg viewBox="0 0 24 24" aria-hidden="true">
 						<path class="shackle" d="M7 11V8a5 5 0 0 1 10 0v3" />

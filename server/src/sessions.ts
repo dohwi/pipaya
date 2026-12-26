@@ -4192,7 +4192,7 @@ export class SessionManager {
 			}
 			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
-			const result = await tool.execute(toolCallId, params, signal);
+			const result = await tool.execute(toolCallId, params, signal, name === DELEGATE_TOOL ? (partial) => bridgeDone.progress(partial.details?.model) : undefined);
 			// a delegate's model, turns and token usage go onto the CLI's card of the call (session totals read them there)
 			if (name === DELEGATE_TOOL) details = result.details;
 			signal.throwIfAborted();
@@ -4392,7 +4392,7 @@ export class SessionManager {
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
 	 */
-	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void) {
+	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void) {
 		const rec = this.store.get(sessionId);
 		if (!rec) throw notFound("session");
 		let requestedThinking: ThinkingLevel | undefined;
@@ -4502,7 +4502,7 @@ export class SessionManager {
 				// A subagent has no compaction: report while the report still fits, instead of failing with everything lost.
 				else if (contextUsed(turn.context.messages) >= thresholdFor(agent.state.model.contextWindow)) limit = "context";
 				if (!limit || stopping) return;
-				progress(`${def.name}: reporting partial results`);
+				report("reporting partial results");
 				// The loop syncs tool declarations from this context before the provider request.
 				return { context: { ...turn.context, tools: [] }, messages: [{ role: "system", content: SUBAGENT_WRAP_UP, timestamp: Date.now() }] };
 			},
@@ -4519,12 +4519,16 @@ export class SessionManager {
 			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
+		const report = (activity = "") => {
+			const active = agent.state.model;
+			progress(activity ? `${def.name}: ${activity}` : "", `${active.provider}/${active.id}`);
+		};
 		const toolHolds = new Map<string, () => void>();
 		agent.subscribe((e) => {
 			watch.touch();
 			if (e.type === "tool_execution_start") toolHolds.set(e.toolCallId, watch.hold());
 			else if (e.type === "tool_execution_end") toolHolds.get(e.toolCallId)?.();
-			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
+			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) report(e.toolName);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");
 		const release = this.delegates.acquire(sessionId, { calls: limitOf(pol.maxCalls), running: pol.maxConcurrent }, input.slot);
@@ -4536,6 +4540,7 @@ export class SessionManager {
 			async () => {
 				// A detached tool still occupies a slot until it settles; retries must not pile up stuck work.
 				try {
+					report();
 					await agent.prompt(input.task);
 					// A stream cut off after thinking/partial text (e.g. post-thought MALFORMED_FUNCTION_CALL or reset)
 					// bypasses withUpstreamRetry; drop the half-written reply and continue just like SessionManager.run.
@@ -4574,6 +4579,7 @@ export class SessionManager {
 							},
 							runWithFallback: async ({ fb, fbModel }) => {
 								agent.state.model = fbModel;
+								report();
 								agent.state.thinkingLevel = callThinkingLevel(fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model), fbModel);
 								await agent.continue();
 							},

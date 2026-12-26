@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { msg, t } from "../../lib/i18n";
-	import { app } from "../../lib/store.svelte";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
 	import { chord } from "../../lib/chord.svelte";
 	import { ACTIONS, chordOptions, recordingCombo, recordingLabel } from "../../lib/keys";
 	import { fadeIn, fadeOut } from "../../lib/motion";
@@ -9,9 +9,9 @@
 	import { hFadeEdges, wheelToHorizontal } from "../../lib/h-scroll";
 
 	const prefix = $derived(chord.prefix);
-	const next = $derived(prefix ? chordOptions(prefix, app.prefs.bindings) : []);
+	const next = $derived(prefix ? chordOptions(prefix, followUps.bindings) : []);
 	const label = (id: string) => t(id === "focusArrows" ? msg("창 이동") : (ACTIONS.find((a) => a.id === id)?.label ?? id));
-	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && !(a.id === "closeWindow" && chord.noClose) && app.prefs.bindings[a.id] === recordingCombo(prefix)) : undefined);
+	const alone = $derived(prefix ? ACTIONS.find((a) => !a.fixed && !(a.id === "closeWindow" && chord.noClose) && followUps.bindings[a.id] === recordingCombo(prefix)) : undefined);
 
 	let scroller = $state<HTMLElement>();
 	let fadeStart = $state(false);
