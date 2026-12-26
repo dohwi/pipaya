@@ -3,8 +3,8 @@ import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
-import { selectableModel, type ModelRegistry } from "./models.ts";
-import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
+import type { ModelRegistry } from "./models.ts";
+import { ModelChoice, selectableModel, type ModelChoiceValue } from "./model-choice.ts";
 
 /**
  * Automatic fallback model used when a chat or subagent call repeatedly ends in a zero-output upstream failure

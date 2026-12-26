@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import { badRequest } from "./errors.ts";
-import { selectableModel, type ModelRegistry } from "./models.ts";
+import type { ModelRegistry } from "./models.ts";
+import { selectableModel } from "./model-choice.ts";
 
 /**
  * Named model slots ("light", "summary", "explore", ...). The server and extensions refer to a ROLE, never to a

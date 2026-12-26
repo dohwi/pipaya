@@ -10,7 +10,8 @@ import { badRequest } from "./errors.ts";
 import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, exifOrientation } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
-import { selectableModel, type ModelRegistry } from "./models.ts";
+import type { ModelRegistry } from "./models.ts";
+import { selectableModel } from "./model-choice.ts";
 import { safePath, type ToolContext, type ToolDef } from "./tools.ts";
 
 /**

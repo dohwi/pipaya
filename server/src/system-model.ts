@@ -4,9 +4,9 @@ import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
 import { codenamePrefixOf, nameKey, SESSION_NAME_RE } from "./member-names.ts";
-import { reasoningOption, selectableModel, type ModelRegistry } from "./models.ts";
+import { reasoningOption, type ModelRegistry } from "./models.ts";
 import { inBackground } from "./concurrency-gate.ts";
-import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
+import { ModelChoice, selectableModel, type ModelChoiceValue } from "./model-choice.ts";
 import { COMPLETION_RETRY, completeWithUpstreamRetry } from "./upstream-retry.ts";
 
 /**

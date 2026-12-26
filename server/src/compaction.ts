@@ -5,8 +5,8 @@ import { isContextOverflow, type AssistantMessage, type Context } from "@earendi
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
-import { selectableModel, type ModelRegistry } from "./models.ts";
-import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
+import type { ModelRegistry } from "./models.ts";
+import { ModelChoice, selectableModel, type ModelChoiceValue } from "./model-choice.ts";
 
 /** Recent history kept verbatim by a compaction. */
 export const KEEP_RECENT_TOKENS = 20_000;
