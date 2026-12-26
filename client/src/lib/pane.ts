@@ -15,6 +15,11 @@ export interface PaneCtx {
 	readonly chat?: ChatState | null;
 }
 
+/** A remote preview must not resolve model names against the open server's catalog. */
+export function paneModels(pane: PaneCtx) {
+	return pane.server && pane.server !== app.serverId ? app.links[pane.server]?.models ?? [] : app.models;
+}
+
 const KEY = Symbol("pane");
 
 export function setPane(get: () => PaneCtx): void {

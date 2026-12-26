@@ -91,6 +91,18 @@ describe("subagent editing", () => {
 		} finally { rmSync(root, { recursive: true, force: true }); }
 	});
 
+	test("editing a hand-written bare id preserves its parent-relative setting, but new selections must be qualified", () => {
+		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
+		try {
+			const cwd = join(root, "project");
+			def(join(root, ".agents", "subagents"), "test", "model: flash");
+			const save = (model: string) => saveSubagent("global", cwd, root, "test", { ...input, model }, false);
+			expect(save("flash").model).toBe("flash");
+			expect(() => save("other")).toThrow(/provider\/model/);
+			expect(save("router/vendor/flash").model).toBe("router/vendor/flash");
+		} finally { rmSync(root, { recursive: true, force: true }); }
+	});
+
 	test("create, update (unknown keys kept), list both scopes and remove", () => {
 		const root = mkdtempSync(join(tmpdir(), "pipaya-sub-"));
 		try {
@@ -360,6 +372,12 @@ describe("delegate tool", () => {
 		} finally { off(); }
 	});
 
+	test("show('subagents') gives each global role's own model instead of leaving it to guesswork", async () => {
+		const settings = await app.sessions.serverSettings!("subagents") as { roles: { name: string; enabled: boolean; model: string | null }[] };
+		expect(settings.roles.find(r => r.name === "explore")).toEqual({ name: "explore", enabled: true, model: `echo/${ECHO_MODEL.id}` });
+		expect(settings.roles.find(r => r.name === "two")).toEqual({ name: "two", enabled: true, model: null });
+	});
+
 	test("`more` runs several subagents from one call at the same time; one failure does not sink the others", async () => {
 		await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 2, maxCalls: 12, maxTurns: 30 });
 		const id = (await api("POST", "/sessions", {})).json.id as string;
@@ -423,6 +441,92 @@ describe("delegate tool", () => {
 		const id = (await api("POST", "/sessions", {})).json.id as string;
 		expect(await call(id, { role: "explore", task: "hi", model: `echo/${ECHO_MODEL.id}` })).toContain("Echo: hi");
 		expect(await call(id, { role: "explore", task: "hi", model: "echo/nope" })).toContain("echo/nope is not available");
+		const wrong = await call(id, { role: "explore", task: "wrong provider", model: `wrong/${ECHO_MODEL.id}` });
+		expect(wrong).toContain(`wrong/${ECHO_MODEL.id} is not available for subagents; same model id: echo/${ECHO_MODEL.id}`);
+		expect(wrong).toContain("omit `model` to use explore's own model");
+		expect(wrong).not.toContain("Echo: wrong provider");
+		expect(await call(id, { role: "explore", task: "retry" })).toContain("Echo: retry");
+	});
+
+	test("a missing role model is not suggested as a way to recover from an invalid override", async () => {
+		const cwd = join(dir, "ws", "stale");
+		def(join(cwd, ".agents", "subagents"), "explore", "model: stale/flash");
+		const id = (await api("POST", "/sessions", { cwd })).json.id as string;
+		await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		const out = await call(id, { role: "explore", task: "bad override", model: "wrong/flash" });
+		expect(out).toContain("wrong/flash is not available");
+		expect(out).not.toContain("omit `model`");
+		expect(out).not.toContain("stale/flash");
+	});
+
+	test("role errors only suggest allowed overrides and never suggest an override in defined mode", async () => {
+		const cwd = join(dir, "ws", "bad-role");
+		def(join(cwd, ".agents", "subagents"), "stale", `model: missing/${ECHO_MODEL.id}`);
+		const id = (await api("POST", "/sessions", { cwd })).json.id as string;
+		const policy = (mode: string, models: string[] = []) => api("PUT", "/configuration/delegate", { policy: mode, models, maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		const path = "/configuration/providers/not-allowed";
+		expect((await api("PUT", path, echoProviderBody(upstream.baseUrl))).status).toBe(200);
+		try {
+			expect((await policy("allowlist", [`echo/${ECHO_MODEL.id}`])).status).toBe(200);
+			const allowed = await call(id, { role: "stale", task: "choose" });
+			expect(allowed).toContain(`same model id: echo/${ECHO_MODEL.id}`);
+			expect(allowed).not.toContain(`not-allowed/${ECHO_MODEL.id}`);
+			expect((await policy("defined")).status).toBe(200);
+			const result = await delegateResult("stale", "defined", id);
+			expect(textOf(result.content)).toContain("check the role's model setting");
+			expect(textOf(result.content)).not.toContain("same model id");
+		} finally {
+			await policy("any");
+			await api("DELETE", path);
+		}
+	});
+
+	test("a registered but unconfigured connection cannot capture the current router id", async () => {
+		const ref = `offline/${ECHO_MODEL.id}`;
+		const upstreamBody = echoProviderBody(upstream.baseUrl);
+		const cfg = "/configuration/providers/";
+		expect((await api("PUT", cfg + "offline", { ...upstreamBody, authRequired: true })).status).toBe(200);
+		try {
+			expect((await api("PUT", cfg + "router", { ...upstreamBody, models: [{ ...ECHO_MODEL, id: ref }] })).status).toBe(200);
+			await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+			const id = (await api("POST", "/sessions", { provider: "router", model: ref })).json.id as string;
+			const result = await call(id, { role: "two", task: "same id", model: ref });
+			expect(result).toContain("Echo: same id");
+			const runs = (await api("GET", "/delegates")).json.runs as { sessionId: string; model: string; error: boolean }[];
+			expect(runs.find(r => r.sessionId === id)).toMatchObject({ model: `router/${ref}`, error: false });
+		} finally {
+			await api("DELETE", cfg + "router");
+			await api("DELETE", cfg + "offline");
+		}
+	});
+
+	test("a parent catalog cannot capture a qualified role or override as its own slash-containing id", async () => {
+		const ref = `echo/${ECHO_MODEL.id}`;
+		const path = "/configuration/providers/parent";
+		const models = ["chat", ref, "gone/vendor/flash"].map(id => ({ ...ECHO_MODEL, id }));
+		expect((await api("PUT", path, { ...echoProviderBody(upstream.baseUrl), models })).status).toBe(200);
+		const policy = (allowed: string[]) => api("PUT", "/configuration/delegate", { policy: allowed.length ? "allowlist" : "any", models: allowed, maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+		try {
+			const id = (await api("POST", "/sessions", { provider: "parent", model: "chat" })).json.id as string;
+			expect((await policy([ref])).status).toBe(200);
+			await call(id, { role: "explore", task: "role" });
+			await call(id, { role: "two", task: "override", model: ref });
+			const runs = (await api("GET", "/delegates")).json.runs as { sessionId: string; model: string; error: boolean }[];
+			expect(runs.filter(r => r.sessionId === id).map(r => [r.model, r.error])).toEqual([[ref, false], [ref, false]]);
+			await policy([]);
+			// Even when the parent's *current* id collides, the real qualified pair wins.
+			const same = (await api("POST", "/sessions", { provider: "parent", model: ref })).json.id as string;
+			await call(same, { role: "two", task: "collision", model: ref });
+			const history = (await api("GET", "/delegates")).json.runs as typeof runs;
+			expect(history.find(r => r.sessionId === same)).toMatchObject({ model: ref, error: false });
+			const missing = await call(id, { role: "two", task: "no guessing", model: "gone/vendor/flash" });
+			expect(missing).toContain("gone/vendor/flash is not available");
+			expect(missing).not.toContain("Echo: no guessing");
+			expect(await call(id, { role: "two", task: "fully qualified", model: "parent/gone/vendor/flash" })).toContain("Echo: fully qualified");
+		} finally {
+			await policy([]);
+			await api("DELETE", path);
+		}
 	});
 
 	test("a subagent thinks at its role's level, else the session's on the same model, else the chosen model's default", async () => {
@@ -622,6 +726,14 @@ describe("delegate tool", () => {
 		for (let i = 0; i < 60 && alive(); i++) await Bun.sleep(100);
 		expect(alive()).toBe(false);
 	}, 30_000);
+
+	test("the editor can preserve a two-letter hand-written model but cannot replace it with a bare id", async () => {
+		const cwd = join(dir, "ws", "bare-id");
+		def(join(cwd, ".agents", "subagents"), "legacy", "model: o3");
+		const edit = (model: string) => api("PUT", `/configuration/subagents/legacy?cwd=${encodeURIComponent(cwd)}`, { scope: "project", description: "changed", tools: ["read"], model, maxTurns: 3, prompt: "p" });
+		expect((await edit("o3")).status).toBe(200);
+		expect((await edit("o4")).status).toBe(400);
+	});
 
 	test("roles are listed, created, edited and removed over the API, and a new one is used at once", async () => {
 		expect((await fetch(`${base}/configuration/subagents`)).status).toBe(401);

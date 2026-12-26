@@ -116,9 +116,19 @@
 	let lastTick = app.configTick;
 	$effect(() => {
 		const tick = app.configTick;
-		if (tick !== lastTick && !busy && !form && serverId === app.serverId) void load(serverId, true);
+		if (tick === lastTick || busy || form) return; // consume deferred updates only after the draft is closed
+		if (serverId === app.serverId) void load(serverId, true);
 		lastTick = tick;
 	});
+
+	function closeEditor(stale: boolean) {
+		form = null;
+		if (!stale) return;
+		// Also applies to a non-active server without a config tick. A full load clears stale
+		// cards synchronously so a quick second click cannot reopen the rejected revision.
+		lastTick = app.configTick;
+		void load(serverId);
+	}
 
 	const api = () => (server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
@@ -217,7 +227,7 @@
 		}
 	}
 
-	/** Every connection with a key, one after another; one toast sums them up (each also refreshes on its own every 30 min). */
+	/** Every connection with a key, one after another; one toast sums them up. */
 	const ALL = "\0all";
 	async function refreshAll() {
 		const a = api();
@@ -300,7 +310,7 @@
 		<section class="set-group" data-focus="connections">
 			<div class="head">
 				<span class="section-label">{t("연결")}</span>
-				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("연결의 모델 목록은 서버가 30분마다 저절로 갱신합니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
+				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("업스트림에서 다시 불러오면 삭제한 모델도 다시 추가됩니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
 			</div>
 			<ProviderAccounts {serverId} refresh={accountsTick} onchange={() => void load(serverId)} />
 			{#if cfg.providers.length}
@@ -402,7 +412,7 @@
 
 		{#if form}
 			<!-- nested inside another (transformed) modal, so it lifts itself to <body> -->
-			<ConnectionForm {api} start={form} onclose={() => (form = null)} onsaved={() => { form = null; void reload(); }} />
+			<ConnectionForm {api} start={form} onclose={closeEditor} onsaved={() => { form = null; void reload(); }} />
 		{/if}
 	{/if}
 </div>

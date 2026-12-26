@@ -2,7 +2,7 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { badRequest, conflict } from "./errors.ts";
 import type { SessionRecord } from "./store.ts";
-import { workDirOf } from "./work-tree.ts";
+import { absolute, workDirOf } from "./work-tree.ts";
 
 export interface SessionEdit { title?: string; cwd?: string }
 
@@ -11,11 +11,12 @@ const invisible = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
 export const quoted = (value: string) => JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}]/gu, c => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
 /** Unlike creation, a permanent move never creates folders. Bind consent to an existing real directory. */
-export function homeTarget(input: string, allowed: (path: string) => boolean) {
-	if (!isAbsolute(input) || input !== input.trim() || invisible.test(input) || input.length > 4096 || input.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) {
+export function homeTarget(input: string, allowed: (path: string) => boolean, remote?: { base: string; home: string }) {
+	// Check the raw path before resolution can erase a traversal. Only remote creation accepts relative paths.
+	if (!input || (!remote && !isAbsolute(input)) || input !== input.trim() || invisible.test(input) || input.length > 4096 || input.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) {
 		throw badRequest("use an absolute cwd without .. or control characters");
 	}
-	const dir = resolve(input);
+	const dir = remote ? absolute(input, remote.base, remote.home) : resolve(input);
 	if (!allowed(dir)) throw badRequest("cwd is outside the allowed workspace");
 	try {
 		const cwd = realpathSync(dir);

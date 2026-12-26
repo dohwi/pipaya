@@ -32,7 +32,8 @@
 	import { initialListScope, sortActiveFirst } from "../../lib/list-order";
 	import { reflow, rowIn, rowOut } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
-	import { modelRefHintOf, modelRefName, splitModelRef } from "../../lib/model-name";
+	import { splitModelRef } from "../../lib/model-name";
+	import { roleModelPreview } from "../../lib/tool-settings";
 	import type { ModelInfo, ProviderInfo, SubagentInfo, SubagentList, ThinkingLevel } from "../../lib/types";
 
 	/**
@@ -41,14 +42,10 @@
 	 * by hand on disk shows up here by itself. Shown in the settings (project scope = the default working folder) and in the
 	 * footer's dialog (`cwd` = that conversation's folder). `bare` drops the settings-card chrome for use inside a dialog. `globalOnly` (the settings) shows and saves only global roles.
 	 */
-	let { serverId, models, providers = [], cwd, bare = false, globalOnly = false, refresh = 0, count = $bindable(null) }: { serverId: string; models: ModelInfo[]; providers?: ProviderInfo[]; cwd?: string; bare?: boolean; globalOnly?: boolean; refresh?: number; count?: { on: number; total: number } | null } = $props();
+	let { serverId, models, modelsReady, modelsStale, providers = [], cwd, bare = false, globalOnly = false, refresh = 0, count = $bindable(null) }: { serverId: string; models: ModelInfo[]; modelsReady: boolean; modelsStale: boolean; providers?: ProviderInfo[]; cwd?: string; bare?: boolean; globalOnly?: boolean; refresh?: number; count?: { on: number; total: number } | null } = $props();
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
-	/** The account an agent CLI model runs on ("<CLI> - me@x.com"): its ref holds the internal profile id, never shown. */
-	const accountOf = (ref: string) => {
-		const { provider, id } = splitModelRef(ref);
-		return models.find((m) => m.provider === provider && m.id === id)?.account;
-	};
+	const preview = (ref?: string) => roleModelPreview(ref, models, providers, modelsReady && !modelsStale);
 	const api = $derived(server ? new Api({ baseUrl: server.baseUrl, token: server.token }) : null);
 
 	let data = $state<{ id: string; list: SubagentList } | null>(null);
@@ -56,8 +53,9 @@
 	let error = $state("");
 	let busy = $state(false);
 	const list = $derived(data && data.id === serverId ? data.list : null);
+	const listedRoles = $derived(list?.subagents.filter(r => !globalOnly || r.scope === "global") ?? []);
 	// the dialog's header says how many are on
-	$effect(() => { count = list ? { on: list.subagents.filter((r) => r.enabled).length, total: list.subagents.length } : null; });
+	$effect(() => { count = list ? { on: listedRoles.filter(r => r.enabled).length, total: listedRoles.length } : null; });
 
 	// Re-read when the server changes, and when role files change on disk (the same `skills_updated` event the file watcher sends).
 	$effect(() => {
@@ -91,6 +89,7 @@
 		prompt: string;
 	};
 	let form = $state<Form | null>(null);
+	const formModel = $derived(preview(form?.model));
 	// A restored draft picks its own tab; otherwise wait for the first successful load.
 	const draftKey = () => `subagent:${JSON.stringify([serverId, cwd, globalOnly])}`;
 	keepDraft(draftKey, () => form, (f) => (form = f));
@@ -165,7 +164,7 @@
 			.map((scope) => ({
 				scope,
 				items: sortActiveFirst(
-					(list?.subagents ?? []).filter((r) => r.scope === scope),
+					listedRoles.filter((r) => r.scope === scope),
 					(r) => (!r.enabled ? 2 : r.overridden ? 1 : 0),
 				),
 				path: scope === "project" ? tilde(list?.projectDir ?? "") : "~/.agents/subagents",
@@ -188,6 +187,7 @@
 			how={t("역할마다 폴더를 만들고 SUBAGENT.md에 지침을 적습니다. 같은 폴더에 icon.png를 넣으면 아이콘이 표시됩니다.")}
 		/>
 	{/if}
+	{#if modelsStale}<Notice tone="warn">{t("모델 목록을 확인하지 못했습니다. 새로고침해 주세요.")}</Notice>{/if}
 	{#if loadError}<Notice tone="warn">{loadError}</Notice>{/if}
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
 
@@ -231,17 +231,19 @@
 				<!-- Chromium reveals the caret, not the whole eight-line field, on Tab. Keep its lower edge and halo in view. -->
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.prompt} rows="8" placeholder={t("이 서브에이전트가 할 일, 지킬 규칙, 답하는 형식")} spellcheck="false"></textarea>
 			</FormField>
-			<FormField label={t("모델")} group hint={t("비워 두면 호출한 대화의 모델로 실행합니다")}>
+			<FormField label={t("모델")} group hint={formModel.invalid ? t("사용할 수 없는 모델입니다: {model}", { model: formModel.hint }) : form.model && !form.model.includes("/") ? formModel.hint : t("비워 두면 호출한 대화의 모델로 실행합니다")}>
 				<ServerModelField
 					{serverId}
 					{models}
 					{providers}
 					value={splitModel(form.model)}
+					invalid={formModel.invalid}
+					shownName={form.model ? formModel.name : undefined}
 					level={form.thinking}
 					allowUnset
 					unsetLabel={t("호출한 대화의 모델")}
 					placeholder={t("호출한 대화의 모델")}
-					disabled={busy}
+					disabled={busy || !modelsReady || modelsStale}
 					label={t("서브에이전트 모델")}
 					onpick={(c) => { if (form) { form.model = c ? `${c.provider}/${c.model}` : ""; form.thinking = c?.thinkingLevel ?? null; } }}
 				/>
@@ -281,8 +283,7 @@
 			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}
-						{@const model = r.model ? modelRefName(models, r.model) : t("대화 모델")}
-						{@const modelHint = r.model ? accountOf(r.model) ?? (modelRefHintOf(r.model) || model) : t("호출한 대화의 모델")}
+						{@const model = preview(r.model)}
 						{@const ref = splitModelRef(r.model ?? "")}
 						<li animate:reflow in:rowIn out:rowOut data-role={r.name}>
 							{#snippet placeholder()}<RoleModelLogo model={r.model ?? ""} size={28} />{/snippet}
@@ -293,8 +294,9 @@
 								{#snippet title()}
 									<span class="role-heading">
 										<span class="name mono">{r.name}</span>
+										{#if model.invalid}<Badge size="sm" tone="warn" title={model.hint}>{t("모델 사용 불가")}</Badge>{/if}
 										<span class="role-meta">
-											<span class="role-model" title={modelHint}>{model}</span>
+											<span class="role-model" class:invalid={model.invalid} title={model.hint}>{model.name}</span>
 											<span aria-hidden="true">·</span>
 											<span>{t("도구 {n}개", { n: r.tools.length })}</span>
 										</span>
@@ -341,6 +343,7 @@
 		white-space: nowrap;
 	}
 	.role-model { overflow: hidden; text-overflow: ellipsis; }
+	.role-model.invalid { white-space: normal; overflow-wrap: anywhere; }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.ftitle { display: flex; align-items: center; gap: 12px; min-height: 40px; }
 	.identity { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }

@@ -10,18 +10,30 @@ export interface Point {
 	y: number;
 	/** Opened from the keyboard (menu key / Shift+F10): focus goes into the menu */
 	key?: boolean;
+	/** A hold uses the same larger targets as tapping a menu button. */
+	touch?: boolean;
 }
 /** Opens a menu at `pt`; may return how to close it again. */
 export type MenuOpener = (pt: Point) => (() => void) | void;
 
 export const HOLD_MS = 380;
-const SLOP = 10;
+export const HOLD_SLOP = 10;
 
 let touchedAt = 0;
 if (typeof window !== "undefined")
-	window.addEventListener("pointerdown", (e) => e.pointerType === "touch" && (touchedAt = Date.now()), { capture: true, passive: true });
+	window.addEventListener("pointerdown", (e) => { touchedAt = e.pointerType === "touch" ? Date.now() : 0; }, { capture: true, passive: true });
 /** A finger was down a moment ago: the `contextmenu` that follows is the long press, which the hold already handled. */
 export const recentTouch = () => Date.now() - touchedAt < 1200;
+
+/** Chromium supplies coordinates and button -1 for Shift+F10. Other engines can send (0,0). */
+export function contextPoint(e: MouseEvent, node: Element): Point {
+	const touch = (e as PointerEvent).pointerType === "touch";
+	if (!touch && (e.button === -1 || (e.clientX === 0 && e.clientY === 0))) {
+		const r = node.getBoundingClientRect();
+		return { x: r.left + 12, y: r.bottom, key: true };
+	}
+	return { x: e.clientX, y: e.clientY, touch };
+}
 
 /**
  * A `contextmenu` event on `node`: open the menu where the pointer is (below the element for the keyboard's menu key).
@@ -30,13 +42,9 @@ export const recentTouch = () => Date.now() - touchedAt < 1200;
 export function contextAt(e: MouseEvent, node: Element, open: MenuOpener | undefined): void {
 	if (!open || isEditable(e.target)) return;
 	e.preventDefault();
-	if (recentTouch()) return;
-	if (e.clientX === 0 && e.clientY === 0) {
-		const r = node.getBoundingClientRect();
-		open({ x: r.left + 12, y: r.bottom, key: true });
-		return;
-	}
-	open({ x: e.clientX, y: e.clientY });
+	const point = contextPoint(e, node);
+	if (point.touch || (!point.key && recentTouch())) return;
+	open(point);
 }
 
 /** A short buzz, as the system does when a long press takes. */
@@ -67,11 +75,11 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 		window.addEventListener("pointercancel", end);
 	};
 	const move = (e: PointerEvent) => {
-		if (st && e.pointerId === st.pid && !st.held && Math.hypot(e.clientX - st.x, e.clientY - st.y) > SLOP) end();
+		if (st && e.pointerId === st.pid && !st.held && Math.hypot(e.clientX - st.x, e.clientY - st.y) > HOLD_SLOP) end();
 	};
 	const up = (e: PointerEvent) => {
 		if (!st || e.pointerId !== st.pid) return;
-		const at = st.held ? { x: st.x, y: st.y } : null;
+		const at = st.held ? { x: st.x, y: st.y, touch: true } : null;
 		if (at) swallowClick();
 		end();
 		// a hold opens its menu once the finger lifts, so it is not under it

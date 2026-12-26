@@ -90,7 +90,7 @@
 			spellcheck="false"
 		/>
 	</FormField>
-	{#if form.isNew}<p class="hint note">{t("모델이 없어도 저장할 수 있습니다. 비워 두면 저장할 때 이 주소에서 모델 목록을 불러오고, 불러오지 못해도 연결은 저장됩니다.")}</p>{/if}
+	{#if form.isNew}<p class="hint note">{t("모델 없이 저장할 수 있습니다. 직접 추가하거나 업스트림에서 불러오세요.")}</p>{/if}
 </section>
 
 <style>

@@ -1,6 +1,7 @@
 import { DelegateLimits } from "../src/subagents.ts";
 import { expect, test } from "bun:test";
-import { delegateBatch } from "../src/tools.ts";
+import { tmpdir } from "node:os";
+import { buildTools, delegateBatch } from "../src/tools.ts";
 
 const ok = (t: string) => ({ content: [{ type: "text", text: t }] });
 
@@ -41,6 +42,41 @@ test("a batch card reports the summed usage and turns, like one subagent, for th
 	});
 	expect(out.details).toMatchObject({ role: "a", model: "p/a", turns: 4, usage: { input: 30, output: 2, totalTokens: 32, cost: 1 } });
 	expect((out.details as { batch: unknown[] }).batch).toHaveLength(3);
+});
+
+test("a failed first task keeps the other task's usage but never takes its role or model", async () => {
+	const other = { role: "b", model: "p/b", turns: 2, usage: { totalTokens: 11 } };
+	const out = await delegateBatch([{ role: "a", task: "x" }, { role: "b", task: "y" }], async (input) => {
+		if (input.role === "a") throw new Error("boom");
+		return { ...ok("fine"), details: other };
+	});
+	expect(out.details).not.toHaveProperty("model");
+	expect(out.details).not.toHaveProperty("role");
+	expect(out.details).toMatchObject({ turns: 2, usage: { totalTokens: 11 }, batch: [{ error: true }, other] });
+});
+
+test("out-of-order batch progress only advertises the first task's model", async () => {
+	const updates: (string | undefined)[] = [];
+	const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+	const tool = buildTools(["delegate"], tmpdir(), [], {
+		delegateWidth: () => 2,
+		delegate: async (_id, { role }, _signal, progress) => {
+			if (role === "a") {
+				await second.promise;
+				progress("read", "p/a");
+				first.resolve();
+			} else {
+				progress("search", "p/b");
+				second.resolve();
+				await first.promise;
+				progress("check", "p/b");
+			}
+			return { content: [{ type: "text", text: "done" }], details: { role, model: `p/${role}` } };
+		},
+	})[0]!;
+	const out = await tool.execute("c", { role: "a", task: "one", more: [{ role: "b", task: "two" }] }, undefined, r => { updates.push(r.details?.model); });
+	expect(updates).toEqual([undefined, "p/a", "p/a"]);
+	expect(out.details).toMatchObject({ role: "a", model: "p/a" });
 });
 
 test("a full session makes a batch entry wait for a slot and take it; two waiters never share one slot", async () => {

@@ -445,7 +445,7 @@ export type PeerNetworkRequest = {
 	| { action: "manage"; op: PeerOperation; senderId: string; hops: number; options?: PeerOptions }
 );
 /** Only explicit pre-delivery rejections carry this code. All other failures have unknown delivery status. */
-export type PeerRejection = "invalid" | "missing" | "limited" | "busy" | "conflict" | "forbidden" | "unsupported";
+export type PeerRejection = "invalid" | "workdir" | "missing" | "limited" | "busy" | "conflict" | "forbidden" | "unsupported";
 /** Source is derived from authentication by the bridge, never supplied by the remote agent. */
 export type PeerSource = { id: string };
 export type LocalPeer = (request: PeerNetworkRequest, source?: PeerSource) => Promise<string>;

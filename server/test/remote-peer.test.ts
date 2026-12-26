@@ -120,11 +120,60 @@ test("remote management, model discovery and split groups use the destination's 
 	await run("set", "ReviewTarget", { purpose: "check", provider: "echo", model: ECHO_MODEL.id, thinkingLevel: "off" });
 	await run("close", "ReviewTarget");
 	const status = JSON.parse(await run("get", "ReviewTarget"));
-	expect(status).toEqual({ name: "ReviewTarget", purpose: "check", provider: "echo", model: ECHO_MODEL.id, thinkingLevel: "off", busy: false, closed: true, questions: [] });
+	// The get reply names the folder the session was made in, the worktree it works in now (null while none) and the
+	// folder its tools really start in; the title comes along even for a closed session.
+	expect(status).toEqual({
+		name: "ReviewTarget", title: expect.any(String), purpose: "check", provider: "echo", model: ECHO_MODEL.id, thinkingLevel: "off",
+		cwd: ws, activeDir: null, workDir: ws, busy: false, closed: true, questions: [],
+	});
+	expect(status.title).toBe(store().get(a.id)?.title);
 	await run("resume", "ReviewTarget");
 	expect(store().get(a.id)?.closed).toBe(false);
 	await reject(run("delete", "ReviewTarget"), "forbidden");
 	await reject(run("close", "NoSuchSession"), "missing");
+});
+
+test("remote create resolves a relative cwd against the destination's default workdir; get reports cwd, activeDir, workDir and the title even when closed", async () => {
+	const reply = await peers().localPeer(request("create", undefined, { cwd: "./project" }), source);
+	const row = await created(reply);
+	expect(row.cwd).toBe(cwd);
+	// The managed create reply names the folder the session works in; a plain create still exposes no path.
+	expect(reply).toContain(cwd);
+	const legacy = await peers().localPeer({ action: "create", server: "lab", sender: "Tester", message: "hello" }, source);
+	expect(legacy).not.toContain(ws);
+	expect((await created(legacy)).cwd).toBe(ws);
+	expect(JSON.parse(await run("get", row.name))).toMatchObject({ cwd, activeDir: null, workDir: cwd, closed: false, title: store().get(row.id)?.title });
+	app.sessions.moveWorkdir(row.id, ws, "user");
+	expect(JSON.parse(await run("get", row.name))).toMatchObject({ cwd, activeDir: ws, workDir: ws });
+	await run("close", row.name);
+	const closed = JSON.parse(await run("get", row.name));
+	expect(closed).toMatchObject({ closed: true, cwd, activeDir: ws, workDir: ws, title: store().get(row.id)?.title });
+	expect(closed.title).toEqual(expect.any(String));
+	const home = await created(await run("create", undefined, { cwd: "~/work/project" }, "home-relative"));
+	expect(home.cwd).toBe(cwd);
+	const setDefault = (path: string | null) => app.server.inject({ method: "PUT", url: "/configuration/workdir", headers: { authorization: "Bearer fixture" }, payload: { path } });
+	try {
+		expect((await setDefault(cwd)).statusCode).toBe(200);
+		const relative = await created(await run("create", undefined, { cwd: "." }, "relative"));
+		expect(relative.cwd).toBe(cwd);
+		expect(await peers().localPeer({ action: "list", server: "lab", sender: "Tester" }, source)).not.toContain(ws);
+	} finally { await setDefault(null); }
+});
+
+test("a remote create with no cwd gets a definite refusal for an unusable default folder", async () => {
+	const sessionManager = app.sessions as unknown as { defaultWorkdir: () => string };
+	const original = sessionManager.defaultWorkdir;
+	const count = store().activeCount();
+	const file = join(ws, "plain-file");
+	await Bun.write(file, "not a directory");
+	try {
+		for (const path of [file, join(file, "child")]) {
+			sessionManager.defaultWorkdir = () => path;
+			await reject(run("create", undefined, {}, "bad-default"));
+			await reject(peers().localPeer({ action: "create", server: "lab", sender: "Tester", message: "hello" }, { id: "bad-default" }));
+		}
+		expect(store().activeCount()).toBe(count);
+	} finally { sessionManager.defaultWorkdir = original; }
 });
 
 test("only the built-in ask_user is visible and answerable; busy close/delete refuse without changing anything", async () => {
@@ -260,8 +309,8 @@ test("bad model, provider or workspace never creates a directory or a session", 
 	const missing = join(ws, "missing"), link = join(ws, "escape");
 	symlinkSync(root, link, "junction");
 	const before = store().activeCount();
-	for (const options of [{ cwd: "project" }, { cwd: missing }, { cwd: root }, { cwd: link }, { model: "absent" }, { provider: "unknown" }]) {
-		await reject(run("create", undefined, options));
+	for (const options of [{ cwd: "./project/../project" }, { cwd: missing }, { cwd: root }, { cwd: link }, { cwd: "escape" }, { cwd: "project\n" }, { model: "absent" }, { provider: "unknown" }]) {
+		await reject(run("create", undefined, options), options.cwd ? "workdir" : "invalid");
 		expect(store().activeCount()).toBe(before);
 	}
 	expect(existsSync(missing)).toBe(false);
@@ -282,10 +331,17 @@ test("remote read count 1 skips tool-only rows, preserves long text, marks a cut
 	for (let seq = 3; seq < 203; seq++) store().appendMessage(id, seq, tools[(seq - 3) % 2]!.message);
 	expect(await read(1)).toBe(`user: ${body}`);
 	expect(await run("read", name, { count: 1, detail: true })).toBe(`user: ${body}`);
+	expect(await read(10)).toHaveLength(601);
+	expect(await read(2)).not.toContain("arg");
+	expect(await run("read", name, { count: 2, detail: true })).toContain("tool ERROR ls");
 	store().appendMessage(id, 203, { role: "assistant", content: [{ type: "text", text: body.repeat(2) }] } as any);
 	const clipped = await read(1);
 	expect(clipped.length).toBeLessThan(32000);
 	expect(clipped).toEndWith("[message truncated]");
+	expect((await read(2)).split("\n").map(line => line.slice(0, line.indexOf(":")))).toEqual(["user", `@${name}`]);
+	for (let seq = 204; seq < 480; seq++) store().appendMessage(id, seq, tools[0]!.message);
+	expect(await read(10)).toContain("History scan limited");
+	expect(await read(1)).toBe(clipped);
 	const { db } = store() as unknown as { db: ReturnType<typeof openDb> };
 	expect(maintainDb(db).walTruncated).toBe(true);
 });

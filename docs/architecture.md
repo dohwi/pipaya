@@ -62,6 +62,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Workspace tree and trash | `routes/workspace-viewer-routes.ts` pages directory listings for the tree and folder preview. `routes/workspace-entry.ts` stages bounded folder copies before publishing, refusing links and `.git` rather than skipping content. Trash requires confirmation of the contents and uses a single rename to preserve the whole tree for undo. Separate mounts (as in `compose.yaml`) prevent that move. |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
 | Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
@@ -75,7 +76,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
-| Custom model settings | `server-settings.ts` exposes only model metadata. `sessions.ts` requires a direct user turn and an owner-only question for edits and upstream refreshes. `configuration.ts` rechecks approval before applying changes without replacing credentials, then the provider event invalidates the chat model cache. Missing upstream IDs remain registered for existing sessions but are excluded from new choices. |
+| Custom model settings | API connections are curated lists. Reads, startup and CLI polling never import models. Explicit discovery previews changes in the form; saving commits availability and rows together. Forms echo a revision of the saved metadata, availability and key list (order, labels, caps, primary presence and masked proxy URLs; never secret material or cooldowns). Stale forms fail without overwriting another editor; revisioned saves and agent edits recheck references before removing IDs. Explicit refresh merges new IDs and marks missing upstream IDs unavailable without touching tuned fields. `server-settings.ts` exposes metadata only; `sessions.ts` requires a direct user turn and owner-only permission for each mutation, independent of `ask_user`. `configuration.ts` rechecks before commit, and a provider event invalidates model caches. |
 | Icons of MCP servers, skills and roles | `item-icons.ts` (the PNG files, for the app's `/tool-icons` and the agents' `server_settings` → `icons`), `icon-tile.ts` (draws a shape from `shared/icon-shapes.ts` as PNG) |
 | Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
@@ -83,6 +84,10 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 ### Remote peers
 
 `tools.ts` routes qualified handles to the registered network provider only. `peers.ts` stamps the real sender and hop depth. The provider authenticates the source, checks permissions at the destination and passes the source ID separately to `localPeer`. The destination revalidates options, limits writes by source and globally, and dispatches locally without forwarding. Only explicit pre-dispatch refusals are safe to report as undelivered. Never classify an error from a mutation as a failed preflight.
+
+Managed creation resolves the requested directory on the destination, relative to its default working directory or home (`~/`). Check raw path segments before normalization, then check the real, existing directory against workspace policy. Only management replies expose paths: `get` distinguishes the home from the current worktree and effective tool directory. Plain creation and list replies remain path-free.
+
+Remote messages give the receiving agent an explicit server and session for replies, even if a local group has the same name. Plain remote reads count visible dialogue, not tool-only rows. Multi-message scans stop with a notice after a bounded lookback; a single-message query can still reach the latest visible text. Multi-row detail reads still count tool calls and results.
 
 A remote session becomes visible before its first prompt is delivered. If delivery fails, remove it only while idle and empty, with no queued input or passive mail. A user may already have started work in it. The sender gets an uncertain result either way.
 

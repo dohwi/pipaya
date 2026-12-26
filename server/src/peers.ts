@@ -26,8 +26,8 @@ class PeerRefusal extends HttpError {
 function refuse(code: PeerRejection): never { throw new PeerRefusal(code); }
 
 /** Only for read-only checks before a remote operation, never wrap a mutation. */
-export function peerPreflight(error: unknown): never {
-	if (error instanceof HttpError && (error.status === 400 || error.status === 409)) refuse(error.code === "agent_locked" ? "conflict" : "invalid");
+export function peerPreflight(error: unknown, invalid: "invalid" | "workdir" = "invalid"): never {
+	if (error instanceof HttpError && (error.status === 400 || error.status === 409)) refuse(error.code === "agent_locked" ? "conflict" : invalid);
 	throw error;
 }
 
@@ -91,6 +91,7 @@ export type PeerSendOptions = { mode?: "steer" | "follow_up"; notify?: boolean; 
 const MESSAGE_CHARS = 600;
 const TOTAL_CHARS = 6000;
 const MAX_LISTED = 12;
+const MAX_DIALOGUE_SCAN = 256;
 const MAX_HINT_CHARS = 3000;
 const SNIPPET_CHARS = 100;
 export const READ_NOTE =
@@ -588,7 +589,9 @@ export class PeerService {
 		}
 		if (op === "send" || op === "create") {
 			const sender = `@${r.server}/${r.sender}`;
-			const body = `[from ${sender}, another session via peer network; answer with peer(action=send) to ${sender} only if a reply is needed]\n${r.message}`;
+			// An explicit destination also works when a local group has the same qualified handle.
+			const reply = `peer(action=send, server=${JSON.stringify(r.server)}, to=${JSON.stringify(r.sender)})`;
+			const body = `[from ${sender}, another session via peer network; reply only if needed using ${reply}. Files and working directories are local to each server.]\n${r.message}`;
 			if (op === "send") {
 				const target = this.find("", r.name!, true);
 				if (opts.wake === false) {
@@ -611,7 +614,7 @@ export class PeerService {
 				}
 				throw error;
 			}
-			return `Created @${created.name}.`;
+			return managed ? `Created @${created.name}. workDir: ${JSON.stringify(workDirOf(created))}` : `Created @${created.name}.`;
 		}
 		const peer = op === "resume" || op === "get" ? this.findAny("", r.name!, true) : this.find("", r.name!, true);
 		const busy = this.host.busy?.(peer.id) ?? this.host.isRunning(peer.id);
@@ -619,7 +622,8 @@ export class PeerService {
 			const { name, closed, purpose, provider, model, thinkingLevel } = peer;
 			const questions = this.host.questions(peer.id).filter(answerable).map(({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }) =>
 				({ toolCallId, question, options, descriptions, scale, recommended, multiple, allowFreeText, items }));
-			return JSON.stringify({ name, closed, busy, purpose, provider, model, thinkingLevel, questions });
+			return JSON.stringify({ name, title: peer.title, closed, busy, purpose, provider, model, thinkingLevel,
+				cwd: peer.cwd, activeDir: peer.activeDir ?? null, workDir: workDirOf(peer), questions });
 		}
 		if (op === "abort") return await this.host.abort(peer.id) ? `Stopped @${peer.name}.` : `@${peer.name} was not working.`;
 		if (op === "answer") {
@@ -879,14 +883,28 @@ export class PeerService {
 			if (!body.trim()) return "";
 			return `${m.role === "user" ? "user" : m.role === "assistant" ? `@${peer.name}` : m.role}: ${body}`;
 		};
-		if (single) {
+		// Plain remote reads count visible dialogue, not invisible tool activity. Detail reads
+		// of multiple rows keep their chronological window of tool calls and results.
+		if (remote && (single || !detail)) {
+			const newest: string[] = [];
+			const prefix = status ? `${status}\n` : "";
+			let scanned = 0;
 			for (const row of this.host.store.recentDialogue(peer.id)) {
+				// A tool-heavy session may have very few visible turns. Bound multi-read work
+				// while keeping the single-message lookup independent of tool history length.
+				if (!single && ++scanned > MAX_DIALOGUE_SCAN) {
+					return `${prefix}[History scan limited; use count:1 for the latest visible text.]\n${capLines(newest.reverse())}`.trimEnd();
+				}
 				const visible = line(row);
 				if (!visible) continue;
-				const result = status ? `${status}\n${visible}` : visible;
-				return result.length < 32_000 ? result : `${result.slice(0, 31_960)}\n[message truncated]`;
+				if (single) {
+					const result = prefix + visible;
+					return result.length < 32_000 ? result : `${result.slice(0, 31_960)}\n[message truncated]`;
+				}
+				newest.push(visible.slice(0, MESSAGE_CHARS + 1));
+				if (newest.length >= count) break;
 			}
-			return `${status ? `${status}\n` : ""}@${peer.name} has no visible messages.`;
+			return prefix + (capLines(newest.reverse()) || `@${peer.name} has no visible messages.`);
 		}
 		const rows = this.host.store.lastMessages(peer.id, Math.min(40, Math.max(1, count)));
 		if (!rows.length) return `${status ? `${status}\n` : ""}@${peer.name} has no messages yet.`;

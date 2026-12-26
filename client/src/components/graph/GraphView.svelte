@@ -27,6 +27,7 @@
 	import NavbarItems from "../extensions/NavbarItems.svelte";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import { released } from "../../lib/pointer";
+	import { buzz, contextAt, HOLD_MS, HOLD_SLOP, swallowClick, type Point } from "../../lib/press-menu";
 	import { isAcpProvider } from "../../lib/agent-family";
 	import { bareModelId, modelRefHint, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
 	import { panesOf } from "../../lib/layout";
@@ -750,6 +751,7 @@
 		});
 		return () => {
 			clearTimeout(wheelTimer);
+			clearTimeout(menuTimer);
 			cancelAnimationFrame(raf);
 			raf = 0;
 			stopFonts();
@@ -787,14 +789,19 @@
 	}
 	/** Open a session from the graph canvas or GraphDetail according to `prefs.graphClick` (inverted when `mod` is held). */
 	let windowMenu: ReturnType<typeof RowMenu> | undefined = $state();
+	let menuCard = $state<string | null>(null);
 	onMount(() => detached ? watchWindows() : undefined);
 	const popupError = () => app.toast(t("세션 창을 열 수 없습니다"), "error");
 	function separateCard(c: Card) {
 		if (c.session) void routeWindow("open", { server: c.server, session: c.session.id }).then(ok => { if (!ok) popupError(); });
 	}
 	function sessionMenu(e: MouseEvent) {
-		const card = graph.cards.get(cardAt(e.target) ?? "");
-		if (!card?.session) return;
+		const el = (e.target as Element).closest<HTMLElement>("[data-card]");
+		const card = graph.cards.get(el?.dataset.card ?? "");
+		if (el && card?.session) contextAt(e, el, (pt) => openCardMenu(card, pt));
+	}
+	function openCardMenu(card: Card, pt: Point) {
+		if (!card.session) return;
 		const { server, session } = card;
 		const items = sessionActions(server, session.id, popupError);
 		// The detached graph only observes lists. The main window owns dialogs and close safeguards.
@@ -804,11 +811,10 @@
 		}
 		items.push(
 			{ icon: "settings", label: t("세션 설정"), title: "", run: () => manage("settings") },
-			{ icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => manage("close") },
+			{ icon: "x", label: t("닫기"), footer: true, title: t("닫기 (/resume 으로 다시 열기)"), run: () => manage("close") },
 		);
-		e.preventDefault();
 		selected = card.id;
-		windowMenu?.openAt({ x: e.clientX, y: e.clientY }, card.id, items);
+		windowMenu?.openAt(pt, card.id, items);
 	}
 	function openSessionFromGraph(server: string, sessionId: string, mod: boolean) {
 		if (inWindow(server, sessionId)) {
@@ -835,7 +841,8 @@
 		else detail = c.id;
 	}
 	/** card: the one being moved (mouse or pen only); tapped: the one under the pointer, which a click selects */
-	let drag: { x: number; y: number; vx: number; vy: number; card: string | null; tapped: string | null; cx: number; cy: number; moved: boolean } | null = null;
+	let drag: { x: number; y: number; vx: number; vy: number; card: string | null; tapped: string | null; cx: number; cy: number; moved: boolean; held: boolean } | null = null;
+	let menuTimer: ReturnType<typeof setTimeout> | undefined;
 	let dragging = $state<string | null>(null);
 	let panning = $state(false);
 	/** Ctrl (⌘ on a Mac) held with the click: go to the chat instead of looking at it. */
@@ -873,6 +880,7 @@
 			syncViewMotion();
 		}
 		if (e.button !== 0 || (e.target as HTMLElement).closest(".panel, .empty")) return;
+		clearTimeout(menuTimer);
 		samples.length = 0;
 		if (settingsOpen) settingsOpen = false;
 		if (e.pointerType === "touch") {
@@ -893,7 +901,14 @@
 		const id = e.pointerType === "touch" ? null : cardAt(e.target);
 		const tapped = cardAt(e.target);
 		const c = id ? graph.cards.get(id) : undefined;
-		drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, card: id, tapped, cx: c?.x ?? 0, cy: c?.y ?? 0, moved: false };
+		drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, card: id, tapped, cx: c?.x ?? 0, cy: c?.y ?? 0, moved: false, held: false };
+		if (e.pointerType === "touch" && tapped && graph.cards.get(tapped)?.session) {
+			menuTimer = setTimeout(() => {
+				if (!drag || drag.moved || drag.tapped !== tapped) return;
+				drag.held = true;
+				buzz();
+			}, HOLD_MS);
+		}
 		if (!id) {
 			hold(); // a press on the background stops a glide where it is
 			syncViewMotion();
@@ -926,7 +941,9 @@
 			return;
 		}
 		if (!drag.card) samplePan(e);
-		if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 3) {
+		const slop = e.pointerType === "touch" ? HOLD_SLOP : 3;
+		if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > slop) {
+			clearTimeout(menuTimer);
 			drag.moved = true;
 			touched = true;
 			if (drag.card) dragging = drag.card;
@@ -945,6 +962,7 @@
 	let previousTap: string | null = null;
 	let doubleTarget: string | null = null;
 	function up(e: PointerEvent) {
+		clearTimeout(menuTimer);
 		const last = previousTap;
 		previousTap = doubleTarget = null;
 		fingers.delete(e.pointerId);
@@ -968,6 +986,13 @@
 		const c = d.tapped ? graph.cards.get(d.tapped) : undefined;
 		selected = c?.id ?? null;
 		if (!c) return;
+		// Pointer capture belongs to the canvas. Only a stationary hold opens a menu on release,
+		// never a pan, pinch, cancelled press, or the tap that opens the chat.
+		if (d.held && c.session) {
+			swallowClick();
+			openCardMenu(c, { x: d.x, y: d.y, touch: true });
+			return;
+		}
 		// Pointer capture sends native dblclick to .view, not the card. Require two taps on the same card.
 		if ((detached || e.shiftKey) && c.kind === "session") {
 			previousTap = c.id;
@@ -984,7 +1009,7 @@
 	}
 	function key(e: KeyboardEvent) {
 		if (e.ctrlKey || e.metaKey || e.altKey) return;
-		if (quick || detail) return; // the dialog has the keys
+		if (quick || detail || menuCard) return; // let the menu or dialog handle keys first
 		const target = e.target as HTMLElement | null;
 		// Close the settings panel on Escape even when focus sits on its button.
 		if (e.key === "Escape" && settingsOpen && !target?.closest("input, textarea")) {
@@ -996,7 +1021,13 @@
 		}
 		if (target?.closest("input, textarea, button")) return;
 		const c = selected ? graph.cards.get(selected) : undefined;
-		if (e.key === "Escape") {
+		if (c?.session && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+			const r = viewEl?.querySelector(".card.sel")?.getBoundingClientRect();
+			if (r) {
+				e.preventDefault();
+				openCardMenu(c, { x: r.left + 12, y: r.bottom, key: true });
+			}
+		} else if (e.key === "Escape") {
 			if (selected) {
 				e.preventDefault();
 				selected = null;
@@ -1468,7 +1499,7 @@
 		<span class="when"></span>
 	</div>
 </section>
-<RowMenu bind:this={windowMenu} />
+<RowMenu bind:this={windowMenu} bind:open={menuCard} />
 
 <!-- stays under a chat opened from it, so Back from the chat lands on it again -->
 {#if detail}

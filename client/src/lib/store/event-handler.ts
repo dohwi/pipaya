@@ -262,6 +262,7 @@ export function handleOpenServerEvent(ctx: OpenEventContext, e: PipayaEvent): vo
       }
       break;
     case "provider_updated":
+      ctx.bumpConfig();
       ctx.refreshProviders();
       break;
     case "skills_updated":

@@ -59,7 +59,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	});
 	app.get("/delegates", {
 		schema: { response: { 200: S.DelegateRuns, ...S.errors(401) } },
-		handler: async () => ({ runs: sessions.delegateRuns() }),
+		handler: async () => ({ runs: await sessions.delegateRuns() }),
 	});
 	app.post("/sessions/:id/read", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ ok: Type.Boolean() }), ...S.errors(401) } },

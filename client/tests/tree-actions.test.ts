@@ -14,6 +14,7 @@ test("duplicates preserve the final extension without turning dotfiles into exte
 	expect(duplicateName("dir/.profile")).toBe("dir/.profile (1)");
 	expect(duplicateName("dir/a.tar.gz", 2)).toBe("dir/a.tar (2).gz");
 	expect(duplicateName("README")).toBe("README (1)");
+	expect(duplicateName("src/docs.v2", 2, true)).toBe("src/docs.v2 (2)");
 });
 
 test("refuse an action if the selected entry changed type before confirmation", async () => {

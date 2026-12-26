@@ -1297,15 +1297,18 @@ export class Api {
 
 	/* ---------- workspace read-only file viewer ---------- */
 
-	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean } = {}, signal?: AbortSignal) {
+	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean; offset?: number } = {}, signal?: AbortSignal) {
 		const params = new URLSearchParams();
 		if (opts.includeChanges === false) params.set("includeChanges", "false");
+		if (opts.offset) params.set("offset", String(opts.offset));
 		if (opts.dir) params.set("dir", opts.dir);
 		if (opts.q) params.set("q", opts.q);
 		const qs = params.toString();
 		return this.req<{
 			workDir: string;
 			entryActions?: boolean;
+			folderCopy?: boolean;
+			nextOffset?: number;
 			dir: string;
 			dirExists?: boolean;
 			isRepo: boolean;
@@ -1336,7 +1339,7 @@ export class Api {
 		return this.req<{ entries: TrashEntry[] }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "trash", path: "" });
 	}
 
-	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string } = {}) {
+	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string; recursive?: boolean } = {}) {
 		return this.req<{ item?: TrashEntry }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action, path, ...opts });
 	}
 
@@ -1526,6 +1529,13 @@ const ROLE_LABELS: Record<string, string> = {
  */
 export function errorText(e: unknown, fallback?: string): string {
 	if (e instanceof ApiError) {
+		if (e.data?.reason === "model_in_use") {
+			const slot = String(e.data.slot);
+			const name = slot === "role" ? t("모델 역할 {role}", { role: String(e.data.role) })
+				: slot === "endpoint" ? t("이 연결의 기본 모델") : slot === "delegate" ? t("서브에이전트 허용 목록") : t(ROLE_LABELS[slot] ?? slot);
+			return t("{name}에서 사용 중인 모델입니다. 해당 설정을 먼저 변경하세요.", { name });
+		}
+		if (e.data?.reason === "models_changed") return t("다른 곳에서 모델 설정이 변경되어 저장하지 않았습니다. 연결을 다시 열어 확인하세요.");
 		if (e.data?.reason === "profiles_changed") return t("그사이 계정 목록이 바뀌어 저장하지 않았습니다. 목록을 확인하고 다시 시도하세요.");
 		if (e.data?.reason === "session_budget") return t("대화 토큰 예산에 도달했습니다. /budget으로 예산을 늘리거나 /budget off로 해제하세요.");
 		if (e.status === 0) return t("서버에 연결할 수 없습니다");

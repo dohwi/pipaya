@@ -95,6 +95,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			await expect(peers.localPeer({ ...request, message: request.message + "x" })).rejects.toMatchObject({ peerRejection: "invalid" });
 			await peers.localPeer(request);
 			expect(delivered[0]?.text.endsWith(request.message)).toBe(true);
+			expect(delivered[0]?.text).toContain('server="lab", to="R"');
 			for (let i = 0; i < 9; i++) {
 				await expect(peers.localPeer({ ...request, name: "missing" })).rejects.toMatchObject({ peerRejection: "missing", message: "missing" });
 			}
@@ -132,7 +133,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			store.appendMessage("b", 2, { role: "toolResult", toolName: "ls", toolCallId: "call", isError: false, content: [{ type: "text", text: "result-only" }], timestamp: 2 });
 			expect(await remote(3)).toBe("user: visible");
 			expect(await remote(1)).toBe("user: visible");
-			expect(await remote(2)).toContain("no visible messages");
+			expect(await remote(2)).toBe("user: visible");
 			expect(peers.read("a", "B1", 3, true)).toContain("result-only");
 			expect(JSON.stringify(store.lastMessages("b", 3))).toContain("client-only");
 			const inbox = new PeerInbox(db);
@@ -141,6 +142,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			inbox.attach("b", prompt);
 			store.appendMessage("b", 3, prompt);
 			expect(await remote(1)).toBe("user: next");
+			expect(await remote(2)).toBe("user: visible\nuser: next");
 			expect(JSON.stringify(store.lastMessages("b", 1))).toContain("private-mail");
 			store.appendMessage("b", 4, { role: "user", timestamp: 4, content: [
 				{ type: "text", text: "<pipaya-docs> example" },

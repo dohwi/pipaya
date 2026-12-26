@@ -257,7 +257,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			["image", imageModel.get().model],
 		] as const) if (m?.provider) used.push({ role, provider: m.provider, model: m.model });
 		return used;
-	});
+	}, () => modelRoles.list());
 	const extensionSettings = new ExtensionSettings(cfg.dataDir);
 	const extensions = new ExtensionHost({
 		db, bus, registry, dataDir: cfg.dataDir, settings: extensionSettings, policies: new ExtensionPolicies(db),
@@ -772,7 +772,6 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 		refreshModels: (id) => { acpProfiles.refreshModels(id); },
 		quotas: acpQuotas,
-		refreshConnections: () => { void configuration.refreshStale(); },
 		updateTools: () => { void acpProfiles.tools.updateAgy(); },
 	});
 	acpQuotas.listen((profileId) => {
@@ -933,11 +932,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// Finalize any runs left active by a previous crash / SIGKILL / sudden reboot before scheduled tasks or clients act on them.
 	sessions.recoverInterruptedRuns();
 	teardown.onClose(() => goals.stop());
-	// Read every connection's model list once at startup, in the background, so a fresh start already shows what the upstreams offer.
-	const configRefresh = configuration.refreshStale();
-	// Same for OpenRouter's own catalog: refreshed when it is stale, so the model picker opens on a current list.
+	// The shared catalog is independent of the user-curated API connection lists.
 	void configuration.refreshCatalog();
-	// Wait briefly (up to 5 s) for initial MCP connections and stale model catalogs before firing overdue scheduled tasks at boot.
+	// Wait briefly (up to 5 s) for initial MCP connections before firing overdue scheduled tasks at boot.
 	let warmupTimer: ReturnType<typeof setTimeout> | undefined;
 	const finishWarmup = () => {
 		if (bootWarmupDone) return;
@@ -948,7 +945,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	warmupTimer = setTimeout(finishWarmup, 5_000);
 	warmupTimer.unref?.();
 	teardown.onClose(() => { if (warmupTimer) { clearTimeout(warmupTimer); warmupTimer = undefined; } });
-	void Promise.allSettled([mcp.waitInitial(), configRefresh]).then(finishWarmup);
+	void mcp.waitInitial().then(finishWarmup, finishWarmup);
 	scheduler.start();
 	teardown.onClose(() => scheduler.stop());
 	retention.start();

@@ -14,6 +14,7 @@
 	import { type Api, ApiError, errorText } from "../../lib/api";
 	import { canInterceptCopyKey, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { topLayer } from "../../lib/dialog";
+	import { mergeEntries } from "../../lib/tree-actions";
 	import { backTrail } from "../../lib/back-steps.svelte";
 	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
 	import { isDesktopTauri } from "../../lib/tauri";
@@ -30,6 +31,20 @@
 	const close = () => (app.filePreview = null);
 	type Listing = Awaited<ReturnType<Api["workspaceTree"]>>;
 	let folder = $state.raw<Listing | null>(null);
+	let paging = $state.raw<AbortController | null>(null);
+	async function moreEntries() {
+		const api = app.api, current = open, listing = folder;
+		if (!current || !api || !listing?.nextOffset || paging) return;
+		const ctl = (paging = new AbortController());
+		try {
+			const next = await api.workspaceTree(current.sessionId, { dir: listing.dir, offset: listing.nextOffset, includeChanges: false }, ctl.signal);
+			if (ctl.signal.aborted || api !== app.api || current !== open || folder !== listing) return;
+			if (next.workDir !== listing.workDir || next.dir !== listing.dir) return;
+			folder = { ...next, entries: mergeEntries(listing.entries, next.entries) };
+		} catch (e) {
+			if (!ctl.signal.aborted) app.toast(errorText(e), "error");
+		} finally { if (paging === ctl) paging = null; }
+	}
 	/** Files and folders opened from inside the preview (a folder's entry, a link in a document). */
 	const trail = backTrail({
 		place: () => open,
@@ -280,7 +295,11 @@
 			.finally(() => {
 				if (!ctl.signal.aborted) loading = false;
 			});
-		return () => ctl.abort();
+		return () => {
+			ctl.abort();
+			paging?.abort();
+			paging = null;
+		};
 	});
 
 
@@ -460,7 +479,11 @@
 					{:else}
 						<EmptyState tone="plain">{t("빈 폴더입니다")}</EmptyState>
 					{/each}
-					{#if folder.truncated}<div class="note">{t("항목이 많아 일부만 표시합니다")}</div>{/if}
+					{#if folder.nextOffset}
+						<Button variant="ghost" size="sm" busy={!!paging} onclick={moreEntries}>{t("항목 더 보기")}</Button>
+					{:else if folder.truncated}
+						<div class="note">{t("항목이 많아 일부만 표시합니다")}</div>
+					{/if}
 				</div>
 			{:else if kind === "asset" && url}
 				{#key url}<AssetPreview url={url} name={open.file.name} />{/key}

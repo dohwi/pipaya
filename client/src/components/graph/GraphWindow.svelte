@@ -24,6 +24,7 @@
 					applyLiveEvent(link.data, event);
 					applyLinkEvent(link.data, event, () => void link.refreshActivity());
 					graphRuns.onEvent(link.id, event.type, event.data);
+					if (event.type === "skills_updated") app.skillsTick++;
 					if (event.type === "provider_updated" || event.type === "configuration_updated") void link.refreshCatalog();
 				},
 			}))]));

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ToolMark from "./ToolMark.svelte";
 	import ToolStack from "./ToolStack.svelte";
-	import { modelRefName } from "../../lib/model-name";
+	import { delegateModelName, delegateModelRef, modelRefName } from "../../lib/model-name";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut, easeEnter, easeExit, fadeIn, fadeOut, ms } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -9,7 +9,7 @@
 	import ToolCard from "./ToolCard.svelte";
 	import QuestionReply from "./QuestionReply.svelte";
 	import { app } from "../../lib/store.svelte";
-	import { getPane } from "../../lib/pane";
+	import { getPane, paneModels } from "../../lib/pane";
 	import { duration, fullTime } from "../../lib/format";
 	import { isImageTool, toolLabel, toolSummary } from "../../lib/tools";
 	import { workIcon, workSummary } from "../../lib/work-summary";
@@ -87,8 +87,10 @@
 	const icon = $derived(workIcon(steps));
 	/** A box of one call (and no thoughts) also names what it touched, the way its card would. */
 	const summaryOf = (step: Extract<Step, { kind: "tool" }>) => {
-		const model = step.name === "delegate" ? runOf(step.id).details?.model || step.args.model : undefined;
-		return toolSummary(step.name, step.args, typeof model === "string" ? modelRefName(app.models, model) : "");
+		if (step.name !== "delegate") return toolSummary(step.name, step.args);
+		const run = runOf(step.id);
+		const model = delegateModelRef(run.details, run.args?.model ?? step.args.model);
+		return toolSummary(step.name, step.args, delegateModelName(paneModels(pane), model, run.state === "error", run.details));
 	};
 	const single = $derived(tools.length === 1 && steps.length === 1 && !active ? summaryOf(tools[0]!) : "");
 
@@ -182,7 +184,7 @@
 			.flatMap((s, i) => (s.kind === "tool" && isImageTool(s.name) && runs[i]?.state === "done" ? [runs[i]!] : []))
 			.map((r) => (typeof r.details?.model === "string" ? (r.details.model as string) : ""))
 			.find(Boolean);
-		return ref ? modelRefName(app.models, ref) : null;
+		return ref ? modelRefName(paneModels(pane), ref) : null;
 	});
 	const awaitingCall = $derived(awaitingIdx >= 0 ? (steps[awaitingIdx] as Extract<Step, { kind: "tool" }>) : null);
 	/** The question the waiting call asks the user (ctx.ask); it is answered right here. */

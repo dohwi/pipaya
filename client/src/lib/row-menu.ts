@@ -40,6 +40,19 @@ export function hoverMenuZone(pt: Point2D, anchor: BoxRect | null, menu: BoxRect
 export const anchorShifted = (from: { top: number; left: number }, now: { top: number; left: number }, tol = 2): boolean =>
 	Math.abs(now.top - from.top) > tol || Math.abs(now.left - from.left) > tol;
 
+/** Convert client coordinates to layout pixels once. A context menu meets the pointer;
+ * a button menu leaves room to cross from its trigger. Both stay inside the viewport. */
+export function menuPosition(rect: Pick<BoxRect, "left" | "right" | "top">, viewport: { width: number; height: number }, zoom: number, height: number, context: boolean) {
+	const maxX = viewport.width / zoom - 8;
+	const maxY = viewport.height / zoom - 8;
+	const width = Math.max(0, Math.min(196, maxX - 8));
+	const gap = context ? 0 : 6;
+	const right = (rect.right + gap) / zoom;
+	const left = right + width <= maxX ? right : (rect.left - gap) / zoom - width;
+	const top = (rect.top - (context ? 0 : 4)) / zoom;
+	return { width, left: Math.max(8, Math.min(left, maxX - width)), top: Math.max(8, Math.min(top, maxY - height)) };
+}
+
 /** A menu with more entries than this folds its lesser-used ones behind "more". */
 export const MENU_FOLD_OVER = 6;
 

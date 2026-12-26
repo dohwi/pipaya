@@ -2065,8 +2065,8 @@ class AppStore {
     else if (e.type === "terminal_closed") this.cleanupClosedTerminal(link.id, (e.data as { id: string }).id, true);
     if (e.type === "provider_updated" || e.type === "configuration_updated") {
       void link.refreshCatalog();
+      this.configTick++;
       if (e.type === "configuration_updated") {
-        this.configTick++;
         const scope = (e.data as { scope?: string } | undefined)?.scope;
         if (scope === "voice") this.voiceTick++;
         void link.refreshWorkspace();

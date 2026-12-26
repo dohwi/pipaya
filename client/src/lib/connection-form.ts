@@ -18,8 +18,8 @@ export interface Row {
 	icon?: string;
 	/** Switched off by the owner (hidden from the pickers) */
 	disabled?: boolean;
-	/** Listed by the upstream itself: the id is fixed and cannot be edited */
-	fromUpstream?: boolean;
+	/** The last upstream ID. Editing the ID turns this into a manual model. */
+	upstreamId?: string;
 	/** Empty = automatic (looked up by name on the server) */
 	thinkingLevels: ThinkingLevel[];
 	/** OpenRouter model this upstream model is matched to. null = manual; undefined = not chosen yet (matched by name). */
@@ -76,6 +76,8 @@ export function proxyError(raw: string): string | null {
 }
 
 export interface Form {
+	modelRevision?: string;
+	initiallyMissing?: string[];
 	isNew: boolean;
 	id: string;
 	idTouched: boolean;
@@ -98,6 +100,8 @@ export interface Form {
 	/** An existing connection's keys in priority order (a new connection uses `apiKey`) */
 	keys: KeyRow[];
 	rows: Row[];
+	/** Endpoint of a successful explicit discovery while this draft was open. */
+	discoveredAt?: string;
 }
 
 /** Highest request limit the server accepts (MAX_CONCURRENT_LIMIT on the server). */
@@ -187,6 +191,8 @@ export function newForm(preset?: LocalPreset): Form {
 export function formFromProvider(p: CustomProvider): Form {
 	return {
 		isNew: false,
+		modelRevision: p.modelRevision,
+		initiallyMissing: p.models.filter(m => m.unavailable).map(m => m.id),
 		id: p.id,
 		idTouched: true,
 		name: p.name,
@@ -211,7 +217,7 @@ export function formFromProvider(p: CustomProvider): Form {
 			imageGeneration: m.imageGeneration === true,
 			imageApi: m.imageApi,
 			icon: m.icon,
-			fromUpstream: m.fromUpstream,
+			upstreamId: m.fromUpstream ? m.id : undefined,
 			disabled: m.disabled,
 			thinkingLevels: m.thinkingLevels ?? [],
 			catalogId: m.catalogId,
@@ -224,6 +230,33 @@ export function formFromProvider(p: CustomProvider): Form {
 			...(m.compaction ? { compaction: { ...m.compaction } } : {}),
 		})),
 	};
+}
+
+/** Retain the last observed availability if an owner edits the ID and then restores it. */
+export const isMissingRow = (r: Row) => !!r.unavailable && r.upstreamId === r.id.trim();
+export const listingKey = (f: Form) => JSON.stringify([f.api, f.baseUrl.trim()]);
+
+/** Merge into the draft without replacing tuned fields or deleting present-but-unlisted rows. */
+export function mergeDiscovered(f: Form, models: { id: string; name?: string }[], match: (id: string) => CatalogModel | undefined) {
+	const listed = new Map(models.map(m => [m.id, m]));
+	f.rows = f.rows.filter(r => r.id.trim() || r.name.trim());
+	for (const r of f.rows) {
+		const id = r.id.trim();
+		if (listed.has(id)) r.upstreamId = id;
+		r.unavailable = !!r.upstreamId && !listed.has(r.upstreamId);
+	}
+	for (const r of f.rows) listed.delete(r.id.trim());
+	let added = 0;
+	for (const m of listed.values()) {
+		if (f.rows.length >= 100) break;
+		const row = { ...newRow(), id: m.id, name: m.name ?? "", upstreamId: m.id };
+		const hit = match(m.id);
+		if (hit) applyMatch(row, hit);
+		f.rows.push(row);
+		added++;
+	}
+	f.discoveredAt = listingKey(f);
+	return { added, skipped: listed.size - added, gone: f.rows.filter(isMissingRow).length };
 }
 
 /** Choosing an OpenRouter match only fills limits and capabilities from it; the upstream model id is never touched. */
@@ -303,8 +336,15 @@ export function connectionPayload(f: Form, models: CustomModel[]): CustomProvide
 	const first = initialKey(f);
 	const keys = f.isNew ? (first ? [first] : undefined) : keysPayload(f);
 	const maxConcurrent = parseLimit(f.maxConcurrent);
+	const missing = f.rows.filter(isMissingRow).map(r => r.id.trim());
+	// Older servers reject new fields. Only require availability support for real missing
+	// rows or to clear a previous flag. A versioned edit always sends the full snapshot.
+	const clearsFlag = f.initiallyMissing?.some(id => f.rows.some(r => r.id.trim() === id));
+	const sendAvailability = f.discoveredAt === listingKey(f) &&
+		(!!missing.length || (!f.isNew && (!!f.modelRevision || clearsFlag)));
 	return {
-		...(f.isNew ? { createOnly: true } : {}),
+		...(f.isNew ? { createOnly: true } : f.modelRevision ? { modelRevision: f.modelRevision } : {}),
+		...(sendAvailability ? { missingModels: missing } : {}),
 		name: f.name.trim(), baseUrl: f.baseUrl.trim(), api: f.api, authRequired: f.authRequired,
 		...(f.icon ? { icon: f.icon } : {}),
 		...(maxConcurrent ? { maxConcurrent } : {}),
@@ -313,9 +353,9 @@ export function connectionPayload(f: Form, models: CustomModel[]): CustomProvide
 	};
 }
 
-// Older servers reject unknown fields. Never retry without the create guard or the requested key caps.
+// Older servers reject unknown fields. Never retry without the create guard, availability changes or key caps.
 export function unsupportedKeySettings(message: string): boolean {
-	return /body\/(?:createOnly|keyRoundRobin|keys\/\d+\/maxConcurrent) schema is false/.test(message);
+	return /body\/(?:createOnly|missingModels|modelRevision|keyRoundRobin|keys\/\d+\/maxConcurrent) schema is false/.test(message);
 }
 
 /** Move a key up (-1) or down (+1) in the priority order; out of range does nothing. */
@@ -366,9 +406,9 @@ export function collectModels(
 			: tiers?.length && (r.defaultServiceTier === "default" || (tiers as string[]).includes(r.defaultServiceTier)) ? r.defaultServiceTier : undefined;
 		out.push({
 			id: r.id.trim(),
-			...(r.fromUpstream && !r.unavailable ? { fromUpstream: true } : {}),
+			...(r.upstreamId === r.id.trim() ? { fromUpstream: true } : {}),
 			...(r.disabled ? { disabled: true } : {}),
-			...(hit ? { catalogId: hit } : catalogLoaded ? { catalogId: null } : {}),
+			...(r.catalogId !== undefined ? { catalogId: r.catalogId } : hit ? { catalogId: hit } : catalogLoaded ? { catalogId: null } : {}),
 			...(r.name.trim() ? { name: r.name.trim() } : {}),
 			contextWindow: ctx,
 			maxTokens: max,
@@ -397,4 +437,4 @@ export function ownCompaction(c: CustomModel["compaction"]): CustomModel["compac
 }
 
 /** Everything the user can change, as one string: the dialog is "dirty" when it differs from the one taken on open. */
-export const snapshot = (f: Form) => JSON.stringify([f.name, f.icon, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.primaryLimit, f.keyRoundRobin, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows]);
+export const snapshot = (f: Form) => JSON.stringify([f.name, f.icon, f.id, f.baseUrl, f.api, f.authRequired, f.apiKey, f.maxConcurrent, f.primaryLimit, f.keyRoundRobin, f.proxy, f.keys.map(({ uid: _uid, coolingUntil: _c, ...k }) => k), f.rows, f.discoveredAt]);

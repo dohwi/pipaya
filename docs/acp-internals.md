@@ -69,7 +69,7 @@ For automatic model choices, `distribute` independently enables capacity-aware s
 
 `AcpProfiles.addPending()` allocates an unused login folder or resumes a pending account. The client must not guess a free ID from the account list: a deleted account can still own that folder. Until `settle()` publishes the first sign-in and its name together, ignore identity hints, duplicate matches and cached models. A successful in-app login settles immediately. At expiry the sweep also checks for a terminal sign-in when no login is running.
 
-Automatic login checks skip disabled accounts. A targeted usage or refresh request checks only that account. Removing, disabling or rebinding a profile invalidates scheduled and in-flight background reads. A new login discards the old plan and catalog before probing again. Explicit sign-in remains available while disabled.
+The background refresher reads CLI catalogs only. API connection model lists are edited or explicitly refreshed separately. Automatic login checks skip disabled accounts. A targeted usage or refresh request checks only that account. Removing, disabling or rebinding a profile invalidates scheduled and in-flight background reads. A new login discards the old plan and catalog before probing again. Explicit sign-in remains available while disabled.
 
 ## Subagents on a CLI
 
