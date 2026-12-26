@@ -59,7 +59,7 @@ function setup() {
 	const draftLoads = new Map();
 	// Exercise the real send transaction, chat cache and snapshot/SSE reducer; no device storage or network.
 	const ctx = Object.create(Object.getPrototypeOf(app));
-	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
+	Object.defineProperties(ctx, Object.fromEntries(Object.entries({ conversation: null, restoreTarget: null, draftLoads, link, api, serverId: link.id, sessions: [], chats: {}, activeId: null,
 		launches: new Map(), ui: { chatPeek: null, prefill: null }, feedback: { pending: () => () => {} },
 		groups: [], terminals: [], closedSessions: [], serverPrefs: {}, draft: s, workdir: ".", sendingMap: {}, session: (id: string) => ctx.sessions.find((row: Session) => row.id === id),
 		scheduledUnsupported: {}, staleGroups: new Set(), nextConnection: () => null, saveLaunchPrefs: () => {}, launchPrefsOf: () => ({}), syncChatStatus: () => {},
@@ -721,6 +721,33 @@ test("new chat in the same folder coalesces the menu and shortcut even during pr
 	expect(opened).toEqual(["made"]);
 	await ctx.startChat();
 	expect(posts).toBe(2);
+});
+
+test("creating a chat or terminal during cold restore keeps focus and a failure releases the blank pane", async () => {
+	for (const kind of ["chat", "terminal", "failed"] as const) {
+		const { ctx, link, api, made, opened } = launching();
+		const state = ctx as any;
+		const reply = gate<Session>();
+		Object.assign(state, {
+			activeId: null, restoreTarget: "source", attachToken: 0, shows: () => true,
+			refreshServerExtensions: () => {}, syncLocales: () => {}, ensureDraftModel: () => {},
+			attachSettings: async () => { state.attachToken++; },
+		});
+		const create = async () => {
+			const row = await reply.promise;
+			if (kind === "failed") throw new Error("failed");
+			return row;
+		};
+		Object.assign(api, { createSession: create, createTerminal: create });
+		const creating = kind === "terminal" ? ctx.openTerminal() : ctx.newChatInPane();
+		await state.attach(link);
+		expect(opened).toEqual([]);
+		expect(ctx.restoringPane).toBe(true);
+		reply.resolve(made);
+		await creating;
+		expect(opened).toEqual(kind === "failed" ? [] : [made.id]);
+		expect(ctx.restoringPane).toBe(false);
+	}
 });
 
 test("rapid interactive pane and terminal launches issue one create and respect later navigation", async () => {

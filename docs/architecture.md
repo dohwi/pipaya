@@ -116,6 +116,8 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
 | Native desktop code | `src-tauri/src/` |
 
+On a cold server switch or reload, `openServer` captures the saved pane once. Until `attach` resolves it, `Pane` does not mount a session-less composer: a blank draft and its send lock belong to the folder, not the restored conversation. Explicit navigation supersedes the restore. With no saved pane a new chat remains usable during connection.
+
 Rules without UI state go in plain `.ts` files with their own tests. Folder roles: [client/README.md](../client/README.md#layout). Look and spacing: [design-system.md](design-system.md). Text: [i18n.md](i18n.md).
 
 ## Module boundaries

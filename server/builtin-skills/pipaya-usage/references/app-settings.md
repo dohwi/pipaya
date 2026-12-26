@@ -37,7 +37,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `tray` | boolean (tray / menu bar icon; Windows and macOS apps only) |
 | `limitStrip` · `limitAlert` | `"auto"` or `"off"` · `0`, `10`, `20`, `30` (remaining percent that shows a toast; 0 = never) |
 | `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
-| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Name only the fields to change. |
+| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Extra counts fold behind More only in chat panes up to 600 px wide, regardless of the window width. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
 ## `keybindings`
