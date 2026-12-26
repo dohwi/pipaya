@@ -69,6 +69,91 @@ async function reset() {
 const at = (server: string, id: string | null) => assert.deepEqual([app.serverId, app.activeId], [server, id]);
 
 const cases: Record<string, () => Promise<void>> = {
+	async coldRestore() {
+		const link = ctx.links.b;
+		link.loaded = false;
+		data.set("pipaya.active.b", JSON.stringify("b1"));
+		app.openServer("b");
+		at("b", null);
+		assert.equal(app.restoringPane, true);
+		assert.equal(await app.send("not a new chat"), false);
+		assert.equal(app.isSending(null), false);
+		link.loaded = true;
+		assert.equal(app.restoringPane, true, "the stream is not ready yet");
+		await ctx.attach({ id: link.id }); // stale connection for the same server
+		assert.equal(app.restoringPane, true);
+		await ctx.attach(link);
+		at("b", "b1");
+		assert.equal(app.restoringPane, false);
+	},
+	async missingRestoreSettlesOnce() {
+		const link = ctx.links.b;
+		data.set("pipaya.active.b", JSON.stringify("gone"));
+		app.openServer("b");
+		at("b", null);
+		assert.equal(app.restoringPane, false);
+		// A later sync must not replace this new draft with a stale target.
+		link.data.sessions.push(session("gone"));
+		await ctx.attach(link, true);
+		at("b", null);
+		await ctx.attach(link);
+		at("b", null);
+	},
+	async blankAndExplicitNavigation() {
+		const link = ctx.links.b;
+		link.loaded = false;
+		data.delete("pipaya.active.b");
+		app.openServer("b");
+		assert.equal(app.restoringPane, false);
+		data.set("pipaya.active.b", JSON.stringify("b1"));
+		app.openServer("b", true);
+		assert.equal(app.restoringPane, true);
+		link.net = "offline";
+		app.newChat();
+		assert.equal(app.restoringPane, false);
+		link.net = "online";
+		link.loaded = true;
+		await ctx.attach(link);
+		at("b", null);
+	},
+	async crossServerCopyFailsDuringRestore() {
+		const link = ctx.links.b;
+		link.loaded = false;
+		data.set("pipaya.active.b", JSON.stringify("b1"));
+		app.openServer("b");
+		let release!: () => void;
+		const wait = new Promise<void>(r => { release = r; });
+		ctx.links.a.api.copySettings = async () => { await wait; throw new Error("refused"); };
+		const copy = app.startWithSettings("a1", "a");
+		link.loaded = true;
+		await ctx.attach(link);
+		assert.equal(app.restoringPane, true);
+		release();
+		await copy;
+		assert.equal(app.restoringPane, false);
+		at("b", null);
+	},
+	async folderSupersedesCreationDuringRestore() {
+		const link = ctx.links.b;
+		link.loaded = false;
+		data.set("pipaya.active.b", JSON.stringify("b1"));
+		app.openServer("b");
+		let release!: () => void;
+		const wait = new Promise<void>(r => { release = r; });
+		link.api.copySettings = async () => { await wait; return session("made"); };
+		const copy = app.startWithSettings("b1");
+		link.loaded = true;
+		await ctx.attach(link);
+		assert.equal(app.restoringPane, true);
+		assert.equal(app.changeWorkdir("selected"), true);
+		assert.equal(app.restoringPane, false);
+		release();
+		await copy;
+		await ctx.attach(link, true);
+		at("b", null);
+		assert.equal(app.workdir, "selected");
+		assert.ok(link.sessionById.has("made"));
+	},
 	async listed() { ctx.openNoticeSession("b1", "b"); await tick(); at("b", "b1"); },
 	async unlisted() { remote.b!.old = session("old"); ctx.openNoticeSession("old", "b"); await tick(); at("b", "old"); assert.equal(toasts.length, 0); },
 	async closed() { remote.b!.shut = session("shut", true); ctx.openNoticeSession("shut", "b"); await tick(); at("b", "shut"); },
@@ -77,12 +162,15 @@ const cases: Record<string, () => Promise<void>> = {
 		remote.b!.old = session("old"); offline = true;
 		ctx.openNoticeSession("old", "b"); await tick();
 		assert.equal(toasts.length, 1);
+		assert.equal(app.restoringPane, false);
 		offline = false; toasts[0]!.action!.run(); await tick(); at("b", "old");
 	},
 	async userMovesOnDuringLookup() {
 		remote.b!.old = session("old"); let open!: () => void; gate = new Promise((r) => { open = r; });
 		ctx.openNoticeSession("old", "b"); await tick();
+		assert.equal(app.restoringPane, true);
 		await app.openSession("b1"); open(); await tick();
+		assert.equal(app.restoringPane, false);
 		at("b", "b1"); assert.equal(toasts.length, 0);
 	},
 	async restoredChatIsNotLookedUp() {

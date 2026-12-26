@@ -335,7 +335,12 @@ class AppStore {
   get sessionsLoaded(): boolean {
     return this.link?.loaded ?? false;
   }
-  /** The focused session: what commands, shortcuts and the header act on. null = a new chat that has no session yet. */
+  /** Until the first snapshot resolves this id, null is not a writable new chat. */
+  private restoreTarget = $state<string | null>(null);
+  get restoringPane(): boolean {
+    return !this.activeId && !!this.restoreTarget;
+  }
+  /** The focused session: what commands, shortcuts and the header act on. */
   activeId = $state<string | null>(null);
   /** The session that had the focus before this one: the target of "back to the previous conversation". */
   previousId: string | null = null;
@@ -1823,9 +1828,10 @@ class AppStore {
     delete this.parkedChats[id];
     this.parkedFor = id;
     const link = this.links[id];
-    const want = read<string | null>(this.activeKey, null);
+    const want = pending?.session ?? read<string | null>(this.activeKey, null);
     const back = !!(want && parked[want]?.ready && (same || (link?.loaded && this.shows(want))));
     this.activeId = back ? want : null;
+    this.restoreTarget = link && !back && !pending?.chat && !pending?.terminal ? want : null;
     this.chats = back || same ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
@@ -1834,6 +1840,7 @@ class AppStore {
   }
 
   private closeServer() {
+    this.restoreTarget = null;
     this.chatLaunch = undefined;
     this.attachToken++;
     this.pendingJump = undefined;
@@ -1921,6 +1928,8 @@ class AppStore {
       return;
     }
     const snapshot = () => ({ server: this.serverId, focus: this.activeId, peek: this.chatPeek });
+    // Explicit creation wins over a pending saved-pane lookup. Don't expose a blank draft mid-launch.
+    if (this.restoringPane) this.pendingJump = undefined;
     const launch = this.chatLaunch = snapshot();
     const current = () => this.links[link.id] === link && this.chatLaunch === launch &&
       this.serverId === launch.server && this.activeId === launch.focus && this.chatPeek === launch.peek;
@@ -1941,7 +1950,11 @@ class AppStore {
       finish: () => {
         dismiss();
         if (this.launches.get(slot) === entry) this.launches.delete(slot);
-        if (this.chatLaunch === launch) this.chatLaunch = undefined;
+        if (this.chatLaunch === launch) {
+          this.chatLaunch = undefined;
+          // A launch can target a different server. It owns the pane it started from until navigation.
+          if (this.serverId === launch.server) this.restoreTarget = null;
+        }
       },
     };
   }
@@ -2064,7 +2077,7 @@ class AppStore {
    * sidebar row for nothing (that was the "wriggle" on coming back to the window, worst on Windows).
    */
   private async attach(link: ServerLink, warm = false): Promise<void> {
-    if (link.id !== this.serverId) return;
+    if (link !== this.link) return;
     const token = ++this.attachToken;
     const api = link.api;
     // Launch is independent of extension settings. Claim it once, ahead of background reads;
@@ -2082,18 +2095,23 @@ class AppStore {
     if (warm && this.staleGroups.has(link.id)) void this.refreshGroups(link.id);
     // Restore (or refresh) the open conversation. A warm reconnect keeps what is on screen: the replayed events already
     // brought it up to date, and a reload would rebuild the whole transcript under the reader.
-    const want = this.activeId ?? read<string | null>(this.activeKey, null);
+    // Capture the saved id once per openServer. A later reconnect must not replace a real blank draft.
+    const creating = this.restoringPane && !!this.chatLaunch;
+    const want = this.activeId ?? this.restoreTarget;
     const had = Object.keys(this.chats);
     // Restoring what was open is not the user opening something: the tree stays as they folded it.
     let restoring: Promise<void> | undefined;
     const jump = this.pendingJump;
     if (jump && this.shows(jump.id)) this.pendingJump = undefined;
-    if (!launch && jump && this.pendingJump === jump) void this.openUnlisted(link, jump);
-    else if (!launch) {
-      if (warm) {
-        if (want && !this.chats[want] && this.shows(want)) restoring = this.openSession(want, false, false);
-      } else if (want && this.shows(want)) restoring = this.openSession(want, true, false);
-      else if (this.activeId) this.newChat();
+    if (!launch && jump && this.pendingJump === jump) {
+      void this.openUnlisted(link, jump).finally(() => {
+        if (token === this.attachToken && this.link === link && !this.chatLaunch) this.restoreTarget = null;
+      });
+    } else if (!creating) {
+      this.restoreTarget = null;
+      if (!launch && want && this.shows(want)) {
+        if (!warm || !this.activeId || !this.chats[want]) restoring = this.openSession(want, !warm, false);
+      } else if (!launch && !warm && this.activeId) this.newChat();
     }
     // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
     for (const id of had) {
@@ -2887,7 +2905,7 @@ class AppStore {
     if (p && p.serverId === this.serverId && nextAbs && !this.projectDirs(p.serverId, p.root)?.some((d) => d.path === nextAbs)) {
       this.tabProject = null;
     }
-    if (this.activeId) this.newChat();
+    if (this.activeId || this.restoringPane) this.newChat();
     else this.chatLaunch = undefined;
     return true;
   }
@@ -3246,6 +3264,7 @@ class AppStore {
 
   newChat() {
     if (this.conversation) return this.toast(t("메인 창에서 사용하세요"), "info");
+    this.restoreTarget = null;
     this.pendingRestoreFocus = undefined;
     this.pendingJump = undefined;
     this.noticeJump = undefined;
@@ -3503,6 +3522,7 @@ class AppStore {
       if (this.conversation.session !== id) await this.showInMain(this.conversation.server, id);
       return;
     }
+    this.restoreTarget = null;
     const completed = this.unread[id] && activityOf(this, id) === "done";
     // /clear swaps the pane under the user. It is not another navigation: before closing the source,
     // rebase a later launch onto its replacement and leave a preview over the pane alone.
@@ -3762,6 +3782,7 @@ class AppStore {
   }
 
   private canSendFromWindow(to: string | null): boolean {
+    if (!to && this.restoringPane) return false;
     if (!this.conversation) return true;
     const chat = this.chatOf(to);
     if (this.serverId !== this.conversation.server || to !== this.conversation.session || !this.session(to) || !chat?.ready || chat.loadError) return false;

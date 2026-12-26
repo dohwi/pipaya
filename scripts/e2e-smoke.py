@@ -586,7 +586,30 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
+            role_count = page.get_by_role("button", name="서브에이전트 역할 1개", exact=True)
+            expect(role_count).to_be_visible()
+            expect(page.locator(".morebtn")).to_be_hidden()
+            # Change the pane, not the viewport. Both sides of the container breakpoint matter in split views.
+            pane = page.locator(".pane[data-pane]").first
+            for width in (601, 600):
+                pane.evaluate("(p, w) => { p.style.flex='none'; p.style.width=w+'px'; }", width)
+                expect(page.locator(".morebtn")).to_be_visible(visible=width <= 600)
+            pane.evaluate("p => { p.style.removeProperty('flex'); p.style.removeProperty('width'); }")
+            page.set_viewport_size({"width": 390, "height": 844})
+            expect(role_count).to_be_hidden()
             page.get_by_role("button", name="부가 항목 더보기").click()
+            expect(role_count).to_be_visible()
+            # Make the counts overflow. The collapse control must not scroll away with them.
+            metrics = page.locator(".statusline .metrics")
+            metrics.evaluate("m => m.firstElementChild.style.minWidth = '480px'")
+            assert metrics.evaluate("m => m.scrollWidth > m.clientWidth")
+            close = page.get_by_role("button", name="부가 항목 접기")
+            expect(close).to_be_in_viewport(ratio=1)
+            close.click()
+            expect(role_count).to_be_hidden()
+            metrics.evaluate("m => m.firstElementChild.style.removeProperty('min-width')")
+            page.set_viewport_size({"width": 1280, "height": 800})
+            expect(page.locator(".morebtn")).to_be_hidden()
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
                 page.get_by_role("button", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)
@@ -616,7 +639,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             original = page.evaluate("localStorage.getItem('pipaya.keys')")
             page.evaluate("v => localStorage.setItem('pipaya.keys', JSON.stringify({...JSON.parse(v), findChat:'Mod+ArrowUp', modelPicker:'Mod+ArrowDown'}))", original)
             page.reload()
-            # The composer starts as a new chat; restoring the open one remounts the picker, so wait for its transcript.
+            # Wait until the open chat has been restored before invoking its picker.
             expect(page.get_by_text("Echo: hello smoke", exact=True).first).to_be_visible()
             composer().focus()
             page.keyboard.press("Control+ArrowUp")
@@ -895,7 +918,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(composer()).to_have_attribute("data-value", "kept across a reload")
             composer().press("Control+Shift+l")
             expect(page.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
-            page.reload()  # a restart: the page and its memory are gone, only storage is left
+            # Hold the list until the intermediate state is observable: no provisional, writable blank pane.
+            sid = page.locator(".pane[data-pane]").first.get_attribute("data-pane")
+            held = []
+            def delay_list(route):
+                if route.request.method == "GET" and not held:
+                    held.append(route)
+                else:
+                    route.continue_()
+            page.route("**/sessions?*", delay_list)
+            try:
+                with page.expect_request(lambda r: r.method == "GET" and "/sessions?" in r.url):
+                    page.reload(wait_until="domcontentloaded")
+                expect(page.locator('[data-part="restoring-pane"]')).to_be_visible()
+                expect(page.locator("[data-composer]")).to_have_count(0)
+                page.keyboard.press("Control+Shift+l")
+                page.keyboard.press("Enter")
+                assert held, "expected a held session list"
+            finally:
+                for route in held:
+                    route.continue_()
+                page.unroute("**/sessions?*", delay_list)
+            expect(page.locator(f'[data-pane="{sid}"] [data-composer]')).to_have_attribute("aria-readonly", "true")
             expect(page.locator("[data-composer]")).to_have_attribute("data-value", "kept across a reload")
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_disabled()
             page.get_by_role("button", name="잠금 해제", exact=True).click()
@@ -1969,6 +2013,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             first.get_by_role("button", name="잠금 해제", exact=True).click()
             page.keyboard.press("Control+Shift+3")
             expect(editor).to_have_attribute("data-value", "draft\nExplain next steps")
+            # Visit both panes repeatedly: the old registration can tear down after its successor.
+            for move in ("click", "keyboard"):
+                for pane, key in [(second, "F6"), (first, "Shift+F6")]:
+                    draft = pane.locator("[data-composer]")
+                    if move == "click":
+                        draft.click()
+                    else:
+                        page.keyboard.press(key)
+                    expect(pane.locator(".suggestion .shortcut")).to_have_count(len(choices))
+                    before = draft.get_attribute("data-value") or ""
+                    page.keyboard.press("Control+Shift+1")
+                    expect(draft).to_have_attribute("data-value", (before + "\n" if before else "") + choices[0])
+                    draft.fill(before)
             second.locator("[data-composer]").click()
             row = second.locator(".suggestion").nth(1)
             fill, send = row.locator(".followup-btn"), row.locator(".iconbtn")

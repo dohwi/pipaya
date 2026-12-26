@@ -10,12 +10,15 @@ interface Target {
 /** Only the focused, unlocked transcript registers. Use its callback, not the last active chat. */
 class FollowUps {
 	target = $state.raw<Target | null>(null);
+	// An effect teardown can read its old reactive snapshot. Check ownership outside that snapshot.
+	private registration = 0;
 	globalBindings = $derived(bindingsForSuggestions(app.prefs.bindings, 0));
 	bindings = $derived(this.target ? bindingsForSuggestions(app.prefs.bindings, this.target.suggestions.length) : this.globalBindings);
 
 	register(target: Target) {
+		const registration = ++this.registration;
 		this.target = target;
-		return () => { if (this.target === target) this.target = null; };
+		return () => { if (registration === this.registration) this.target = null; };
 	}
 
 	private available(node: EventTarget | null) {
