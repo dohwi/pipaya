@@ -2153,7 +2153,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 pane.locator("[data-composer]").fill("")
 
         def drag_manual_project():
-            # Use pinned paths rather than sessions so the empty project has no visible children.
+            # The active row is revealed on reload. Keep it and the pinned drag fixtures on screen
+            # even when the earlier steps left a long list of conversations open.
+            page.set_viewport_size({"width": 1280, "height": 1400})
             root = work / "data/workspace"
             paths = [str(root / name) for name in ("alpha", "beta", "loose", "hidden1", "hidden2")]
             for path in paths:
@@ -2163,7 +2165,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             endpoint = "/client-settings/sidebar"
             api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA scheduled", "scheduled": True})
             api.call("PUT", endpoint, {"value": {"projects": projects, "pinnedDirs": paths[:3],
-                                                 "dirOrder": paths[3:] + paths[:3] + ["manual:empty"]}})
+                                                 "dirOrder": [str(root)] + paths[3:] + paths[:3] + ["manual:empty"]}})
             page.reload()
             panel = page.locator('[data-part="sidebar"]')
             pair = panel.locator('[data-block="project:manual:pair"]')
@@ -2173,11 +2175,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             expect(empty.locator(".dirblock")).to_have_count(0)
 
             def drag_after(source, target):
-                x, y = source.locator(".projtoggle").first.evaluate("e => { const r=e.getBoundingClientRect(); return [r.x+36,r.y+r.height/2] }")
-                page.mouse.move(x, y)
+                header = source.locator(".projtoggle").first
+                # Locator hover waits for the fold animation and scrolls the header into view.
+                header.hover()
+                expect(header).to_be_in_viewport(ratio=1)
+                box = header.bounding_box()
+                x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
                 page.mouse.down()
                 page.mouse.move(x + 10, y)
-                end = target.evaluate("e => e.getBoundingClientRect().bottom - 3")
+                expect(page.locator("html.dnd")).to_have_count(1)
+                expect(target).to_be_in_viewport(ratio=1)
+                end = target.evaluate("e => e.getBoundingClientRect().bottom - 5")
                 page.mouse.move(x, end, steps=8)
                 expect(target).to_have_class(re.compile(r"\bafter\b"))
                 with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(endpoint)) as saved:
