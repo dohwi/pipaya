@@ -70,6 +70,7 @@ export type ActionId =
   | "stop"
   | "steer"
   | "queueMessage"
+  | "toggleSendLock"
   | "scheduleMessage"
   | "cancelQueue"
   | "settings"
@@ -366,6 +367,12 @@ const BASE: Omit<ActionDef, "group">[] = [
     default: "Alt+Enter",
   },
   {
+    id: "toggleSendLock",
+    label: msg("입력창 잠금 전환"),
+    hint: msg("현재 대화의 입력과 전송을 잠그거나 풉니다"),
+    default: "Mod+Shift+L",
+  },
+  {
     id: "scheduleMessage",
     label: msg("예약 전송"),
     hint: msg("입력한 메시지를 정한 시각에 한 번 또는 반복해서 보냅니다"),
@@ -530,6 +537,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   stop: "chat",
   steer: "chat",
   queueMessage: "chat",
+  toggleSendLock: "chat",
   scheduleMessage: "chat",
   cancelQueue: "chat",
 };
