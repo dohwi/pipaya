@@ -123,7 +123,7 @@ export function blockDrag(h: BlockDragHost) {
 			}
 			if (active || st.held) swallowClick();
 			// held and let go in place: the menu opens now, where the finger was
-			const menuAt = !active && st.held && o.menu ? { x: st.x, y: st.y } : null;
+			const menuAt = !active && st.held && o.menu ? { x: st.x, y: st.y, touch: true } : null;
 			cleanup(committed);
 			if (menuAt) o.menu?.(menuAt);
 		}

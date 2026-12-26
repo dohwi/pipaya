@@ -15,6 +15,8 @@
 		run: () => void;
 	}
 	type MenuItems = RowMenuItem[] | (() => RowMenuItem[]);
+	// The sidebar, tab strip and composer mount separate hosts in the same window.
+	let active: { close: () => void; sticky: () => boolean } | undefined;
 </script>
 
 <script lang="ts">
@@ -26,7 +28,8 @@
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
-	import { anchorShifted, foldMenu, hoverMenuZone } from "../../lib/row-menu";
+	import { anchorShifted, foldMenu, hoverMenuZone, menuPosition } from "../../lib/row-menu";
+	import type { Point } from "../../lib/press-menu";
 
 	/**
 	 * The small "more" menu next to a sidebar row. Hover opens it with a mouse (and a short grace period lets the pointer
@@ -41,14 +44,15 @@
 	} = $props();
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
-	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean } | null>(null);
+	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean; context: boolean } | null>(null);
 	/** The menu lists what was behind "more" (in place: a second popover has no room on a phone). */
 	let expanded = $state(false);
 	const more: RowMenuItem = { icon: "more", label: t("더 보기"), title: "", run: () => turn(true) };
 	const back: RowMenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => turn(false) };
 	const items = $derived(foldMenu(typeof shown?.items === "function" ? shown.items() : shown?.items ?? [], expanded, more, back));
 	const footerAt = $derived(items.findIndex((it) => it.footer));
-	const position = $derived.by(() => {
+	type Placement = ReturnType<typeof menuPosition> & { height?: number; radius?: string; line?: string };
+	const position = $derived.by<Placement | null>(() => {
 		if (!shown) return null;
 		const r = shown.rect;
 		if (above) {
@@ -70,22 +74,17 @@
 				line: look.getPropertyValue("--composer-line"),
 			};
 		}
-		// A section break adds a 1px rule and one more 4px gap.
-		const h = Math.min(items.length * (shown.touch ? 44 : ROW) + 10 + (footerAt > 0 ? 5 : 0), window.innerHeight - 16);
-		return {
-			width: WIDTH,
-			left: r.right + GAP + WIDTH <= window.innerWidth - 8 ? r.right + GAP : Math.max(8, r.left - GAP - WIDTH),
-			top: Math.max(8, Math.min(r.top - 4, window.innerHeight - h - 8)),
-		};
+		// Rows have 4px gaps, with 10px of padding/border and one extra gap plus a rule at the footer.
+		const h = items.length * (shown.touch ? 44 : 38) + 6 + (footerAt > 0 ? 5 : 0);
+		const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+		return menuPosition(r, { width: window.innerWidth, height: window.innerHeight }, zoom, h, shown.context);
 	});
 	let el = $state<HTMLElement | null>(null);
 	let anchor: HTMLElement | null = null;
 	let anchorOrigin: { top: number; left: number } | null = null;
 	let leaveTimer: ReturnType<typeof setTimeout> | undefined;
 
-	const WIDTH = 196;
-	const GAP = 6;
-	const ROW = 38;
+	const host = { close, sticky: () => !!shown?.sticky };
 	const LEAVE_MS = 160;
 
 	function clearLeave() {
@@ -103,16 +102,18 @@
 	backSteps(() => (shown?.sticky ? (expanded ? 2 : 1) : 0), () => (expanded ? turn(false) : close()));
 
 	/** Beside the rectangle `r` (a button, or the point a right click / long press landed on). */
-	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, sticky = false, trigger: HTMLElement | null = null, touch = false) {
+	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, trigger: HTMLElement | null, { sticky = false, touch = false, context = false } = {}) {
+		if (active && active !== host) active.close();
+		active = host;
 		clearLeave();
 		anchor = trigger;
 		anchorOrigin = trigger ? { top: rect.top, left: rect.left } : null;
 		expanded = false;
-		shown = { id, items: entries, rect, sticky, touch };
+		shown = { id, items: entries, rect, sticky, touch, context };
 		open = id;
 	}
 	const show = (btn: HTMLElement, id: string, entries: MenuItems, sticky = false, touch = false) =>
-		place(btn.getBoundingClientRect(), id, entries, sticky, btn, touch);
+		place(btn.getBoundingClientRect(), id, entries, btn, { sticky, touch });
 	function focusFirst() {
 		queueMicrotask(() => el?.querySelector<HTMLElement>('[role="menuitem"]')?.focus());
 	}
@@ -121,12 +122,14 @@
 	 * A context menu: right click or long press at `pt`. `key`: opened from the keyboard (the menu key / Shift+F10), so
 	 * focus moves into it.
 	 */
-	export function openAt(pt: { x: number; y: number; key?: boolean }, id: string, items: RowMenuItem[]) {
+	export function openAt(pt: Point, id: string, items: RowMenuItem[]) {
 		if (!items.length) return;
-		place({ left: pt.x - GAP, right: pt.x - GAP, top: pt.y + 4 }, id, items, true, pt.key && document.activeElement instanceof HTMLElement ? document.activeElement : null);
+		const trigger = pt.key && document.activeElement instanceof HTMLElement ? document.activeElement : null;
+		place({ left: pt.x, right: pt.x, top: pt.y }, id, items, trigger, { sticky: true, touch: pt.touch, context: true });
 		if (pt.key) focusFirst();
 	}
 	export function close() {
+		if (active === host) active = undefined;
 		clearLeave();
 		anchor = null;
 		anchorOrigin = null;
@@ -135,7 +138,7 @@
 	}
 	/** Mouse: hovering the button is enough. Touch has no hover, so it falls through to the click. */
 	export function hover(e: PointerEvent, id: string, items: MenuItems, onOpen?: () => void) {
-		if (e.pointerType !== "mouse" || (shown?.sticky && shown.id === id)) return;
+		if (e.pointerType !== "mouse" || active?.sticky()) return;
 		show(e.currentTarget as HTMLElement, id, items);
 		onOpen?.();
 	}
@@ -230,7 +233,10 @@
 		};
 	});
 
-	$effect(() => () => clearLeave());
+	$effect(() => () => {
+		if (active === host) active = undefined;
+		clearLeave();
+	});
 
 	$effect.pre(() => {
 		// If a live catalog removes the focused option, keep keyboard focus in the open menu.
@@ -276,7 +282,7 @@
 		const at = items.indexOf(document.activeElement as HTMLElement);
 		const next =
 			e.key === "ArrowDown" ? (at + 1) % items.length
-			: e.key === "ArrowUp" ? (at - 1 + items.length) % items.length
+			: e.key === "ArrowUp" ? (at <= 0 ? items.length - 1 : at - 1)
 			: e.key === "Home" ? 0
 			: e.key === "End" ? items.length - 1
 			: -1;
@@ -286,8 +292,9 @@
 	}
 	function outside(e: PointerEvent) {
 		if (!shown || (shown.sticky && e.button > 2)) return; // the mouse Back button takes the menu's own step
-		const target = e.target as Element | null;
-		if (target?.closest(".sbmenu, .more, [data-menu-button]")) return;
+		// Only our own toggle handles a second press. A keyboard context anchor is for focus return, not a toggle.
+		const target = e.target as Node | null;
+		if (el?.contains(target) || (!shown.context && anchor?.contains(target))) return;
 		close();
 	}
 </script>

@@ -177,12 +177,12 @@ describe("blockDrag lifecycle", () => {
 
 		// Touch long-press menu without drag movement
 		{
-			const menus: Array<{ x: number; y: number }> = [];
+			const menus: Array<{ x: number; y: number; touch?: boolean }> = [];
 			const h = setupDrag({ src: { menu: (pt) => menus.push(pt) } });
 			h.node.dispatchEvent(ptr("pointerdown", { x: 60, y: 120, pointerType: "touch" }));
 			await new Promise((r) => setTimeout(r, 420));
 			win.dispatchEvent(ptr("pointerup", { x: 60, y: 120, pointerType: "touch" }));
-			expect(menus).toEqual([{ x: 60, y: 120 }]);
+			expect(menus).toEqual([{ x: 60, y: 120, touch: true }]);
 			expect(h.starts).toEqual([]);
 			expect(h.ends).toEqual([]);
 			h.handle.destroy();

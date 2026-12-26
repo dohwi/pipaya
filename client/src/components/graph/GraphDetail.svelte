@@ -9,7 +9,8 @@
 	import { BRAND_LABEL } from "../../lib/brand";
 	import { connectionState } from "../../lib/sidebar-model";
 	import type { Card, DelegateRun, Graph } from "../../lib/graph";
-	import { bareModelId, modelDisplayName, modelIcon, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
+	import { bareModelId, delegateModelName, modelIcon, modelRefHintOf, providerDisplayName, splitModelRef } from "../../lib/model-name";
+	import { roleModelPreview } from "../../lib/tool-settings";
 	import { isAcpProvider } from "../../lib/agent-family";
 	import { callState, roleStats, settingsTarget, splitLive, under, type CallState } from "../../lib/graph-detail";
 	import { graphRuns } from "../../lib/graph-runs.svelte";
@@ -161,6 +162,7 @@
 	let role = $state<{ key: string; def: SubagentInfo | null } | null>(null);
 	const roleKey = $derived(card?.kind === "subagent" && !card.free ? `${card.server}|${callerCwd ?? ""}|${card.label}` : "");
 	$effect(() => {
+		void app.skillsTick;
 		const key = roleKey;
 		const api = link?.api;
 		const name = card?.label;
@@ -180,7 +182,7 @@
 		return s ? (s.name ? `@${s.name}` : sessionTitle(s.title)) : sid;
 	};
 	/** The model a role runs on when the call names none: its file's, else the calling chat's own. */
-	const roleModel = $derived(def ? (def.model ?? null) : null);
+	const roleModel = $derived(def?.model ? roleModelPreview(def.model, link?.models ?? [], link?.providers ?? [], !!link?.loaded && !link.catalogStale) : null);
 
 	// ---- header ----
 	const title = $derived(card?.name ?? "");
@@ -189,7 +191,6 @@
 	/** A model card of an agent CLI, and the CLI's own value of it ("model-x"; "CLI 기본 모델" for the account's default). */
 	const cliCard = $derived(card?.kind === "model" && isAcpProvider(card.provider));
 	const cliValue = $derived(cliCard && card ? bareModelId(card.provider, card.label) : "");
-	const refName = (ref: string) => { const r = splitModelRef(ref); return modelDisplayName(link?.models ?? [], r.provider, r.id); };
 	const iconOf = (provider: string | undefined, id: string) => {
 		const hit = modelIcon(link?.models ?? [], provider, id);
 		if (hit || !multiServers) return hit;
@@ -246,7 +247,7 @@
 	{@const st = callState(r)}
 	{@const act = link ? activityOf(link.data, r.sessionId) : "idle"}
 	{@const ref = splitModelRef(r.model)}
-	{@const mn = refName(r.model)}
+	{@const mn = delegateModelName(link?.models ?? [], r.model, r.error)}
 	{@const caller = chatOf(server, r.sessionId)}
 	<li>
 		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !caller?.closed) ? t("대화 열기") : t("빠른 보기")}>
@@ -364,7 +365,14 @@
 						<dd>{#if def.maxTurns > 0}<span class="mono">{def.maxTurns}</span>{:else}{t("제한 없음")}{/if}</dd>
 						<dt>{t("기본 모델")}</dt>
 						<dd>
-							{#if roleModel}{@const ref = splitModelRef(roleModel)}<span class="model"><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={refName(roleModel) === ref.id}>{refName(roleModel)}</span></span>
+							{#if roleModel && def.model}
+								{@const ref = splitModelRef(def.model)}
+								<span class="model" title={roleModel.hint}>
+									<ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored />
+									<span class="mn" class:invalid={roleModel.invalid} class:mono={roleModel.name === ref.id}>{roleModel.name}</span>
+								</span>
+								{#if roleModel.invalid}<span class="bad">{t("모델 사용 불가")}</span>
+								{:else if link?.catalogStale}<span class="faint">{t("목록을 불러오지 못했습니다")}</span>{/if}
 							{:else}{t("호출한 대화의 모델")}{/if}
 						</dd>
 					{/if}
@@ -373,7 +381,7 @@
 						{@const ref = splitModelRef(m.model)}
 						<dt>{t("실행한 모델")}</dt>
 						<dd>
-							<span class="model" title={m.name !== ref.id ? modelRefHintOf(m.model) || undefined : undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
+							<span class="model" title={modelRefHintOf(m.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
 							{#if card.asked}<span class="faint">{t("에이전트가 모델을 직접 골랐습니다 ({n}회)", { n: card.asked })}</span>{/if}
 						</dd>
 					{/if}
@@ -524,6 +532,8 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+
+	.model .mn.invalid { white-space: normal; overflow-wrap: anywhere; }
 
 	/* rows: one bordered list, 36px rows (8 + 20 + 8) and a 1px hairline between them */
 	.list {

@@ -558,8 +558,10 @@
 			terminal: () => app.openIn(n.server.id, { workdir: path, terminal: true }),
 		});
 	const hoverNew = (e: PointerEvent, n: Node, path: string, key: string) => {
-		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => app.prepareChat(n.server.id, path, "menu"));
+		rowMenu?.hover(e, newKey(key), () => newItems(n, path), () => {
+			trackAnchor(e.currentTarget as Element | null);
+			app.prepareChat(n.server.id, path, "menu");
+		});
 	};
 	const clickNew = (e: MouseEvent, n: Node, path: string, key: string) => {
 		trackAnchor(e.currentTarget as Element | null);
@@ -616,8 +618,7 @@
 		rowMenu?.close();
 	};
 	const hoverMenu = (e: PointerEvent, n: Node, target: MenuTarget, member = false) => {
-		trackAnchor(e.currentTarget as Element | null);
-		rowMenu?.hover(e, targetId(target), menuItems(n, target, member));
+		rowMenu?.hover(e, targetId(target), menuItems(n, target, member), () => trackAnchor(e.currentTarget as Element | null));
 	};
 	const leaveMenu = (e: PointerEvent) => rowMenu?.leave(e);
 	const clickMenu = (e: MouseEvent, n: Node, target: MenuTarget, member = false) => {

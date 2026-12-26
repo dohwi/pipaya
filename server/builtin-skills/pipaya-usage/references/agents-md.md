@@ -82,7 +82,7 @@ tools: [read, grep, glob, ls]
 Role instructions go here.
 ```
 
-- `model` and `thinking` are optional (omitting `model` inherits the parent session's model).
+- `model` and `thinking` are optional. Omit `model` in a `delegate` call to use the role's model, otherwise the parent's. Use the exact `provider/model-id` pair for a role or an override. Only the first slash separates the provider: for model ID `vendor/flash` on `router`, use `router/vendor/flash`.
 - `tools` accepts an array or comma/whitespace-separated string; defaults to `["read", "grep", "glob", "ls"]`. Forbidden tools (`delegate`, `ask_user`, `peer`, `peer_*`, `schedule`, `goal`, `mcp`, `workdir`, `generate_image`) and any server-disabled tools are stripped automatically.
 - Batch independent tasks with `delegate` (`task` plus up to five `more`). Each counts separately; the default is six concurrent per session with no per-run limit. Saved policy and model limits still apply. Each extra task inherits omitted role/model/thinking from the first.
 - For one-shot edits use a trusted role explicitly configured with `edit`/`write` and no shell. Subagents share the caller’s working directory; file assignments are instructions, not isolation. Give exact non-overlapping paths, inspect partial work and have the caller test and commit. Prefer a peer for a separate worktree, longer work or follow-up.

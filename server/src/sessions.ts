@@ -464,10 +464,13 @@ export class SessionManager {
 	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
 	private async confirmOwnerChange(self: string, tool: "peer" | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal) {
 		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
+		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
-			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation
-				|| this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
-				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
+			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
+				throw conflict("change requires an uninterrupted user run");
+			}
+			if (tool === "peer" && (this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
+				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL)))) {
 				throw conflict("change requires enabled questions and an uninterrupted user run");
 			}
 		};
@@ -1070,12 +1073,20 @@ export class SessionManager {
 		try {
 			({ provider, model } = await this.resolveModel(input.provider, input.model));
 			this.assertChatModel(provider, model);
-			cwd = opts?.remote && input.cwd !== undefined
-				? homeTarget(input.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir)).cwd
-				: this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined);
 		} catch (error) {
 			if (opts?.remote) peerPreflight(error);
 			throw error;
+		}
+		if (opts?.remote && input.cwd !== undefined) {
+			try {
+				cwd = homeTarget(input.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir), { base: this.defaultWorkdir(), home: this.home }).cwd;
+			} catch (error) { peerPreflight(error, "workdir"); }
+		} else {
+			try { cwd = this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined); }
+			catch (error) {
+				if (opts?.remote) peerPreflight(error);
+				throw error;
+			}
 		}
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
 		const id = randomUUID();
@@ -2979,11 +2990,12 @@ export class SessionManager {
 	 * has none) and the model it ran on; for a call still running (no result yet) that is the model it would get by the same
 	 * rule as `delegate`: the `model` argument when the policy takes one, else the role file's, else the session's own.
 	 */
-	delegateRuns(): DelegateRun[] {
+	async delegateRuns(): Promise<DelegateRun[]> {
 		const pol = this.delegatePolicy();
 		const disabled = this.disabledSubagents();
 		const roles = new Map<string, Map<string, SubagentDef>>(); // per cwd, read once per request
-		return this.store.delegateCalls().map(({ cwd, provider, sessionModel, ...c }) => {
+		const configured = new Map<string, Promise<boolean | undefined>>();
+		return Promise.all(this.store.delegateCalls().map(async ({ cwd, provider, sessionModel, ...c }) => {
 			let defs = roles.get(cwd);
 			if (!defs) roles.set(cwd, (defs = loadSubagents(cwd, this.home, disabled)));
 			const def = defs.get(c.role);
@@ -2992,10 +3004,11 @@ export class SessionManager {
 			if (!model) {
 				const asked = c.asked && pol.policy !== "defined" ? c.asked : undefined;
 				const spec = asked ?? def?.model;
-				model = !spec ? `${provider}/${sessionModel}` : spec.includes("/") ? spec : `${provider}/${spec}`;
+				const target = await this.delegateTarget(provider, sessionModel, spec, !!asked && pol.policy === "any", configured);
+				model = `${target.provider}/${target.model}`;
 			}
 			return { ...c, free: !def, running, model };
-		});
+		}));
 	}
 
 	/** Live state of every session that is running or waiting on the user (idle sessions are omitted). */
@@ -4408,6 +4421,41 @@ export class SessionManager {
 		return !isAcpProvider(provider) || (!!this.acp && cliDelegateProvider(provider));
 	}
 
+	/** A saved role or allowlist entry is always a qualified pair. For an unrestricted call,
+	 * preserve the existing shorthand of repeating the chat's own slash-containing model id,
+	 * but never let it shadow a configured provider/model pair. The registry includes built-ins
+	 * with no credentials. History shares the same rule, with one check per ambiguous provider. */
+	private async delegateTarget(provider: string, model: string, spec: string | undefined, allowCurrentId: boolean, configured?: Map<string, Promise<boolean | undefined>>) {
+		if (!spec) return { provider, model };
+		const cut = spec.indexOf("/");
+		if (cut <= 0) return { provider, model: spec };
+		const target = { provider: spec.slice(0, cut), model: spec.slice(cut + 1) };
+		if (allowCurrentId && spec === model) {
+			if (!this.registry.models.getModel(target.provider, target.model)) return { provider, model };
+			if (!isAcpProvider(target.provider)) {
+				// Only a definite "not configured" permits the shorthand. An inconclusive check
+				// must neither redirect the call nor make the entire history unreadable.
+				const checked = configured?.get(target.provider) ?? this.registry.models.checkAuth(target.provider).then(Boolean, () => undefined);
+				configured?.set(target.provider, checked);
+				if (await checked === false) return { provider, model };
+			}
+		}
+		return target;
+	}
+
+	/** Only suggest exact, eligible refs. A matching id on another connection is never an automatic retry. */
+	private async delegateModelHint(id: string, policy: DelegatePolicyValue, role: SubagentDef, override: boolean, signal?: AbortSignal): Promise<string> {
+		if (policy.policy === "defined") return role.model ? "; check the role's model setting" : "; check the chat's model setting";
+		await raceAbort(this.refreshChatModels(), signal);
+		const eligible = this.chatModelIds.filter(ref => this.cliCanDelegate(ref.slice(0, ref.indexOf("/"))));
+		const choices = policy.policy === "any" ? eligible : eligible.filter(ref => policy.models.includes(ref));
+		const same = choices.filter(ref => ref.slice(ref.indexOf("/") + 1) === id);
+		const refs = same.length ? same : choices;
+		const hint = refs.length ? `; ${same.length ? "same model id" : "available for delegate"}: ${refs.slice(0, 5).join(", ")}${refs.length > 5 ? ", …" : ""}` : "";
+		// An override can be dropped even if the role's own model isn't in the override allowlist.
+		return override && role.model && eligible.includes(role.model) ? `${hint}; omit \`model\` to use ${role.name}'s own model (${role.model})` : hint;
+	}
+
 	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
 		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.excludedModel(provider, model)) return null;
 		const registered = this.registry.models.getModel(provider, model);
@@ -4465,17 +4513,7 @@ export class SessionManager {
 			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
 		}
 		if (spec) {
-			const split = this.splitSpec(undefined, spec, rec.provider);
-			if (split.provider && split.model) {
-				provider = split.provider;
-				modelId = split.model;
-			} else if (this.registry.models.getModel(rec.provider, spec)) {
-				provider = rec.provider;
-				modelId = spec;
-			} else {
-				const i = spec.indexOf("/");
-				[provider, modelId] = i > 0 ? [spec.slice(0, i), spec.slice(i + 1)] : [rec.provider, spec];
-			}
+			({ provider, model: modelId } = await this.delegateTarget(rec.provider, rec.model, spec, !!input.model && pol.policy === "any"));
 		}
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
@@ -4485,7 +4523,10 @@ export class SessionManager {
 		const autoCli = cli && isAutoModel(modelId);
 		if (autoCli) modelId = this.accountFor(provider, modelId);
 		const model = this.registry.models.getModel(provider, modelId);
-		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		if (!model || this.registry.isImageModel?.(provider, modelId)) {
+			const hint = await this.delegateModelHint(modelId, pol, def, !!input.model && input.model !== def.model, signal);
+			throw badRequest(`model ${provider}/${modelId} is not available for subagents${hint}`);
+		}
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -5299,7 +5340,8 @@ export class SessionManager {
 		// Only the default working directory grows new folders on demand; elsewhere a missing path is a typo.
 		const rel = relative(base, abs);
 		if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw badRequest(`directory does not exist: ${abs}`);
-		mkdirSync(abs, { recursive: true });
+		try { mkdirSync(abs, { recursive: true }); }
+		catch { throw badRequest(`could not create working directory: ${abs}`); }
 		if (confineToDefaultWorkdir) {
 			let realBase = base;
 			try { realBase = realpathSync(base); } catch { /* ignore */ }

@@ -58,9 +58,8 @@
 		{ ...CAPS.vision, on: r.vision, disabled: false, set: (on: boolean) => (r.vision = on) },
 		{ ...CAPS.image, on: !!r.imageGeneration, disabled: false, set: (on: boolean) => { r.imageGeneration = on; if (on) r.reasoning = false; } },
 	]);
-	/** An upstream model keeps its fixed id, unless the upstream stopped listing it: then it is just a typed-in model. */
 	const catalogApi = $derived(connection ? new Api(connection) : null);
-	const locked = $derived(!!r.fromUpstream && !r.unavailable);
+	const upstream = $derived(r.upstreamId === r.id.trim() && !r.unavailable);
 	const iconName = $derived(r.icon ? (isImageIcon(r.icon) ? t("올린 이미지") : (ICON_LABEL[r.icon] ?? r.icon)) : t("자동"));
 	/** The strengths this model really offers (the owner's own list or the matched catalog's), in canonical order. */
 	const levels = $derived(shownLevels(r, matched));
@@ -91,9 +90,9 @@
 
 	<section class="fsec set-group">
 		<label>
-			<span class="idlabel">{t("모델 ID")}{#if locked}<Badge tone="neutral" size="sm"><Icon name="server" />{t("업스트림 제공")}</Badge>{/if}</span>
-			<input class="field mono" bind:value={r.id} readonly={locked} aria-readonly={locked} placeholder="upstream-model-id" autocomplete="off" autocapitalize="off" spellcheck="false" use:focusOnDesktop={fresh && !locked} />
-			<small class="hint">{locked ? t("업스트림 모델 목록에서 불러온 ID라 수정할 수 없습니다.") : t("업스트림이 제공하는 ID입니다. 요청에 그대로 쓰이므로 OpenRouter 선택으로 바뀌지 않습니다.")}</small>
+			<span class="idlabel">{t("모델 ID")}{#if upstream}<Badge tone="neutral" size="sm"><Icon name="server" />{t("업스트림 제공")}</Badge>{/if}</span>
+			<input class="field mono" bind:value={r.id} placeholder="upstream-model-id" autocomplete="off" autocapitalize="off" spellcheck="false" use:focusOnDesktop={fresh} />
+			<small class="hint">{t("업스트림이 제공하는 ID입니다. 요청에 그대로 쓰이므로 OpenRouter 선택으로 바뀌지 않습니다.")}</small>
 		</label>
 		{#if catalogLoaded}
 			{@const hit = matched}
@@ -244,9 +243,7 @@
 	</section>
 	<ModelCompactionSection bind:value={r.compaction} {connection} />
 	{/if}
-	{#if !locked}
-		<Button variant="ghost" class="danger-text" onclick={onremove}><Icon name="trash" /> {t("이 모델 삭제")}</Button>
-	{/if}
+	<Button variant="ghost" class="danger-text" onclick={onremove}><Icon name="trash" /> {t("이 모델 삭제")}</Button>
 
 <style>
 	.idlabel {
@@ -410,11 +407,6 @@
 	.caprow.off .captext b,
 	.caprow.off .capic {
 		color: var(--text-faint);
-	}
-	.field[readonly] {
-		color: var(--text-dim);
-		background: var(--bg-elev);
-		cursor: default;
 	}
 	.src.ok :global(svg) {
 		color: var(--text);

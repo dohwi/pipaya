@@ -1412,6 +1412,25 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("the CLI bridge requests owner permission for a model ID edit even with ask_user off", async () => {
+		const provider = "bridge-edit", path = `/configuration/providers/${provider}`;
+		expect((await api("PUT", path, echoProviderBody("http://127.0.0.1:1/v1"))).status).toBe(200);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			const args = { action: "set", section: "models", values: { provider, model: ECHO_MODEL.id, patch: { id: "custom-chat" } } };
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya server_settings ${JSON.stringify(args)}` });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q.permission).toBe(true);
+			expect(q.question).toContain("custom-chat");
+			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "변경 승인" })).status).toBe(200);
+			await untilIdle(id);
+			const saved = (await api("GET", "/configuration")).json.providers.find((p: { id: string }) => p.id === provider);
+			expect(saved.models[0].id).toBe("custom-chat");
+		} finally { await api("DELETE", `/sessions/${id}`); await api("DELETE", path); }
+	}, 15000);
+
 	test("the bridge's schedule tool makes a task for its own agent CLI chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {

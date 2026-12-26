@@ -247,6 +247,118 @@ describe("local session settings", () => {
 		}
 	});
 
+	test("models can be added, renamed and deleted by an agent with questions off; the owner still authorizes each mutation", async () => {
+		const provider = "curated", path = `/configuration/providers/${provider}`;
+		const spec = { id: "vendor/first", contextWindow: 16384, maxTokens: 4096, reasoning: true, vision: false };
+		const row = { ...spec, fromUpstream: true, name: "First", maxConcurrent: 4 };
+		const providerBody = { name: "Curated", baseUrl: upstream.baseUrl, api: "openai-completions", authRequired: false };
+		expect((await api("PUT", path, { ...providerBody, models: [row] })).statusCode).toBe(200);
+		const args = (values: object) => ({ action: "set", section: "models", values: { provider, ...values } });
+		const rows = async () => (await api("GET", "/configuration")).json().providers.find((p: { id: string }) => p.id === provider).models;
+		app.sessions.update(boss, { toolOverrides: { ask_user: false } });
+		try {
+			const next = "vendor/revised";
+			const rename = args({ model: row.id, patch: { id: next, maxConcurrent: null, defaultThinkingLevel: "high" } });
+			const pending = await change("server_settings", rename);
+			expect(pending.permission).toBe(true);
+			expect(pending.question).toContain(next);
+			expect(pending.question).toContain(row.id);
+			await answer(pending);
+			const renamed = (await rows())[0];
+			expect(renamed).toMatchObject({ ...spec, id: next, name: row.name, defaultThinkingLevel: "high" });
+			expect(renamed.fromUpstream).toBeUndefined();
+			expect(renamed.maxConcurrent).toBeUndefined();
+			await answer(await change("server_settings", args({ add: spec })));
+			expect(await rows()).toHaveLength(2);
+			expect(await call("server_settings", args({ model: next, patch: { id: row.id } }))).toContain("unique");
+			expect(await call("server_settings", args({ model: next, patch: { id: " " } }))).toContain("invalid model id");
+			const beforeRemoval = (await api("GET", "/configuration")).json().providers.find((p: { id: string }) => p.id === provider);
+			const remove = args({ model: next, delete: true });
+			expect(await call("server_settings", remove, true)).toContain("interactive run");
+			const denied = await change("server_settings", remove);
+			expect(denied.question).toContain("삭제");
+			await answer(denied, "거절");
+			expect(await rows()).toHaveLength(2);
+			const stale = await change("server_settings", remove);
+			expect((await api("PUT", "/configuration/defaults", { provider, model: next })).statusCode).toBe(200);
+			await answer(stale);
+			expect(result(boss)).toContain("default model");
+			expect(await rows()).toHaveLength(2);
+			await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id });
+			const settings = app.sessions.serverSettings!;
+			const assigned = await change("server_settings", remove);
+			await settings("roles", { role: "light", model: { provider, model: next } });
+			try {
+				await answer(assigned);
+				expect(result(boss)).toContain("in use by role");
+				expect(await rows()).toHaveLength(2);
+			} finally { await settings("roles", { role: "light", model: null }); }
+			await settings("system", { model: { provider, model: next } });
+			try {
+				await answer(await change("server_settings", remove));
+				expect(result(boss)).toContain("in use by system");
+				expect(await rows()).toHaveLength(2);
+			} finally { await settings("system", { model: null }); }
+			await answer(await change("server_settings", remove));
+			expect(await rows()).toMatchObject([spec]);
+			const oldForm = await api("PUT", path, { ...providerBody, modelRevision: beforeRemoval.modelRevision, models: [row, { ...spec, id: next }] });
+			expect(oldForm.statusCode).toBe(409);
+			expect(oldForm.json().error.reason).toBe("models_changed");
+			expect(await rows()).toMatchObject([spec]);
+			expect(await call("peer", { action: "list_models" })).not.toContain(next);
+			await answer(await change("server_settings", args({ model: spec.id, delete: true })));
+			expect(await rows()).toEqual([]);
+		} finally {
+			app.sessions.update(boss, { toolOverrides: {} });
+			await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id });
+		}
+	});
+
+	test("agent rename and deletion recheck endpoint defaults, allowlists and compaction overrides at commit", async () => {
+		const provider = "endpoint-refs", path = `/configuration/providers/${provider}`;
+		const model = { provider, model: "helper" };
+		const body = { name: "Test", baseUrl: upstream.baseUrl, api: "openai-completions", authRequired: false };
+		const spec = { id: model.model, contextWindow: 8192, maxTokens: 1024, reasoning: false, vision: false, fromUpstream: true };
+		expect((await api("PUT", path, { ...body, models: [spec] })).statusCode).toBe(200);
+		const edit = (op: object) => change("server_settings", { action: "set", section: "models", values: { ...model, ...op } });
+		const rename = { patch: { id: "renamed" } }, remove = { delete: true };
+		const run = app.sessions.serverSettings!;
+		const opened = (await api("GET", "/configuration")).json().providers.find((p: { id: string }) => p.id === provider);
+		const saveRemoval = () => api("PUT", path, { ...body, models: [], modelRevision: opened.modelRevision });
+		const pending = await edit(remove);
+		await run("endpoint", model);
+		try {
+			const blocked = await saveRemoval();
+			expect(blocked.statusCode).toBe(409);
+			expect(blocked.json().error).toMatchObject({ reason: "model_in_use", slot: "endpoint" });
+			await answer(pending);
+			expect(result(boss)).toContain("endpoint default");
+			await answer(await edit(rename));
+			expect(result(boss)).toContain("endpoint default");
+			expect(await run("endpoint")).toMatchObject({ endpoints: [model] });
+			// The picker hides an inactive default; it still owns the ID until explicitly reset.
+			expect((await api("PUT", path, { ...body, models: [{ ...spec, disabled: true }] })).statusCode).toBe(200);
+			expect(await run("endpoint")).toMatchObject({ endpoints: [] });
+			for (const op of [rename, remove]) {
+				await answer(await edit(op));
+				expect(result(boss)).toContain("endpoint default");
+			}
+			expect((await api("PUT", path, { ...body, models: [spec] })).statusCode).toBe(200);
+			expect(await run("endpoint")).toMatchObject({ endpoints: [model] });
+		} finally { await run("endpoint", { provider, model: null }); }
+		const policy = (await api("GET", "/configuration")).json().tools.delegate;
+		try {
+			expect((await api("PUT", "/configuration/delegate", { ...policy, policy: "allowlist", models: [`${provider}/${model.model}`] })).statusCode).toBe(200);
+			await answer(await edit(remove));
+			expect(result(boss)).toContain("delegate allowlist");
+		} finally { await api("PUT", "/configuration/delegate", policy); }
+		const dependent = { ...spec, id: "chat", compaction: { model } };
+		expect((await api("PUT", path, { ...body, models: [spec, dependent] })).statusCode).toBe(200);
+		await answer(await edit(rename));
+		expect(result(boss)).toContain("model-specific compaction");
+		expect((await api("GET", "/configuration")).json().providers.find((p: { id: string }) => p.id === provider).models).toMatchObject([spec, dependent]);
+	});
+
 	test("server_settings models requires owner approval, preserves other models, rejects invalid patches atomically and refreshes cached peer models", async () => {
 		let upstreamIds = ["m-primary", "m-other"];
 		let refreshHits = 0;
@@ -290,7 +402,7 @@ describe("local session settings", () => {
 			const mapping = edit({ catalogId: "vendor/model-new" });
 			const run = app.sessions.serverSettings!;
 			await expect(run("models", mapping.values)).rejects.toThrow("owner approval");
-			for (const patch of [{}, { id: "replacement" }, { fromUpstream: false }, { name: "partial", maxTokens: 0 }, { keys: [] }, { proxy: "" }, { baseUrl: "other" }]) {
+			for (const patch of [{}, { id: 12 }, { fromUpstream: false }, { name: "partial", maxTokens: 0 }, { keys: [] }, { proxy: "" }, { baseUrl: "other" }]) {
 				await expect(run("models", edit(patch).values)).rejects.toThrow(/must|property|properties|schema/i);
 			}
 			expect(await call("server_settings", mapping, true)).toContain("interactive run");
@@ -394,5 +506,5 @@ describe("local session settings", () => {
 		} finally {
 			mock.stop(true);
 		}
-	});
+	}, 15000); // multiple complete user turns, approvals, interruptions and upstream refreshes
 });

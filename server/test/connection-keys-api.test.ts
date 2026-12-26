@@ -288,6 +288,33 @@ describe("per-key request limits (keys[].maxConcurrent)", () => {
 		rmSync(root, { recursive: true, force: true });
 	});
 
+	test("an older provider draft cannot drop a newly added key or undo a cap change", async () => {
+		const id = "stale-key-list";
+		const opened = (await save(id, [])).body;
+		const path = `/configuration/providers/${id}`;
+		const added = (await save(id, [{ key: CAP_EXTRA, maxConcurrent: 1 }])).body;
+		const row = added.keys[0].id;
+		const stale = (modelRevision: string) => call("PUT", path, capsConn({ modelRevision, keys: [] }));
+		expect((await stale(opened.modelRevision)).status).toBe(409);
+		const revised = (await save(id, [{ id: row, maxConcurrent: 2 }])).body;
+		expect((await stale(added.modelRevision)).status).toBe(409);
+		expect((await listed(id)).keys).toMatchObject([{ id: row, maxConcurrent: 2 }]);
+		expect((await call("PUT", `/providers/${id}/credential`, { key: CAP_PRIMARY })).status).toBe(200);
+		expect((await stale(revised.modelRevision)).status).toBe(409);
+		const current = await listed(id);
+		expect(current.keys).toHaveLength(2);
+		const { cooldowns } = (own.sessions as any).toolSettings.keys;
+		cooldowns.mark(id, row, 60_000);
+		expect((await listed(id)).modelRevision).toBe(current.modelRevision);
+		const changed = await call("PUT", path, capsConn({ proxy: "http://proxy.invalid:3128", modelRevision: current.modelRevision }));
+		expect(changed.status).toBe(200);
+		expect((await stale(current.modelRevision)).status).toBe(409);
+		const routed = await call("PUT", path, capsConn({ keys: [{ id: row, proxy: "http://key-proxy.invalid:3128" }, { id: "primary" }] }));
+		expect(routed.status).toBe(200);
+		expect((await stale(changed.body.modelRevision)).status).toBe(409);
+		expect((await stale(routed.body.modelRevision)).status).toBe(200);
+	});
+
 	test("replacing a rejected extra key clears only its cooldown and legacy edits retain rotation", async () => {
 		const id = "caps-replaced", path = `/configuration/providers/${id}`;
 		const { body } = await call("PUT", path, capsConn({ keyRoundRobin: true, keys: [{ key: CAP_EXTRA }, { key: CAP_PRIMARY }] }));

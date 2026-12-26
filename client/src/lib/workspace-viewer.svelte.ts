@@ -1,8 +1,10 @@
+import { SvelteMap } from "svelte/reactivity";
 import type { Zone } from "./layout";
 import type { Api } from "./api";
 import { ApiError, errorText, isUnsupportedRoute } from "./api";
 import type { ChatState } from "./chat.svelte";
 import { localeTag, t } from "./i18n";
+import { mergeEntries, under } from "./tree-actions";
 import type { PipayaEvent } from "./types";
 import {
 	buildEditHunk,
@@ -67,6 +69,9 @@ import { forgetServerWorkspaceTabs, MAX_STORED_WORKSPACE_DIRS, readStoredWorkspa
 export class WorkspaceViewerStore {
 	supported = $state(true);
 	entryActions = $state(false);
+	folderCopy = $state(false);
+	/** A missing cursor on a truncated listing means the server predates paging. */
+	readonly pages = new SvelteMap<string, { offset?: number; loading?: boolean }>();
 	editingPath = $state<string | null>(null);
 	// In memory only: a tab switch or unmount must not discard unsaved text.
 	readonly drafts = new Map<string, { base: string; text: string }>();
@@ -190,6 +195,8 @@ export class WorkspaceViewerStore {
 				this.refreshTimer = null;
 			}
 			this.entryActions = false;
+			this.folderCopy = false;
+			this.pages.clear();
 			this.searchRequest?.abort();
 			this.api = null;
 			this.sessionId = null;
@@ -222,6 +229,8 @@ export class WorkspaceViewerStore {
 		}
 		if (sessionChanged || dirChanged || serverChanged) {
 			this.entryActions = false;
+			this.folderCopy = false;
+			this.pages.clear();
 			this.searchRequest?.abort();
 			this.dirLoads.clear();
 			this.seq.search++;
@@ -376,7 +385,7 @@ export class WorkspaceViewerStore {
 		}
 		this.openFiles = [...new Set(this.openFiles.map(remap))];
 		this.expandedDirs = Object.fromEntries(Object.entries(this.expandedDirs).map(([p, expanded]) => [remap(p), expanded]));
-		for (const p of Object.keys(this.dirEntries)) if (remap(p) !== p) delete this.dirEntries[p];
+		this.forgetListing(path);
 		this.persistCurrentDirState();
 		if (this.activeFile && remap(this.activeFile) !== this.activeFile) {
 			this.activeFile = remap(this.activeFile);
@@ -387,21 +396,39 @@ export class WorkspaceViewerStore {
 		}
 	}
 
-	/** Close an open file tab; if it was focused, switch to an adjacent file tab or back to the chat pane. */
 	closeFile(path: string) {
-		const idx = this.openFiles.indexOf(path);
-		if (idx < 0) return;
-		const next = this.openFiles.filter((p) => p !== path);
-		this.openFiles = next;
+		if (this.openFiles.includes(path)) this.closeTabs((p) => p === path);
+	}
+
+	private forgetListing(path: string) {
+		for (const p of this.dirLoads.keys()) if (under(p, path)) this.dirLoads.delete(p);
+		for (const p of this.pages.keys()) if (under(p, path)) this.pages.delete(p);
+		for (const p of Object.keys(this.dirEntries)) if (under(p, path)) delete this.dirEntries[p];
+	}
+
+	/** Forget the whole subtree before refreshing, including any late expansion replies. */
+	closeFolder(path: string) {
+		this.forgetListing(path);
+		for (const p of Object.keys(this.expandedDirs)) if (under(p, path)) delete this.expandedDirs[p];
+		this.closeTabs((p) => under(p, path));
+	}
+
+	/** Pick an adjacent surviving tab once, without loading any other file being closed. */
+	private closeTabs(closing: (path: string) => boolean) {
+		const active = this.activeFile;
+		const files = this.openFiles;
+		this.openFiles = files.filter((p) => !closing(p));
 		this.persistCurrentDirState();
-		if (this.activeFile === path) {
-			const fallback = next[Math.min(idx, next.length - 1)] ?? null;
-			this.activeFile = fallback;
-			if (fallback) {
-				void this.selectFile(fallback);
-			}
+		if (active && closing(active)) {
+			const idx = files.slice(0, files.indexOf(active)).filter((p) => !closing(p)).length;
+			this.activeFile = this.openFiles[idx] ?? this.openFiles.at(-1) ?? null;
+			if (this.activeFile) void this.selectFile(this.activeFile);
 		}
-		if (this.selectedPath === path && !this.activeFile) {
+		if (this.selectedPath && closing(this.selectedPath)) {
+			this.seq.file++;
+			this.seq.diff++;
+			this.fileLoading = false;
+			this.fileError = null;
 			this.splitEdge = null;
 			this.selectedPath = null;
 			this.fileData = null;
@@ -467,6 +494,46 @@ export class WorkspaceViewerStore {
 		await this.refreshTree({ preserveOpenDirs: true });
 	}
 
+	private setPage(dir: string, res: { truncated: boolean; nextOffset?: number }) {
+		if (res.truncated) this.pages.set(dir, { offset: res.nextOffset });
+		else this.pages.delete(dir);
+	}
+
+	/** Rebuild the visible prefix off-screen: a refresh must not collapse later pages. */
+	private async readListing(api: Api, sid: string, dir: string, current: () => boolean) {
+		let res = await api.workspaceTree(sid, dir ? { dir } : { includeChanges: false });
+		let offset = 0;
+		while (current() && res.nextOffset && res.nextOffset > offset && res.nextOffset < (dir ? this.dirEntries[dir]?.length ?? 0 : this.rootEntries.length)) {
+			if (res.workDir !== this.workDir || res.dir !== dir) return;
+			offset = res.nextOffset;
+			const next = await api.workspaceTree(sid, { dir, offset, includeChanges: false });
+			if (next.workDir !== res.workDir || next.dir !== dir) return;
+			res = { ...next, entries: mergeEntries(res.entries, next.entries) };
+		}
+		return current() ? res : undefined;
+	}
+
+	async loadMore(dir: string) {
+		const api = this.api, sid = this.sessionId, page = this.pages.get(dir);
+		if (!api || !sid || !page?.offset || page.loading) return;
+		const ticket = { ...page, loading: true };
+		this.pages.set(dir, ticket);
+		try {
+			const res = await api.workspaceTree(sid, { dir, offset: page.offset, includeChanges: false });
+			// Refresh, rebind and folder removal all replace the page object.
+			if (this.pages.get(dir) !== ticket || res.workDir !== this.workDir || res.dir !== dir) return;
+			const entries = dir ? this.dirEntries[dir] ?? [] : this.rootEntries;
+			const merged = mergeEntries(entries, res.entries);
+			if (dir) this.dirEntries[dir] = merged;
+			else this.rootEntries = merged;
+			this.setPage(dir, res);
+		} catch (e) {
+			if (this.pages.get(dir) === ticket) throw e;
+		} finally {
+			if (this.pages.get(dir) === ticket) this.pages.set(dir, page);
+		}
+	}
+
 	async refreshTree(opts: { preserveOpenDirs?: boolean } = {}) {
 		const api = this.api;
 		const sid = this.sessionId;
@@ -478,10 +545,12 @@ export class WorkspaceViewerStore {
 
 		try {
 			if (this.supported) {
-				const res = await api.workspaceTree(sid, { includeChanges: false });
-				if (this.api !== api || this.sessionId !== sid || this.workDir !== dir || this.seq.tree !== ticket) return;
+				const res = await this.readListing(api, sid, "", () => this.seq.tree === ticket && this.api === api && this.sessionId === sid && this.workDir === dir);
+				if (!res || this.seq.tree !== ticket || this.api !== api) return;
 				if (!this.applyTreeMeta(res, true)) return;
 				this.entryActions = !!res.entryActions;
+				this.folderCopy = !!res.folderCopy;
+				this.setPage("", res);
 				this.rootEntries = res.entries;
 				this.syncRecentChanges();
 				if (opts.preserveOpenDirs) {
@@ -498,6 +567,8 @@ export class WorkspaceViewerStore {
 			if (this.seq.tree !== ticket) return;
 			if (isUnsupportedRoute(e)) {
 				this.supported = false;
+				this.pages.clear();
+				this.folderCopy = false;
 			} else {
 				this.treeError = errorText(e);
 				if (this.rootEntries.length === 0) {
@@ -555,9 +626,10 @@ export class WorkspaceViewerStore {
 		this.dirLoads.set(relDir, ticket);
 		try {
 			if (this.supported) {
-				const res = await api.workspaceTree(sid, { dir: relDir });
-				if (this.dirLoads.get(relDir) !== ticket || this.api !== api || this.sessionId !== sid || this.workDir !== root) return;
+				const res = await this.readListing(api, sid, relDir, () => this.dirLoads.get(relDir) === ticket && this.api === api && this.sessionId === sid && this.workDir === root);
+				if (!res || this.dirLoads.get(relDir) !== ticket || this.api !== api) return;
 				if (!this.applyTreeMeta(res)) return;
+				this.setPage(relDir, res);
 				this.dirEntries = { ...this.dirEntries, [relDir]: res.entries };
 			} else {
 				const res = await api.listFiles(root, `${relDir}/`);

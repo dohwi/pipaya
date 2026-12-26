@@ -1,6 +1,7 @@
 import { activityOf } from "./activity";
 import { copyText } from "./clipboard";
 import { openContextMenu } from "./context-menu";
+import { contextPoint } from "./press-menu";
 import { t } from "./i18n";
 import { hideMentionHover } from "./mention-hover.svelte";
 import type { MentionTarget } from "./peers";
@@ -134,5 +135,6 @@ export function openMentionMenu(
 		},
 	});
 
-	openContextMenu({ x: e.clientX, y: e.clientY }, `mention:${target.kind}:${target.id}`, items);
+	if (!(e.target instanceof Element)) return;
+	openContextMenu(contextPoint(e, e.target.closest("button") ?? e.target), `mention:${target.kind}:${target.id}`, items);
 }

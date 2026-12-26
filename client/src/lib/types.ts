@@ -750,7 +750,7 @@ export interface CustomModel {
 	icon?: string;
 	/** Switched off: hidden from the model pickers, kept here so a refresh does not add it back */
 	disabled?: boolean;
-	/** Came from the upstream's model list: the id is fixed */
+	/** Track this ID on explicit upstream refreshes */
 	fromUpstream?: boolean;
 	/** Reasoning strengths the model accepts; absent = the server looks the name up, else minimal..high */
 	thinkingLevels?: ThinkingLevel[];
@@ -799,6 +799,10 @@ export interface CatalogInfo {
 
 /** Body of PUT /configuration/providers/:id */
 export interface CustomProviderInput {
+	/** Opaque saved model version. Older servers provide none. */
+	modelRevision?: string;
+	/** The form explicitly re-read the upstream. Empty means all tracked IDs returned. */
+	missingModels?: string[];
 	keyRoundRobin?: boolean;
 	name: string;
 	baseUrl: string;
@@ -841,7 +845,7 @@ export interface CustomProviderKey {
 	primary?: true;
 }
 
-export interface CustomProvider extends Omit<CustomProviderInput, "keys"> {
+export interface CustomProvider extends Omit<CustomProviderInput, "keys" | "missingModels"> {
 	id: string;
 	/** A usable credential exists (or none is required) */
 	configured: boolean;

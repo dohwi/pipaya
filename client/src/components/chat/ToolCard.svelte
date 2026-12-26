@@ -10,9 +10,9 @@
 	import { app } from "../../lib/store.svelte";
 	import { hideMentionHover, scheduleMentionHoverHide, showMentionHover } from "../../lib/mention-hover.svelte";
 	import { openMentionMenu } from "../../lib/mention-menu";
-	import { getPane } from "../../lib/pane";
+	import { getPane, paneModels } from "../../lib/pane";
 	import { clip, duration, fullTime } from "../../lib/format";
-	import { modelRefName } from "../../lib/model-name";
+	import { delegateModelName, delegateModelRef, modelRefHintOf } from "../../lib/model-name";
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
 	import { highlightCode, highlightLines, languageFromPath, onHighlightReady } from "../../lib/code-highlight";
 	import { computeLineDiff, lineCount } from "../../lib/line-diff";
@@ -220,8 +220,9 @@
 	const lsView = $derived(!!lsParsed);
 
 	const delegateTurns = $derived(name === "delegate" && typeof run.details?.turns === "number" ? (run.details.turns as number) : null);
-	const delegateRef = $derived(name === "delegate" ? str(run.details?.model) || str(args.model) : name === "subagent" ? str(args.model) : "");
-	const delegateModel = $derived(name === "subagent" ? delegateRef : modelRefName(app.models, delegateRef));
+	const delegateRef = $derived(name === "delegate" ? delegateModelRef(run.details, args.model) : name === "subagent" ? str(args.model) : "");
+	const delegateHint = $derived(name === "delegate" ? modelRefHintOf(delegateRef) : "");
+	const delegateModel = $derived(name === "delegate" ? delegateModelName(paneModels(pane), delegateRef, failed, run.details) : delegateRef);
 	const summary = $derived(toolSummary(name, args, delegateModel));
 	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
 	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
@@ -550,7 +551,7 @@
 								{#if delegateModel}
 									<span class="delegate-model stat-range">
 										<RoleModelLogo model={delegateRef} />
-										<span class="jlabel" title={delegateModel}>{delegateModel}</span>
+										<span class="jlabel" title={delegateHint || delegateModel}>{delegateModel}</span>
 									</span>
 								{/if}
 								{#if delegateTurns != null}<span class="stat-range">{t("{n}턴", { n: delegateTurns })}</span>{/if}

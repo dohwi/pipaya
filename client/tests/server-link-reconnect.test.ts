@@ -113,6 +113,54 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
+	test("catalog verification reflects the latest refresh, not a late failure or stale success", async () => {
+		const { link, api, state } = setup();
+		const reads: ReturnType<typeof Promise.withResolvers<{ id: string }[]>>[] = [];
+		Object.assign(api, {
+			models: () => {
+				const read = Promise.withResolvers<{ id: string }[]>();
+				reads.push(read);
+				return read.promise;
+			},
+			providers: async () => [], configuration: async () => ({}),
+		});
+		state.refreshModelSettings = async () => {};
+		try {
+			const slow = link.refreshCatalog(), failed = link.refreshCatalog();
+			reads[1]!.reject(new Error("offline"));
+			expect(await failed).toBe(false);
+			reads[0]!.resolve([{ id: "cached" }]);
+			await slow;
+			expect(link.models[0]?.id).toBe("cached");
+			expect(link.catalogStale).toBe(true);
+			const late = link.refreshCatalog(), current = link.refreshCatalog();
+			reads[3]!.resolve([]);
+			await current;
+			reads[2]!.reject(new Error("old request"));
+			await late;
+			expect(link.models).toEqual([]);
+			expect(link.catalogStale).toBe(false);
+		} finally { link.stop(); }
+	});
+
+	test("reconnecting with an unreadable catalog keeps the last models but marks them unverified", async () => {
+		const { link, api } = setup();
+		Object.assign(api, {
+			scoped: () => api, health: async () => ({}), listSessions: async () => ({ sessions: [] }),
+			workspace: async () => null, groups: async () => [], providers: async () => [],
+			configuration: async () => null, tools: async () => ({}),
+			models: async () => { throw new Error("catalog offline"); },
+		});
+		link.loaded = true;
+		link.models = [{ id: "old" }] as typeof link.models;
+		try {
+			await link.sync();
+			expect(link.netError).toContain("catalog offline");
+			expect(link.models[0]?.id).toBe("old");
+			expect(link.catalogStale).toBe(true);
+		} finally { link.stop(); }
+	});
+
 	test("failed picker reads keep the catalog and late replies after stop are ignored", async () => {
 		const { link, api } = setup();
 		Object.assign(api, { models: async () => [{ id: "deepseek" }] });

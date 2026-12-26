@@ -137,8 +137,9 @@ def main():
         api.call("PUT", "/configuration/providers/dead", {"name": "Dead upstream", "baseUrl": DEAD_URL, "api": "openai-completions", "authRequired": False,
                                                           "models": [{"id": "dead-model", "name": "Dead", "contextWindow": 8192, "maxTokens": 1024, "reasoning": False, "vision": False}]})
         # the same echo behind a model that can see pictures, so attached images go in inline (`#imageN`), not as files
-        api.call("PUT", "/configuration/providers/seer", {**ready["provider"], "name": "Seer upstream",
-                                                          "models": [{**ready["provider"]["models"][0], "id": "seer-model", "name": "Seer", "vision": True}]})
+        seer = {**ready["provider"], "name": "Seer upstream",
+                                                          "models": [{**ready["provider"]["models"][0], "id": "seer-model", "name": "Seer", "vision": True}]}
+        api.call("PUT", "/configuration/providers/seer", seer)
         api.default_model("echo", ready["model"])
         # client
         cport = free_port()
@@ -147,7 +148,7 @@ def main():
         client_url = f"http://127.0.0.1:{cport}"
         wait_http(client_url + "/", "vite preview", pv)
 
-        failed = run_flows(a, out, client_url, api_base, token, api, console, work)
+        failed = run_flows(a, out, client_url, api_base, token, api, console, work, seer)
     except BaseException as e:  # includes KeyboardInterrupt / SIGTERM
         failed = failed or f"setup: {type(e).__name__}: {str(e).replace(locals().get('token') or chr(0), '***')[:300]}"
     finally:
@@ -165,7 +166,7 @@ def main():
     print("PASS e2e smoke")
 
 
-def run_flows(a, out, client_url, api_base, token, api, console, work):
+def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
     """Runs the steps in order; returns None, or "<step>: <reason>" for the first one that failed."""
     requests: list[str] = []
     errors: list[str] = []
@@ -363,6 +364,32 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             assert wrap.evaluate("e => Math.abs(e.getBoundingClientRect().bottom - e.closest('.pane').getBoundingClientRect().bottom) <= 1"), "composer did not dock after send"
             expect(composer()).to_have_attribute("data-value", "")
 
+        def folder_menu():
+            tree = page.locator('[data-part="workspace-tree"]')
+            tree.get_by_role("button", name="파일 뷰어 펼치기").click()
+            tree.locator('[data-file="nested"]').click(button="right")
+            items = page.get_by_role("menuitem")
+            front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "삭제", "더 보기"]
+            expect(items).to_have_text(front)
+            items.last.click()
+            expect(items.first).to_have_text("뒤로")
+            page.keyboard.press("ArrowUp")
+            expect(items.last).to_be_focused()
+            for action in ("폴더 복사", "잘라내기", "폴더 복제"):
+                expect(page.get_by_role("menuitem", name=action, exact=True)).to_be_visible()
+            items.first.click()
+            expect(items).to_have_text(front)
+            # The tab strip has its own menu host: clicking + must replace, not stack, the folder menu.
+            add = page.get_by_role("button", name="새 대화 또는 터미널")
+            add.hover()
+            expect(items).to_have_text(front)
+            add.click()
+            expect(page.get_by_role("menu")).to_have_count(1)
+            expect(items.first).to_have_text("새 대화")
+            add.click()
+            expect(page.get_by_role("menu")).to_have_count(0)
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
+
         def b_fork_once():
             original = page.locator('[data-part="pane"][data-pane]').first.get_attribute('data-pane')
             pattern = f"**/sessions/{original}/fork"
@@ -478,6 +505,34 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                     expect(endpoint.get_by_text("DeepSeek 4.1 Flash", exact=True)).to_be_visible()
                     page.keyboard.press("Escape")
                     expect(endpoint).to_have_count(0)
+                    # A different editor removed a model. Cancel the rejected draft and reopen
+                    # without refreshing upstream: the stale row cannot reappear or be saved.
+                    edit = settings.locator('[data-provider="seer"]').get_by_role("button", name="수정", exact=True)
+                    edit.click()
+                    editor = page.get_by_role("dialog", name="연결 수정")
+                    expect(editor.locator(".mname")).to_have_text("Seer")
+                    provider_path = "/configuration/providers/seer"
+                    replacement = {"name": "Seer upstream", "api": "openai-completions", "baseUrl": DEAD_URL,
+                                   "authRequired": False, "models": [{"id": "replacement", "name": "Replacement", "contextWindow": 8192,
+                                                                    "maxTokens": 1024, "reasoning": False, "vision": False}]}
+                    try:
+                        api.call("PUT", provider_path, replacement)
+                        save = editor.get_by_role("button", name="저장", exact=True)
+                        with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(provider_path) and r.status == 409):
+                            save.click()
+                        expect(editor.get_by_text("다른 곳에서 모델 설정이 변경되어", exact=False)).to_be_visible()
+                        conflict = "console.error: Failed to load resource: the server responded with a status of 409 (Conflict)"
+                        if conflict in errors:
+                            errors.remove(conflict)
+                        editor.get_by_role("button", name="취소", exact=True).click()
+                        expect(editor).to_have_count(0)
+                        edit.click()
+                        expect(editor.locator(".mname")).to_have_text("Replacement")
+                        with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(provider_path) and r.status == 200):
+                            save.click()
+                        expect(editor).to_have_count(0)
+                    finally:
+                        api.call("PUT", provider_path, seer)
                     expect(settings.get_by_role("button", name="새 대화 기본 모델", exact=True)).to_have_count(0)
                     cli_tab.click()
                     expect(cli_tab).to_have_attribute("aria-selected", "true")
@@ -609,7 +664,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
 
         def b_scope_tabs():
             # Only Global has rows. Refresh must not move someone who chose the empty Project tab to add an item.
-            role = {"name": "reviewer", "scope": "global", "enabled": True, "tools": ["read"], "maxTurns": 12, "overridden": False}
+            role = {"name": "reviewer", "scope": "global", "model": "removed/vendor/flash", "enabled": True, "tools": ["read"], "maxTurns": 12, "overridden": False}
             tpl = {"name": "review", "scope": "global", "path": "/demo/review.md", "body": "Review", "overridden": False}
             roles, templates = [role], [tpl]
             role_url, tpl_url = api_base + "/configuration/subagents?*", api_base + "/templates?*"
@@ -643,6 +698,42 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
                 page.get_by_role("button", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)
+                if endpoint == role_url:
+                    row = dialog.locator('[data-role="reviewer"]')
+                    expect(row.get_by_text("모델 사용 불가", exact=True)).to_be_visible()
+                    expect(row.get_by_text("removed/vendor/flash", exact=True)).to_be_visible()
+                    # A failed catalog read isn't an empty catalog. Retry must replace the warning
+                    # with the current server's model without closing and reopening the list.
+                    items[0]["model"] = "echo/deepseek-4.1-flash"
+                    models = "**/models?configured=true"
+                    refresh = dialog.get_by_role("button", name="새로고침")
+                    page.route(models, lambda r: r.fulfill(status=200, body=""), times=1)
+                    refresh.click()
+                    stale = dialog.get_by_text("모델 목록을 확인하지 못했습니다. 새로고침해 주세요.", exact=True)
+                    expect(stale).to_be_visible()
+                    expect(row.get_by_text("모델 사용 불가", exact=True)).to_have_count(0)
+                    page.route(models, updated_models, times=1)
+                    refresh.click()
+                    expect(stale).to_have_count(0)
+                    expect(row.get_by_text("DeepSeek 4.1 Flash", exact=True)).to_be_visible()
+                    # Keep the same role open while another editor changes the real test connection.
+                    # The configuration event must refresh the preview without a second manual reload.
+                    items[0]["model"] = "seer/seer-model"
+                    refresh.click()
+                    label = row.locator(".role-model")
+                    expect(label).to_have_text("Seer")
+                    provider_path = "/configuration/providers/seer"
+                    try:
+                        api.call("PUT", provider_path, {**seer, "models": [{**seer["models"][0], "name": "QA Live"}]})
+                        expect(label).to_have_text("QA Live")
+                        api.call("PUT", provider_path, {**seer, "models": []})
+                        expect(row.get_by_text("모델 사용 불가", exact=True)).to_be_visible()
+                        expect(label).to_have_text("seer/seer-model")
+                    finally:
+                        api.call("PUT", provider_path, seer)
+                    expect(label).to_have_text("Seer")
+                    expect(row.get_by_text("모델 사용 불가", exact=True)).to_have_count(0)
+                    items[0].pop("model")  # the role now inherits the chat model
                 tabs = dialog.get_by_role("tablist", name="적용 범위")
                 expect(tabs.get_by_role("tab", selected=True)).to_contain_text("전역")
                 tabs.get_by_role("tab", name=re.compile("^프로젝트")).click()
@@ -666,6 +757,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 dialog.get_by_role("button", name="취소", exact=True).click()
                 page.go_back()
                 expect(tabs.get_by_role("tab", selected=True)).to_contain_text("전역")
+                if endpoint == role_url:
+                    expect(dialog.get_by_text("모델 사용 불가", exact=True)).to_have_count(0)
+                    expect(row.get_by_text("대화 모델", exact=True)).to_be_visible()
                 page.keyboard.press("Escape")
                 expect(dialog).to_have_count(0)
                 page.unroute(endpoint)
@@ -1396,7 +1490,34 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
             def check_menu(view):
                 sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Menu target"})["id"]
                 target = view.locator(f'.card.session[data-card$="/{sid}"]')
+                canvas = view.locator(".graph")
+                menu = view.get_by_role("menu")
+                if view == page:
+                    # A touch hold opens only the menu, not the chat underneath. A pan does neither.
+                    touch = {"pointerId": 7, "pointerType": "touch", "isPrimary": True, "buttons": 1, "clientX": 160, "clientY": 120}
+                    target.dispatch_event("pointerdown", touch)
+                    target.dispatch_event("pointermove", {**touch, "clientX": 164})
+                    expect(menu).to_have_count(0)
+                    page.wait_for_timeout(450)
+                    target.dispatch_event("pointerup", {**touch, "buttons": 0})
+                    expect(menu).to_be_visible()
+                    expect(view.get_by_role("dialog")).to_have_count(0)
+                    view.keyboard.press("Escape")
+                    expect(menu).to_be_hidden()
+                    target.dispatch_event("pointerdown", touch)
+                    target.dispatch_event("pointermove", {**touch, "clientX": 185})
+                    target.dispatch_event("pointerup", {**touch, "buttons": 0, "clientX": 185})
+                    expect(menu).to_have_count(0)
+                canvas.focus()
                 target.click(button="right")
+                expect(menu.get_by_role("separator")).to_have_count(1)
+                view.keyboard.press("ArrowLeft")
+                expect(target).to_have_class(re.compile(r"\bsel\b"))
+                view.keyboard.press("Escape")
+                expect(menu).to_be_hidden()
+                expect(target).to_have_class(re.compile(r"\bsel\b"))
+                canvas.press("Shift+F10")
+                expect(menu.get_by_role("menuitem").first).to_be_focused()
                 view.get_by_role("menuitem", name="세션 설정").click()
                 settings = page.get_by_role("dialog", name="세션 설정")
                 expect(settings.get_by_text(sid, exact=True)).to_be_visible()
@@ -2322,6 +2443,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work):
                 return None
             step("a1. selected paths and unsent drafts stay in the same folder", folder_drafts)
             step("b. send a message, see the echo", b_send)
+            step("b0m. folder transfers stay behind More", folder_menu)
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
             step("b1. view shortcuts open and close", b_shortcut_toggles)

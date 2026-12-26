@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { anchorShifted, foldMenu, hoverMenuZone, pointInRect } from "../src/lib/row-menu";
+import { anchorShifted, foldMenu, hoverMenuZone, menuPosition, pointInRect } from "../src/lib/row-menu";
 
 const ANCHOR = { left: 246, right: 266, top: 160, bottom: 180 };
 const MENU_RIGHT = { left: 272, right: 468, top: 156, bottom: 238 };
@@ -36,6 +36,39 @@ describe("row-menu geometry", () => {
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 102, left: 244 })).toBe(false);
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 103, left: 246 })).toBe(true);
 		expect(anchorShifted({ top: 100, left: 246 }, { top: 100, left: 249 })).toBe(true);
+	});
+});
+
+describe("placing a floating menu", () => {
+	// client px; chosen so the layout px stay integral at 100%, 150% and 200%
+	const BUTTON = { left: 150, right: 180, top: 154 };
+	const VIEWPORT = { width: 800, height: 600 };
+
+	test("converts client px to layout px at the current zoom", () => {
+		// 100%: right of the button + 6px, top - 4px
+		expect(menuPosition(BUTTON, VIEWPORT, 1, 100, false)).toEqual({ left: 186, top: 150, width: 196 });
+		// 150%: same client geometry, layout px divided by 1.5
+		expect(menuPosition(BUTTON, VIEWPORT, 1.5, 100, false)).toEqual({ left: 124, top: 100, width: 196 });
+		// 200%
+		expect(menuPosition(BUTTON, VIEWPORT, 2, 100, false)).toEqual({ left: 93, top: 75, width: 196 });
+	});
+
+	test("flips a button menu to the left when the right side is short", () => {
+		const pos = menuPosition({ left: 300, right: 320, top: 100 }, { width: 500, height: 400 }, 1, 120, false);
+		// would be 326 on the right (past 500 - 8), so it hangs off the button's left edge instead
+		expect(pos).toEqual({ left: 98, top: 96, width: 196 });
+	});
+
+	test("clamps to the 8px frame in narrow and low viewports", () => {
+		// width follows viewport - 16, and a menu taller than the viewport starts at the top frame
+		expect(menuPosition({ left: 60, right: 80, top: 50 }, { width: 200, height: 120 }, 1, 200, false)).toEqual({ left: 8, top: 8, width: 184 });
+		expect(menuPosition({ left: 60, right: 80, top: 50 }, { width: 150, height: 400 }, 1, 100, false).width).toBe(134);
+	});
+
+	test("context menus open at the pointer and flip away from the edge", () => {
+		const point = { left: 200, right: 200, top: 100 };
+		expect(menuPosition(point, { width: 1000, height: 800 }, 1, 100, true)).toEqual({ left: 200, top: 100, width: 196 });
+		expect(menuPosition({ left: 980, right: 980, top: 790 }, { width: 1000, height: 800 }, 1, 100, true)).toEqual({ left: 784, top: 692, width: 196 });
 	});
 });
 

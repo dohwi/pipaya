@@ -1939,7 +1939,7 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
-export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. get returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
+export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. Remote create cwd: existing directory on the destination (absolute, ~/ or relative to its default folder, no ..). Verify with get: cwd is home, workDir is the effective folder. get also returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read counts visible messages, not hidden tool rows. count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1980,7 +1980,7 @@ const peerTool: ToolDef = {
 				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; locally defaults to the oldest pending question" })),
 				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote default: destination server setting); set: permanent absolute home" })),
+				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote: path on destination relative to its default folder, ~/ or absolute); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
 				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
@@ -2123,20 +2123,22 @@ export async function delegateBatch<T extends { role: string; task: string; mode
  * for a single subagent), the first subagent's model and role, and every subagent's own details under `batch`.
  */
 function batchDetails(each: unknown[]): Record<string, unknown> {
-	const ok = each.filter((d): d is { model?: string; role?: string; turns?: number; usage?: Record<string, unknown> } => !!d && typeof d === "object" && !("error" in d));
+	const succeeded = (d: unknown): d is { model?: string; role?: string; turns?: number; usage?: Record<string, unknown> } => !!d && typeof d === "object" && !("error" in d);
+	const first = succeeded(each[0]) ? each[0] : undefined;
+	const ok = each.filter(succeeded);
 	// the same shape subagentUsage gives one subagent: numbers, `cost` a plain total
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
 	for (const d of ok) for (const k of Object.keys(usage) as (keyof typeof usage)[]) usage[k] += Number(d.usage?.[k]) || 0;
 	return {
-		...(ok[0]?.model ? { model: ok[0].model } : {}),
-		...(ok[0]?.role ? { role: ok[0].role } : {}),
+		...(first?.model ? { model: first.model } : {}),
+		...(first?.role ? { role: first.role } : {}),
 		turns: ok.reduce((n, d) => n + (typeof d.turns === "number" ? d.turns : 0), 0),
 		usage,
 		batch: each,
 	};
 }
 
-const MODEL_HINT = "Pick a fast, cheap model for searches, summaries and simple checks, a strong one for root-cause analysis or design judgement. Omit `model` to use the role's own model, else this session's.";
+const MODEL_HINT = "Omit `model` for a defined role to use its own model, else this session's. Override only with an exact provider/model pair; never guess the provider. Pick a fast, cheap model for searches and simple checks, a strong one for root-cause analysis or design judgement.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
 export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerToolAvailable = true): { tool: string; param: string } | null {
 	if (!p || p.policy === "defined") return null;
@@ -2178,14 +2180,14 @@ const delegateTool: ToolDef = {
 					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking }));
 				if (!rest.length) return ctx.delegate(id, first, signal, (t, model) => onUpdate?.(text(t, { running: true, model })));
 				// Match batchDetails: keep the leading model stable as other lanes report progress.
-				const models: string[] = [];
+				let firstModel: string | undefined;
 				return delegateBatch([first, ...rest], async (input, i) => {
 					// each subagent waits for a free slot of the session (and takes it) rather than failing on a full one
 					const slot = await ctx.delegateSlot?.(signal);
 					try {
 						return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t, model) => {
-							models[i] = model;
-							onUpdate?.(text(t ? `[${i + 1}] ${t}` : "", { running: true, model: models.find(Boolean) }));
+							if (i === 0) firstModel = model;
+							onUpdate?.(text(t ? `[${i + 1}] ${t}` : "", { running: true, model: firstModel }));
 						});
 					}
 					finally { slot?.(); }

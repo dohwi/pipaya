@@ -62,6 +62,19 @@ export function modelRefHintOf(ref: string | undefined | null): string {
 	return modelRefHint(provider, id);
 }
 
+/** Earlier servers copied the first *successful* task to the top level. A batch card
+ * always describes task zero, including when its only record is a failure. */
+export function delegateModelRef(details: Record<string, unknown> | undefined, requested: unknown): string {
+	const first = Array.isArray(details?.batch) ? details.batch[0] : details;
+	return typeof first?.model === "string" && first.model ? first.model : typeof requested === "string" ? requested : "";
+}
+
+/** A failed delegate needs the exact API ref in both the folded summary and the open card. */
+export function delegateModelName(models: readonly Named[], ref: string, failed: boolean, details?: Record<string, unknown>): string {
+	const firstFailed = Array.isArray(details?.batch) && details.batch[0]?.error;
+	return ((failed || firstFailed) && modelRefHintOf(ref)) || modelRefName(models, ref);
+}
+
 /**
  * What `/model` takes for a model: its id (`provider/id` when two share it) for an API model; its name for an agent CLI
  * model, qualified by CLI when the same name appears under another CLI.

@@ -23,7 +23,7 @@
 	import ModelPage from "./ModelPage.svelte";
 	import type { CatalogInfo, CatalogModel, ConnectionResult, CustomProvider } from "../../lib/types";
 	import { directRouter, proxyTierApi } from "../../lib/service-tier";
-	import { applyMatch, collectModels, formFromProvider, headerError, initialKey, keysError, connectionPayload, newForm, newRow, unsupportedKeySettings, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
+	import { applyMatch, isMissingRow, listingKey, mergeDiscovered, collectModels, formFromProvider, headerError, initialKey, keysError, connectionPayload, newForm, newRow, unsupportedKeySettings, slug, snapshot, type Form, type LocalPreset, type Row } from "../../lib/connection-form";
 
 	/**
 	 * The add / edit dialog for one custom (OpenAI- or Anthropic-compatible) connection: its address and format, and
@@ -40,7 +40,7 @@
 	}: {
 		api: () => Api | null;
 		start: { kind: "new"; preset?: LocalPreset } | { kind: "edit"; provider: CustomProvider };
-		onclose: () => void;
+		onclose: (stale: boolean) => void;
 		onsaved: () => void;
 		/**
 		 * Draw only the form (body and footer) for a dialog that already exists, which owns the header and the close button:
@@ -53,6 +53,7 @@
 
 	let busy = $state(false);
 	let formError = $state("");
+	let stale = false;
 	let tests = $state<Record<string, ConnectionResult | "running">>({});
 	const canTest = $derived(start.kind === "edit" && start.provider.configured);
 
@@ -132,14 +133,15 @@
 
 	let discovering = $state(false);
 	let discoverNote = $state("");
-	/** Fetch the upstream's own /models and add what is not listed yet. Fetched models keep their id fixed. */
-	async function discover(): Promise<boolean> {
+	/** Only the explicit button queries /models. Keep the result in the draft until Save. */
+	async function discover() {
 		const a = api();
 		const f = form;
-		if (!a || !f) return false;
+		if (!a || !f || busy || discovering) return;
 		formError = "";
 		discoverNote = "";
-		if (!f.baseUrl.trim()) return void (formError = t("Endpoint URL을 입력하세요.")), false;
+		if (!f.baseUrl.trim()) return void (formError = t("Endpoint URL을 입력하세요."));
+		const key = listingKey(f);
 		discovering = true;
 		try {
 			// A key typed into a new connection, else the first new key typed into the list, else the saved ones (the server picks).
@@ -147,26 +149,12 @@
 			const row = f.keys.find((k) => !k.id && k.key.trim());
 			const typed = initialKey(f)?.key || row?.key.trim() || "";
 			const [res] = await Promise.all([a.discoverModels({ baseUrl: f.baseUrl.trim(), api: f.api, ...(f.isNew ? {} : { providerId: f.id }), ...(typed ? { apiKey: typed } : {}), ...(row ? { keyProxy: row.proxy.trim() } : {}), proxy: f.proxy.trim() }), ensureCatalog()]);
-			f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
-			const have = new Set(f.rows.map((r) => r.id.trim()));
-			let added = 0;
-			for (const m of res.models) {
-				if (have.has(m.id)) {
-					const existing = f.rows.find((r) => r.id.trim() === m.id);
-					if (existing) existing.fromUpstream = true;
-					continue;
-				}
-				const row: Row = { ...newRow(), id: m.id, name: m.name ?? "", fromUpstream: true };
-				const hit = matchOf(m.id);
-				if (hit) applyMatch(row, hit);
-				f.rows.push(row);
-				added++;
-			}
-			discoverNote = added ? t("{n}개 모델을 불러왔습니다.", { n: added }) : t("새로 추가할 모델이 없습니다.");
-			return true;
+			if (form !== f || listingKey(f) !== key) return;
+			const { added, skipped, gone } = mergeDiscovered(f, res.models, matchOf);
+			discoverNote = [added ? t("새 모델 {n}개", { n: added }) : "", gone ? t("사용 불가 {n}개", { n: gone }) : "",
+				skipped ? t("100개 한도로 {n}개 제외", { n: skipped }) : ""].filter(Boolean).join(" · ") || t("모델 목록이 최신입니다.");
 		} catch (e) {
 			formError = errorText(e);
-			return false;
 		} finally {
 			discovering = false;
 		}
@@ -227,15 +215,17 @@
 	}
 	function removeModel() {
 		if (!form || editing === null) return;
-		form.rows.splice(editing, 1);
+		removeAt(editing);
 		fresh = false;
 		editing = null;
 	}
 	function removeAt(i: number) {
+		discoverNote = "";
 		form?.rows.splice(i, 1);
 	}
 	function pruneMissing() {
-		if (form) form.rows = form.rows.filter((r) => !r.unavailable);
+		discoverNote = "";
+		if (form) form.rows = form.rows.filter((r) => !isMissingRow(r));
 	}
 	function onName(v: string) {
 		if (!form) return;
@@ -262,23 +252,16 @@
 	let confirmClose = $state(false);
 	const dirty = () => !!form && snapshot(form) !== initial;
 
-	/** A connection can be saved without models; a new one with none listed tries the upstream's list but never depends on it. */
+	/** An empty list is intentional, including after deleting the last model. */
 	async function save() {
 		const a = api();
 		const f = form;
-		if (!a || !f) return;
+		if (!a || !f || busy || discovering) return;
 		if (editing !== null) return closeModel(); // Enter inside a model page just goes back
 		formError = "";
 		confirmClose = false;
 		const invalid = headerError(f) ?? keysError(f);
 		if (invalid) return void (formError = invalid);
-		// A new connection with no models yet tries to read them from its upstream; if that fails it is still saved, empty.
-		if (!f.rows.some((r) => r.id.trim())) {
-			busy = true;
-			await discover();
-			busy = false;
-			formError = "";
-		}
 		f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
 		const res = collect(f, true);
 		if ("error" in res) return void (formError = res.error);
@@ -288,6 +271,7 @@
 			await a.saveCustomProvider(f.id, connectionPayload(f, out));
 			onsaved();
 		} catch (err) {
+			if (err instanceof ApiError && err.data?.reason === "models_changed") stale = true;
 			formError = err instanceof ApiError && err.status === 400 && unsupportedKeySettings(err.message) ? t("서버 업데이트 필요") : errorText(err);
 		} finally {
 			busy = false;
@@ -308,7 +292,7 @@
 			return;
 		}
 		form = null;
-		onclose();
+		onclose(stale);
 	};
 </script>
 
@@ -397,7 +381,7 @@
 				<Button variant="primary" onclick={closeModel}>{t("완료")}</Button>
 			{:else}
 				<Button variant="ghost" onclick={() => close()} disabled={busy}>{t("취소")}</Button>
-				<Button variant="primary" type="submit" disabled={busy}>{busy ? (form.isNew ? t("확인 중…") : t("저장 중…")) : t("저장")}</Button>
+				<Button variant="primary" type="submit" disabled={busy || discovering}>{busy ? (form.isNew ? t("확인 중…") : t("저장 중…")) : t("저장")}</Button>
 			{/if}
 		</DialogFooter>
 	</form>

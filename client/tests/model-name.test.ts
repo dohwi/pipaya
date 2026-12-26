@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { modelDisplayName, modelRefName, providerDisplayName, splitModelRef } from "../src/lib/model-name";
+import { delegateModelName, delegateModelRef, modelDisplayName, modelRefName, providerDisplayName, splitModelRef } from "../src/lib/model-name";
 
 const models = [
 	{ provider: "echo", id: "echo-model", name: "내 에코 모델" },
@@ -44,4 +44,22 @@ describe("modelRefName and providerDisplayName", () => {
 		expect(providerDisplayName(p, "gone")).toBe("gone");
 		expect(providerDisplayName(p, undefined)).toBe("");
 	});
+});
+
+test("a replayed batch never labels the leading role with another role's successful model", () => {
+	const second = { model: "other/fast" };
+	const old = { ...second, batch: [{ error: true }, second] };
+	expect(delegateModelRef(old, "requested/m")).toBe("requested/m");
+	expect(delegateModelRef(old, undefined)).toBe("");
+	expect(delegateModelName(models, "wrong/flash", false, old)).toBe("wrong/flash");
+	expect(delegateModelName(models, "echo/echo-model", false, { batch: [{}, { error: true }] })).toBe("내 에코 모델");
+	expect(delegateModelRef({ batch: [{ model: "actual/m" }, second] }, "requested/m")).toBe("actual/m");
+	expect(delegateModelRef({ running: true, model: "fallback/m" }, "requested/m")).toBe("fallback/m");
+});
+
+test("a failed delegate shows the exact API connection, never a CLI account id", () => {
+	expect(delegateModelName(models, "echo/echo-model", false)).toBe("내 에코 모델");
+	expect(delegateModelName(models, "gone/echo-model", true)).toBe("gone/echo-model");
+	expect(delegateModelName(models, "other/echo-model", true)).toBe("other/echo-model");
+	expect(delegateModelName(models, "acp-agy/private-profile/vendor/flash", true)).toBe("vendor/flash");
 });

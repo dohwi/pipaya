@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, copyFileSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { closeSync, constants, copyFileSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { badRequest, conflict } from "../errors.ts";
-import { withPathLock } from "../tools.ts";
+import { isInside, withPathLock } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 const uploadLimit = 16 * 1024 * 1024;
@@ -80,6 +80,104 @@ export function moveFile(from: string, to: string, version: string, ops = { link
 	}
 }
 
+/** Move the directory itself, never walk its contents or follow child links. A recursive
+ * copy followed by removal could lose concurrent writes or leave half a tree behind. */
+function moveTree(from: string, to: string, trash = true) {
+	try { renameSync(from, to); }
+	catch (e) {
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code === "EXDEV") throw conflict(trash ? "trash is on another volume" : "folder on another volume");
+		if (code === "EACCES" || code === "EPERM" || code === "EBUSY") throw conflict("folder unavailable");
+		if (code === "EEXIST" || code === "ENOTEMPTY") throw conflict("name already exists");
+		throw e;
+	}
+}
+
+/** Build a private sibling first. Never merge into a destination or traverse links,
+ * even inside a nested folder. Bound synchronous work on the server's request thread. */
+function copyTree(from: string, to: string, version: string) {
+	let stage: string;
+	try { stage = mkdtempSync(join(dirname(to), ".pipaya-copy-")); }
+	catch (e) {
+		if (["EACCES", "EPERM", "EROFS"].includes((e as NodeJS.ErrnoException).code ?? "")) throw conflict("folder unavailable");
+		throw e;
+	}
+	const owner = lstatSync(stage, { bigint: true });
+	let remaining = 10_000;
+	let bytes = 256 * 1024 * 1024;
+	const buffer = Buffer.allocUnsafe(128 * 1024);
+	const modes: { path: string; mode: number; identity: Identity }[] = [];
+	const mask = 0o777 & ~process.umask();
+	const setMode = ({ path, mode, identity }: (typeof modes)[number], restore = false) => {
+		const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | (constants.O_NOFOLLOW ?? 0));
+		try {
+			const dir = fstatSync(fd, { bigint: true });
+			if (dir.dev !== identity.dev || dir.ino !== identity.ino) throw conflict("entry changed");
+			fchmodSync(fd, restore ? 0o700 : mode);
+		} finally { closeSync(fd); }
+	};
+	const copy = (src: string, dest: string) => {
+		const before = inspect(src);
+		const mode = lstatSync(src).mode & mask;
+		const identity = lstatSync(dest, { bigint: true });
+		if (!before.dir || relative(src, realpathSync(src)) || relative(dest, realpathSync(dest))) throw invalid();
+		const names = readdirSync(src);
+		if ((remaining -= names.length) < 0) throw conflict("folder copy too large");
+		for (const name of names) {
+			if (!valid(name)) throw conflict("unsupported folder contents");
+			const file = join(src, name), next = join(dest, name);
+			const st = lstatSync(file, { bigint: true });
+			if (st.isDirectory()) {
+				mkdirSync(next, { mode: 0o700 });
+				copy(file, next);
+				continue;
+			}
+			if (!st.isFile()) throw conflict("unsupported folder contents");
+			const size = Number(st.size);
+			if ((bytes -= size) < 0) throw conflict("folder copy too large");
+			// Pin the source to the inspected regular file and never read past its initial size.
+			const fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
+			try {
+				const opened = fstatSync(fd, { bigint: true });
+				if (!opened.isFile() || opened.dev !== st.dev || opened.ino !== st.ino || relative(file, realpathSync(file))) throw conflict("entry changed");
+				const out = openSync(next, "wx", Number(st.mode) & 0o777);
+				try {
+					for (let offset = 0; offset < size;) {
+						const n = readSync(fd, buffer, 0, Math.min(size - offset, buffer.length), offset);
+						if (!n) throw conflict("entry changed");
+						writeFileSync(out, buffer.subarray(0, n));
+						offset += n;
+					}
+				} finally { closeSync(out); }
+				const after = fstatSync(fd, { bigint: true });
+				if (after.ctimeNs !== st.ctimeNs || after.size !== st.size || !sameFile(file, st)) throw conflict("entry changed");
+			} finally { closeSync(fd); }
+		}
+		if (inspect(src).version !== before.version) throw conflict("entry changed");
+		if (process.platform !== "win32") modes.push({ path: dest, mode, identity });
+	};
+	try {
+		if (isInside(from, stage)) throw invalid();
+		copy(from, stage);
+		// Keep the staging root private until its descendants have their final permissions.
+		for (const dir of modes) setMode(dir);
+		const ready = lstatSync(stage, { bigint: true });
+		if (ready.dev !== owner.dev || ready.ino !== owner.ino || inspect(from).version !== version) throw conflict("entry changed");
+		vacant(to);
+		moveTree(stage, to, false);
+	} catch (e) {
+		const now = lstatSync(stage, { bigint: true, throwIfNoEntry: false });
+		if (now?.isDirectory() && now.dev === owner.dev && now.ino === owner.ino) {
+			// Publishing can fail after read-only modes were applied. Reopen parents first.
+			for (const dir of modes.reverse()) setMode(dir, true);
+			rmSync(stage, { recursive: true });
+		}
+		const code = (e as NodeJS.ErrnoException).code;
+		if (code === "EACCES" || code === "EPERM" || code === "EBUSY") throw conflict("folder unavailable");
+		throw e;
+	}
+}
+
 // Keep recoverable files outside the repository, scoped to the canonical workspace.
 function binFor(dataDir: string, root: string) {
 	const base = realpathSync(dataDir);
@@ -98,8 +196,15 @@ function record(bin: string, id: string) {
 	const meta = join(bin, `${id}.json`);
 	if (!lstatSync(meta, { throwIfNoEntry: false })?.isFile()) throw invalid();
 	const { path, dir, time } = JSON.parse(readFileSync(meta, "utf8"));
-	if (typeof path !== "string" || typeof dir !== "boolean" || typeof time !== "number") throw invalid();
-	return { id, path, dir, time };
+	// Boolean true is a metadata-only empty folder. Older servers reject "tree" rather
+	// than silently restoring an empty directory and dropping the payload's record.
+	if (typeof path !== "string" || (typeof dir !== "boolean" && dir !== "tree") || typeof time !== "number") throw invalid();
+	const source = join(bin, id);
+	const payload = lstatSync(source, { throwIfNoEntry: false });
+	if (dir === "tree" && !payload?.isDirectory()) throw invalid();
+	if (dir === false && !payload?.isFile()) throw invalid();
+	if (dir === true && payload) throw invalid();
+	return { item: { id, path, dir: dir !== false, time }, tree: dir === "tree", source, meta };
 }
 
 export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id: string) => string, dataDir: string, rewinding?: (id: string) => boolean) {
@@ -109,7 +214,7 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 			params: Type.Object({ id: Type.String() }),
 			body: Type.Object({
 				workDir: Type.String(), path: Type.String(), action: Type.Union(actions.map((a) => Type.Literal(a))),
-				name: Type.Optional(Type.String()), version: Type.Optional(Type.String()),
+				name: Type.Optional(Type.String()), version: Type.Optional(Type.String()), recursive: Type.Optional(Type.Boolean()),
 				content: Type.Optional(Type.String({ maxLength: Math.ceil(uploadLimit / 3) * 4 })),
 			}),
 		},
@@ -120,10 +225,8 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 		if (action === "trash") {
 			const bin = binFor(dataDir, root);
 			const entries = readdirSync(bin).filter((f) => f.endsWith(".json")).flatMap((f) => {
-				try {
-					const item = record(bin, f.slice(0, -5));
-					return item.dir || lstatSync(join(bin, item.id), { throwIfNoEntry: false })?.isFile() ? [item] : [];
-				} catch { return []; }
+				try { return [record(bin, f.slice(0, -5)).item]; }
+				catch { return []; }
 			});
 			return { entries: entries.sort((a, b) => b.time - a.time) };
 		}
@@ -141,15 +244,12 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 				if (action === "mkdir") mkdirSync(abs);
 				else if (action === "restore") {
 					const bin = binFor(dataDir, root);
-					const item = record(bin, name ?? "");
+					const { item, tree, source, meta } = record(bin, name ?? "");
 					if (item.path !== path) throw invalid();
-					const source = join(bin, item.id);
-					if (item.dir) mkdirSync(abs);
-					else {
-						if (!lstatSync(source, { throwIfNoEntry: false })?.isFile()) throw invalid();
-						moveFile(source, abs, inspect(source).version);
-					}
-					unlinkSync(`${source}.json`);
+					if (tree) moveTree(source, abs);
+					else if (item.dir) mkdirSync(abs);
+					else moveFile(source, abs, inspect(source).version);
+					unlinkSync(meta);
 				} else {
 					if (action === "upload" && content === undefined) throw invalid();
 					const bytes = Buffer.from(action === "upload" ? content! : "", "base64");
@@ -161,16 +261,24 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 			const st = inspect(abs);
 			if (action === "delete" && st.dir || action === "rmdir" && !st.dir) throw invalid();
 			if (!version || st.version !== version) throw conflict("entry changed");
+			if (st.dir) {
+				const base = realpathSync(dataDir);
+				const trash = join(base, "workspace-trash");
+				if (isInside(abs, base) || isInside(trash, abs) || isInside(trash, dest)) throw invalid();
+			}
 			if (action === "delete" || action === "rmdir") {
-				if (st.dir && readdirSync(abs).length) throw conflict("directory is not empty");
+				const tree = st.dir && readdirSync(abs).length > 0;
+				// Old clients only confirmed deletion of an empty folder.
+				if (tree && !body.recursive) throw conflict("directory is not empty");
 				const bin = binFor(dataDir, root);
 				const item = { id: randomUUID(), path, dir: st.dir, time: Date.now() };
 				const source = join(bin, item.id);
 				vacant(source);
-				createFile(`${source}.json`, JSON.stringify(item), 0o600);
+				createFile(`${source}.json`, JSON.stringify(tree ? { ...item, dir: "tree" } : item), 0o600);
 				try {
 					if (inspect(abs).version !== version) throw conflict("entry changed");
-					if (st.dir) rmdirSync(abs);
+					if (tree) moveTree(abs, source);
+					else if (st.dir) rmdirSync(abs);
 					else moveFile(abs, source, version);
 				} catch (e) {
 					// If cleanup itself failed, leave the remaining trash payload recoverable.
@@ -181,8 +289,9 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 			}
 			vacant(dest);
 			if (st.dir) {
-				if (action === "copy" || dest.startsWith(abs + sep)) throw invalid();
-				renameSync(abs, dest);
+				if (isInside(abs, dest)) throw invalid();
+				if (action === "copy") copyTree(abs, dest, version);
+				else moveTree(abs, dest, false);
 			} else if (action === "copy") {
 				copyFileSync(abs, dest, constants.COPYFILE_EXCL);
 			} else {

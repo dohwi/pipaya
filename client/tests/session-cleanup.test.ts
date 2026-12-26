@@ -272,6 +272,15 @@ describe("handleOpenServerEvent lifecycle cleanup callbacks", () => {
 		return { ctx, closed, deleted, groupsDeleted, fullDropped };
 	}
 
+	test("an open server connection change refreshes both the catalog and settings previews", () => {
+		const { ctx } = makeCtx();
+		let catalog = 0, settings = 0;
+		ctx.refreshProviders = () => { catalog++; };
+		ctx.bumpConfig = () => { settings++; };
+		handleOpenServerEvent(ctx, { type: "provider_updated", sessionId: null, id: 1, ts: 1, data: { id: "demo", configured: false } });
+		expect([catalog, settings]).toEqual([1, 1]);
+	});
+
 	test("a new session home refreshes workspace folders without closing or replacing the tab", () => {
 		const { ctx, closed, deleted } = makeCtx();
 		let refreshes = 0;

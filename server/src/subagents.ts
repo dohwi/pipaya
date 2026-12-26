@@ -310,7 +310,6 @@ function roleFiles(dir: string, name: string) {
 export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: string, name: string, input: SubagentInput, create: boolean): SubagentDef {
 	if (create && !isCatalogId("subagent", name)) throw badRequest(`for new role names, ${catalogIdRule("subagent")}`);
 	if (!create && !SUBAGENT_NAME.test(name)) throw badRequest("role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)");
-	if (input.model !== undefined && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const dir = dirOf(scope, cwd, home);
 	const { file: existing, entry } = roleFiles(dir, name);
 	const file = existing ?? entry;
@@ -318,6 +317,10 @@ export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: str
 	if (!create && !existing) throw notFound(`subagent role "${name}"`);
 	let meta: Record<string, unknown> = {};
 	if (existing) { try { meta = parseFrontmatter(readFileSync(file, "utf8")) ?? {}; } catch { /* unreadable: rewritten from the form */ } }
+	// A manually written bare id inherits the caller's connection. Keep it when editing
+	// other fields, but do not accept new unqualified selections from a picker.
+	const keepBare = input.model === meta.model && typeof input.model === "string" && /^[^/\s]+$/.test(input.model);
+	if (input.model !== undefined && !keepBare && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const set = (k: string, v: unknown) => { if (v === undefined || v === "") delete meta[k]; else meta[k] = v; };
 	set("description", input.description.trim());
 	set("model", input.model);
