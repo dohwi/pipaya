@@ -97,6 +97,8 @@ export interface MenuEntry {
 	tilt?: number;
 	/** Lesser used: a long menu keeps it behind "more" (`foldMenu`) */
 	extra?: boolean;
+	/** Final action, separated from the main list and kept below More. */
+	footer?: boolean;
 	run: () => void;
 }
 
@@ -162,14 +164,14 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 			...pinEntry(g.id, act),
 			{ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => act.renameGroup(g) },
 			...(act.arrangeGroup ? [{ icon: "group-open", label: t("자동 정렬"), title: arrangeTitle, run: () => act.arrangeGroup!(g.id) } satisfies MenuEntry] : []),
-			...(act.dissolveGroup ? [{ icon: "unlink", label: t("그룹 해제"), title: t("그룹 해제 (대화는 그대로 남습니다)"), run: () => act.dissolveGroup!(g.id) } satisfies MenuEntry] : []),
+			...(act.dissolveGroup ? [{ icon: "unlink", label: t("그룹 해제"), footer: true, title: t("그룹 해제 (대화는 그대로 남습니다)"), run: () => act.dissolveGroup!(g.id) } satisfies MenuEntry] : []),
 		];
 	}
 	const x = target.x;
 	const close: MenuEntry =
 		target.kind === "terminal"
-			? { icon: "x", label: t("터미널 닫기"), title: t("셸을 종료합니다"), run: () => act.closeTerminal(x.id) }
-			: { icon: "x", label: t("닫기"), title: t("닫기 (/resume 으로 다시 열기)"), run: () => act.closeSession(x.id) };
+			? { icon: "x", label: t("터미널 닫기"), footer: true, title: t("셸을 종료합니다"), run: () => act.closeTerminal(x.id) }
+			: { icon: "x", label: t("닫기"), footer: true, title: t("닫기 (/resume 으로 다시 열기)"), run: () => act.closeSession(x.id) };
 	const leave = act.leaveGroup;
 	// a pane arranges the split tab it sits in, the same picker as the tab's own menu
 	const arrange = act.arrangeGroup;
@@ -297,7 +299,7 @@ export function projectMenuEntries(act: ProjectActions, os?: string): MenuEntry[
 		...(act.setWorkdir ? [{ icon: "folder", label: t("기본 작업 폴더 변경"), extra: true, title: act.workdirHint ? t("현재 기본 · {path}", { path: act.workdirHint }) : t("이 프로젝트에서 새 대화 또는 터미널을 열 때 쓸 폴더를 바꿉니다"), run: act.setWorkdir } satisfies MenuEntry] : []),
 		...(act.openWorktree ? [{ icon: "fork", label: t("워크트리 열기"), extra: true, title: "", run: act.openWorktree } satisfies MenuEntry] : []),
 		...(act.copyPath ? [{ icon: "copy", label: t("경로 복사"), title: "", run: act.copyPath } satisfies MenuEntry] : []),
-		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
+		...(act.dissolve ? [{ icon: "unlink", label: t("프로젝트 풀기"), footer: true, title: t("폴더들을 자동 묶기로 되돌립니다"), run: act.dissolve } satisfies MenuEntry] : []),
 	];
 }
 
