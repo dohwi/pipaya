@@ -6,10 +6,10 @@ import { workspaceViewer } from "./workspace-viewer.svelte";
 import { isDesktopTauri, isTauri } from "./tauri";
 import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
-import { paneToward, panesOf, type Edge } from "./layout";
+import { paneToward, swap, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
 import { attentionTarget, stepRailTarget, stepRowTarget, stepWorkspaceTarget, type StepTarget } from "./step-session";
-import { stepFrom, tabPanes } from "./nav";
+import { adjacentPane, stepFrom, tabPanes } from "./nav";
 import { appTakesKey } from "./terminal";
 import {
   isAltNavImeBypass,
@@ -337,13 +337,17 @@ function focusToward(edge: Edge) {
   }
 }
 
-function cyclePane() {
+function cyclePane(step: 1 | -1, mode: "focus" | "swap") {
   const g = app.activeGroup;
-  if (!g || !app.activeId) return;
-  const ids = panesOf(g.layout).filter((x) => app.shows(x));
-  const id = stepFrom(ids, app.activeId, 1);
-  if (id && id !== app.activeId) {
-    app.zoomId = null;
+  const current = app.activeId;
+  if (!g || !current) return;
+  const id = adjacentPane(g.layout, current, step, (x) => app.shows(x));
+  if (!id) return;
+  app.zoomId = null;
+  if (mode === "swap") {
+    if (app.isFull(g.id)) app.toggleFull(g.id);
+    void app.saveLayout(g.id, swap(g.layout, current, id));
+  } else {
     void app.openSession(id);
   }
 }
@@ -548,7 +552,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   focusRight: () => focusToward("right"),
   focusUp: () => focusToward("top"),
   focusDown: () => focusToward("bottom"),
-  cyclePane,
+  cyclePane: () => cyclePane(1, "focus"),
+  cyclePaneBack: () => cyclePane(-1, "focus"),
+  swapPaneNext: () => cyclePane(1, "swap"),
+  swapPanePrev: () => cyclePane(-1, "swap"),
   ungroup: () => {
     if (app.activeId && app.activeGroup) return app.leaveGroup(app.activeId);
     app.toast(t("그룹에 속한 대화가 아닙니다"), "error");

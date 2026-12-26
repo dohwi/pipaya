@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { pair, pane, paneToward, splitAt, type Layout } from "../src/lib/layout";
-import { dirPaneCount, needsLook, sessionOrder, sidebarDirs, stepFrom, tabOf } from "../src/lib/nav";
+import { pair, pane, paneToward, panesOf, setRatio, splitAt, swap, type Layout } from "../src/lib/layout";
+import { adjacentPane, dirPaneCount, needsLook, sessionOrder, sidebarDirs, stepFrom, tabOf } from "../src/lib/nav";
 import { registerRenamePlace, renameNow } from "../src/lib/rename-places";
 import { ACTIONS, DEFAULT_BINDINGS, MAX_KEYS, RENAME_KEY, actionFor, fixedActionFor, buildCombo, chordNext, chordOptions, hasLongerBinding, isNativeTextEditCombo, nextChord, emptyRecording, escapeShouldStop, escapeShouldUnzoom, renameShouldFallThrough, tabComboYieldsFocus, yieldsToNativeTextEdit, OVERLAY_SELECTOR, keyCount, recordKey, recordingCombo, recordingIsEmpty, recordingLabel, undoRecording, type Recording, type TextEditTarget } from "../src/lib/keys";
 import type { Group, Session } from "../src/lib/types";
@@ -689,5 +689,32 @@ describe("chord strip scrolling", () => {
 		expect(strip).toContain("onwheel={onWheel}");
 		expect(strip).toMatch(/function onWheel[\s\S]*?holdChord\(\)/);
 		expect(src("../src/App.svelte")).toContain('closest(\'[data-part="chord-strip"]\')');
+	});
+});
+
+describe("split pane shortcuts", () => {
+	test("F6 cycles, Mod swaps and Shift reverses either action", () => {
+		expect(actionFor("F6", DEFAULT_BINDINGS)).toBe("cyclePane");
+		expect(actionFor("Shift+F6", DEFAULT_BINDINGS)).toBe("cyclePaneBack");
+		expect(actionFor("Mod+F6", DEFAULT_BINDINGS)).toBe("swapPaneNext");
+		expect(actionFor("Mod+Shift+F6", DEFAULT_BINDINGS)).toBe("swapPanePrev");
+	});
+
+	const layout = setRatio(splitAt(pair("a", "b"), "b", "c", "bottom"), [], 0.6);
+	const all = () => true;
+	test("1+2 wraps in both directions, skipping unavailable panes", () => {
+		expect(adjacentPane(layout, "c", 1, all)).toBe("a");
+		expect(adjacentPane(layout, "a", -1, all)).toBe("c");
+		expect(adjacentPane(layout, "a", 1, (id) => id !== "b")).toBe("c");
+		expect(adjacentPane(layout, "a", 1, (id) => id === "a")).toBeNull();
+		expect(adjacentPane(layout, "missing", -1, all)).toBeNull();
+	});
+
+	test("successive swaps move the same pane without changing split ratios", () => {
+		const move = (l: Layout, step: 1 | -1) => swap(l, "a", adjacentPane(l, "a", step, all)!);
+		const first = move(layout, 1);
+		expect(panesOf(first)).toEqual(["b", "a", "c"]);
+		expect(panesOf(move(first, 1))).toEqual(["b", "c", "a"]);
+		expect(move(first, -1)).toEqual(layout);
 	});
 });

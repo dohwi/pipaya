@@ -40,6 +40,7 @@ export const NAV_ACTIONS: ReadonlySet<ActionId> = new Set([
   "focusUp",
   "focusDown",
   "cyclePane",
+  "cyclePaneBack",
 ]);
 
 export function isNavAction(id: ActionId | null | undefined): id is ActionId {
