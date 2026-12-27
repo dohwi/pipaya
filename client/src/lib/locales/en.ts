@@ -709,6 +709,7 @@ export const en: Record<string, string> = {
 	"텍스트 입력, 추가한 뒤 끌어서 옮기기": "Type text, then drag it into place",
 	"선택한 표시 삭제": "Delete selected mark",
 	"이미지에 그리기": "Draw on the image",
+	"Enter로 표시 선택 · 방향키로 이동": "Enter to select a mark, arrow keys to move it",
 	"이미지를 편집하지 못했습니다": "Couldn't edit the image",
 	"축소": "Zoom out",
 	"원래 크기로": "Actual size",

@@ -498,6 +498,19 @@
 				e.preventDefault();
 				abandon();
 				selected = undefined;
+			} else if (plain && target === canvas && !gesture && marks.length && e.key === "Enter") {
+				e.preventDefault();
+				if (pendingText) { commitText(); return; }
+				tool = "move";
+				const step = e.shiftKey ? -1 : 1;
+				selected = selected === undefined ? (e.shiftKey ? marks.length - 1 : 0) : (selected + step + marks.length) % marks.length;
+			} else if (plain && target === canvas && !gesture && selectedMark && e.key.startsWith("Arrow")) {
+				e.preventDefault();
+				const step = e.shiftKey ? 10 : 1;
+				const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+				const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+				const moved = moveMark(selectedMark, dx, dy, size, measure);
+				if (moved !== selectedMark) commit(marks.map((m, i) => i === selected ? moved : m));
 			} else if (plain && (e.key === "+" || e.key === "=")) {
 				e.preventDefault();
 				zoomTo(view.scale * ZOOM_STEP);
@@ -643,9 +656,13 @@
 				style:height={`${Math.max(1, imageHeight * fit)}px`}
 				style:transform={view.scale > 1 ? `translate(${view.x}px, ${view.y}px) scale(${view.scale})` : undefined}
 				class:snap={!gesture}
-				tabindex="-1"
+				tabindex={marks.length ? 0 : -1}
 				aria-label={t("이미지에 그리기")}
+				aria-describedby={marks.length ? "mark-keys" : undefined}
 			></canvas>
+			{#if marks.length}
+				<span id="mark-keys" class="mark-keys">{t("Enter로 표시 선택 · 방향키로 이동")}</span>
+			{/if}
 		{/if}
 	</div></div>
 </div>
@@ -725,8 +742,9 @@
 		background: var(--border);
 	}
 	.zoom {
-		gap: 0;
+		gap: 4px;
 		justify-self: end;
+		margin-right: -9.5px; /* end the plus glyph on the Done button's right edge */
 	}
 	.history :global(.iconbtn) {
 		width: 40px;
@@ -770,6 +788,7 @@
 	}
 	.surface {
 		grid-area: surface;
+		position: relative;
 		border-top: 1px solid var(--border);
 		padding: 16px calc(16px + var(--sar)) calc(16px + var(--sab)) calc(16px + var(--sal));
 		min-height: 0;
@@ -798,10 +817,34 @@
 		transform-origin: center;
 		will-change: transform;
 	}
+	.mark-keys {
+		position: absolute;
+		bottom: 8px;
+		inset-inline: 0;
+		margin-inline: auto;
+		width: fit-content;
+		max-width: 100%;
+		padding: 4px 8px;
+		border-radius: var(--radius-sm);
+		background: var(--lb-scrim);
+		color: var(--lb-ink);
+		pointer-events: none;
+		font-size: var(--fs-xs);
+		line-height: 16px;
+	}
+	canvas:not(:focus-visible) + .mark-keys { display: none; }
+	.surface:has(canvas:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px; /* keep the ring visible while the image is zoomed */
+	}
 	canvas.snap {
 		transition: transform var(--motion-fast) var(--ease-std);
 	}
-	@media (max-width: 800px) {
+	/* The same single tool row fits a 720px window with 36px cells (14 × 36 + 5 frame pixels). */
+	@media (min-width: 697px) and (max-width: 800px) {
+		.editor :global(.seg > button) { width: 36px; }
+	}
+	@media (max-width: 696px) {
 		/* two short rows instead of one that wraps unevenly */
 		.controls {
 			grid-template: "tools zoom" auto "ink ink" auto / minmax(0, 1fr) auto;
@@ -819,7 +862,7 @@
 			position: absolute;
 			clip-path: inset(50%);
 		}
-		.history { margin-right: auto; }
+		.history { margin-right: auto; gap: 4px; }
 		.history :global(.iconbtn:first-child) {
 			margin-left: -10.5px; /* puts the 19px glyph (10.5px inside the 40px button) on the 16px gutter */
 		}
@@ -835,7 +878,7 @@
 			grid-template: "tools zoom" auto "ink ink" auto / minmax(0, 1fr) auto;
 			column-gap: 0;
 		}
-		.zoom { margin-left: 8px; }
+		.zoom { margin: 0 0 0 8px; }
 		/* Both rows run the dock's full width with equal cells, so every tool is a big, even target. */
 		.tools :global(.seg) {
 			flex: 1;

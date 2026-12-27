@@ -1375,7 +1375,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert pixel(.4, .2) != [235, 38, 60, 255]
             page.keyboard.press("Control+Shift+z")
             assert pixel(.4, .2) == [235, 38, 60, 255]
-            page.keyboard.press("ArrowRight")
+            # A keyboard can pick a mark, move it in image coordinates and undo without leaving the editor.
+            canvas.press("Enter")
+            canvas.press("Shift+ArrowDown")
+            assert pixel(.4, .2) != [235, 38, 60, 255]
+            canvas.press("Control+z")
+            assert pixel(.4, .2) == [235, 38, 60, 255]
             expect(editor).to_be_visible()
             done.click()
             expect(view.locator("img")).not_to_have_attribute("src", middle)
