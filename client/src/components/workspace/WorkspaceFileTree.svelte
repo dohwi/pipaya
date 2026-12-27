@@ -216,7 +216,8 @@
 	let clipboard = $state.raw<Transfer | null>(null);
 	let drag: (() => Promise<Transfer | null>) | null = null;
 	let selected = $state<string[]>([]);
-	$effect(() => { const active = workspaceViewer.activeFile; selected = active ? [active] : []; });
+	let linkedFolder = $state("");
+	$effect(() => { const active = workspaceViewer.activeFile; linkedFolder = ""; selected = active ? [active] : []; });
 	let anchor = "";
 	let hidden = $state(true);
 	let pins = $state<string[]>([]);
@@ -260,11 +261,12 @@
 	});
 	$effect(() => {
 		void sessionId; void activeWorkDir; void workspaceViewer.filter; void workspaceViewer.search; void app.api;
-		selected = []; anchor = ""; drag = null; dropPath = null;
+		linkedFolder = ""; selected = []; anchor = ""; drag = null; dropPath = null;
 	});
 	function rows() { return Array.from(drawerEl?.querySelectorAll<HTMLButtonElement>("button[data-file]") ?? []); }
 	function row(path: string) { return rows().find((b) => b.dataset.file === path); }
 	function select(e: MouseEvent & { currentTarget: HTMLButtonElement }, path: string, dir = false, diff = false) {
+		linkedFolder = "";
 		e.currentTarget.focus({ preventScroll: true });
 		if (!dir && !diff && (e.ctrlKey || e.metaKey || e.shiftKey)) {
 			const files = rows().filter((b) => b.dataset.dir !== "true").map((b) => b.dataset.file!);
@@ -286,21 +288,25 @@
 	function pathsFor(path: string) {
 		return selected.includes(path) && selected.length > 1 ? selected.filter((p) => row(p)) : [path];
 	}
-	// Search and restore can point past the first page of any ancestor.
-	async function showRow(s: TreeScope, parent: string, child: string) {
+	// Search, chat links and restore can point past the first page of any ancestor.
+	async function showRow(s: TreeScope, parent: string, child: string, live = () => current(s) && !workspaceViewer.search.trim()) {
 		for (;;) {
 			const page = workspaceViewer.pages.get(parent);
 			const entries = parent ? workspaceViewer.dirEntries[parent] : workspaceViewer.rootEntries;
-			if (!page?.offset || page.loading || entries?.some((entry) => entry.path === child)) return;
+			const found = entries?.find((entry) => entry.path === child);
+			if (found || !page?.offset || page.loading) return found;
 			try { await workspaceViewer.loadMore(parent); }
-			catch (e) { report(e); return; }
+			catch (e) { if (live()) report(e); return; }
 			const next = workspaceViewer.pages.get(parent)?.offset;
-			if (!current(s) || workspaceViewer.search.trim() || !next || next <= page.offset) return;
+			if (!live() || (next && next <= page.offset)) return;
 		}
 	}
-	async function reveal(path: string, folder = false) {
+	let revealId = 0;
+	async function reveal(path: string, folder = false, fromChat = false) {
 		const s = scope();
 		if (!s) return;
+		const id = ++revealId;
+		const live = () => current(s) && id === revealId && (!fromChat || open) && workspaceViewer.filter === "all" && !workspaceViewer.search.trim();
 		workspaceViewer.setSearch("");
 		workspaceViewer.filter = "all";
 		if (path.split("/").some((p) => p.startsWith("."))) hidden = true;
@@ -308,20 +314,59 @@
 		let dir = "";
 		for (const part of parts) {
 			const child = childOf(dir, part);
-			await showRow(s, dir, child);
-			if (!current(s) || workspaceViewer.search.trim()) return;
+			const entry = await showRow(s, dir, child, live);
+			if (!live()) return;
+			if (fromChat && !entry?.dir) return app.toast(t("파일 위치를 열 수 없습니다"), "error");
 			dir = child;
-			if (!workspaceViewer.expandedDirs[dir]) await workspaceViewer.toggleDir(dir);
-			if (!current(s)) return;
+			if (workspaceViewer.expandedDirs[dir] !== true) await workspaceViewer.toggleDir(dir);
+			if (!live()) return;
+			if (fromChat && !Array.isArray(workspaceViewer.dirEntries[dir])) {
+				// loadDir keeps a failed expansion out of the cache. Collapse so the next click retries.
+				if (workspaceViewer.expandedDirs[dir]) await workspaceViewer.toggleDir(dir);
+				return app.toast(t("파일 위치를 열 수 없습니다"), "error");
+			}
 		}
-		if (!folder) await showRow(s, dir, path);
+		if (!folder) await showRow(s, dir, path, live);
 		await tick();
-		if (current(s) && !workspaceViewer.search.trim()) {
-			const el = row(path);
-			el?.scrollIntoView({ block: "nearest" });
-			el?.focus({ preventScroll: true });
+		if (!live()) return;
+		const el = row(path);
+		if (fromChat) {
+			if (path && (!el || (el.dataset.dir === "true") !== folder)) return app.toast(t("파일 위치를 열 수 없습니다"), "error");
+			selected = !folder ? [path] : [];
+			anchor = path;
+			linkedFolder = folder ? path : "";
+			if (!path) drawerEl?.querySelector(".tlist")?.scrollTo(0, 0);
 		}
+		el?.scrollIntoView({ block: "nearest" });
+		el?.focus({ preventScroll: true });
 	}
+
+	// Opening the drawer triggers followTree in App. Wait for its listing rather than
+	// racing it with a second refresh or looking up a child in an empty root.
+	let requested = $state.raw<(TreeScope & { path: string; folder: boolean }) | null>(null);
+	$effect(() => {
+		workspaceViewer.revealEntry = async (path, folder) => {
+			const s = scope();
+			if (!s || s.sid !== workspaceViewer.sessionId || s.root !== app.memberDir(s.sid)) return;
+			const id = ++revealId;
+			if (open) void workspaceViewer.refreshTree({ preserveOpenDirs: true });
+			else {
+				app.filesOpen = true;
+				await tick(); // App has now started followTree, even when the drawer effect runs first.
+			}
+			if (id === revealId && current(s) && open) requested = { ...s, path, folder };
+		};
+		return () => { revealId++; workspaceViewer.revealEntry = undefined; };
+	});
+	$effect(() => {
+		if (!open) revealId++;
+		const target = requested;
+		if (!target) return;
+		if (!open || !current(target)) { requested = null; return; }
+		if (workspaceViewer.treeLoading) return;
+		requested = null;
+		if (!workspaceViewer.treeError) untrack(() => void reveal(target.path, target.folder, true));
+	});
 	async function refreshAfter(s: TreeScope) {
 		if (!current(s)) return;
 		selected = [];
@@ -707,7 +752,7 @@
 				data-file={entry.path}
 				data-dir="true"
 				aria-expanded={isOpen}
-				class:on={dropPath === entry.path}
+				class:on={dropPath === entry.path || linkedFolder === entry.path}
 				onkeydown={(e) => fileKey(e, entry.path, false, true)}
 				draggable="true"
 				use:pressMenu={(pt) => menu(pt, entry.path, true)}

@@ -470,6 +470,94 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
 
+        def b_chat_paths():
+            out = work / "data/workspace/nested/결과 폴더"
+            out.mkdir()
+            (out / "report.txt").write_text("one\ntwo\nthree")
+            (out / "README").write_text("extensionless text")
+            (out / "bundle.zip").write_bytes(b"PK\x03\x04binary")
+            path = "nested/결과%20폴더"
+            external = work / "other.vue"
+            external.write_text("one\nother worktree")
+            composer().fill(f"[결과]({path}/) [보고서]({path}/report.txt#L2) [압축]({path}/bundle.zip) "
+                            f"[설명]({path}/README) [외부](<{external.as_posix()}#L2>) [폴더]({path})")
+            page.get_by_role("button", name="보내기", exact=True).click()
+            links = page.locator('[data-part="message.assistant"] .wd-file')
+            expect(links).to_have_count(6)
+            tree = page.locator('[data-part="workspace-tree"]')
+            folder = tree.locator('[data-file="nested/결과 폴더"].on')
+            links.first.click()
+            expect(folder).to_have_attribute("aria-expanded", "true")
+            expect(folder).to_be_focused()
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            links.nth(1).press("Enter")
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_have_text(re.compile("two"))
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            item = lambda label: page.get_by_role("menuitem", name=label, exact=True)
+            links.nth(1).click(button="right")
+            item("파일 위치 열기").click()
+            expect(tree.locator('[data-file="nested/결과 폴더/report.txt"].on')).to_be_focused()
+            links.last.click()  # no slash, drawer already open
+            expect(folder).to_be_focused()
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            composer().fill("existing")
+            links.last.click(button="right")
+            expect(item("폴더 열기")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            expect(item("파일 다운로드")).to_have_count(0)
+            item("입력창에 넣기").click()
+            expect(composer()).to_have_attribute("data-value", re.compile("existing #nested/결과 폴더/"))
+            composer().fill("")
+            links.nth(2).click()
+            expect(item("파일 다운로드")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            # A committed download must finish even if the user opens another preview.
+            delayed = []
+            pattern = "**/sessions/*/files?*bundle.zip*"
+            page.route(pattern, lambda route: delayed.append(route) if route.request.method == "GET" else route.continue_())
+            try:
+                with page.expect_request(lambda req: req.method == "GET" and "bundle.zip" in req.url):
+                    item("파일 다운로드").click()
+                links.nth(1).click()
+                expect(page.locator(".file-preview")).to_be_visible()
+                with page.expect_download() as saved:
+                    delayed[0].continue_()
+                page.keyboard.press("Escape")
+                expect(page.locator(".file-preview")).to_have_count(0)
+            finally:
+                page.unroute(pattern)
+            assert saved.value.suggested_filename == "bundle.zip"
+            assert saved.value.path().read_bytes() == (out / "bundle.zip").read_bytes()
+            links.nth(3).click()
+            expect(page.locator(".file-preview")).to_contain_text("extensionless text")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+
+            links.nth(4).click()
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_contain_text("other worktree")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            sid = page.locator('[data-part="pane"][data-pane]').first.get_attribute("data-pane")
+            with page.expect_popup() as opened:
+                page.evaluate("""sid => { window.open('#conversation?' + new URLSearchParams({
+                    session: sid, server: JSON.parse(localStorage.getItem('pipaya.server'))
+                }), '_blank'); }""", sid)
+            detached = opened.value
+            try:
+                detached_links = detached.locator('[data-part="message.assistant"] .wd-file')
+                detached_links.first.click()
+                expect(detached.locator(".file-preview .entries")).to_contain_text("report.txt")
+                detached.keyboard.press("Escape")
+                expect(detached.locator(".file-preview")).to_have_count(0)
+                detached_links.nth(1).click(button="right")
+                expect(detached.get_by_role("menuitem", name="미리보기")).to_be_visible()
+                expect(detached.get_by_role("menuitem", name="파일 위치 열기")).to_have_count(0)
+            finally:
+                detached.close()
+
         def updated_models(route, *, available=True):
             response = route.fetch()
             body = response.json()
@@ -2723,6 +2811,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0m. folder transfers stay behind More", folder_menu)
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
+            step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)

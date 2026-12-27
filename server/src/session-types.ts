@@ -13,6 +13,7 @@ import type { ReadTrackEntry } from "./tools.ts";
 
 /** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
 export const FILE_LINK_GUIDE = "Link each file once, e.g. [report.pdf](out/report.pdf), or ![chart](out/chart.png) to show an image inline. "
+	+ "For a folder or a batch of results, link the containing folder inside the current working directory with a trailing slash, e.g. [Results](out/), instead of listing every file. "
 	+ "Relative links open from the session's current working directory, so the file must exist there when you finish; for one elsewhere (e.g. another worktree) use its absolute path. "
 	+ "If it is only on another branch or its worktree is removed, link its web URL (e.g. GitHub) or give the plain path.";
 

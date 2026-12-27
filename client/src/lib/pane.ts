@@ -13,6 +13,8 @@ export interface PaneCtx {
 	readonly server?: string | null;
 	/** Standalone `ChatState` provided by `ReadonlyPane` when the session is not in `app.chats`. */
 	readonly chat?: ChatState | null;
+	/** The composer in this pane only. Unregistered while locked or read-only. */
+	insertPath?: (path: string, dir: boolean) => void;
 }
 
 /** A remote preview must not resolve model names against the open server's catalog. */

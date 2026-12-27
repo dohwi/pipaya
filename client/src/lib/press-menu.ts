@@ -74,12 +74,20 @@ export function swallowClick() {
 /** `use:pressMenu={open}`: right click and long press open a menu for an element that is not dragged. */
 export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 	let open = initial;
-	let st: { pid: number; x: number; y: number; timer: number; held: boolean } | null = null;
+	node.style.setProperty("-webkit-touch-callout", "none");
+	const menu = delegatePressMenu(node, () => open, () => node);
+	return { ...menu, update(next: MenuOpener | undefined) { open = next; } };
+}
+
+/** Only claim gestures on matching descendants, even inside a streaming Markdown fragment. */
+export function delegatePressMenu(node: HTMLElement, resolve: (target: Element) => MenuOpener | undefined,
+	anchor = (target: Element) => target) {
+	let st: { pid: number; x: number; y: number; timer: number; held: boolean; target: Element } | null = null;
 	const down = (e: PointerEvent) => {
-		if (!open || e.pointerType !== "touch" || !e.isPrimary || st) return;
-		st = { pid: e.pointerId, x: e.clientX, y: e.clientY, timer: 0, held: false };
+		if (e.pointerType !== "touch" || !e.isPrimary || st || !(e.target instanceof Element) || !resolve(e.target)) return;
+		st = { pid: e.pointerId, x: e.clientX, y: e.clientY, timer: 0, held: false, target: anchor(e.target) };
 		st.timer = window.setTimeout(() => {
-			if (!st || !open) return;
+			if (!st || !resolve(st.target)) return;
 			st.held = true;
 			buzz();
 		}, HOLD_MS);
@@ -93,6 +101,7 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 	const up = (e: PointerEvent) => {
 		if (!st || e.pointerId !== st.pid) return;
 		const at = st.held ? { x: st.x, y: st.y, touch: true } : null;
+		const open = at && node.contains(st.target) ? resolve(st.target) : undefined;
 		if (at) swallowClick();
 		end();
 		// a hold opens its menu once the finger lifts, so it is not under it
@@ -105,14 +114,12 @@ export function pressMenu(node: HTMLElement, initial: MenuOpener | undefined) {
 		window.removeEventListener("pointerup", up);
 		window.removeEventListener("pointercancel", end);
 	}
-	const ctx = (e: MouseEvent) => contextAt(e, node, open);
+	const ctx = (e: MouseEvent) => {
+		if (e.target instanceof Element) contextAt(e, anchor(e.target), resolve(e.target));
+	};
 	node.addEventListener("pointerdown", down);
 	node.addEventListener("contextmenu", ctx);
-	node.style.setProperty("-webkit-touch-callout", "none");
 	return {
-		update(next: MenuOpener | undefined) {
-			open = next;
-		},
 		destroy() {
 			end();
 			node.removeEventListener("pointerdown", down);

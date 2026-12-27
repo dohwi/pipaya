@@ -45,6 +45,10 @@ Use a direct interactive user turn. A home change requires enabled questions and
 5. **Edit the server's own home.** `~/.agents/` and `~/.pipaya/` belong to the user the *server* runs as (which may be a different machine or container from where a tool runs); confirm before editing.
 6. **Do what was asked, then say what changed.** Apply a requested change yourself unless the user wants instructions, access is unavailable, or the change needs credentials or approval. Read the current value first, change only what was asked, and report the old value and the new one.
 
+## Result links in chat
+
+In replies, link a directory inside the current working directory as `[Results](out/)` to expand it in the file explorer. For individual files use `[Report](out/report.pdf)` or `[Source](src/app.ts#L42)`. Encode spaces as `%20`. Right-click or long-press a path to copy it, show its location or add it to the draft. Files the viewer can display open directly; for unsupported files use the download action. Links do not switch the session’s working directory.
+
 ## Settings links in chat
 
 When the user wants to do it themselves, give them a clickable Markdown link **instead of making a change**. Otherwise do the requested work first; include a link if it helps verify the result or finish a manual step. Translate the label, not the destination. Example: `[Keyboard shortcuts](pipaya://settings/keys)`. In the main chat window this opens Settings for that pane, never changes a value. Include a short menu path when known for older clients.

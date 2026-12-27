@@ -1163,6 +1163,18 @@ export class Api {
 	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
+	/** For unknown chat links only. Cancel the body if an older server ignores the byte range. */
+	async fileSample(id: string, path: string, signal: AbortSignal): Promise<Blob | null> {
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${new URLSearchParams({ path })}`, {
+			signal: this.signalFor(this.deadline(signal)), headers: this.authHeaders({ Range: "bytes=0-4103" }), cache: "no-store",
+		});
+		if (res.status === 206) return res.blob();
+		if (res.ok || res.status === 416) {
+			await res.body?.cancel();
+			return null;
+		}
+		throw this.toApiError(res, await res.json().catch(() => undefined));
+	}
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */
 	async fetchFile(id: string, path: string, signal?: AbortSignal, opts?: { max?: number; timeoutMs?: number }): Promise<Blob> {
 		const res = await this.fetchFileChecked(id, path, signal, opts);
@@ -1334,8 +1346,8 @@ export class Api {
 		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
 	}
 
-	workspaceStat(sessionId: string, workDir: string, path: string) {
-		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path });
+	workspaceStat(sessionId: string, workDir: string, path: string, signal?: AbortSignal) {
+		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path }, signal);
 	}
 
 	workspaceTrash(sessionId: string, workDir: string) {

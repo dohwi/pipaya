@@ -127,6 +127,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
+| Paths in replies | `Markdown.svelte` delegates clicks and holds to `lib/chat-path.ts`. Only a user gesture resolves the entry. The mounted `WorkspaceFileTree` reveals it after loading the active session’s tree; the owning pane’s composer handles insertion like a tree drop. Files outside the tree can still use the session file viewer, not tree actions. |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
 | Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. Effort cycling wraps through the active model’s supported levels from `lib/thinking.ts`. Speed cycling follows the picker’s order from Auto, using explicit model tiers or a catalog lookup. The action queue reads the latest effort or speed after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
