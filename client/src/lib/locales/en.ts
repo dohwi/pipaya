@@ -1027,7 +1027,7 @@ export const en: Record<string, string> = {
 	"{name} 아래로 이동": "Move {name} down",
 	"즐겨찾기 해제": "Remove from favorites",
 	"즐겨찾기": "Favorites",
-	"경로 옆 ☆를 누르면 여기에 추가됩니다": "Tap ☆ next to the path to add it here",
+	"즐겨찾기에 추가": "Add to favorites",
 	"모델 없음": "No model",
 	"모델 사용 불가": "Model unavailable",
 	"호출한 대화의 연결을 사용합니다": "Uses the calling chat's connection",
