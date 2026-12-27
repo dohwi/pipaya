@@ -161,7 +161,7 @@
 {#snippet settingsSection()}
 	<ExtensionPart part="extension.settings" {owners} props={pageProps}>
 		{#if form.fields}
-			<SettingsForm {api} id={ext.settingsId} {draftKey} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
+			<SettingsForm id={ext.settingsId} {draftKey} fields={form.fields} value={projectedSettings} configuredSecrets={effectiveConfiguredSecrets} disabled={busy} saveLabel={t("설정 저장")} {onsave} componentOwners={owners} ownComponents={ownReady?.components} />
 		{:else if form.problem}
 			<Notice tone="warn" size="sm" raised role="status">{form.problem}</Notice>
 		{:else}

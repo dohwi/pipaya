@@ -88,9 +88,6 @@ export interface SettingOption { value: string; label: string }
 export interface SettingCondition { key: string; equals: SettingValue | SettingValue[] }
 /** One user-editable setting declared by a manifest. The host renders the form and validates values. */
 export interface SettingField {
-	/** Server form hint only. Not accepted in client manifests. */
-	picker?: "paired-devices";
-	section?: string;
 	key: string;
 	type: SettingType;
 	label: string;
