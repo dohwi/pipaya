@@ -3032,7 +3032,7 @@ export const en: Record<string, string> = {
 	"작업이 제때 끝나지 않아 강제로 중단되었습니다.": "The run did not stop in time and was forced to stop.",
 	"오류로 작업이 중단되었습니다.": "The run stopped due to an error.",
 	"미디어를 불러오지 못했습니다 · 눌러서 다시 시도": "Could not load media · Press to retry",
-	"기타": "Other",
+	"기타\u0004results": "Other",
 	"제한 없음": "No limit",
 	"목표를 정했습니다. 끝날 때까지 이어서 작업합니다": "Goal set. The agent keeps working until it is done",
 	"목표를 고쳤습니다": "Goal updated",

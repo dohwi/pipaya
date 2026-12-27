@@ -4,7 +4,7 @@
 	import { openChatPath } from "../../lib/chat-path";
 	import { baseName, fileRefOfHref, formatFileLine, type ParsedFileRef } from "../../lib/files";
 	import { dayLabel, dayStart, timeOfDay } from "../../lib/format";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { getPane } from "../../lib/pane";
 	import { recentTouch, pressMenu, type Point } from "../../lib/press-menu";
 	import { app } from "../../lib/store.svelte";
@@ -104,7 +104,7 @@
 	<DialogBody gap busy={loading}>
 		<div class="groups" bind:this={list}>
 			{#each days as group}
-				<ListGroup title={group.day ? dayLabel(group.day, localeTag(), today.day) : t("기타")} count={String(group.rows.length)}>
+				<ListGroup title={group.day ? dayLabel(group.day, localeTag(), today.day) : tc("results", "기타")} count={String(group.rows.length)}>
 					{#each group.rows as m}
 						{@const display = m.path + formatFileLine(m.line, m.endLine)}
 						{@const name = baseName(m.path)}
