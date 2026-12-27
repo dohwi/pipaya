@@ -1595,6 +1595,7 @@
 	}
 
 	let inputBox = $state<HTMLDivElement>();
+	let composerWidth = $state(0);
 	/** A drag that began in this page: a transcript image reports `Files` too, but only the input box takes it. */
 	let innerDrag = false;
 	/** Set when a dragover reaches the window; a place with its own drop (the file tree) stops it before that. */
@@ -1704,7 +1705,7 @@
 
 {#if dragging === "pane"}<DropZone pane />{/if}
 
-<div class="wrap" class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
+<div class="wrap" bind:clientWidth={composerWidth} class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
@@ -1799,7 +1800,6 @@
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			</div>
-			<span class="grow"></span>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
 				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
@@ -1818,6 +1818,7 @@
 				onsend={() => void submit()}
 				onqueue={() => during("queue")}
 				{queueKey}
+				merged={composerWidth > 0 && composerWidth <= 420}
 				queueFirst={runningEnter === "queue"}
 				{acpChat}
 				{steerKey}
@@ -1970,6 +1971,13 @@
 		gap: inherit;
 		min-width: 0;
 		transition: opacity var(--motion-normal) var(--ease-std);
+	}
+	/* Reserve the full send stack, including both sets while they crossfade. */
+	.send-slot {
+		flex: none;
+	}
+	.tools {
+		flex: 1;
 	}
 	.locked .bar > [inert] {
 		opacity: 0;

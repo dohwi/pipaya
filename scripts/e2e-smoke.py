@@ -2558,6 +2558,96 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             choose(None)
             expect(mark).to_have_text("Q")
 
+        def phone_composer_fit():
+            # Match a keyboard-sized viewport with all three running actions, voice and both model tags.
+            ctx = browser.new_context(viewport={"width": 820, "height": 900}, is_mobile=True, has_touch=True,
+                                      storage_state=state["phone"].context.storage_state())
+            pp = ctx.new_page()
+            state["phone"] = pp
+            pp.set_default_timeout(TIMEOUT)
+            api.call("PUT", "/configuration/providers/seer", {**seer, "models": [
+                {**seer["models"][0], "reasoning": True, "serviceTiers": ["priority"]}]})
+            sid = api.call("POST", "/sessions", {"provider": "seer", "model": "seer-model", "thinkingLevel": "medium"})["id"]
+
+            def voice(route):
+                response = route.fetch()
+                view = response.json()
+                view["settings"]["enabled"] = True
+                route.fulfill(response=response, json=view)
+
+            pp.route(api_base + "/voice", voice)
+            pp.add_init_script(f"localStorage.setItem('pipaya.active.smoke', JSON.stringify({json.dumps(sid)}))")
+            pp.goto(client_url + "/")
+            pane = pp.locator(f'[data-pane="{sid}"]')
+            bar = pane.locator('[data-part="composer.bar"]')
+            expect(bar.locator(".voice button")).to_be_visible()
+            expect(bar.locator('[data-opt="level"]')).to_be_visible()
+            expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+            editor = pane.locator("[data-composer]")
+            api.call("POST", f"/sessions/{sid}/messages", {"text": "!bash sleep 60", "mode": "prompt"})
+            stop = bar.get_by_role("button", name="중지", exact=True)
+            expect(stop).to_be_visible()
+            editor.fill("일단은 지금")
+            expect(bar.locator(".mode.secondary")).to_be_visible()
+            pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
+            for width in (320, 341, 362, 390, 420, 421, 480, 362):
+                pp.set_viewport_size({"width": width, "height": 487})
+                expect(stop).to_be_in_viewport(ratio=1)
+                pp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+                assert bar.evaluate("""bar => {
+                    const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
+                    const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
+                        .map(b => b.getBoundingClientRect()).filter(r => r.width);
+                    return buttons.length === (innerWidth <= 420 ? 6 : 7) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
+                        && r.right < box.right && r.width >= 30 && r.height >= 30)
+                        && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
+                            el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
+                }"""), f"composer controls do not fit at {width}px"
+                if width in (362, 390):
+                    expect(bar.locator('[data-opt="level"]')).to_be_visible()
+                if width == 390:
+                    expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+
+            primary = bar.get_by_role("button", name="끼워 넣기", exact=True)
+            queue = bar.get_by_role("button", name="대기열", exact=True)
+            expect(primary).to_have_accessible_description("길게 눌러 바로 대기열에 넣기")
+            # Exercise the real DOM handlers and HTTP sends; !bash stays busy during both actions.
+            sent = []
+            pp.on("request", lambda r: sent.append(r.post_data_json["mode"]) if r.method == "POST" and r.url.endswith(f"/sessions/{sid}/messages") else None)
+            primary.hover()
+            pp.mouse.down()
+            pp.mouse.move(2, 2)
+            pp.mouse.up()
+            for event in ("pointercancel", "pointermove"):
+                primary.dispatch_event("pointerdown", {"pointerType": "touch", "button": 0})
+                primary.dispatch_event(event, {"pointerType": "touch", "clientX": 1, "clientY": 1})
+                primary.dispatch_event("click", {"detail": 1})
+            pp.wait_for_timeout(450)
+            assert not sent, sent
+            primary.hover()
+            pp.mouse.down()
+            expect(editor).to_have_attribute("data-value", "")
+            pp.mouse.up()
+            expect(editor).to_be_empty()
+            assert sent == ["follow_up"], sent
+            editor.fill("키보드")
+            primary.focus()
+            primary.press("Shift+Tab")
+            expect(queue).to_be_focused()
+            queue.press("Enter")
+            expect(editor).to_be_empty()
+            for draft in ("일단은 지금", "키보드"):
+                assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "follow_up", "text": draft})["cancelled"]
+            editor.fill("짧게")
+            primary.tap()
+            expect(editor).to_be_empty()
+            assert sent == ["follow_up", "follow_up", "steer"], sent
+            assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "steer", "text": "짧게"})["cancelled"]
+            editor.fill("일단은 지금")
+            stop.tap()
+            expect(stop).to_have_count(0)
+            expect(editor).to_have_attribute("data-value", "일단은 지금")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2599,6 +2689,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
+            step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

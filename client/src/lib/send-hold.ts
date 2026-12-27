@@ -32,10 +32,12 @@ export interface SendHoldOptions {
 export interface SendHoldController {
 	/** Start waiting for a long-press (call on pointerdown). */
 	start(): void;
-	/** Cancel any pending hold timer without clearing an already-fired `longPressed` flag (pointerup/leave/cancel). */
+	/** Cancel any pending hold timer without clearing an already-fired `suppressClick` flag (pointerup/leave/cancel). */
 	cancel(): void;
-	/** Cancel any pending hold timer and clear `longPressed` (mode/input/disabled change or unmount). */
+	/** Cancel any pending hold timer and clear `suppressClick` (mode/input/disabled change or unmount). */
 	reset(): void;
+	/** Discard a drag or cancelled gesture, including a captured click on release. */
+	discard(): void;
 	/** Handle button click: swallows the trailing click after a long-press, otherwise runs `onPrimary`. Returns true if the primary action ran. */
 	handleClick(preventDefault?: () => void): boolean;
 	/** Visible for tests. */
@@ -47,7 +49,7 @@ export function createSendHoldController(opts: SendHoldOptions): SendHoldControl
 	const schedule = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
 	const unschedule = opts.clearTimer ?? ((id) => clearTimeout(id));
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	let longPressed = false;
+	let suppressClick = false;
 
 	function cancel() {
 		if (timer !== undefined) {
@@ -58,17 +60,17 @@ export function createSendHoldController(opts: SendHoldOptions): SendHoldControl
 
 	function reset() {
 		cancel();
-		longPressed = false;
+		suppressClick = false;
 	}
 
 	function start() {
-		longPressed = false;
+		suppressClick = false;
 		cancel();
 		if (!opts.canHold()) return;
 		timer = schedule(() => {
 			timer = undefined;
 			if (!opts.canHold()) return;
-			longPressed = true;
+			suppressClick = true;
 			opts.vibrate?.();
 			if (opts.holdToQueue()) {
 				opts.onDirectQueue();
@@ -79,8 +81,8 @@ export function createSendHoldController(opts: SendHoldOptions): SendHoldControl
 	}
 
 	function handleClick(preventDefault?: () => void): boolean {
-		if (longPressed) {
-			longPressed = false;
+		if (suppressClick) {
+			suppressClick = false;
 			preventDefault?.();
 			return false;
 		}
@@ -92,6 +94,10 @@ export function createSendHoldController(opts: SendHoldOptions): SendHoldControl
 		start,
 		cancel,
 		reset,
+		discard() {
+			cancel();
+			suppressClick = true;
+		},
 		handleClick,
 		get pending() {
 			return timer !== undefined;

@@ -82,6 +82,8 @@ share one left and one right line. Never write a raw side padding in a dialog; u
     Only the selected level and speed are coloured. Use muted gray for Auto, blue for standard, green for flex and amber for fast and ultrafast. Keep disabled options muted. Explain speed on the label's tooltip and show the price hint
     under the control only for a costly choice.
     The composer's model button carries the same options as tags, including Auto after thinking when speed is supported. Speed tags use the same soft fill as thinking (Auto gray, standard blue, flex green, paid speeds amber); a tag opens its own short menu (or the picker with that option focused).
+    In the composer, reserve room for all active controls first. As the model button runs out of room, hide the account and chevron, then the speed and thinking tags. Keep the model picker and the stop button reachable.
+    At composer widths up to 420px the running actions share a circle, with the secondary icon inset and highlighted on press. A tap follows the configured primary action. Holding the bolt queues directly; holding a primary list opens the chooser instead of interrupting. Keep the secondary action available to screen readers and show its full button on keyboard focus.
 - **A state worth emphasizing is a `Badge`** (`tone`: neutral, ok, warn, danger, accent, info; `--radius-xs` 4px rounded corners, not a round pill). No hand-made
   `.chip` / `.pill` / `.tag` spans with their own colours, no leading dot inside the badge (the tone already says it). Pass `title` directly on `<Badge>` instead of wrapping it in a bare `<span>`, which breaks flex centring.
 - Chips that stay pressed are only for filters and multi-pick from a long list (`FilterChip`: quick folders, a role's tools).

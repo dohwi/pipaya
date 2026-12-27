@@ -30,7 +30,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `cliRunningEnter` | Send during a CLI run: `"steer"` or `"queue"` |
 | `runningEnter` | Send during a non-CLI run: `"steer"` or `"queue"` |
 | `mentionClick` · `graphClick` · `noticeClick` | `"peek"` (quick modal) or `"open"` (go to the session) |
-| `mentionHover` · `seasonal` · `expandWork` · `holdToQueue` | boolean (hover cards on @mentions · winter decorations · tool calls open by default · on touch, holding send queues the message) |
+| `mentionHover` · `seasonal` · `expandWork` · `holdToQueue` | boolean (hover cards on @mentions · winter decorations · tool calls open by default · on wide touch layouts, holding the bolt queues instead of opening the menu; narrow composers always queue on a bolt hold) |
 | `reducedMotion` | `"system"` or `"on"` |
 | `nativeInputKeys` | boolean. In text fields, the OS editing keys (⌘←/→) win over app shortcuts |
 | `voiceKeyInInputs` · `voiceDuckMedia` · `voiceDuckLevel` | boolean · boolean · 0–80 (media volume in percent while dictating) |
