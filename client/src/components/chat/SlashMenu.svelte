@@ -5,6 +5,8 @@
 	import { msg, t } from "../../lib/i18n";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
+	import SessionMentionLogo from "./SessionMentionLogo.svelte";
+	import ModelLogo from "../models/ModelLogo.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import type { MenuRow } from "../../lib/slash-menu";
@@ -55,7 +57,7 @@
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
 			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
-				{#if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
+				{#if item.sessionId}<span class="glyph"><SessionMentionLogo id={item.sessionId} size={14} /></span>{:else if item.model}<span class="glyph"><ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored /></span>{:else if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}

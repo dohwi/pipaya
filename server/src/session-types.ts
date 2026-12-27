@@ -126,6 +126,8 @@ export interface Live {
 	streamTiming?: { first: number; visible?: number; last: number };
 	/** Sequence number of the latest persisted user message (turn anchor for file checkpoints). */
 	currentTurnSeq?: number;
+	/** Exact model references delivered during this run, independent of context compaction. */
+	delegateRefs?: Set<string>;
 	running: boolean;
 	runStartedAt: number;
 	/** Who the current run is for. */

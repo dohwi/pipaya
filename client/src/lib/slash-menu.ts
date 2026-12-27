@@ -12,6 +12,8 @@ const commandIcons = new Map<string, IconName>([
 /** One row of the recommendation menu above the composer. `group` draws a heading wherever it changes. */
 export interface MenuRow {
 	icon?: IconName;
+	sessionId?: string;
+	model?: { provider: string; id: string; icon?: string };
 	id: string;
 	text: string;
 	args?: string;
@@ -96,8 +98,8 @@ export function fileRows(images: readonly { n: number; name: string }[], files: 
 	];
 }
 
-export function mentionRows(items: readonly { insert: string; desc: string; group: string }[]): MenuRow[] {
-	return items.map((m) => ({ id: m.insert, text: m.insert, desc: m.desc, group: m.group }));
+export function mentionRows(items: readonly { sessionId?: string; insert: string; desc: string; group: string }[]): MenuRow[] {
+	return items.map((m) => ({ ...(m.sessionId ? { sessionId: m.sessionId } : {}), id: m.insert, text: m.insert, desc: m.desc, group: m.group }));
 }
 
 export function optionRows(options: readonly { value: string; desc: string; current?: boolean }[]): MenuRow[] {

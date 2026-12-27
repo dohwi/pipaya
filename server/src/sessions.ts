@@ -47,6 +47,7 @@ import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, typ
 import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { PeerInbox } from "./peer-inbox.ts";
+import { modelMentions } from "./shared/model-mentions.ts";
 import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
@@ -120,6 +121,12 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 		if (m.role === "user") return m as Extract<AgentMessage, { role: "user" }>;
 	}
 	return undefined;
+}
+
+/** References are user text, never a grant of access or an instruction to start a task. */
+function modelHints(text: string): string[] {
+	if (!modelMentions(text).length) return [];
+	return [`${HINT_OPEN}$[provider/model] identifies an exact model, not a command. Only when the user asks to delegate to it, pass the entire bracket contents (without brackets) as delegate.model. If policy requires a role's own model, omit model only for a matching role. Respect tool and model restrictions. If unavailable or denied, report it; do not substitute another model.</pipaya-hint>`];
 }
 
 /** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
@@ -2500,6 +2507,7 @@ export class SessionManager {
 		const moved = this.workdirOps.takeNote(id);
 		if (moved) content.push({ type: "text", text: `${HINT_OPEN}${moved}</pipaya-hint>` });
 		for (const hint of this.peers.hints(id, input.text)) content.push({ type: "text", text: hint });
+		if (!cliCommand) for (const hint of modelHints(input.text)) content.push({ type: "text", text: hint });
 		if (input.origin === "schedule") content.push({ type: "text", text: SCHEDULE_NOTE });
 		if (input.origin !== "goal") this.goals?.cancelPending(id);
 		if (this.skills && !cliCommand && input.text.includes(SKILL_CALL_PREFIX)) {
@@ -2796,7 +2804,7 @@ export class SessionManager {
 		if (replacement !== undefined) {
 			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
-			message.content = [replacement, ...this.peers.hints(id, replacement)].map(text => ({ type: "text" as const, text }));
+			message.content = [replacement, ...this.peers.hints(id, replacement), ...modelHints(replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
 		} else if (target !== undefined) {
 			if (live.acp || mode === target || live.deferred?.length) return false;
@@ -3185,6 +3193,15 @@ export class SessionManager {
 		this.suggester.park(id);
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
+		live.delegateRefs = new Set();
+		if (mode === "retry") {
+			// A compacted projection may start with a summary instead of the actual request.
+			const last = this.store.recentUserMessages(id, 1)[0]?.message;
+			if (last) {
+				const saved = (last as { delegateRefs?: string[] }).delegateRefs;
+				for (const ref of saved ?? modelMentions(promptText(last)).map(m => m.ref)) live.delegateRefs.add(ref);
+			}
+		}
 		this.freshAuto.delete(id);
 		live.running = true;
 		live.retrySelection = undefined;
@@ -4604,8 +4621,11 @@ export class SessionManager {
 		};
 		const def = resolveRole();
 		const spec = chooseModel(pol, input.model, def.model);
+		const refs = this.live.get(sessionId)?.delegateRefs;
+		const exact = refs?.has(spec ?? `${rec.provider}/${rec.model}`);
 		let provider = rec.provider, modelId = rec.model;
 		if (!spec && !this.cliCanDelegate(provider)) {
+			if (exact) throw badRequest("the referenced CLI cannot run subagents");
 			// A chat on an agent CLI that cannot run headless subagents: a subagent with no model of its own runs on the
 			// new-chat default model, else the fallback model, instead of inheriting a model it can never use.
 			const alt = await this.delegateStandIn();
@@ -4618,8 +4638,10 @@ export class SessionManager {
 			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
 		}
 		if (spec) {
-			({ provider, model: modelId } = await this.delegateTarget(rec.provider, rec.model, spec, !!input.model && pol.policy === "any"));
+			({ provider, model: modelId } = await this.delegateTarget(rec.provider, rec.model, spec, !exact && !!input.model && pol.policy === "any"));
 		}
+		// Bare IDs inherit the provider. Compare before resolving an automatic CLI account.
+		const pinned = exact || refs?.has(`${provider}/${modelId}`);
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
 		if (cli && !this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select Antigravity, a restricted Claude Code, a PI SDK or an API model");
@@ -4764,7 +4786,7 @@ export class SessionManager {
 						},
 						continueRun: () => agent.continue(),
 					});
-					const fallbackSettings = this.fallbackModel;
+					const fallbackSettings = pinned ? undefined : this.fallbackModel;
 					if (!cli && !stopping && !retrySignal.aborted && fallbackSettings) {
 						await recoverWithFallback({
 							getLastMessage: () => agent.state.messages[agent.state.messages.length - 1],
@@ -5148,7 +5170,13 @@ export class SessionManager {
 					Object.assign(event.message, { outputMs: Math.round(last - first), ...(visible === undefined ? {} : { visibleMs: Math.round(last - visible) }) });
 					live.streamTiming = undefined;
 				}
-				this.store.appendMessage(sessionId, seq, event.message);
+				let stored = event.message;
+				if (event.message.role === "user" && live.delegateRefs) {
+					for (const m of modelMentions(promptText(event.message))) live.delegateRefs.add(m.ref);
+					// Only the stored copy needs the run's accumulated references for retry after restart.
+					if (live.delegateRefs.size) stored = Object.assign({}, event.message, { delegateRefs: [...live.delegateRefs] });
+				}
+				this.store.appendMessage(sessionId, seq, stored);
 				if (event.message.role === "user") {
 					this.inbox.ack(sessionId, event.message);
 					const hops = this.batches.hops.get(event.message);

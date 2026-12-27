@@ -20,7 +20,7 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 
 ## One message, end to end
 
-1. The composer calls `POST /sessions/:id/messages`.
+1. The composer calls `POST /sessions/:id/messages`. Model picks travel as `$[provider/model]` text, not executable commands. The composer, sent messages and server share `shared/model-mentions.ts`; see [delegation](delegate.md) for policy and fallback behavior.
 2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
 3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
 4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI. Before pi's loop, `autoCompact()` compacts when the context plus the messages about to be sent reaches the threshold; between turns `compactMidRun()` does the same.
