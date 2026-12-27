@@ -1381,7 +1381,7 @@ export class SessionManager {
 		const record = this.get(id);
 		const live = this.live.get(id);
 		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
-		if (change) live.acp.setCliApproval(change);
+		if (change) live.acp.setCliApproval(change, value => this.store.setCliRestriction(id, value));
 		const mode = this.approvalMode(id);
 		const policy = live.acp.cliApproval;
 		if (policy !== "deny") {
@@ -4055,6 +4055,7 @@ export class SessionManager {
 		const bridge = deps.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
+			const restriction = this.store.cliRestriction(record.id);
 			acp = createAcpAgent(deps, {
 				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
@@ -4096,6 +4097,7 @@ export class SessionManager {
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});
+			if (restriction) acp.restoreCliRestriction(restriction);
 		} catch (error) {
 			bridge?.revoke();
 			throw error;
@@ -4961,6 +4963,7 @@ export class SessionManager {
 			const run = live.settled;
 			const fields = args && typeof args === "object" ? args as Record<string, unknown> : {};
 			// Never copy arbitrary arguments (file contents, credentials, etc.) into notifications.
+			const commandNotice = toolCall.name === "bash" ? "\n알림에는 명령 내용을 표시하지 않습니다. 대화에서 명령을 확인한 뒤 승인하세요." : "";
 			const summary = ["action", "path", "cwd", "section"].flatMap(key => {
 				const value = fields[key];
 				return typeof value === "string" ? [`\n${key}: ${quoted(value.slice(0, 180))}${value.length > 180 ? "…" : ""}`] : [];
@@ -4968,7 +4971,7 @@ export class SessionManager {
 			const allowed = await withAskLock(sessionId, signal, async () => {
 				if (!this.questions || live.settled !== run || live.stopCause) return false;
 				const result = await this.questions.ask({ sessionId, toolCallId: `tool-approval-${randomUUID()}`, sessionChange: true,
-					question: `${opts.role ? `${quoted(opts.role)} · ` : ""}${quoted(toolCall.name)} 도구를 실행할까요?\n${quoted(toolCall.id.slice(0, 80))}${summary}`, options: ["거절", "실행 승인"], allowFreeText: false, permission: true }, signal);
+					question: `${opts.role ? `${quoted(opts.role)} · ` : ""}${quoted(toolCall.name)} 도구를 실행할까요?\n${quoted(toolCall.id.slice(0, 80))}${summary}${commandNotice}`, options: ["거절", "실행 승인"], allowFreeText: false, permission: true }, signal);
 				return result.status === "answered" && result.answer === "실행 승인";
 			});
 			if (!allowed || live.settled !== run || live.stopCause || signal?.aborted) return { block: true, reason: "Tool approval declined or expired; do not retry" };

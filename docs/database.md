@@ -45,7 +45,7 @@ At startup and every six hours the server scans closed sessions last updated ove
 
 - An older server does not refuse a newer database: it finds no steps to run and uses the file as it is. Removing or renaming a column, or tightening a constraint, can therefore break a downgrade.
 - Stable and canary use separate data folders, so a canary migration does not touch stable's database.
-- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. `settings.approval_mode` stays local to the installation: importing disabled tools alone must not opt the owner into automatic approvals. See [canary.md](canary.md).
+- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. The `approval_mode` setting stays local: replacing the tool list clears a previous Off preauthorization. Per-chat `cli_restriction:` rows are local too; only Ask or Deny is stored, never an execution grant. Deleting the chat also removes the row. See [canary.md](canary.md).
 
 ## Tables outside `MIGRATIONS`
 

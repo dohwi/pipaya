@@ -199,12 +199,17 @@ export class AcpAgent {
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
-	/** Owner preference belongs to a single RPC connection, never to the long-lived chat. */
+	/** Only the grant is connection-local. New agents restore the chat's restriction. */
 	private approval?: "ask" | "deny" | "once";
 	get explicitAsk() { return this.approval === "ask"; }
-	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval ?? "ask" : "ask"; }
-	setCliApproval(value: "ask" | "deny" | "once") {
+	get cliApproval() {
+		if (this.approval === "deny") return "deny";
+		return this.ready && this.rpc && !this.rpc.dead && this.approval === "once" ? "once" : "ask";
+	}
+	restoreCliRestriction(value: "ask" | "deny") { this.approval = value; }
+	setCliApproval(value: "ask" | "deny" | "once", persist: (restriction: "ask" | "deny") => void) {
 		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
+		persist(value === "once" ? "ask" : value);
 		this.approval = value;
 	}
 	private modeOption?: string;

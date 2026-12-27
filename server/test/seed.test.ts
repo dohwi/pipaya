@@ -113,6 +113,27 @@ describe("seedFromStable", () => {
 		expect(existsSync(join(canary, "token"))).toBe(false);
 	});
 
+	test("overwriting the tool list clears local Off and never imports per-chat restrictions", () => {
+		const src = openDb(join(stable, "pipaya.db"));
+		setting(src, "disabled_tools", []);
+		setting(src, "cli_restriction:other", "ask");
+		src.close();
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			setting(db, "approval_mode", "off");
+			setting(db, "disabled_tools", ["ask_user"]);
+			setting(db, "cli_restriction:mine", "deny");
+			const value = (key: string) => db.query("SELECT data FROM settings WHERE key = ?").get(key);
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "merge" });
+			expect(value("approval_mode")).toEqual({ data: JSON.stringify("off") });
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(value("approval_mode")).toBeNull();
+			expect(value("disabled_tools")).toEqual({ data: "[]" });
+			expect(value("cli_restriction:other")).toBeNull();
+			expect(value("cli_restriction:mine")).toEqual({ data: JSON.stringify("deny") });
+		} finally { db.close(); }
+	});
+
 	test("agent CLI accounts point at the stable login folders; pending ones are left out", () => {
 		run(stable);
 		const db = openDb(join(canary, "pipaya.db"));

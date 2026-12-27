@@ -250,7 +250,7 @@ export function inspectSeedSource(opts: { dataDir: string; sources: string | und
 		try {
 			if (hasTable(src, "settings")) {
 				for (const row of src.query("SELECT key, data FROM settings").all() as { key: string; data: string }[]) {
-					if (SKIPPED_SETTINGS.has(row.key)) continue;
+					if (SKIPPED_SETTINGS.has(row.key) || row.key.startsWith("cli_restriction:")) continue;
 					if (row.key === "acp_profiles") {
 						try {
 							const list = JSON.parse(row.data);
@@ -358,7 +358,11 @@ export function importFromStable(opts: {
 				if ((include.settings || include.sharedLogins) && hasTable(src, "settings") && hasTable(dst, "settings")) {
 					result.settings = copyTable(src, dst, "settings", replace, (row) => {
 						const key = String(row.key);
-						if (SKIPPED_SETTINGS.has(key)) return undefined;
+						if (SKIPPED_SETTINGS.has(key) || key.startsWith("cli_restriction:")) return undefined;
+						// An imported tool list cannot carry or later reactivate local preauthorization.
+						if (key === "disabled_tools" && include.settings && (replace || !dst.query("SELECT 1 FROM settings WHERE key = 'disabled_tools'").get())) {
+							dst.query("DELETE FROM settings WHERE key = 'approval_mode' AND data = ?").run(JSON.stringify("off"));
+						}
 						if (key === "acp_profiles") {
 							if (!include.sharedLogins) return undefined;
 							if (!replace && ownProfiles) return undefined;

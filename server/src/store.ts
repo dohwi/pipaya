@@ -531,12 +531,27 @@ export class SessionStore {
 		this.stmtTouch.run({ id, t: Date.now() });
 	}
 
+	/** Local to this chat, not the CLI process or account. Never persist an execution grant. */
+	cliRestriction(id: string): "ask" | "deny" | undefined {
+		const row = this.db.query("SELECT data FROM settings WHERE key = ?").get(`cli_restriction:${id}`) as { data: string } | null;
+		if (!row) return undefined;
+		return row.data === '"ask"' ? "ask" : "deny";
+	}
+
+	setCliRestriction(id: string, value: "ask" | "deny") {
+		this.db.query("INSERT INTO settings (key, data) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data")
+			.run(`cli_restriction:${id}`, JSON.stringify(value));
+	}
+
 	/** Cascade-deletes messages, contexts, compactions, events, and all other per-session rows via foreign keys. */
 	delete(id: string): boolean {
 		this.usageCache.delete(id);
 		this.detailCache.delete(id);
 		this.historyCache.delete(id);
-		return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
+		return this.db.transaction(() => {
+			this.db.query("DELETE FROM settings WHERE key = ?").run(`cli_restriction:${id}`);
+			return this.db.query("DELETE FROM sessions WHERE id = $id").run({ id }).changes > 0;
+		})();
 	}
 
 	context(id: string): ContextSnapshot | undefined {

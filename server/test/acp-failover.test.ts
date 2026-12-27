@@ -386,6 +386,23 @@ describe("automatic account switching in a chat", () => {
 		expect((await api("POST", "/acp/profiles/c1/available")).json.profiles.find((p: any) => p.id === "c1").spent).toBeUndefined();
 	});
 
+	test("a CLI denial stays with the chat across account failover even when global questions are Off", async () => {
+		const id = await chat();
+		try {
+			await say(id, "warm");
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "deny" })).status).toBe(200);
+			spend("c1");
+			await say(id, "switch account");
+			expect(app.sessions.get(id).model).toBe("c2");
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("deny");
+		} finally {
+			unspend("c1");
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", `/sessions/${id}`);
+		}
+	});
+
 	test("the account it switches to gets the earlier conversation", async () => {
 		const id = await chat("acp-claude/c2");
 		await say(id, "first question");

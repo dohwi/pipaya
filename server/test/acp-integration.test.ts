@@ -1033,6 +1033,39 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
+	test("Off retains CLI restrictions but never a grant when idle eviction replaces the agent", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		const sessions = app.sessions as any;
+		try {
+			await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" });
+			await api("POST", `${path}/messages`, { text: "warm" });
+			await untilIdle(id);
+			for (const policy of ["deny", "ask", "once"]) {
+				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				const expected = policy === "once" ? "ask" : policy;
+				expect(sessions.store.cliRestriction(id)).toBe(expected);
+				sessions.live.get(id).lastActive = 0;
+				sessions.evictIdle();
+				expect(sessions.live.has(id)).toBe(false);
+				await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+				if (expected === "ask") {
+					await asked(id);
+					const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+					expect(q.permission).toBe(true);
+					await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+				}
+				await untilIdle(id);
+				expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe(expected);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(expected === "deny" ? "cancelled" : "yes");
+			}
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+		expect(sessions.store.cliRestriction(id)).toBeUndefined();
+	}, 15000);
+
 	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
