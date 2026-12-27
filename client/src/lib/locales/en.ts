@@ -2584,7 +2584,6 @@ export const en: Record<string, string> = {
 	"사용자 카탈로그": "Custom catalog",
 	"카탈로그 주소": "Catalog URL",
 	"목록 불러오기": "Load catalog",
-	"주소는 저장되지 않습니다. 사용자 카탈로그는 탐색과 홈페이지 링크만 제공하며, 앱에서 설치하거나 업데이트할 수 없습니다.": "URLs aren’t saved. Custom catalogs are for browsing and visiting homepages only. They don’t support in-app installation or updates.",
 	"CORS가 허용된 공개 HTTPS JSON 주소가 필요합니다.": "Use a public HTTPS URL that serves JSON and allows CORS.",
 	"인증 정보, 쿼리, 프래그먼트가 없는 공개 HTTPS 주소를 입력해 주세요.": "Enter a public HTTPS URL without credentials, a query, or a fragment.",
 	"카탈로그를 불러오지 못했습니다. 주소와 CORS 설정을 확인해 주세요.": "Couldn’t load the catalog. Check the URL and CORS settings.",
