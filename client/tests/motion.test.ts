@@ -318,6 +318,15 @@ describe("modals mounted by their parent animate", () => {
 	const read = (p: string) => readFileSync(new URL(`../src/${p}`, import.meta.url), "utf8");
 	const markup = (src: string) => src.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g, "");
 
+	test("settings blurs only the scrim unless reduced transparency is requested", () => {
+		const modal = read("components/ui/Modal.svelte");
+		expect(markup(read("components/settings/Settings.svelte"))).toMatch(/<Modal\s[^>]*\bblurBackdrop\b/);
+		expect(modal).toContain("blurBackdrop = false");
+		expect(markup(modal)).toMatch(/class="scrim"[^>]*class:blurBackdrop/);
+		const css = modal.split("<style>")[1];
+		expect(css.split("@media")[0]).toMatch(/\.scrim\.blurBackdrop\s*\{[^}]*backdrop-filter: blur\(/);
+		expect(css).toMatch(/@media \(prefers-reduced-transparency: reduce\)\s*\{\s*\.scrim\.blurBackdrop\s*\{[^}]*backdrop-filter: none/);
+	});
 	test("the shared Modal's scrim and panel use global transitions", () => {
 		const s = markup(read("components/ui/Modal.svelte"));
 		expect(s).toMatch(/class="scrim"[^>]*in:fadeIn\|global out:fadeOut\|global/);
