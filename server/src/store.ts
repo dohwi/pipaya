@@ -11,6 +11,7 @@ export { SqliteCredentialStore } from "./credential-store.ts";
 export { THINKING_LEVELS, type ThinkingLevel };
 
 import { nameKey } from "./member-names.ts";
+import { saveToolPreview, toolPreview } from "./history-preview.ts";
 import { replaceToolMessageImages } from "./tool-images.ts";
 
 export interface PeerOrigin { sourceId: string; senderId: string }
@@ -133,12 +134,13 @@ const PATCH_COLUMNS: Record<keyof SessionPatch, string> = {
 	listedUnder: "listed_under",
 };
 
-interface MessageRow { seq: number; role: string; data: string; created_at: number }
+interface MessageRow { seq: number; role: string; data: string; created_at: number; bytes?: number | null }
 const toStored = (r: MessageRow): StoredMessage => ({ seq: r.seq, role: r.role, createdAt: r.created_at, message: JSON.parse(r.data) });
 /** How far a `wholeTurn` page reaches back for the prompt of a reply it starts inside (long agent runs stay well below). */
 const TURN_REACH_MAX = 1000;
 
 export interface StoredMessage {
+	deferredTextBytes?: number;
 	seq: number;
 	role: string;
 	createdAt: number;
@@ -192,6 +194,8 @@ export class SessionStore {
 	private stmtMessagesTail: Statement;
 	private stmtMessagesPrevUser: Statement;
 	private stmtMessagesLead: Statement;
+	private stmtPreviewTail: Statement;
+	private stmtPreviewLead: Statement;
 	private stmtMessagesAll: Statement;
 	private stmtLastMessages: Statement;
 	private stmtUserMessageCount: Statement;
@@ -227,6 +231,12 @@ export class SessionStore {
 		this.stmtMessageRoleAt = db.query("SELECT role FROM messages WHERE session_id = $sid AND seq = $seq LIMIT 1");
 		this.stmtNextSeq = db.query("SELECT COALESCE(MAX(seq), -1) + 1 AS n FROM messages WHERE session_id = $sid");
 		this.stmtMessagesTail = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after AND seq < $before ORDER BY seq DESC LIMIT $n");
+		// coalesce short-circuits: SQLite does not read the source payload for a projected row.
+		const preview = `SELECT m.seq, m.role, COALESCE(p.data, m.data) AS data, m.created_at, p.bytes
+			FROM messages m LEFT JOIN tool_previews p ON m.role = 'toolResult' AND p.session_id = m.session_id AND p.seq = m.seq
+			WHERE m.session_id = $sid`;
+		this.stmtPreviewTail = db.query(`${preview} AND m.seq > $after AND m.seq < $before ORDER BY m.seq DESC LIMIT $n`);
+		this.stmtPreviewLead = db.query(`${preview} AND m.seq >= $from AND m.seq < $first ORDER BY m.seq`);
 		this.stmtMessagesPrevUser = db.query("SELECT MAX(seq) AS s FROM messages WHERE session_id = $sid AND role = 'user' AND seq > $after AND seq < $first");
 		this.stmtMessagesLead = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq >= $from AND seq < $first ORDER BY seq");
 		this.stmtMessagesAll = db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = $sid AND seq > $after ORDER BY seq LIMIT $limit");
@@ -261,6 +271,7 @@ export class SessionStore {
 		this.appendMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			const t = Date.now();
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
+			if (message.role === "toolResult") saveToolPreview(db, sessionId, seq, message);
 			touchHistory.run({ id: sessionId, t });
 		});
 		// Compare the values SQLite actually sums, not mutable agent objects. The ACP API
@@ -273,7 +284,8 @@ export class SessionStore {
 		this.replaceMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
 			const data = JSON.stringify(message);
 			const unchanged = message.role === "assistant" && this.usageCache.has(sessionId) && !!sameBilling.get({ sid: sessionId, seq, data });
-			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data });
+			const changed = this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data }).changes;
+			if (changed && message.role === "toolResult") saveToolPreview(db, sessionId, seq, message);
 			touchHistory.run({ id: sessionId, t: Date.now() });
 			return unchanged;
 		});
@@ -751,11 +763,18 @@ export class SessionStore {
 		});
 	}
 
-	messages(sessionId: string, opts: { after?: number; limit?: number; tail?: number; before?: number; wholeTurn?: boolean } = {}): StoredMessage[] {
+	messages(sessionId: string, opts: { after?: number; limit?: number; tail?: number; before?: number; wholeTurn?: boolean; deferToolText?: boolean } = {}): StoredMessage[] {
+		const decode = (row: MessageRow): StoredMessage => {
+			const stored = toStored(row);
+			if (!opts.deferToolText || row.role !== "toolResult") return stored;
+			if (row.bytes) return { ...stored, deferredTextBytes: row.bytes };
+			const preview = toolPreview(stored.message);
+			return preview ? { ...stored, deferredTextBytes: preview.bytes, message: preview.message } : stored;
+		};
 		// `tail`: only the newest N (with seq below `before`), oldest first. Opening a long conversation needs just the end of it.
 		if (opts.tail) {
 			const after = opts.after ?? -1;
-			const rows = this.stmtMessagesTail
+			const rows = (opts.deferToolText ? this.stmtPreviewTail : this.stmtMessagesTail)
 				.all({ sid: sessionId, after, before: opts.before ?? Number.MAX_SAFE_INTEGER, n: opts.tail })
 				.reverse() as MessageRow[];
 			// `wholeTurn`: a page that starts inside a reply reaches back to the prompt it answers, so the client never
@@ -764,14 +783,14 @@ export class SessionStore {
 			if (opts.wholeTurn && first && first.role !== "user" && first.seq > after + 1) {
 				const prompt = this.stmtMessagesPrevUser.get({ sid: sessionId, after, first: first.seq }) as { s: number | null };
 				const from = Math.max(prompt.s ?? after + 1, first.seq - TURN_REACH_MAX);
-				const lead = this.stmtMessagesLead.all({ sid: sessionId, from, first: first.seq }) as MessageRow[];
+				const lead = (opts.deferToolText ? this.stmtPreviewLead : this.stmtMessagesLead).all({ sid: sessionId, from, first: first.seq }) as MessageRow[];
 				rows.unshift(...lead);
 			}
-			return rows.map(toStored);
+			return rows.map(decode);
 		}
 		return this.stmtMessagesAll
 			.all({ sid: sessionId, after: opts.after ?? -1, limit: opts.limit ?? -1 })
-			.map((r) => toStored(r as MessageRow));
+			.map((r) => decode(r as MessageRow));
 	}
 
 	/** Original native tool cards hidden by compaction, without loading unrelated archived outputs. */

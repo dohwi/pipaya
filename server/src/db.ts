@@ -475,6 +475,17 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 		source_id TEXT NOT NULL,
 		sender_id TEXT NOT NULL
 	);`,
+	// v68: keep a small read projection, not a second copy of tool output. Invalidate it even
+	// when an older binary rewrites the source row. No history rewrite or startup backfill.
+	`CREATE TABLE IF NOT EXISTS tool_previews (
+		session_id TEXT NOT NULL, seq INTEGER NOT NULL, data TEXT NOT NULL, bytes INTEGER NOT NULL,
+		PRIMARY KEY(session_id, seq),
+		FOREIGN KEY(session_id, seq) REFERENCES messages(session_id, seq) ON DELETE CASCADE
+	) WITHOUT ROWID;
+	CREATE TRIGGER IF NOT EXISTS invalidate_tool_preview AFTER UPDATE OF role, data ON messages
+	WHEN OLD.role = 'toolResult' BEGIN
+		DELETE FROM tool_previews WHERE session_id = OLD.session_id AND seq = OLD.seq;
+	END;`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
