@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { onMount } from "svelte";
+	import Icon from "../ui/Icon.svelte";
 	import Button from "../ui/Button.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { modalLayer } from "../../lib/dialog";
 	import { fmt } from "../../lib/format";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
 	import { cadence, toLocalInput } from "../../lib/schedules";
 	import { dialMark, everyMinutesProblem, hourOf, quickEvery, quickTimes, stepEvery, whenLabel, withClock, withDate } from "../../lib/schedule-send";
@@ -38,6 +39,7 @@
 	let busy = $state(false);
 	let failed = $state<string | null>(null);
 
+	const uid = $props.id();
 	const date = $derived(new Date(at));
 	const pm = $derived(date.getHours() >= 12);
 	const pad = (n: number) => String(n).padStart(2, "0");
@@ -47,6 +49,12 @@
 	const problem = $derived(blocked ?? wrongTime);
 	const empty = $derived(ask && !message.trim());
 	const action = $derived(wrongTime ? t("예약하기") : kind === "once" ? t("{when}에 예약", { when: whenLabel(at, now) }) : t("{every} 반복", { every: cadence({ kind, everyMs: every * 60_000 }) }));
+	// Display the device offset at the selected instant (a DST boundary can change it).
+	const zone = $derived.by(() => {
+		const instant = kind === "once" ? at : wrongTime ? now : now + every * 60_000;
+		const local = fmt(localeTag(), { timeZoneName: "shortOffset" });
+		return local.formatToParts(instant).find((p) => p.type === "timeZoneName")?.value ?? local.resolvedOptions().timeZone;
+	});
 	const note = $derived(
 		empty ? t("보낼 메시지를 입력하세요")
 		: kind === "interval" ? t("첫 실행: {when}", { when: whenLabel(now + every * 60_000, now) })
@@ -139,7 +147,10 @@
 >
 	<form class:clocked={clock && kind === "once"} onsubmit={submit}>
 		<div class="head">
-			<h2>{t("예약 전송")}</h2>
+			<div class="heading">
+				<h2>{t("예약 전송")}</h2>
+				<span class="zone" title={fmt(localeTag(), {}).resolvedOptions().timeZone}>{zone}</span>
+			</div>
 			<Segmented size="toolbar" full={false} label={t("반복")} value={kind} options={[{ id: "once", label: t("한 번") }, { id: "interval", label: t("반복") }]}
 				onchange={(k) => { kind = k; failed = null; }} />
 		</div>
@@ -152,15 +163,16 @@
 			{/each}
 		</div>
 		{#if kind === "once"}
-			<div class="row">
+			<div class="row once">
 				<input class="field" type="date" aria-label={t("날짜")} value={toLocalInput(at).slice(0, 10)} min={toLocalInput(now).slice(0, 10)}
 					onchange={(e) => { const next = withDate(at, e.currentTarget.value); if (next === null) settle(e, toLocalInput(at).slice(0, 10)); else { at = next; failed = null; } }} />
-				<button type="button" class="field time" class:open={clock} aria-expanded={clock} onclick={() => { clock = !clock; hand = "hour"; }}>
+				<button type="button" class="field time" class:open={clock} aria-expanded={clock} aria-controls={clock ? uid : undefined} onclick={() => { clock = !clock; hand = "hour"; }}>
 					{fmt(localeTag(), { hour: "numeric", minute: "2-digit" }).format(at)}
+					<Icon name={clock ? "chevron-down" : "chevron-right"} />
 				</button>
 			</div>
 			{#if clock}
-				<div class="clock">
+				<div class="clock" id={uid}>
 					<div class="digits">
 						<Segmented size="toolbar" full={false} label={t("오전 / 오후")} value={pm ? "pm" : "am"} options={[{ id: "am", label: t("오전") }, { id: "pm", label: t("오후") }]}
 							onchange={(v) => setClock(hourOf(date.getHours(), v === "pm"), date.getMinutes())} />
@@ -180,7 +192,8 @@
 						<circle class="face" cx="108" cy="108" r="107" />
 						<line x1="108" y1="108" x2={tip.x} y2={tip.y} />
 						<circle class="tip" cx="108" cy="108" r="3" />
-						<circle class="tip" cx={tip.x} cy={tip.y} r="18" />
+						<!-- Between five-minute marks, keep the neighbouring labels readable. -->
+						<circle class="tip" class:between={hand === "minute" && date.getMinutes() % 5 !== 0} cx={tip.x} cy={tip.y} r="18" />
 						{#each { length: 12 } as _, i (i)}
 							{@const m = mark(i)}
 							<text x={m.x} y={m.y} class:on={hand === "hour" ? date.getHours() % 12 === i : date.getMinutes() === i * 5}>{hand === "hour" ? i || 12 : pad(i * 5)}</text>
@@ -190,17 +203,17 @@
 			{/if}
 		{:else}
 			<div class="row">
-				{#each [{ id: "hours", value: Math.floor(every / 60), by: 60, unit: t("시간"), less: t("1시간 줄이기"), more: t("1시간 늘리기") }, { id: "minutes", value: every % 60, by: 5, unit: t("분"), less: t("5분 줄이기"), more: t("5분 늘리기") }] as s (s.id)}
+				{#each [{ id: "hours", value: Math.floor(every / 60), by: 60, unit: t("시간"), short: tc("duration", "시간"), less: t("1시간 줄이기"), more: t("1시간 늘리기") }, { id: "minutes", value: every % 60, by: 5, unit: t("분"), short: tc("duration", "분"), less: t("5분 줄이기"), more: t("5분 늘리기") }] as s (s.id)}
 					<div class="step">
 						<button type="button" aria-label={s.less} onclick={() => pickQuick(stepEvery(every, -s.by))}>−</button>
-						<label><input type="number" inputmode="numeric" min="0" data-every={s.id} aria-label={s.unit} value={s.value} onfocus={(e) => e.currentTarget.select()} onchange={typeEvery} />{s.unit}</label>
+						<label><input type="number" inputmode="numeric" min="0" data-every={s.id} aria-label={s.unit} value={s.value} onfocus={(e) => e.currentTarget.select()} onchange={typeEvery} />{s.short}</label>
 						<button type="button" aria-label={s.more} onclick={() => pickQuick(stepEvery(every, s.by))}>+</button>
 					</div>
 				{/each}
 			</div>
 		{/if}
-		<div class="go"><Button type="submit" variant="primary" {busy} disabled={!!problem || empty}>{action}</Button></div>
-		<p class="note" class:bad={!!(failed ?? problem)} role="status">{failed ?? problem ?? note}</p>
+		<p class="note" class:bad={!!(failed ?? problem)} role="status" id="{uid}-note">{failed ?? problem ?? note}</p>
+		<div class="go"><Button type="submit" variant="primary" {busy} disabled={!!problem || empty} aria-describedby="{uid}-note">{action}</Button></div>
 	</form>
 </div>
 
@@ -211,6 +224,7 @@
 		inset-inline: -1px;
 		bottom: calc(100% + 9px); /* 8px clear of the box's border, until `composerPopup` places it over the input */
 		overflow-y: auto;
+		scroll-padding-bottom: calc(var(--control-h) + 24px);
 		overscroll-behavior: contain;
 		container-type: inline-size;
 		background: var(--bg-elev);
@@ -230,7 +244,19 @@
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
-		gap: 12px;
+		flex-wrap: wrap;
+		gap: 8px;
+	}
+	.heading {
+		display: flex;
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 0 8px;
+	}
+	.zone {
+		font-size: var(--fs-xs);
+		line-height: 16px;
+		color: var(--text-dim);
 	}
 	h2 {
 		margin: 0;
@@ -254,7 +280,9 @@
 		line-height: 16px;
 	}
 	.quick[aria-pressed="true"] {
-		border-color: var(--accent);
+		border-color: var(--info);
+		background: var(--info-soft);
+		color: var(--info);
 		font-weight: 600;
 	}
 	.row {
@@ -263,8 +291,16 @@
 		gap: 8px;
 	}
 	.row .field { min-width: 0; }
-	.time { text-align: left; }
-	.time.open { border-color: var(--accent); }
+	.once { grid-template-columns: minmax(148px, 1fr) minmax(0, 1fr); }
+	.time {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px;
+		white-space: nowrap;
+	}
+	.time :global(svg) { width: 14px; height: 14px; color: var(--text-dim); }
+	.time.open { border-color: var(--info); color: var(--info); }
 	.clock {
 		display: grid;
 		justify-items: center;
@@ -301,8 +337,8 @@
 		text-align: center;
 	}
 	.hm input.on {
-		background: var(--bg-active);
-		color: var(--text);
+		background: var(--info-soft);
+		color: var(--info);
 	}
 	.dial {
 		width: 176px;
@@ -321,6 +357,7 @@
 		stroke-width: 2;
 	}
 	.tip { fill: var(--accent); }
+	.dial .between { fill: var(--info-soft); stroke: var(--info); stroke-width: 2; }
 	.dial text {
 		fill: var(--text);
 		font-size: 15px;
@@ -342,6 +379,7 @@
 		flex: none;
 		align-self: stretch;
 		width: 40px;
+		font-size: var(--fs-lg);
 		color: var(--text-dim);
 	}
 	.step label {
@@ -365,9 +403,17 @@
 	/* stays in reach when a low window makes the sheet scroll */
 	.go {
 		position: sticky;
-		bottom: 12px;
+		bottom: 0;
+		background: var(--bg-elev);
 		z-index: 1;
 		display: grid;
+	}
+	.go :global(.btn) {
+		min-width: 0;
+		height: auto;
+		min-height: var(--control-h);
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 	.note {
 		margin: 0;
@@ -375,13 +421,29 @@
 		line-height: 16px;
 		color: var(--text-dim);
 		text-align: center;
+		overflow-wrap: anywhere;
 	}
 	.note.bad { color: var(--danger); }
+	@media (pointer: coarse) {
+		.sheet :global(.seg.toolbar > button) { height: 38px; }
+		.quick { min-height: 40px; }
+	}
+	@container (max-width: 340px) {
+		.heading { flex-direction: column; }
+		.step button { width: 32px; }
+		.step label { font-size: var(--fs-xs); }
+	}
+	@container (max-width: 380px) or (560px <= width <= 720px) {
+		.row .field { padding-inline: 8px; }
+	}
+	/* Two columns leave less than a phone's width for the date and time here. */
+	@container (560px <= width <= 600px) {
+		.clocked .once { grid-template-columns: 1fr; }
+	}
 	/* phone: the clock takes the quick choices' place, its numbers beside the dial, so it fits above a centred new chat */
 	@container (max-width: 559px) {
 		.clocked { gap: 8px; }
-		.clocked .quicks,
-		.clocked .note:not(.bad) { display: none; }
+		.clocked .quicks { display: none; }
 		.clocked .clock {
 			grid-template-columns: minmax(0, 1fr) auto;
 			align-items: center;
@@ -395,6 +457,10 @@
 			width: 148px;
 			height: 148px;
 		}
+	}
+	@container (max-width: 300px) {
+		.clocked .dial { width: 136px; height: 136px; }
+		.row .time { gap: 0; padding-inline: 4px; }
 	}
 	/* wide: the clock opens beside the fields instead of pushing them up */
 	@container (min-width: 560px) {

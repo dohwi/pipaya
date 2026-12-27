@@ -3,7 +3,8 @@
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import { errorText } from "../../lib/api";
-	import { t } from "../../lib/i18n";
+	import { t, tc } from "../../lib/i18n";
+	import { compact } from "../../lib/format";
 	import { QUEUE_BADGE_W } from "../../lib/queue";
 	import { goalLabel, goalLevel, goalTone, goalUsage, readGoal, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
@@ -17,10 +18,12 @@
 	 */
 	let { g, serverId, sessionId, blocked = () => false }: { g: Goal; serverId: string; sessionId: string; blocked?: () => boolean } = $props();
 
-	const level = $derived(goalLevel(g));
+	const level = $derived(g.status === "complete" ? "" : goalLevel(g));
 	let asking = $state.raw<{ goal: Goal; server: string } | null>(null);
 	let busy = $state(false);
-	const tip = $derived([g.objective, goalLabel(g.status), goalUsage(g)].join(" · "));
+	const status = $derived(g.status === "paused" ? tc("state", "일시정지") : goalLabel(g.status));
+	const usage = $derived(g.tokenBudget ? goalUsage(g) : t("{n} 토큰", { n: compact(g.tokensUsed) }));
+	const tip = $derived([t("목표"), g.objective, status, goalUsage(g)].join(" · "));
 
 	async function change(action: "pause" | "clear" | "resume", target = asking) {
 		if (busy || !target) return;
@@ -56,19 +59,19 @@
 	}
 </script>
 
-<button type="button" class="go wide" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} title={tip}>
-	<span class="gb"><Badge size="sm" tone={goalTone(g.status)} minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="target" />{t("목표")}</span></Badge></span>
-	<span class="gt"><span class="obj">{g.objective}</span>{#if g.status !== "active"}<span class="st {goalTone(g.status)}">{` · ${goalLabel(g.status)}`}</span>{/if}</span>
-	<span class="use {level}">{goalUsage(g)}</span>
+<button type="button" class="go wide" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} title={tip} aria-label={tip}>
+	<span class="gb"><Badge size="sm" tone={goalTone(g.status)} minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="target" />{status}</span></Badge></span>
+	<span class="obj">{g.objective}</span>
+	<span class="use {level}">{usage}</span>
 </button>
-<button type="button" class="gx" onclick={() => (asking = { goal: g, server: serverId })} disabled={busy} aria-label={t("목표 멈추기")} title={t("일시정지 또는 지우기")}><Icon name="x" /></button>
+<button type="button" class="gx" onclick={() => (asking = { goal: g, server: serverId })} disabled={busy} aria-label={g.status === "active" ? t("목표 멈추기") : t("목표 지우기")} title={g.status === "active" ? t("일시정지 또는 지우기") : t("목표 지우기")}><Icon name="x" /></button>
 
 {#if asking}
 	<ConfirmDialog
 		id="goal-stop"
 		icon="target"
 		tone="neutral"
-		title={t("목표를 멈출까요?")}
+		title={g.status === "active" ? t("목표를 멈출까요?") : t("목표를 지울까요?")}
 		description={g.status === "active"
 			? t("일시정지하면 지금 턴이 끝난 뒤 이어서 진행하지 않고, 목표는 대기열에 남습니다. 지우면 진행 기록도 함께 사라집니다.")
 			: t("지우면 목표와 진행 기록이 사라집니다.")}
@@ -120,27 +123,24 @@
 		margin-bottom: -1px;
 		stroke-width: 2.2;
 	}
-	.gt {
+	.obj {
 		flex: 1;
 		min-width: 0;
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.st,
-	.use {
-		color: var(--text-faint);
-	}
-	.st.warn,
 	.use.warn {
 		color: var(--warn);
 	}
-	.st.danger,
 	.use.danger {
 		color: var(--danger);
 	}
 	.use {
-		flex: none;
+		max-width: 45%;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-variant-numeric: tabular-nums;
 	}
 	/* the same 22px ✕ as a queue row (QueuedList .qx) */
