@@ -5,6 +5,9 @@
 	import { pastLabel } from "../../lib/format";
 	import { lastChecked, summaryRows, tileMark, usedUp } from "../../lib/limit-meter";
 	import type { LimitTile } from "../../lib/limit-strip";
+	import Badge from "../ui/Badge.svelte";
+	import { limitBoard } from "../../lib/limit-board.svelte";
+	import { limitStatus } from "./limit-status";
 	import LimitRows from "./LimitRows.svelte";
 
 	/**
@@ -52,9 +55,15 @@
 	/** "Relay · Alpha" under "Relay" reads as "Alpha": the source line says the rest. */
 	const name = $derived(source && tile.label.startsWith(`${source} · `) ? tile.label.slice(source.length + 3) : tile.label);
 	/** Who reports it; an account's tile name too when no mark stands for it. */
-	const subText = $derived([account && !mark ? name : "", source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(" · "));
+	const subText = $derived([account && !mark && account.name !== name && source !== `${name} CLI` && source !== name ? name : "", source ? t("{name} 제공", { name: source }) : ""].filter(Boolean).join(" · "));
 
 	let el = $state<HTMLElement | null>(null);
+	export function focusAction() {
+		el?.querySelector<HTMLButtonElement>(".all")?.focus({ preventScroll: true });
+	}
+	export function contains(target: Node) {
+		return el?.contains(target);
+	}
 	let pos = $state({ left: -9999, offset: 0, max: 400, above: false });
 	$effect(() => {
 		if (!el) return;
@@ -73,7 +82,6 @@
 		const offset = vh - MARGIN - Math.max(space, max);
 		pos = { left: Math.round(left), offset: Math.round(offset), max, above: up };
 	});
-	const status = (s: string) => (s === "auth" ? t("로그인 필요") : s === "error" ? t("잔량 조회 실패") : t("잔량 정보 없음"));
 </script>
 
 <div
@@ -107,7 +115,10 @@
 				{/if}
 			{/if}
 			<span class="name" title={account?.name ?? tile.label}>{account?.name ?? name}</span>
-			{#if exhausted}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
+			{#if exhausted}
+				<Badge size="sm">{t("소진")}</Badge>
+				<span class="sr-only">{t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>
+			{/if}
 		</div>
 		{#if subText || index !== undefined}
 			<div class="sub">
@@ -120,12 +131,12 @@
 		{#if summary.length}
 			<LimitRows rows={summary} {now} off={exhausted} />
 		{:else}
-			<div class="status">{status(tile.accounts[0]?.status ?? "unavailable")}</div>
+			<div class="status" role="status" class:issue={account?.status === "error" || account?.status === "auth"}>{limitStatus(account?.status, limitBoard.loading)}</div>
 		{/if}
 	</div>
 	<div class="foot">
 		<span class="updated">{checked ? t("{when} 업데이트", { when: pastLabel(checked, now) }) : ""}</span>
-		<button type="button" class="all" onclick={onall}>{t("전체 보기")}</button>
+		<button type="button" class="all tap" onclick={onall}>{t("전체 보기")}</button>
 	</div>
 </div>
 
@@ -150,7 +161,7 @@
 		flex: none;
 		display: flex;
 		flex-direction: column;
-		padding: 8px 12px;
+		padding: 8px 16px;
 		border-bottom: 1px solid var(--border);
 	}
 	.title {
@@ -177,7 +188,7 @@
 	/* under the name, from the mark's left edge: the tile and who reports it, the account's place on the right */
 	.sub {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
 		gap: 8px;
 		min-width: 0;
 		font-size: var(--fs-2xs);
@@ -207,7 +218,7 @@
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
-		padding: 8px 12px;
+		padding: 8px 16px;
 	}
 	.status {
 		color: var(--text-faint);
@@ -219,7 +230,7 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 8px;
-		padding: 4px 12px;
+		padding: 4px 16px;
 		border-top: 1px solid var(--border);
 		font-size: var(--fs-2xs);
 		color: var(--text-faint);
@@ -227,18 +238,22 @@
 	}
 	.all {
 		flex: none;
-		height: 24px;
-		margin-right: -8px; /* the label's ink on the 12px gutter: the button's own 8px padding bleeds out */
+		height: 28px;
+		margin-right: -8px; /* the label's ink on the 16px gutter: the button's own 8px padding bleeds out */
 		padding: 0 8px;
 		border-radius: var(--radius-sm);
-		font-size: var(--fs-2xs);
+		font-size: var(--fs-xs);
 		line-height: 16px;
-		color: var(--text-dim);
+		font-weight: 600;
+		color: var(--text);
+	}
+	.issue { color: var(--warn); }
+	@media (pointer: coarse) {
+		.all { height: 36px; }
 	}
 	@media (hover: hover) {
 		.all:hover {
 			background: var(--bg-hover);
-			color: var(--text);
 		}
 	}
 </style>
