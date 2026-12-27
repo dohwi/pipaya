@@ -64,6 +64,8 @@
 		if (!wasHeld) fire(k);
 	}
 	const noFocus = (e: Event) => e.preventDefault();
+	/** Enter, Space or a screen reader: a click no pointer made (a finger's own click has a count, and `up` handled it) */
+	const press = (e: MouseEvent, k: BarKey) => { if (e.detail === 0) fire(k); };
 
 	// Edge fades only where more keys are hidden, so the bar shows that it scrolls
 	let strip: HTMLDivElement | undefined = $state();
@@ -95,7 +97,7 @@
 </script>
 
 {#snippet key(k: BarKey)}
-	<button class="k" class:icon={k.icon} title={k.title} aria-label={k.title} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={noFocus}>
+	<button class="k" class:icon={k.icon} title={k.title} aria-label={k.title} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={(e) => press(e, k)}>
 		{#if k.icon}<Icon name={k.icon as IconName} />{:else}{k.label}{/if}
 	</button>
 {/snippet}
