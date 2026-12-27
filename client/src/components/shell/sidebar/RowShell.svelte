@@ -125,20 +125,29 @@
 			background: transparent;
 		}
 	}
-	.acts {
-		display: none;
+	/* Keep a lone handle clear of the actual menu button. Without the button
+	   it can borrow the metadata gap and both end paddings (4 + 8 + 8). */
+	.item {
+		--row-end-room: 20px;
+		--row-actions: none;
 	}
-	.item:global([data-hovered]) .acts,
-	.item:has(:focus-visible) .acts,
-	.item.menuopen .acts {
-		display: flex;
+	.acts {
+		display: var(--row-actions);
+	}
+	.item:global([data-hovered]),
+	.item:has(:focus-visible),
+	.item.menuopen {
+		--row-end-room: 8px;
+		--row-actions: flex;
 	}
 	@media (pointer: coarse) {
-		.acts {
-			display: flex;
+		.item.active, .item.cur {
+			--row-end-room: 8px;
+			--row-actions: flex;
 		}
-		.item:not(.active):not(.cur):not(.menuopen) .acts {
-			display: none;
+		.item:not(.active):not(.cur):not(.menuopen) {
+			--row-end-room: 20px;
+			--row-actions: none;
 		}
 	}
 	/* the three dots: same box and right edge as the + on the directory row above */
