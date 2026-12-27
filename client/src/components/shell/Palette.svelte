@@ -391,9 +391,9 @@
 		line-height: 16px;
 		color: var(--text-faint);
 	}
-	/* Bleed the ghost button into the gutter, so its label aligns with the field. */
-	.feedback :global(.btn.sm) {
-		margin-inline-end: -12px;
+	/* Give the ghost button its own gutter, so the label aligns with the field. */
+	.feedback:has(:global(button)) {
+		margin-inline-end: 4px;
 	}
 	@media (pointer: coarse) {
 		.feedback :global(.btn.sm) {
