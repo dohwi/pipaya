@@ -1118,8 +1118,8 @@ export class Api {
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>
 		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?tail=${n}&omitToolImages=true`, undefined, signal).then((r) => r.messages);
 	/** Persisted messages strictly after `after`, oldest first (used to fill any gap when catching up a finished run). */
-	messagesAfter = (id: string, after: number, limit = 200) =>
-		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true`).then((r) => r.messages);
+	messagesAfter = (id: string, after: number, limit = 200, deferToolText = false) =>
+		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true${deferToolText ? "&deferToolText=true" : ""}`).then((r) => r.messages);
 	send = (
 		id: string,
 		text: string,

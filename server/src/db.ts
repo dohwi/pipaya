@@ -553,13 +553,24 @@ export function openDb(path: string): Database {
 	migrate(db);
 	// A legacy binary may have run retention on this same file after the schema upgrade.
 	// Recover only a missing prefix at open, never holes in a live or filtered stream.
-	// An empty log retains the last assigned id. Never lower a recorded non-prefix prune.
-	db.exec(`INSERT INTO settings(key, data)
-		SELECT 'events_pruned_through', CAST(floor AS TEXT) FROM (
-			SELECT COALESCE((SELECT MIN(id) - 1 FROM events), (SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS floor
-		) WHERE floor > 0
-		ON CONFLICT(key) DO UPDATE SET data = excluded.data
-		WHERE CAST(excluded.data AS INTEGER) > CAST(settings.data AS INTEGER)`);
+	// A valid high floor can reflect a non-prefix prune. If the value is impossible,
+	// require one fresh snapshot at the current head, never an unreachable cursor.
+	db.exec(`WITH bounds AS (
+		SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS head,
+			(SELECT MIN(id) - 1 FROM events) AS prefix,
+			(SELECT data FROM settings WHERE key = 'events_pruned_through') AS recorded
+	), recovery AS (
+		SELECT recorded, CASE
+			WHEN recorded IS NULL THEN COALESCE(prefix, head)
+			WHEN recorded != CAST(CAST(recorded AS INTEGER) AS TEXT)
+				OR CAST(recorded AS INTEGER) NOT BETWEEN 0 AND head THEN head
+			ELSE MAX(CAST(recorded AS INTEGER), COALESCE(prefix, head)) END AS floor
+		FROM bounds
+	)
+	INSERT INTO settings(key, data)
+		SELECT 'events_pruned_through', CAST(floor AS TEXT) FROM recovery
+		WHERE (recorded IS NULL AND floor > 0) OR recorded != CAST(floor AS TEXT)
+		ON CONFLICT(key) DO UPDATE SET data = excluded.data`);
 	if (fileDb) {
 		for (const file of [path, `${path}-wal`, `${path}-shm`]) {
 			if (existsSync(file)) try { chmodSync(file, 0o600); } catch { /* unsupported FS */ }

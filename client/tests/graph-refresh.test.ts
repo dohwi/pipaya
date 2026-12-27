@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { PipayaEvent } from "../src/lib/types";
 import type { DelegateRun } from "../src/lib/graph";
+import { applyLiveEvent, emptyLinkData } from "../src/lib/server-link-model";
 import { loadRunes } from "./compile-runes";
 
 interface Reply { runs: DelegateRun[]; revision?: string }
@@ -16,7 +18,7 @@ interface Feeding {
 	follow(servers: Map<string, { api: unknown; data: unknown }>): () => void;
 	onEvent(server: string, type: string, data: unknown): void;
 }
-const { GraphRuns } = await loadRunes<{ GraphRuns: new () => Feeding }>("graph-runs.svelte");
+const { GraphRuns } = await loadRunes<{ GraphRuns: new () => Feeding }>("graph-runs.svelte", ["server-link-model"]);
 const run = (callId: string): DelegateRun => ({ sessionId: "s1", callId, role: "worker", free: false, asked: null, model: "p/m", at: 1, doneAt: 2, running: false, error: false, turns: 1, tokens: 1 });
 const feed = (seen: (string | undefined)[], reply: (since?: string) => Reply | Promise<Reply>): FakeApi =>
 	({ delegates: (since?: string) => { seen.push(since); return Promise.resolve(reply(since)); } });
@@ -76,6 +78,7 @@ describe("graph runs feed", () => {
 });
 
 const link = (running: Record<string, boolean> = {}) => ({ running, queued: {} as Record<string, unknown> });
+const queueEvent = (id: number, type: PipayaEvent["type"], data: unknown, sessionId = "c0") => ({ id, sessionId, type, data, ts: 1 });
 const subscription = (api: FakeApi, data = link()) => {
 	const captured: AbortSignal[] = [];
 	const source = { scoped(signal: AbortSignal) { captured.push(signal); return { ...api }; } };
@@ -155,5 +158,58 @@ describe("graph subscription lifetime", () => {
 		await tick();
 		expect(data.queued).toEqual({ c0: reply.status.queuedMessages });
 		expect(waits).toHaveLength(6);
+	});
+
+	for (const cursor of [undefined, 41, 42]) test(`a delayed queue snapshot cannot undo a take-back (cursor ${cursor})`, async () => {
+		const data = emptyLinkData();
+		data.running.c0 = true;
+		const wait = Promise.withResolvers<{ status: unknown }>();
+		const api = { delegates: async () => ({ runs: [] }), getSession: () => wait.promise };
+		const stop = new GraphRuns().follow(subscription(api, data).servers);
+		try {
+			const item = { mode: "steer", text: "waiting" };
+			applyLiveEvent(data, queueEvent(41, "message_queued", item));
+			applyLiveEvent(data, queueEvent(42, "message_dequeued", item));
+			wait.resolve({ status: { queueCursor: cursor, queuedMessages: cursor === 42 ? [] : [item] } });
+			await tick();
+			expect(data.queued).toEqual({});
+		} finally { stop(); }
+	});
+
+	test("a graph snapshot includes a buffered event once and retains a newer arrival", async () => {
+		const data = emptyLinkData();
+		data.running.c0 = true;
+		const item = { mode: "steer", text: "one" };
+		const next = { mode: "follow_up", text: "two" };
+		const api = { delegates: async () => ({ runs: [] }), getSession: async () => ({ status: { queueCursor: 41, queuedMessages: [item] } }) };
+		const stop = new GraphRuns().follow(subscription(api, data).servers);
+		try {
+			await tick();
+			applyLiveEvent(data, queueEvent(39, "run_finished", { status: "ok" }));
+			applyLiveEvent(data, queueEvent(40, "run_started", {}));
+			applyLiveEvent(data, queueEvent(41, "message_queued", item));
+			applyLiveEvent(data, queueEvent(42, "message_queued", next));
+			expect(data.queued.c0).toEqual([item, next]);
+		} finally { stop(); }
+	});
+
+	test("a session deleted or stopped while its backfill was read keeps no queue", async () => {
+		const data = emptyLinkData();
+		data.running.c0 = true;
+		data.running.c1 = true;
+		const waits: ReturnType<typeof Promise.withResolvers<{ status: unknown }>>[] = [];
+		const api = { delegates: async () => ({ runs: [] }), getSession: () => {
+			const r = Promise.withResolvers<{ status: unknown }>(); waits.push(r); return r.promise;
+		} };
+		const stop = new GraphRuns().follow(subscription(api, data).servers);
+		try {
+			expect(waits).toHaveLength(2);
+			applyLiveEvent(data, queueEvent(60, "session_deleted", { id: "c0" }));
+			data.running.c1 = false;
+			const reply = { status: { queueCursor: 50, queuedMessages: [{ mode: "steer", text: "late" }] } };
+			for (const wait of waits) wait.resolve(reply);
+			await tick();
+			expect(data.queued).toEqual({});
+		} finally { stop(); }
 	});
 });

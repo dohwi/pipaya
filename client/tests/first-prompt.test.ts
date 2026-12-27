@@ -861,6 +861,56 @@ test("an unverified catalog leaves a queued draft unsent and reports why", async
 	expect(calls).toEqual([]);
 });
 
+for (const action of ["send", "cancel", "stop", "restart", "handoff", "finish", "remote stop"] as const) test(`queued input owns its slot throughout catalog verification: ${action}`, async () => {
+	const { ctx, api, snapshot, calls } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.apply(event("run_started", {}));
+	const wait = gate<boolean>();
+	Object.assign(api, { abort: async () => ({ aborted: true }) });
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: () => wait.promise });
+	const notices: string[] = [];
+	Object.assign(ctx, { toast: (message: string) => notices.push(message) });
+	const queue = () => (ctx as any).during("follow_up", "keep", [], "failed", "s");
+	const pending = queue();
+	expect(ctx.isSending("s")).toBe(true);
+	expect(await queue()).toBe(false);
+	notices.length = 0;
+	if (action === "finish" || action === "remote stop") chat.apply(event("run_finished", { status: action === "finish" ? "ok" : "aborted" }));
+	if (action === "cancel") ctx.cancelSend("s");
+	if (action === "stop") await ctx.abort("s");
+	if (action === "restart") {
+		chat.apply(event("run_finished", { status: "aborted" }));
+		chat.apply(event("run_started", {}));
+	}
+	if (action === "handoff") Object.assign(ctx, { nextConnection: () => ({ requestId: "next" }) });
+	ctx.link!.catalogStale = false;
+	wait.resolve(true);
+	const submitted = action === "send" || action === "finish";
+	expect(await pending).toBe(submitted);
+	if (action === "remote stop" || action === "restart") expect(notices).toHaveLength(1);
+	expect(calls).toEqual(submitted ? ["follow_up:keep"] : []);
+	expect(chat.mine).toHaveLength(calls.length);
+	expect(ctx.isSending("s")).toBe(false);
+});
+
+for (const refresh of ["load", "catchUp"] as const) test(`a running ${refresh} snapshot supersedes the previous stop`, async () => {
+	const { ctx, api, snapshot, calls } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.apply(event("run_finished", { status: "aborted" }));
+	expect(chat.stopped).toBe(true);
+	Object.assign(api, { getSession: async () => ({ status: { running: true, pendingToolCalls: [], pendingQuestions: 0 } }) });
+	await chat[refresh]();
+	expect(chat.running).toBe(true);
+	expect(chat.stopped).toBe(false);
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: async () => true });
+	expect(await (ctx as any).during("steer", "new", [], "failed", "s")).toBe(true);
+	expect(calls).toEqual(["steer:new"]);
+});
+
 test("500 hover intents without navigation keep one speculative read and protect visible and unsent chats", async () => {
 	const { ctx, api, snapshot } = setup();
 	const seed = await api.createSession();

@@ -141,11 +141,12 @@ Rules without UI state go in plain `.ts` files with their own tests. Folder role
 
 ### Transcript and graph lifetime
 
+- Session restore and the event stream do not wait for the full model and tools catalog. A settings-only refresh can replace older model choices, but cannot verify missing tools. A send owns its slot during verification; stopping a run cancels local waits without cancelling a POST the server may already have accepted.
 - A hover keeps one speculative transcript beyond the recent chat cache. A different hover cancels the previous requests unless the chat is visible or owns unsent input. Opening it promotes the same transcript. Evicting it also aborts the older-page prefetch.
-- For a distant hit, `lib/chat-history.ts` calls `ChatState.readAt` to read a window around the target rather than loading the gap. The latest transcript continues receiving messages; the ranges join only when they meet.
+- For a distant hit, `lib/chat-history.ts` calls `ChatState.readAt` to read a window around the target rather than loading the gap. The latest transcript continues receiving messages; the ranges join only when they meet. A forward page with no progress probes the first later row before jumping across a sparse range.
 - `lib/open-chat-search.ts` keeps session and message cursors across bounded batches. It includes unseen arrivals from the active server before declaring completion. Continue a partial search from the palette.
 - `markdown-split.ts`, `markdown.ts` and `patch-html.ts` keep settled blocks intact while the end grows. For a large, simple list or table, the overflow is escaped text. Finished replies always use the normal sanitized renderer.
-- `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. A new subscription cancels the old one. Backfill at most four missing queue snapshots per server at once.
+- `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. A new subscription cancels the old one. Backfill at most four missing queue snapshots per server at once. Reconcile each with stream changes after its queue cursor; prefer live state if a legacy snapshot races a change.
 
 ## Module boundaries
 

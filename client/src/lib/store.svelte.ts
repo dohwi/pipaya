@@ -162,6 +162,7 @@ export interface SendingState {
   /** True after a short anti-flicker delay (150 ms) so instant LAN uploads do not flash the toolbar. */
   visible: boolean;
   cancel: () => void;
+  cancelCatalogWait?: () => void;
 }
 
 type LaunchFocus = { server: string | null; focus: string | null; peek: PeekTarget | null };
@@ -942,6 +943,7 @@ class AppStore {
     let key = this.sendKey(serverId, sessionId);
     const abort = new AbortController();
     let disposed = false;
+    let verifying = false;
     const initial: SendingState = {
       progress: null,
       loaded: 0,
@@ -950,6 +952,7 @@ class AppStore {
       hasAttachments,
       visible: false,
       cancel: () => abort.abort(),
+      cancelCatalogWait: () => { if (verifying) abort.abort(); },
     };
     this.sendingMap = { ...this.sendingMap, [key]: initial };
     const revealTimer = hasAttachments
@@ -985,7 +988,12 @@ class AppStore {
         this.sendingMap = rest;
       }
     };
-    return { abort, onProgress, migrate, dispose };
+    const verify = async (link: ServerLink) => {
+      verifying = true;
+      try { return await link.waitForCatalog(undefined, abort.signal); }
+      finally { verifying = false; }
+    };
+    return { abort, onProgress, migrate, dispose, verify };
   }
 
   /** The open server's connection. */
@@ -3911,7 +3919,7 @@ class AppStore {
       // A new session or handoff must also wait for the first catalog, even with a saved model in the draft.
       if (link.catalogStale || ((!to || pending || !link.online) && link.catalogReady === false)) {
         const focus = this.activeId, cwd = this.workdir;
-        const verified = await link.waitForCatalog();
+        const verified = await tx.verify(link);
         if (tx.abort.signal.aborted || this.link !== link || (!to && (focus !== this.activeId || cwd !== this.workdir))) return false;
         if (!verified) {
           this.toast(t("목록을 불러오지 못했습니다"), "error", to);
@@ -4104,27 +4112,32 @@ class AppStore {
     const api = link?.api;
     text = promptInputText(text, verbatim);
     if (!api || !link || !chat || (!text && !images.length && !files.length)) return false;
-    if (link.catalogStale) {
-      const verified = await link.waitForCatalog();
-      if (this.link !== link || this.chatOf(to) !== chat) return false;
-      if (!verified) {
-        this.toast(t("목록을 불러오지 못했습니다"), "error", to);
-        return false;
-      }
-    }
-    if (!this.canSendMarkedMedia(files, to)) return false;
+    if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;
     const estimatedTotal =
       images.reduce((n, img) => n + img.data.length, 0) +
       files.reduce((n, f) => n + f.data.length, 0);
     const tx = this.beginSend(link.id, chat.id, hasAttachments, estimatedTotal);
-    chat.requestBottom();
-    // Kept until delivered: a stop drops it on the server, and then it goes back to the input with its attachments.
+    // Never put unverified input in `mine`: only a message actually submitted can be returned by a stop.
     const own: Outgoing = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
-    chat.mine.push(own);
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
+      if (link.catalogStale) {
+        const run = chat.runRevision;
+        const verified = await tx.verify(link);
+        if (tx.abort.signal.aborted || this.link !== link || this.chatOf(to) !== chat || this.nextConnection(to)) return false;
+        // A normal finish still takes the existing 409 → prompt path. Never join a replacement run.
+        if (chat.stopping || chat.stopped || (chat.runRevision !== run && (chat.running || chat.runRevision !== run + 1))) return notSent();
+        if (!this.canSendFromWindow(to)) return false;
+        if (!verified) {
+          this.toast(t("목록을 불러오지 못했습니다"), "error", to);
+          return false;
+        }
+      }
+      if (!this.canSendMarkedMedia(files, to)) return false;
+      chat.requestBottom();
+      chat.mine.push(own);
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
         ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
         signal: tx.abort.signal,
@@ -4248,6 +4261,8 @@ class AppStore {
   async abort(id: string | null = this.activeId) {
     const link = this.link;
     if (!link || !id) return;
+    // Cancel only local verification, not a POST that might already have been accepted.
+    this.sendingOf(id)?.cancelCatalogWait?.();
     // Messages held back for a compaction being stopped would otherwise go out the moment it ends.
     const chat = this.chatOf(id);
     if (chat) {

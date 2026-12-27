@@ -6,7 +6,7 @@
 import { PEER_EVENT_KINDS, type PeerEventData, type PeerEventKind } from "@shared/events";
 import type { Api } from "./api";
 import type { DelegateRun } from "./graph";
-import type { LinkData } from "./server-link-model";
+import { seedQueue, type LinkData } from "./server-link-model";
 
 const PEER_KIND_SET = new Set<string>(PEER_EVENT_KINDS);
 
@@ -139,10 +139,7 @@ async function seedLive(api: Api, d: LinkData, signal: AbortSignal): Promise<voi
 			const id = ids[next++]!;
 			if (!d.running[id] || d.queued[id]) continue;
 			try {
-				const st = (await api.getSession(id, "chat")).status;
-				// A late answer must not touch a link the view has already replaced, or a session that has since stopped.
-				if (signal.aborted || !d.running[id] || d.queued[id] || !st.queuedMessages?.length) continue;
-				d.queued[id] = st.queuedMessages.map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+				await seedQueue(d, id, signal, () => api.getSession(id, "chat"));
 			} catch {
 				/* a session that just closed: nothing to show */
 			}

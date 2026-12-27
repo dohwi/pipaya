@@ -905,13 +905,13 @@
 	}
 
 	async function sendNow() {
-		if (!selection || !sessionId || !commentText.trim()) return;
+		if (sending || !selection || !sessionId || !commentText.trim()) return;
+		const target = sessionId, picked = selection, note = commentText;
 		sending = true;
 		try {
-			const formatted = formatCommentText(commentText);
-			if (app.running[sessionId]) await app.queue(formatted, [], sessionId);
-			else await app.send(formatted, [], sessionId);
-			clearSelection();
+			const formatted = formatCommentText(note);
+			const sent = app.running[target] ? await app.queue(formatted, [], target) : await app.send(formatted, [], target);
+			if (sent && target === sessionId && picked === selection && note === commentText) clearSelection();
 		} finally {
 			sending = false;
 		}

@@ -459,9 +459,19 @@ export class ChatState {
 		try {
 			// At most one page of sequence numbers lies between the two bounds, so the
 			// server cannot truncate the gap even if some seqs were deleted.
-			const before = Math.min(this.firstSeq, view.lastSeq + 1 + EARLIER_PAGE);
-			const rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
+			let before = Math.min(this.firstSeq, view.lastSeq + 1 + EARLIER_PAGE);
+			let rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
 			if (this.window !== view || revision !== this.jumpRevision) return;
+			if (rows.length && rows.at(-1)!.seq <= view.lastSeq && before < this.firstSeq) {
+				// No progress across a sparse range. Seek one row by index, then resume whole-turn paging.
+				const [first] = await this.api.messagesAfter(this.id, view.lastSeq, 1, true);
+				if (this.window !== view || revision !== this.jumpRevision) return;
+				if (!first || first.seq < before || first.seq > this.firstSeq) throw new Error("Invalid history boundary");
+				before = Math.min(this.firstSeq, first.seq + EARLIER_PAGE);
+				rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
+				if (this.window !== view || revision !== this.jumpRevision) return;
+				if (first.seq < before && !rows.some(row => row.seq === first.seq)) throw new Error("History changed");
+			}
 			const next = rows.filter(row => row.seq > view.lastSeq);
 			if (!rows.length || rows.at(-1)!.seq >= before || (!next.length && before !== this.firstSeq)) {
 				this.newerFailed = true;
@@ -630,6 +640,7 @@ export class ChatState {
 	}
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
+	get runRevision(): number { return this.runRev; }
 	private streamRev = 0;
 	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
 	private streamStartedAt?: number;
@@ -768,7 +779,8 @@ export class ChatState {
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
 			this.earlierFailed = false;
 			this.running = st.running;
-			if (!st.running) this.stopping = false;
+			if (st.running) this.stopped = false;
+			else this.stopping = false;
 			this.settled = !st.running;
 			// Whatever ended these while the stream was down is not replayed after a full read.
 			this.retrying = null;
@@ -867,8 +879,10 @@ export class ChatState {
 			this.settled = !st.running;
 			if (st.running !== this.running) {
 				this.running = st.running;
-				if (st.running) this.runStartedAt = this.runStartedAt ?? Date.now();
-				else {
+				if (st.running) {
+					this.stopped = false;
+					this.runStartedAt = this.runStartedAt ?? Date.now();
+				} else {
 					this.stopping = false;
 					this.runStartedAt = null;
 					const s = this.streamItem();
