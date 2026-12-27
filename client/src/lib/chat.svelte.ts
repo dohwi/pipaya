@@ -431,7 +431,7 @@ export class ChatState {
 			// An older server can ignore before/turn. Only fall back if ordinary paging
 			// actually moves the head; never insert a repeated tail or loop on a gap.
 			const unaligned = rows.length <= EARLIER_PAGE && rows[0]!.seq > 0 && rows[0]!.message.role !== "user";
-			if (rows.at(-1)!.seq !== before - 1 || unaligned) {
+			if (rows.at(-1)!.seq >= before || unaligned) {
 				while (this.firstSeq > seq) {
 					const head = this.firstSeq;
 					await this.loadEarlier();
@@ -445,7 +445,7 @@ export class ChatState {
 			view.ready = true;
 			view.firstSeq = rows[0]!.seq;
 			view.hasEarlier = view.firstSeq > 0;
-			this.appendWindow(view, rows, seq);
+			this.appendWindow(view, rows, seq, before);
 			return true;
 		} catch { return false; }
 	}
@@ -455,29 +455,32 @@ export class ChatState {
 		const view = this.window;
 		if (!view || this.loadingNewer || view.loadingEarlier) return;
 		this.loadingNewer = true;
+		const revision = this.jumpRevision;
 		try {
+			// At most one page of sequence numbers lies between the two bounds, so the
+			// server cannot truncate the gap even if some seqs were deleted.
 			const before = Math.min(this.firstSeq, view.lastSeq + 1 + EARLIER_PAGE);
 			const rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
-			if (this.window !== view) return;
+			if (this.window !== view || revision !== this.jumpRevision) return;
 			const next = rows.filter(row => row.seq > view.lastSeq);
-			if (next[0]?.seq !== view.lastSeq + 1 || next.at(-1)?.seq !== before - 1) {
+			if (!rows.length || rows.at(-1)!.seq >= before || (!next.length && before !== this.firstSeq)) {
 				this.newerFailed = true;
 				return;
 			}
 			this.newerFailed = false;
-			this.appendWindow(view, next, next[0]!.seq);
+			this.appendWindow(view, next, next[0]?.seq ?? before, before);
 		} catch {
-			if (this.window === view) this.newerFailed = true;
+			if (this.window === view && revision === this.jumpRevision) this.newerFailed = true;
 		} finally {
 			if (this.window === view) this.loadingNewer = false;
 		}
 	}
 
-	private appendWindow(view: ChatState, rows: StoredMessage[], target: number): void {
+	private appendWindow(view: ChatState, rows: StoredMessage[], target: number, before: number): void {
 		// turn=true aligns the left edge only. If possible leave the last, potentially
 		// partial turn for the next page instead of drawing an orphaned pending call.
 		let end = this.firstSeq;
-		if (rows.at(-1)!.seq + 1 < end) {
+		if (before < end) {
 			for (let i = rows.length - 1; i >= 0 && rows[i]!.seq > target; i--) {
 				if (rows[i]!.message.role === "user") { end = rows[i]!.seq; break; }
 			}
@@ -487,7 +490,7 @@ export class ChatState {
 			view.ingest(view.items, view.tools, row);
 			view.lastSeq = row.seq;
 		}
-		if (view.lastSeq + 1 !== this.firstSeq) {
+		if (before < this.firstSeq) {
 			if (this.window !== view) {
 				// A prepend requested by the outgoing list must not move the live boundary into this range.
 				if (this.loadingEarlier) {
@@ -509,6 +512,8 @@ export class ChatState {
 		this.hasEarlier = view.hasEarlier;
 		this.items = [...view.items, ...this.items];
 		this.tools = { ...view.tools, ...this.tools };
+		// Keep ownership of any in-flight deferred reads after the window disappears.
+		view.joined = { chat: this, token: this.token };
 		this.toolPositions.clear();
 		this.returnToLatest();
 	}
@@ -951,6 +956,8 @@ export class ChatState {
 		}
 	}
 
+	private joined?: { chat: ChatState; token: number };
+
 	/** Fetch the persisted result, not the current workspace file. A missing/reused seq is not this call. */
 	async loadToolText(id: string): Promise<void> {
 		const run = this.tools[id], body = run?.deferredText, seq = run?.resultSeq;
@@ -959,7 +966,8 @@ export class ChatState {
 		const token = this.token;
 		try {
 			const [row] = await this.api.messagesAfter(this.id, seq - 1, 1);
-			if (this.tools[id] !== run || token !== this.token) return;
+			const owner = this.joined?.chat ?? this;
+			if (owner.tools[id] !== run || (this.joined?.token ?? token) !== owner.token) return;
 			const m = row?.message;
 			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== id || m.toolName !== run.toolName
 				|| m.timestamp !== run.endedAt || m.content.length !== 1 || m.content[0]?.type !== "text") {

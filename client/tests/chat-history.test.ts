@@ -158,3 +158,41 @@ test("waits briefly for a snapshot but stops on cancellation or a stuck load", a
 	expect(await loadBackTo(h, 0, () => false)).toBe(false);
 	expect(await loadBackTo(h, 0, alive, async () => { h.historyBusy = false; })).toBe(true);
 });
+
+
+test("a removed seq at the edge still joins the live window without duplicates", async () => {
+	const { chat, api } = await setup();
+	const read = api.tailMessages;
+	api.tailMessages = async (...args) => (await read(...args)).filter(row => row.seq !== 9987);
+	expect(await loadBackTo(chat, 9851, alive)).toBe(true);
+	await chat.loadNewer();
+	expect(chat.reading).toBe(chat);
+	expect(chat.newerFailed).toBe(false);
+	expect(chat.items.map(i => i.key)).toEqual(history.slice(chat.historyStart).filter(row => row.seq !== 9987).map(row => `m${row.seq}`));
+});
+
+test("a jump within the current window cancels an older forward page", async () => {
+	const { chat } = await setup();
+	await loadBackTo(chat, 5000, alive);
+	const last = chat.reading.historyTail;
+	const pending = chat.loadNewer();
+	await chat.readAt(5001, alive);
+	await pending;
+	expect(chat.reading.historyTail).toBe(last);
+	expect(chat.loadingNewer).toBe(false);
+});
+
+test("a deferred tool read survives the transfer from the historical window to the live chat", async () => {
+	const { chat, api } = await setup();
+	const read = api.messagesAfter;
+	const gate = Promise.withResolvers<void>();
+	api.messagesAfter = async () => { await gate.promise; return read(); };
+	await loadBackTo(chat, 5002, alive);
+	const pending = chat.reading.loadToolText("call");
+	for (let i = 0; i < 60 && chat.reading !== chat; i++) await chat.loadNewer();
+	expect(chat.reading).toBe(chat);
+	gate.resolve();
+	await pending;
+	expect(chat.tools.call?.output).toBe("full output");
+	expect(chat.tools.call?.deferredText).toBeUndefined();
+});
