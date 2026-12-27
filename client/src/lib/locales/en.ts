@@ -3283,7 +3283,7 @@ export const en: Record<string, string> = {
 	"로그아웃 시에도 전환": "Also switch when signed out",
 	"현재 계정이 로그아웃된 상태일 때도 다음 계정으로 전환합니다.": "Also switches to the next account when the current one is signed out.",
 	"자동 전환을 사용하려면 사용할 수 있는 계정이 2개 이상 필요합니다. 계정을 추가해 로그인하면 자동 전환을 사용할 수 있습니다.": "Automatic switching requires at least two eligible accounts. Add and sign in to another account to use it.",
-	"로그인 정보는 계정별로 저장됩니다. 같은 CLI 안에서 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다. 예약 작업에는 쓸 수 없습니다.": "Each account keeps its own sign-in. Within each CLI, accounts higher in the list come first in the model picker, and automatic switching follows the same order. Not available for scheduled tasks.",
+	"로그인 정보는 계정별로 저장됩니다. 같은 CLI 안에서 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다.": "Each account keeps its own sign-in. Within each CLI, accounts higher in the list come first in the model picker, and automatic switching follows the same order.",
 	"우선순위 {n}": "Priority {n}",
 	"자동 전환 제외": "Not switched to",
 	"우선순위 올리기": "Raise priority",
