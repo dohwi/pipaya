@@ -159,12 +159,17 @@
 		const r = row.getBoundingClientRect();
 		return r.top >= box.top && r.bottom <= box.bottom ? null : row;
 	}
+	// Folding unrelated rows or refreshing the list can rebuild activeTab without changing the selection.
+	// Track primitive identities so those updates never restart a reveal cancelled by user input.
+	const selectedTab = $derived(app.activeTab?.tab.id);
+	const selectedDir = $derived(app.activeTab?.dir.path ?? app.workdirAbs);
 	$effect(() => {
+		void app.serverId;
 		void app.activeId;
-		void app.sidebar.folded;
-		void app.sidebar.openDirs;
 		void app.tabProject;
-		void app.activeTab;
+		void selectedTab;
+		void selectedDir;
+		void app.sidebar.revealTick;
 		const host = listEl;
 		if (!host) return;
 		schedule(host, () => {

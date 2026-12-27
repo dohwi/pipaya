@@ -2583,6 +2583,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(alpha).to_have_class(re.compile(r"\bactive\b"))
             expect(pair.locator(".proj.shown")).to_have_count(0)
 
+            # A short viewport simulates a long multi-server list. Browsing the last folder
+            # must not pull the user back up to the selected conversation.
+            nav = panel.locator("nav.list")
+            nav.evaluate("e => { e.style.maxHeight = '100px'; e.scrollTop = e.scrollHeight }")
+            toggle = panel.locator(".schedblock .dirfold")
+            expect(toggle).to_be_in_viewport()
+            expect(alpha).not_to_be_in_viewport()
+            for expanded in ("true", "false"):
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-expanded", expanded)
+                page.wait_for_timeout(500)  # include the delayed post-transition reveal
+                expect(toggle).to_be_in_viewport()
+                expect(alpha).not_to_be_in_viewport()
+            nav.evaluate("e => e.style.removeProperty('max-height')")
+
         def recover_project_picture():
             # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.
             png = page.evaluate("() => document.createElement('canvas').toDataURL().split(',')[1]")
