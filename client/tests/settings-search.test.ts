@@ -262,6 +262,7 @@ test("device settings do not advertise a built-in sync server", () => {
 });
 
 test("visible settings titles outrank matches in descriptions", () => {
+	expect(find("한도 알림")[0]?.title).toBe("잔량 부족 알림");
 	const hits = find("알림", true);
 	expect(hits[0]?.key).toBe("sub:general:notifications");
 	expect(hits.findIndex(h => h.title === "알림음")).toBeLessThan(hits.findIndex(h => h.key === "tab:sessions"));

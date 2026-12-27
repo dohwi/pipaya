@@ -3519,7 +3519,6 @@ export const en: Record<string, string> = {
 	"대화 관리": "Chat management",
 	"알림": "Notifications",
 	"고급": "Advanced",
-	"한도 알림": "Usage limit alert",
 	"미디어 모아보기": "Media",
 	"대화에서 보기": "Show in chat",
 	"이 대화에는 이미지나 동영상이 없습니다": "No images or videos in this chat",
