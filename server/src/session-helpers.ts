@@ -17,6 +17,34 @@ export const SCHEDULE_NOTE = `${SCHEDULE_OPEN}This message was sent automaticall
 export const GOAL_OPEN = "<pipaya-goal>";
 export const GOAL_NOTE = `${GOAL_OPEN}This turn was started automatically to continue the active session goal, not typed by the user.</pipaya-goal>`;
 
+/** Some CLI transcripts flatten hidden hints into a visible text block. Never send their contents to label/suggestion helpers or handoff. */
+export function visiblePromptText(raw: string): string {
+	const text = raw.trim();
+	if (!text.includes("<pipaya-hint>")) return text.startsWith("<pipaya-") ? "" : text;
+	const parts: string[] = [];
+	let from = 0;
+	let depth = 0;
+	for (const tag of text.matchAll(/<\/?pipaya-hint>/g)) {
+		if (tag[0] === "<pipaya-hint>") {
+			if (depth++ === 0) parts.push(text.slice(from, tag.index));
+		} else if (depth && --depth === 0) from = tag.index + tag[0].length;
+	}
+	if (!depth) parts.push(text.slice(from)); // A clipped hint runs to the end.
+	const visible = parts.join("").trim();
+	return visible.startsWith("<pipaya-") ? "" : visible;
+}
+
+/** Labels use the first visible user block; suggestions use all visible user text. */
+export function* userPromptParts(message: unknown): Generator<string> {
+	const c = (message as { content?: unknown } | null)?.content;
+	const blocks = typeof c === "string" ? [{ type: "text", text: c }] : Array.isArray(c) ? c : [];
+	for (const part of blocks) {
+		if (part?.type !== "text" || typeof part.text !== "string") continue;
+		const text = visiblePromptText(part.text);
+		if (text) yield text;
+	}
+}
+
 /**
  * The text a queued message was sent with (what `message_queued` announced), before the server added its hint, file
  * and schedule notes. Lets the queue be listed, cancelled and dropped under the same text a client saw queued.

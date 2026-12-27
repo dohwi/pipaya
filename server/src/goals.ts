@@ -127,8 +127,12 @@ const USAGE_LIMIT_RE = /rate[\s_-]?limit|usage[\s_-]?limit|insufficient[\s_-]?qu
 
 export const CONTINUATION_PROMPT = "Continue working toward the active session goal.";
 
+/** Also needed in the active note: tool availability and descriptions vary by runtime. */
+export const GOAL_UPDATE_RULES =
+	"complete only after auditing every requirement against direct evidence. blocked only after the same blocker persists for at least 3 consecutive goal turns without progress and needs user input or external change. paused only on explicit user request.";
+
 const BUDGET_WRAPUP_STEER =
-	"The active session goal has reached its token budget and has been marked `budget_limited`. Do not start new substantive work. Summarize what was completed and what remains, then wrap up this turn cleanly.";
+	"Goal budget reached (`budget_limited`). Start no new work. Report completed and remaining items, then finish this turn.";
 
 const xmlEscape = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -514,8 +518,8 @@ export class GoalManager {
 				"[Session Goal — Budget Reached]",
 				`<goal_objective>${xmlEscape(g.objective)}</goal_objective>`,
 				`Usage: ${g.tokensUsed.toLocaleString("en-US")} / ${(g.tokenBudget ?? 0).toLocaleString("en-US")} tokens · ${g.timeUsedSeconds}s.`,
-				"The goal has reached its token budget and is now `budget_limited`. Do not start new substantive work. Summarize completed work and remaining items, then wrap up this turn.",
-				"Only call `goal` with `status: \"complete\"` if the entire objective is already verified complete.",
+				BUDGET_WRAPUP_STEER,
+				"Mark complete only if the entire objective is already verified.",
 			].join("\n");
 		}
 		if (g.status !== "active") return null;
@@ -525,14 +529,11 @@ export class GoalManager {
 				: `Tokens used: ${g.tokensUsed.toLocaleString("en-US")} (budget: unbounded) · Time used: ${g.timeUsedSeconds}s`;
 		return [
 			"[Active Session Goal]",
-			`You are pursuing a persistent session goal. After each turn finishes, the server will automatically continue this session until you mark the goal \`complete\` or \`blocked\`, or the user pauses/clears it. ${managesContext ? "Use" : "Context compaction runs automatically if needed; use"} \`goal\` (\`action: "get"\`) if the objective is ever truncated.`,
+			`Turns continue automatically while active. ${managesContext ? "" : "Context may compact. "}If truncated, recover the objective with goal(action: "get").`,
 			`<goal_objective>${xmlEscape(g.objective)}</goal_objective>`,
 			budgetLine,
-			"Rules:",
-			"- Work from direct evidence in the repository/environment; do not substitute an easier or narrower task.",
-			"- Before calling `goal(action: \"update\", status: \"complete\")`, audit every requirement of the objective against direct evidence (tests, command outputs, files). Never mark `complete` merely because the budget is running low.",
-			"- Call `goal(action: \"update\", status: \"blocked\")` only when the exact same blocking condition has repeated for at least 3 consecutive goal turns without meaningful progress and cannot be resolved without user input or an external change.",
-			"- Call `goal(action: \"update\", status: \"paused\")` only when the user explicitly asks to pause the goal.",
+			"Keep the full scope. Verify against files, commands or tests. Low budget is not completion.",
+			`goal(action: "update", status): ${GOAL_UPDATE_RULES}`,
 		].join("\n");
 	}
 

@@ -12,15 +12,15 @@ import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
 /** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
-export const FILE_LINK_GUIDE = "Link each file once, e.g. [report.pdf](out/report.pdf), or ![chart](out/chart.png) to show an image inline. "
-	+ "Relative links open from the session's current working directory, so the file must exist there when you finish; for one elsewhere (e.g. another worktree) use its absolute path. "
-	+ "If it is only on another branch or its worktree is removed, link its web URL (e.g. GitHub) or give the plain path.";
+export const FILE_LINK_GUIDE = "Link each file once: [report](out/report.pdf) or ![chart](out/chart.png) inline. "
+	+ "Relative links open from the session's current working directory at finish. Verify files exist there; use absolute paths elsewhere. "
+	+ "For branch-only files or removed worktrees, give a web URL or plain path.";
 
-/** Plain types, limits and the default prompt used by SessionManager (kept apart so the manager file is only logic). */
-export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant. Relative paths resolve against the working directory. Use tools to inspect/edit files and run commands. Be concise; work in small, verifiable steps.
-Before editing another git worktree, move this session there with the workdir tool and move back when done.
-During long tasks, give occasional plain one-line updates between tool calls (progress, rough counts, next step). Do not narrate every call.
-Attachments listed in the message are saved in the working directory. Save deliverables there too. ${FILE_LINK_GUIDE}`;
+/** Base prompt for new sessions, before project instructions and skills. */
+export const DEFAULT_SYSTEM_PROMPT = `You are a coding assistant. Use tools to inspect, edit and run commands in small steps. Verify results; flag untested work. Be concise.
+Relative paths start in the working directory. Find listed attachments and save deliverables there. Before editing another git worktree, use workdir move; return with workdir back when done.
+On long tasks, give occasional one-line progress updates between tool calls, not a running commentary.
+${FILE_LINK_GUIDE}`;
 
 export const IDLE_EVICT_MS = 30 * 60_000;
 /**

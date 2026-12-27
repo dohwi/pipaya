@@ -45,6 +45,8 @@ Account limits are memory-only. Ordinary reads join any refresh already running;
 
 This belongs with common instructions: `before_agent_start` can replace or append a prompt but does not run at every fallback or delegate and cannot interleave scopes or account for the shared budget. A new extension hook would duplicate that lifecycle for a single consumer. File transport stays in extensions, outside the core.
 
+Keep the chat's stable instructions and tool schemas small. Put detailed option lists in a tool's read-only result when a read is already part of the workflow (for example `app_settings` → `show`). Separate helper calls build their own prompts: label, group, suggestion and compaction overrides replace only the editable body, not the output or untrusted-input rules. `system-prompts.ts` reuses these builders for the context inspector. A handoff uses the system model when available; snapshots and failed summaries use bounded history instead. Neither authorizes actions in the new session.
+
 ## Events
 
 `EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.

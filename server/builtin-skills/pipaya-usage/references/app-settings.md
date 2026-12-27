@@ -11,12 +11,12 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | Action | Does |
 |---|---|
 | `devices` | Lists the devices that have the app open (id, name, OS, client, when each last reported). With multiple devices, select the intended id as below. |
-| `show` (`device?`) | Shows a device's current values and every shortcut action as `id: combo [default] — label`. Actions marked `fixed` cannot change. |
+| `show` (`device?`) | Shows a device's current values and every shortcut action as `id: combo [default] — label`. Actions marked `fixed` cannot change. The result ends with the accepted `values` and `keybindings` formats. |
 | `set` (`device?`, `values?`, `keybindings?`) | Applies the change and reports what the device applied and skipped. Waits up to 15 s for the device to confirm. |
 
 - Leave out `device` to use the focused device, usually the one the user is typing on. With multiple devices, call `devices` first and pass the intended id. Use the focused device if unambiguous; otherwise do not guess.
 - A device must have the app open (desktop, web or phone). If none is open, ask the user to open pipaya.
-- Change only what the user asked for. To change a shortcut, call `show` first to get the action id.
+- Change only what the user asked for. Call `show` before `set` to check current values, shortcut action ids and accepted formats.
 
 ## `values`
 
