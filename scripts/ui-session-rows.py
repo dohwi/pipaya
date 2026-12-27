@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Run with memcap -- python3 scripts/ui-session-rows.py after .agents/bin/dev-up.sh.
+Exercise the real sidebar with in-memory sessions only; no server credentials or data required.
+"""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PORT = next(line.split('=', 1)[1] for line in (ROOT / 'tmp/dev/env').read_text().splitlines() if line.startswith('CLIENT_PORT='))
+SEED = """async () => {
+    const {app} = await import('/src/lib/store.svelte.ts');
+    const {ServerLink} = await import('/src/lib/server-link.svelte.ts');
+    const server = {id:'demo', name:'dev', baseUrl:location.origin};
+    const link = new ServerLink(server, {});
+    link.net = 'online';
+    link.listed = true;
+    link.data.sessions = ['pipaya-정리', 'stable-J1', 'AQ1', 'long-running-session-한글'].map((name,i) => ({
+        name, id:'x'+i, cwd:i ? '/repo'+i : '/repo', listedUnder:i === 3 ? 'x2' : i ? 'x0' : undefined,
+        title:'모델별 조건부 지침 기능을 설계하고 구현하는 작업', createdAt:i, updatedAt:i,
+    }));
+    link.repos = Object.fromEntries(link.data.sessions.map(({cwd}) =>
+        [cwd, {root:'/repo', top:cwd, branch:'fix/sidebar-very-long-branch'}]));
+    link.data.running = {x3:true, x0:true};
+    const {setLiveDraft} = await import('/src/lib/composer/draft-state.svelte.ts');
+    const {draftStorageKey} = await import('/src/lib/composer/saved-drafts.ts');
+    setLiveDraft(draftStorageKey('demo', 'x3'), true, false);
+    app.sidebar.pinnedTabs = {demo:['x0']};
+    app.sidebar.pinned = {demo:['/repo','/repo1']};
+    app.schedules.lists = {demo:['x0','x3'].map(sessionId => ({enabled:true,sessionId,nextRunAt:null}))};
+    app.links = {demo:link};
+    app.servers = [server];
+    app.sidebar.open = true;
+    window.demo = app;
+}"""
+CHECK = """rows => {
+    const rect = e => e.getBoundingClientRect();
+    const errors = [];
+    for (const row of rows) {
+        const edge = rect(row.closest('.srv')).right;
+        const open = row.querySelector('.open');
+        const who = open.querySelector('.who');
+        const more = row.querySelector('.more');
+        const end = rect(more).width ? rect(more).left : edge;
+        if (!rect(who).width || !open.title.includes(who.textContent) || !open.title.includes('조건부') ||
+            (row.matches('.member') && !open.title.includes('sidebar-very-long-branch'))) errors.push(open.title);
+        for (const e of open.querySelectorAll('.lead,.who,.title,.from,.marks,.fn')) {
+            const {width,right} = rect(e);
+            if (!width) continue;
+            if (right > end || (e.matches('.title') && e.offsetWidth < 40) ||
+                (e.matches('.from') && e.querySelector('.fn').offsetWidth < 28))
+                errors.push([who.textContent, e.className, width, right, end]);
+        }
+    }
+    return errors;
+}"""
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch()
+    for viewport in (1440, 820, 390):
+        page = browser.new_page(viewport={'width': viewport, 'height': 900}, has_touch=viewport < 900)
+        page.goto(f'http://127.0.0.1:{PORT}', wait_until='networkidle')
+        page.evaluate(SEED)
+        rows = page.locator('.srv .item.tab')
+        rows.nth(3).wait_for()
+        assert page.locator('.item.member').count() == 3
+        assert page.locator('.item .draft').count() == 1
+        page.evaluate('document.fonts.ready')
+        for width in ([220, 240, 288, 560] if viewport == 1440 else [None]):
+            for scale in (100, 150, 200):
+                page.evaluate('([w,s]) => {demo.sidebar.width=w; demo.prefs.setUiScale(s)}', [width, scale])
+                page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
+                for hover in (False, True):
+                    rows.evaluate_all('(rows,v)=>rows.forEach(r=>r.toggleAttribute("data-hovered",v))', hover)
+                    assert rows.count() == 4 and page.locator('.item .clock').count() == 2
+                    errors = rows.evaluate_all(CHECK)
+                    assert not errors, (viewport, width, scale, hover, errors)
+                    if width == 560:
+                        assert page.locator('.item .from:visible').count() == 3
+        if viewport == 1440:
+            page.evaluate('() => {demo.prefs.setUiScale(100); demo.sidebar.width=220}')
+            row = page.locator('.item.member').filter(has_text='@stable-J1')
+            row.locator('.open').press('F2')
+            row.locator('input').wait_for()
+            assert row.locator('input').bounding_box()['width'] >= 40
+            row.locator('input').press('Escape')
+        page.close()
+    browser.close()
+print('Session rows: PASS')

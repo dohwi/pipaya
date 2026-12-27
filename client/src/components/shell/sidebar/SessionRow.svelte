@@ -52,9 +52,13 @@
 
 {#snippet body(pinned: boolean)}
 	<span class="lead"><AgentBadge id={x.id} server={n.server.id} state={st} size={16} />{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
-	{#if label}<Handle text={label.text} state={st} />{/if}
-	<RowTitle text={sessionTitle(x.title)} />
-	{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
+	<span class="copy" class:identified={!!label}>
+		{#if label}<Handle text={label.text} state={st} />{/if}
+		<span class="details">
+			<span class="name"><RowTitle text={sessionTitle(x.title)} /></span>
+			{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
+		</span>
+	</span>
 	{#if drafting || sched.count}<span class="marks">
 		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
@@ -93,7 +97,46 @@
 		height: 14px;
 		stroke-width: 2;
 	}
-	/* the parent mark (fork icon + "@parent", like "forked from") after the title: gives way to it only when the row is narrow (the title shrinks first) */
+	.marks:not(:last-child) {
+		margin-right: 0;
+	}
+	/* Give fixed controls their columns first, then the handle. Only the remainder
+	   can show metadata, even when a hover action or another mark appears. */
+	.copy, .details, .name {
+		display: flex;
+		align-items: center;
+		flex: 1;
+		min-width: 0;
+		gap: 4px;
+	}
+	.copy :global(.who) {
+		flex-shrink: 1;
+	}
+	.details {
+		container: row-details / inline-size;
+	}
+	.name {
+		container: row-title / inline-size;
+	}
+	@container row-title (width < 40px) {
+		.identified .name :global(.title) { display: none; }
+	}
+	/* At maximum indentation the hover button can leave just 50px after the logo.
+	   Keep the clock on its column but tighten neighbouring marks. */
+	:global(.open):has(> .copy) {
+		container: session-row / inline-size;
+	}
+	@container session-row (width < 104px) {
+		.marks > span:not(:last-child) { width: 16px; }
+		.identified:has(+ .marks > :nth-child(2)) { gap: 0; }
+		.marks:has(> :nth-child(3)) .draft,
+		.marks:not(:last-child) .draft:not(:only-child) { display: none; }
+	}
+	/* Inline rename owns the entire text area, even if the title was hidden. */
+	.copy:has(:global(.inline-rename)) :global(.who),
+	.copy:has(:global(.inline-rename)) .from {
+		display: none;
+	}
 	.from {
 		flex: 0 1 auto;
 		min-width: 0;
@@ -105,15 +148,21 @@
 		color: var(--text-faint);
 		line-height: 16px; /* whole-pixel line box, centred on the title's like the handle (ui/Handle) */
 	}
-	/* branches of one task start alike (settings-api, settings-ui): 9 characters with the middle cut, always whole */
+	/* Keep both ends of similar branches when the whole middle cut fits. */
 	.from.place {
-		flex: none;
 		max-width: 84px;
 	}
 	.from :global(svg) {
+		flex: none;
 		width: 12px;
 		height: 12px;
 		stroke-width: 2;
+	}
+	@container row-details (width < 52px) {
+		.from { display: none; }
+	}
+	@container row-details (width < 128px) {
+		.copy:not(.identified) .from { display: none; }
 	}
 	.fn {
 		min-width: 0;

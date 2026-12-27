@@ -19,6 +19,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (restrained 120-180ms ease-out, transform / opacity)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
+  rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
   sheet     hand-made mobile bottom sheet (`position: fixed` + `bottom: 0` inside `@media (max-width: 640px)`) without `Modal` / `data-sheet-root` / `sheetPull`
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
@@ -173,6 +174,11 @@ def main():
                     if abs(int(m.group(1))) > 9:
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+            if f.name == "SessionRow.svelte":
+                for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
+                    if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):
+                        line_no = offset + nc[:m.start()].count("\n") + 1
+                        hits.append((f"{f.relative_to(ROOT)}:{line_no}", "rowfit", "Let branch and parent labels shrink"))
             for i, line in enumerate(nc.split("\n")):
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
                 for m in VAR_USE.finditer(line):
