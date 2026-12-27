@@ -20,6 +20,7 @@ export interface BlockDrop {
  */
 export class DragMarks {
 	/** The row a dragged tab is hovering over: dropping joins it (group / pair) */
+	listing = $state.raw<{ action: "nest" | "detach"; split: boolean } | null>(null);
 	dropOn = $state<string | null>(null);
 	/** The tab row a carried tab would land before / after */
 	tab = $state<Slot | null>(null);

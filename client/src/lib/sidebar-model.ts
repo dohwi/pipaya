@@ -1,5 +1,5 @@
 import { nameSegs, tilde } from "./format";
-import { tabTree, type Tab } from "./nav";
+import { tabOf, tabTree, type DirBlock, type Tab } from "./nav";
 import type { SidebarBlock } from "./projects";
 
 export type ServerState = "online" | "offline" | "unauthorized" | "incompatible" | "checking";
@@ -197,7 +197,7 @@ export function rowMenuEntries(target: RowTarget, act: RowActions, member = fals
 		...(!member && !scheduled && act.groupWith ? [{ icon: "columns", label: t("다른 대화와 묶기"), extra: true, title: "", run: () => act.groupWith!(x) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.schedule ? [{ icon: "clock", label: t("예약 추가"), extra: true, title: t("이 대화에 정해진 때 프롬프트를 보냅니다"), run: () => act.schedule!(x.id) } satisfies MenuEntry] : []),
 		...toggleSched,
-		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), extra: true, title: t("이 대화를 만든 대화에서 떼어 자기 작업 폴더에 둡니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
+		...(target.kind === "session" && !member && act.listSeparately ? [{ icon: "unlink", label: t("따로 두기"), extra: true, title: t("자기 작업 폴더에 표시합니다"), run: () => act.listSeparately!(x.id) } satisfies MenuEntry] : []),
 		...(target.kind === "session" && act.moveWorkdir ? [{ icon: "fork", label: t("작업 폴더 옮기기"), extra: true, title: "", run: () => act.moveWorkdir!(x) } satisfies MenuEntry] : []),
 		...(gid && arrange ? [{ icon: "group-open", label: t("그룹 자동 정렬"), extra: true, title: arrangeTitle, run: () => arrange(gid) } satisfies MenuEntry] : []),
 		...(member && leave ? [{ icon: "unlink", label: t("그룹에서 빼기"), title: "", run: () => leave(x.id) } satisfies MenuEntry] : []),
@@ -322,6 +322,35 @@ export interface SidebarFoldTargets {
 /** Split tabs, and conversations with others listed under them. */
 const tabFoldKeys = (tabs: readonly Tab[]): string[] =>
 	tabTree(tabs).flatMap(({ tab, nested }) => (tab.kind === "group" ? [groupKey(tab.id)] : nested.length ? [nestKey(tab.id)] : []));
+
+/** Only the ancestors of the moved row, using its actual post-move worktree and visible host. */
+export function rowFolds(server: string, blocks: readonly SidebarBlock[], dirs: readonly DirBlock[], id: string): SidebarFoldTargets | null {
+	const at = tabOf(dirs, id);
+	if (!at) return null;
+	const { dir, tab } = at;
+	const project = blocks.find(b => b.kind === "project" && b.dirs.some(d => d.path === dir.path));
+	const root = project?.kind === "project" ? project.root : undefined;
+	const key = dirKey(server, dir.path);
+	const host = tab.kind === "session" && tab.under ? dir.tabs.find(t => t.id === tab.under) : undefined;
+	return {
+		servers: [server], projects: root ? [projectKey(server, root)] : [],
+		standaloneDirs: root ? [] : [key], projectDirs: root ? [key] : [],
+		groups: host ? [host.kind === "group" ? groupKey(host.id) : nestKey(host.id)] : [],
+	};
+}
+
+/** The body of a session row offers listing on the left and the existing split on the right. */
+export function listingAction(source: Tab | undefined, target: Tab, pinned: boolean, session: (id: string) => { listedUnder?: string | null } | undefined): "nest" | "detach" | null {
+	if (source?.kind !== "session" || target.kind !== "session" || pinned || source.id === target.id || target.under || target.session.scheduled || source.session.scheduled) return null;
+	if (source.under === target.id) return "detach";
+	// A pinned target looks top-level even when the persisted link points back to the source.
+	const seen = new Set([source.id, target.id]);
+	for (let id = target.session.listedUnder; id; id = session(id)?.listedUnder) {
+		if (seen.has(id)) return null;
+		seen.add(id);
+	}
+	return "nest";
+}
 
 /** Every foldable node of the reachable servers; a folder with no tabs, or a project with no folders, has nothing to fold. */
 export function collectSidebarFoldTargets(servers: readonly SidebarFoldServer[]): SidebarFoldTargets {

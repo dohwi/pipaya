@@ -374,7 +374,8 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, remote, signal }),
+			// `separate` only skips the sidebar nesting; the parent link and the owner speed check stay in `create`.
+			create: ({ separate, ...input }, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, separate, remote, signal }),
 			busy: id => this.adminBusy(id),
 			empty: created => this.isEmpty(created.id, created.purpose),
 			atCapacity: () => this.atCapacity(),
@@ -1116,7 +1117,7 @@ export class SessionManager {
 		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; separate?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1170,8 +1171,9 @@ export class SessionManager {
 		// it moves too, but stays open to automatic naming.
 		const pinName = !independent && source && Boolean(source.namePinned || source.parentId || this.store.listedUnder(source.id).length);
 		const keepName = !independent && source?.name && (pinName || codenamePrefixOf(source.name) !== null) ? source.name : undefined;
-		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
-		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
+		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there.
+		// A peer create with separate:true asks for its own place, but keeps its maker as parent.
+		const maker = opts?.listUnderParent && !opts.separate && parentId ? this.store.get(parentId) : undefined;
 		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
 		const listedUnder = opts?.clearFrom ? source?.listedUnder : maker && (makerHost && !makerHost.closed ? makerHost.id : maker.id);
 		const record: SessionRecord = {

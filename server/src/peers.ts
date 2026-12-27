@@ -125,6 +125,8 @@ export interface PeerCreateInput {
 	serviceTier?: ServiceTier | null;
 	purpose?: string;
 	notify?: boolean;
+	/** List it in its own folder in the sidebar instead of under the caller (independent work); the parent link stays. */
+	separate?: boolean;
 }
 
 export type ManageAction = "close" | "resume" | "delete" | "cancel_queued" | "rename" | "set";
@@ -207,8 +209,8 @@ export interface PeerHost {
 	questions(id: string): QuestionRequest[];
 	/** Answer a waiting question; false when nothing matched or the answer is invalid. */
 	answer(id: string, toolCallId: string, a: QuestionAnswer): "ok" | "not_found" | "invalid";
-	/** A new session; `send` starts its first run. */
-	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }, signal?: AbortSignal): Promise<SessionRecord>;
+	/** A new session; `send` starts its first run. `separate` only decides where the sidebar lists it. */
+	create(input: { title?: string; cwd?: string; provider?: string; model?: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; separate?: boolean }, parentId: string | null, remote?: { origin?: PeerOrigin; purpose?: string }, signal?: AbortSignal): Promise<SessionRecord>;
 	busy?(id: string): boolean;
 	/** Includes passive mail and persistent history. Unknown means leave the session alone. */
 	empty?(created: SessionRecord): boolean;
@@ -731,7 +733,10 @@ export class PeerService {
 		return `Answered @${peer.name}.${waiting.length > 1 ? ` ${waiting.length - 1} more question(s) still wait.` : ""}`;
 	}
 
-	/** `peer(action=create)`: a new session that starts on `message`. The caller hears when it ends or asks something, unless `notify` is false. */
+	/**
+	 * `peer(action=create)`: a new session that starts on `message`. The caller hears when it ends or asks something, unless
+	 * `notify` is false. `separate` lists it in its own sidebar folder (independent work); the default nests it under the caller.
+	 */
 	async create(selfId: string, input: PeerCreateInput, signal?: AbortSignal): Promise<string> {
 		const hops = (this.hops.get(selfId) ?? 0) + 1;
 		if (hops > MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
@@ -740,7 +745,7 @@ export class PeerService {
 			signal?.throwIfAborted(); // a previous create may have been waiting for owner approval
 			this.reserveSend(selfId);
 			const own = this.host.store.get(selfId);
-			const created = await this.host.create({ title: input.title, cwd: input.cwd ?? (own ? workDirOf(own) : undefined), provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel, serviceTier: input.serviceTier }, selfId, undefined, signal);
+			const created = await this.host.create({ title: input.title, cwd: input.cwd ?? (own ? workDirOf(own) : undefined), provider: input.provider, model: input.model, thinkingLevel: input.thinkingLevel, serviceTier: input.serviceTier, separate: input.separate }, selfId, undefined, signal);
 			if (input.purpose) this.host.update(created.id, { purpose: input.purpose.slice(0, 200) });
 			if (notify) this.host.store.watch(created.id, selfId);
 			return { r: created, ownName: own?.name };

@@ -82,6 +82,7 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
 	class={["item nested", cls]}
+	data-sidebar-tab={id}
 	class:over
 	class:before={sb.marks.tabLine(id) === "before"}
 	class:after={sb.marks.tabLine(id) === "after"}
@@ -93,6 +94,12 @@
 	onkeydown={keys}
 >
 	{@render children()}
+	{#if over && sb.marks.listing}
+		<div class="placement" aria-hidden="true">
+			<span class:chosen={!sb.marks.listing.split}>{sb.marks.listing.action === "detach" ? t("따로 두기") : t("하위로 묶기")}</span>
+			<span class:chosen={sb.marks.listing.split}>{t("화면 분할")}</span>
+		</div>
+	{/if}
 	{#if !(interactive && renaming)}
 		<div class="acts">
 			{#if interactive}
@@ -232,6 +239,27 @@
 	.item.over {
 		background: var(--accent-soft);
 		box-shadow: inset 0 0 0 1.5px var(--accent);
+	}
+	.placement {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		pointer-events: none;
+		display: grid;
+		grid-template-columns: 65% 35%;
+		align-items: stretch;
+		background: var(--bg-lift);
+		border-radius: inherit;
+		font-size: 12px;
+	}
+	.placement span {
+		display: grid;
+		place-items: center;
+		border-radius: inherit;
+	}
+	.placement .chosen {
+		background: var(--bg-active);
+		border: 1px solid var(--border-strong);
 	}
 	.item.grabbable {
 		cursor: grab;

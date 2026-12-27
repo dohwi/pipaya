@@ -142,12 +142,13 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
 		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
 		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
-		const defaults = { mode: "follow_up", notify: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
+		const defaults = { mode: "follow_up", notify: false, separate: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
 		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, senderId: id, hops: 0, message: "ok" });
 		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
 		const before = await calls();
 		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
 		expect(await run({ action: "read", server: "@other", name: "@dev/A1" })).toContain("conflicting");
+		expect(await run({ action: "create", server: "dev", message: "no", separate: true })).toContain("separate");
 		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*ask for a reply/);
 		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", notify: true })).toMatch(/notify:true.*ask for a reply/);
 		for (const key of ["sender", "senderId", "source", "hops"]) {

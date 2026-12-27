@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { pane, splitAt } from "../src/lib/layout";
 import { sidebarDirs, tabTree, underOf, type BlockOpts } from "../src/lib/nav";
-import { collectSidebarFoldTargets, groupKey, nestKey, rowMenuEntries } from "../src/lib/sidebar-model";
+import { collectSidebarFoldTargets, dirKey, groupKey, listingAction, nestKey, projectKey, rowFolds, rowMenuEntries } from "../src/lib/sidebar-model";
 import { placeMark } from "../src/lib/projects";
 import { stepRowTarget } from "../src/lib/step-session";
 import type { Group, Session } from "../src/lib/types";
@@ -61,4 +61,35 @@ it("only a nested row's menu offers to list it separately", () => {
 	const icons = (x: object) => rowMenuEntries({ kind: "session", x: { id: "b", title: "b" } }, { ...act, ...x }).map((e) => e.icon);
 	expect(icons({})).not.toContain("unlink");
 	expect(icons({ listSeparately() {} })).toContain("unlink");
+});
+
+it("offers nesting on another host, detaching on the current host, and leaves pinned and split tabs alone", () => {
+	const dirs = sidebarDirs([s("a", "/"), s("b", "/b", "a"), s("c", "/")], []);
+	const [a, b, c] = dirs[0]!.tabs;
+	const lookup = (id: string) => dirs[0]!.tabs.find(t => t.id === id && t.kind === "session");
+	const session = (id: string) => { const t = lookup(id); return t?.kind === "session" ? t.session : undefined; };
+	const pinned = sidebarDirs([s("a", "/"), s("b", "/b", "a")], [], [], { pinnedTabs: ["b"] });
+	expect(listingAction(a, pinned.find(d => d.path === "/b")!.tabs[0]!, false, session)).toBeNull();
+	expect(listingAction(b, a!, false, session)).toBe("detach");
+	expect(listingAction(b, c!, false, session)).toBe("nest");
+	expect(listingAction(c, a!, false, session)).toBe("nest");
+	expect(listingAction(c, a!, true, session)).toBeNull();
+	expect(listingAction(a, b!, false, session)).toBeNull();
+	expect(listingAction(a, a!, false, session)).toBeNull();
+	expect(listingAction({ kind: "group", id: "g", members: [], group: split }, c!, false, session)).toBeNull();
+});
+
+it("reveals only the destination of a move, including a new worktree folder and a folded project on undo", () => {
+	const a = s("a", "/app"), b = s("b", "/b", undefined, "/tree");
+	const dirs = sidebarDirs([a, b], []);
+	expect(rowFolds("srv", dirs.map(dir => ({ kind: "dir", dir })), dirs, "b")).toEqual({
+		servers: ["srv"], projects: [], standaloneDirs: [dirKey("srv", "/tree")], projectDirs: [], groups: [],
+	});
+	const nested = sidebarDirs([a, { ...b, listedUnder: "a" }], []);
+	expect(rowFolds("srv", [{ kind: "project", root: "/repo", dirs: nested }], nested, "b")).toEqual({
+		servers: ["srv"], projects: [projectKey("srv", "/repo")], standaloneDirs: [], projectDirs: [dirKey("srv", "/app")], groups: [nestKey("a")],
+	});
+	const grouped = sidebarDirs([a, s("x", "/app"), { ...b, listedUnder: "a" }], [split]);
+	expect(rowFolds("srv", [], grouped, "b")?.groups).toEqual([groupKey("g")]);
+	expect(rowFolds("srv", [], dirs, "closed")).toBeNull();
 });

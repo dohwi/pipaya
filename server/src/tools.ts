@@ -1981,6 +1981,7 @@ const peerTool: ToolDef = {
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
+				separate: Type.Optional(Type.Boolean({ description: "local create only: true lists the new session in its own sidebar folder instead of under yours; choose it for independent tasks that keep running after this one. The parent link and peer messaging stay the same" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
@@ -2002,6 +2003,7 @@ const peerTool: ToolDef = {
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
 				if (p.serviceTier !== undefined && a !== "create" && a !== "set") throw new Error("serviceTier requires local create or set");
+				if (p.separate && a !== "create") throw new Error("separate is only for local create");
 				const target = (a === "send" ? p.to : p.name)?.replace(/^@/, "");
 				const localGroup = target && isLocalGroupTag(target);
 				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
@@ -2028,6 +2030,7 @@ const peerTool: ToolDef = {
 						if (fields.includes(key) || value === undefined) continue;
 						// Some providers emit every optional field, including empty placeholders.
 						if (key === "notify" && value === false) continue;
+						if (key === "separate" && value === false) continue;
 						if (a !== "cancel_queued" && key === "mode" && value === "follow_up") continue;
 						if ((key === "wake" && value === true) || (key === "detail" && value === false)) continue;
 						if (a !== "servers" && a !== "list" && PEER_OPTIONS[a].includes(key as keyof PeerOptions)) {
@@ -2076,8 +2079,8 @@ const peerTool: ToolDef = {
 					case "abort": return text(await peers.abort(name()), { action: a, name: p.name });
 					case "answer": return text(peers.answer(name(), { answer: p.answer, answers: p.answers, toolCallId: p.toolCallId }), { action: a, name: p.name });
 					case "create": {
-						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, ...rest } = p;
-						return text(await peers.create({ ...rest, serviceTier: toolTier(p.serviceTier), message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"] }, signal), { action: a });
+						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, separate, ...rest } = p;
+						return text(await peers.create({ ...rest, serviceTier: toolTier(p.serviceTier), message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"], ...(separate ? { separate: true } : {}) }, signal), { action: a });
 					}
 					case "close": case "resume": case "delete": case "cancel_queued": case "rename": case "set":
 						return text(peers.manage(name(), a, { mode: p.mode, text: p.text, newName: p.newName, purpose: p.purpose, provider: p.provider, model: p.model, thinkingLevel: p.thinkingLevel as ManageArgs["thinkingLevel"] }), { action: a, name: p.name });

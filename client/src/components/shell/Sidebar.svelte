@@ -40,9 +40,9 @@
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, isScheduledDir, orderWithHomes, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, orderWithHomes, tabOf, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { dissolveProject, flattenBlocks, isManualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
-	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
+	import { dirKey, connectionState, edgeOf, listingAction, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
 	import { indexFolderLabels, indexProjectLabels } from "../../lib/sidebar-labels";
@@ -152,23 +152,30 @@
 	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
 	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
-	function offscreen(host: HTMLElement): HTMLElement | null {
-		const row = host.querySelector<HTMLElement>(OPEN_ROW);
+	function offscreen(host: HTMLElement, selector: string): HTMLElement | null {
+		const row = host.querySelector<HTMLElement>(selector);
 		if (!row) return null;
 		const box = host.getBoundingClientRect();
 		const r = row.getBoundingClientRect();
 		return r.top >= box.top && r.bottom <= box.bottom ? null : row;
 	}
+	// A late session_updated rebuilds activeTab. Only an actual change of location should restart scrolling.
+	const activeLocation = $derived(JSON.stringify([app.serverId, app.activeTab?.dir.path, app.activeTab?.tab.id, app.activeTab?.tab.kind === "session" && app.activeTab.tab.under]));
+	let lastMove = untrack(() => app.movedRow);
 	$effect(() => {
+		// Follow the moved row through its opening transition, even if another chat is active.
+		const moved = app.movedRow !== lastMove ? app.movedRow : null;
 		void app.activeId;
 		void app.sidebar.folded;
 		void app.sidebar.openDirs;
 		void app.tabProject;
-		void app.activeTab;
+		void activeLocation;
 		const host = listEl;
 		if (!host) return;
+		lastMove = app.movedRow;
+		const selector = moved ? `.dirblock[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
 		schedule(host, () => {
-			const row = offscreen(host);
+			const row = offscreen(host, selector);
 			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
 		});
 		// A folder unfolds over `normal` and the open row keeps moving under it: look once more when it has settled. The
@@ -176,7 +183,7 @@
 		// end of each (`introend` / `outroend`, caught on the way down since they do not bubble) is the real cue; the timer
 		// covers a change with no transition. Only until the user takes the list in hand (or a few seconds pass): a folder
 		// they open later must not pull the list back to the open row.
-		const look = () => offscreen(host)?.scrollIntoView({ block: "nearest" });
+		const look = () => offscreen(host, selector)?.scrollIntoView({ block: "nearest" });
 		// an outro ends before its block leaves the DOM (and the gaps around it change with it): look on the next frame
 		let frame = 0;
 		const later = () => {
@@ -284,6 +291,12 @@
 		const j = ids.indexOf(x);
 		return i >= 0 && j >= 0 && (edge === "before" ? j === i + 1 : j === i - 1);
 	};
+	function listingAt(n: Node, x: Tab, id: string, pt: { x: number; y: number }) {
+		const action = listingAction(tabOf(n.dirs, id)?.tab, x, app.sidebar.isTabPinned(n.server.id, id), (key) => app.session(key));
+		if (!action) return null;
+		const r = document.elementFromPoint(pt.x, pt.y)?.closest(".item")?.getBoundingClientRect();
+		return r ? { action, split: pt.x >= r.left + r.width * 0.65 } : null;
+	}
 	const tabHover = (n: Node, d: DirBlock, x: Tab) => (pt: { x: number; y: number } | null) => {
 		const raw = pt ? reorderEdge(d, x.id, pt) : null;
 		const blocked = !!raw && (acrossPins(n, d, x.id, drag.id) || acrossNest(d, x.id, drag.id) || inPlace(d, x.id, drag.id, raw));
@@ -292,6 +305,7 @@
 		const carriedScheduled = Boolean(drag.id && app.session(drag.id)?.scheduled);
 		const pairs = !!pt && !raw && !isScheduledDir(d.path) && !carriedScheduled && !isGroupId(drag.id) && !(x.kind === "group" && x.members.some((m) => m.id === drag.id));
 		marks.hover(x.id, pairs);
+		marks.listing = pairs && pt && drag.id ? listingAt(n, x, drag.id, pt) : null;
 	};
 	const tabDropAt = (n: Node, d: DirBlock, x: Tab) => async (id: string, pt: { x: number; y: number }) => {
 		// drag.id is already cleared when drop runs, so pass the dropped id explicitly
@@ -304,7 +318,11 @@
 			app.sidebar.moveTab(n.server.id, now, id, x.id, edge === "after");
 		} else if (isScheduledDir(d.path) || isGroupId(id) || app.session(id)?.scheduled) return;
 		else if (x.kind === "group") void app.addToGroup(id, x.id);
-		else void app.groupWith(id, x.id);
+		else {
+			const action = listingAt(n, x, id, pt);
+			if (action && !action.split) await app.setListedUnder(id, action.action === "nest" ? x.id : null, true, n.server.id);
+			else void app.groupWith(id, x.id);
+		}
 	};
 	/** A row inside a group: something dropped on it joins that group. */
 	const memberTarget = (n: Node, m: { id: string }) => ({
@@ -547,10 +565,15 @@
 		const to = n.repos[path];
 		return !!from && !!to && from.root === to.root && to.top === path && from.top !== path;
 	};
+	const detaches = (n: Node, path: string, id: string) => {
+		const at = tabOf(n.dirs, id);
+		return at?.tab.kind === "session" && !!at.tab.under && (at.dir.path === path || workDir(at.tab.session) === path);
+	};
 	/** Let go on a folder: a split-tab pane steps out of its group, as a tab of its own; a lone conversation moves to work there. */
-	const acceptsOnDir = (n: Node, path: string) => (id: string) => n.current && (!!app.groupOf(id) || movesTo(n, id, path));
+	const acceptsOnDir = (n: Node, path: string) => (id: string) => n.current && (!!app.groupOf(id) || detaches(n, path, id) || movesTo(n, id, path));
 	const dropOnDir = (n: Node, path: string) => (id: string) => {
 		if (app.groupOf(id)) void app.leaveGroup(id);
+		else if (detaches(n, path, id)) void app.setListedUnder(id, null, true, n.server.id);
 		else if (movesTo(n, id, path)) void app.moveWorkdir(id, path);
 	};
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */

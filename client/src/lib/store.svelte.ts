@@ -43,7 +43,7 @@ import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
 import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
+import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -4302,6 +4302,9 @@ class AppStore {
     return at?.tab.kind === "session" && !!at.tab.under;
   }
 
+  /** One-shot scroll request; moving an inactive row must not change the active chat. */
+  movedRow = $state<{ server: string; id: string } | null>(null);
+
   /** List a conversation under another one (`host`), or in its own folder (null). */
   async setListedUnder(id: string, host: string | null, undo = true, serverId?: string | null): Promise<void> {
     const link = this.linkOf(serverId);
@@ -4312,8 +4315,15 @@ class AppStore {
       const updated = await link.api.patchSession(id, { listedUnder: host });
       if (this.links[link.id] !== link) return;
       const i = link.data.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) link.data.sessions[i] = updated;
-      if (undo) this.toast(t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title: sessionTitle(s.title) }), "ok", null,
+      if (i < 0) return;
+      link.data.sessions[i] = updated;
+      const folds = rowFolds(link.id, this.blocksByServer[link.id] ?? [], this.dirsByServer[link.id] ?? [], id);
+      if (folds) {
+        this.sidebar.expandAll(folds);
+        this.movedRow = { server: link.id, id };
+      }
+      const title = sessionTitle(s.title);
+      if (undo) this.toast(host ? t("‘{title}’ 대화를 하위에 묶었습니다", { title }) : t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title }), "ok", null,
         { label: t("되돌리기"), run: () => void this.setListedUnder(id, from, false, link.id) });
     } catch (e) {
       this.probeIfNetwork(link, e);
