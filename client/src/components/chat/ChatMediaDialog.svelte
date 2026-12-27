@@ -159,15 +159,27 @@
 			<ul>
 				{#each group.items as m (keyOf(m))}
 					{@const thumb = thumbs.get(keyOf(m))}
+					{@const locateLabel = t("대화에서 보기: {name}", { name: m.name })}
 					<li use:lazyThumb={m}>
-						<button type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} title={m.name} aria-label={t("대화에서 보기: {name}", { name: m.name })}>
+						<button
+							type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} title={m.name}
+							aria-label={thumb === null ? `${locateLabel} · ${t("불러오지 못함")}` : locateLabel}
+						>
 							{#if thumb}
-								<img src={thumb} alt="" decoding="async" />
+								<img src={thumb} alt="" decoding="async" onerror={() => thumbs.set(keyOf(m), null)} />
 							{:else if m.kind === "video" || thumb === null}
-								<span class="ph" class:gone={thumb === null}><Icon name={m.kind === "video" ? "play" : "image"} /><span class="name">{m.name}</span></span>
+								{@const suffix = m.name.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? ""}
+								<span class="ph">
+									{#if thumb === null}
+										<span class="unavailable">{t("불러오지 못함")}</span>
+									{:else}
+										<Icon name="play" />
+									{/if}
+									<span class="name"><span class="stem">{m.name.slice(0, m.name.length - suffix.length)}</span>{suffix}</span>
+								</span>
 							{/if}
 						</button>
-						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("크게 보기")} title={t("크게 보기")}><Icon name="expand" /></button>
+						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("{name} 크게 보기", { name: m.name })} title={t("크게 보기")}><Icon name="expand" /></button>
 					</li>
 				{/each}
 			</ul>
@@ -210,6 +222,7 @@
 	}
 	li {
 		position: relative;
+		min-width: 0;
 		aspect-ratio: 1;
 	}
 	.open {
@@ -224,7 +237,7 @@
 		cursor: pointer;
 	}
 	.open:focus-visible {
-		outline: 2px solid var(--accent);
+		outline: 2px solid var(--info);
 		outline-offset: -2px;
 	}
 	img {
@@ -247,17 +260,22 @@
 		width: 24px;
 		height: 24px;
 		flex: none;
+		color: var(--info);
 	}
-	.gone {
-		color: var(--text-faint);
+	.unavailable {
+		color: var(--danger);
+		font-weight: 500;
 	}
-	.name {
+	.name, .unavailable {
 		max-width: 100%;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
 		font-size: var(--fs-xs);
 		line-height: 16px;
+		white-space: nowrap;
+	}
+	.name { display: flex; }
+	.stem, .name, .unavailable {
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
 	.more {
 		display: flex;
@@ -268,9 +286,14 @@
 			opacity: 1;
 		}
 	}
+	@media (hover: none) and (max-width: 640px) {
+		/* Keep the filename below the always-visible expand target on small touch tiles. */
+		.ph { padding: 44px 4px 4px; gap: 4px; }
+		.ph :global(svg) { width: 16px; height: 16px; }
+	}
 	@media (max-width: 640px) {
 		ul {
-			grid-template-columns: repeat(3, 1fr);
+			grid-template-columns: repeat(3, minmax(0, 1fr));
 			gap: 4px;
 		}
 	}

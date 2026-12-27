@@ -2293,6 +2293,7 @@ export const en: Record<string, string> = {
 	"다시 열 대화가 없습니다": "No closed chats to reopen",
 	"(첨부한 이미지를 봐 주세요)": "(Please look at the attached image)",
 	"파일을 놓아서 첨부": "Drop files to attach",
+	"일반 파일 최대 {n}개 · 개당 {each}MB · 총 {total}MB": "Up to {n} regular files · {each} MB each · {total} MB total",
 	"첨부": "Attach",
 	"사진 찍기": "Take photo",
 	"파일 첨부": "Attach file",
