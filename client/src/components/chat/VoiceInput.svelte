@@ -1,5 +1,7 @@
 <script lang="ts">
 	import Icon from "../ui/Icon.svelte";
+	import Spinner from "../ui/Spinner.svelte";
+	import { FAILURE_TEXT, failureTone } from "../../lib/voice";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { pressMic, voice } from "../../lib/voice.svelte";
@@ -8,7 +10,7 @@
 	import { hintOnce } from "../../lib/touch-hints";
 
 	/**
-	 * The composer's microphone button. Shown whenever voice input is on (`voice.visible`), and disabled while it cannot
+	 * The composer's microphone button. Shown whenever voice input is on (`voice.visible`), and opens settings when it cannot
 	 * record (`voice.ready` false): a setup that is incomplete or whose last test failed keeps the button in place with
 	 * the reason as its tooltip and a tap that opens Settings > Voice. Hiding it left the user with no microphone and no
 	 * way to learn why.
@@ -26,6 +28,16 @@
 		return app.prefs.voiceKeyInInputs && keyCount(combo) === 1 ? combo : composerBinding(combo, nativeDraft);
 	});
 
+	const opening = $derived(voice.busy && !voice.recording);
+	const pending = $derived(opening || voice.transcribing);
+	const label = $derived(voice.transcribing ? t("변환 중") : opening ? t("마이크 여는 중…") : voice.recording ? t("녹음 정지") : t("음성으로 입력"));
+	const failure = $derived(!voice.busy && !voice.transcribing && voice.paneId === paneId && voice.failure && failureTone(voice.failure) !== "info" ? voice.failure : null);
+	const hint = $derived.by(() => {
+		if (pending || voice.recording) return label;
+		const start = shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey);
+		return failure ? `${t(FAILURE_TEXT[failure])} — ${start}` : start;
+	});
+
 	function down(e: PointerEvent) {
 		if (e.button !== 0 && e.pointerType === "mouse") return;
 		// no focus ring, text selection or touch emulation from the press: the press is followed on the window
@@ -41,30 +53,43 @@
 	<div class="voice">
 		{#if voice.ready}
 			<button
+				type="button"
 				class="mic tap"
 				class:rec={voice.recording}
+				class:pending
+				class:failed={failure && failureTone(failure) === "error"}
+				class:warning={failure && failureTone(failure) === "warn"}
 				disabled={voice.transcribing}
-				aria-label={voice.recording ? t("녹음 정지") : t("음성으로 입력")}
+				aria-label={failure ? `${label}. ${t(FAILURE_TEXT[failure])}` : label}
 				aria-pressed={voice.recording}
-				title={shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey)}
+				aria-busy={pending}
+				title={hint}
 				onpointerdown={down}
 				oncontextmenu={(e) => e.preventDefault()}
-				onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void (voice.recording ? voice.stop() : voice.start(paneId)); } }}
+				onkeydown={(e) => {
+					if (e.key !== "Enter" && e.key !== " ") return;
+					e.preventDefault();
+					if (!e.repeat) void (voice.recording ? voice.stop() : voice.start(paneId));
+				}}
 			>
-				<Icon name={voice.recording ? "mic-rec" : "mic"} />
+				{#if pending}
+					<Spinner size={16} />
+				{:else}
+					<Icon name={voice.recording ? "stop" : "mic"} />
+					{#if failure}<span class="marker"><Icon name="alert-circle" /></span>{/if}
+				{/if}
 			</button>
 		{:else}
-			<!-- Configured but not usable: the button stays, disabled, and says what is missing. A tap (or Enter) opens the
-			     settings that fix it, so the reason is never a dead end. A real <button disabled> would swallow the tap, so
-			     this one is aria-disabled and handles the click itself. -->
+			<!-- This is an actionable shortcut to Settings, not a disabled record button. -->
 			<button
+				type="button"
 				class="mic tap blocked"
-				aria-disabled="true"
-				aria-label={`${t("음성 입력을 사용할 수 없습니다")}. ${voice.blockedReason ?? ""} ${t("설정에서 고치기")}`}
+				aria-label={`${t("설정에서 고치기")}. ${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")}`}
 				title={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
 				onclick={() => app.openSettings("voice")}
 			>
 				<Icon name="mic" />
+				<span class="marker"><Icon name="settings" /></span>
 			</button>
 		{/if}
 	</div>
@@ -73,20 +98,16 @@
 <style>
 	.voice {
 		display: flex;
-		align-items: center;
-		gap: 4px;
 		flex: none;
-		min-width: 0;
 	}
 	.mic {
+		position: relative;
 		display: grid;
 		place-items: center;
 		width: 38px;
 		height: 38px;
-		flex: none;
 		border-radius: 50%;
 		color: var(--text-dim);
-		background: transparent;
 	}
 	/* a long press is push-to-talk: no callout, text selection or double-tap zoom on the way */
 	.mic:not(.blocked) {
@@ -94,46 +115,57 @@
 		user-select: none;
 		touch-action: manipulation;
 	}
-	.mic :global(svg) {
-		width: 19px;
-		height: 19px;
+	.mic > :global(svg) {
+		width: 20px;
+		height: 20px;
 	}
-	/* the same pane container as SendControls: its circles shrink to 32px at this width, and the microphone follows */
+	/* Match the send control even in a narrow split pane. */
 	@container (max-width: 340px) {
 		.mic {
 			width: 32px;
 			height: 32px;
 		}
-		.mic :global(svg) {
+		.mic > :global(svg) {
 			width: 16px;
 			height: 16px;
 		}
 	}
+	.mic.rec {
+		color: var(--danger);
+		background: var(--danger-soft);
+	}
+	.rec :global(svg) {
+		fill: currentColor;
+	}
+	.mic.pending {
+		color: var(--info);
+		background: var(--info-soft);
+	}
+	.mic.blocked,
+	.mic.warning {
+		color: var(--warn);
+	}
+	.mic.failed {
+		color: var(--danger);
+	}
+	.marker {
+		position: absolute;
+		top: 0;
+		right: 0;
+		display: grid;
+		place-items: center;
+		width: 14px;
+		height: 14px;
+		border-radius: 50%;
+		background: var(--bg-elev);
+		font-size: var(--fs-xs);
+	}
 	@media (hover: hover) {
 		.mic:hover:not(:disabled) {
 			background: var(--bg-hover);
-			color: var(--text);
 		}
 	}
-	.mic.rec {
-		color: var(--danger);
-		background: color-mix(in srgb, var(--danger) 14%, transparent);
-	}
-	.mic:disabled {
-		color: var(--disabled-fg);
-	}
-	/* Configured but not usable: dimmed like a disabled control, yet still a target (its tap opens Settings). A dashed
-	   ring says "not working" without the button reading as a different control. */
-	.mic.blocked {
-		color: var(--text-faint);
-		opacity: 0.55;
-		box-shadow: inset 0 0 0 1px var(--border);
-	}
-	@media (hover: hover) {
-		.mic.blocked:hover {
-			opacity: 0.85;
-			color: var(--text-dim);
-			background: var(--bg-hover);
-		}
+	.mic:active:not(:disabled) {
+		background: var(--bg-active);
 	}
 </style>
