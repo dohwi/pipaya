@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Configuration } from "./configuration.ts";
@@ -9,9 +9,10 @@ import type { McpManager } from "./mcp.ts";
 import { sniffImage } from "./shared/image-header.ts";
 import type { SkillService } from "./skills.ts";
 import { listSubagents, subagentIconPath } from "./subagents.ts";
-import { isInside } from "./tools.ts";
+import { DEFAULT_TOOLS, isInside } from "./tools.ts";
 
 export const MAX_ICON = 64 * 1024;
+export const BUILTIN_ICON_TOOLS = [...DEFAULT_TOOLS, "generate_image", "mcp_search"];
 export const ITEM_KINDS = ["mcp", "skill", "role"] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 const signature = Buffer.from("89504e470d0a1a0a", "hex");
@@ -20,6 +21,23 @@ export function usableIcon(bytes: Buffer): boolean {
 	if (bytes.length < 45 || bytes.length > MAX_ICON || !bytes.subarray(0, 8).equals(signature)) return false;
 	const image = sniffImage(bytes);
 	return Boolean(image?.width && image.height && image.width <= 512 && image.height <= 512);
+}
+
+/** Read a bounded regular file without following a leaf link. Backups preserve even broken artwork. */
+export function readIconFile(path: string, backup = false): Buffer | null {
+	try {
+		const st = lstatSync(path, { throwIfNoEntry: false });
+		if (!st?.isFile() || st.size > MAX_ICON || (!backup && st.size < 45)) return null;
+		const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
+		try {
+			const file = fstatSync(fd);
+			if (!file.isFile() || file.size !== st.size || file.ino !== st.ino || file.dev !== st.dev) return null;
+			const bytes = Buffer.alloc(file.size);
+			return readSync(fd, bytes, 0, bytes.length, 0) === bytes.length && (backup || usableIcon(bytes)) ? bytes : null;
+		} finally {
+			closeSync(fd);
+		}
+	} catch { return null; }
 }
 
 export interface ItemIconSources {

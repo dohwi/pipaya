@@ -5,6 +5,7 @@ import { isServerScopedKey } from "./client-settings.ts";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
 import { ExtensionPolicies, InvalidExecutionPolicy } from "./extensions/policy.ts";
+import { seedDirectory, seedIcons } from "./seed-icons.ts";
 import { openDb } from "./db.ts";
 
 /**
@@ -14,7 +15,7 @@ import { openDb } from "./db.ts";
  * UI (`inspectSeedSource` / `importFromStable`) in either merge or overwrite mode.
  *
  * Copied: settings rows, API keys, custom providers, client settings (extension list, favourites, sidebar), model
- * icons, extra connection keys, server extensions with their settings, and locale packs. Agent CLI
+ * icons, item icons, extra connection keys, server extensions with their settings, and locale packs. Agent CLI
  * accounts point at the stable server's login folders, so both servers share one login and its token refreshes.
  *
  * Not copied: conversations and everything tied to them, the admin token, paired devices, push registrations, this
@@ -60,6 +61,7 @@ export interface SeedPreview {
 		settings: number;
 		credentials: number;
 		customProviders: number;
+		icons: number;
 		extensions: number;
 		sharedLogins: number;
 	};
@@ -68,6 +70,7 @@ export interface SeedPreview {
 }
 
 export interface SeedResult {
+	icons: ReturnType<typeof seedIcons>;
 	source: string;
 	settings: number;
 	credentials: number;
@@ -241,7 +244,7 @@ function countVisibleEntries(dir: string): number {
 export function inspectSeedSource(opts: { dataDir: string; sources: string | undefined }): SeedPreview {
 	const { source, reason } = findSeedSource(opts.sources, opts.dataDir);
 	if (!source) return { available: false, reason: reason ?? "unset" };
-	const counts = { settings: 0, credentials: 0, customProviders: 0, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
+	const counts = { settings: 0, credentials: 0, customProviders: 0, icons: seedIcons(source).copied, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
 	const skippedOAuth: string[] = [];
 
 	const src = openSource(join(source, "pipaya.db"));
@@ -313,13 +316,13 @@ export function importFromStable(opts: {
 		extensions: opts.include?.extensions !== false,
 		sharedLogins: opts.include?.sharedLogins !== false,
 	};
-	const result: SeedResult = { source, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
+	const result: SeedResult = { source, icons: { copied: 0, skipped: 0, errors: 0 }, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
 
 	// Before overwriting, snapshot the current canary DB and extensions/ so the user can recover if needed.
 	if (replace) {
 		const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-		const backupDir = join(opts.dataDir, "backup", `pre-import-${stamp}`);
-		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+		const backupDir = join(seedDirectory(opts.dataDir, "backup", true)!, `pre-import-${stamp}`);
+		mkdirSync(backupDir, { mode: 0o700 });
 		const dbBackup = join(backupDir, "pipaya.db");
 		opts.db.exec(`VACUUM INTO '${dbBackup.replaceAll("'", "''")}'`);
 		const extDir = join(opts.dataDir, "extensions");
@@ -402,6 +405,10 @@ export function importFromStable(opts: {
 		src.close();
 	}
 
+	if (include.settings) {
+		result.icons = seedIcons(source, opts.dataDir, result.backupPath);
+		if (result.icons.errors) result.errors.push(`Item icon import errors: ${result.icons.errors}`);
+	}
 	if (copyExtensions) {
 		copyDirEntries(join(source, "extensions"), join(opts.dataDir, "extensions"), result, "extension", {
 			overwrite: replace,
@@ -412,7 +419,7 @@ export function importFromStable(opts: {
 
 	writeFileSync(
 		join(opts.dataDir, SEED_MARKER),
-		`${JSON.stringify({ source, mode, at: new Date().toISOString(), extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`,
+		`${JSON.stringify({ source, mode, at: new Date().toISOString(), icons: result.icons, extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`,
 		{ mode: 0o600 },
 	);
 	return result;
@@ -438,6 +445,7 @@ export function seedFromStable(opts: { dataDir: string; dbPath: string; sources:
 export function describeSeed(r: SeedResult): string {
 	const parts = [
 		`imported the configuration of ${r.source}: ${r.settings} settings, ${r.credentials} API keys`,
+		`item icons: ${r.icons.copied} copied, ${r.icons.skipped} kept`,
 		r.extensions.length ? `extensions ${r.extensions.join(", ")}` : "",
 		r.sharedLogins.length ? `agent CLI accounts shared with it: ${r.sharedLogins.join(", ")}` : "",
 		r.skippedOAuth.length ? `sign in again here: ${r.skippedOAuth.join(", ")}` : "",

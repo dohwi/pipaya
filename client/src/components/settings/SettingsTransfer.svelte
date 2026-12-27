@@ -163,7 +163,8 @@
 				refreshBackupState();
 			}
 			stableResult = outcome;
-			app.toast(t("메인 설정을 가져왔습니다."), "ok");
+			if (outcome.server?.icons?.errors) app.toast(t("일부 아이콘을 가져오지 못했습니다."), "warn");
+			else app.toast(t("메인 설정을 가져왔습니다."), "ok");
 			void loadStableSources();
 		} catch (e) {
 			if (e instanceof ApiError && e.status === 404 && e.code === "not_found" && !outcome.server) {
@@ -376,7 +377,9 @@
 
 			<div class="checks">
 				{#if hasServerSource && serverPreview?.counts}
-					<SettingRow label={t("서버 설정 (모델·MCP·스킬·도구)")} hint={t("{n}개 항목", { n: serverPreview.counts.settings + serverPreview.counts.customProviders })}>
+					<SettingRow label={t("서버 설정 (모델·MCP·스킬·도구)")} hint={serverPreview.counts.icons
+						? t("{n}개 항목 · 아이콘 {i}개", { n: serverPreview.counts.settings + serverPreview.counts.customProviders, i: serverPreview.counts.icons })
+						: t("{n}개 항목", { n: serverPreview.counts.settings + serverPreview.counts.customProviders })}>
 						<Switch checked={incSettings} label={t("서버 설정")} onchange={(on) => (incSettings = on)} />
 					</SettingRow>
 					<SettingRow label={t("API 키")} hint={t("{n}개", { n: serverPreview.counts.credentials })}>
@@ -418,13 +421,16 @@
 			{/if}
 
 			{#if stableResult}
-				<Notice tone="ok" size="sm">
+				<Notice tone={stableResult.server?.icons?.errors ? "warn" : "ok"} size="sm">
 					{#if stableResult.server}
 						{t("서버 설정 {s}개 · API 키 {k}개 · 확장 {e}개를 가져왔습니다.", {
 							s: stableResult.server.settings,
 							k: stableResult.server.credentials,
 							e: stableResult.server.extensions.length,
 						})}
+						{#if stableResult.server.icons}
+							{" "}{t("아이콘: 복사 {copied}개 · 건너뜀 {skipped}개 · 오류 {errors}개", stableResult.server.icons)}
+						{/if}
 						{#if stableResult.server.backupPath}
 							{" "}{t("덮어쓰기 전 백업: {path}", { path: stableResult.server.backupPath })}
 						{/if}

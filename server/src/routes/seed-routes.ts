@@ -11,6 +11,7 @@ const SeedCounts = Type.Object({
 	settings: Type.Integer(),
 	credentials: Type.Integer(),
 	customProviders: Type.Integer(),
+	icons: Type.Integer(),
 	extensions: Type.Integer(),
 	sharedLogins: Type.Integer(),
 });
@@ -45,6 +46,7 @@ const SeedImportBody = Type.Optional(
 );
 
 const SeedImportResponse = Type.Object({
+	icons: Type.Object({ copied: Type.Integer(), skipped: Type.Integer(), errors: Type.Integer() }),
 	source: Type.String(),
 	settings: Type.Integer(),
 	credentials: Type.Integer(),
@@ -88,6 +90,7 @@ export function registerSeedRoutes(server: FastifyInstance, deps: SeedRoutesDeps
 				include: req.body?.include,
 			});
 			deps.bus.publish(null, "configuration_updated", { scope: "defaults" });
+			if (result.icons.copied) deps.bus.publish(null, "tool_icons_updated", {}, { ephemeral: true });
 			const restartRecommended =
 				result.settings > 0 || result.credentials > 0 || result.extensions.length > 0 || result.sharedLogins.length > 0;
 			return { ...result, restartRecommended };
