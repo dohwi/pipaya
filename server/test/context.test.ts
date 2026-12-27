@@ -288,7 +288,7 @@ describe("context API and application", () => {
 			} finally { history.mockRestore(); refresh.mockRestore(); }
 			const preview = (await api("GET", `/sessions/${id}/context`)).json;
 			expect(paths.json).toEqual({ instructions: preview.instructions.map(({ path }: { path: string }) => ({ path })) });
-			expect(Object.keys(preview).sort()).toEqual(["cwd", "state", "capturedAt", "systemPrompt", "effectiveSystemPrompt", "instructions", "warnings", "tools", "toolSpecs", "systemPrompts", "skills", "skillsPrompt", "readFiles", "breakdown"].sort());
+			expect(Object.keys(preview).sort()).toEqual(["instructionTarget", "cwd", "state", "capturedAt", "systemPrompt", "effectiveSystemPrompt", "instructions", "warnings", "tools", "toolSpecs", "systemPrompts", "skills", "skillsPrompt", "readFiles", "breakdown"].sort());
 			expect(preview).toMatchObject({ cwd: f.cwd, state: "preview", capturedAt: null, systemPrompt: "Base", tools: ["read"], readFiles: [] });
 			expect(preview.instructions.at(-1)).toEqual({ path: join(f.cwd, "AGENTS.md"), scope: "cwd", content: "Preview version", bytes: 15 });
 			// Every tool the agent gets is listed as the model sees it, with why it is there.
@@ -369,7 +369,19 @@ describe("context API and application", () => {
 			await app.close();
 			app = await buildApp(cfg, opts);
 			expect(withoutCache((await api("GET", `/sessions/${id}/context`)).json)).toEqual(appliedStable);
+			const models = join(f.cwd, ".agents", "models");
+			mkdirSync(models, { recursive: true });
+			const file = join(models, "restored.md");
+			writeFileSync(file, `---\nmodels: ["${ECHO_MODEL.id}"]\n---\nAFTER-RESTART`);
+			const query = `cwd=${encodeURIComponent(f.cwd)}&provider=echo&model=${ECHO_MODEL.id}`;
+			const freshModel = (await api("GET", `/context?${query}`)).json;
+			expect(freshModel.instructionTarget).toEqual({ provider: "echo", id: ECHO_MODEL.id });
+			expect(freshModel.instructions.at(-1)).toMatchObject({ modelSpecific: true, content: "AFTER-RESTART" });
+			expect((await api("GET", `/context?${query}&view=paths`)).json.instructions.at(-1)).toEqual({ path: file });
 			await run(id, "after restart");
+			expect(upstream.requests.at(-1)?.body.messages[0].content).toContain("AFTER-RESTART");
+			rmSync(file);
+			await run(id, "after removal");
 			expect(upstream.requests.at(-1)?.body.messages[0].content).toBe(applied.effectiveSystemPrompt);
 
 			const fork = (await api("POST", `/sessions/${id}/fork`, { atSeq: 0 })).json.id as string;

@@ -272,7 +272,7 @@
 	.tag.speed {
 		background: color-mix(in srgb, currentColor 14%, transparent);
 	}
-	.tag.speed[data-tier="auto"] {
+	.tag.speed[data-tier="default"] {
 		color: var(--info);
 	}
 	.tag.speed[data-tier="flex"] {

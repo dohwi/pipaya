@@ -318,10 +318,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
 
             composer().fill("root only")
+            box = page.locator('[data-part="composer.box"]')
+            original_height = box.bounding_box()["height"]
             composer().press("Control+Shift+l")
             unlock = page.get_by_role("button", name="잠금 해제", exact=True)
             expect(unlock).to_be_visible()
-            centers = unlock.evaluate("""button => [button, button.closest('[data-part="composer.box"]')].map(el => {
+            assert box.bounding_box()["height"] == original_height
+            expect(unlock).to_have_text("입력창 잠김")
+            centers = unlock.evaluate("""button => [button.querySelector(".lock-status"), button.closest('[data-part="composer.box"]')].map(el => {
                 const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
             })""")
             assert all(abs(a - b) < 1 for a, b in zip(*centers)), centers
@@ -882,6 +886,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(running_input).to_be_empty()
             waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
             expect(waiting.get_by_role("listitem")).to_have_count(3)
+            page.keyboard.press("Control+Shift+l")
+            unlock = page.get_by_role("button", name="잠금 해제", exact=True)
+            stop = page.get_by_role("button", name="중지", exact=True)
+            unlock.click(trial=True)
+            stop.click(trial=True)
+            u, s = unlock.bounding_box(), stop.bounding_box()
+            assert u["x"] + u["width"] <= s["x"] and u["y"] <= s["y"] < u["y"] + u["height"]
+            waiting.get_by_role("button", name="queue first", exact=False).first.click(trial=True)
+            surface = page.locator(".input-surface.locked").bounding_box()
+            label = unlock.locator(".lock-status").bounding_box()
+            for axis, size in [("x", "width"), ("y", "height")]:
+                assert abs(label[axis] + label[size] / 2 - surface[axis] - surface[size] / 2) < 1
+            page.mouse.click(surface["x"] + surface["width"] / 2, surface["y"] + surface["height"] / 2)
+            expect(running_input).to_be_focused()
 
             dialog = page.get_by_role("dialog", name=re.compile("^대기열"))
             queue = dialog.get_by_role("listbox")
@@ -1110,6 +1128,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
             # Hold the list until the intermediate state is observable: no provisional, writable blank pane.
             sid = page.locator(".pane[data-pane]").first.get_attribute("data-pane")
+            lock_mark = page.locator(f'[data-tab="{sid}"] .tlock')
+            expect(lock_mark).to_be_visible()
+            expect(page.locator('[data-tab] .tlock')).to_have_count(1)
             held = []
             def delay_list(route):
                 if route.request.method == "GET" and not held:
@@ -1132,7 +1153,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator(f'[data-pane="{sid}"] [data-composer]')).to_have_attribute("aria-readonly", "true")
             expect(page.locator("[data-composer]")).to_have_attribute("data-value", "kept across a reload")
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_disabled()
+            expect(lock_mark).to_be_visible()
             page.get_by_role("button", name="잠금 해제", exact=True).click()
+            expect(lock_mark).to_have_count(0)
             composer().fill("")
             expect(composer()).to_have_attribute("data-value", "")
 
@@ -1189,6 +1212,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             composer().press("Home")
             composer().press("End")
             composer().type("!")
+            height = box.bounding_box()["height"]
+            composer().press("Control+Shift+l")
+            expect(thumb).to_be_hidden()
+            expect(chip).to_be_hidden()
+            assert box.bounding_box()["height"] == height
+            page.get_by_role("button", name="잠금 해제", exact=True).click()
+            expect(thumb).to_be_visible()
+            expect(chip).to_be_visible()
+            assert box.bounding_box()["height"] == height
             page.reload()
             expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1\s+look!"))
             expect(composer().locator('.tok.image svg.ic')).to_have_count(1)
@@ -2492,6 +2524,130 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(empty.locator(".dirblock")).to_have_count(1)
             assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
 
+        def recover_project_picture():
+            # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.
+            png = page.evaluate("() => document.createElement('canvas').toDataURL().split(',')[1]")
+            icon = api.call("POST", "/configuration/icons", {"data": png})["icon"]
+            def choose(value):
+                api.call("PUT", "/sidebar/icons", {"key": "manual:pair", "icon": value})
+            choose({"image": icon})
+            page.add_init_script("""{
+                const fetch = window.fetch;
+                window.pictureReads = 0;
+                window.fetch = (...args) => {
+                    if (String(args[0]).endsWith('/configuration/icons/%s') && ++window.pictureReads <= 2)
+                        return Promise.reject(new TypeError('offline'));
+                    return fetch(...args);
+                };
+                window.EventSource = class extends EventSource {
+                    constructor(...args) { super(...args); if (this.url.includes('/events?')) window.stream = this; }
+                };
+            }""" % icon.removeprefix("img:"))
+            page.reload()
+            mark = page.locator('[data-block="project:manual:pair"] .projtoggle .dicon')
+            page.wait_for_function("window.pictureReads === 2")
+            expect(mark).to_have_text("Q")
+            page.evaluate("window.stream.dispatchEvent(new Event('error'))")
+            expect(mark.locator("img")).to_have_js_property("complete", True)
+            assert mark.locator("img").evaluate("img => img.naturalWidth > 0")
+            choose({"text": "P"})
+            expect(mark).to_have_text("P")
+            choose({"image": icon})
+            expect(mark.locator("img")).to_be_visible()
+            assert page.evaluate("window.pictureReads") == 3  # reuses the recovered blob
+            choose(None)
+            expect(mark).to_have_text("Q")
+
+        def phone_composer_fit():
+            # Match a keyboard-sized viewport with all three running actions, voice and both model tags.
+            ctx = browser.new_context(viewport={"width": 820, "height": 900}, is_mobile=True, has_touch=True,
+                                      storage_state=state["phone"].context.storage_state())
+            pp = ctx.new_page()
+            state["phone"] = pp
+            pp.set_default_timeout(TIMEOUT)
+            api.call("PUT", "/configuration/providers/seer", {**seer, "models": [
+                {**seer["models"][0], "reasoning": True, "serviceTiers": ["priority"]}]})
+            sid = api.call("POST", "/sessions", {"provider": "seer", "model": "seer-model", "thinkingLevel": "medium"})["id"]
+
+            def voice(route):
+                response = route.fetch()
+                view = response.json()
+                view["settings"]["enabled"] = True
+                route.fulfill(response=response, json=view)
+
+            pp.route(api_base + "/voice", voice)
+            pp.add_init_script(f"localStorage.setItem('pipaya.active.smoke', JSON.stringify({json.dumps(sid)}))")
+            pp.goto(client_url + "/")
+            pane = pp.locator(f'[data-pane="{sid}"]')
+            bar = pane.locator('[data-part="composer.bar"]')
+            expect(bar.locator(".voice button")).to_be_visible()
+            expect(bar.locator('[data-opt="level"]')).to_be_visible()
+            expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+            editor = pane.locator("[data-composer]")
+            api.call("POST", f"/sessions/{sid}/messages", {"text": "!bash sleep 60", "mode": "prompt"})
+            stop = bar.get_by_role("button", name="중지", exact=True)
+            expect(stop).to_be_visible()
+            editor.fill("일단은 지금")
+            expect(bar.locator(".mode.secondary")).to_be_visible()
+            pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
+            for width in (320, 341, 362, 390, 420, 421, 480, 362):
+                pp.set_viewport_size({"width": width, "height": 487})
+                expect(stop).to_be_in_viewport(ratio=1)
+                pp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+                assert bar.evaluate("""bar => {
+                    const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
+                    const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
+                        .map(b => b.getBoundingClientRect()).filter(r => r.width);
+                    return buttons.length === (innerWidth <= 420 ? 6 : 7) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
+                        && r.right < box.right && r.width >= 30 && r.height >= 30)
+                        && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
+                            el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
+                }"""), f"composer controls do not fit at {width}px"
+                if width in (362, 390):
+                    expect(bar.locator('[data-opt="level"]')).to_be_visible()
+                if width == 390:
+                    expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+
+            primary = bar.get_by_role("button", name="끼워 넣기", exact=True)
+            queue = bar.get_by_role("button", name="대기열", exact=True)
+            expect(primary).to_have_accessible_description("길게 눌러 바로 대기열에 넣기")
+            # Exercise the real DOM handlers and HTTP sends; !bash stays busy during both actions.
+            sent = []
+            pp.on("request", lambda r: sent.append(r.post_data_json["mode"]) if r.method == "POST" and r.url.endswith(f"/sessions/{sid}/messages") else None)
+            primary.hover()
+            pp.mouse.down()
+            pp.mouse.move(2, 2)
+            pp.mouse.up()
+            for event in ("pointercancel", "pointermove"):
+                primary.dispatch_event("pointerdown", {"pointerType": "touch", "button": 0})
+                primary.dispatch_event(event, {"pointerType": "touch", "clientX": 1, "clientY": 1})
+                primary.dispatch_event("click", {"detail": 1})
+            pp.wait_for_timeout(450)
+            assert not sent, sent
+            primary.hover()
+            pp.mouse.down()
+            expect(editor).to_have_attribute("data-value", "")
+            pp.mouse.up()
+            expect(editor).to_be_empty()
+            assert sent == ["follow_up"], sent
+            editor.fill("키보드")
+            primary.focus()
+            primary.press("Shift+Tab")
+            expect(queue).to_be_focused()
+            queue.press("Enter")
+            expect(editor).to_be_empty()
+            for draft in ("일단은 지금", "키보드"):
+                assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "follow_up", "text": draft})["cancelled"]
+            editor.fill("짧게")
+            primary.tap()
+            expect(editor).to_be_empty()
+            assert sent == ["follow_up", "follow_up", "steer"], sent
+            assert api.call("POST", f"/sessions/{sid}/queue/cancel", {"mode": "steer", "text": "짧게"})["cancelled"]
+            editor.fill("일단은 지금")
+            stop.tap()
+            expect(stop).to_have_count(0)
+            expect(editor).to_have_attribute("data-value", "일단은 지금")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2532,6 +2688,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
+            step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
+            step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

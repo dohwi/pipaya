@@ -2,7 +2,7 @@ import type { Agent, AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AcpAgent } from "./acp/agent.ts";
 import type { AcpFailure } from "./acp/failover.ts";
 import type { AcpState } from "./acp/live-state.ts";
-import type { DirectoryHints } from "./context.ts";
+import type { DirectoryHints, Instruction } from "./context.ts";
 import type { ContextPruneState } from "./context-pruning.ts";
 import type { VideoBudget } from "./media-stream.ts";
 import type { RunStopCause } from "./run-guard.ts";
@@ -139,8 +139,10 @@ export interface Live {
 	unattended?: boolean;
 	lastActive: number;
 	unsubscribe: () => void;
-	/** Fingerprint of the skills and AGENTS.md files currently written into the system prompt. */
+	/** Fingerprint of the skills and rendered instruction files currently written into the system prompt. */
 	promptKey: string;
+	/** Frozen during a run, including its tool steps. A retry on another model replaces it. */
+	instructionSet?: { target: { provider: string; id: string }; instructions: Instruction[]; warnings: { path: string; message: string }[] };
 	/** Per-session read staleness tracker shared across turns and tool calls. */
 	readTracker: Map<string, ReadTrackEntry>;
 	/** Cache-safe rare batched pruning state for old oversized tool results; reset on compaction. */

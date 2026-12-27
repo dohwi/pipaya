@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
-import { notFound } from "../errors.ts";
+import { HttpError } from "../errors.ts";
 import type { EventBus } from "../events.ts";
 import { errors } from "../schemas.ts";
-import { importFromStable, inspectSeedSource, pickSeedSource } from "../seed.ts";
+import { describeSeedUnavailable, findSeedSource, importFromStable, inspectSeedSource, SEED_UNAVAILABLE_REASONS } from "../seed.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 const SeedCounts = Type.Object({
@@ -17,6 +17,7 @@ const SeedCounts = Type.Object({
 
 const SeedPreviewResponse = Type.Object({
 	available: Type.Boolean(),
+	reason: Type.Optional(Type.Union(SEED_UNAVAILABLE_REASONS.map((r) => Type.Literal(r)))),
 	source: Type.Optional(Type.String()),
 	counts: Type.Optional(SeedCounts),
 	skippedOAuth: Type.Optional(Type.Array(Type.String())),
@@ -77,9 +78,8 @@ export function registerSeedRoutes(server: FastifyInstance, deps: SeedRoutesDeps
 		schema: { body: SeedImportBody, response: { 200: SeedImportResponse, ...errors(400, 401, 403, 404) } },
 		handler: async (req) => {
 			const sources = getSources();
-			if (!pickSeedSource(sources, deps.dataDir)) {
-				throw notFound("stable server data folder");
-			}
+			const { source, reason } = findSeedSource(sources, deps.dataDir);
+			if (!source) throw new HttpError(404, "not_found", describeSeedUnavailable(reason ?? "unset"));
 			const result = importFromStable({
 				dataDir: deps.dataDir,
 				db: deps.db,

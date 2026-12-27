@@ -15,10 +15,13 @@
 	/** The chosen picture; until it arrives, or when it cannot be read, the automatic icon stands in */
 	let picture = $state<string | null>(null);
 	$effect.pre(() => {
-		const conn = app.links[server]?.api.connection;
+		const link = app.links[server];
+		const conn = link?.api.connection;
 		const image = custom?.image;
 		picture = conn && image ? peekIconImage(conn, image) : null;
-		if (!conn || !image || picture) return;
+		if (!conn || !image || picture || !link?.online) return;
+		// A warm reconnect may never transition through offline, and the image ID can stay the same.
+		void link.folderIconsTick;
 		let live = true;
 		void loadIconImage(conn, image).then((url) => { if (live) picture = url; });
 		return () => { live = false; };

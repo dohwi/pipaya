@@ -129,6 +129,17 @@ describe("per-device tokens over HTTP", () => {
 		expect((await as(token, "POST", "/mcp/reload", {})).status).toBe(403);
 		expect((await as(token, "GET", "/mcp")).status).toBe(200);
 	});
+	test("stable import discloses owner policy but no preview to paired devices", async () => {
+		const device = await pair();
+		for (const method of ["GET", "POST"]) {
+			const res = await as(device, method, "/server/import-stable");
+			expect(res.status).toBe(403);
+			expect(res.json.error.code).toBe("admin_only");
+			expect(res.json.error.message).toContain("pipaya://settings/backup");
+			expect(JSON.stringify(res.json)).not.toMatch(/PIPAYA_SEED_FROM|pipaya\.db|source/);
+		}
+	});
+
 	test("percent-escapes in the path do not get a device token past the admin-only rules", async () => {
 		// The router decodes these to the admin-only routes; the check must see the same route the router does.
 		const token = await pair();

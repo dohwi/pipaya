@@ -141,6 +141,29 @@ describe("createSendHoldController", () => {
 		expect(events).toEqual(["vibrate", "queue"]);
 	});
 
+	test("dragging off a captured button consumes the release, not the next tap", () => {
+		const timers = makeFakeTimers();
+		const events: string[] = [];
+		const ctrl = createSendHoldController({
+			canHold: () => true,
+			holdToQueue: () => true,
+			onOpenMenu: () => events.push("menu"),
+			onDirectQueue: () => events.push("queue"),
+			onPrimary: () => events.push("steer"),
+			setTimer: timers.setTimer,
+			clearTimer: timers.clearTimer,
+		});
+		ctrl.start();
+		ctrl.discard();
+		timers.fireAll();
+		expect(ctrl.handleClick()).toBe(false);
+		expect(events).toEqual([]);
+		ctrl.start();
+		ctrl.cancel();
+		expect(ctrl.handleClick()).toBe(true);
+		expect(events).toEqual(["steer"]);
+	});
+
 	test("desktop / disabled / empty input (canHold=false): never schedules hold timer and click still steers", () => {
 		const timers = makeFakeTimers();
 		const events: string[] = [];

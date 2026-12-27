@@ -39,6 +39,12 @@ A server that died during a run finalizes it at the next start (`recoverInterrup
 
 Account limits are memory-only. Ordinary reads join any refresh already running; extension polls may use a cached snapshot while it runs. A pi subscription reading received from a chat takes precedence over an outstanding endpoint request. Both usage routes assemble the response from current cache entries after all accounts finish, so a slow sibling cannot restore a discarded reading.
 
+### Model instructions
+
+`context.ts` discovers common and [model-specific instructions](model-instructions.md) together. It reserves the common budget before interleaving matches, using the same bounded reader and canonical paths. `model-instructions.ts` validates YAML nodes and compares literal ID segments. `SessionManager` binds the resolved API target at run boundaries and retries on another model; live context diagnostics reuse that set. The prompt fingerprint covers only rendered paths and bodies, never selectors or diagnostics. The stored snapshot still supplies the base prompt, tools and home cwd, not model choices or a rule database.
+
+This belongs with common instructions: `before_agent_start` can replace or append a prompt but does not run at every fallback or delegate and cannot interleave scopes or account for the shared budget. A new extension hook would duplicate that lifecycle for a single consumer. File transport stays in extensions, outside the core.
+
 ## Events
 
 `EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.
@@ -62,7 +68,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Sessions, runs, queue, recovery | `sessions.ts` |
 | Reading and writing sessions and messages | `store.ts` |
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
-| Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
+| Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts`. Refusals identify the matching rule; admin handoff has fixed checks independent of the user’s bash switches. `sessions.ts` distinguishes session overrides from server defaults. The optional `independentApproval` question hint describes a server confirmation independent of `ask_user`; only server-side question policy authorizes answers. |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
 | Workspace tree and trash | `routes/workspace-viewer-routes.ts` pages directory listings for the tree and folder preview. `routes/workspace-entry.ts` stages bounded folder copies before publishing, refusing links and `.git` rather than skipping content. Trash requires confirmation of the contents and uses a single rename to preserve the whole tree for undo. Separate mounts (as in `compose.yaml`) prevent that move. |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
@@ -116,11 +122,12 @@ Put new logic that can stand alone in its own module and call it from here, as `
 |---|---|
 | REST calls and the event stream | `lib/api.ts` |
 | Connection, snapshot, reconnect | `lib/server-link.svelte.ts` |
+| Chosen sidebar icons | `lib/server-link.svelte.ts` refreshes the server-local map on full and warm opens as well as change events. `components/shell/sidebar/ProjectMark.svelte` retries missing pictures on reconnect using `lib/model-icon-image.ts`’s per-server blob cache. Failed reads do not reset the choice. |
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
-| Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
+| Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. `lib/thinking.ts` wraps directional shortcuts within the active model’s advertised levels. The action queue reads the latest effort after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |

@@ -48,7 +48,7 @@ If a saved helper or compaction model has disappeared, even an unrelated patch c
 
 These routes describe server behavior, not extra privileges. Use only an already authorized, policy-permitted integration. If unavailable, use the relevant Settings link; never search for tokens, retry against another server, bypass a disabled tool or edit the database. For a replacement `PUT`, read first and preserve unrelated fields.
 
-- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, provider configuration writes, guard changes, mutating agent CLI routes (`/acp/*`, see `agent-cli.md`), and `/server/update`.
+- **Auth scope**: most settings routes accept any valid Bearer token (admin or paired device). **Admin-only** routes (`403` for paired devices) are `/pairing`, `/devices/tokens*`, `POST /server-extensions/install`, `POST /server-extensions/reload`, `DELETE /server-extensions/:extension`, mutating `/mcp*`, provider configuration writes, guard changes, mutating agent CLI routes (`/acp/*`, see `agent-cli.md`), `/server/update`, and `/server/import-stable` (preview and import). See `server/src/auth-policy.ts` for the full policy.
 - **Secrets hygiene**: never put real API keys or tokens in tool call arguments or chat messages (they are recorded in the transcript). When adding a provider or voice key, configure non-secret fields or guide the user to enter the key in Settings.
 
 ## Core configuration and models

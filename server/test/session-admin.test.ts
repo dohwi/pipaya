@@ -145,6 +145,7 @@ describe("local session settings", () => {
 		const events: unknown[] = [];
 		const off = app.bus.subscribe(e => { if (e.type === "session_updated" && e.sessionId === id) events.push(e.data); });
 		const q = await change("peer", { action: "set", name, title: name, cwd });
+		expect(q.independentApproval).toBe(false);
 		expect(q.question).toContain(cwd);
 		expect(q.question).toContain(old);
 		expect(() => app.sessions.peers.answer(id, "manager", { answer: "변경 승인" })).toThrow();
@@ -265,7 +266,7 @@ describe("local session settings", () => {
 		app.sessions.update(boss, { toolOverrides: { ask_user: false } });
 		try {
 			const edit = { action: "set", name, title: "explicit" };
-			expect(await call("peer", { ...edit, cwd })).toContain("enabled questions");
+			expect(await call("peer", { ...edit, cwd })).toContain("Session settings → Agent tools");
 			expect(app.sessions.get(id)).toMatchObject({ cwd: old, title: "Harness Watch" });
 			expect(await call("peer", edit, true)).toContain("interactive run");
 			expect(JSON.parse(await call("peer", edit))).toMatchObject({ name, title: "explicit", titlePinned: true });
@@ -273,12 +274,21 @@ describe("local session settings", () => {
 		} finally { app.sessions.update(boss, { toolOverrides: {} }); }
 	});
 
+	test("server defaults point to Agent tools, not a session override", async () => {
+		const { name, id } = await create("server-off");
+		expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).statusCode).toBe(200);
+		try {
+			expect(await call("peer", { action: "set", name, cwd })).toContain("pipaya://settings/tools");
+			expect(app.sessions.get(id).cwd).toBe(old);
+		} finally { await api("PUT", "/configuration/tools", { disabled: [] }); }
+	});
+
 	test("an unavailable question tool cannot be bypassed by peer set", async () => {
 		const { name, id } = await create("restricted");
 		const caller = await app.sessions.create({ cwd: old, tools: ["read"] });
 		await send(caller.id, `!peer ${JSON.stringify({ action: "set", name, cwd })}`);
 		await idle(caller.id);
-		expect(result(caller.id)).toContain("enabled questions");
+		expect(result(caller.id)).toContain("missing from this run");
 		expect(app.sessions.get(id).cwd).toBe(old);
 	});
 
@@ -324,6 +334,7 @@ describe("local session settings", () => {
 			const rename = args({ model: row.id, patch: { id: next, maxConcurrent: null, defaultThinkingLevel: "high" } });
 			const pending = await change("server_settings", rename);
 			expect(pending.permission).toBe(true);
+			expect(pending.independentApproval).toBe(true);
 			expect(pending.question).toContain(next);
 			expect(pending.question).toContain(row.id);
 			await answer(pending);

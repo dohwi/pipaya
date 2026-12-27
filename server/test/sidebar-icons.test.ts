@@ -71,6 +71,22 @@ test("set, tell every client, survive a restart and a client replacing the sideb
 	expect((await set(lone, null)).json.icons).toEqual({});
 });
 
+test("a hand-made project's picture survives a server restart and image cleanup", async () => {
+	const project = { id: "custom1", name: "Group", dirs: [repo, lone] };
+	const key = `manual:${project.id}`;
+	await api("PUT", "/client-settings/sidebar", { value: { projects: [project] } });
+	const { icon } = (await api("POST", "/configuration/icons", { data: PNG.toString("base64") })).json;
+	expect((await set(key, { image: icon })).status).toBe(200);
+	await app.close();
+	const db = new Database(cfg.dbPath);
+	db.exec("UPDATE model_icons SET created_at = 0");
+	db.close();
+	await start();
+	await set(lone, { text: "L" });
+	expect((await icons())[key]).toEqual({ image: icon });
+	expect((await api("GET", `/configuration/icons/${icon.slice(4)}`)).status).toBe(200);
+});
+
 test("refuses bad icons, keys and pictures that were never uploaded", async () => {
 	for (const [key, icon] of [[lone, { text: "ab" }], [lone, {}], [lone, { image: "img:ffffffffffffffff" }], ["rel", { text: "a" }], [`${ws}/../ws/lone`, { text: "a" }], [join(ws, "none"), { text: "a" }], ["manual:a/b", { text: "a" }]] as const) expect((await set(key, icon)).status).toBe(400);
 	expect(await icons()).toEqual({});

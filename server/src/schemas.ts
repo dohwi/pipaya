@@ -150,8 +150,10 @@ export const SessionContext = Type.Object({
 	state: Type.Union([Type.Literal("preview"), Type.Literal("applied")]),
 	capturedAt: Nullable(Type.Integer()),
 	systemPrompt: Type.String({ description: "Base session prompt" }),
-	effectiveSystemPrompt: Type.String({ description: "Base prompt plus ordered AGENTS.md instructions, re-read from disk (edits apply from the next run)" }),
+	effectiveSystemPrompt: Type.String({ description: "Base prompt plus ordered common and matching model instructions (edits apply from the next run)" }),
+	instructionTarget: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() })),
 	instructions: Type.Array(Type.Object({
+		modelSpecific: Type.Optional(Type.Boolean()),
 		path: Type.String(),
 		scope: Type.Union([Type.Literal("global"), Type.Literal("ancestor"), Type.Literal("cwd")]),
 		content: Type.String(),
@@ -445,6 +447,7 @@ export const QuestionRequest = Type.Object({
 	descriptions: Type.Optional(Type.Array(Type.String(), { description: "One line per option, same order as `options`" })),
 	allowFreeText: Type.Boolean(),
 	items: Type.Optional(Type.Array(QuestionItem, { description: "Present when several questions were asked at once" })),
+	independentApproval: Type.Optional(Type.Boolean()),
 	permission: Type.Optional(Type.Boolean({ description: "An agent CLI asks before it runs a tool: answer with one of its options (a null answer refuses)" })),
 	requestedAt: Type.Integer(),
 });

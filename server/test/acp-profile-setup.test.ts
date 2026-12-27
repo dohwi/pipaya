@@ -246,6 +246,9 @@ describe("skills and instructions in each profile's folder", () => {
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
 			const hint = await turn("bridge guidance");
 			expect(hint).toContain("The user disabled questions");
+			const cached = (name: string) => app.sessions.callBridgeTool(id, "cached", name, {}, new AbortController().signal);
+			await expect(cached("ask_user")).rejects.toThrow("Session settings → Agent tools");
+			await expect(cached("unknown")).rejects.toThrow("Tool is not available in this session");
 			expect(hint).toContain("unambiguous direct user reply");
 			expect(app.sessions.bridgeTools(id).map(t => t.name)).not.toContain("ask_user");
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
@@ -264,6 +267,19 @@ describe("skills and instructions in each profile's folder", () => {
 			expect(await turn("bridge guidance")).toBe("no hint");
 			expect((await api("GET", `/questions?sessionId=${id}`)).json.questions).toEqual([]);
 		} finally { await api("DELETE", path); }
+	});
+
+	test("a cached CLI call names the server switch when no session override exists", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
+			await app.sessions.send(id, { text: "bridge guidance" });
+			await until(() => !app.sessions.isRunning(id), "bridge turn");
+			await expect(app.sessions.callBridgeTool(id, "cached", "ask_user", {}, new AbortController().signal)).rejects.toThrow("pipaya://settings/tools");
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [] });
+			await api("DELETE", `/sessions/${id}`);
+		}
 	});
 
 	test("agy gets a per-session stdio bridge without changing an old or user-owned MCP config", async () => {

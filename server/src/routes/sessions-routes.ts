@@ -157,11 +157,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		},
 	});
 	app.get("/context", {
-		schema: { querystring: Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096 })), view }), response: { 200: contextResponse, ...S.errors(400, 401) } },
+		schema: { querystring: Type.Object({ cwd: Type.Optional(Type.String({ maxLength: 4096 })), provider: Type.Optional(Type.String({ maxLength: 256 })), model: Type.Optional(Type.String({ maxLength: 1024 })), view }), response: { 200: contextResponse, ...S.errors(400, 401) } },
 		handler: async (req) => {
-			if (req.query.view === "paths") return sessions.instructionPaths({ cwd: req.query.cwd });
+			if (req.query.view === "paths") return sessions.instructionPaths(req.query);
 			await sessions.refreshChatModels();
-			return sessions.previewContext(req.query.cwd);
+			return sessions.previewContext(req.query.cwd, req.query);
 		},
 	});
 	app.patch("/sessions/:id", {

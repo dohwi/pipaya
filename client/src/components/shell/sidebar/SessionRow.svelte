@@ -15,6 +15,7 @@
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import type { Session } from "../../../lib/types";
 	import { app } from "../../../lib/store.svelte";
+	import { sendLocked } from "../../../lib/composer/send-lock.svelte";
 	import { hasDraft } from "../../../lib/composer/draft-state.svelte";
 	import { workspaceViewer } from "../../../lib/workspace-viewer.svelte";
 	import DraftMark from "../../ui/DraftMark.svelte";
@@ -43,8 +44,9 @@
 	const goal = $derived(app.goals.of(n.server.id, x.id));
 	/** Unsent composer input in a conversation that is not the one on screen (the open one shows its own composer). */
 	const active = $derived(!app.graphOpen && !workspaceViewer.activeFile && n.current && x.id === app.activeId);
+	const locked = $derived(sendLocked(n.server.id, x.id));
 	const drafting = $derived(!active && hasDraft(x.id, n.server.id));
-	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : ""].filter(Boolean).join(" · "));
+	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : "", locked ? t("입력창 잠김") : ""].filter(Boolean).join(" · "));
 	/** Switched-on scheduled tasks of this conversation (kept current for every live server). */
 	const sched = $derived(app.schedules.of(n.server.id, x.id));
 	const schedTip = $derived(sched.next === null ? t("예약 {n}개", { n: sched.count }) : `${t("예약 {n}개", { n: sched.count })} · ${t("다음 실행 {when}", { when: liveNext(sched.next) })}`);
@@ -52,11 +54,16 @@
 
 {#snippet body(pinned: boolean)}
 	<span class="lead"><AgentBadge id={x.id} server={n.server.id} state={st} size={16} />{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
-	{#if label}<Handle text={label.text} state={st} />{/if}
-	<RowTitle text={sessionTitle(x.title)} />
-	{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
-	{#if drafting || sched.count}<span class="marks">
+	<span class="copy" class:identified={!!label}>
+		{#if label}<span class="handle"><Handle text={label.text} state={st} /></span>{/if}
+		<span class="details">
+			<span class="name"><RowTitle text={sessionTitle(x.title)} /></span>
+			{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
+		</span>
+	</span>
+	{#if drafting || locked || sched.count}<span class="marks">
 		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
+		{#if locked}<span class="lock" role="img" aria-label={t("입력창 잠김")} title={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
 	</span>{/if}
 	{#if folded}<span class="cbadge tint {ACTIVITY_TONE[kidState]}" title={t("{n}개", { n: kids.length }) + (kidState !== "idle" ? ` · ${ACTIVITY_LABEL[kidState]}` : "")}>{kids.length}</span>{/if}
@@ -73,8 +80,7 @@
 		flex: none;
 		margin-right: -8px; /* the open button's right padding: the last 20px box ends where the "⋯" button ends */
 	}
-	.draft,
-	.clock {
+	.marks > span {
 		display: grid;
 		place-items: center;
 		flex: none;
@@ -84,16 +90,65 @@
 	.draft {
 		color: var(--text-dim);
 	}
-	.clock {
+	.lock, .clock {
 		color: var(--text-faint);
 	}
-	.draft :global(svg),
-	.clock :global(svg) {
+	.marks :global(svg) {
 		width: 14px;
 		height: 14px;
 		stroke-width: 2;
 	}
-	/* the parent mark (fork icon + "@parent", like "forked from") after the title: gives way to it only when the row is narrow (the title shrinks first) */
+	.marks:not(:last-child) {
+		margin-right: 0;
+	}
+	/* Give fixed controls their columns first, then the handle. Only the remainder
+	   can show metadata, even when a hover action or another mark appears. */
+	.copy, .details, .name {
+		display: flex;
+		align-items: center;
+		flex: 1;
+		min-width: 0;
+		gap: 4px;
+	}
+	.handle {
+		display: flex;
+		min-width: 0;
+		max-width: var(--handle-max);
+	}
+	.handle :global(.who) {
+		max-width: 100%;
+	}
+	/* The 4px metadata gap and both 8px end paddings are empty when only
+	   the handle fits. Borrow them for its ink, not its layout: shorter
+	   handles, metadata and the left edge stay put as actions appear. */
+	.identified:last-child .handle :global(.who) {
+		max-width: min(var(--handle-max), calc(100% + var(--row-end-room)));
+	}
+	.details {
+		container: row-details / inline-size;
+	}
+	.name {
+		container: row-title / inline-size;
+	}
+	@container row-title (width < 40px) {
+		.identified .name :global(.title) { display: none; }
+	}
+	/* At maximum indentation the hover button can leave just 50px after the logo.
+	   Keep the clock on its column but tighten neighbouring marks. */
+	:global(.open):has(> .copy) {
+		container: session-row / inline-size;
+	}
+	@container session-row (width < 104px) {
+		.marks > span:not(:last-child) { width: 16px; }
+		.identified:has(+ .marks > :nth-child(2)) { gap: 0; }
+		.marks:has(> :nth-child(3)) .draft,
+		.marks:not(:last-child) .draft:not(:only-child) { display: none; }
+	}
+	/* Inline rename owns the entire text area, even if the title was hidden. */
+	.copy:has(:global(.inline-rename)) .handle,
+	.copy:has(:global(.inline-rename)) .from {
+		display: none;
+	}
 	.from {
 		flex: 0 1 auto;
 		min-width: 0;
@@ -105,15 +160,21 @@
 		color: var(--text-faint);
 		line-height: 16px; /* whole-pixel line box, centred on the title's like the handle (ui/Handle) */
 	}
-	/* branches of one task start alike (settings-api, settings-ui): 9 characters with the middle cut, always whole */
+	/* Keep both ends of similar branches when the whole middle cut fits. */
 	.from.place {
-		flex: none;
 		max-width: 84px;
 	}
 	.from :global(svg) {
+		flex: none;
 		width: 12px;
 		height: 12px;
 		stroke-width: 2;
+	}
+	@container row-details (width < 52px) {
+		.from { display: none; }
+	}
+	@container row-details (width < 128px) {
+		.copy:not(.identified) .from { display: none; }
 	}
 	.fn {
 		min-width: 0;

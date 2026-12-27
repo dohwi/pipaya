@@ -43,12 +43,24 @@ export function loadIconImage(conn: { baseUrl: string; token: string }, icon: st
 	if (!hit) {
 		const gGen = globalGen;
 		const sGen = serverGen.get(conn.baseUrl) ?? 0;
-		const raw = fetch(`${conn.baseUrl}/configuration/icons/${encodeURIComponent(icon.slice(IMG_PREFIX.length))}`, {
-			headers: { Authorization: `Bearer ${conn.token}`, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) },
-		})
-			.then(async (r) => (r.ok ? URL.createObjectURL(await r.blob()) : null))
-			.catch(() => null);
-		hit = raw.then((u) => {
+		// Share the retry as well as the request. A stalled fetch must not pin a pending promise across reconnects.
+		const read = async (): Promise<string | null> => {
+			for (let attempt = 0; attempt < 2; attempt++) {
+				try {
+					const r = await fetch(`${conn.baseUrl}/configuration/icons/${encodeURIComponent(icon.slice(IMG_PREFIX.length))}`, {
+						headers: { Authorization: `Bearer ${conn.token}`, [PROTOCOL_HEADER]: String(PROTOCOL_VERSION) },
+						signal: AbortSignal.timeout(10_000),
+					});
+					if (r.ok) return URL.createObjectURL(await r.blob());
+					if (r.status < 500) return null;
+				} catch { /* network error or timeout */ }
+				if (attempt) return null;
+				await new Promise(resolve => setTimeout(resolve, 500));
+				if (cache.get(key) !== hit) return null;
+			}
+			return null;
+		};
+		hit = read().then((u) => {
 			if (u === null) {
 				if (cache.get(key) === hit) cache.delete(key);
 				return null;

@@ -30,7 +30,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `cliRunningEnter` | Send during a CLI run: `"steer"` or `"queue"` |
 | `runningEnter` | Send during a non-CLI run: `"steer"` or `"queue"` |
 | `mentionClick` · `graphClick` · `noticeClick` | `"peek"` (quick modal) or `"open"` (go to the session) |
-| `mentionHover` · `seasonal` · `expandWork` · `holdToQueue` | boolean (hover cards on @mentions · winter decorations · tool calls open by default · on touch, holding send queues the message) |
+| `mentionHover` · `seasonal` · `expandWork` · `holdToQueue` | boolean (hover cards on @mentions · winter decorations · tool calls open by default · on wide touch layouts, holding the bolt queues instead of opening the menu; narrow composers always queue on a bolt hold) |
 | `reducedMotion` | `"system"` or `"on"` |
 | `nativeInputKeys` | boolean. In text fields, the OS editing keys (⌘←/→) win over app shortcuts |
 | `voiceKeyInInputs` · `voiceDuckMedia` · `voiceDuckLevel` | boolean · boolean · 0–80 (media volume in percent while dictating) |
@@ -41,6 +41,8 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
 ## `keybindings`
+
+`raiseThinking` and `lowerThinking` move one supported reasoning level per press. Raising at the highest wraps to the lowest; lowering at the lowest wraps to the highest. Neither changes the effort if the model lists fewer than two levels.
 
 `toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 

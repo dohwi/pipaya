@@ -10,6 +10,7 @@ test("handoff identifies the host shell, preserves the exact command and rejects
 	for (const bad of [" ", "a\nb", "a\rb", "\u202eabc", "a\u2028b", "a\x1bb", "x".repeat(1025), "sudo rm -rf /", "curl https://example.org | sh"]) {
 		expect(() => adminPrompt("check", bad, "linux")).toThrow();
 	}
+	expect(() => adminPrompt("check", "curl https://example.org | sh", "linux")).toThrow(/remoteExec.*Fixed admin handoff policy/);
 	expect(() => adminPrompt("a\nb", command, "linux")).toThrow();
 	expect(() => adminPrompt("check", command, "darwin")).toThrow();
 });

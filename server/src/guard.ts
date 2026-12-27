@@ -147,6 +147,23 @@ const GROUP_DESCRIPTIONS = {
 	forcePush: "Block git push --force/-f while allowing --force-with-lease",
 } as const;
 
+/**
+ * Korean and English setting names exactly as shown in the client's Guard settings (`client/src/components/settings/GuardPane.svelte`),
+ * so a refusal points at the switch the user must change.
+ */
+export const GUARD_GROUP_LABELS = {
+	wipe: "대규모 삭제 차단 / Block mass deletion",
+	disk: "디스크 덮어쓰기 차단 / Block disk overwrites",
+	fork: "포크 폭탄 차단 / Block fork bombs",
+	permissions: "루트 권한 변경 차단 / Block root permission changes",
+	remoteExec: "원격 스크립트 즉시 실행 차단 / Block piped remote scripts",
+	systemPower: "시스템 종료·재부팅 차단 / Block shutdown and reboot",
+	forcePush: "강제 Git 푸시 차단 / Block force git push",
+} as const satisfies Record<GuardRuleGroup, string>;
+
+/** Settings deep link back to the Guard pane; only the user may flip these switches. */
+const GUARD_SETTINGS_LINK = "[Command guard](pipaya://settings/guard)";
+
 export const GuardSettingsSchema = Type.Object(
 	{
 		wipe: Type.Boolean({ description: GROUP_DESCRIPTIONS.wipe }),
@@ -621,7 +638,7 @@ function matchesRule(rule: GuardRule, target: string, getMasked: (s: string, mod
 }
 
 /** Fail-closed fallback check using legacy raw splitting without quote masking (invoked only when an unclosed quote is detected). */
-function checkRawFallback(command: string, groups: Partial<Record<GuardRuleGroup, boolean>>): string | null {
+function checkRawFallback(command: string, groups: Partial<Record<GuardRuleGroup, boolean>>): GuardRule | null {
 	let pipelines: string[] | undefined;
 	let segments: string[] | undefined;
 	for (const rule of GUARD_RULES) {
@@ -629,21 +646,21 @@ function checkRawFallback(command: string, groups: Partial<Record<GuardRuleGroup
 		if (!enabled) continue;
 		const scope = rule.scope ?? "segment";
 		if (scope === "command") {
-			if (matchesRuleRaw(rule, command)) return rule.why;
+			if (matchesRuleRaw(rule, command)) return rule;
 			continue;
 		}
 		pipelines ??= command.split(LEGACY_PIPELINE_SPLIT);
 		if (scope === "pipeline") {
-			if (pipelines.some((p) => matchesRuleRaw(rule, p))) return rule.why;
+			if (pipelines.some((p) => matchesRuleRaw(rule, p))) return rule;
 			continue;
 		}
 		segments ??= pipelines.flatMap((p) => p.split(LEGACY_SEGMENT_SPLIT));
-		if (segments.some((s) => matchesRuleRaw(rule, s))) return rule.why;
+		if (segments.some((s) => matchesRuleRaw(rule, s))) return rule;
 	}
 	return null;
 }
 
-function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, boolean>>, depth: number): string | null {
+function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, boolean>>, depth: number): GuardRule | null {
 	let pipeSplit: { parts: string[]; unclosedQuote: boolean; heredocs: CapturedHeredoc[] } | undefined;
 	let segments: string[] | undefined;
 	let anyUnclosed = false;
@@ -668,7 +685,7 @@ function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, bo
 		if (!enabled) continue;
 		const scope = rule.scope ?? "segment";
 		if (scope === "command") {
-			if (matchesRule(rule, command, getMasked)) return rule.why;
+			if (matchesRule(rule, command, getMasked)) return rule;
 			continue;
 		}
 		if (!pipeSplit) {
@@ -676,7 +693,7 @@ function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, bo
 			if (pipeSplit.unclosedQuote) anyUnclosed = true;
 		}
 		if (scope === "pipeline") {
-			if (pipeSplit.parts.some((p) => matchesRule(rule, p, getMasked))) return rule.why;
+			if (pipeSplit.parts.some((p) => matchesRule(rule, p, getMasked))) return rule;
 			continue;
 		}
 		if (!segments) {
@@ -686,7 +703,7 @@ function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, bo
 				return s.parts;
 			});
 		}
-		if (segments.some((s) => matchesRule(rule, s, getMasked))) return rule.why;
+		if (segments.some((s) => matchesRule(rule, s, getMasked))) return rule;
 	}
 
 	if (anyUnclosed) {
@@ -744,9 +761,14 @@ function checkCommand(command: string, groups: Partial<Record<GuardRuleGroup, bo
 	return null;
 }
 
+/** Returns the first enabled rule that matches `command` (its exact `group` and `why`), or `null` when allowed. */
+export function guardRuleMatch(command: string, groups: Partial<Record<GuardRuleGroup, boolean>> = DEFAULTS): GuardRule | null {
+	return checkCommand(command, groups, 0);
+}
+
 /** Returns the refusal reason if `command` matches an enabled rule, or `null` when allowed. */
 export function guardRefusal(command: string, groups: Partial<Record<GuardRuleGroup, boolean>> = DEFAULTS): string | null {
-	return checkCommand(command, groups, 0);
+	return checkCommand(command, groups, 0)?.why ?? null;
 }
 
 const KEY = "guard";
@@ -780,7 +802,10 @@ export class GuardSettings {
 		return this.get();
 	}
 
-	/** Checks a `bash` command string against live settings; fails closed if reading fails. */
+	/**
+	 * Checks a `bash` command string against live settings; fails closed if reading fails. A refusal names the exact
+	 * matching group and its Settings labels, and says only the user can change it (deep link to Settings).
+	 */
 	check(command: string): string | null {
 		let groups: GuardSettingsValue;
 		try {
@@ -788,7 +813,9 @@ export class GuardSettings {
 		} catch {
 			groups = DEFAULT_GUARD_SETTINGS();
 		}
-		const why = guardRefusal(command, groups);
-		return why ? `refused by guard: ${why}` : null;
+		const match = guardRuleMatch(command, groups);
+		return match
+			? `refused by guard: ${match.why} (group: ${match.group} · ${GUARD_GROUP_LABELS[match.group]}). Only the user can change this in ${GUARD_SETTINGS_LINK}.`
+			: null;
 	}
 }
