@@ -220,7 +220,7 @@
 				if (e.key === "Enter" && tabs[0]) { e.preventDefault(); open(tabs[0]); }
 				if (e.key === "ArrowDown") grid?.querySelector<HTMLElement>(".card")?.focus();
 			}} />
-			<Select options={scopeOptions} value={activeScope} label={t("탭 범위")} size="sm" onchange={(value) => { scope = value; }} />
+			<Select width="min(50%, 180px)" options={scopeOptions} value={activeScope} label={t("탭 범위")} size="sm" onchange={(value) => { scope = value; }} />
 		</div>
 		{#if tabs.length}
 			<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -327,6 +327,12 @@
 		align-items: center;
 		gap: 8px;
 		margin-bottom: 12px;
+	}
+	.filters :global(.searchfield) { flex: 1; min-width: 0; }
+	@media (max-width: 380px) {
+		.filters { flex-wrap: wrap; }
+		.filters :global(.searchfield) { flex-basis: 100%; }
+		.filters :global(.sel) { flex: 1; }
 	}
 	.n {
 		margin-left: 8px;

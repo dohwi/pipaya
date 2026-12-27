@@ -833,9 +833,20 @@
 		if (need(21) <= room - workNameW - 8) return "";
 		return need(21) <= room ? "nameless" : "nameless bare";
 	});
-	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
-	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : t("다음 실행: {when}", { when: liveNext(scheduled.next) }));
+	// Measure the actual translation and optional count, even while labels are out of flow.
+	let navWidth = $state(0);
+	let graphWidth = $state(0);
+	let scheduleWidth = $state(0);
+	let settingsWidth = $state(0);
+	let badgeWidth = $state(0);
+	// Per button: 16px padding, 16px icon and 8px gap. Allow for the first inset and rounding.
+	const navNeed = $derived(
+		6 + 40 * (schedulesShown ? 3 : 2) + graphWidth + settingsWidth +
+		(schedulesShown ? scheduleWidth + (scheduled.count ? badgeWidth + 8 : 0) : 0),
+	);
+	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
+	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : `${t("예약 작업")} · ${t("다음 실행: {when}", { when: liveNext(scheduled.next) })}`);
 	/** Only an optional update is green; a version mismatch (the app and server cannot work together) stays amber. A saved model that no longer works (`problems`) outranks an update. */
 	const alertTone = $derived(problems ? "danger" : app.compat === "ok" ? "ok" : "warn");
 	/** Something in settings needs the user: a newer app or server build, or the two out of step. Connection state is not here: the sidebar's server block already shows it. */
@@ -888,19 +899,19 @@
 				{/each}
 			</span>
 		</button>
-		<div class="navrow">
+		<div class="navrow" class:compact={navWidth > 0 && navWidth < navNeed} bind:clientWidth={navWidth}>
 		<button class="navbtn part" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
-			<span class="sico"><Icon name="fork" /></span><span class="nname">{tc("nav", "그래프")}</span>
+			<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
 		</button>
 		{#if schedulesShown}
 			<button class="navbtn part" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} title={schedulesTip} aria-label={[t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" ")}>
-				<span class="sico"><Icon name="clock" /></span><span class="nname">{tc("nav", "예약")}</span>
-				{#if scheduled.count}<span class="cbadge neutral">{scheduled.count}</span>{/if}
+				<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
+				{#if scheduled.count}<span class="cbadge neutral" bind:offsetWidth={badgeWidth}>{scheduled.count}</span>{/if}
 			</button>
 		{/if}
 		<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
-		<button class="settings navbtn part" title={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
-			<span class="sico"><Icon name="settings" />{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}</span><span class="nname">{t("설정")}</span>
+		<button class="settings navbtn part" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} title={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
+			<span class="sico"><Icon name="settings" />{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
 		</button>
 		</div>
 	</div>
@@ -1207,7 +1218,7 @@
 		display: flex;
 		align-items: center;
 	}
-	/* graph view, scheduled tasks, settings: they share the row's width; a long name is cut, never the glyph or the count */
+	/* graph view, scheduled tasks, settings: they share the row's width; if one label would clip, keep only icons and the count */
 	.navbtn.part {
 		flex: 0 1 auto;
 		min-width: 0; /* as wide as its name, 16px from name to next glyph: sharing out the leftover width put the glyphs on thirds of a pixel */
@@ -1218,11 +1229,14 @@
 	.navbtn.part:first-child {
 		padding-left: 12px; /* the glyph stays on the work status glyph's column */
 	}
-	.nname {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	.nname { flex: none; white-space: nowrap; }
+	.navrow.compact { position: relative; overflow: clip; }
+	.compact .nname { position: absolute; visibility: hidden; }
+	.compact .navbtn.part {
+		flex: 1;
+		justify-content: center;
+		padding: 0 4px;
+		outline-offset: -2px;
 	}
 	.navbtn.part > .sico {
 		flex: none;

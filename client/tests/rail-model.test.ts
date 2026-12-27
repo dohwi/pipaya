@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Activity } from "../src/lib/activity";
 import type { DirBlock, Tab } from "../src/lib/nav";
 import type { RepoMap } from "../src/lib/projects";
-import { dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectExpandedInRail, projectHomeDir, projectLabel, projectShown, railInitial, railServerVisible, type RailView } from "../src/lib/rail-model";
+import { compactInitials, dirActive, dirLabel, dirsCount, dirsState, dirsTotal, gitDisplayRoot, memberActive, memberLabel, projectCur, projectExpandedInRail, projectHomeDir, projectLabel, projectShown, railInitial, railServerVisible, type RailView } from "../src/lib/rail-model";
 
 const sess = (id: string): Tab => ({ kind: "session", id, session: { id } as never });
 const term = (id: string): Tab => ({ kind: "terminal", id, terminal: { id } as never });
@@ -23,6 +23,30 @@ describe("railInitial", () => {
 	test("leading space is skipped", () => expect(railInitial("  b")).toBe("B"));
 });
 
+describe("compactInitials", () => {
+	test("a path-like name uses its last segment", () => {
+		expect(compactInitials("tmp/dev/workspace/shop-web")).toBe("SW");
+		expect(compactInitials("tmp/dev/data")).toBe("D");
+		expect(compactInitials("feat/x")).toBe("X");
+		expect(compactInitials("pkg/a")).toBe("A");
+		expect(compactInitials("shop-web/")).toBe("SW");
+	});
+	test("ASCII hyphen-separated words give their first two initials", () => {
+		expect(compactInitials("shop-web")).toBe("SW");
+		expect(compactInitials("shop-api")).toBe("SA");
+		expect(compactInitials("empty-pinned")).toBe("EP");
+		expect(compactInitials("a-b-c")).toBe("AB");
+		expect(compactInitials("v2-api")).toBe("VA");
+	});
+	test("one word or one segment keeps a whole code point", () => {
+		expect(compactInitials("docs")).toBe("D");
+		expect(compactInitials("블로그")).toBe("블");
+		expect(compactInitials("😀x")).toBe("😀");
+		expect(compactInitials("-web")).toBe("W");
+		expect(compactInitials("")).toBe("?");
+	});
+});
+
 describe("labels", () => {
 	test("standalone: custom name wins, else leaf", () => {
 		expect(dirLabel("/home/u/work/app", HOME)).toEqual({ name: "app", initial: "A" });
@@ -36,16 +60,36 @@ describe("labels", () => {
 			"/r-wt": { root: "/r", top: "/r-wt", branch: null },
 			"/r/pkg/a": { root: "/r", top: "/r", branch: "main", main: true },
 		};
-		expect(memberLabel("/r", HOME, { git: true, repos }).name).toBe("feat/x");
-		expect(memberLabel("/r-wt", HOME, { git: true, repos })).toEqual({ name: "r-wt", initial: "R" });
-		expect(memberLabel("/r/pkg/a", HOME, { git: true, repos }).name).toBe("pkg/a");
+		expect(memberLabel("/r", HOME, { git: true, repos })).toEqual({ name: "feat/x", initial: "X" });
+		expect(memberLabel("/r-wt", HOME, { git: true, repos })).toEqual({ name: "r-wt", initial: "RW" });
+		expect(memberLabel("/r/pkg/a", HOME, { git: true, repos })).toEqual({ name: "pkg/a", initial: "A" });
+	});
+	test("git member initials stay compact and distinguishing", () => {
+		const repos: RepoMap = {
+			"/w": { root: "/w", top: "/w", branch: "tmp/dev/data/workspace/shop-web", main: true },
+			"/a": { root: "/w", top: "/a", branch: "shop-api" },
+			"/d": { root: "/w", top: "/d", branch: "docs" },
+			"/e": { root: "/w", top: "/e", branch: "empty-pinned" },
+			"/h": { root: "/w", top: "/h", branch: "블로그" },
+			"/s": { root: "/w", top: "/s", branch: "😀x" },
+		};
+		const shown = ["/w", "/a", "/d", "/e", "/h", "/s"].map((p) => memberLabel(p, HOME, { git: true, repos }));
+		expect(shown).toEqual([
+			{ name: "tmp/dev/data/workspace/shop-web", initial: "SW" },
+			{ name: "shop-api", initial: "SA" },
+			{ name: "docs", initial: "D" },
+			{ name: "empty-pinned", initial: "EP" },
+			{ name: "블로그", initial: "블" },
+			{ name: "😀x", initial: "😀" },
+		]);
+		expect(new Set(shown.map((l) => l.initial)).size).toBe(shown.length);
 	});
 	test("custom dir name beats the branch; manual members use leaf", () => {
 		const repos: RepoMap = { "/r": { root: "/r", top: "/r", branch: "dev" } };
-		expect(memberLabel("/r", HOME, { git: true, repos, customName: "Main" }).name).toBe("Main");
-		expect(memberLabel("/r", HOME, { git: true, repos, customName: "  " }).name).toBe("dev");
+		expect(memberLabel("/r", HOME, { git: true, repos, customName: "Main" })).toEqual({ name: "Main", initial: "M" });
+		expect(memberLabel("/r", HOME, { git: true, repos, customName: "  " })).toEqual({ name: "dev", initial: "D" });
 		expect(memberLabel("/home/u/missing", HOME, { git: true, repos })).toEqual({ name: "missing", initial: "M" });
-		expect(memberLabel("/r", HOME, { git: false, repos }).name).toBe("r");
+		expect(memberLabel("/r", HOME, { git: false, repos })).toEqual({ name: "r", initial: "R" });
 	});
 	test("git project: custom name, else short name with leaf initial", () => {
 		const dirs = [dir("/home/u/work/app")];

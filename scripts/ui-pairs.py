@@ -124,10 +124,10 @@ if a.seed:
 # The screens of the app and how to reach each one (clicks in order; `>> nth=N` picks one of several).
 SCREENS = [
     ("main", []),
-    ("dir-picker", [".where"]),
+    ("dir-picker", [".where:visible"]),
     ("model-picker", [".trigger.inline"]),
     *([("chat", ['.dirblock[data-block$="pairs-check"] > .dir .dirtoggle'])] if a.seed else []),
-    ("main-context", [".statusline .b >> nth=0"]),
+    ("main-context", ['.statusline button[aria-haspopup="menu"]', '[role="menuitem"]:has-text("지침")']),
     ("graph", ['button.navbtn[aria-label="그래프 뷰"]']),
     ("settings-general", ["button.settings", '.nav button:has-text("화면")']),
     ("settings-keys", ["button.settings", '.nav button:has-text("단축키")']),
@@ -278,7 +278,7 @@ def ink(shot, rect, ylim, tol=36):
 
 TARGETS = {
     "main": '[data-part="composer"]', "dir-picker": ".path input", "model-picker": ".pk-list",
-    "main-context": '[role="dialog"]', "chat": ".foot .stats", "graph": ".graph",
+    "main-context": '[role="dialog"][aria-label="적용된 컨텍스트"]', "chat": ".foot .stats", "graph": ".graph",
     "sessions-panel": '[data-part="sessions"]', "row-menu": '[role="menu"]',
 }
 

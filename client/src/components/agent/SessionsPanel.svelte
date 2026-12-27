@@ -8,6 +8,7 @@
 	import Button from "../ui/Button.svelte";
 	import { onMount } from "svelte";
 	import { isPhone } from "../../lib/motion";
+	import { relativeToRoot } from "../../lib/workdir-path";
 	import { workDir } from "../../lib/nav";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import { t } from "../../lib/i18n";
@@ -136,6 +137,11 @@
 
 	/** A folder shows as `~/work/x` when it is under the server user's home. */
 	const label = (cwd: string): string => tilde(cwd, home);
+	// A shared workspace prefix is noise; external folders still show their own path.
+	function folderHeading(path: string) {
+		const relative = relativeToRoot(path, app.links[serverId]?.workspace?.root);
+		return relative && relative !== "." && relative !== path ? relative : label(path);
+	}
 
 	const openSessions = $derived(app.links[serverId]?.data.sessions ?? []);
 	/** Ids of chats currently open in the link: if a closed chat is reopened elsewhere while this dialog is open, drop it immediately so it cannot be deleted here. */
@@ -325,8 +331,8 @@
 						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} disabled={!!query.trim()} aria-expanded={!!query.trim() || !folded[g.cwd]}>
 							<Icon name={!query.trim() && folded[g.cwd] ? "chevron-right" : "chevron-down"} />
 							<Icon name="folder" />
-							<span class="mono path" title={g.cwd} use:tailKeepLast={label(g.cwd)}></span>
-							<span class="n">{g.list.length}</span>
+							<span class="mono path" title={g.cwd} use:tailKeepLast={folderHeading(g.cwd)}></span>
+							{#if groups.length > 1}<span class="n">{g.list.length}</span>{/if}
 						</button>
 						{#if nIn(g.list)}
 							<span class="del" in:collapseIn out:collapseOut>

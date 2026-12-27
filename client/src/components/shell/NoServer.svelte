@@ -93,15 +93,21 @@
 			<Button variant={ways[0] === "manual" ? "primary" : "default"} class="add" onclick={() => (app.serverForm = "new")}>{#if ways[0] === "manual"}<Icon name="plus" /> {/if}{t("주소와 토큰으로 연결")}</Button>
 		</div>
 		<details class="need">
-			<summary>{t("서버가 아직 없나요?")}</summary>
+			<summary><Icon name="chevron-down" />{t("토큰은 어디서 보나요?")}</summary>
 			<div class="body">
-				<p>{t("서버는 한 번 설치해 두면 PC·폰·웹 어느 기기에서든 같은 대화를 이어 가게 해 줍니다.")}</p>
-				{@render cmd(t("서버 설치 (Linux·macOS)"), INSTALL_SERVER_CMD, 0)}
-				{@render cmd(t("Windows 앱 + 서버"), INSTALL_WINDOWS_CMD, 1)}
 				<p>{t("접근 토큰은 서버를 설치한 컴퓨터에서 확인합니다.")}</p>
 				{@render cmd(t("토큰 확인"), TOKEN_CMD, 2)}
 			</div>
 		</details>
+		<details class="need">
+			<summary><Icon name="chevron-down" />{t("서버가 아직 없나요?")}</summary>
+			<div class="body">
+				<p>{t("서버는 한 번 설치해 두면 PC·폰·웹 어느 기기에서든 같은 대화를 이어 가게 해 줍니다.")}</p>
+				{@render cmd(t("서버 설치 (Linux·macOS)"), INSTALL_SERVER_CMD, 0)}
+				{@render cmd(t("Windows 앱 + 서버"), INSTALL_WINDOWS_CMD, 1)}
+			</div>
+		</details>
+		<Button variant="ghost" size="sm" class="extension-entry" onclick={() => app.openSettings("srvext")}><Icon name="settings" />{t("설정 · 확장")}</Button>
 	</div>
 </div>
 
@@ -109,7 +115,7 @@
 	.screen {
 		height: 100%;
 		display: grid;
-		/* minmax(0, …): the long install commands (nowrap) must not stretch the column past the screen */
+		/* minmax(0, …): the long install commands must not stretch the column past the screen */
 		grid-template-columns: minmax(0, 1fr);
 		place-items: center;
 		padding: calc(20px + var(--sat)) 20px calc(20px + var(--sab));
@@ -127,7 +133,7 @@
 		align-items: center;
 		text-align: center;
 		gap: 12px;
-		padding: 32px 24px 24px;
+		padding: 24px;
 		border: 1px solid var(--border);
 		border-radius: var(--radius-panel);
 		background: var(--bg-side);
@@ -151,6 +157,7 @@
 	}
 	h1 {
 		margin: 0;
+		line-height: 44px;
 		font-size: 28px;
 		font-weight: 700;
 		letter-spacing: -0.03em;
@@ -158,12 +165,12 @@
 	.sub {
 		margin: 0 0 4px;
 		color: var(--text-dim);
-		line-height: 1.6;
+		line-height: 24px;
 		word-break: keep-all;
 		max-width: 34ch;
 	}
 	.card :global(.btn.add) {
-		height: 46px;
+		min-height: 44px;
 		padding: 0 24px;
 		font-size: var(--fs-md);
 		border-radius: var(--radius);
@@ -179,30 +186,34 @@
 		width: 100%;
 		text-align: left;
 		border-top: 1px solid var(--border);
-		padding-top: 12px;
+		padding-top: 4px;
 		font-size: var(--fs-sm);
 		color: var(--text-dim);
 	}
-	/* the 20px line is what shows; an invisible 40px band around it is what a finger hits */
 	.need summary {
-		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		list-style: none;
+		min-height: 40px;
 		cursor: pointer;
 		line-height: 20px;
 		color: var(--text);
 		font-weight: 600;
 	}
-	.need summary::after {
-		content: "";
-		position: absolute;
-		inset: 50% 0 auto;
-		height: 40px;
-		translate: 0 -50%;
+	.need summary::-webkit-details-marker { display: none; }
+	.need summary :global(svg) {
+		flex: none;
+		width: 16px;
+		height: 16px;
+		color: var(--text-dim);
 	}
+	.need:not([open]) summary :global(svg) { rotate: -90deg; }
 	.need .body {
 		display: flex;
 		flex-direction: column;
 		gap: 12px;
-		margin-top: 12px;
+		padding: 4px 0 8px;
 	}
 	.need p {
 		margin: 0;
@@ -230,16 +241,12 @@
 	.line code {
 		flex: 1;
 		min-width: 0;
-		overflow-x: auto;
-		overflow-y: hidden;
-		white-space: nowrap;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		user-select: text;
 		font-size: var(--fs-xs);
 		line-height: 20px;
 		color: var(--text);
-		scrollbar-width: none;
-	}
-	.line code::-webkit-scrollbar {
-		display: none;
 	}
 	.steps {
 		list-style: none;
@@ -262,7 +269,7 @@
 		counter-increment: step;
 		font-size: var(--fs-sm);
 		color: var(--text-dim);
-		line-height: 1.55;
+		line-height: 20px;
 		word-break: keep-all;
 	}
 	.steps li::before {
