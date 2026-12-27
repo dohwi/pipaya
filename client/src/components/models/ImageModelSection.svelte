@@ -18,13 +18,14 @@
 		(error) => t("이미지 모델을 저장하지 못했습니다: {error}", { error }),
 	);
 	const settings = $derived(setting.settings);
-	const info = $derived(settings?.model ? models.find((m) => m.provider === settings!.model!.provider && m.id === settings!.model!.model) : undefined);
+	const info = $derived(settings?.model ? imageModels.find((m) => m.provider === settings!.model!.provider && m.id === settings!.model!.model) : undefined);
+	const noKey = $derived(Boolean(settings?.model) && providers.some((p) => p.id === settings!.model!.provider && !p.configured));
 </script>
 
 {#if settings && (imageModels.length || settings.model)}
 	{@const s = settings}
 	<section class="set-group">
-		<div class="section-label">{t("이미지 모델")}</div>
+		<div class="section-label">{t("이미지 모델")}<span class="hint" role="status">{setting.busy ? t("저장 중…") : ""}</span></div>
 		<ServerModelField
 			{serverId}
 			models={imageModels}
@@ -37,18 +38,18 @@
 			label={t("이미지 모델")}
 			onpick={(c) => setting.save({ model: c ? { provider: c.provider, model: c.model } : null })}
 		/>
-		<p class="hint note">
+		<p class="hint note" class:danger={s.model && (noKey || !info?.configured)}>
 			{#if !s.model}
 				{t("고른 모델로 에이전트가 그림을 그립니다.")}
-			{:else if !info}
+			{:else if !info && !noKey}
 				{t("고른 모델을 더 이상 찾을 수 없어 이미지 생성이 꺼져 있습니다.")}
-			{:else if !info.configured}
+			{:else if noKey || !info?.configured}
 				{t("이 모델의 연결에 키가 없어 그림을 그릴 수 없습니다. 키를 설정하거나 다른 모델을 고르세요.")}
 			{:else}
 				{t("에이전트가 이 모델로 그림을 그립니다. 아래 에이전트 도구에서 끌 수 있습니다.")}
 			{/if}
 		</p>
-		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
+		{#if setting.error}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
 {/if}
 
@@ -58,7 +59,25 @@
 		flex-direction: column;
 		gap: 8px;
 	}
+	.section-label {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	section > :global(.trigger.field) {
+		height: auto;
+		min-height: var(--control-h);
+		padding-block: 8px;
+	}
+	section > :global(.trigger.field .mname) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	@media (pointer: coarse) {
+		section > :global(.trigger.field) { min-height: 44px; }
+	}
 	.note {
+		overflow-wrap: anywhere;
 		margin: 0;
 	}
 </style>
