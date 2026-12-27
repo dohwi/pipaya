@@ -3,9 +3,11 @@
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import type { Component } from "svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { describeSettingErrors, fillSettingDefaults, resolveSettings, settingShown, type SettingField } from "../../lib/extensions/schema";
+	import { edgeFade } from "../../lib/edge-fade";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { displayValue } from "../../lib/extensions/translations";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -64,6 +66,30 @@
 	const resolved = $derived(resolveSettings(effectiveFields, clean));
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
+
+	// Keep the ordinary select for malformed stored values so it can still be corrected.
+	const section = $derived(shown.find(f => f.presentation === "tabs" && !resolved.errors[f.key]
+		&& f.options?.some(o => o.value === resolved.values[f.key])));
+	const tabId = `${advancedId}-sections`;
+	const tabs = $derived(section?.options?.map((option, i) => ({
+		id: option.value, label: option.label, domId: `${tabId}-tab-${i}`, controls: `${tabId}-panel-${i}`,
+	})) ?? []);
+
+	// Keep a restored tab visible without scrolling the surrounding settings dialog.
+	function tabStrip(node: HTMLElement, _selected: string) {
+		const bar = node.querySelector<HTMLElement>('[role="tablist"]')!;
+		const fade = edgeFade(bar);
+		function reveal() {
+			const tab = bar.querySelector<HTMLElement>('[aria-selected="true"]');
+			if (!tab) return;
+			const bounds = bar.getBoundingClientRect();
+			const rect = tab.getBoundingClientRect();
+			if (rect.left < bounds.left || rect.right > bounds.right) bar.scrollLeft += rect.left - bounds.left + (rect.width - bounds.width) / 2;
+		}
+		const resize = new ResizeObserver(reveal);
+		resize.observe(bar);
+		return { update: () => queueMicrotask(reveal), destroy: () => { resize.disconnect(); fade.destroy(); } };
+	}
 
 	$effect(() => extensionDrafts.followSaved(draftKey, clean, savedForm));
 
@@ -147,8 +173,8 @@
 	{/if}
 {/snippet}
 
-<form class="settings" novalidate onsubmit={saveForm}>
-	{#each shown as field (field.key)}
+{#snippet rows(items: SettingField[])}
+	{#each items as field (field.key)}
 		{@const error = resolved.errors[field.key]}
 		{@const own = field.component && ownComponents && Object.hasOwn(ownComponents, field.component) ? ownComponents[field.component] : undefined}
 		{@const custom = own ? { owner: id, component: own } : field.component ? extensions.fieldComponent(componentOwners, field.component) : undefined}
@@ -173,6 +199,29 @@
 			{/if}
 		</div>
 	{/each}
+{/snippet}
+
+<form class="settings" novalidate onsubmit={saveForm}>
+	{#if section}
+		{@const current = String(resolved.values[section.key])}
+		{@render rows(shown.filter(f => f !== section && f.when?.key !== section.key))}
+		<div class="section-tabs" use:tabStrip={current}>
+			<Segmented tabs variant="underline" full={false} label={section.label} options={tabs} value={current}
+				{disabled} onchange={next => edit(section.key, next)} />
+		</div>
+		{#each tabs as tab (tab.id)}
+			<div role="tabpanel" id={tab.controls} aria-labelledby={tab.domId} hidden={tab.id !== current}>
+				{#if tab.id === current}
+					<div class="tab-fields">
+						{@render rows(shown.filter(f => f.when?.key === section.key))}
+						{#if section.description}<p class="hint">{section.description}</p>{/if}
+					</div>
+				{/if}
+			</div>
+		{/each}
+	{:else}
+		{@render rows(shown)}
+	{/if}
 	<div class="btn-row">
 		<Button size="sm" type="submit" disabled={disabled || !resolved.ok}>{saveLabel}</Button>
 		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
@@ -195,8 +244,8 @@
 {/if}
 
 <style>
-	.settings, .field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-	.settings { gap: 12px; }
+	.field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+	.settings, .tab-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 	.name { font-size: var(--fs-xs); font-weight: 550; line-height: 20px; overflow-wrap: anywhere; }
 	.req { color: var(--danger); }
 	.hint { margin: 0; overflow-wrap: anywhere; }
@@ -219,6 +268,7 @@
 	.invalid input, textarea[aria-invalid="true"] { border-color: var(--danger); }
 	input:disabled, textarea:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); }
 	.btn-row :global(.json-toggle) { flex: none; color: var(--text-dim); }
+	.section-tabs { min-width: 0; }
 	.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 	.choice .name { min-width: 0; }
 	.choice :global(.sel) { flex: none; }
