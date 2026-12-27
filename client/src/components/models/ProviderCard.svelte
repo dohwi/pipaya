@@ -62,7 +62,7 @@
 			<span class="ptitle">{p.name}</span>
 			<span class="pid mono url">{p.baseUrl}</span>
 		</div>
-		{#if !activeCount}<Badge>{t("모델 없음")}</Badge>{:else if p.configured}<Badge tone="ok">{t("사용 가능")}</Badge>{:else}<Badge tone="warn">{t("키 필요")}</Badge>{/if}
+		{#if !activeCount}<Badge>{t("모델 없음")}</Badge>{:else if p.configured}<Badge>{t("사용 가능")}</Badge>{:else}<Badge tone="warn">{t("키 필요")}</Badge>{/if}
 	</div>
 
 	<div class="models">
@@ -82,18 +82,19 @@
 
 	<EndpointDefaultField {serverId} {models} endpoint={{provider:p.id}} />
 	<div class="actions">
-		{#if p.authRequired}
-			{#if p.hasStoredKey}
-				<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={onremovekey}><Icon name="key" /> {t("키 삭제")}</ConfirmButton>
-			{:else}
-				<Button size="sm" onclick={ontogglekey}><Icon name="key" /> {t("키 추가")}</Button>
-			{/if}
+		{#if p.authRequired && !p.hasStoredKey}
+			<Button size="sm" onclick={ontogglekey}><Icon name="key" /> {t("키 추가")}</Button>
 		{/if}
 		<Button size="sm" disabled={busy || anyRefreshing || !p.configured} onclick={onrefresh} title={p.configured ? t("업스트림의 모델 목록을 다시 불러옵니다") : t("키를 먼저 추가하세요")}>
 			<span class="spinwrap" class:spin={refreshing}><Icon name="retry" /></span> {refreshing ? t("불러오는 중…") : t("모델 새로고침")}
 		</Button>
 		<Button size="sm" disabled={busy} onclick={onedit}><Icon name="pencil" /> {t("수정")}</Button>
-		<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={onremove}>{t("삭제")}</ConfirmButton>
+		<div class="destructive">
+			{#if p.authRequired && p.hasStoredKey}
+				<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={onremovekey}><Icon name="key" /> {t("키 삭제")}</ConfirmButton>
+			{/if}
+			<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={onremove}>{t("삭제")}</ConfirmButton>
+		</div>
 	</div>
 	{#if keying}
 		<form class="keyform" in:collapseIn out:collapseOut onsubmit={(e) => { e.preventDefault(); onsavekey(); }}>
@@ -155,6 +156,7 @@
 		color: var(--text-faint);
 	}
 	.ptitle {
+		overflow-wrap: anywhere;
 		font-weight: 550;
 		font-size: var(--fs-md);
 		line-height: 20px;
@@ -169,6 +171,7 @@
 	.spinwrap {
 		display: inline-flex;
 	}
+	.destructive { display: flex; flex-wrap: wrap; gap: 8px; margin-inline-start: auto; }
 	.actions {
 		display: flex;
 		flex-wrap: wrap;

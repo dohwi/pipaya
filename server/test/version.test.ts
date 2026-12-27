@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { compareVersions, SelfUpdater, type Run } from "../src/self-update.ts";
+import { parseVersion } from "../src/shared/version.ts";
 import { MIN_CLIENT_PROTOCOL, PROTOCOL_VERSION, SERVER_VERSION } from "../src/version.ts";
 
 const TOKEN = "version-test-token-0123456789";
@@ -17,6 +18,30 @@ test("canary ordering uses numeric run numbers and puts stable first at the same
 	expect(compareVersions("1.2.3-canary.10", "1.2.3-canary.9")).toBe(1);
 	expect(compareVersions("1.2.3-canary.10", "1.2.3")).toBe(-1);
 	expect(compareVersions("1.2.3-canary.", "1.2.3")).toBeNull();
+});
+
+test("beta builds sort below canary builds of the same base, and both below stable", () => {
+	expect(compareVersions("1.2.3-beta.10", "1.2.3-beta.9")).toBe(1);
+	expect(compareVersions("1.2.3-beta.1", "1.2.3-beta.1")).toBe(0);
+	expect(compareVersions("1.2.3-beta.1", "1.2.3-canary.0")).toBe(-1);
+	expect(compareVersions("1.2.3-canary.0", "1.2.3-beta.999")).toBe(1);
+	expect(compareVersions("1.2.3-beta.9", "1.2.3")).toBe(-1);
+	expect(compareVersions("1.2.3", "1.2.3-canary.9")).toBe(1);
+	// The base version still outranks the channel: a new base beats any run of the old one.
+	expect(compareVersions("1.2.4-beta.1", "1.2.3-canary.9")).toBe(1);
+	expect(compareVersions("1.2.3-canary.9", "1.2.4-beta.1")).toBe(-1);
+	// The public parse format is unchanged: numbers only, the run last, no channel name.
+	expect(parseVersion("1.2.3-beta.2")).toEqual([1, 2, 3, 2]);
+	expect(parseVersion("1.2.3-canary.2")).toEqual([1, 2, 3, 2]);
+	expect(parseVersion("1.2.3")).toEqual([1, 2, 3]);
+});
+
+test("malformed prerelease versions are unreadable rather than guessed", () => {
+	for (const bad of ["1.2.3-beta", "1.2.3-beta.", "1.2.3-beta.01", "1.2.3-beta.-1", "1.2.3-alpha.1", "1.2.3-Beta.1", "1.2.3-canary.01", "1.2.3-beta.1-canary.2", "1.2.3.4-beta.1", "v1.2.3-beta.1", "1.2.3-beta.9007199254740992"]) {
+		expect(parseVersion(bad)).toBeNull();
+		expect(compareVersions(bad, "1.2.3")).toBeNull();
+		expect(compareVersions("1.2.3", bad)).toBeNull();
+	}
 });
 /** Tip of the release branch in the fake remote, ahead of the release commit. */
 const TIP = "c".repeat(40);

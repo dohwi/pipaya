@@ -169,7 +169,7 @@ export function parentLabel(s: Pick<Session, "parentId"> | undefined, byId: (id:
 	return { text: who, title: t("{who}가 만든 대화", { who }) };
 }
 
-export interface PeerMention { insert: string; desc: string; group: string; keywords: string; except: string }
+export interface PeerMention { sessionId?: string; insert: string; desc: string; group: string; keywords: string; except: string }
 
 /** The `@` completions: every group with sessions in it, then every other active session. */
 export function peerMentions(sessions: readonly Session[], groups: readonly Group[], self: string | null | undefined): PeerMention[] {
@@ -185,7 +185,7 @@ export function peerMentions(sessions: readonly Session[], groups: readonly Grou
 	for (const s of live) {
 		if (s.id === self) continue;
 		const dir = workDir(s).split(/[\\/]/).slice(-2).join("/");
-		items.push({ insert: `@${s.name}`, desc: [s.purpose || sessionTitle(s.title), dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
+		items.push({ sessionId: s.id, insert: `@${s.name}`, desc: [s.purpose || sessionTitle(s.title), dir].filter(Boolean).join(" · "), group: t("대화"), keywords: `${s.title} ${s.purpose}`, except: "" });
 	}
 	return items;
 }

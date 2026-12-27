@@ -1095,7 +1095,7 @@ export function moveEditorEdge(
 type ExpectedNode =
 	| { type: "text"; value: string }
 	| { type: "br"; sentinel: boolean }
-	| { type: "token"; kind: Exclude<ComposerPart["kind"], "text">; token: string };
+	| { type: "token"; kind: Exclude<ComposerPart["kind"], "text">; token: string; label?: string };
 
 function expectedNodes(parts: readonly ComposerPart[]): ExpectedNode[] {
 	const out: ExpectedNode[] = [];
@@ -1107,7 +1107,7 @@ function expectedNodes(parts: readonly ComposerPart[]): ExpectedNode[] {
 				if (lines[i]!) out.push({ type: "text", value: lines[i]! });
 			}
 		} else {
-			out.push({ type: "token", kind: p.kind, token: p.text });
+			out.push({ type: "token", kind: p.kind, token: p.text, label: p.kind === "model" ? p.name : undefined });
 		}
 	}
 	// A trailing newline needs a sentinel <br> so the browser renders the empty last line and lets the caret sit there.
@@ -1130,7 +1130,7 @@ export function domMatchesParts(root: HTMLElement, parts: readonly ComposerPart[
 		} else if (exp.type === "br") {
 			if (!isBr(node) || isSentinelBr(node) !== exp.sentinel) return false;
 		} else {
-			if (!isTokenEl(node) || node.dataset.token !== exp.token || node.dataset.kind !== exp.kind) return false;
+			if (!isTokenEl(node) || node.dataset.token !== exp.token || node.dataset.kind !== exp.kind || node.dataset.label !== exp.label) return false;
 		}
 	}
 	return true;
@@ -1147,7 +1147,7 @@ function makeIconSvg(doc: Document, name: IconName): SVGSVGElement {
 	return svg;
 }
 
-function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, token: string): HTMLSpanElement {
+function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, token: string, modelLabel?: string): HTMLSpanElement {
 	const chip = doc.createElement("span");
 	const variant = kind === "prompt" ? "skill" : kind;
 	chip.className = `tok ${variant}`;
@@ -1155,7 +1155,19 @@ function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, to
 	chip.dataset.token = token;
 	chip.dataset.kind = kind;
 
-	if (kind === "image" || kind === "attachment") {
+	if (kind === "model" || kind === "mention") {
+		const logo = doc.createElement("span");
+		logo.className = "model-logo";
+		chip.appendChild(logo);
+	}
+	if (kind === "model") {
+		chip.title = token.slice(2, -1);
+		if (modelLabel) chip.dataset.label = modelLabel;
+		const label = doc.createElement("span");
+		label.className = "tlabel";
+		label.textContent = modelLabel ?? chip.title;
+		chip.appendChild(label);
+	} else if (kind === "image" || kind === "attachment") {
 		chip.appendChild(makeIconSvg(doc, kind === "image" ? "image" : "attach"));
 		const label = doc.createElement("span");
 		label.className = "tlabel";
@@ -1214,7 +1226,7 @@ export function renderEditorDom(root: HTMLElement, parts: readonly ComposerPart[
 			if (exp.sentinel) br.dataset.sentinel = "";
 			frag.appendChild(br);
 		} else {
-			frag.appendChild(makeChip(doc, exp.kind, exp.token));
+			frag.appendChild(makeChip(doc, exp.kind, exp.token, exp.label));
 		}
 	}
 	root.replaceChildren(frag);

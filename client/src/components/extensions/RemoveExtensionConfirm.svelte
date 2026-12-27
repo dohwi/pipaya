@@ -26,10 +26,12 @@
 	tone="danger"
 	{busy}
 	title={t("‘{name}’을 삭제할까요?", { name })}
-	description={keepable ? t("설정값은 남겨 두고, 같은 확장을 다시 설치하면 이어서 씁니다.") : t("이 항목을 삭제합니다. 되돌릴 수 없습니다.")}
+	description={!keepable ? t("이 항목을 삭제합니다. 되돌릴 수 없습니다.")
+		: wipe ? t("확장과 설정값을 함께 삭제합니다. 되돌릴 수 없습니다.")
+		: t("설정값은 남겨 두고, 같은 확장을 다시 설치하면 이어서 씁니다.")}
 	{oncancel}
 	actions={[
-		{ label: t("삭제"), variant: "danger", onclick: () => (keepable && !wipe ? onkeep() : onwipe()) },
+		{ label: keepable && wipe ? t("확장과 설정값 삭제") : t("삭제"), variant: "danger", onclick: () => (keepable && !wipe ? onkeep() : onwipe()) },
 		{ label: t("취소"), variant: "ghost", focus: true, onclick: oncancel },
 	]}
 >

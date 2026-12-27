@@ -344,6 +344,17 @@
 			</header>
 		{/if}
 
+		{#if editing === null && !form.isNew}
+			<nav class="jump" aria-label={t("연결 수정")}>
+				{#each [t("연결 정보"), t("API 키와 프록시"), t("모델 ({n})", { n: form.rows.length })] as label, i}
+					<Button size="sm" variant="ghost" onclick={(event) => {
+						const section = event.currentTarget.closest("form")?.querySelectorAll<HTMLElement>(".fbody > .fsec")[i];
+						if (section) { section.tabIndex = -1; section.focus({ preventScroll: true }); }
+						section?.scrollIntoView({ block: "start" });
+					}}>{label}</Button>
+				{/each}
+			</nav>
+		{/if}
 		<div class="fbody">
 			{#if editing !== null}
 				{@const r = form.rows[editing]}
@@ -444,6 +455,15 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.jump {
+		display: flex;
+		flex: none;
+		gap: 4px;
+		padding: 4px var(--dlg-px);
+		border-bottom: 1px solid var(--border);
+		overflow-x: auto;
+	}
+	.jump :global(button) { flex: none; }
 	.fbody {
 		display: flex;
 		flex-direction: column;

@@ -3,6 +3,12 @@ import type { ServiceTier } from "./types";
 
 export const tierLabel = (tier: ServiceTier) => tier === "default" ? t("표준") : ({ flex: "flex", priority: "fast", ultrafast: "ultrafast" })[tier];
 
+/** Picker and keyboard order, after Auto. Standard explicitly disables acceleration. */
+export function tierChoices(offered: readonly ServiceTier[]): ServiceTier[] {
+	const order: ServiceTier[] = ["flex", "default", "priority", "ultrafast"];
+	return order.filter(id => id === "default" || offered.includes(id));
+}
+
 export type TierMeta = { requestedTier?: ServiceTier; servedTier?: ServiceTier };
 
 export type ReplySpeed =

@@ -382,3 +382,22 @@ test("rewind restores text even in a locked composer without taking focus", () =
 	expect(recoverPrefill("draft ", "rewound", true)).toEqual({ text: "draft\nrewound", caret: 13, focus: false });
 	expect(recoverPrefill("", "rewound", false)).toEqual({ text: "rewound", caret: 7, focus: true });
 });
+
+test("model references render in sent messages next to @ and #, without interpreting shell names", () => {
+	const text = "@a $[router/a/m]한테 #image1 $HOME";
+	const parts = splitTokens(text, { names: ["a"], images: 1 });
+	expect(parts.map(p => p.text).join("")).toBe(text);
+	expect(parts.filter(p => p.kind).map(p => p.kind)).toEqual(["mention", "model", "image"]);
+});
+
+test("splice model references at the caret, even inside Korean prose or next to skills and punctuation", () => {
+	const { text, caret } = replaceMention("앞$de뒤", 4, { start: 1, query: "de" }, "$[a/m] ");
+	expect({ text, caret }).toEqual({ text: "앞$[a/m] 뒤", caret: 8 });
+	const adjacent = tokenizeComposer("$[a/m]/skill:check", { commands: [], skills: [{ name: "check" }], mentions: [], images: 0, paths: [] });
+	expect(adjacent.map(p => p.kind)).toEqual(["model", "text"]);
+	const raw = "/skill:check 앞$[a/m]한테($[b/n],$[c/o]) 검토 /skill:check";
+	const parts = tokenizeComposer(raw, { commands: [], skills: [{ name: "check" }], mentions: [], images: 0, paths: [] });
+	expect(parts.map(p => p.text).join("")).toBe(raw);
+	expect(parts.filter(p => p.kind !== "text").map(p => p.kind)).toEqual(["skill", "model", "model", "model", "skill"]);
+	expect(splitTokens(raw, { names: [], skills: ["check"] }).filter(p => p.kind).map(p => p.kind)).toEqual(["skill", "model", "model", "model", "skill"]);
+});

@@ -25,17 +25,17 @@
 	{oncancel}
 	actions={[
 		{ label: t("함께 설치"), variant: "primary", onclick: onboth },
-		{ label: t("‘{name}’만 설치", { name: picked.name }), onclick: onsolo },
+		{ label: t("선택한 확장만 설치"), onclick: onsolo },
 		{ label: t("취소"), variant: "ghost", onclick: oncancel },
 	]}
 >
 	<ul class="rows">
-		<li><strong>{picked.name}</strong></li>
-		<li><strong>{other.name}</strong></li>
+		<li><span class="hint">{t("선택한 확장")}</span><strong>{picked.name}</strong></li>
+		<li><span class="hint">{t("함께 설치할 확장")}</span><strong>{other.name}</strong></li>
 	</ul>
 </ConfirmDialog>
 
 <style>
 	.rows { list-style: none; margin: 12px 0 0; padding: 0; align-self: stretch; display: flex; flex-direction: column; gap: 4px; }
-	.rows li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); font-size: var(--fs-sm); }
+	.rows li { display: flex; flex-direction: column; gap: 4px; text-align: left; overflow-wrap: anywhere; line-height: 20px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); font-size: var(--fs-sm); }
 </style>

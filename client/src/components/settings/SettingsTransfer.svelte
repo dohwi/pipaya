@@ -326,21 +326,28 @@
 	</div>
 {/if}
 
-<div class="section-label head" class:spaced={showCanaryBlock}>{t("기기 설정 이전")}</div>
-<p class="hint note">{t("전체 기기 설정을 파일이나 클립보드로 옮깁니다. 항목별 백업과는 다른 형식이며, 대화 기록은 포함하지 않습니다.")}</p>
+<div class="transfer" class:spaced={showCanaryBlock}>
+	<!-- The tab names this section visually; keep its search jump target. -->
+	<span class="section-label sr-only">{t("기기 설정 이전")}</span>
+	<p class="hint note">{t("전체 기기 설정을 파일이나 클립보드로 옮깁니다. 항목별 백업과는 다른 형식이며, 대화 기록은 포함하지 않습니다.")}</p>
 
-<SettingRow
-	label={t("내보낼 때 서버 토큰 포함")}
-	hint={t("켜면 카나리나 다른 기기에서 다시 페어링하지 않아도 바로 연결됩니다. 파일·클립보드에 토큰이 담기므로 남에게 공유하지 마세요.")}
->
-	<Switch checked={exportWithTokens} label={t("내보낼 때 서버 토큰 포함")} onchange={(on) => (exportWithTokens = on)} />
-</SettingRow>
+	<div class="section-label">{t("내보내기")}</div>
+	<SettingRow
+		label={t("내보낼 때 서버 토큰 포함")}
+		hint={t("켜면 카나리나 다른 기기에서 다시 페어링하지 않아도 바로 연결됩니다. 파일·클립보드에 토큰이 담기므로 남에게 공유하지 마세요.")}
+	>
+		<Switch checked={exportWithTokens} label={t("내보낼 때 서버 토큰 포함")} onchange={(on) => (exportWithTokens = on)} />
+	</SettingRow>
 
-<div class="btn-row">
-	<Button size="sm" onclick={downloadBundle}>{t("파일로 저장")}</Button>
-	<Button size="sm" onclick={copyBundle}>{t("클립보드에 복사")}</Button>
-	<Button size="sm" busy={readingFile} onclick={() => fileInput?.click()}>{t("파일에서 불러오기")}</Button>
-	<Button size="sm" onclick={openPasteModal}>{t("붙여넣어 불러오기")}</Button>
+	<div class="btn-row">
+		<Button size="sm" onclick={downloadBundle}>{t("파일로 저장")}</Button>
+		<Button size="sm" onclick={copyBundle}>{t("클립보드에 복사")}</Button>
+	</div>
+	<div class="section-label">{t("가져오기")}</div>
+	<div class="btn-row">
+		<Button size="sm" busy={readingFile} onclick={() => fileInput?.click()}>{t("파일에서 불러오기")}</Button>
+		<Button size="sm" onclick={openPasteModal}>{t("붙여넣어 불러오기")}</Button>
+	</div>
 	{#if backupPresent}
 		<Button size="sm" variant="ghost" onclick={restoreBackup} title={backupTime ? formatTime(backupTime) : undefined}>
 			{t("직전 설정으로 되돌리기")}
@@ -452,7 +459,7 @@
 	<Modal title={t("설정 붙여넣어 불러오기")} onclose={() => (pasteModalOpen = false)}>
 		<DialogBody gap>
 			<p class="hint mnote">{t("다른 기기나 메인 앱에서 복사한 설정 JSON을 아래에 붙여 넣으세요.")}</p>
-			<textarea class="paste-box" rows="6" bind:value={pasteText} placeholder={'{"schemaVersion":1,...}'}></textarea>
+			<textarea class="paste-box" aria-label={t("설정 붙여넣어 불러오기")} rows="6" bind:value={pasteText} placeholder={'{"schemaVersion":1,...}'}></textarea>
 			{#if pasteError}<Notice tone="danger" size="sm">{pasteError}</Notice>{/if}
 			<div class="mfoot">
 				<Button size="sm" onclick={() => (pasteModalOpen = false)}>{t("취소")}</Button>
@@ -559,6 +566,12 @@
 		margin: 0;
 		line-height: 20px;
 	}
+	.transfer {
+		display: flex;
+		flex-direction: column;
+		gap: 12px;
+	}
+	.btn-row > :global(.btn) { flex: 1 1 128px; }
 	.btn-row {
 		display: flex;
 		flex-wrap: wrap;

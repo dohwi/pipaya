@@ -164,6 +164,7 @@
 	{:else if devices}
 		<ul>
 			{#each shown as d (d.id)}
+				{@const platform = [d.os ?? platformName(d.platform), d.app].filter(Boolean).join(" · ")}
 				<li class:live={d.live} animate:reflow in:rowIn out:rowOut>
 					<span class="kind" class:on={d.live} title={d.live ? t("연결됨") : t("연결 끊김")}><Icon name={icon(d)} /></span>
 					<div class="meta">
@@ -172,8 +173,7 @@
 							{#if mine(d)}<Badge variant="outline" size="sm">{t("이 기기")}</Badge>{/if}
 						</span>
 						<span class="sub">{[
-							d.os ?? platformName(d.platform),
-							d.app,
+							platform === (d.name ?? platformName(d.platform)) ? "" : platform,
 							d.live ? t("접속 중") : d.lastSeen ? t("마지막 접속 {ago}", { ago: livePast(d.lastSeen) }) : t("기록 없음"),
 							d.push ? t("모바일 푸시") : "",
 							d.enabled ? "" : t("알림 꺼짐"),

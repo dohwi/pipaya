@@ -168,31 +168,33 @@
 			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
-		<div class="sw">
-			<Icon name="search" />
-			<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
-			<input
-				bind:this={input}
-				bind:value={query}
-				maxlength={spec.onquery ? 512 : undefined}
-				oninput={() => { selected = null; spec?.onquery?.("", false); }}
-				onkeydown={onKey}
-				placeholder={chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
-				spellcheck="false"
-				autocomplete="off"
-				role="combobox"
-				aria-label={spec.title}
-				aria-expanded="true"
-				aria-autocomplete="list"
-				aria-controls="{uid}-list"
-				aria-activedescendant={items.length ? optionId(index) : undefined}
-			/>
-		</div>
-		{#if spec.closeShortcut === "findChat" || workStatus}
-			<div class="filter">
-				<Select options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
+		<div class="controls">
+			<div class="sw">
+				<Icon name="search" />
+				<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
+				<input
+					bind:this={input}
+					bind:value={query}
+					maxlength={spec.onquery ? 512 : undefined}
+					oninput={() => { selected = null; spec?.onquery?.("", false); }}
+					onkeydown={onKey}
+					placeholder={chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
+					spellcheck="false"
+					autocomplete="off"
+					role="combobox"
+					aria-label={spec.title}
+					aria-expanded="true"
+					aria-autocomplete="list"
+					aria-controls="{uid}-list"
+					aria-activedescendant={items.length ? optionId(index) : undefined}
+				/>
 			</div>
-		{/if}
+			{#if spec.closeShortcut === "findChat" || workStatus}
+				<div class="filter">
+					<Select options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
+				</div>
+			{/if}
+		</div>
 		<div class="listwrap vfade">
 		<div class="list" id="{uid}-list" bind:this={listEl} use:verticalFade role="listbox" aria-label={spec.title}>
 			{#if workStatus}
@@ -254,7 +256,7 @@
 			{#if it.chat}<AgentBadge id={it.chat.id} server={it.chat.server} state={activity(it)} size={16} />{/if}
 			<span class="main">
 				{#if it.chat?.handle}<span class="name"><Handle text={it.chat.handle} state={activity(it)} /><span class="t">{it.title}</span></span>{:else}<span class="t">{it.title}</span>{/if}
-				{#if it.sub || it.when}<span class="s">{#if it.sub}<span class="mono">{it.sub}{#if it.when}{" · "}{/if}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
+				{#if it.sub || it.when}<span class="s" title={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
 			</span>
 			<!-- under a status heading the state is said already; a tag there is only for what the heading leaves out -->
 			{#if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}
@@ -306,14 +308,27 @@
 		height: 16px;
 		stroke-width: 2;
 	}
+	.controls {
+		display: flex;
+		flex: none;
+		align-items: center;
+		gap: 8px;
+		margin: 8px 16px;
+	}
+	.filter { flex: 0 0 180px; }
+	@media (max-width: 560px) {
+		.controls { flex-direction: column; align-items: stretch; }
+		.filter { flex: none; }
+	}
 	.sw {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin: 8px 16px;
+		min-width: 0;
 		padding: 0 12px;
 		height: var(--control-h-sm);
-		flex: none; /* the column of a short dialog must not squeeze the box below its 34px (it measured 25.69) */
+		flex: 1 1 auto;
+		min-height: var(--control-h-sm);
 		border: 1px solid var(--border);
 		border-radius: var(--radius-control);
 		color: var(--text-faint);
@@ -361,7 +376,7 @@
 		font-weight: 600;
 		color: var(--text-dim);
 	}
-	.filter, .feedback {
+	.feedback {
 		flex: none;
 		margin: 0 16px 8px;
 	}
@@ -453,6 +468,9 @@
 		white-space: nowrap;
 	}
 	.s {
+		display: flex;
+		align-items: baseline;
+		min-width: 0;
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		color: var(--text-faint);
@@ -460,6 +478,9 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.s .mono { overflow: hidden; text-overflow: ellipsis; }
+	.s time { flex: none; }
+	.s .mono + time::before { content: " · "; white-space: pre; }
 	.cur {
 		flex: none;
 		display: grid;

@@ -18,7 +18,7 @@
 	let busy = $state(false);
 	let reload = $state<(() => void) | undefined>();
 	const title = t("닫은 대화 목록");
-	const sub = $derived([server ? app.serverLabel(server) : null, filter?.cwd].filter(Boolean).join(" · ") || null);
+	const sub = $derived(server ? app.serverLabel(server) : null);
 </script>
 
 <Modal roomy onclose={close} label={title} {title} {sub} width="l" maxHeight="720px" safeArea {titleExtra} {headerActions}>

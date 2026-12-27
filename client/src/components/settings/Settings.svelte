@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from "svelte";
+	import Select from "../ui/Select.svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
 	import { ACTIONS, shownBinding, formatCombo } from "../../lib/keys";
@@ -115,6 +116,7 @@
 		tab = next;
 	}
 	const current = $derived(tabs.find((x) => x.id === tab) ?? tabs[0]);
+	const title = $derived(t(tab === "general" ? DEVICE_SECTIONS.find(x => x.id === generalSub)!.label : current.label));
 	/**
 	 * The server whose sections are shown. Picking one here only changes what this window shows: it never switches the
 	 * open server, and nothing in here touches the open chat.
@@ -125,13 +127,14 @@
 	function showServer(id: string) {
 		if (id !== sid) {
 			dropFocus();
+			extId = null;
 			previousSearch = null;
 		}
 		sid = id; // the section stays: a common one keeps showing, a server one now shows for this server
 	}
 	/** Update state is only known for the open server: a newer server build, or server and app out of step. */
 	const needsUpdate = (id: string) => id === app.serverId && (serverUpdater.available || app.compat !== "ok");
-	/** An extension update on any saved server lights the sidebar's settings dot: the chip says which server it is on. */
+	/** An extension update on any saved server lights the sidebar's settings dot: the picker says which server it is on. */
 	const extensionUpdate = (id: string) => extensionUpdates.serverCount(id) > 0;
 	const server = $derived(app.servers.find((s) => s.id === sid) ?? app.servers.find((s) => s.id === app.serverId) ?? null);
 	// without a server there is nothing server-specific left to show
@@ -143,6 +146,16 @@
 	});
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
+	function serverHint(id: string) {
+		const n = app.issueCount(id);
+		if (n) return t("설정 문제 {n}", { n });
+		if (needsUpdate(id)) return app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요");
+		return extensionUpdate(id) ? t("업데이트 있음") : undefined;
+	}
+	const attention = $derived.by(() => {
+		const others = chips.filter(({ s }) => s.id !== server?.id);
+		return (others.find(({ s }) => app.issueCount(s.id)) ?? others.find(({ s }) => serverHint(s.id)))?.s;
+	});
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
 	/** The agent CLIs the server can run (empty hides the CLI tab on older servers). */
 	let cliAgents = $state<{ server: string; list: { id: string; name: string }[] } | null>(null);
@@ -254,6 +267,10 @@
 	/** Filter handed to the shortcut list when a shortcut result is opened. */
 	let keyFilter = $state("");
 	const words = $derived(queryWords(query));
+	// A scrolled pane shares its scroller with search. Keep the first hit visible on a new query.
+	$effect(() => {
+		if (words.length && selection?.query !== query) layout?.querySelector(".body")?.scrollTo(0, 0);
+	});
 	const hits = $derived(
 		searchSettings(words, {
 			hasServer: !!server,
@@ -298,7 +315,7 @@
 		layout?.closest(".modal")?.querySelector<HTMLButtonElement>("[data-detail-start], [data-return-search], [data-back]")?.focus({ preventScroll: true });
 	}
 
-	/** From the server's voice pane to the device-only voice row in 내 설정 (same jump as a search hit). */
+	/** From the server's voice pane to the device-only voice row in 입력 (same jump as a search hit). */
 	function openVoiceDevice() {
 		generalSub = "input";
 		go("general");
@@ -388,67 +405,63 @@
 	});
 </script>
 
-<Modal onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
-	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? t(current.label) : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
-	{#if !detailPhone}
-	<div class="srvbar">
-		{#if !chips.length}
-		<!-- no server yet: an empty segmented track would draw as a lone dot, so offer the one thing to do here -->
-		<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
-		{:else}
-		<div class="srvseg">
-			<Segmented
-				label={t("설정 범위")}
-				size="sm"
-				full={false}
-				value={server?.id ?? ""}
-				options={chips.map(({ s }) => ({ id: s.id, label: app.serverLabel(s), title: app.serverLabel(s) }))}
-				onchange={showServer}
-			>
-				{#snippet option({ id, label })}
-					{@const c = chips.find((x) => x.s.id === id)}
-					<span class="srvopt" class:off={c ? unreachable(c.state) : false}>
-						<span class="srvname">{label}</span>
-						{#if c && app.issueCount(id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(id) })} />
-						{:else if c && needsUpdate(id)}<Pin tone={app.compat === "ok" ? "ok" : "warn"} label={app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요")} />
-						{:else if c && extensionUpdate(id)}<Pin tone="ok" label={t("업데이트 있음")} />{/if}
-					</span>
-				{/snippet}
-			</Segmented>
-		</div>
-		<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
-		{/if}
-	</div>
-
+{#snippet search()}
 	<div class="searchbar" bind:this={searchBar}>
 		<SearchField label={t("설정·단축키 검색")} bind:value={query} role="combobox" aria-autocomplete="list"
 			aria-expanded={!!words.length} aria-controls={words.length ? resultsId : undefined}
 			aria-activedescendant={active ? hitId(active) : undefined} onkeydown={searchKeys} />
 	</div>
+{/snippet}
 
-	{/if}
+{#snippet serverPicker()}
+	<div class="srvbar">
+		{#if !chips.length}
+			<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
+		{:else}
+			{#if chips.length > 1}
+				<div class="target">
+					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
+						options={chips.map(({ s, state }) => ({ value: s.id, label: app.serverLabel(s), hint: serverHint(s.id) ?? (unreachable(state) ? t("서버에 연결되어 있지 않습니다") : undefined) }))} />
+					{#if attention}<Pin tone={app.issueCount(attention.id) ? "danger" : "ok"} label={`${app.serverLabel(attention)} · ${serverHint(attention.id)}`} />{/if}
+				</div>
+			{:else if server}
+				<span class="srvname" title={app.serverLabel(server)}>{app.serverLabel(server)}</span>
+			{/if}
+			<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
+		{/if}
+	</div>
+{/snippet}
+
+<Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined}>
+		{#snippet actions()}
+			{#if !viewport.phone}{@render search()}{/if}
+		{/snippet}
+	</ModalHeader>
+	{#if viewport.phone && !detailPhone}{@render search()}{/if}
 
 	<div class="layout" class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
 		{#if !detailPhone && !words.length}
-		<SettingsNav bind:tab bind:extId bind:dir bind:installFor serverName={server ? app.serverLabel(server) : ""} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
+		<SettingsNav bind:tab bind:extId bind:dir bind:installFor bind:generalSub {serverPicker} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
 		{/if}
 
 		{#if !listing || words.length}
 		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
+					{#if chips.length > 1}{@render serverPicker()}{/if}
 					<SearchHits {hits} {resultsId} {hitId} activeKey={active?.key} onpick={pick} />
 				</div>
 			{:else}
 			<!-- Switching server on the same section must not replay the pane fade (it blanked the content for a moment = flicker);
 			     ServerForm is keyed by server id below and swaps in place. Only the extensions list reads the server from a prop. -->
-			{#key tab + (tab === "srvext" ? (server?.id ?? "") : "")}
+			{#key tab === "general" ? generalSub : tab + (tab === "srvext" ? (server?.id ?? "") : "")}
 			<div class="pane" role="tabpanel" in:paneIn={{ x: dir * 18 }}>
 			{#if !listHeading && !detailPhone}
 				<div class="phead" class:from-search={!!previousSearch}>
 					{#if previousSearch}<IconButton icon="chevron-left" size="sm" label={t("검색 결과로 돌아가기")} tip data-return-search onclick={returnToSearch} />{/if}
-					<h3>{t(current.label)}</h3>
-					{#if !previousSearch && current.sub}<p>{t(current.sub)}</p>{/if}
+					<h3>{title}</h3>
+					{#if !previousSearch && tab !== "general" && current.sub}<p>{t(current.sub)}</p>{/if}
 				</div>
 			{/if}
 			{#if tab === "srvext"}
@@ -465,10 +478,6 @@
 			{:else if tab === "keys"}
 				<Shortcuts bind:filter={keyFilter} />
 			{:else if tab === "general"}
-				<div class="subtabs">
-					<Segmented tabs variant="underline" label={t("기기 설정 구역")} value={generalSub} onchange={(v) => (generalSub = v)}
-						options={DEVICE_SECTIONS.map(x => ({ id: x.id, label: t(x.label) }))} />
-				</div>
 				<GeneralPane {device} section={generalSub} />
 			{:else if tab === "info" && server}
 				{#if serverOnline}
@@ -565,54 +574,30 @@
 
 <style>
 	.searchbar {
-		flex: none;
-		position: relative;
-		padding: 0 var(--dlg-px) var(--dlg-foot-t);
+		width: min(440px, 50vw);
+		margin-right: 8px;
 	}
-		.srvbar {
-		position: relative;
-		flex: none;
+	@media (max-width: 600px) {
+		.searchbar {
+			width: auto;
+			margin: 0 var(--dlg-px) var(--dlg-foot-t);
+		}
+	}
+	.srvbar {
 		display: flex;
 		align-items: center;
-		gap: var(--dlg-gap-sm);
-		padding: var(--dlg-gap-sm) var(--dlg-px) var(--dlg-foot-t);
-	}
-	/* the scroller clips at its padding box: 1px of room keeps the track's border off that edge, where a fractional zoom (125%)
-	   rounded it away; the negative margin keeps the track where it was */
-	.srvseg {
+		gap: 8px;
 		min-width: 0;
-		padding: 1px;
-		margin: -1px;
-		overflow-x: auto;
-		overflow-y: hidden;
-		scrollbar-width: none;
 	}
-	/* the strip scrolls (so it clips): draw the ring inside the button, not 4px outside it */
-	.srvseg :global(.seg > button:focus-visible) {
-		outline-offset: -2px;
-	}
-	.srvseg::-webkit-scrollbar {
-		display: none;
-	}
-	.srvopt {
-		position: relative;
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		--pin-ring: var(--bg-active);
-	}
-	/* unreachable: a quieter name (still pressable: its "정보" tab fixes the address or token) */
-	/* the pin sits on the label's corner like the server chips' */
-	.subopt {
-		position: relative;
-		--pin-ring: var(--bg);
-	}
-	.srvopt.off {
-		color: var(--text-faint);
-	}
+	.pane > .srvbar { width: min(100%, 240px); }
+	.target, .subopt { position: relative; --pin-ring: var(--bg); }
+	.target, .srvname { flex: 1; min-width: 0; }
 	.srvname {
-		min-width: 0;
-		max-width: 200px;
+		padding-left: 12px;
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		color: var(--text-dim);
+		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}

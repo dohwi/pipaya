@@ -80,6 +80,17 @@
 	backTrail({ place: () => browser.opened, key: (path) => path, restore: (path) => void browser.go(path), ready: () => !saving });
 	let input = $state<HTMLInputElement>();
 
+	// After navigation reveal the leaf of a long path without moving a typing caret.
+	$effect(() => {
+		const el = input;
+		// Focusing the name field resets a blurred path input to the beginning in Chromium.
+		void browser.creating;
+		if (el && browser.opened && browser.confirmedPath === browser.opened) {
+			const id = requestAnimationFrame(() => { el.scrollLeft = el.scrollWidth; });
+			return () => cancelAnimationFrame(id);
+		}
+	});
+
 	const base = (p: string) => p.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || "/";
 
 	/** Shortcuts: the browsed server's workspace first, then its home */
@@ -180,7 +191,7 @@
 		<input class="mono" bind:this={input} value={browser.typed} oninput={(e) => { browser.typed = e.currentTarget.value; browser.typedChanged(); }} onkeydown={onkey} spellcheck="false" autocomplete="off" aria-label={t("경로")} placeholder="/home/user/project" use:focus />
 		{#if !remote && browser.listing}
 			{@const fav = app.isFavDir(browser.listing.path)}
-			<button type="button" class="favbtn tap" class:on={fav} aria-pressed={fav} onclick={() => app.toggleFavDir(browser.listing!.path)} aria-label={fav ? t("즐겨찾기 해제") : t("즐겨찾기")} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
+			<button type="button" class="favbtn tap" class:on={fav} aria-pressed={fav} onclick={() => app.toggleFavDir(browser.listing!.path)} aria-label={fav ? t("즐겨찾기 해제") : t("즐겨찾기")} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기에 추가")}>
 				<Icon name="star" />
 			</button>
 		{/if}
@@ -197,18 +208,14 @@
 			</div>
 		</div>
 	{/if}
-	{#if !remote}
+	{#if !remote && app.favDirs.length}
 		<div class="recent">
 			<span class="label">{t("즐겨찾기")}</span>
-			{#if app.favDirs.length}
-				<div class="chips">
-					{#each app.favDirs as p (p)}
-						<FilterChip size="sm" mono on={browser.listing?.path === p} onclick={() => void enter(p)} title={p}><span class="flbl">{base(p)}</span></FilterChip>
-					{/each}
-				</div>
-			{:else}
-				<span class="hint">{t("경로 옆 ☆를 누르면 여기에 추가됩니다")}</span>
-			{/if}
+			<div class="chips">
+				{#each app.favDirs as p (p)}
+					<FilterChip size="sm" mono on={browser.listing?.path === p} onclick={() => void enter(p)} title={p}><span class="flbl">{base(p)}</span></FilterChip>
+				{/each}
+			</div>
 		</div>
 	{/if}
 
@@ -220,7 +227,7 @@
 		{:else if browser.listing}
 			{#if browser.listing.parent && !browser.part}
 				<!-- the label is a word, not "..": two dots have no ink height and sat 3px below the arrow -->
-				<button class="row wide up" onclick={() => void enter(browser.listing!.parent!)}><Icon name="chevron-down" /><span>{t("상위 폴더")}</span><span class="grow"></span><span class="hint mono">..</span></button>
+				<button class="row wide up" onclick={() => void enter(browser.listing!.parent!)}><Icon name="chevron-down" /><span>{t("상위 폴더")}</span></button>
 			{/if}
 			{#each browser.shown as d, i (d.path)}
 				<button class="row wide" class:hl={i === browser.active} ondblclick={() => void choose(d.path)} onclick={() => void enter(d.path)} title={t("한 번 누르면 열고, 두 번 누르면 바로 선택합니다")}>
@@ -251,14 +258,14 @@
 		{#snippet start()}
 			<!-- the visible name beside the switch; a click on it flips the switch too, as a checkbox label did -->
 			<span class="swrow"><Switch checked={browser.hidden} label={t("숨김 폴더")} onchange={(on) => { browser.hidden = on; void browser.go(browser.listing?.path); }} /><button type="button" class="swname" tabindex={-1} aria-hidden="true" onclick={() => { browser.hidden = !browser.hidden; void browser.go(browser.listing?.path); }}>{t("숨김 폴더")}</button></span>
-			<Button variant="ghost" size="sm" onclick={() => browser.startCreating()} disabled={!browser.listing || browser.creating}><Icon name="plus" /> {t("새 폴더")}</Button>
+			{#if !browser.creating}<Button variant="ghost" size="sm" onclick={() => browser.startCreating()} disabled={!browser.listing}><Icon name="plus" /> {t("새 폴더")}</Button>{/if}
 		{/snippet}
 		{#if mode === "default" && current?.saved}
 			<Button variant="ghost" disabled={saving} onclick={async () => (await saveDefault(null)) && onclose()}>{t("처음 설정으로")}</Button>
 		{:else if mode === "pick" && onreset}
 			<Button variant="ghost" disabled={saving} onclick={() => { onreset(); onclose(); }}>{resetLabel ?? t("자동 설정으로")}</Button>
 		{/if}
-		<Button variant="primary" disabled={!browser.confirmedPath || saving} onclick={() => browser.confirmedPath && void choose(browser.confirmedPath)}>
+		<Button variant="primary" disabled={browser.creating || !browser.confirmedPath || saving} onclick={() => browser.confirmedPath && void choose(browser.confirmedPath)}>
 			{mode === "pick" ? (confirmLabel ?? t("선택")) : mode === "default" ? t("기본값으로 저장") : t("여기서 시작")}
 		</Button>
 	</DialogFooter>
@@ -306,14 +313,8 @@
 		display: flex;
 		align-items: center;
 		gap: var(--dlg-gap-sm);
-		min-height: 36px; /* a chip row (28px) + 8px below: the empty hint keeps the same height */
+		min-height: 36px; /* a chip row (28px) + 8px below */
 		padding: 0 var(--dlg-px) var(--dlg-gap-sm);
-	}
-	/* whole-pixel line boxes (rule 3): the body's 1.55 made the empty-favourites hint 18.59px tall */
-	.hint {
-		font-size: var(--fs-xs);
-		line-height: 16px;
-		color: var(--text-faint);
 	}
 	.label {
 		font-family: var(--mono);
@@ -416,9 +417,6 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.grow {
-		flex: 1;
 	}
 	.swrow {
 		display: inline-flex;

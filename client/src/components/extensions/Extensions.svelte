@@ -19,7 +19,6 @@
 	import { serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { planPartialSave } from "../../lib/extensions/settings-save";
 	import { formKeys } from "../../lib/extensions/settings-store";
-	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import Marketplace from "./Marketplace.svelte";
 	import { fetchCompanion, hasMarketUpdate, fetchPackage, type MarketEntry } from "../../lib/extensions/marketplace";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -575,7 +574,6 @@
 			/>
 		{/snippet}
 		{#snippet notices()}
-			<PreviewSwitch kind="client" {id} name={manifestName(entry.package.manifest)} disabled={!!tasks.busy[id] || !!tasks.busy.$all || !!tasks.busy.$import} />
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
 			{:else if !on && src.needsApproval(id)}
@@ -612,6 +610,7 @@
 			needsServer={extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
 			onopenserver={pairedServer ? () => (selected = srvKey(pairedServer.name)) : undefined}
 			onback={closeDetail}
+			previewDisabled={!!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all}
 			onenable={() => enable(id)}
 			ondisable={() => disable(id)}
 			onsave={saveSettings.bind(null, openEntry)}
@@ -640,6 +639,7 @@
 			oncall={callServerMethod.bind(null, openServer)}
 			onpageevent={sendPageEvent.bind(null, openServer)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
+			previewDisabled={!!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all}
 			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
 			onback={closeDetail}
 			onsave={saveServerSettings.bind(null, openServer)}
@@ -658,11 +658,11 @@
 		<span class="market-copy">
 			<span class="market-head">
 				<strong>{t("확장 마켓플레이스")}</strong>
-				{#if catalog?.extensions.length}<Badge>{t("{n}개", { n: catalog.extensions.length })}</Badge>{/if}
+				{#if catalog?.extensions.length}<Badge size="sm">{t("{n}개", { n: catalog.extensions.length })}</Badge>{/if}
 			</span>
 			<span class="market-sub">{t("도구·테마·자동화 확장을 찾아 한 번에 설치합니다.")}</span>
 		</span>
-		<span class="market-go" aria-hidden="true"><span class="market-go-lbl">{t("열기")}</span><Icon name="chevron-right" /></span>
+		<span class="market-go" aria-hidden="true"><Icon name="chevron-right" /></span>
 	</button>
 
 	<section aria-labelledby="extensions-installed">
@@ -678,7 +678,7 @@
 		{#if tasks.busy.$import}<p class="hint" role="status">{t("파일을 읽는 중…")}</p>{/if}
 		{#if extensions.safeMode}
 			<Notice tone="warn" icon="shield" role="status">
-				{t("안전 모드라서 모든 확장이 멈춰 있습니다. 내 설정 → 확장에서 전환하거나 여기서 바로 해제할 수 있습니다.")}
+				{t("안전 모드라서 모든 확장이 멈춰 있습니다. 고급 → 확장에서 전환하거나 여기서 바로 해제할 수 있습니다.")}
 				{#snippet action()}<Button size="sm" disabled={tasks.busy.$safe} onclick={() => setSafeMode(false)}>{t("안전 모드 해제")}</Button>{/snippet}
 			</Notice>
 		{/if}
@@ -716,7 +716,6 @@
 			<div class="ext-slot" animate:reflow>
 				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name, off: ext.enabled === false }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half || ext.enabled === false} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
-						<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={!!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all} />
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
 					{/snippet}
 					{#snippet control()}{#if upd}{@render updateButton(upd, !!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all)}{/if}{/snippet}
@@ -764,7 +763,7 @@
 
 	.bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 	.bar-title { margin-right: auto; }
-	.market-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-set); color: var(--text); }
+	.market-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-set); color: var(--text); }
 	@media (hover: hover) {
 		.market-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
 		.market-btn:hover:not(:disabled) .market-go { color: var(--text); }
@@ -774,18 +773,14 @@
 	.market-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.market-btn:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); cursor: default; }
 	.market-btn:disabled .market-ico, .market-btn:disabled .market-head strong, .market-btn:disabled .market-sub, .market-btn:disabled .market-go { color: var(--disabled-fg); }
-	.market-ico { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--radius-control); background: var(--bg-active); border: 1px solid var(--border); color: var(--text); }
+	.market-ico { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-control); background: var(--bg-active); border: 1px solid var(--border); color: var(--text); }
 	.market-ico :global(svg) { width: 18px; height: 18px; }
 	.market-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 	.market-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.market-head strong { font-size: var(--fs-md); line-height: 20px; font-weight: 600; color: var(--text); }
 	.market-sub { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.market-go { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); }
-	.market-go-lbl { font-size: var(--fs-sm); line-height: 20px; }
 	.market-go :global(svg) { width: 16px; height: 16px; transition: transform var(--motion-fast) var(--ease-exit); }
-	@media (max-width: 600px) {
-		.market-go-lbl { display: none; }
-	}
 	.adds { display: flex; gap: 8px; }
 	.adds > :global(.btn) { flex: 1 1 0; min-width: 0; }
 	/* a <label> styled as the button: the file input fills it, invisible, so a click anywhere opens the picker; the ring follows the input */
@@ -793,6 +788,4 @@
 	.file.disabled { color: var(--disabled-fg); cursor: default; }
 	.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
 	.file:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-
 </style>

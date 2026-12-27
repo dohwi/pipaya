@@ -245,7 +245,7 @@
 				autocomplete="off"
 			/>
 			{#if chat}
-				<button class="b tap" aria-expanded={archive} aria-label={t("전체 기록 검색")} title={t("전체 기록 검색")} onclick={() => { archive = !archive; input?.focus(); }}><Icon name="clock" /></button>
+				<button class="b tap" aria-expanded={archive} aria-label={t("전체 기록 검색")} title={t("전체 기록 검색")} onclick={() => { archive = !archive; input?.focus(); }}><Icon name="clock" /><span>{t("전체 기록 검색")}</span></button>
 			{/if}
 			{#if !archive}
 			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : "0") : ""}</span>
@@ -285,6 +285,9 @@
 		max-width: calc(100% - 32px);
 		z-index: 6;
 	}
+	/* Share spare space, but let longer translations claim their actual width. */
+	.results :global(.seg.full) { grid-auto-columns: auto; }
+	.results :global(.seg.sm > button) { padding-inline: 4px; }
 	.results {
 		display: grid;
 		gap: 8px;
@@ -366,8 +369,19 @@
 			background: var(--accent-soft);
 		}
 	}
-	.b:disabled {
-		color: var(--disabled-fg);
+	.b[aria-expanded] {
+		display: flex;
+		justify-content: center;
+		gap: 4px;
+		font-size: var(--fs-xs);
+		white-space: nowrap;
+	}
+	.b[aria-expanded="true"] { background: var(--bg-active); }
+	@container (width >= 520px) {
+		.b[aria-expanded] { width: auto; padding: 0 8px; }
+	}
+	@container (width < 520px) {
+		.b span { display: none; }
 	}
 	.b:disabled {
 		color: var(--disabled-fg);

@@ -143,9 +143,9 @@
 		{/each}
 	</div>
 	<div class="actions">
+		<p class="note"><Icon name="shield" /><span>{t("토큰·비밀번호는 빠지지만, 공유하기 전에 한 번 확인하세요.")}</span></p>
 		<Button variant="primary" disabled={nothing} onclick={exportFile}><Icon name="download" /> {t("파일로 내보내기")}</Button>
 	</div>
-	<p class="note"><Icon name="shield" /><span>{t("토큰·비밀번호는 빠지지만, 공유하기 전에 한 번 확인하세요.")}</span></p>
 </section>
 
 <section class="set-group" aria-labelledby="bk-import">
@@ -255,13 +255,14 @@
 	}
 	.actions {
 		display: flex;
+		align-items: center;
 		justify-content: flex-end;
 		gap: 8px;
 		flex-wrap: wrap;
 	}
 	@media (max-width: 640px) {
 		.actions > :global(.btn) {
-			flex: 1;
+			flex: 1 1 100%;
 		}
 	}
 	.actions :global(svg) {
@@ -273,6 +274,7 @@
 	}
 	.note {
 		display: flex;
+		flex: 1 1 280px;
 		gap: 8px;
 		margin: 0;
 		font-size: var(--fs-xs);

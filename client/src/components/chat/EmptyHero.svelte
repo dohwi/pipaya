@@ -1,14 +1,25 @@
 <script lang="ts">
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import { t } from "../../lib/i18n";
+	import Icon from "../ui/Icon.svelte";
+	import { app } from "../../lib/store.svelte";
 	import StartActions from "./StartActions.svelte";
 
 	let { paneId }: { paneId: string | null } = $props();
+	const path = $derived(app.workdirAbs || t("서버 기본 폴더"));
+	const folder = $derived(path.split(/[\\/]/).filter(Boolean).pop() ?? path);
 </script>
 
 <!-- Keep both extension entry points; neither wraps the editor itself. -->
 {#snippet fallback()}
 	<h1>{t("무엇을 해볼까요?")}</h1>
+	{#if !paneId}
+		<button class="where tap" disabled={app.net !== "online"} title={path} aria-label={t("작업 폴더: {path}", { path })} onclick={() => (app.dirPicker = true)}>
+			<Icon name="folder" />
+			<span>{t("{folder}에서 시작", { folder })}</span>
+			<Icon name="chevron-down" />
+		</button>
+	{/if}
 	<StartActions />
 {/snippet}
 {#if paneId}
@@ -26,6 +37,34 @@
 		padding: 0 16px 24px;
 		overflow: auto;
 		text-align: center;
+	}
+	.intro[data-part="welcome"] { padding-bottom: 12px; }
+	.where {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		margin: 8px auto 0;
+		padding: 0 8px;
+		max-width: 100%;
+		height: 32px;
+		border-radius: var(--radius-sm);
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		pointer-events: auto;
+	}
+	.where span {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.where :global(svg) { flex: none; width: 14px; height: 14px; }
+	@media (hover: hover) {
+		.where:hover:not(:disabled) { background: var(--bg-hover); color: var(--text); }
+	}
+	@media (max-height: 480px) {
+		.intro[data-part="welcome"] { padding-bottom: 8px; }
+		.where { margin-top: 4px; }
 	}
 	h1 {
 		margin: 0;

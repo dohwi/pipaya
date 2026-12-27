@@ -249,7 +249,7 @@
 		aria-current={cur ? "true" : undefined}
 		aria-disabled={empty ? "true" : undefined}
 	>
-		<span class="ini">{lbl.initial}</span>
+		<span class="ini" class:pair={[...lbl.initial].length > 1}>{lbl.initial}</span>
 		{@render pinned(sec, d)}
 		{#if n > 0}<Pin count={n} tone={tone(st)} pulse={st === "working"} />{/if}
 	</button>
@@ -581,6 +581,10 @@
 	}
 	.agent.dir.member .ini {
 		font-size: var(--fs-lg);
+	}
+	.agent.dir.member .ini.pair {
+		font-size: var(--fs-sm);
+		line-height: 20px;
 	}
 	.agent.dir[aria-disabled="true"],
 	.agent.proj.folded[aria-disabled="true"] {

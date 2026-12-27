@@ -21,6 +21,8 @@ describe("peers", () => {
 		const list = [s("a", "A1"), s("b", "B1"), s("c", "C1", { closed: true }), s("d", "")];
 		const items = peerMentions(list, [group("결제 개편", "a", "b"), group("solo", "a")], "a");
 		expect(items.map((i) => i.insert)).toEqual(["@결제-개편", "@B1"]);
+		expect(items[0]!.sessionId).toBeUndefined();
+		expect(items[1]!.sessionId).toBe("b");
 		expect(items[1]!.desc).toContain("proj/app");
 	});
 

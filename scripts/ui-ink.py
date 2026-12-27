@@ -56,9 +56,9 @@ def check_modals(p):
     M = 'button[aria-label="사이드바 열기"]'
     cases = [
         ("mcp", ["SET", '.nav button.srvtab:has-text("MCP")']),  # the status item only shows once a server is connected
-        ("skills", ['button[aria-label^="스킬"]']),
-        ("cmds", ['button[aria-label^="서브에이전트 역할"]']),
-        ("ctx", ['button[aria-label^="AGENTS.md"]']),
+        ("skills", ['[role="menuitem"]:has-text("스킬")']),
+        ("cmds", ['[role="menuitem"]:has-text("서브에이전트 역할")']),
+        ("ctx", ['[role="menuitem"]:has-text("지침")']),
         ("settings", ["SET"]),
         # the server's panes are in the same settings nav (srvtab); on a phone the nav item opens the pane as its own page
         ("settings-agent", ["SET", '.nav button.srvtab:has-text("에이전트")']),
@@ -77,9 +77,9 @@ def check_modals(p):
             pg.goto(f"http://127.0.0.1:{env['CLIENT_PORT']}/", wait_until="networkidle")
             try:
                 for c in clicks:
-                    if c.startswith("button[aria-label^=") and pg.locator(".morebtn[aria-expanded=false]").first.is_visible():
-                        # a narrow pane folds the counts behind "⋯"
-                        pg.locator(".morebtn").first.click(timeout=2000)
+                    if c.startswith('[role="menuitem"]'):
+                        # the counts are entries of the setup button's menu
+                        pg.locator('.statusline button[aria-haspopup="menu"]').first.click(timeout=2000)
                         pg.wait_for_timeout(300)
                     if c == "SET":
                         if vw <= 820:

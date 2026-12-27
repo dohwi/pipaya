@@ -51,7 +51,7 @@
 	class={["grprow", folded && "gfolded", !app.graphOpen && n.current && g.id === app.activeGroup?.id && "cur"]}
 >
 	<RowFold foldKey={groupKey(g.id)} />
-	<RowOpen renaming={interactive && sb.groupRename.is(g.id)} onopen={() => (n.current ? app.openTab(g.id) : app.openIn(n.server.id, { session: members[0]!.id }))} title={g.name}>
+	<RowOpen renaming={interactive && sb.groupRename.is(g.id)} onopen={() => app.openSidebarTab(n.server.id, members[0]!.id, g.id)} title={g.name}>
 		<span class="lead"><Icon name="group" />{#if pinned}<PinMark />{/if}</span>
 		<RowTitle text={g.name} />
 		{#if folded}<span class="cbadge tint {ACTIVITY_TONE[gstate]}" title={t("{n}개", { n: members.length }) + (gstate !== "idle" ? ` · ${ACTIVITY_LABEL[gstate]}` : "")}>{members.length}</span>{/if}

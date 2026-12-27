@@ -12,16 +12,15 @@
 		mods = $bindable(),
 		appCursor,
 		onsend,
-		onbottom,
 		onkeyboard,
-		scrolledUp,
+		off = false,
 	}: {
 		mods: Mods;
 		appCursor: () => boolean;
 		onsend: (data: string) => void;
-		onbottom: () => void;
 		onkeyboard: () => void;
-		scrolledUp: boolean;
+		/** No connection: the keys reach no shell, so they are dimmed and do nothing */
+		off?: boolean;
 	} = $props();
 
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -35,6 +34,7 @@
 
 	const NO_MODS: Mods = { ctrl: false, alt: false, shift: false };
 	function fire(k: BarKey) {
+		if (off) return;
 		if (k.send) onsend(keySequence(k.send, mods, appCursor()));
 		else if (k.text) onsend(applyMods(k.text, mods).data);
 		if (mods.ctrl || mods.alt || mods.shift) mods = NO_MODS;
@@ -50,7 +50,7 @@
 		e.preventDefault(); // keep the terminal's focus (and the keyboard)
 		stop();
 		held = false;
-		if (!k.repeat) return;
+		if (!k.repeat || off) return;
 		timer = setTimeout(() => {
 			held = true;
 			fire(k);
@@ -64,6 +64,9 @@
 		if (!wasHeld) fire(k);
 	}
 	const noFocus = (e: Event) => e.preventDefault();
+	/** Enter, Space or a screen reader: a click no pointer made (a finger's own click has a count, and `up` handled it) */
+	const press = (e: MouseEvent, k: BarKey) => { if (e.detail === 0) fire(k); };
+	$effect(() => { if (off) stop(); });
 
 	// Edge fades only where more keys are hidden, so the bar shows that it scrolls
 	let strip: HTMLDivElement | undefined = $state();
@@ -95,7 +98,7 @@
 </script>
 
 {#snippet key(k: BarKey)}
-	<button class="k" class:icon={k.icon} title={k.title} aria-label={k.title} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={noFocus}>
+	<button class="k" class:icon={k.icon} title={k.title} aria-label={k.title} aria-disabled={off || undefined} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={(e) => press(e, k)}>
 		{#if k.icon}<Icon name={k.icon as IconName} />{:else}{k.label}{/if}
 	</button>
 {/snippet}
@@ -103,14 +106,11 @@
 <div class="bar" role="toolbar" aria-label={t("터미널 보조 키")}>
 	<div class="strip" class:fade-l={more.left} class:fade-r={more.right}>
 		<div class="keys" bind:this={strip} onscroll={measure} style:clip-path={cut ? `inset(0 ${cut}px 0 0)` : undefined}>
-			{#if scrolledUp}
-				<button class="k icon accent" aria-label={t("맨 아래로")} title={t("맨 아래로")} onpointerdown={noFocus} onclick={onbottom}><Icon name="arrow-down" /></button>
-			{/if}
 			{#each BAR_KEYS as k (k.id)}
 				{#if k.gap}<span class="sep" aria-hidden="true"></span>{/if}
 				{#if k.mod}
 					{@const on = mods[k.mod]}
-					<button class="k mod" class:on aria-pressed={on} title={k.title} onpointerdown={noFocus} onclick={() => (mods = { ...mods, [k.mod!]: !on })}>{k.label}</button>
+					<button class="k mod" class:on aria-pressed={on} aria-disabled={off || undefined} title={k.title} onpointerdown={noFocus} onclick={() => off || (mods = { ...mods, [k.mod!]: !on })}>{k.label}</button>
 				{:else}
 					{@render key(k)}
 				{/if}
@@ -245,10 +245,10 @@
 		color: var(--accent-fg);
 		font-weight: 700;
 	}
-	.k.accent {
-		background: var(--accent-soft);
-		border-color: transparent;
-		color: var(--text);
+	.k[aria-disabled="true"] {
+		background: var(--disabled-bg);
+		border-color: var(--disabled-border);
+		color: var(--disabled-fg);
 	}
 	.k:focus-visible {
 		outline: 2px solid var(--accent);

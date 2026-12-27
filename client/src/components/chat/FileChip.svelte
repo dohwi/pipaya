@@ -5,17 +5,18 @@
 
 	/** A file as a small card: a thumbnail (images) or the extension, the name and the size. A press opens the preview. */
 	let { name, size, preview, onopen, onremove, status, statusDetail }: { name: string; size?: number; preview?: string; status?: string; statusDetail?: string; onopen?: () => void; onremove?: () => void } = $props();
+	const suffix = $derived(name.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? "");
 </script>
 
 <span class="filechip">
-	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={status ? `${name}, ${status}` : t("{name} 미리보기", { name })} title={statusDetail}>
+	<button type="button" class="open" onclick={() => onopen?.()} disabled={!onopen} aria-label={status ? `${name}, ${status}` : t("{name} 미리보기", { name })} title={statusDetail ? `${name} · ${statusDetail}` : name}>
 		{#if preview}
 			<img src={preview} alt="" />
 		{:else}
 			<span class="ext mono">{extOf(name)}</span>
 		{/if}
 		<span class="meta">
-			<span class="nm">{name}</span>
+			<span class="nm"><span class="stem">{name.slice(0, name.length - suffix.length)}</span>{suffix}</span>
 			{#if status}
 				<span class="detail"><span class="status">{status}</span>{#if size !== undefined}<span class="sz mono">{sizeLabel(size)}</span>{/if}</span>
 			{:else if size !== undefined}
@@ -50,6 +51,7 @@
 		color: var(--text);
 		cursor: pointer;
 	}
+	.filechip:has(:global(.rm)) .open { padding-right: 20px; }
 	.open:disabled {
 		cursor: default;
 	}
@@ -79,10 +81,14 @@
 		min-width: 0;
 	}
 	.nm {
+		display: flex;
+		min-width: 0;
+		font-size: var(--fs-sm);
+	}
+	.stem {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--fs-sm);
 	}
 	.detail {
 		display: flex;

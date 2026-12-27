@@ -16,11 +16,12 @@
 	let {
 		item,
 		turn = [],
+		sameModel = false,
 		last = false,
 		live = false,
 		working = false,
 		elapsed,
-	}: { item: UserItem | AssistantItem; turn?: AssistantItem[]; last?: boolean; live?: boolean; working?: boolean; elapsed?: PromptDuration } = $props();
+	}: { item: UserItem | AssistantItem; turn?: AssistantItem[]; sameModel?: boolean; last?: boolean; live?: boolean; working?: boolean; elapsed?: PromptDuration } = $props();
 
 	const pane = getPane();
 	const session = $derived(app.sessionAny(pane.id, pane.server));
@@ -35,7 +36,7 @@
 	<ExtensionMount slot="message.user.after" props={{ item, paneId: pane.id }} />
 {:else}
 	<ExtensionPart part="message.assistant" props={{ item, turn, last, live, paneId: pane.id }}>
-		<AssistantMessage {item} {turn} {last} {live} {session} paneId={pane.id} onreply={(text) => (app.replyTo = { text })} />
+		<AssistantMessage {item} {turn} {sameModel} {last} {live} {session} paneId={pane.id} onreply={(text) => (app.replyTo = { text })} />
 	</ExtensionPart>
 	<ExtensionMount slot="message.assistant.after" props={{ item, turn, last, live, paneId: pane.id }} />
 {/if}

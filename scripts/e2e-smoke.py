@@ -227,6 +227,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
+            if not a.webkit_lifecycle:  # Chromium caret paging semantics
+                check_composer_paging()
 
         def reload_and_resize():
             # WebKit can fire pagehide before visibilitychange. The last presence PUT must survive navigation.
@@ -246,7 +248,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 page.wait_for_function("""w => {
                     const main = document.querySelector('main');
                     return innerWidth === w && main?.clientWidth > 0 &&
-                        main.classList.contains('narrow-main') === (main.clientWidth <= 720);
+                        main.classList.contains('narrow-main') === (main.clientWidth <= 960);
                 }""", arg=width)
                 page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
@@ -258,13 +260,43 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(heading).to_be_visible()
             expect(pane.get_by_role("textbox")).to_have_count(1)
             expect(pane.locator('[data-pipaya-logo]')).to_have_count(0)
-            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'), p.querySelector('[data-part="composer"]')].map(e => {
+            # The sidebar can still be moving after a resize. Measure all centres in the same frame.
+            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'),
+                    p.querySelector('[data-part="composer"]'), p.querySelector('[data-part="welcome"] .where')].map(e => {
+                if (!e) return null;
                 const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
             })""")
-            area, title, box, wrap = boxes
+            area, title, box, wrap, folder = boxes
             assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
-            assert 0 < box['top'] - title['bottom'] <= 25, boxes
+            welcome = pane.locator('[data-part="welcome"]')
+            if welcome.count():
+                expect(welcome.get_by_role("button", name=re.compile("^작업 폴더:"))).to_be_visible()
+                assert folder and abs(folder['cx'] - area['cx']) < 1, boxes
+                assert 0 < folder['top'] - title['bottom'] <= 9, boxes
+                assert 0 < box['top'] - folder['bottom'] <= 13, boxes
+            else:
+                assert 0 < box['top'] - title['bottom'] <= 25, boxes
+
+        def check_composer_paging():
+            # Simulate off-screen content at either shell boundary. Chromium can scroll
+            # even overflow:hidden ancestors sideways when paging a contenteditable.
+            field = composer()
+            field.fill("어디서")
+            try:
+                for shell in ("[data-part=app]", "body"):
+                    style = page.add_style_tag(content=f"{shell} {{position:relative}} {shell}::after {{content:'';position:absolute;left:100%;top:0;width:120px;height:1px}}")
+                    try:
+                        x = field.bounding_box()["x"]
+                        for key, offset in (("PageUp", 0), ("PageDown", 3)):
+                            field.press(key)
+                            page.wait_for_timeout(300)  # allow asynchronous browser scrolling
+                            assert field.bounding_box()["x"] == x, (shell, key)
+                            assert field.evaluate("() => getSelection().focusOffset") == offset, key
+                    finally:
+                        style.evaluate("s => s.remove()")
+            finally:
+                field.fill("")
 
         def check_new_chat_effect():
             # on by default on the empty screen, never in the way of the composer
@@ -373,9 +405,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()
             tree.locator('[data-file="nested"]').click(button="right")
             items = page.get_by_role("menuitem")
-            front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "삭제", "더 보기"]
+            front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "더 보기", "삭제"]
             expect(items).to_have_text(front)
-            items.last.click()
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(items.first).to_have_text("뒤로")
             page.keyboard.press("ArrowUp")
             expect(items.last).to_be_focused()
@@ -392,7 +424,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(items.first).to_have_text("새 대화")
             add.click()
             expect(page.get_by_role("menu")).to_have_count(0)
-            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            tree.get_by_role("button", name="파일 뷰어 접기").press("Enter")
+            expect(tree.get_by_role("button", name="파일 뷰어 펼치기")).to_be_focused()
 
         def b_fork_once():
             original = page.locator('[data-part="pane"][data-pane]').first.get_attribute('data-pane')
@@ -617,19 +650,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.go_back()
             expect(dropdown).to_have_attribute("aria-expanded", "false")
             expect(settings).to_be_visible()
-            settings.get_by_role("tab", name="내 설정", exact=True).click()
+            display = settings.get_by_role("tab", name="화면", exact=True)
+            display.press("ArrowDown")
+            expect(settings.get_by_role("tab", name="입력", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(settings.locator(".nav .picker .srvbar")).to_be_visible()
+            expect(settings.locator(".pane .srvbar, .subtabs")).to_have_count(0)
+            page.go_back()
+            expect(display).to_have_attribute("aria-selected", "true")
             settings.get_by_role("tab", name="백업", exact=True).click()
             settings.get_by_role("tab", name="기기 설정 이전").click()
             page.go_back()
             expect(settings.get_by_role("tab", name="항목별 백업")).to_have_attribute("aria-selected", "true")
             page.go_back()
-            expect(settings.get_by_role("tab", name="내 설정", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(settings.get_by_role("tab", name="화면", exact=True)).to_have_attribute("aria-selected", "true")
             # A detail replaces the list heading, even after a search. Back takes one step at a time.
             ext = {"name": "demo", "title": "Demo settings", "settingsId": "demo", "version": "1.0.0",
                    "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
             endpoint = api_base + "/server-extensions"
             # A reload must rescan files, not just GET the existing list. Change the same entry in place.
             settings.get_by_role("tab", name="서버 확장").click()
+            expect(settings.locator(".srvbar")).to_be_visible()
             reload_ext = settings.get_by_role("button", name="서버 확장 다시 불러오기", exact=True)
             expect(reload_ext).to_be_enabled()
             fixture = work / "data/extensions/reload-demo.js"
@@ -714,32 +754,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
-            role_count = page.get_by_role("button", name="서브에이전트 역할 1개", exact=True)
-            expect(role_count).to_be_visible()
-            expect(page.locator(".morebtn")).to_be_hidden()
-            # Change the pane, not the viewport. Both sides of the container breakpoint matter in split views.
-            pane = page.locator(".pane[data-pane]").first
-            for width in (601, 600):
-                pane.evaluate("(p, w) => { p.style.flex='none'; p.style.width=w+'px'; }", width)
-                expect(page.locator(".morebtn")).to_be_visible(visible=width <= 600)
-            pane.evaluate("p => { p.style.removeProperty('flex'); p.style.removeProperty('width'); }")
-            page.set_viewport_size({"width": 390, "height": 844})
-            expect(role_count).to_be_hidden()
-            page.get_by_role("button", name="부가 항목 더보기").click()
-            expect(role_count).to_be_visible()
-            # Make the counts overflow. The collapse control must not scroll away with them.
-            metrics = page.locator(".statusline .metrics")
-            metrics.evaluate("m => m.firstElementChild.style.minWidth = '480px'")
-            assert metrics.evaluate("m => m.scrollWidth > m.clientWidth")
-            close = page.get_by_role("button", name="부가 항목 접기")
-            expect(close).to_be_in_viewport(ratio=1)
-            close.click()
-            expect(role_count).to_be_hidden()
-            metrics.evaluate("m => m.firstElementChild.style.removeProperty('min-width')")
+            # The counts are listed by name behind one button, at every width of the pane and of the window.
+            setup = page.get_by_role("button", name="이 대화의 구성", exact=True)
+            role_count = page.get_by_role("menuitem", name="서브에이전트 역할 1개", exact=True)
+            for width, height in [(1280, 800), (390, 844)]:
+                page.set_viewport_size({"width": width, "height": height})
+                expect(setup).to_be_visible()
+                expect(role_count).to_have_count(0)
+                setup.click()
+                expect(role_count).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(role_count).to_have_count(0)
             page.set_viewport_size({"width": 1280, "height": 800})
-            expect(page.locator(".morebtn")).to_be_hidden()
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
-                page.get_by_role("button", name=f"{name} 1개", exact=True).click()
+                setup.click()
+                page.get_by_role("menuitem", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)
                 if endpoint == role_url:
                     row = dialog.locator('[data-role="reviewer"]')
@@ -1385,7 +1414,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert pixel(.4, .2) != [235, 38, 60, 255]
             page.keyboard.press("Control+Shift+z")
             assert pixel(.4, .2) == [235, 38, 60, 255]
-            page.keyboard.press("ArrowRight")
+            # A keyboard can pick a mark, move it in image coordinates and undo without leaving the editor.
+            canvas.press("Enter")
+            canvas.press("Shift+ArrowDown")
+            assert pixel(.4, .2) != [235, 38, 60, 255]
+            canvas.press("Control+z")
+            assert pixel(.4, .2) == [235, 38, 60, 255]
             expect(editor).to_be_visible()
             done.click()
             expect(view.locator("img")).not_to_have_attribute("src", middle)
@@ -1575,7 +1609,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
         def graph_window():
             active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
             original = active.get_attribute("data-tab")
-            page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            page.locator('button.navbtn[aria-label="그래프 뷰"]').click()
             def check_menu(view):
                 sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Menu target"})["id"]
                 target = view.locator(f'.card.session[data-card$="/{sid}"]')
@@ -1858,10 +1892,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(back).to_be_focused()
             back.tap()
             expect(card.locator(".expand")).to_be_focused()
-            opt = card.get_by_role("switch", name="Sample 프리뷰 버전 사용")
-            expect(opt).not_to_be_checked()
+            # The preview choice lives on the extension's page, not on its list card.
+            expect(card.get_by_role("switch")).to_have_count(0)
             expect(card.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_visible()
+            card.locator(".expand").tap()
+            opt = settings.get_by_role("switch", name="Sample 프리뷰 버전 사용")
+            expect(opt).not_to_be_checked()
             opt.tap()
+            expect(opt).to_be_checked()
+            back.tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
             assert card.evaluate("""el => {
                 const name = el.querySelector('.who');
@@ -1958,7 +1997,6 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(add).to_be_focused()
             back.tap()
             pp.unroute(api_base + "/mcp")
-            settings.get_by_role("tab", name="내 설정").tap()
             settings.get_by_role("tab", name="입력", exact=True).tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")
@@ -2113,7 +2151,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(demo_sheet.locator("[role=meter] .value")).to_have_text(["73%", "0%"])
             # used up: the card is switched off (greyed), and says so to a screen reader
             expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
-            expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
+            expect(demo_sheet.get_by_text("소진", exact=True)).to_be_visible()
+            expect(demo_sheet.locator(".sr-only")).to_have_text("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")
             # Paired cards: both spend lines start directly under their reset, regardless of amount length.
             budget = limits_sheet.locator('[data-tile="mistral"] .sub')
             expect(budget.locator('.amount')).to_have_count(2)
@@ -2523,6 +2562,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA reopened", "cwd": paths[3]})
             expect(empty.locator(".dirblock")).to_have_count(1)
             assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
+
+            # A sidebar row is a more specific selection than the project, even for the already-open chat.
+            for name, path in zip(("alpha", "beta"), paths):
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA " + name, "cwd": path})
+            alpha, beta = [pair.locator(".item.tab").filter(has_text="QA " + name) for name in ("alpha", "beta")]
+            expect(beta).to_be_visible()
+            project = pair.locator(".projtoggle")
+            alpha.locator(".open").click()
+            project.click()
+            expect(project).to_have_attribute("aria-current", "true")
+            beta.locator(".open").click()
+            expect(beta).to_have_class(re.compile(r"\bactive\b"))
+            expect(pair.locator(".proj.shown")).to_have_count(0, timeout=1000)
+            project.click()
+            beta.locator(".open").click()
+            expect(pair.locator(".proj.shown")).to_have_count(0, timeout=1000)
+            project.click()
+            pair.locator(f'[data-block="dir:{paths[0]}"] .dirtoggle').click()
+            expect(alpha).to_have_class(re.compile(r"\bactive\b"))
+            expect(pair.locator(".proj.shown")).to_have_count(0)
 
         def recover_project_picture():
             # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.

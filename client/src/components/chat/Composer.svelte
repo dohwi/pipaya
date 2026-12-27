@@ -35,6 +35,9 @@
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import { modelQuery } from "@shared/model-mentions";
+	import { modelRows } from "../../lib/model-mentions";
+	import { modelRefName } from "../../lib/model-name";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
 	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
@@ -118,7 +121,7 @@
 	const runningEnter = $derived(acpChat ? app.prefs.cliRunningEnter : app.prefs.runningEnter);
 	const acp = $derived(acpChat ? chat?.acp : undefined);
 	const compacting = $derived(chat?.compacting ?? false);
-	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
+	/** Most recent prompt of this conversation: Up brings it back into the empty input. */
 	const lastPrompt = $derived(lastPromptOf(chat?.items));
 	// A hidden window can miss the initial hint or outlive its standby. Retry on return,
 	// only for the focused composer. The store coalesces window focus, typing and menu hints.
@@ -143,8 +146,8 @@
 			document.removeEventListener("visibilitychange", prepare);
 		};
 	});
-	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
-	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");
+	/** The empty input names the key instead of printing the last prompt, which read as an unsent draft. Touch has no Up key. */
+	const idleHint = $derived(lastPrompt && !isTouch() ? t("메시지 보내기 · / 명령 · @ 파일 · ↑ 지난 메시지") : t("메시지 보내기 · / 명령 · @ 파일"));
 	const model = $derived(app.effectiveModelOf(pane.id));
 	const vision = $derived(model?.vision ?? false);
 	const media = $derived(mediaAttachments(attached.files, model));
@@ -616,6 +619,8 @@
 	// ── @mentions: the other sessions and groups, then whatever extensions add (`sdk.mentions.set`) ──
 	const mentionItems = $derived([...peerMentions(app.sessions, app.groups, pane.id), ...extensions.mentions().filter((m) => !m.except || m.except !== pane.id)]);
 	const atMention = $derived(cdArg !== null || slashQuery !== null || argSuggestions || mention ? null : mentionAt("at", text, caret));
+	const dollar = $derived(cdArg !== null || slashQuery !== null || argSuggestions || mention || atMention ? null : modelQuery(text, caret));
+	const modelMatches = $derived(dollar ? modelRows(dollar.query, app.models, app.providers, app.favModels, app.toolsInfo?.delegate, app.session(pane.id)?.toolOverrides?.delegate ?? !app.toolsInfo?.disabled.includes("delegate")) : []);
 	const atMatches = $derived(atMention ? matchMentions(mentionItems, atMention.query) : []);
 
 	const mentionCwd = $derived((pane.id ? app.memberDir(pane.id) : null) || app.workdirAbs); // the agent reads relative paths against where it works now
@@ -627,7 +632,7 @@
 	});
 
 	/** Which of the four kinds of typing owns the menu, and whether it shows (see lib/slash-menu). */
-	const menuKind = $derived(menuKindOf({ slashQuery, hasArgSuggestions: argSuggestions !== null, cdArg, fileMention: mention !== null, atMention: atMention !== null }));
+	const menuKind = $derived(menuKindOf({ slashQuery, hasArgSuggestions: argSuggestions !== null, cdArg, fileMention: mention !== null, atMention: atMention !== null || dollar !== null }));
 	const slashOpen = $derived(
 		!locked && menuOpen(menuKind, {
 			dismissed: slashDismissed,
@@ -635,7 +640,7 @@
 			fileLoaded: mentionLoaded,
 			files: mentionFiles.length,
 			images: imageMatches.length + attachmentMatches.length,
-			mentions: atMatches.length,
+			mentions: atMatches.length + modelMatches.length,
 			attachments: attached.images.length,
 			slashRows: argSuggestions ? argSuggestions.options.length : slashList.length,
 			slashRequireMatch: !argSuggestions && !!slashScope?.onlyWhenMatched,
@@ -652,7 +657,7 @@
 			: menuKind === "file"
 				? fileRows(imageMatches, mentionFiles, attachmentMatches)
 				: menuKind === "mention"
-					? mentionRows(atMatches)
+					? (dollar ? modelMatches : mentionRows(atMatches))
 					: argSuggestions
 						? optionRows(argSuggestions.options)
 						: slashRows(slashList.map((it) => ("skill" in it || "template" in it || "family" in it || "cli" in it ? it : { command: it })), inlineSkills, app.favSkills, slashQuery ?? ""),
@@ -683,11 +688,6 @@
 		if (!file) return;
 		if (!pickedPaths.includes(file.path)) pickedPaths.push(file.path);
 		applyMention(mention, `#${file.path}${file.dir ? "" : " "}`, file.dir);
-	}
-	/** Replace the @token with the chosen group member. */
-	function pickAt(index: number) {
-		const m = atMatches[index];
-		if (m && atMention) applyMention(atMention, `${m.insert} `);
 	}
 	// Esc hides the menu only for the text it was pressed on; any further typing brings it back.
 	$effect(() => {
@@ -806,7 +806,13 @@
 		editor?.commitComposition();
 		if (cdArg !== null) return completeCd(index);
 		if (mention) return pickMention(index);
-		if (atMention) return pickAt(index);
+		const target = atMention ?? dollar;
+		if (target) {
+			// Use the displayed, deduplicated row. Its id is the canonical insertion for either trigger.
+			const row = menuItems[index];
+			if (row) applyMention(target, `${row.id} `);
+			return;
+		}
 		if (argSuggestions) {
 			const option = argSuggestions.options[index];
 			if (!option) return;
@@ -1321,7 +1327,7 @@
 		return !!p && (!p.cmd.needsChat || Boolean(pane.id));
 	});
 	const slashArgValues = $derived(argumentValuesOf(text));
-	const parts = $derived(tokenizeComposer(text, { slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, files: attached.files.length, paths: pickedPaths }));
+	const parts = $derived(tokenizeComposer(text, { modelLabel: ref => modelRefName(app.models, ref), slashCommands: slashCommandNames, slashArgs: slashArgValues, commands: [...templateList.map((x) => `${PROMPT_PREFIX}${x.name}`), ...familyList.map((f) => `${f.prefix}:${f.name}`)], skills: skillList, mentions: mentionItems.map((m) => m.insert.slice(1)), images: attached.images.length, files: attached.files.length, paths: pickedPaths }));
 
 	function insertAttachmentToken(token: string) {
 		const pos = editor?.isFocused() ? editor.getSelection().start : caret;
@@ -1722,7 +1728,7 @@
 		{#if scheduling}
 			<ScheduleSheet ask={scheduling.ask} newChat={!pane.id} blocked={submitBusy ? null : scheduleBlocked} onsubmit={scheduleDraft} onclose={closeSchedule} />
 		{:else if slashOpen}
-			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
+			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : dollar ? msg("모델") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
 		{#if hasQueue}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.
@@ -1741,15 +1747,12 @@
 				<FileStrip files={attached.files} {media} onremove={removeFile} />
 			{/if}
 			<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-			{#if promptHint && !voiceActive && !locked}
-				<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
-			{/if}
 			<ComposerEditor
 				bind:this={editor}
 				bind:text
 				{parts}
 				readonly={composerReadonly}
-				placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				placeholder={voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : idleHint}
 				ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 				onkeydown={onKey}
@@ -1795,6 +1798,8 @@
 				{/key}
 			{/if}
 
+			<!-- with the input's own tools, away from send: beside it a slip locked the input instead of sending -->
+			<IconButton icon="unlock" label={t("입력창 잠금")} title={shortcutTitle(t("입력창 잠금"), lockKey)} onclick={toggleLock} />
 			{#key app.link}
 				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
@@ -1802,7 +1807,6 @@
 			</div>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
-				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
 			{/if}
 			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
@@ -2055,21 +2059,6 @@
 	.field-wrap.calm {
 		opacity: 0.5;
 	}
-	/* mirrors the editor's first line so it reads as a placeholder */
-	.prompt-hint {
-		position: absolute;
-		top: 12px;
-		left: 16px; /* the box has a 1px border, so the hint text lands on the editor's own 16px (x 17) */
-		right: 16px;
-		font-family: var(--font-input);
-		font-size: var(--fs-lg);
-		line-height: 24px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		pointer-events: none;
-		color: var(--text-faint);
-	}
 	/* working: the hint stays plain grey; the box takes the shared .glow-working outline (app.css) */
 	.box.glow-working {
 		--glow-base: var(--border-strong);
@@ -2117,20 +2106,9 @@
 			--composer-line: 12px;
 			--composer-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
 		}
-		.prompt-hint {
-			top: 8px;
-			left: 12px;
-			right: 12px;
-		}
+
 	}
-	@container (max-width: 420px) {
-		@media (pointer: fine) {
-			.prompt-hint {
-				font-size: var(--fs-md);
-				line-height: 20px;
-			}
-		}
-	}
+
 
 	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */
 	@media (hover: hover) and (pointer: fine) {

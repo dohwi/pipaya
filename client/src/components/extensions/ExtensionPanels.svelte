@@ -23,6 +23,7 @@
 		(panel.placement ?? "panel") === placement &&
 		extensions.installed.some((entry) => entry.package.manifest.id === panel.owner && entry.state === "active")
 	));
+	const multipleOwners = $derived(available.some((panel) => panel.owner !== available[0]?.owner));
 	const failing = $derived(available.filter((panel) => panel.tone === "danger"));
 	const selected = $derived(available.find((panel) => panelKey(panel) === extensions.activePanel));
 	const modalOpen = $derived(placement === "panel" && extensions.panelOpen && !!selected);
@@ -117,7 +118,7 @@
 				<Accordion variant="box" open={panel.open} onchange={(v) => toggle(panel, v)}>
 					{#snippet head()}
 						<span class="summary-title">{panel.title}</span>
-						<span class="owner">{ownerName(panel.owner)}</span>
+						{#if showOwner(panel)}<span class="owner">{ownerName(panel.owner)}</span>{/if}
 					{/snippet}
 					<ExtensionSurface {panel} />
 				</Accordion>
@@ -140,7 +141,6 @@
 		<Modal
 			onclose={() => extensions.closePanel()}
 			title={`${t("확장 화면")} · ${ownerName(selected.owner)}`}
-			sub={t("확장에서 제공하는 별도 화면입니다.")}
 			divider
 			width={selected.size?.width ? `${selected.size.width}px` : "3xl"}
 			height={selected.size?.height ? `${selected.size.height}px` : "760px"}
@@ -152,9 +152,8 @@
 			<!-- Keep extension panel keystrokes from leaking into global app shortcuts while preserving Tab/Esc on Modal. -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="workspace" onkeydown={(e) => { if (e.key !== "Escape" && e.key !== "Tab") e.stopPropagation(); }} onkeyup={(e) => e.stopPropagation()}>
-				{#if available.length}
+				{#if available.length > 1 || selected.tone === "danger"}
 					<nav class="tabbar" aria-label={t("확장 화면 선택")}>
-						<span class="cbadge total" aria-hidden="true">{available.length}</span>
 						<div class="railwrap">
 						<IconButton icon="chevron-left" label={t("이전 화면 보기")} class={["step prev", { idle: !canPrev }]} tabindex={-1} disabled={!canPrev} onclick={() => page(-1)} />
 						<div
@@ -168,9 +167,9 @@
 							use:rovingKeys={{ item: ".fchip" }}
 						>
 							{#each available as panel (panelKey(panel))}
-								<FilterChip size="lg" current danger={panel.tone === "danger"} on={selected === panel} onclick={() => open(panel)}>
+								<FilterChip size="lg" title={panel.title} current danger={panel.tone === "danger"} on={selected === panel} onclick={() => open(panel)}>
 									<span class="nav-title">{panel.title}</span>
-									{#if showOwner(panel)}<span class="owner railowner">{ownerName(panel.owner)}</span>{/if}
+									{#if multipleOwners && showOwner(panel)}<span class="owner railowner">{ownerName(panel.owner)}</span>{/if}
 								</FilterChip>
 							{/each}
 						</div>
@@ -182,11 +181,8 @@
 					<div class="feedback" aria-live="polite" aria-atomic="true">{error}</div>
 					{#key panelKey(selected)}
 						<section aria-label={selected.title}>
-							<div class="surface-heading">
-								{#if showOwner(selected)}<span class="eyebrow">{ownerName(selected.owner)}</span>{/if}
-								<h3>{selected.title}</h3>
-								{#if selected.description}<p>{selected.description}</p>{/if}
-							</div>
+							{#if showOwner(selected)}<h3>{selected.title}</h3>{/if}
+							{#if selected.description}<p class="hint">{selected.description}</p>{/if}
 							<ExtensionSurface panel={selected} />
 						</section>
 					{/key}
@@ -209,12 +205,12 @@
 	.feedback { color: var(--danger); font-size: var(--fs-xs); line-height: 1.6; overflow-wrap: anywhere; }
 	.feedback:empty { display: none; }
 	.workspace { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--bg); }
-	.tabbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px 12px 8px 20px; background: var(--bg-side); border-bottom: 1px solid var(--border); }
-	.total { margin-right: 4px; }
+	.tabbar { flex: none; display: flex; align-items: center; gap: 4px; padding: 4px calc(var(--dlg-px) - 4px); background: var(--bg-side); border-bottom: 1px solid var(--border); }
 	/* the arrows float over the ends of the rail, so they take no room while there is nothing to scroll */
 	.railwrap { position: relative; flex: 1; min-width: 0; display: flex; }
-	.rail { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-snap-type: x proximity; scrollbar-width: none; }
+	.rail { position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 4px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scroll-padding-inline: 32px; scrollbar-width: none; }
 	.rail::-webkit-scrollbar { display: none; }
+	.rail :global(.fchip:focus-visible) { outline-offset: -2px; }
 	.rail.fade-l { mask-image: linear-gradient(to right, transparent, #000 28px); }
 	.rail.fade-r { mask-image: linear-gradient(to left, transparent, #000 28px); }
 	.rail.fade-l.fade-r { mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent); }
@@ -224,24 +220,20 @@
 	:global(.iconbtn.step svg) { width: 16px; height: 16px; }
 	/* only the arrow that can scroll is shown */
 	:global(.iconbtn.step.idle) { opacity: 0; pointer-events: none; }
-	.nav-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; }
-	.owner { font-size: var(--fs-2xs); color: var(--text-faint); overflow-wrap: anywhere; }
+	.nav-title { min-width: 0; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); font-weight: 600; }
+	.owner { line-height: 16px; font-size: var(--fs-2xs); color: var(--text-faint); overflow-wrap: anywhere; }
 	.railowner { flex: none; max-width: 90px; padding-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-left: 1px solid var(--border); }
-	.panel-body { flex: 1; min-width: 0; min-height: 0; padding: 24px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
+	.panel-body { flex: 1; min-width: 0; min-height: 0; padding: 16px var(--dlg-px) 24px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; }
 	.panel-body > .feedback { margin-bottom: 16px; }
-	.surface-heading { margin-bottom: 24px; padding-bottom: 20px; border-bottom: 1px solid var(--border); }
-	.eyebrow { font-family: var(--mono); font-size: var(--fs-2xs); color: var(--text-faint); overflow-wrap: anywhere; }
-	h3 { margin: 8px 0 0; font-size: var(--fs-2xl); font-weight: 650; letter-spacing: -0.03em; overflow-wrap: anywhere; }
-	.surface-heading p { margin: 8px 0 0; color: var(--text-dim); font-size: var(--fs-xs); line-height: 1.7; overflow-wrap: anywhere; }
+	h3 { margin: 0 0 16px; font-size: var(--fs-lg); line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+	.hint { margin: 0 0 16px; overflow-wrap: anywhere; }
+	h3:has(+ .hint) { margin-bottom: 4px; }
 	.composer-panels { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-	.summary-title { flex: 1; min-width: 0; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; overflow-wrap: anywhere; }
+	.summary-title { flex: 1; line-height: 20px; min-width: 0; color: var(--text-dim); font-size: var(--fs-xs); font-weight: 600; overflow-wrap: anywhere; }
 	.composer-panels .owner { max-width: 40%; }
 	.composer-panels.in-sidebar { max-height: calc(var(--dvh) * 0.45); overflow-x: hidden; overflow-y: auto; padding: 0 8px 8px; }
 	@media (max-width: 640px) {
-		.tabbar { padding: 8px 12px; }
 		:global(.iconbtn.step) { display: none; }
-		.panel-body { flex: 1; padding: 20px 16px; }
-		.surface-heading { margin-bottom: 20px; }
 	}
 
 	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */

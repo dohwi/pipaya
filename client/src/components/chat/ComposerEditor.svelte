@@ -1,5 +1,8 @@
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { mount, onDestroy, unmount, untrack } from "svelte";
+	import SessionMentionLogo from "./SessionMentionLogo.svelte";
+	import ModelLogo from "../models/ModelLogo.svelte";
+	import { modelIcon, splitModelRef } from "../../lib/model-name";
 	import { caretOnFirstVisualLine, caretOnLastVisualLine } from "../../lib/caret-line";
 	import type { ComposerPart } from "../../lib/composer-text";
 	import {
@@ -84,6 +87,43 @@
 	let lastText = "";
 	let wrapAffinity: WrapAffinity | null = null;
 
+	// The editable DOM owns the chip nodes. Keep Svelte logos alive across ordinary keystrokes,
+	// and release them when a chip is removed or the editor replaces its children.
+	const logos = new Map<HTMLElement, { sessionId?: string; icon?: string; server: typeof app.serverId; destroy: () => void }>();
+	onDestroy(() => { for (const logo of logos.values()) logo.destroy(); });
+	function syncLogos(root: HTMLElement) {
+		for (const [slot, logo] of logos) {
+			if (root.contains(slot)) continue;
+			logo.destroy();
+			logos.delete(slot);
+		}
+		for (const slot of root.querySelectorAll<HTMLElement>(".tok > .model-logo")) {
+			const chip = slot.parentElement!;
+			const token = chip.dataset.token!;
+			const old = logos.get(slot);
+			if (chip.dataset.kind === "mention") {
+				const target = app.mentionIndex.resolve(token.slice(1));
+				const sessionId = target?.kind === "session" ? target.id : undefined;
+				const server = target?.kind === "session" ? target.server ?? app.serverId : null;
+				if (old && old.sessionId === sessionId && old.server === server) continue;
+				old?.destroy();
+				logos.delete(slot);
+				if (sessionId) {
+					const component = untrack(() => mount(SessionMentionLogo, { target: slot, props: { id: sessionId, server: server ?? undefined } }));
+					logos.set(slot, { sessionId, server, destroy: () => { void unmount(component); } });
+				}
+				continue;
+			}
+			const { provider, id } = splitModelRef(token.slice(2, -1));
+			const icon = modelIcon(app.models, provider, id);
+			const server = app.serverId;
+			if (old && old.icon === icon && old.server === server) continue;
+			old?.destroy();
+			const component = untrack(() => mount(ModelLogo, { target: slot, props: { provider, model: id, icon, size: 12, colored: true } }));
+			logos.set(slot, { icon, server, destroy: () => { void unmount(component); } });
+		}
+	}
+
 	/** Reconcile token chips into the DOM whenever `parts` changes outside an active IME composition. */
 	$effect(() => {
 		const target = el;
@@ -122,6 +162,7 @@
 		} else if (hadFocus && textChanged) {
 			scrollCaretIntoView(target);
 		}
+		if (logos.size || currentText.includes("@") || currentText.includes("$[")) syncLogos(target);
 		lastText = currentText;
 		pendingSelection = null;
 		pendingScrollOffset = null;
@@ -524,7 +565,7 @@
 		outline: 0;
 		background: transparent;
 		padding: 12px 16px 4px;
-		font-family: var(--font-input); /* Manrope with a shorter caret (app.css); shared with .prompt-hint */
+		font-family: var(--font-input); /* Manrope with a shorter caret (app.css) */
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */
@@ -611,6 +652,12 @@
 	.editor :global(.tok.command) {
 		--hue: var(--accent);
 		font-weight: 600;
+	}
+	.editor :global(.tok .model-logo:empty) { display: none; }
+	.editor :global(.tok .model-logo) {
+		flex: none;
+		width: 12px;
+		height: 12px;
 	}
 	.editor :global(.tok svg.ic) {
 		display: block;

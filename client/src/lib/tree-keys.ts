@@ -69,8 +69,11 @@ export function treeKeys(node: HTMLElement) {
 		const block = header ? blockOf(row) : null;
 		const firstChild = header && block ? rows.findIndex((r, i) => i > index && block.contains(r)) : -1;
 		// the header of the closest block around this row (for a header: the block around its own block)
-		const around = (header ? blockOf(row)?.parentElement : row)?.closest(".dirblock, .projblock, .grp, .srv");
-		const parentRow = around ? rows.find((r) => r.matches(HEAD) && blockOf(r) === around) : undefined;
+		const BLOCK = ".dirblock, .projblock, .grp, .srv";
+		let around = (header ? blockOf(row)?.parentElement : row)?.closest(BLOCK);
+		let parentRow: HTMLElement | undefined;
+		// an open split tab has no header row: go on to the folder around it
+		for (; around && !parentRow; around = around.parentElement?.closest(BLOCK)) parentRow = rows.find((r) => r.matches(HEAD) && blockOf(r) === around);
 		const parent = parentRow && parentRow !== row ? rows.indexOf(parentRow) : -1;
 		const move = treeMove(e.key, index, rows.length, { header, open, foldable: !!fold, parent, firstChild });
 		if (!move) return;

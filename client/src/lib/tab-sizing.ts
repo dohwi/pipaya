@@ -11,6 +11,8 @@ export const TAB_UNBOUNDED = 9999;
 export const TAB_MIN_CAP_DESKTOP = 128;
 /** The narrowest cap with a touch screen / phone strip (the close button is in the flow) */
 export const TAB_MIN_CAP_COMPACT = 152;
+/** The open tab stays readable up to this width when it shares the header's row: nothing else in that row has its title */
+export const TAB_OPEN_MIN = 240;
 /** Sub-pixel slack so rounding never pushes the last tab over the edge */
 export const TAB_SAFETY_PX = 1;
 
@@ -40,23 +42,36 @@ export function computeTabCap(availableWidth: number, fixedWidth: number, itemWi
 	return null;
 }
 
+/**
+ * `computeTabCap` for the tabs around an open one that may stay up to `openMin` wide: when the shared cap would cut it
+ * shorter than that, it takes its width first and the others share what is left.
+ */
+export function computeCapAround(availableWidth: number, fixedWidth: number, itemWidths: readonly number[], open: number, openMin: number, minCap: number): number | null {
+	const cap = computeTabCap(availableWidth, fixedWidth, itemWidths, minCap);
+	const keep = Math.min(clean(itemWidths[open] ?? 0), openMin);
+	if (cap === null || keep <= cap) return cap;
+	return computeTabCap(availableWidth, clean(fixedWidth) + keep, itemWidths.filter((_, i) => i !== open), minCap) ?? cap;
+}
+
 const px = (n: number) => `${n}px`;
 const isSlide = (n: Node | null) => {
 	const el = n && (n.nodeType === 1 ? (n as Element) : n.parentElement);
 	return !!el && typeof el.closest === "function" && !!el.closest(".slide-ind");
 };
 
-/** Sizes the strip's tabs: sets `--tab-max` on the node. Pass `paused` while a drag is on (the drop gaps would jump the widths). */
-export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
+/** Sizes the strip's tabs: sets `--tab-max` on the node. Pass `paused` while a drag is on (the drop gaps would jump the widths),
+ *  `openMin` where the open tab keeps up to that width (the strip's CSS must allow it too). */
+export function tabFit(strip: HTMLElement, options: { paused?: boolean; openMin?: number } = {}) {
 	const bar = strip.parentElement;
 	const view = strip.ownerDocument?.defaultView ?? (globalThis as unknown as Window);
 	let paused = !!options.paused;
+	let openMin = options.openMin ?? 0;
 	let disposed = false;
 	let raf = 0;
 	let lastApplied = "";
 	let minCap = TAB_MIN_CAP_DESKTOP;
 	/** Natural (unbounded) tab geometry: only invalidated when tabs/text/fonts/media change, so container resizes never toggle `--tab-max` twice. */
-	let natural: { fixed: number; widths: number[] } | null = null;
+	let natural: { fixed: number; widths: number[]; open: number } | null = null;
 
 	const mq = view.matchMedia?.(COMPACT_QUERY) ?? null;
 	if (mq?.matches) minCap = TAB_MIN_CAP_COMPACT;
@@ -117,10 +132,10 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 			const totalNatural = Number.isFinite(maxRight) ? Math.max(0, maxRight - origin + padRight) : 0;
 			const widths = items.map((e) => e.getBoundingClientRect().width);
 			const fixed = Math.max(0, totalNatural - widths.reduce((s, w) => s + w, 0));
-			geom = { fixed, widths };
+			geom = { fixed, widths, open: items.findIndex((e) => e.classList.contains("on")) };
 			natural = geom;
 		}
-		const cap = computeTabCap(avail, geom.fixed, geom.widths, minCap);
+		const cap = computeCapAround(avail, geom.fixed, geom.widths, geom.open, openMin, minCap);
 		const next = cap === null ? px(TAB_UNBOUNDED) : px(cap);
 		if (touchedUnbounded || next !== lastApplied) strip.style.setProperty("--tab-max", next);
 		if (next !== lastApplied) {
@@ -176,10 +191,12 @@ export function tabFit(strip: HTMLElement, options: { paused?: boolean } = {}) {
 	measure(true);
 
 	return {
-		update(next: { paused?: boolean } = {}) {
+		update(next: { paused?: boolean; openMin?: number } = {}) {
 			const was = paused;
+			const wasMin = openMin;
 			paused = !!next.paused;
-			if (was && !paused) {
+			openMin = next.openMin ?? 0;
+			if ((was && !paused) || wasMin !== openMin) {
 				natural = null;
 				measure(true);
 			}

@@ -442,7 +442,7 @@
 	const waitingFirst = $derived(chat.running && chat.ready && chat.items[chat.items.length - 1]?.kind === "user");
 
 	const reconcileRows = transcriptRows();
-	const rows = $derived(reconcileRows(chat.items, type => !!extensions.messageRendererFor(type)));
+	const rows = $derived(reconcileRows(chat.items, type => !!extensions.messageRendererFor(type), chat.running));
 
 	function heading(ts: number, previousTs: number) {
 		if (!ts) return null;
@@ -541,7 +541,7 @@
 						{:else if u.kind === "user"}
 							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={row.span && promptDuration(row.span, id => chat.tools[id]?.endedAt, row.open && chat.running)} />
 						{:else}
-							<Message item={u.items[u.items.length - 1]!} turn={u.items} last={end} live={end && chat.running} />
+							<Message item={u.items[u.items.length - 1]!} turn={u.items} sameModel={row.sameModel} last={end} live={end && chat.running} />
 							{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
 								<FollowUpSuggestions
 									suggestions={chat.suggestions}

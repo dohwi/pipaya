@@ -20,7 +20,7 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 
 ## One message, end to end
 
-1. The composer calls `POST /sessions/:id/messages`.
+1. The composer calls `POST /sessions/:id/messages`. Model picks travel as `$[provider/model]` text, not executable commands. The composer, sent messages and server share `shared/model-mentions.ts`; see [delegation](delegate.md) for policy and fallback behavior.
 2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
 3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
 4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI. Before pi's loop, `autoCompact()` compacts when the context plus the messages about to be sent reaches the threshold; between turns `compactMidRun()` does the same.
@@ -69,6 +69,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Reading and writing sessions and messages | `store.ts` |
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts`. Refusals identify the matching rule; admin handoff has fixed checks independent of the user’s bash switches. `sessions.ts` distinguishes session overrides from server defaults. The optional `independentApproval` question hint describes a server confirmation independent of `ask_user`; only server-side question policy authorizes answers. |
+| Generated images | `image-generation.ts` saves original files, then uses the resize worker for smaller inline previews of large PNGs. Chat history and forks keep the preview; edits by path use the original. If no smaller preview is available, the original stays inline. |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
 | Workspace tree and trash | `routes/workspace-viewer-routes.ts` pages directory listings for the tree and folder preview. `routes/workspace-entry.ts` stages bounded folder copies before publishing, refusing links and `.git` rather than skipping content. Trash requires confirmation of the contents and uses a single rename to preserve the whole tree for undo. Separate mounts (as in `compose.yaml`) prevent that move. |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
@@ -127,7 +128,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
-| Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. `lib/thinking.ts` wraps directional shortcuts within the active model’s advertised levels. The action queue reads the latest effort after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
+| Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. Effort cycling wraps through the active model’s supported levels from `lib/thinking.ts`. Speed cycling follows the picker’s order from Auto, using explicit model tiers or a catalog lookup. The action queue reads the latest effort or speed after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |

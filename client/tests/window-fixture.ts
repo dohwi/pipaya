@@ -143,20 +143,34 @@ async function conversation() {
 	assert.deepEqual(calls, [["s", { thinkingLevel: "high" }], ["s", { thinkingLevel: "xhigh" }], ["s", { provider: "p", model: "n", thinkingLevel: "medium" }]]);
 	assert.equal(app.session("other")?.thinkingLevel, "medium");
 	app.activeId = "s";
-	// Raise and lower wrap in both directions from the latest saved level.
+	// Cycle through supported levels and wrap from the latest saved level.
 	calls.length = 0;
 	link.models = [{ id: "n", provider: "p", reasoning: true, configured: true, thinkingLevels: ["low", "medium", "high"] }];
-	for (const id of ["raiseThinking", "raiseThinking", "lowerThinking", "lowerThinking", "lowerThinking"] as const) runAction(id);
+	for (let i = 0; i < 3; i++) runAction("cycleThinking");
 	await tick();
-	assert.deepEqual(calls, ["high", "low", "high", "medium", "low"].map(thinkingLevel => ["s", { thinkingLevel }]));
+	assert.deepEqual(calls, ["high", "low", "medium"].map(thinkingLevel => ["s", { thinkingLevel }]));
 	calls.length = 0;
-	for (const thinkingLevels of [["low"], []]) {
+	for (const thinkingLevels of [["low"], ["low", "low"]]) {
 		link.models = [{ id: "n", provider: "p", reasoning: true, configured: true, thinkingLevels }];
-		runAction("raiseThinking");
-		runAction("lowerThinking");
+		runAction("cycleThinking");
 		await tick();
 		assert.deepEqual(calls, []);
 	}
+	link.models = [{ id: "n", provider: "p", serviceTiers: ["priority"] }];
+	for (let i = 0; i < 3; i++) runAction("cycleSpeed");
+	await tick();
+	assert.deepEqual(calls, ["default", "priority", null].map(serviceTier => ["s", { serviceTier }]));
+	calls.length = 0;
+	const catalog = link.api.catalogTiers;
+	link.models = [{ id: "n", provider: "p", tierCatalogId: "catalog/n" }];
+	link.api.catalogTiers = async (model: string) => {
+		assert.equal(model, "catalog/n");
+		return { tiers: ["flex"] };
+	};
+	runAction("cycleSpeed");
+	await tick();
+	assert.deepEqual(calls, [["s", { serviceTier: "flex" }]]);
+	link.api.catalogTiers = catalog;
 	app.conversation = conversation;
 	link.api.patchSession = patch;
 	link.models = [];

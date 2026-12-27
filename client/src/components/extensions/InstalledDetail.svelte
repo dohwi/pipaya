@@ -14,6 +14,7 @@
 	import ExtensionPage from "./ExtensionPage.svelte";
 	import ExtensionMount from "./ExtensionMount.svelte";
 	import ExtensionPart from "./ExtensionPart.svelte";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import PermissionList from "./PermissionList.svelte";
 	import RemoveExtensionConfirm from "./RemoveExtensionConfirm.svelte";
 	import SettingsForm from "./SettingsForm.svelte";
@@ -35,6 +36,7 @@
 		needsServer,
 		oninstallserver,
 		upgrade,
+		previewDisabled,
 		onback,
 		onenable,
 		ondisable,
@@ -63,6 +65,8 @@
 		oninstallserver?: () => void;
 		/** A newer marketplace version of this extension, with what the button does */
 		upgrade?: { version: string; busy?: boolean; disabled: boolean; onclick: () => void };
+		/** An install or update is running: the preview choice waits for it */
+		previewDisabled: boolean;
 		onback: () => void;
 		onenable: () => void;
 		ondisable: () => void;
@@ -143,6 +147,7 @@
 		{#if problem}<Notice tone="warn" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
 		{:else if awaitingApproval}<Notice tone="warn" animated role="status">{src.approvalReason(id) === "updated" ? t(APPROVAL_UPDATE_HINT) : t(APPROVAL_HINT)}</Notice>{/if}
 	</div>
+	<PreviewSwitch kind="client" {id} name={displayName} disabled={previewDisabled} />
 	{#if src.runs}
 		{#each extensions.partChoices(id) as choice (choice.part)}
 			{@const label = t("화면 제공자 · {part}", { part: choice.part })}

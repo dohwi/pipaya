@@ -2826,6 +2826,13 @@ class AppStore {
     else this.showDir(serverId, landing.dir.path);
   }
 
+  /** A sidebar row selects its own folder, even when its pane is already open. Tab-bar clicks keep the project. */
+  openSidebarTab(serverId: string, pane: string, group?: string) {
+    this.tabProject = null;
+    if (group && serverId === this.serverId) this.openTab(group);
+    else this.openIn(serverId, { session: pane });
+  }
+
   /** Show a folder: the tab last used in it, else its first one. `serverId` other than the open one switches server. */
   openDir(serverId: string, path: string) {
     this.tabProject = null;

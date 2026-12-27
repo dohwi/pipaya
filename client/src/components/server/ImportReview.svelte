@@ -17,7 +17,7 @@
 <div class="review">
 	<div class="rhead">
 		<Icon name="file" />
-		<span class="rname">{filename}</span>
+		<span class="rname" title={filename}>{filename}</span>
 		<button type="button" class="textlink" onclick={oncancel}>{t("다른 파일")}</button>
 	</div>
 
@@ -147,9 +147,9 @@
 	}
 	.cm {
 		margin-left: auto;
-		padding-left: 8px;
+		max-width: 55%;
 		font-size: var(--fs-xs);
-		line-height: 16px;
+		line-height: 20px;
 		color: var(--text-faint);
 		overflow-wrap: anywhere;
 		text-align: right;

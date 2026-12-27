@@ -7,7 +7,7 @@
 	import { easeEnter, easeExit, ms } from "../../lib/motion";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
-	import { SETTINGS_TABS, needsOnlineServer, type SettingsTabId } from "../../lib/settings-search";
+	import { DEVICE_SECTIONS, type DeviceSection, SETTINGS_TABS, needsOnlineServer, type SettingsTabId } from "../../lib/settings-search";
 	import { extensionRows, type ExtensionRow } from "../../lib/settings-extension-rows";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { navGroups } from "../../lib/settings-phone";
@@ -29,7 +29,8 @@
 		extId = $bindable(),
 		dir = $bindable(),
 		installFor = $bindable(null),
-		serverName = "",
+		generalSub = $bindable(),
+		serverPicker,
 		server,
 		serverOnline = true,
 		phone = false,
@@ -42,7 +43,8 @@
 		/** Set to a client extension id to open its install preview in the 확장 section (the clip of a pair whose client half is missing) */
 		installFor?: string | null;
 		/** Label above the chosen server's sections, so it is clear which server they belong to */
-		serverName?: string;
+		serverPicker: import("svelte").Snippet;
+		generalSub: DeviceSection;
 		server: Server | null;
 		/** False while the server does not answer: its sections (all but "정보") are greyed out and cannot be opened. */
 		serverOnline?: boolean;
@@ -120,7 +122,11 @@
 		else if (link.id) openExt(link.tab, link.id);
 		else go(link.tab);
 	}
-	function go(next: TabId) {
+	function go(next: TabId, section?: DeviceSection) {
+		if (section) {
+			if (next === tab) dir = DEVICE_SECTIONS.findIndex(x => x.id === section) > DEVICE_SECTIONS.findIndex(x => x.id === generalSub) ? 1 : -1;
+			generalSub = section;
+		}
 		extId = null;
 		onopen?.();
 		if (next === tab) return;
@@ -157,36 +163,34 @@
 >
 	<div class="glabel" aria-hidden="true">{t("이 기기")}</div>
 	{#each groups.common as x (x.id)}
-		{@render item(x)}
-	{/each}
-	{#if server}
-		<div class="gsep" role="separator" aria-orientation="horizontal"></div>
-		<div class="glabel" aria-hidden="true" title={serverName}><span>{serverName}</span></div>
-		{#each groups.server as x, i (x.id)}
-			{#if i > 0 && x.cluster !== groups.server[i - 1]?.cluster}
-				<div class="subsep" aria-hidden="true"></div>
-			{/if}
+		{#if x.id === "general"}
+			{#each DEVICE_SECTIONS as section (section.id)}{@render item(x, section)}{/each}
+		{:else}
 			{@render item(x)}
-		{/each}
+		{/if}
+	{/each}
+	<div class="gsep" role="separator" aria-orientation="horizontal"></div>
+	<div class="picker">{@render serverPicker()}</div>
+	{#if server}
+		{#each groups.server as x (x.id)}{@render item(x)}{/each}
 	{/if}
-	{#if groups.last.length}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
 	{#each groups.last as x (x.id)}
 		{@render item(x)}
 	{/each}
 </div>
 </div>
 
-{#snippet item(x: (typeof SETTINGS_TABS)[number])}
+{#snippet item(x: (typeof SETTINGS_TABS)[number], section?: (typeof DEVICE_SECTIONS)[number])}
 			{@const off = !serverOnline && needsOnlineServer(x.id)}
 			{@const kids = off ? [] : extsOf(x.id)}
 			{@const open = kids.length > 0 && !strip.current && !collapsed[x.id]}
-			{@const active = tab === x.id && !(open && kids.some((kid) => kid.id === extId))}
+			{@const active = tab === x.id && (!section || generalSub === section.id) && !(open && kids.some((kid) => kid.id === extId))}
 			{@const schedCount = !off && x.id === "schedules" && server ? app.schedules.all(server.id).count : 0}
 			<div class="row" class:has={kids.length > 0} class:counted={!kids.length && schedCount > 0}>
-				<button role="tab" class:srvtab={x.server} disabled={off} title={off ? t("서버에 연결되어 있지 않습니다") : x.sub ? t(x.sub) : undefined} aria-selected={!phone && active} tabindex={phone || active ? 0 : -1} class:on={!phone && active} onclick={() => go(x.id)}>
-					<span class="nico"><Icon name={x.icon} />{#if x.id === "models" && server && app.issueCount(server.id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(server.id) })} />{:else if hasUpdate(x.id) && !open}<Pin tone="ok" label={x.id === "info" ? t("서버 업데이트 있음") : t("업데이트 있음")} />{/if}</span>
+				<button role="tab" class:srvtab={x.server} disabled={off} title={off ? t("서버에 연결되어 있지 않습니다") : !section && x.sub ? t(x.sub) : undefined} aria-selected={!phone && active} tabindex={phone || active ? 0 : -1} class:on={!phone && active} onclick={() => go(x.id, section?.id)}>
+					<span class="nico"><Icon name={section?.icon ?? x.icon} />{#if x.id === "models" && server && app.issueCount(server.id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(server.id) })} />{:else if hasUpdate(x.id) && !open}<Pin tone="ok" label={x.id === "info" ? t("서버 업데이트 있음") : t("업데이트 있음")} />{/if}</span>
 					<span class="nt">
-						<span class="nl">{t(x.label)}</span>
+						<span class="nl">{t(section?.label ?? x.label)}</span>
 					</span>
 					{#if phone && !kids.length}<span class="go" aria-hidden="true"><Icon name="chevron-right" /></span>{/if}
 				</button>
@@ -240,13 +244,7 @@
 		margin: 8px 4px 4px; /* 4px nav gap + 8 = 12 above the rule, 4 + 4 = 8 below it, before the server's label */
 		background: var(--border);
 	}
-	.nav .subsep {
-		flex: none;
-		height: 1px;
-		margin: 4px 12px;
-		background: var(--border);
-		opacity: 0.65;
-	}
+	.picker { flex: none; min-width: 0; }
 	.nav .upmark {
 		flex: none;
 		display: inline-flex;
@@ -543,8 +541,8 @@
 			height: 24px;
 			margin: 0 4px;
 		}
-		.nav .subsep {
-			display: none;
+		.picker {
+			width: 180px;
 		}
 		.nav .tree, .nav button.fold, .nav .cbadge {
 			display: none;

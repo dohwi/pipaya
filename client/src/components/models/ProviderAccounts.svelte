@@ -74,7 +74,7 @@
 						<span class="pname">{p.name}</span>
 						<div class="tags">
 							<InlineFacts items={["API KEY"]} />
-							{#if p.configured}<Badge tone="ok" size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
+							{#if p.configured}<Badge size="sm"><Icon name="check" /> {t("사용 가능")}</Badge>{/if}
 						</div>
 					</div>
 					<EndpointDefaultField {serverId} endpoint={{provider:p.id}} />

@@ -103,8 +103,7 @@ export type ActionId =
   | "modelPicker"
   | "cycleModel"
   | "cycleThinking"
-  | "raiseThinking"
-  | "lowerThinking"
+  | "cycleSpeed"
   | "splitRight"
   | "splitDown"
   | "stop"
@@ -335,19 +334,13 @@ const BASE: Omit<ActionDef, "group">[] = [
     id: "cycleThinking",
     label: msg("추론 강도 순환"),
     hint: msg("minimal → … → max, 끝에서 처음으로 돌아갑니다"),
-    default: "",
+    default: "Shift+Tab",
   },
   {
-    id: "raiseThinking",
-    label: msg("추론 강도 올리기"),
-    hint: msg("모델이 지원하는 범위에서 한 단계 올립니다. 최고 강도에서는 최저 강도로 돌아갑니다"),
-    default: "Mod+Shift+Period",
-  },
-  {
-    id: "lowerThinking",
-    label: msg("추론 강도 내리기"),
-    hint: msg("모델이 지원하는 범위에서 한 단계 내립니다. 최저 강도에서는 최고 강도로 돌아갑니다"),
-    default: "Mod+Shift+Comma",
+    id: "cycleSpeed",
+    label: msg("응답 속도 순환"),
+    hint: msg("자동부터 모델이 지원하는 속도를 차례로 선택합니다. 고속은 추가 요금이 들 수 있습니다"),
+    default: "Mod+Shift+Slash",
   },
   {
     id: "forkSession",
@@ -401,7 +394,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "steer",
     label: msg("작업 중 기본 전송"),
-    hint: msg("내 설정에서 선택한 대기열 또는 끼워 넣기를 실행합니다"),
+    hint: msg("입력에서 선택한 대기열 또는 끼워 넣기를 실행합니다"),
     default: "Enter",
     fixed: true,
   },
@@ -624,8 +617,7 @@ const GROUP: Partial<Record<ActionId, ActionDef["group"]>> = {
   modelPicker: "model",
   cycleModel: "model",
   cycleThinking: "model",
-  raiseThinking: "model",
-  lowerThinking: "model",
+  cycleSpeed: "model",
   splitRight: "layout",
   splitDown: "layout",
   focusLeft: "pane",

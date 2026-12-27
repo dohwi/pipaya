@@ -11,7 +11,7 @@
 	/** Footer = the line of counts and figures under the input. Which items show, their order, and how a full line behaves; this device only. */
 	const labels: Record<FooterItemId, { name: string; icon: string }> = {
 		elapsed: { name: msg("이번 실행 경과 시간"), icon: "clock" },
-		agents: { name: msg("AGENTS.md"), icon: "prompt" },
+		agents: { name: msg("AGENTS.md"), icon: "file" },
 		skills: { name: msg("스킬"), icon: "skill" },
 		mcp: { name: msg("MCP 서버"), icon: "plug" },
 		roles: { name: msg("서브에이전트 역할"), icon: "bot" },
@@ -46,18 +46,21 @@
 </div>
 <span class="hint">{t("입력창 아래 줄에 띄울 항목과 순서입니다. 이 기기에만 적용됩니다")}</span>
 
-<div class="list" role="list">
-	{#each f.order as id, i (id)}
-		{@const shown = !f.hidden.includes(id)}
-		<div class="item" class:off={!shown} role="listitem">
-			<Icon name={labels[id].icon as never} />
-			<span class="name">{t(labels[id].name)}</span>
-			<Switch checked={shown} label={t(labels[id].name)} onchange={(on) => app.prefs.toggleFooterItem(id, on)} />
-			<button class="mv tap" aria-label={t("위로")} disabled={i === 0} onclick={() => app.prefs.moveFooterItem(id, -1)}><Icon name="arrow-up" /></button>
-			<button class="mv tap" aria-label={t("아래로")} disabled={i === f.order.length - 1} onclick={() => app.prefs.moveFooterItem(id, 1)}><Icon name="arrow-down" /></button>
-		</div>
-	{/each}
-</div>
+<details>
+	<summary>{t("표시할 항목")}<Icon name="chevron-down" /></summary>
+	<div class="list" role="list">
+		{#each f.order as id, i (id)}
+			{@const shown = !f.hidden.includes(id)}
+			<div class="item" class:off={!shown} role="listitem">
+				<Icon name={labels[id].icon as never} />
+				<span class="name">{t(labels[id].name)}</span>
+				<Switch checked={shown} label={t(labels[id].name)} onchange={(on) => app.prefs.toggleFooterItem(id, on)} />
+				<button class="mv tap" aria-label={t("위로")} disabled={i === 0} onclick={() => app.prefs.moveFooterItem(id, -1)}><Icon name="arrow-up" /></button>
+				<button class="mv tap" aria-label={t("아래로")} disabled={i === f.order.length - 1} onclick={() => app.prefs.moveFooterItem(id, 1)}><Icon name="arrow-down" /></button>
+			</div>
+		{/each}
+	</div>
+</details>
 
 <SettingRow label={t("출력 속도 표시")} hint={t("요청별은 작성 중인 응답의 실시간 속도와 마지막 응답의 속도입니다. 평균은 불러온 응답 기준이며, 눌러서 여는 상세 정보에는 항상 둘 다 나옵니다")}>
 	<Segmented size="sm" full={false} label={t("출력 속도 표시")} value={f.speed} options={speeds.map((o) => ({ id: o.id, label: t(o.label) }))} onchange={(speed) => app.prefs.setFooter({ speed })} />
@@ -70,6 +73,15 @@
 </SettingRow>
 
 <style>
+	summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		min-height: 40px;
+		cursor: pointer;
+	}
+	summary::-webkit-details-marker { display: none; }
+	details[open] summary :global(svg) { transform: rotate(180deg); }
 	.hint {
 		line-height: 16px; /* whole-pixel line: the body's 1.55 left this card 0.6px off the grid from here down */
 	}

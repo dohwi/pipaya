@@ -9,6 +9,8 @@ interface Row {
 	unit: Unit;
 	previousTs: number;
 	last: boolean;
+	/** The next answer is by the same model: that one's foot names it, so this one's need not. */
+	sameModel: boolean;
 	/** Only ordinary prompts own a span. An unclosed span hides its duration while running. */
 	span?: readonly Unit[];
 	open: boolean;
@@ -18,7 +20,7 @@ interface Row {
  * stays the same. No DOM windowing or height estimates: selection, find, and native scroll anchors stay intact. */
 export function transcriptRows() {
 	let previous = new Map<string, Row>();
-	return (items: readonly ChatItem[], renders: (type: string) => boolean): Row[] => {
+	return (items: readonly ChatItem[], renders: (type: string) => boolean, running = false): Row[] => {
 		const units: Unit[] = [];
 		const seen = new Set<string>();
 		const add = (u: Unit) => {
@@ -48,11 +50,25 @@ export function transcriptRows() {
 
 		const next = new Map<string, Row>();
 		let previousTs = 0;
+		// from the end: is the answer after this one by the same model?
+		const repeats = new Set<Unit>();
+		let nextModel = "";
+		for (let i = units.length - 1; i >= 0; i--) {
+			const unit = units[i]!;
+			// another account went on from here: the answer above the line keeps its name
+			if (unit.kind === "user" && unit.item.switched) nextModel = "";
+			// the answer being written has no foot yet, so the one before it keeps the name until it is done
+			const by = unit.kind === "turn" && !(running && i === units.length - 1) ? modelOf(unit.items) : "";
+			if (!by) continue;
+			if (by === nextModel) repeats.add(unit);
+			nextModel = by;
+		}
 		for (let i = 0; i < units.length; i++) {
 			const unit = units[i]!;
 			const key = keyOf(unit);
 			const old = previous.get(key);
 			const last = i === units.length - 1;
+			const sameModel = repeats.has(unit);
 			let span: readonly Unit[] | undefined;
 			let open = false;
 			if (isPrompt(unit)) {
@@ -62,8 +78,8 @@ export function transcriptRows() {
 				span = old?.span && old.span.length === end - i && old.span.every((u, n) => u === units[i + n])
 					? old.span : units.slice(i, end);
 			}
-			next.set(key, old && old.unit === unit && old.span === span && old.open === open && old.last === last && old.previousTs === previousTs
-				? old : { key, unit, span, open, last, previousTs });
+			next.set(key, old && old.unit === unit && old.span === span && old.open === open && old.last === last && old.sameModel === sameModel && old.previousTs === previousTs
+				? old : { key, unit, span, open, last, sameModel, previousTs });
 			previousTs = timestampOf(unit) || previousTs;
 		}
 		previous = next;
@@ -71,5 +87,10 @@ export function transcriptRows() {
 	};
 }
 
+/** The model and level an answer's foot names: its last message's. */
+const modelOf = (items: readonly AssistantItem[]) => {
+	const tail = items[items.length - 1]!;
+	return tail.model ? `${tail.provider ?? ""}/${tail.model}/${tail.thinkingLevel ?? ""}` : "";
+};
 const isPrompt = (u: Unit) => u.kind === "user" && !u.item.goal && !u.item.switched;
 const same = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((v, i) => v === b[i]);

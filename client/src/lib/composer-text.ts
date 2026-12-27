@@ -1,3 +1,4 @@
+import { modelMentions } from "@shared/model-mentions";
 import { splitQuote } from "./quote";
 
 /**
@@ -95,7 +96,7 @@ export function knownMention(token: string, names: readonly string[]): string | 
 }
 
 /** A run of message text: plain, or a token the chat draws as a chip (`@name` of a known session or group, `#imageN`, `#fileN`, `#path`, `/skill:name`, `/prompt:name`). */
-export type TextPart = { text: string; kind?: "mention" | "image" | "attachment" | "file" | "skill" | "prompt"; name?: string };
+export type TextPart = { text: string; kind?: "model" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt"; name?: string };
 
 /** A `#` token that reads as a file path (optional `:line` / `:line-end`): has a `/` or ends in a letter-led extension (`#src/a.ts:42`, `#README.md`), not `#96`, `#v1.5`, or `#main`. */
 export const FILE_TOKEN = /^(?=[^\s#]*[A-Za-z])[^\s#]*(?:\/[^\s#]*|\.[A-Za-z][A-Za-z0-9]{0,7})(?::\d+(?:-\d+)?)?$/;
@@ -108,6 +109,20 @@ export const FILE_TOKEN = /^(?=[^\s#]*[A-Za-z])[^\s#]*(?:\/[^\s#]*|\.[A-Za-z][A-
  * `/prompt:name` for prompt templates. Trailing particles and punctuation stay text.
  */
 export function splitTokens(text: string, known: { names: readonly string[]; images?: number; files?: number; skills?: readonly string[] }): TextPart[] {
+	const refs = modelMentions(text);
+	if (!refs.length) return splitTokensPlain(text, known);
+	const parts: TextPart[] = [];
+	let pos = 0;
+	for (const { start, text: token, ref } of refs) {
+		if (pos < start) parts.push(...splitTokensPlain(text.slice(pos, start), known));
+		parts.push({ kind: "model", text: token, name: ref });
+		pos = start + token.length;
+	}
+	if (pos < text.length) parts.push(...splitTokensPlain(text.slice(pos), known));
+	return parts;
+}
+
+function splitTokensPlain(text: string, known: { names: readonly string[]; images?: number; files?: number; skills?: readonly string[] }): TextPart[] {
 	const hasSkills = !!known.skills?.length && text.includes("/skill:");
 	const hasPrompts = text.includes("/prompt:");
 	if (!/[@#]/.test(text) && !hasSkills && !hasPrompts) return [{ text }];
@@ -157,6 +172,7 @@ export function splitTokens(text: string, known: { names: readonly string[]; ima
 }
 
 export interface Known {
+	modelLabel?: (ref: string) => string;
 	/** `prefix:name` of the command-family entries (`/snip:review`) that exist */
 	commands: readonly string[];
 	skills: readonly { name: string }[];
@@ -176,7 +192,7 @@ export interface Known {
 
 /** A run of composer text: plain, or a token drawn as an inline chip matching TokenText. */
 export type ComposerPart = {
-	kind: "text" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt" | "command";
+	kind: "text" | "model" | "mention" | "image" | "attachment" | "file" | "skill" | "prompt" | "command";
 	text: string;
 	name?: string;
 };
@@ -190,6 +206,20 @@ const MIRROR_CALL = /^\/(?:skill|prompt):([a-z0-9]+(?:-[a-z0-9]+)*)(?![A-Za-z0-9
  * `/prompt:name`, `/prefix:name`). Adjacent plain runs are merged so the DOM renderer sees minimal text nodes.
  */
 export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
+	const refs = modelMentions(text);
+	if (!refs.length) return tokenizeComposerPlain(text, known);
+	const parts: ComposerPart[] = [];
+	let pos = 0;
+	for (const { start, text: token, ref } of refs) {
+		if (pos < start) parts.push(...tokenizeComposerPlain(text.slice(pos, start), known, pos === 0));
+		parts.push({ kind: "model", text: token, name: known.modelLabel?.(ref) ?? ref });
+		pos = start + token.length;
+	}
+	if (pos < text.length) parts.push(...tokenizeComposerPlain(text.slice(pos), known, pos === 0));
+	return parts;
+}
+
+function tokenizeComposerPlain(text: string, known: Known, leading = true): ComposerPart[] {
 	if (!text) return [];
 	if (!text.includes("#") && !text.includes("@") && !text.includes("/")) return [{ kind: "text", text }];
 	let commandSet: Set<string> | undefined;
@@ -205,7 +235,7 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 	};
 
 	let last = 0;
-	if (known.slashCommands?.length) {
+	if (leading && known.slashCommands?.length) {
 		const lm = LEADING_SLASH.exec(text);
 		if (lm && new Set(known.slashCommands.map((c) => c.toLowerCase())).has(lm[3]!.toLowerCase())) {
 			pushText(lm[1]!);
@@ -220,7 +250,7 @@ export function tokenizeComposer(text: string, known: Known): ComposerPart[] {
 	}
 	for (const m of text.matchAll(MIRROR_TOKEN)) {
 		const index = m.index ?? 0;
-		if (index < last) continue;
+		if (index < last || (!leading && index === 0 && !m[1])) continue;
 		const full = m[0]!;
 		const lead = m[1]!;
 		const tok = m[2]!;

@@ -897,16 +897,44 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// The events table holds replay payloads, and closed sessions accumulate bulky inline toolResult images; prune both
 	// and incrementally reclaim SQLite pages / truncate the WAL. Also at startup: a server restarted more often than the
 	// 6 hour timer would otherwise never prune.
+	let continuation: ReturnType<typeof setTimeout> | undefined;
+	const drainStorage = (cutoff: number | undefined, reclaim: boolean) => {
+		let moreImages = false;
+		let morePages = false;
+		if (cutoff !== undefined) {
+			try {
+				const slice = store.pruneClosedToolImages(cutoff);
+				moreImages = slice.more;
+				reclaim ||= slice.updated > 0;
+			} catch (e) { server.log.warn({ err: e }, "pruning old closed tool images failed"); }
+		}
+		if (reclaim) {
+			try {
+				const result = maintainDb(db, { maxIncrementalPages: 4096, budgetMs: 40 });
+				morePages = result.reclaimedPages > 0 && result.remainingPages > 0;
+			} catch (e) { server.log.warn({ err: e }, "sqlite maintenance failed"); }
+		}
+		// Keep the cutoff fixed until the scan finishes; vacuum-only retries must not restart it.
+		if (moreImages || morePages) {
+			continuation = setTimeout(() => {
+				continuation = undefined;
+				drainStorage(moreImages ? cutoff : undefined, morePages);
+			}, sessions.runningCount > 0 ? 2000 : 500);
+			continuation.unref?.();
+		}
+	};
 	const runMaintenance = () => {
 		try { bus.prune(EVENT_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old events failed"); }
-		try { store.pruneClosedToolImages(Date.now() - CLOSED_TOOL_IMAGE_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old closed tool images failed"); }
 		try { deviceTokens.expireIdle(); } catch (e) { server.log.warn({ err: e }, "expiring idle devices failed"); }
-		try { maintainDb(db); } catch (e) { server.log.warn({ err: e }, "sqlite maintenance failed"); }
+		if (!continuation) drainStorage(Date.now() - CLOSED_TOOL_IMAGE_RETENTION_MS, true);
 	};
 	runMaintenance();
 	const prune = setInterval(runMaintenance, 6 * 3600_000);
 	prune.unref?.();
-	teardown.onClose(() => clearInterval(prune));
+	teardown.onClose(() => {
+		clearInterval(prune);
+		if (continuation) clearTimeout(continuation);
+	});
 
 	// Schedule one-time conversion of legacy `auto_vacuum = NONE` DBs AFTER startup pruning and AFTER listen(),
 	// only while idle, so large DBs never block startup or trip the desktop sidecar's 20 s connect timeout.

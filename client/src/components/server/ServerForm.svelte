@@ -255,11 +255,11 @@
 			<button type="button" class="back" onclick={close}><Icon name="chevron-left" /> {t("서버")}</button>
 			<div class="title">
 				<h2>{editing ? app.serverLabel(editing) : t("서버 추가")}</h2>
-				{#if editing}<span class="sub mono">{editing.baseUrl}</span>{/if}
+				{#if editing && tab !== "info"}<span class="sub mono">{editing.baseUrl}</span>{/if}
 			</div>
 		</header>
 	{:else}
-		<ModalHeader title={editing ? app.serverLabel(editing) : t("서버 추가")} sub={editing?.baseUrl} subMono onclose={close} />
+		<ModalHeader title={editing ? app.serverLabel(editing) : t("서버 추가")} sub={tab === "info" ? undefined : editing?.baseUrl} subMono onclose={close} />
 	{/if}
 	{/if}
 
@@ -313,9 +313,6 @@
 		<form onsubmit={submit} in:paneIn={{ x: dir * 18 }}>
 			<div class="body">
 				<div class="set-group fields">
-				<FormField label={`${t("이름")} (${tc("optional", "선택")})`}>
-					<input class="field" bind:value={name} readonly={busy} placeholder={t("예: 집 서버")} autocomplete="off" maxlength="40" />
-				</FormField>
 				<FormField label={t("서버 주소")}>
 					<input
 						class="field mono"
@@ -329,6 +326,7 @@
 						spellcheck="false"
 					/>
 				</FormField>
+				{#if openHttp}<Notice tone="warn" raised>{t("암호화되지 않은 http 주소입니다. Tailscale 주소나 https를 권장합니다.")}</Notice>{/if}
 				<FormField label={t("액세스 토큰")}>
 					<div class="tokenrow">
 						<input
@@ -337,7 +335,7 @@
 							type={showToken ? "text" : "password"}
 							bind:value={token}
 							readonly={busy}
-							placeholder={t("server/data/token 의 내용")}
+							placeholder={t("서버의 액세스 토큰을 붙여넣으세요")}
 							autocapitalize="off"
 							autocomplete="off"
 							spellcheck="false"
@@ -348,9 +346,11 @@
 					</div>
 				</FormField>
 
-				{#if openHttp}<Notice tone="warn" raised>{t("암호화되지 않은 http 주소입니다. Tailscale 주소나 https를 권장합니다.")}</Notice>{/if}
+				<p class="hint">{editing && !sameServerOrigin(saved()?.baseUrl ?? "", url) ? t("서버 주소가 바뀌었습니다. 토큰을 다시 입력하세요.") : t("서버의 server/data/token에서 확인하세요. 토큰은 이 기기에만 저장됩니다.")}</p>
+				<FormField label={`${t("이름")} (${tc("optional", "선택")})`}>
+					<input class="field" bind:value={name} readonly={busy} placeholder={t("예: 집 서버")} autocomplete="off" maxlength="40" />
+				</FormField>
 				{#if error}<Notice tone="danger" raised>{error}</Notice>{/if}
-				<p class="hint">{editing && !sameServerOrigin(saved()?.baseUrl ?? "", url) ? t("서버 주소가 바뀌었습니다. 토큰을 다시 입력하세요.") : t("토큰은 이 기기에만 저장됩니다.")}</p>
 				</div>
 				{#if editing && isOpen}<section class="set-group"><ServerUpdate /></section>{/if}
 				{#if editing?.local}<section class="set-group"><LocalServerSettings /></section>{/if}
@@ -520,6 +520,7 @@
 		font-size: var(--fs-md);
 	}
 	.fields { display: flex; flex-direction: column; gap: var(--dlg-gap); }
+	.tokenrow .field { flex: 1; min-width: 0; }
 	.tokenrow {
 		display: flex;
 		gap: 4px;

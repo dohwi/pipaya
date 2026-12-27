@@ -13,6 +13,7 @@ import json, pathlib, subprocess, sys, urllib.request
 
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
+from ui_capture import ready
 
 root = pathlib.Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 envf = root / "tmp/dev/env"
@@ -55,7 +56,7 @@ MEASURE = """()=>{const R=e=>e.getBoundingClientRect();const q=s=>[...document.q
  const side=q('.side')[0];
  return {W:side?R(side).width:0,
   cols:[['chevron',cx('.dir .chev')],['folder icon',cx('.dir .dicon')],['tab icon',cx('.item.nested.tab .lead')],['list button',cx('.dir .listbtn')],['+ ⋯ ↺',cx('.dir .dirnew:not(.listbtn)')]],
-  extra:[['group icon',cx('.grprow .lead')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn)')]],
+  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn)')]],
   brand:box('.brandrow'),card:box('.srv.band'),
   rows:q('.srvhead,.dir,.item').map(e=>{const b=R(e);return [b.top,b.bottom]})}}"""
 S, H = 3, 520
@@ -64,10 +65,10 @@ with sync_playwright() as p:
     c = b.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=S)
     c.add_init_script(f"if(!sessionStorage.__s){{for(const[k,v]of Object.entries({json.dumps(SEEDS)}))localStorage.setItem(k,v);sessionStorage.__s=1}}")
     pg = c.new_page()
-    pg.goto(f"http://127.0.0.1:{env['CLIENT_PORT']}", wait_until="networkidle")
-    pg.wait_for_timeout(1200)
+    pg.goto(f"http://127.0.0.1:{env['CLIENT_PORT']}", wait_until="domcontentloaded", timeout=15000)
+    pg.locator(".side .item.member" if "--seed" in sys.argv else ".side .srv:not(.off)").first.wait_for(timeout=10000)
     pg.evaluate(FORCE)
-    pg.wait_for_timeout(300)
+    ready(pg, ".side")
     m = pg.evaluate(MEASURE)
     out = root / "tmp/shots"
     out.mkdir(parents=True, exist_ok=True)

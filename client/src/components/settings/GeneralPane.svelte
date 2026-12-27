@@ -102,7 +102,6 @@
 
 {#if section === "display"}
 <section class="set-group">
-	<div class="section-label">{t("화면")}</div>
 	<SettingRow label={t("언어")} for="lang-pref" hint={getLangPref() === "system" ? t("기기 언어를 따릅니다: {name}", { name: languageName(systemLang(navigator.languages)) }) : undefined}>
 		<Select id="lang-pref" size="sm" width="160px" value={getLangPref()} onchange={setLangPref} options={langOptions.map((l) => ({ value: l.tag, label: l.name }))} />
 	</SettingRow>
@@ -112,10 +111,11 @@
 		</Segmented>
 	</SettingRow>
 	<div class="zoom">
-		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch && zoomHint}<small class="hint">{zoomHint}</small>{/if}</div>
-		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)}>
-			{#snippet trailing()}<Button size="sm" disabled={app.prefs.uiScale === 100} onclick={() => app.prefs.setUiScale(100)}>{t("100%로")}</Button>{/snippet}
-		</RangeField>
+		<div class="zoom-head">
+			<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch && zoomHint}<small class="hint">{zoomHint}</small>{/if}</div>
+			{#if app.prefs.uiScale !== 100}<Button size="sm" onclick={() => app.prefs.setUiScale(100)}>{t("100%로")}</Button>{/if}
+		</div>
+		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)} />
 	</div>
 	<SettingRow label={t("작업 내역 펼쳐 두기")} hint={workHint}>
 		<Switch checked={app.prefs.expandWork} label={t("작업 내역 펼쳐 두기")} onchange={(on) => app.prefs.setExpandWork(on)} />
@@ -135,7 +135,6 @@
 <section class="set-group"><FooterSettings /></section>
 {:else if section === "input"}
 <section class="set-group">
-	<div class="section-label">{t("입력")}</div>
 	{#if desktopSend}
 		<SettingRow label={t("보내기 키")} hint={app.prefs.sendKey === "mod-enter" ? t("데스크톱에서 {key}로 보내고, Enter는 줄바꿈으로 사용합니다", { key: modEnterLabel }) : t("데스크톱에서 Enter로 보내고, Shift+Enter로 줄바꿈합니다")}>
 			<Segmented size="sm" full={false} label={t("보내기 키")} value={app.prefs.sendKey} onchange={(id) => app.prefs.setSendKey(id)} options={sendKeyOptions} />
@@ -170,18 +169,19 @@
 {#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
 <section class="set-group"><TerminalSettings /></section>
 {:else if section === "notifications"}
-<section class="set-group"><NotificationSettings /></section>
+<section class="set-group">
+	<NotificationSettings />
+	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
+		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
+	</SettingRow>
+</section>
+
 <section class="set-group">
 	<div class="section-label">{t("알림음")}</div>
 	<SettingRow label={t("소리 재생")} hint={t("작업 완료 · 확인 필요 · 실패, 음성 녹음 시작·종료 때. 보고 있는 대화는 승인 요청만 울립니다")}>
 		<Switch checked={app.prefs.soundOn} label={t("알림음")} onchange={(on) => app.prefs.setSound(on)} />
 	</SettingRow>
-	<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} disabled={!app.prefs.soundOn} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} alignAction />
-</section>
-<section class="set-group">
-	<SettingRow label={t("완료 알림 클릭")} hint={t("화면 위 완료·실패·확인 필요 알림을 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭", { mod })}>
-		<Segmented size="sm" full={false} label={t("완료 알림 클릭")} value={app.prefs.noticeClick} onchange={(id) => app.prefs.setNoticeClick(id)} options={sessionOpenOptions} />
-	</SettingRow>
+	<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} disabled={!app.prefs.soundOn} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} />
 </section>
 <LimitSettings />
 {:else}
@@ -216,6 +216,13 @@
 	/* the row's own label sits above, so the slider's empty name column (and its 12px gap) goes away: the track starts on the label's line */
 	.zoom :global(.range .name) {
 		display: none;
+	}
+	.zoom-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		min-height: var(--control-h-sm);
 	}
 	.ztext {
 		display: flex;

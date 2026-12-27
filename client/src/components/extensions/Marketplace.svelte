@@ -251,18 +251,20 @@
 				<li class="item">
 					<div class="top">
 						<ItemIcon serverId={serverId ?? app.serverId} kind={entry.kind} id={entry.id} catalogIcon={marketIconUrl(entry)} large />
-						<strong class="name">{entry.name}</strong>
-						{#if pairOf(entry)}{@const other = pairOf(entry)}
-							<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
-						{/if}
-						{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
-						{#if newer}<Badge tone="ok">{t("새 버전")}</Badge>{:else if have}<Badge tone="ok">{t("설치됨")}</Badge>{/if}
+						<div class="identity">
+							<strong class="name">{entry.name}</strong>
+							{#if pairOf(entry)}{@const other = pairOf(entry)}
+								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
+							{/if}
+							{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
+							{#if have && !newer}<Badge>{t("설치됨")}</Badge>{/if}
+						</div>
 						{#if newer && have?.version}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
 					{#if removalProblem}<p class="hint">{removalProblem}</p>{/if}
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
-					<PreviewSwitch kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
+					<PreviewSwitch compact kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
@@ -357,16 +359,17 @@
 	.hints { display: flex; flex-direction: column; gap: 4px; }
 	.hints .hint { margin: 0; }
 	.hint { overflow-wrap: anywhere; }
-	.list { font-size: var(--fs-md); line-height: 1.5; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
+	.list { font-size: var(--fs-md); line-height: 20px; list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 8px; }
 	.item { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-	.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+	.top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+	.identity { flex: 1 1 96px; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 	.name { font-size: var(--fs-md); line-height: 20px; font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 	.ver { margin-left: auto; flex: none; max-width: 100%; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
 	/* Keep the preview choice together with its actions when a neighbouring title wraps. */
 	.item > :global(.preview) { margin-top: auto; }
 	.item:has(> :global(.preview)) > .foot { margin-top: 0; }
-	.foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; }
-	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; }
+	.foot { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin-top: auto; }
+	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; min-height: var(--control-h-sm); align-content: center; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
 	/* the code link reads as a link: same grey as the facts, underlined on hover */
@@ -380,7 +383,7 @@
 	/* a retired card stays readable but steps back behind the live ones */
 	.item:has(.retired) { background: transparent; }
 	.foot :global(.btn) { flex: none; }
-	.acts { display: flex; align-items: center; gap: 4px; flex: none; }
+	.acts { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 12px; flex: none; max-width: 100%; }
 	.none { grid-column: 1 / -1; list-style: none; }
 	.pair { flex: none; display: inline-flex; color: var(--text-faint); }
 	.pair :global(svg) { width: 14px; height: 14px; }

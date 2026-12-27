@@ -239,10 +239,10 @@ describe("shortcut catalogue", () => {
 		expect(chordOptions(prefix, moved).some((o) => o.id === "focusArrows")).toBe(false);
 	});
 
-	test("raising and lowering the thinking level have their own default keys, shared with nothing", () => {
-		expect(actionFor("Mod+Shift+Period", DEFAULT_BINDINGS)).toBe("raiseThinking");
-		expect(actionFor("Mod+Shift+Comma", DEFAULT_BINDINGS)).toBe("lowerThinking");
-		for (const id of ["raiseThinking", "lowerThinking"] as const) {
+	test("effort and speed shortcuts have distinct default keys", () => {
+		expect(actionFor("Shift+Tab", DEFAULT_BINDINGS)).toBe("cycleThinking");
+		expect(actionFor("Mod+Shift+Slash", DEFAULT_BINDINGS)).toBe("cycleSpeed");
+		for (const id of ["cycleThinking", "cycleSpeed"] as const) {
 			expect(ACTIONS.filter((a) => a.default === DEFAULT_BINDINGS[id])).toHaveLength(1);
 			expect(ACTIONS.find((a) => a.id === id)!.group).toBe("model");
 		}

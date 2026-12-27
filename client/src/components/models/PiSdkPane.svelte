@@ -85,7 +85,7 @@
 						<ListItem>
 							{#snippet title()}
 								<span class="name">{p.name}</span>
-								{#if p.configured}<Badge size="sm" tone="ok">{t("사용 가능")}</Badge>{:else}<Badge size="sm" tone="warn">{t("다시 로그인 필요")}</Badge>{/if}
+								{#if p.configured}<Badge size="sm">{t("사용 가능")}</Badge>{:else}<Badge size="sm" tone="warn">{t("다시 로그인 필요")}</Badge>{/if}
 							{/snippet}
 							{#snippet actions()}
 								<Button size="sm" disabled={busy !== null} onclick={() => (picking = { provider: p.id })}>{t("다시 로그인")}</Button>
@@ -107,8 +107,8 @@
 						<li>
 							<ListItem>
 								{#snippet title()}<span class="name">{p.name}</span>{#if p.storedCredential === "api_key"}<InlineFacts items={["API KEY"]} />{/if}{/snippet}
-								{#snippet actions()}<Button size="sm" variant="primary" disabled={busy !== null} onclick={() => (picking = { provider: p.id })}>{t("로그인")}</Button>{/snippet}
-								{#if p.oauthLabel}<p class="meta">{p.oauthLabel}</p>{/if}
+								{#snippet actions()}<Button size="sm" disabled={busy !== null} onclick={() => (picking = { provider: p.id })}>{t("로그인")}</Button>{/snippet}
+								{#if p.oauthLabel && p.oauthLabel !== p.name}<p class="meta">{p.oauthLabel}</p>{/if}
 							</ListItem>
 						</li>
 					{/each}

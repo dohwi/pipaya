@@ -21,7 +21,7 @@
 	 * The page reads in the order the setup happens: switch it on, fill the connection top to bottom (address, model,
 	 * key, then the optional path and language), then check it. The status block at the bottom only reports.
 	 */
-	/** `ondevice`: opens the device-only voice options (media ducking), which live under 내 설정, not on the server. */
+	/** `ondevice`: opens the device-only voice options (media ducking), which live under 입력, not on the server. */
 	let { serverId, ondevice }: { serverId: string; ondevice?: () => void } = $props();
 
 	const isOpenServer = $derived(serverId === app.serverId);
@@ -161,7 +161,8 @@
 </script>
 
 <section class="set-group">
-	<div class="section-label">{t("음성 입력")}</div>
+	<!-- The tab names this section visually; keep its search jump target. -->
+	<span class="section-label sr-only">{t("음성 입력")}</span>
 	<span class="hint">{t("말한 내용을 입력창에 글로 넣습니다. 녹음은 pipaya 서버를 거쳐 설정한 변환 서버로 보내고, 서버는 녹음을 저장하지 않습니다.")}</span>
 	<SettingRow label={t("음성 입력 사용")} hint={t("켜면 입력창에 마이크가 나타납니다. 연결 확인은 키와 주소를 미리 점검합니다")}>
 		<Switch checked={draft.enabled} label={t("음성 입력 사용")} onchange={(on) => (draft = { ...draft, enabled: on })} />
@@ -236,9 +237,9 @@
 		<textarea class="field area" rows="2" maxlength="300" placeholder={t("예: 한국어로 말하는 개발 작업 지시")} value={rt.prompt} oninput={(e) => setRt({ prompt: e.currentTarget.value })} aria-label={t("문맥")}></textarea>
 	</label>
 	<div class="actions">
-		<Button size="sm" variant="primary" disabled={!dirty || saving || keywords.length > 20} onclick={() => void save()}>{t("저장")}</Button>
-		<Button size="sm" disabled={target.testing || target.loading} onclick={test}>{target.testing ? t("확인 중…") : t("연결 확인")}</Button>
+		<Button size="sm" disabled={target.testing || target.loading} onclick={test}>{target.testing ? t("확인 중…") : dirty ? t("저장 후 연결 확인") : t("연결 확인")}</Button>
 		{#if dirty}<Button size="sm" variant="ghost" disabled={saving} onclick={revert}>{t("변경 취소")}</Button>{/if}
+		<Button size="sm" variant="primary" disabled={!dirty || saving || keywords.length > 20} onclick={() => void save()}>{t("저장")}</Button>
 	</div>
 	{#if dirty && !error}<span class="note" role="status">{t("저장하지 않은 변경이 있습니다. 다른 화면에 다녀와도 남아 있습니다.")}</span>{/if}
 	{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
@@ -284,9 +285,9 @@
 	</label>
 	<span class="hint">{t("비우면 서버가 알아서 판단합니다. 두 글자 언어 코드를 넣으면 인식이 안정됩니다.")}</span>
 	<div class="actions">
-		<Button size="sm" variant="primary" disabled={!dirty || saving} onclick={() => void save()}>{t("저장")}</Button>
-		<Button size="sm" disabled={target.testing || target.loading} onclick={test}>{target.testing ? t("확인 중…") : t("연결 확인")}</Button>
+		<Button size="sm" disabled={target.testing || target.loading} onclick={test}>{target.testing ? t("확인 중…") : dirty ? t("저장 후 연결 확인") : t("연결 확인")}</Button>
 		{#if dirty}<Button size="sm" variant="ghost" disabled={saving} onclick={revert}>{t("변경 취소")}</Button>{/if}
+		<Button size="sm" variant="primary" disabled={!dirty || saving} onclick={() => void save()}>{t("저장")}</Button>
 	</div>
 	{#if dirty && !error}<span class="note" role="status">{t("저장하지 않은 변경이 있습니다. 다른 화면에 다녀와도 남아 있습니다.")}</span>{/if}
 	{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
@@ -296,8 +297,8 @@
 {#if ondevice}
 	<section class="set-group">
 		<div class="section-label">{t("이 기기")}</div>
-		<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={t("기기마다 따로 정하는 설정이라 내 설정에 있습니다")}>
-			<Button size="sm" onclick={ondevice}>{t("내 설정에서 열기")}</Button>
+		<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={t("기기마다 따로 정하는 설정이라 입력에 있습니다")}>
+			<Button size="sm" onclick={ondevice}>{t("입력에서 열기")}</Button>
 		</SettingRow>
 	</section>
 {/if}
@@ -334,15 +335,13 @@
 		flex-wrap: wrap;
 		gap: 8px;
 	}
+	.actions > :global(.btn:first-child) { margin-right: auto; }
 	@media (max-width: 640px) {
 		.actions > :global(.btn) {
 			min-width: min-content;
 		}
 		.actions > :global(.btn:not(.ghost)) {
 			flex: 1 1 0;
-		}
-		.actions > :global(.btn.ghost) {
-			margin-left: auto;
 		}
 	}
 	.note {

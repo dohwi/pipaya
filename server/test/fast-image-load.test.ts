@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as photon from "@silvia-odwyer/photon-node";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
+import { imageTool } from "../src/image-generation.ts";
+import { sniffImage } from "../src/image-file.ts";
 import { previewToFit } from "../src/image-resize-core.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResultImages } from "../src/tool-images.ts";
 import { ECHO_MODEL, ECHO_PNG, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
@@ -118,6 +120,29 @@ describe("fast session messages, events and cached file previews", () => {
 		await app.close();
 		upstream.stop();
 		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("generated originals stay byte-exact on disk; only large PNGs get smaller inline previews", async () => {
+		const large = noisePng(1280, 640);
+		const oversized = Buffer.from(large);
+		oversized.writeUInt32BE(100_000, 16);
+		const output = [large.toString("base64"), ECHO_PNG, oversized.toString("base64")].map(data => ({ type: "image" as const, mimeType: "image/png", data }));
+		const registry = { models: { generateImages: async () => ({ output, stopReason: "stop" }) } };
+		const settings = { resolve: () => ({ ...IMG, provider: "mock", baseUrl: "https://example.org" }) };
+		const tool = imageTool(registry as any, settings as any).create(ws);
+		const result = await tool.execute("preview", { prompt: "test" });
+		const paths = (result.details as { paths: string[] }).paths;
+		expect(paths).toHaveLength(3);
+		for (const [i, path] of paths.entries()) {
+			expect(path.endsWith(".png")).toBe(true);
+			expect(readFileSync(join(ws, path)).toString("base64")).toBe(output[i]!.data);
+		}
+		const preview = result.content[1]!;
+		if (preview.type !== "image") throw new Error("missing preview");
+		expect(preview.mimeType).toBe("image/jpeg");
+		expect(preview.data.length).toBeLessThan(output[0]!.data.length / 2);
+		expect(sniffImage(Buffer.from(preview.data, "base64"))?.width).toBe(1024);
+		expect(result.content.slice(2)).toEqual(output.slice(1));
 	});
 
 	test("omitToolImages strips toolResult images while keeping user images and default API behavior; persisted events exclude toolResult images", async () => {

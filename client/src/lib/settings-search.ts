@@ -7,8 +7,8 @@ import type { ProviderInfo, ToolsInfo } from "./types";
 /**
  * The settings window's sections. `server: false` ones are common to every server (device settings and backup); `server: true` ones belong to the chosen server (the server group).
  *
- * Kept intentionally lean so every item fits in the desktop sidebar without scrolling:
- *  - Common (3): 내 설정, 단축키, 백업
+ * Stable routing groups. The nav expands general into DEVICE_SECTIONS:
+ *  - Common (3): 이 기기, 단축키, 백업
  *  - Server (7):
  *      - server: 서버 (연결 정보 · 버전 · 접속 기기)
  *      - agent: 모델 (모델 연결 · 기본/이미지 모델), 에이전트 (도구 · 서브에이전트 · 명령 보호), MCP
@@ -16,7 +16,7 @@ import type { ProviderInfo, ToolsInfo } from "./types";
  *      - ext: 확장 (마켓플레이스 · 설치 · 권한 · 설정)
  */
 export const SETTINGS_TABS = [
-	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("화면 · 입력 · 알림 · 고급"), server: false, cluster: "common" },
+	{ id: "general", label: msg("이 기기"), icon: "settings", sub: msg("화면 · 입력 · 알림 · 고급"), server: false, cluster: "common" },
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "sessions", label: msg("대화 관리"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -30,10 +30,10 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 export const DEVICE_SECTIONS = [
-	{ id: "display", label: msg("화면") },
-	{ id: "input", label: msg("입력") },
-	{ id: "notifications", label: msg("알림") },
-	{ id: "advanced", label: msg("고급") },
+	{ id: "display", icon: "monitor", label: msg("화면") },
+	{ id: "input", icon: "cursor", label: msg("입력") },
+	{ id: "notifications", icon: "bell", label: msg("알림") },
+	{ id: "advanced", icon: "settings", label: msg("고급") },
 ] as const;
 export type DeviceSection = (typeof DEVICE_SECTIONS)[number]["id"];
 export function deviceSection(value: string | undefined): DeviceSection {
@@ -122,7 +122,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "input", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "advanced", label: msg("화면 확장 업데이트 자동 유지"), words: "extension update trust auto approve ui-components ui-style 화면 확장 업데이트 자동 유지 승인" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "advanced", label: msg("안전 모드"), words: "safe mode extensions off disable troubleshoot 안전 모드 확장 중지 문제 해결" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "advanced", label: msg("업데이트"), words: "update version 버전" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "advanced", label: msg("앱 업데이트"), words: "update version alerts notifications startup 자동 업데이트 알림 새 버전 시작 확인" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력창 기본 편집 단축키 우선"), words: "shortcut input terminal native cursor arrow cmd ctrl edit line start end 입력창 터미널 기본 편집 커서 화살표 단축키 네이티브 줄 처음 끝" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력 중에도 음성 입력 단축키 사용"), words: "voice microphone dictation shortcut input composer terminal focus typing 음성 마이크 받아쓰기 단축키 입력창 터미널 포커스 입력 중" }, // i18n-ok: search words in either language
 	{ tab: "info", sub: "devices", label: msg("접속 기기"), words: "device phone qr pair mobile 기기 폰 모바일 페어링 연결 링크" }, // i18n-ok: search words in either language
@@ -150,7 +150,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar 화면 하단 상태 아이콘 푸터" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "notifications", label: msg("한도 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "notifications", label: msg("잔량 부족 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("자동 삭제 범위"), words: "retention delete closed open scope 열린 대화 포함 닫은 대화만 자동 삭제 범위" }, // i18n-ok: search words in either language
 ];
 
@@ -190,14 +190,15 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
-	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${tabName(tab)} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
+	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${t("이 기기")} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
 	for (const x of SETTINGS_TABS) {
+		if (x.id === "general") continue; // its visible rows are indexed below
 		if (x.server && !opts.hasServer) continue;
 		if (opts.serverOnline === false && needsOnlineServer(x.id)) continue;
-		if (matches(words, `${t(x.label)} ${x.label} ${x.id === "general" ? "" : t(x.sub)}`)) out.push({ key: `tab:${x.id}`, title: t(x.label), where: x.sub ? t(x.sub) : t("설정"), target: { tab: x.id } });
+		if (matches(words, `${t(x.label)} ${x.label} ${t(x.sub)}`)) out.push({ key: `tab:${x.id}`, title: t(x.label), where: x.sub ? t(x.sub) : t("설정"), target: { tab: x.id } });
 	}
 	for (const x of DEVICE_SECTIONS) {
-		if (matches(words, `${t(x.label)} ${x.label} ${x.id}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: tabName("general"), target: { tab: "general", sub: x.id } });
+		if (matches(words, `${t(x.label)} ${x.label} ${x.id} ${tabName("general")} ${t("내 설정")}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: tabName("general"), target: { tab: "general", sub: x.id } });
 	}
 	for (const x of SETTINGS_ITEMS) {
 		const isServer = SETTINGS_TABS.find((tab) => tab.id === x.tab)?.server;
@@ -212,8 +213,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
 			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
 				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
-				if (words.length === 1 && words[0] === norm(name)) out.unshift(hit);
-				else out.push(hit);
+				out.push(hit);
 			}
 		}
 	}
@@ -221,5 +221,12 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		if (matches(words, `${t(a.label)} ${a.label} ${a.hint ? t(a.hint) : ""} ${a.combo} ${a.shown}`))
 			out.push({ key: `key:${a.id}`, title: t(a.label), where: tabName("keys"), combo: a.shown, target: { tab: "keys", keyFilter: t(a.label) } });
 	}
-	return out;
+	// Stable within a tier, including aliases that match only a hint.
+	const query = words.join(" ");
+	function rank(h: Hit) {
+		if (h.target.tool && norm(h.target.tool) === query) return 0;
+		if (norm(h.title) === query) return 1;
+		return matches(words, h.title) ? 2 : 3;
+	}
+	return out.sort((a, b) => rank(a) - rank(b));
 }

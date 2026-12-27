@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { TAB_MIN_CAP_COMPACT, TAB_MIN_CAP_DESKTOP, TAB_UNBOUNDED, computeTabCap, tabFit } from "../src/lib/tab-sizing";
+import { TAB_MIN_CAP_COMPACT, TAB_MIN_CAP_DESKTOP, TAB_UNBOUNDED, computeCapAround, computeTabCap, tabFit } from "../src/lib/tab-sizing";
 
 const D = TAB_MIN_CAP_DESKTOP;
 
@@ -167,6 +167,23 @@ function setup(o: { tabs?: number[]; barWidth?: number; mobile?: boolean; compac
 	const act = tabFit(strip, { paused: o.paused });
 	return { strip, bar, props, events, media, act, kids, view } as Setup & { act: ReturnType<typeof tabFit>; kids: Mock[]; view: Mock };
 }
+
+describe("computeCapAround", () => {
+	test("the open tab keeps up to openMin, the others share the rest", () => {
+		// 901 for five 300s: 180 each. The open one takes 240 first: 661 / 4 = 165
+		expect(computeCapAround(934, 32, [300, 300, 300, 300, 300], 1, 240, D)).toBe(165);
+		// a short open tab takes no more than its own width
+		expect(computeCapAround(934, 32, [300, 150, 300, 300, 300], 1, 240, D)).toBe(computeTabCap(934, 32, [300, 150, 300, 300, 300], D));
+	});
+	test("no open tab, no openMin, or everything fits: the plain cap", () => {
+		expect(computeCapAround(934, 32, [300, 300, 300, 300, 300], -1, 240, D)).toBe(180);
+		expect(computeCapAround(934, 32, [300, 300, 300, 300, 300], 1, 0, D)).toBe(180);
+		expect(computeCapAround(934, 32, [100, 100], 1, 240, D)).toBeNull();
+	});
+	test("short tabs beside a long open one keep the shared cap", () => {
+		expect(computeCapAround(400, 0, [130, 500, 130], 1, 240, D)).toBe(D);
+	});
+});
 
 describe("tabFit", () => {
 	test("everything fits: --tab-max is an unbounded px length, never none", () => {

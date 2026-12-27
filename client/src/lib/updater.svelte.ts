@@ -17,9 +17,11 @@ import type { Api } from "./api";
  * the server goes first. The app's own install restarts the app, so anything after it would never run, and a new app
  * against an old server is the mismatch this exists to prevent.
  */
-type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "ready-install" | "error";
+type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "ready-install" | "install-error" | "restart-error" | "error";
 
 const AUTO = "pipaya.update.auto"; // "0" turns the startup check off
+
+const NOTIFY = "pipaya.update.notify";
 
 type Mode = "desktop" | "android" | "none";
 function mode(): Mode {
@@ -29,14 +31,17 @@ function mode(): Mode {
 }
 
 class Updater {
+	upToDate = $state(false);
+	private retrying = $state(false);
 	phase = $state<Phase>("idle");
 	version = $state("");
 	current = $state("");
 	progress = $state(0); // 0..1, 0 while the size is unknown
 	error = $state("");
-	/** Hidden by "later" until the app is started again (not remembered), so every launch reminds the user. */
-	dismissed = $state("");
+	/** Silent startup checks and “later” leave the offer available in settings. */
+	private dismissed = $state("");
 	auto = $state(localStorage.getItem(AUTO) !== "0");
+	notify = $state(localStorage.getItem(NOTIFY) !== "0");
 	supported = mode() !== "none";
 
 	/** Gives the open server connection; set by the app so this file need not import the store. */
@@ -59,7 +64,7 @@ class Updater {
 	}
 
 	get visible(): boolean {
-		return (this.phase === "available" || this.phase === "downloading" || this.phase === "ready" || this.phase === "ready-install") && this.dismissed !== this.version;
+		return (this.retrying || this.phase === "restart-error" || this.phase === "available" || this.phase === "downloading" || this.phase === "ready" || this.phase === "ready-install" || this.phase === "install-error") && this.dismissed !== this.version;
 	}
 
 	setAuto(on: boolean) {
@@ -67,22 +72,38 @@ class Updater {
 		localStorage.setItem(AUTO, on ? "1" : "0");
 	}
 
+	setNotify(on: boolean) {
+		this.notify = on;
+		localStorage.setItem(NOTIFY, on ? "1" : "0");
+	}
+
+	showOffer() {
+		if (this.phase === "available" || this.phase === "ready-install" || this.phase === "install-error") this.dismissed = "";
+	}
+
 	dismiss() {
 		this.dismissed = this.version;
 	}
 
-	/** Called at every launch: respects the setting; a newer version opens the update dialog. */
+	/** Called at every launch: respects the setting; a newer version can be offered silently. */
 	autoCheck() {
-		if (!this.supported || !this.auto) return;
+		if (!this.supported || !this.auto || this.phase !== "idle") return;
 		void this.check(false);
 	}
 
 	/** `manual` shows "up to date" and errors; a background check stays silent. */
 	async check(manual = true): Promise<void> {
-		if (!this.supported || this.busy || this.phase === "downloading") return;
+		if (!this.supported || this.busy || this.phase === "downloading" || this.phase === "ready" || this.phase === "restart-error") return;
+		if (this.phase === "ready-install") {
+			this.showOffer();
+			return;
+		}
+		this.retrying = this.visible && this.phase === "install-error";
 		this.busy = true;
 		this.error = "";
-		if (manual) this.phase = "checking";
+		this.serverStep = "";
+		this.upToDate = false;
+		this.phase = "checking";
 		try {
 			const { getVersion } = await import("@tauri-apps/api/app");
 			this.current = await getVersion();
@@ -90,28 +111,31 @@ class Updater {
 				const { check } = await import("@tauri-apps/plugin-updater");
 				const found = await check({ timeout: 15000 });
 				this.update = found;
-				if (found) this.found(found.version);
+				if (found) this.found(found.version, manual);
 				else this.none();
 			} else {
 				const info = await fetchLatestRelease();
 				this.apkUrl = info.apkUrl;
-				if (isNewer(info.version, this.current)) this.found(info.version);
+				if (isNewer(info.version, this.current)) this.found(info.version, manual);
 				else this.none();
 			}
 		} catch (e) {
-			this.phase = manual ? "error" : "idle";
+			this.phase = this.retrying ? "install-error" : manual ? "error" : "idle";
 			if (manual) this.error = e instanceof LocalizedError ? e.message : t("업데이트를 확인하지 못했습니다");
 		} finally {
+			this.retrying = false;
 			this.busy = false;
 		}
 	}
 
-	private found(version: string) {
+	private found(version: string, manual: boolean) {
+		this.dismissed = manual || (this.auto && this.notify) ? "" : version;
 		this.version = version;
 		this.phase = "available";
 	}
 
 	private none() {
+		this.upToDate = true;
 		this.phase = "idle";
 		this.version = "";
 	}
@@ -196,6 +220,8 @@ class Updater {
 	/** Desktop: download, verify, install, restart. Android: download in the app and request installation. */
 	async install(): Promise<void> {
 		if (this.phase !== "available") return;
+		this.error = "";
+		this.progress = 0;
 		await this.updateServerFirst();
 		this.phase = "available";
 		if (mode() === "android") return this.installAndroid();
@@ -218,8 +244,13 @@ class Updater {
 			const { relaunch } = await import("@tauri-apps/plugin-process");
 			await relaunch();
 		} catch (e) {
-			this.phase = "error";
-			this.error = e instanceof LocalizedError ? e.message : t("업데이트를 설치하지 못했습니다");
+			if (this.phase === "ready") {
+				this.phase = "restart-error";
+				this.error = t("설치가 끝났습니다. 앱을 종료한 뒤 다시 열어 주세요.");
+			} else {
+				this.phase = "install-error";
+				this.error = e instanceof LocalizedError ? e.message : t("업데이트를 설치하지 못했습니다");
+			}
 		}
 	}
 }

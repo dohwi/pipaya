@@ -61,7 +61,8 @@ import { chord } from "./chord.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
-import { availableThinkingLevels, createSerialQueue, startingThinkingLevel, stepThinkingLevel } from "./thinking";
+import { takesTier, tierChoices } from "./service-tier";
+import { availableThinkingLevels, createSerialQueue, startingThinkingLevel } from "./thinking";
 import { t, msg } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
@@ -121,19 +122,32 @@ function cycleThinking() {
       return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
     // Only the strengths this model accepts.
     const own = availableThinkingLevels(model);
+    if (own.length < 2) return;
     const level = app.effectiveOf(id).thinkingLevel;
     const l = next(own, (x) => x === level);
     if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
   });
 }
 
-function stepThinking(dir: 1 | -1) {
+function cycleSpeed() {
   return enqueueModelCycle(async (id) => {
     const model = app.effectiveModelOf(id);
-    if (!model?.reasoning)
-      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
-    const l = stepThinkingLevel(app.effectiveOf(id).thinkingLevel, model, dir);
-    if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
+    if (!model || model.imageGeneration || !takesTier(model))
+      return void app.toast(t("이 모델은 응답 속도 변경을 지원하지 않습니다"), "error", id);
+    let tiers = model.serviceTiers;
+    if (!tiers?.length) {
+      const link = app.link;
+      if (!link) return;
+      const result = await link.api.catalogTiers(model.tierCatalogId ?? model.id).catch(() => null);
+      if (app.link !== link || (id ? !app.session(id) : app.focusedSessionId !== null)) return;
+      const current = app.effectiveModelOf(id);
+      if (current?.provider !== model.provider || current.id !== model.id) return;
+      if (!result) return void app.toast(t("지원하는 응답 속도를 불러오지 못했습니다"), "error", id);
+      tiers = result.tiers;
+    }
+    const speed = app.effectiveOf(id).serviceTier ?? null;
+    const serviceTier = next([null, ...tierChoices(tiers)], (x) => x === speed);
+    if (serviceTier !== undefined) await app.chooseChatModel({ serviceTier }, id);
   });
 }
 
@@ -661,8 +675,7 @@ const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
   modelPicker: () => void app.modelPickerTick++,
   cycleModel,
   cycleThinking,
-  raiseThinking: () => stepThinking(1),
-  lowerThinking: () => stepThinking(-1),
+  cycleSpeed,
   splitRight: () => app.splitActive("right"),
   splitDown: () => app.splitActive("bottom"),
   stop: () => {

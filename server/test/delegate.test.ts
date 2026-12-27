@@ -913,11 +913,26 @@ test("zero-output recovery respects hidden fallbacks and the visible fallback ef
 	def(join(dir, "home", ".agents", "subagents"), "explore", "tools: [read]");
 	const task = "delegate zero output";
 	const prompt = "chat zero output";
+	const ref = `echo/${ECHO_MODEL.id}`;
+	const pinned = `Use $[${ref}] for this task`;
+	let steer: (() => Promise<void>) | undefined;
 	const firstUserText = (body: any) => {
 		const content = body.messages.find((m: any) => m.role === "user")?.content;
 		return typeof content === "string" ? content : content?.find((part: any) => part.type === "text")?.text;
 	};
-	const primary = startEchoUpstream((body) => {
+	const primary = startEchoUpstream(async (body) => {
+		const last = body.messages.at(-1);
+		if (last?.role === "user" && JSON.stringify(last).includes("also add tests")) {
+			return { text: "Delegating", tool: { name: "delegate", args: JSON.stringify({ role: "explore", task, model: ECHO_MODEL.id }) } };
+		}
+		if (last?.role === "user" && JSON.stringify(last).includes(pinned)) {
+			if (steer) {
+				await steer();
+				steer = undefined;
+				return { text: "Planning" };
+			}
+			return { text: "Delegating", tool: { name: "delegate", args: JSON.stringify({ role: "explore", task, model: ref }) } };
+		}
 		if ([task, prompt].includes(firstUserText(body))) {
 			return Response.json({ error: { message: "upstream stream closed with zero output" } }, { status: 502 });
 		}
@@ -936,8 +951,11 @@ test("zero-output recovery respects hidden fallbacks and the visible fallback ef
 		const isModelHidden = registry.isModelHidden;
 		registry.isModelHidden = (provider, model) => provider === "fallback" || !!isModelHidden?.(provider, model);
 
-		const run = async (text: string) => {
+		const run = async (text: string, join = false) => {
 			const id = (await api("POST", "/sessions", {})).json().id as string;
+			if (join) steer = async () => {
+				await app.sessions.send(id, { mode: "steer", text: "also add tests" });
+			};
 			expect((await api("POST", `/sessions/${id}/messages`, { text })).statusCode).toBe(202);
 			for (let i = 0; i < 500; i++) {
 				if (!(await api("GET", `/sessions/${id}/status`)).json().running) {
@@ -970,6 +988,14 @@ test("zero-output recovery respects hidden fallbacks and the visible fallback ef
 		try {
 			await run(`!delegate ${JSON.stringify({ role: "explore", task })}`);
 			expect(levels).toEqual(["low"]);
+			const denied = await run(pinned);
+			expect(JSON.stringify(denied)).toContain("choosing a subagent model is switched off");
+			expect((await api("PUT", "/configuration/delegate", { policy: "any", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 })).statusCode).toBe(200);
+			const failed = await run(pinned);
+			expect(JSON.stringify(failed.find(m => m.role === "toolResult"))).toContain("zero output");
+			const joined = await run(pinned, true);
+			expect(JSON.stringify(joined.find(m => m.role === "toolResult"))).toContain("zero output");
+			expect(levels).toEqual(["low"]);
 		} finally { registry.models.streamSimple = stream; }
 	} finally {
 		await app.close();
@@ -977,7 +1003,7 @@ test("zero-output recovery respects hidden fallbacks and the visible fallback ef
 		fallback.stop();
 		rmSync(dir, { recursive: true, force: true });
 	}
-}, { timeout: 35_000 });
+}, { timeout: 55_000 });
 
 describe("delegate usage in the session totals", () => {
 	test("the subagent's tokens are added to the calling session", async () => {

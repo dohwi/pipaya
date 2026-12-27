@@ -69,7 +69,8 @@ describe("composer editor-dom", () => {
 		expect(chips[2]!.className).toBe("tok file");
 		expect(chips[2]!.querySelector(".tlabel")?.textContent).toBe("LICENSE");
 
-		// mention chip has no icon
+		// Session logos mount in the slot without changing the raw mention.
+		expect(chips[3]!.querySelector(".model-logo")).not.toBeNull();
 		expect(chips[3]!.className).toBe("tok mention");
 		expect(chips[3]!.querySelector("svg.ic")).toBeNull();
 		expect(chips[3]!.textContent).toBe("@미나");
@@ -856,4 +857,16 @@ describe("caret line", () => {
 		caretAt(outside.firstChild!, 0);
 		expect(caretLineRect(root)).toBeNull();
 	});
+});
+
+test("model chip shows a label but keeps the full connection, id and trailing particle", () => {
+	const raw = "$[router/a/model]에게 $[api/model]";
+	const parts = tokenizeComposer(raw, { ...known, modelLabel: () => "Fast" });
+	const end = raw.indexOf("에게");
+	expect(deleteRange(parts, end, end, "backward")).toEqual({ text: raw.slice(end), caret: 0 });
+	renderEditorDom(root, parts);
+	expect(readEditorText(root)).toBe(raw);
+	expect(domMatchesParts(root, parts)).toBe(true);
+	expect(root.querySelectorAll(".tok.model > .model-logo")).toHaveLength(2);
+	expect([...root.querySelectorAll<HTMLElement>(".tok.model")].map(c => [c.textContent, c.title])).toEqual([["Fast", "router/a/model"], ["Fast", "api/model"]]);
 });

@@ -1,3 +1,4 @@
+import { modelRows } from "../src/lib/model-mentions";
 import { describe, expect, test } from "bun:test";
 import type { ModelInfo } from "../src/lib/types";
 import { groupTools, roleModelPreview, usableDelegateModel } from "../src/lib/tool-settings";
@@ -56,4 +57,13 @@ describe("subagent model previews", () => {
 		expect(roleModelPreview("acp-agy/profile-1/flash", [cli], [], true)).toEqual({ name: "Flash", hint: "Flash", invalid: true });
 		expect(usableDelegateModel({ ...cli, cliDelegate: true }, [])).toBe(true);
 	});
+});
+
+test("model mentions put favorites first, distinguish duplicate names and reject unavailable models", () => {
+	const model = { provider: "api", id: "vendor/flash", name: "Flash", configured: true, available: true } as ModelInfo;
+	const models = [model, { ...model, provider: "proxy" }, { ...model, available: false }, { ...model, imageGeneration: true }];
+	const rows = (q: string) => modelRows(q, models, [], ["proxy\0vendor/flash"], undefined, true).map(m => m.id);
+	expect(modelRows("flash", models, [], [], undefined, true).map(m => m.text)).toEqual(["Flash", "Flash"]);
+	expect(rows("flash")).toEqual(["$[proxy/vendor/flash]", "$[api/vendor/flash]"]);
+	expect(rows("API")).toEqual(["$[api/vendor/flash]"]);
 });

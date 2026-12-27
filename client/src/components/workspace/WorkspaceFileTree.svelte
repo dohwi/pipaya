@@ -4,13 +4,13 @@
 	import { openContextMenu, type MenuItem } from "../../lib/context-menu";
 	import { saveFile } from "../../lib/save-file";
 	import { absolute, childOf, duplicateName, leafOf, parentOf, snapshot, treeError, under, uploadContent, type TreeScope, type TreeSource } from "../../lib/tree-actions";
-	import { contextAt, pressMenu, type Point } from "../../lib/press-menu";
+	import { contextAt, pressMenu, recentTouch, type Point } from "../../lib/press-menu";
 	import InlineRenameField from "../ui/InlineRenameField.svelte";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import { tick, untrack } from "svelte";
 	import { splitFilePath } from "../../lib/files";
 	import { formatBytes, tilde } from "../../lib/format";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { formatCombo, OVERLAY_SELECTOR, RENAME_KEY } from "../../lib/keys";
 	import { workDir } from "../../lib/nav";
 	import { leafName, parentPath } from "../../lib/sidebar-model";
@@ -23,6 +23,7 @@
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import SearchField from "../ui/SearchField.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import FileIcon from "./FileIcon.svelte";
 
@@ -77,16 +78,20 @@
 		})),
 	);
 
-	function expandToChanges() {
+	function expandToChanges(e: MouseEvent) {
+		workspaceViewer.setSearch("");
 		workspaceViewer.filter = "changed";
-		app.filesOpen = true;
+		setFilesOpen(true, e);
 	}
 
 	/** Desktop toggle buttons: hand keyboard focus to the counterpart rail/header toggle so it doesn't fall to body. */
 	function setFilesOpen(next: boolean, e: MouseEvent) {
 		app.filesOpen = next;
 		if (e.detail === 0) {
-			void tick().then(() => drawerEl?.querySelector<HTMLElement>(next ? ".head .foldbtn" : ".rtools .iconbtn")?.focus({ preventScroll: true }));
+			void tick().then(() => {
+				if (open !== next) return;
+				drawerEl?.querySelector<HTMLElement>(next ? ".head .foldbtn" : ".rtop .iconbtn")?.focus({ preventScroll: true });
+			});
 		}
 	}
 
@@ -114,12 +119,26 @@
 		}
 		return frozenPanelW;
 	});
-	// Never send a queued search to a different workspace, or after the drawer closes.
+	// Changes include pending and deleted files, so filter that list locally, never the on-disk search results.
+	const changed = $derived.by(() => {
+		const q = workspaceViewer.search.trim().toLowerCase();
+		return q ? workspaceViewer.changes.filter((ch) => ch.path.toLowerCase().includes(q)) : workspaceViewer.changes;
+	});
+	let searching = $state(false);
 	$effect(() => {
 		const query = workspaceViewer.search;
-		if (!open || !sessionId || !query.trim()) return;
-		const timer = setTimeout(() => void workspaceViewer.runSearch(query), 160);
-		return () => clearTimeout(timer);
+		if (!open || !sessionId || !query.trim() || workspaceViewer.filter !== "all") return;
+		searching = true;
+		let current = true;
+		const timer = setTimeout(async () => {
+			await workspaceViewer.runSearch(query);
+			if (current) searching = false;
+		}, 160);
+		return () => {
+			current = false;
+			clearTimeout(timer);
+			searching = false;
+		};
 	});
 
 	const filterOptions = $derived([
@@ -157,11 +176,20 @@
 		};
 	});
 
+	// On a narrow window, take keyboard focus into the opened drawer, not the chat behind it.
+	$effect(() => {
+		if (!viewport.narrow || !open || !drawerEl || matchMedia("(pointer: coarse)").matches) return;
+		const frame = requestAnimationFrame(() => {
+			if (!drawerEl?.contains(document.activeElement)) drawerEl?.querySelector<HTMLElement>(".hact .iconbtn:last-child")?.focus({ preventScroll: true });
+		});
+		return () => cancelAnimationFrame(frame);
+	});
+
 	// Close mobile drawer on Escape (matching the left sidebar's Escape guard so modals/IME keep Escape).
 	$effect(() => {
 		if (!viewport.narrow || !open) return;
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || document.querySelector(OVERLAY_SELECTOR)) return;
+			if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector(OVERLAY_SELECTOR)) return;
 			e.preventDefault();
 			const inside = drawerEl?.contains(document.activeElement);
 			app.filesOpen = false;
@@ -170,10 +198,6 @@
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
 	});
-
-	function onSearchInput(e: Event) {
-		workspaceViewer.setSearch((e.currentTarget as HTMLInputElement).value);
-	}
 
 	async function pickFile(path: string, mode?: "file" | "diff") {
 		await workspaceViewer.openFile(path, mode);
@@ -301,7 +325,7 @@
 	async function refreshAfter(s: TreeScope) {
 		if (!current(s)) return;
 		selected = [];
-		await Promise.all([refreshNow(), workspaceViewer.search.trim() ? workspaceViewer.runSearch(workspaceViewer.search) : undefined]);
+		await Promise.all([refreshNow(), workspaceViewer.filter === "all" && workspaceViewer.search.trim() ? workspaceViewer.runSearch(workspaceViewer.search) : undefined]);
 	}
 	function remap(path: string, next: string) {
 		workspaceViewer.renameTab(path, next);
@@ -501,13 +525,14 @@
 		if (!s) return;
 		const { api, sid, root } = s;
 		const items: MenuItem[] = [];
-		const action = (extra: boolean) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
-			items.push({ icon, label, title: "", extra, run: () => {
+		const action = (extra: boolean, footer = false) => (icon: MenuItem["icon"], label: string, run: () => unknown) => {
+			items.push({ icon, label, title: "", extra, footer, run: () => {
 				void Promise.resolve().then(() => current(s) ? run() : undefined).catch(report);
 			} });
 		};
 		const add = action(false);
 		const more = action(true);
+		const footer = action(false, true);
 		const can = workspaceViewer.entryActions && !missing;
 		const multi = !!path && pathsFor(path).length > 1;
 		const copy = async (relative: boolean) => {
@@ -572,7 +597,7 @@
 			}
 		}
 
-		if (path && can) add("trash", t("삭제"), () => begin(dir ? "rmdir" : "delete", path, dir));
+		if (path && can) footer("trash", t("삭제"), () => begin(dir ? "rmdir" : "delete", path, dir));
 		openContextMenu(pt, `workspace:${path}`, items);
 	}
 
@@ -616,6 +641,17 @@
 		return { destroy: () => controller.abort() };
 	}
 
+	function statusLabel(status: string) {
+		switch (status) {
+			case "A": return t("추가됨");
+			case "D": return t("삭제됨");
+			case "R": return t("이름 바뀜");
+			case "?": return t("추적 안 됨");
+			case "U": return t("충돌");
+			default: return t("수정됨");
+		}
+	}
+
 	function statusClass(status: string): string {
 		if (status === "A" || status === "?") return "st-add";
 		if (status === "D" || status === "U") return "st-del";
@@ -633,6 +669,15 @@
 
 	const scrimOpacity = $derived(swipe !== null ? swipe / drawerWidth : undefined);
 </script>
+
+{#snippet fileLabel(label: string)}
+	{@const dot = label.lastIndexOf(".")}
+	{#if dot > 0 && label.length - dot <= 8}
+		<span class="stem">{label.slice(0, dot)}</span><span class="suffix">{label.slice(dot)}</span>
+	{:else}
+		<span class="stem">{label}</span>
+	{/if}
+{/snippet}
 
 {#snippet renameRow(path: string, padding: number, dirLabel?: string)}
 	<div class="trow on renaming" style:padding-left="{padding}px">
@@ -678,7 +723,12 @@
 			</button>
 			{#if isOpen}
 				{#if collecting === entry.path}{@render renameRow(entry.path, 44 + depth * 16)}{/if}
-				{@render treeNodes(workspaceViewer.dirEntries[entry.path] ?? [], depth + 1, entry.path)}
+				{@const children = workspaceViewer.dirEntries[entry.path]}
+				{#if children && !visible(children).length && !workspaceViewer.pages.has(entry.path) && collecting !== entry.path}
+					<div class="empty-dir" style:padding-left="{48 + depth * 16}px">{children.length ? t("표시할 파일이 없습니다.") : t("빈 폴더입니다")}</div>
+				{:else}
+					{@render treeNodes(children ?? [], depth + 1, entry.path)}
+				{/if}
 			{/if}
 		{:else}
 			{#if inlinePath === entry.path}
@@ -700,9 +750,9 @@
 					title={entry.path}
 				>
 					<span class="fico"><FileIcon name={entry.name} /></span>
-					<span class="tname">{entry.name}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
+					<span class="tname">{@render fileLabel(entry.name)}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
 					{#if ch}
-						<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
+						<span class="st" class:conflict={ch.status === "U"}>{statusLabel(ch.status)}</span>
 					{/if}
 				</button>
 			{/if}
@@ -789,10 +839,7 @@
 
 	<!-- Collapsed desktop rail (56px, mirrors left Rail.svelte): expand button + compact changed-files/+/- summary + quick-jump file icons -->
 	<div class="frail" data-part="workspace-rail" inert={open || viewport.narrow}>
-		<div class="rtop" aria-hidden="true">
-			<Icon name="folder" />
-		</div>
-		<div class="rtools">
+		<div class="rtop">
 			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} aria-expanded={false} onclick={(e) => setFilesOpen(true, e)} />
 		</div>
 		<div class="rbody">
@@ -813,6 +860,7 @@
 					aria-label={t("변경된 파일 {n}개", { n: workspaceViewer.changes.length })}
 				>
 					{#if anyPending}<span class="rpdot" aria-hidden="true"></span>{/if}
+					<span class="rlab">{tc("rail", "변경")}</span>
 					<span class="rcnt mono">{formatCompactCount(workspaceViewer.changes.length)}</span>
 					{#if totalAdd > 0}<span class="radd mono">+{formatCompactCount(totalAdd)}</span>{/if}
 					{#if totalDel > 0}<span class="rdel mono">-{formatCompactCount(totalDel)}</span>{/if}
@@ -850,7 +898,7 @@
 	<div class="ftree-in" inert={!open}>
 	<header class="head" use:pressMenu={(pt) => menu(pt, "", true)}>
 		{#if !viewport.narrow}
-			<IconButton icon="sidebar" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
+			<IconButton icon="sidebar" size="sm" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
 		<div class="htitle" title={headTooltip}>
 			<span class="hname">{folderLabel || t("파일 뷰어")}</span>
@@ -863,14 +911,17 @@
 		</div>
 		<div class="hact">
 			{#if sessionId && activeWorkDir}
-				<IconButton icon="more" label={t("파일 탐색기 옵션")} onclick={(e) => {
+				<IconButton icon="more" size="sm" tip label={t("파일 탐색기 옵션")} onclick={(e) => {
 					const rect = e.currentTarget.getBoundingClientRect();
-					menu({ x: rect.left, y: rect.bottom, key: !e.detail }, "", true);
+					menu({ x: rect.left, y: rect.bottom, key: !e.detail, touch: !!e.detail && recentTouch() }, "", true);
 				}} />
 			{/if}
-			<IconButton icon="retry" label={t("새로고침")} onclick={refreshNow} />
+			<IconButton icon="retry" size="sm" tip label={t("새로고침")} onclick={refreshNow} />
 			{#if viewport.narrow}
-				<IconButton icon="x" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} aria-expanded={true} onclick={() => (app.filesOpen = false)} />
+				<IconButton icon="x" size="sm" label={t("파일 뷰어 닫기")} title={t("파일 뷰어 닫기") + shortcutHint} aria-expanded={true} onclick={(e) => {
+					app.filesOpen = false;
+					if (!e.detail) document.querySelector<HTMLElement>("[data-part=header] .files-toggle")?.focus({ preventScroll: true });
+				}} />
 			{/if}
 		</div>
 	</header>
@@ -890,14 +941,17 @@
 			/>
 		</div>
 		<div class="tctrl">
-			<input
-				class="search"
-				type="search"
-				value={workspaceViewer.search}
-				oninput={onSearchInput}
-				placeholder={t("파일 검색…")}
-				aria-label={t("파일 검색")}
+			<SearchField
+				bind:value={() => workspaceViewer.search, (value) => workspaceViewer.setSearch(value)}
+				placeholder={workspaceViewer.filter === "changed" ? t("변경 파일 검색…") : t("파일 검색…")}
+				label={t("파일 검색")}
 			/>
+			{#if workspaceViewer.search}
+				<IconButton icon="x" size="sm" label={t("검색어 지우기")} tip onclick={() => {
+					workspaceViewer.setSearch("");
+					drawerEl?.querySelector<HTMLInputElement>(".tctrl input")?.focus();
+				}} />
+			{/if}
 		</div>
 
 		<div class="tlist" use:listEvents>
@@ -906,10 +960,12 @@
 				<div class="pad-sm">
 					<Notice tone="danger" size="sm" onretry={() => workspaceViewer.refreshTree()}>{workspaceViewer.treeError}</Notice>
 				</div>
-			{:else if workspaceViewer.search.trim()}
-				{#if visible(workspaceViewer.searchEntries).length === 0}
+			{:else if workspaceViewer.filter === "all" && workspaceViewer.search.trim()}
+				{#if searching}
+					<EmptyState tone="plain" loading compact />
+				{:else if visible(workspaceViewer.searchEntries).length === 0}
 					<div class="pad-sm">
-						<EmptyState compact>{workspaceViewer.searchTruncated ? t("파일이 너무 많아 일부만 검색했습니다. 그중에는 일치하는 파일이 없습니다.") : t("일치하는 파일이 없습니다.")}</EmptyState>
+						<EmptyState tone="plain" compact>{workspaceViewer.searchTruncated ? t("파일이 너무 많아 일부만 검색했습니다. 그중에는 일치하는 파일이 없습니다.") : t("일치하는 파일이 없습니다.")}</EmptyState>
 					</div>
 				{:else}
 					{#each visible(workspaceViewer.searchEntries) as entry (entry.path)}
@@ -938,10 +994,10 @@
 							>
 								<span class="fico"><FileIcon name={baseLabel} dir={entry.dir} /></span>
 								<span class="tstack">
-									<span class="tbase mono">{baseLabel}</span>
+									<span class="tbase mono">{@render fileLabel(baseLabel)}</span>
 									{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
 								</span>
-								{#if ch}<span class="st mono {statusClass(ch.status)}">{ch.status}</span>{/if}
+								{#if ch}<span class="st" class:conflict={ch.status === "U"}>{statusLabel(ch.status)}</span>{/if}
 							</button>
 						{/if}
 					{/each}
@@ -952,14 +1008,12 @@
 			{:else if workspaceViewer.filter === "changed"}
 				{#if workspaceViewer.changes.length === 0}
 					<div class="pad-sm">
-						<EmptyState compact>{t("변경된 파일이 없습니다. 에이전트가 파일을 수정하면 실시간으로 표시됩니다.")}</EmptyState>
+						<EmptyState tone="plain" compact>{t("변경된 파일이 없습니다. 에이전트가 파일을 수정하면 실시간으로 표시됩니다.")}</EmptyState>
 					</div>
+				{:else if !changed.length}
+					<EmptyState tone="plain" compact>{t("일치하는 파일이 없습니다.")}</EmptyState>
 				{:else}
-					<div class="chhead">
-						<span class="chcap">{t("방금 수정한 파일")}</span>
-						<button type="button" class="chclr" onclick={() => workspaceViewer.clearChanges()}>{t("비우기")}</button>
-					</div>
-					{#each workspaceViewer.changes as ch (ch.path)}
+					{#each changed as ch (ch.path)}
 						{@const parts = splitFilePath(ch.path)}
 						{@const baseLabel = parts?.base ?? ch.path.split("/").pop() ?? ch.path}
 						{@const dirLabel = parts?.dir.replace(/\/$/, "") ?? ""}
@@ -985,26 +1039,33 @@
 							>
 								<span class="fico"><FileIcon name={baseLabel} /></span>
 								<span class="tstack">
-									<span class="tbase mono">{baseLabel}</span>
+									<span class="tbase mono">{@render fileLabel(baseLabel)}</span>
 									{#if dirLabel}<span class="tdir mono">{dirLabel}</span>{/if}
 								</span>
-								{#if ch.pending}
-									<span class="pend">{t("수정 중")}</span>
-								{:else}
-									<span class="cstat mono">
-										{#if ch.additions > 0}<span class="add">+{formatCompactCount(ch.additions)}</span>{/if}
-										{#if ch.deletions > 0}<span class="del">-{formatCompactCount(ch.deletions)}</span>{/if}
-									</span>
-								{/if}
-								<span class="st mono {statusClass(ch.status)}">{ch.status}</span>
+								<span class="change-meta">
+									{#if ch.pending}
+										<span class="pend">{t("수정 중")}</span>
+									{:else}
+										<span class="st" class:conflict={ch.status === "U"}>{statusLabel(ch.status)}</span>
+										{#if ch.additions || ch.deletions}
+											<span class="cstat mono">
+												{#if ch.additions > 0}<span>+{formatCompactCount(ch.additions)}</span>{/if}
+												{#if ch.deletions > 0}<span>-{formatCompactCount(ch.deletions)}</span>{/if}
+											</span>
+										{/if}
+									{/if}
+								</span>
 							</button>
 						{/if}
 					{/each}
+					{#if !workspaceViewer.search.trim()}
+						<button type="button" class="chclr tap" onclick={() => workspaceViewer.clearChanges()}>{t("변경 목록 비우기")}</button>
+					{/if}
 				{/if}
 			{:else if workspaceViewer.treeLoading && workspaceViewer.rootEntries.length === 0}
 				<div class="pad-sm"><EmptyState loading compact>{t("파일 목록을 불러오는 중…")}</EmptyState></div>
 			{:else if visible(workspaceViewer.rootEntries).length === 0 && !workspaceViewer.pages.has("") && collecting !== ""}
-				<div class="pad-sm"><EmptyState compact>{t("표시할 파일이 없습니다.")}</EmptyState></div>
+				<div class="pad-sm"><EmptyState tone="plain" compact>{t("표시할 파일이 없습니다.")}</EmptyState></div>
 			{:else}
 				{@render treeNodes(workspaceViewer.rootEntries, 0)}
 			{/if}
@@ -1060,13 +1121,13 @@
 			top: 0;
 			height: 100%;
 			overflow: hidden;
-			transition:
-				opacity var(--motion-normal) var(--ease-std),
-				visibility 0s;
+			/* Use inert for focus and pointer exclusion. Inherited visibility stays hidden on children
+			   during a reduced-motion transition and sends keyboard focus back to the composer. */
+			transition: opacity var(--motion-normal) var(--ease-std);
 		}
 		.ftree-in {
 			left: 0;
-			width: var(--wv-w, 260px);
+			width: min(calc(var(--wv-w, 260px) - 1px), calc(45vw - 1px)); /* subtract the drawer hairline from both limits */
 		}
 		.frail {
 			right: 0;
@@ -1076,11 +1137,8 @@
 		.ftree:not(.open) .ftree-in,
 		.ftree.open .frail {
 			opacity: 0;
-			visibility: hidden;
 			pointer-events: none;
-			transition:
-				opacity var(--motion-fast) var(--ease-std),
-				visibility 0s linear var(--motion-fast);
+			transition: opacity var(--motion-fast) var(--ease-std);
 		}
 		/* dragged below minWidth toward the fold snap point: subtle fade signals an imminent snap */
 		.ftree.folding .ftree-in {
@@ -1155,25 +1213,11 @@
 		border-bottom: 1px solid var(--border);
 		color: var(--text-dim);
 	}
-	.rtop :global(.ic) {
-		width: 20px;
-		height: 20px;
-	}
-	.rtools :global(.iconbtn:focus-visible) {
+	.rtop :global(.iconbtn:focus-visible) {
 		outline-offset: -2px;
 	}
-	.rtools {
-		display: grid;
-		place-items: center;
-		flex: none;
-		width: 100%;
-		box-sizing: content-box;
-		height: 37px; /* + 1px hairline = TabBar 38px, matching left Rail .tools */
-		border-bottom: 1px solid var(--border);
-	}
 	@media (min-width: 601px) {
-		:global(.app.has-tabbar) .rtop,
-		:global(.app.has-tabbar) .rtools {
+		:global(.app.has-tabbar) .rtop {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}
@@ -1235,6 +1279,11 @@
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 		line-height: 16px;
+	}
+	.rlab {
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-dim);
 	}
 	.rcnt {
 		font-size: var(--fs-xs);
@@ -1318,14 +1367,7 @@
 		border-bottom: 1px solid var(--border);
 	}
 	.head > :global(.iconbtn.foldbtn) {
-		flex: none;
-		width: 32px;
-		height: 38px;
-		/* pulls the 32px button's 6.5px left padding into the 12px gutter so the 19px glyph aligns with Segmented/search below and clears the 5px edge grip */
-		margin-left: -6.5px;
-	}
-	.head > :global(.iconbtn.foldbtn:focus-visible) {
-		outline-offset: -2px;
+		margin-left: -8px; /* 16px glyph on the filter's left edge */
 	}
 	/* Match left Sidebar .brandrow and Header hairline over the tab strip so the top 44px line runs unbroken across all three columns */
 	@media (min-width: 601px) {
@@ -1383,53 +1425,37 @@
 	}
 	.hact {
 		display: flex;
-		align-items: center;
-		gap: 0;
+		gap: 4px;
 		flex: none;
+		margin-right: -8px; /* 16px glyph on the filter's right edge */
 	}
-	/* Compact 32px hitboxes (16px icons? no, keep 19px glyph crisp while tightening horizontal footprint to 32px so retry & x sit 13px ink-to-ink like header controls) */
-	.hact :global(.iconbtn) {
-		width: 32px;
-		height: 38px;
+	.head :global(.iconbtn:focus-visible),
+	.trow:focus-visible,
+	.chclr:focus-visible {
+		outline-offset: -2px; /* inside the scrolling list and header */
 	}
-	/* Pull the 32px button's 6.5px right padding outside the 12px gutter so the 19px glyph right edge aligns with Segmented/search below */
-	.hact :global(.iconbtn:last-child) {
-		margin-right: -6.5px;
-	}
-	/* 38px tall button in a 44px bar: draw the focus ring inside so it never clips against the bar edge */
-	.hact :global(.iconbtn:focus-visible) {
-		outline-offset: -2px;
-	}
-	/* the filter band: 37px + hairline = the tab strip's 38px (and the left Rail .tools), so its line meets the strip's;
-	   the 28px toolbar Segmented is a tab chip's height and sits on the chips' row (5px down, whole pixels) */
 	.tseg {
 		flex: none;
-		box-sizing: content-box;
-		height: 28px;
-		display: flex;
-		padding: 5px 12px 4px; /* 5 + 28 + 4 + 1px hairline = the strip's 38px, chip row at the tabs' y */
-		border-bottom: 1px solid var(--border);
-	}
-	@media (min-width: 601px) {
-		:global(.app.has-tabbar) .tseg {
-			border-bottom-color: var(--tabbar-line);
-		}
+		padding: 8px 12px 0;
 	}
 	.tctrl {
+		position: relative;
 		flex: none;
-		display: flex;
-		flex-direction: column;
 		padding: 8px 12px;
-		border-bottom: 1px solid var(--border);
 	}
-	.search {
-		width: 100%;
-		height: 32px;
-		padding: 0 8px;
-		border-radius: var(--radius-xs);
-		border: 1px solid var(--border-strong);
-		background: var(--bg);
-		color: var(--text);
+	.tctrl:has(:global(.iconbtn)) :global(input) {
+		padding-right: 36px;
+	}
+	.tctrl :global(.iconbtn) {
+		position: absolute;
+		right: 16px;
+		top: 0;
+		bottom: 0;
+		margin-block: auto;
+	}
+	.empty-dir {
+		padding-block: 4px;
+		color: var(--text-faint);
 		font-size: var(--fs-xs);
 		line-height: 20px;
 	}
@@ -1441,7 +1467,7 @@
 	}
 	.trow {
 		width: 100%;
-		min-height: 28px;
+		min-height: 32px;
 		display: flex;
 		align-items: center;
 		gap: 4px;
@@ -1485,7 +1511,7 @@
 		padding: 4px 12px;
 		gap: 8px;
 		content-visibility: auto;
-		contain-intrinsic-size: auto 28px;
+		contain-intrinsic-size: auto 32px;
 	}
 	.changed-row.has-dir,
 	.search-row.has-dir {
@@ -1497,6 +1523,9 @@
 		display: flex;
 		flex-direction: column;
 	}
+	.file .tname, .tbase { display: flex; }
+	.stem { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+	.suffix { flex: none; }
 	.tbase {
 		color: var(--text);
 		font-size: var(--fs-xs);
@@ -1559,50 +1588,31 @@
 		font-weight: 600;
 		flex: none;
 		line-height: 16px;
+		color: var(--text-dim);
 	}
-	.st-add {
-		color: var(--ok);
+	.st.conflict { color: var(--danger); }
+	.change-meta {
+		flex: none;
+		display: flex;
+		flex-direction: column;
+		align-items: end;
 	}
-	.st-mod {
-		color: var(--info);
-	}
-	.st-del {
-		color: var(--danger);
-	}
+	.change-meta .st { line-height: 20px; }
 	.cstat {
 		display: inline-flex;
 		gap: 4px;
 		font-size: var(--fs-2xs);
-		flex: none;
 		line-height: 16px;
-	}
-	.add {
-		color: var(--ok);
-	}
-	.del {
-		color: var(--danger);
-	}
-	.chhead {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-		padding: 4px 12px;
-		line-height: 16px;
-	}
-	.chcap {
-		font-size: var(--fs-2xs);
 		color: var(--text-faint);
-		line-height: 16px;
 	}
 	.chclr {
-		border: 0;
-		background: transparent;
-		padding: 0 4px;
-		font-size: var(--fs-2xs);
+		display: block;
+		margin-left: auto;
+		padding: 8px 12px;
+		font-size: var(--fs-xs);
 		color: var(--text-dim);
 		cursor: pointer;
-		line-height: 16px;
+		line-height: 20px;
 	}
 	@media (hover: hover) {
 		.chclr:hover {
@@ -1622,11 +1632,9 @@
 		padding: 8px 12px;
 	}
 
-	@media (max-width: 640px) {
-		.search {
-			height: 36px; /* comfortable mobile input height with 16px text */
-			font-size: 16px; /* prevent iOS Safari auto-zoom on input focus */
-		}
+	@media (pointer: coarse) {
+		.tseg :global(.seg > button) { height: 34px; }
+		.trow { min-height: 40px; }
 	}
 	@media (max-width: 860px) {
 		.frail {
@@ -1655,6 +1663,7 @@
 			right: 0;
 			bottom: 0;
 			width: min(max(296px, 82vw), 360px);
+			width: round(nearest, clamp(296px, 82vw, 360px), 1px); /* 319.8px at 390px displaced every icon by 0.2px */
 			max-width: 100%;
 			z-index: var(--z-drawer);
 			translate: 102% 0;
@@ -1672,9 +1681,6 @@
 		}
 		.grip {
 			display: none;
-		}
-		.trow {
-			min-height: 36px; /* comfortable touch target on phones */
 		}
 	}
 </style>

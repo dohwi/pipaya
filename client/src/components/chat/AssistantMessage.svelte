@@ -29,17 +29,19 @@
 	 * line of stats. Several consecutive assistant messages answering one prompt (`turn`) read as one answer.
 	 *
 	 *  live  the agent is still writing it
+	 *  sameModel  the next answer is by the same model and names it: this foot stays empty until hovered
 	 *  last  the newest answer (the only one that can be retried or continued)
 	 */
 	let {
 		item,
 		turn = [],
+		sameModel = false,
 		last = false,
 		live = false,
 		session,
 		paneId,
 		onreply,
-	}: { item: AssistantItem; turn?: AssistantItem[]; last?: boolean; live?: boolean; session: Session | undefined; paneId: string | null; onreply: (text: string) => void } = $props();
+	}: { item: AssistantItem; turn?: AssistantItem[]; sameModel?: boolean; last?: boolean; live?: boolean; session: Session | undefined; paneId: string | null; onreply: (text: string) => void } = $props();
 
 	const parts = $derived<AssistantItem[]>(turn.length ? turn : [item]);
 	const tail = $derived(parts[parts.length - 1]);
@@ -148,7 +150,7 @@
 			{:else}
 				<!-- no caret when the line under it says what still runs: the text itself is done -->
 				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions />
-				{#if n < segments.length - 1 && blockTs[seg.i]}
+				{#if segments[n + 1]?.kind === "work" && blockTs[seg.i]}
 					{@const ts = blockTs[seg.i]!}
 					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} title={fullTime(ts)}>{liveMessageTime(ts)}</time>
 				{/if}
@@ -214,15 +216,14 @@
 		{/if}
 
 		{#if tail && !live}
-			<div class="foot">
-				<!-- the quiet line on the text's left line: when, then who wrote it and what it cost. The time comes first so a
-				     narrow pane cuts the model text, never the time -->
-				<span class="stats" title={statsTitle || undefined} use:tapTitle>
-					{#if tail.ts}<time class="when" use:tapTitle datetime={new Date(tail.ts).toISOString()} title={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time>{/if}
-					{#if tail.ts && (tail.model || level || hasSpeed || statsMore)}<span class="sep" aria-hidden="true">·</span>{/if}
+			<div class="foot" class:quiet={sameModel && !hasSpeed}>
+				<!-- the quiet line on the text's left line: who wrote it (at rest only on the last answer before the model changes), then what it cost
+				     and when, with the buttons -->
+				<span class="stats" class:same={sameModel && !hasSpeed} title={statsTitle || undefined} use:tapTitle>
 					{#if tail.model}<span class="slogo"><ModelLogo icon={tailModel?.icon} provider={tail.provider} model={tail.model} size={14} colored /></span>{/if}
 					<!-- at rest: model, thinking level, and non-default speed (dot-separated); tokens and duration come with the buttons (hover, focus, or a tap on touch) -->
 					{#if modelName || level || hasSpeed || statsMore}<span class="stext">{modelName}{#if level || hasSpeed}{modelName ? " · " : ""}{level}{#if level && hasSpeed}{" · "}{/if}{#if speed.kind === "fell"}<!-- a fallback stays slightly brighter: the reply was billed at a speed other than the one chosen --><span class="fell">{speed.label}</span>{:else if speed.kind === "tier"}{speed.label}{/if}{/if}{#if statsMore}<span class="more">{modelName || level || hasSpeed ? " · " : ""}{statsMore}</span>{/if}</span>{/if}
+					{#if tail.ts}<span class="when">{#if tail.model || level || hasSpeed || statsMore}<span class="sep" aria-hidden="true">·</span>{/if}<time use:tapTitle datetime={new Date(tail.ts).toISOString()} title={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time></span>{/if}
 				</span>
 				<span class="acts">
 					<IconButton icon={copied.done ? "check" : "copy"} label={t("답변 복사")} tip size="sm" onclick={() => void copied.copy(plainText)} disabled={!plainText} />
@@ -310,6 +311,10 @@
 		height: 32px;
 		margin-top: 4px;
 	}
+	/* empty until hovered: half of it runs into the gap to the next message, so no blank line shows at rest */
+	.foot.quiet {
+		margin-bottom: -16px;
+	}
 	/* A 16px glyph in a 32px box leaves 8px of air on each side, so side by side boxes read 20px apart and the icons look
 	   scattered. The boxes overlap 2px instead: a 28px pitch, the spacing the action rows had before they shared a size. */
 	.foot :global(.iconbtn) {
@@ -365,8 +370,8 @@
 	.fell {
 		color: var(--text-dim);
 	}
-	/* the line at rest is "time · model · level · speed"; tokens and duration show with the buttons. Nothing to its left
-	   moves when it appears, and the buttons were invisible until then, so their shift goes unseen */
+	/* at rest the line is "model · level · speed", and nothing at all when the next answer has the same; tokens, duration
+	   and the time show with the buttons. Nothing to their left moves when they appear */
 	.more {
 		display: none;
 	}
@@ -383,19 +388,40 @@
 			display: inline;
 		}
 	}
-	/* the time under a progress note: on the text's left line, the foot's size and colour, 4px under the text.
-	   fit-content keeps the tap target on the time text itself instead of spanning the whole row width */
+	/* when a progress note was written: with the buttons, at the right end of the work row under it, so it takes no line of its own */
 	.note-when {
-		display: block;
-		width: fit-content;
-		margin-top: 4px;
+		position: absolute; /* no top: it stays where the flow put it, right under the note */
+		right: 0;
+		z-index: 1;
+		margin-top: 14px; /* the work row's 8px margin and 28px height: 8 + (28 - 16) / 2 */
+		padding-left: 8px;
+		background: var(--bg);
 		font-size: var(--fs-2xs);
 		line-height: 16px;
 		color: var(--text-faint);
 	}
-	/* when the answer was written: first in the stats line, never cut */
+	/* when the answer was written: last in the stats line, never cut */
 	.when {
 		flex: none;
+	}
+	.when,
+	.note-when,
+	.stats.same {
+		opacity: 0;
+		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	.foot:has(:global(:focus-visible)) :is(.when, .stats.same) {
+		opacity: 1;
+	}
+	@media (hover: hover) {
+		.row:hover :is(.when, .note-when, .stats.same) {
+			opacity: 1;
+		}
+	}
+	@media (pointer: coarse) {
+		.row.shown :is(.when, .note-when, .stats.same) {
+			opacity: 1;
+		}
 	}
 	/* the same "·" the stats text uses between its parts, with the 4px the logo keeps on its own right */
 	.sep {

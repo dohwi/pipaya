@@ -109,16 +109,16 @@
 		<p class="hint note">
 			{t("비우거나 기본 프롬프트와 같게 저장하면 기본 프롬프트가 계속 적용되고, 이후 업데이트도 자동으로 반영됩니다.")}
 		</p>
-		<div class="locked-box">
-			<div class="locked-label">{t("대화 시작 시 자동으로 덧붙는 내용 (읽기 전용)")}</div>
+		<details class="locked-box">
+			<summary class="locked-label">{t("대화 시작 시 자동으로 덧붙는 내용 (읽기 전용)")}</summary>
 			<pre class="locked-pre">{t("Environment: home cwd=<작업 폴더> | os=<OS> | shell=<셸>\n\n# Project instructions\n(전역 ~/.agents/AGENTS.md, 상위 폴더 및 프로젝트의 AGENTS.md)\n\n<available_skills>\n(활성 스킬 목록)")}</pre>
-		</div>
+		</details>
 		<div class="actions">
-			<Button variant="primary" size="sm" disabled={!dirty || busy} onclick={() => void save(resolvedPrompt)}>
-				{t("저장")}
-			</Button>
 			<Button variant="ghost" size="sm" disabled={(!isCustomized && draft.trim() === info.effective.trim()) || busy} onclick={resetToDefault}>
 				{t("기본값 복원")}
+			</Button>
+			<Button variant="primary" size="sm" disabled={!dirty || busy} onclick={() => void save(resolvedPrompt)}>
+				{t("저장")}
 			</Button>
 		</div>
 		{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
@@ -152,22 +152,20 @@
 		line-height: 20px;
 	}
 	.locked-box {
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
 		padding: 8px 12px;
 		border: 1px dashed var(--border-strong);
 		border-radius: var(--radius-sm);
 		background: var(--bg-code);
 	}
 	.locked-label {
+		cursor: pointer;
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-dim);
 		font-weight: 500;
 	}
 	.locked-pre {
-		margin: 0;
+		margin: 8px 0 0;
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
 		line-height: 16px;
@@ -176,6 +174,7 @@
 		overflow-wrap: anywhere;
 	}
 	.actions {
+		justify-content: flex-end;
 		display: flex;
 		align-items: center;
 		gap: 8px;

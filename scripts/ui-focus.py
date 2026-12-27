@@ -73,7 +73,7 @@ SEED = {"pipaya.servers": json.dumps([{"id": "dev", "name": "dev", "baseUrl": ba
 
 # The screens and how to reach each one. A step is a selector to click; "key:<Key>" presses a key, "open:<text>" opens a
 # conversation from the sidebar (through the drawer on a narrow window). Settings panes are listed by their nav label.
-SETTINGS = ["내 설정", "단축키", "백업", "대화 관리", "예약 작업", "모델", "에이전트 도구", "MCP", "서버 확장", "서버 연결"]
+SETTINGS = ["화면", "입력", "알림", "고급", "단축키", "백업", "대화 관리", "예약 작업", "모델", "에이전트 도구", "MCP", "서버 확장", "서버 연결"]
 
 def settings(label):
     return ["button.settings", f'.nav [role="tab"]:has(.nl:text-is("{label}"))']
@@ -85,7 +85,7 @@ CONNECT = MODELS + ['button:text-is("API 연결 추가")']
 API_KEY = CONNECT + ['.cm [role="tab"]:text-is("API")']
 EDIT = MODELS + ['[data-provider="fake"] button:text-is("수정")']
 MODEL = EDIT + [".mopen"]
-GRAPH = ['button.navbtn:has-text("그래프 뷰")']
+GRAPH = ['button.navbtn[aria-label="그래프 뷰"]']
 # The last selector is a postcondition: a successful click need not mean that the intended page actually opened.
 SCREENS = [
     ("home", [], '[data-part="composer"]'),
@@ -114,13 +114,14 @@ SCREENS = [
     ("sessions-selected", [".listbtn", '.sessions .gh input'], '.sessions .gh input:checked'),
     ("dir-picker", [".where"], '.path input'),
     ("dir-create", [".where", 'button:text-is("새 폴더")'], 'form.mk input'),
-    ("context-tools", CHAT + ["status:AGENTS.md", '.fold:has(.source-name:text-is("도구"))'], '.source .inner .fold'),
-    ("context", CHAT + ['status:AGENTS.md'], '[role="dialog"][aria-label="적용된 컨텍스트"]'),
+    ("context-tools", CHAT + ["status:지침", '.fold:has(.source-name:text-is("도구"))'], '.source .inner .fold'),
+    ("context", CHAT + ['status:지침'], '[role="dialog"][aria-label="적용된 컨텍스트"]'),
     ("skills", CHAT + ["status:스킬"], '[role="dialog"][aria-label="스킬"]'),
     ("palette", CHAT + ["key:Control+k"], '.pal'),
     ("find", CHAT + ["key:Control+f"], '.find'),
-    ("schedules", ['button.navbtn:has-text("예약 작업")'], '[role="dialog"][aria-label="예약 작업"]'),
+    ("schedules", ['button.navbtn[aria-label^="예약 작업"]'], '[role="dialog"][aria-label="예약 작업"]'),
     ("graph", GRAPH, '.graph .card.server[data-card]'),
+    ("graph-controls", GRAPH + ['.graph button[aria-label="그래프 설정"]'], '.graph .panel .zoom'),
     *[(f"graph-{kind}", GRAPH + [f'.card.{kind}[data-card]'], '.modal .kv') for kind in ("server", "provider", "model")],
     ("graph-chat", GRAPH + ['.card.session[data-card]'], '.modal button.open'),
     ("new-menu", CHAT + ['button.add[aria-haspopup="menu"] >> visible=true'], '[role="menu"]'),
@@ -155,6 +156,7 @@ CHECK = r"""() => {
   const cuts = [];
   for (let p = el.parentElement; p; p = p.parentElement) {
     const pcs = getComputedStyle(p);
+    if (pcs.display === 'contents') continue; // no box of its own, so it clips nothing
     const clips = (v) => /hidden|auto|scroll|clip/.test(v);
     const paint = /paint|strict|content/.test(pcs.contain);
     const cx = paint || clips(pcs.overflowX), cy = paint || clips(pcs.overflowY);
@@ -208,12 +210,26 @@ def reach(pg, steps):
         elif s.startswith("fill:"):
             selector, value = s[5:].split("|", 1)
             pg.locator(selector).fill(value)
+        elif s.startswith(".card.") and steps[:1] == GRAPH and pg.viewport_size["width"] <= 600:
+            # The phone can start on the chat column, with the server off screen. Walk the seeded
+            # path with real graph keys; scrollIntoView would shift the clipped canvas itself.
+            graph = pg.locator(".graph")
+            graph.focus()
+            pg.keyboard.press("ArrowLeft")
+            for _ in range(3):
+                if graph.locator(".card.server.sel").count():
+                    break
+                pg.keyboard.press("ArrowLeft")
+            for _ in range(4):
+                if graph.locator(s + ".sel").count():
+                    break
+                pg.keyboard.press("ArrowRight")
+            graph.locator(s + ".sel").first.wait_for(timeout=2000)
+            pg.keyboard.press("Enter")
         elif s.startswith("status:"):
-            button = pg.locator(f'.statusline button[aria-label^="{s[7:]}"]')
-            button.first.wait_for(state="attached", timeout=6000)
-            if not button.first.is_visible():
-                pg.locator('.morebtn:visible').first.click(timeout=2500)
-            button.first.click(timeout=2500)
+            # the counts are entries of the setup button's menu
+            pg.locator('.statusline button[aria-haspopup="menu"]').first.click(timeout=6000)
+            pg.locator('[role="menuitem"]').filter(has_text=s[7:]).first.click(timeout=2500)
         elif s.startswith("open:"):
             drawer(pg)
             row = pg.locator('.side button.open').filter(has_text=s[5:]).first

@@ -66,8 +66,8 @@
       {/if}
     </DialogBody>
     <DialogFooter rule safe={sheet}>
-      <Button onclick={cancel}>{t("취소")}</Button>
-      <Button variant="primary" onclick={ok}>{r.kind === "confirm" && r.confirmLabel ? r.confirmLabel : t("확인")}</Button>
+      <Button class="extension-cancel" onclick={cancel}>{t("취소")}</Button>
+      <Button variant="primary" class="extension-confirm" onclick={ok}>{r.kind === "confirm" && r.confirmLabel ? r.confirmLabel : t("확인")}</Button>
     </DialogFooter>
   </Modal>
 {/if}
@@ -78,11 +78,13 @@
   .options { display: flex; flex-direction: column; gap: 4px; max-height: min(calc(var(--dvh) * 0.50), 360px); overflow-x: hidden; overflow-y: auto; }
   /* The rows of a picker (PickerOption): the native radio stays (arrow keys, group semantics) but is drawn as the row itself;
      no frame of their own, the chosen row fills (--bg-active), the one under the pointer tints (--bg-hover) */
-  .options label { position: relative; display: grid; grid-template-columns: 1fr; gap: 0; padding: 8px 12px; border-radius: var(--radius); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-std); }
+  .options label { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 0; padding: 8px 12px; border-radius: var(--radius); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-std); }
   @media (hover: hover) { .options label:not(.on):hover { background: var(--bg-hover); } }
   .options label.on { background: var(--bg-active); }
-  .options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .options label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
   .options input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
   .options .label { line-height: 24px; }
+  :global(.btn.extension-cancel) { flex: none; }
+  :global(.btn.extension-confirm) { height: auto; min-height: var(--control-h); padding-block: 8px; white-space: normal; overflow-wrap: anywhere; }
   .desc { color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; }
 </style>

@@ -31,6 +31,10 @@ Starting a server changes the database: runs left active are finalized as interr
 
 Do not delete the lock file while a server runs, and never open it from the server process: on Linux and macOS, a process that closes the file again gives up its own lock.
 
+## Storage maintenance
+
+At startup and every six hours the server scans closed sessions last updated over seven days ago. It replaces inline tool-result images with placeholders, preserving user attachments and text. Each slice reads one payload at a time and resumes after its last committed key, checking eligibility again. The cursor is in memory: restarting repeats the scan safely. Incremental vacuum continues in small batches while it makes progress, even after the scan ends. Shutdown cancels pending batches.
+
 ## Protecting existing data
 
 - Prefer additive changes. Deleting or rewriting rows needs a reason in the comment and a test that shows which rows survive.

@@ -26,7 +26,7 @@
 	import { drag, dragSource, dropTarget, type Point } from "../../lib/dnd.svelte";
 	import { dragScroll } from "../../lib/drag-scroll";
 	import { edgeFade } from "../../lib/edge-fade";
-	import { tabFit } from "../../lib/tab-sizing";
+	import { TAB_OPEN_MIN, tabFit } from "../../lib/tab-sizing";
 	import { rovingKeys } from "../../lib/roving";
 	import { formatCombo } from "../../lib/keys";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
@@ -354,7 +354,7 @@
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="bar" data-part="tabbar" class:empty={tabs.length === 0 && fileTabs.length === 0} class:group={!activeFile && app.activeTab?.tab.kind === "group"} use:dropTarget={stripTarget} ondblclick={blankDouble}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="tabs" role="tablist" aria-label={t("탭")} bind:this={strip} onwheel={wheel} onfocusin={reveal} use:rovingKeys={{ item: '[role="tab"], .gchip' }} use:dragScroll use:tabFit={{ paused: !!drag.id }} use:slidingIndicator={{ selector: ".tab.on, .gchip.on" }} use:edgeFade>
+		<div class="tabs" role="tablist" aria-label={t("탭")} bind:this={strip} onwheel={wheel} onfocusin={reveal} use:rovingKeys={{ item: '[role="tab"], .gchip' }} use:dragScroll use:tabFit={{ paused: !!drag.id, openMin: viewport.phone ? 0 : TAB_OPEN_MIN }} use:slidingIndicator={{ selector: ".tab.on, .gchip.on" }} use:edgeFade>
 			{#each tabs as x (x.id)}
 				{@const on = x.id === activeTab}
 				{@const st = stateOf(x)}
@@ -467,6 +467,15 @@
 		padding: 0 11px 0 max(0px, var(--sal)); /* right: the count's 18px square sits 5px inside its 28px button, so its edge lands on the 16px gutter (DESIGN rule 5); left: the strip pads itself */
 		background: var(--bg-tabbar);
 		box-shadow: inset 0 -1px var(--tabbar-line); /* the hairline under the strip, drawn below the tabs so the front one covers it */
+	}
+	/* in the header's own row (Header.svelte `merged`): it takes the width the header's other parts leave, and the header draws the hairline */
+	:global(header.merged) .bar {
+		flex: 1 1 0;
+		min-width: 40%;
+		height: 44px;
+		padding: 0;
+		background: transparent;
+		box-shadow: none;
 	}
 	/* a phone with nothing to list: the strip would be a row of height for nothing ("+" and the count live in the header there) */
 	@media (max-width: 600px) {
@@ -595,6 +604,11 @@
 	}
 	.tab:has(:global(.inline-rename)) {
 		max-width: none;
+	}
+	/* the open tab is the only place in this row with the title: it stays up to 240px wide (TAB_OPEN_MIN) while the others shrink */
+	:global(header.merged) .tab.on {
+		--handle-max: 96px;
+		max-width: max(var(--tab-max, 9999px), 240px);
 	}
 	.tab.on {
 		background: var(--bg-tabbar-on); /* until the sliding marker is placed */
