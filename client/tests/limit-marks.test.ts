@@ -15,6 +15,8 @@ test("multi-colour official marks are drawn as images; one-colour ones keep the 
 
 test("the agent CLIs' own logos are bundled, one-colour and full-colour, apart from the model makers", async () => {
 	const { BRAND_MARKS, TOOL_MARKS } = await import("../src/lib/brand-marks");
+	expect(limitMarkOf("acp-copilot")?.mark).toBe(TOOL_MARKS.copilot);
+	expect(Object.hasOwn(BRAND_MARKS, "copilot")).toBe(false);
 	for (const k of ["antigravity", "claude-code", "codex"] as const) {
 		expect(TOOL_MARKS[k].d.length).toBeGreaterThan(0);
 		expect(COLOR_MARKS[k]).toStartWith("data:image/svg+xml,");

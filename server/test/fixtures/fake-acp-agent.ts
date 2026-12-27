@@ -173,7 +173,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			// some adapters (Claude) open a session without a login and refuse the first prompt instead
 			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			// an account whose folder holds `.fake-spent` has spent its usage limit: each CLI says so its own way
-			const home = process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME ?? process.env.HOME ?? "";
+			const home = process.argv.includes("--acp") ? process.env.COPILOT_HOME : process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME ?? process.env.HOME ?? "";
 			const spent = existsSync(`${home}/.fake-spent`) ? readFileSync(`${home}/.fake-spent`, "utf8").trim() : "";
 			if (spent && input !== "pid") {
 				if (spent === "after-tool") {

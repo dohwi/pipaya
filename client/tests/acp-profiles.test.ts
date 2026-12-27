@@ -154,8 +154,8 @@ describe("unified agent grouping and per-CLI ordering", () => {
 	});
 });
 
-test("CLI login: distinguish first login, stale local evidence, explicit refusals and quota limits", () => {
-	const p = { agent: "agy", setup: { loggedIn: true }, models: { list: [], fetchedAt: null } } as unknown as AcpProfile;
+for (const agent of ["agy", "copilot"]) test(`${agent} login: distinguish first login, stale local evidence, explicit refusals and quota limits`, () => {
+	const p = { agent, setup: { loggedIn: true }, models: { list: [], fetchedAt: null } } as unknown as AcpProfile;
 	expect(profileLogin(p)).toBe("local");
 	expect(profileLogin(p, "error")).toBe("local");
 	expect(profileLogin(p, "ok")).toBe("ready");

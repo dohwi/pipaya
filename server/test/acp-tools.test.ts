@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { capsOf, effortFor, levelsOf, mergePerModel, readCatalog } from "../src/acp/catalog.ts";
-import { AcpProfiles } from "../src/acp/profiles.ts";
+import { AcpProfiles, agentEnv, AGENT_SPECS } from "../src/acp/profiles.ts";
 import { AcpTools, AGY_UPDATE_MS, cleanEnv } from "../src/acp/tools.ts";
 
 let dir: string;
@@ -111,6 +111,29 @@ process.stdout.write(spawnSync(sh[0], sh.slice(1)).stdout.toString() + "," + Bun
 });
 
 describe("AcpProfiles with server-installed CLIs", () => {
+	test("Copilot login and ACP share one native binary and profile, never inherited credentials", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
+		const data = join(dir, "copilot-data");
+		const tools = new AcpTools(join(data, "acp-tools"));
+		const profiles = new AcpProfiles(db, data, [], tools);
+		const binary = join(tools.dir, "node_modules", "@github", `copilot-${process.platform}-${process.arch}`, process.platform === "win32" ? "copilot.exe" : "copilot");
+		mkdirSync(join(binary, ".."), { recursive: true });
+		writeFileSync(binary, "");
+		expect(tools.installed("copilot")).toBe(true);
+		profiles.set(["cp1", "cp2"].map(id => ({ id, agent: "copilot" as const, label: id, enabled: true })));
+		for (const id of ["cp1", "cp2"]) {
+			const home = join(data, "acp-profiles", id);
+			const env = { COPILOT_HOME: home, GH_CONFIG_DIR: join(home, "gh") };
+			expect(profiles.loginCommand(profiles.get(id)!)).toMatchObject({ command: binary, args: ["login", "--device-code"], env });
+			expect(profiles.launch(id)).toMatchObject({ command: binary, args: ["--acp", "--stdio"], env });
+		}
+		const inherited = { COPILOT_GITHUB_TOKEN: "stub", GH_TOKEN: "stub", github_token: "stub", COPILOT_PROVIDER_API_KEY_COMMAND: "stub", GH_HOST: "stub" };
+		const clean = agentEnv(AGENT_SPECS.copilot, data, inherited);
+		for (const key of Object.keys(inherited)) expect(clean[key]).toBeUndefined();
+		db.close();
+	});
+
 	test("an installed adapter is started on Bun with the profile's folder; a missing one says it is not installed", () => {
 		const db = new Database(":memory:", { strict: true });
 		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");

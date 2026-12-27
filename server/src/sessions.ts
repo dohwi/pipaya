@@ -5469,7 +5469,7 @@ export class SessionManager {
 		if (provider && isAcpProvider(provider) && !model && this.distributes(provider)) model = "*";
 		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
 		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
-		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {
+		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.enabled) {
 			const first = this.acp.profiles.failoverCandidates().find(c => `acp-${c.agent}` === provider && c.enabled && c.autoSwitch && !c.pending && !c.broken && !c.signedOut && !this.acp?.failover?.spentUntil(c.id) && !this.registry.isModelHidden?.(provider!, c.id));
 			if (!first) throw badRequest("no account is currently available for automatic switching");
 			return { provider, model: first.id };

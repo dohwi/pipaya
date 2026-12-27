@@ -131,7 +131,7 @@ describe("PUT /acp/compaction", () => {
 	test("the profile list carries the settings, and a save answers with the list", async () => {
 		expect((await api("GET", "/acp/profiles")).json.compaction).toEqual(DEFAULT_ACP_COMPACTION());
 		const listed = (await api("GET", "/acp/profiles")).json.agents.map((a: { id: string; compaction: unknown }) => [a.id, a.compaction]);
-		expect(listed).toEqual([["claude", { auto: true, percent: true, tokens: false }], ["codex", { auto: false, percent: false, tokens: true }], ["agy", { auto: false, percent: false, tokens: false }]]);
+		expect(listed).toEqual([["claude", { auto: true, percent: true, tokens: false }], ["codex", { auto: false, percent: false, tokens: true }], ["agy", { auto: false, percent: false, tokens: false }], ["copilot", { auto: false, percent: false, tokens: false }]]);
 		const saved = await api("PUT", "/acp/compaction", { claude: { thresholdPercent: 75 } });
 		expect(saved.status).toBe(200);
 		expect(saved.json.compaction).toEqual(settings({ claude: { thresholdPercent: 75 } }));

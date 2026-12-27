@@ -9,6 +9,7 @@ import { classifyAcpFailure, quotaNotice, type AcpFailure, type AcpLimitMark } f
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
+import type { AcpAgentKind } from "./profiles.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 /** After a stop, how long the run waits for the CLI to confirm it before it ends anyway. */
@@ -24,7 +25,7 @@ function bridgeKey(name: string, args: unknown): string {
 }
 
 type ImportCursor = { prompts: string[]; sameConversation: boolean };
-export type AcpAgentKind = "claude" | "codex" | "agy";
+export type { AcpAgentKind } from "./profiles.ts";
 export type AcpMcpServer =
 	| { type: "http"; name: string; url: string; headers: { name: string; value: string }[] }
 	| { name: string; command: string; args: string[]; env: { name: string; value: string }[] };

@@ -22,7 +22,7 @@ export function profileLogin(p: AcpProfile, usage?: AccountLimits["status"]) {
 	}
 	if (usage === "ok") return "ready";
 	if (p.setup.loggedIn === null) return "unknown";
-	return p.agent === "agy" ? "local" : "ready";
+	return p.agent === "agy" || p.agent === "copilot" ? "local" : "ready";
 }
 
 export type AcpAgentInfo = AcpProfilesInfo["agents"][number];

@@ -181,7 +181,7 @@ describe("AcpQuotas", () => {
 		let calls = 0;
 		const q = new AcpQuotas(
 			{ command: (id) => (id === "missing" ? { error: "error", message: "not installed" } : { agent: "agy", cwd: root, cmd: { command: "x", args: [], env: {} } }) },
-			{ claude: reader, codex: reader, agy: async () => { calls++; return reader(); } },
+			{ claude: reader, codex: reader, copilot: reader, agy: async () => { calls++; return reader(); } },
 			() => now,
 		);
 		return { q, tick: (ms: number) => { now += ms; }, calls: () => calls };
@@ -302,6 +302,7 @@ describe("AcpQuotas", () => {
 			{
 				claude: async () => ok,
 				codex: async () => ok,
+				copilot: async () => ok,
 				agy: async (cmd, _cwd, s) => {
 					ids.push(cmd.command);
 					signal = s;

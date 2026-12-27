@@ -171,6 +171,7 @@ export function agyAccount(geminiDirs: string[]): AcpAccount | null {
 /** The account a profile folder is signed in as, if the CLI's files tell it. */
 export function readAccount(agent: AcpAgentKind, dir: string, geminiDirs: string[] = []): AcpAccount | null {
 	try {
+		if (agent === "copilot") return null;
 		if (agent === "claude") return cached(`claude:${dir}`, [".claude.json", ".config.json", ".credentials.json"].map((f) => join(dir, f)), () => claudeAccount(dir));
 		if (agent === "codex") return cached(`codex:${dir}`, [join(dir, "auth.json")], () => codexAccount(dir));
 		return cached(`agy:${geminiDirs.join("\n")}`, geminiDirs.map((d) => join(d, AGY_TOKEN_FILE)), () => agyAccount(geminiDirs));

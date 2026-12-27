@@ -18,6 +18,7 @@ import { redactSecrets } from "./rpc.ts";
 export const NPM_PACKAGES: Partial<Record<AcpAgentKind, string>> = {
 	claude: "@agentclientprotocol/claude-agent-acp",
 	codex: "@agentclientprotocol/codex-acp",
+	copilot: "@github/copilot",
 };
 
 /** Where Google's own install script (antigravity.google/cli/install.sh) reads the release manifest. */
@@ -105,12 +106,23 @@ export class AcpTools {
 		return undefined;
 	}
 
+	/** Run the platform package directly, without npm-loader spawning a second console on Windows. */
+	copilotBinary(): string | undefined {
+		const platforms = process.platform === "linux" && isMusl() ? ["linuxmusl", "linux"] : [process.platform];
+		for (const platform of platforms) {
+			const path = join(this.modules, "@github", `copilot-${platform}-${process.arch}`, exe("copilot"));
+			if (existsSync(path)) return path;
+		}
+		return undefined;
+	}
+
 	agyBinary(): string | undefined {
 		const p = join(this.dir, "bin", exe("agy"));
 		return existsSync(p) ? p : undefined;
 	}
 
 	installed(agent: AcpAgentKind): boolean {
+		if (agent === "copilot") return !!this.copilotBinary();
 		if (agent === "agy") return !!this.agyBinary();
 		if (agent === "codex") return !!this.script(agent) && !!this.codexBinary();
 		return !!this.script(agent);
@@ -239,6 +251,8 @@ export function cleanEnv(source: Record<string, string | undefined> = process.en
 	return env;
 }
 
+const isMusl = () => existsSync("/lib/libc.musl-x86_64.so.1") || existsSync("/lib/libc.musl-aarch64.so.1");
+
 /** The release name Google's install script picks for this machine. */
 function agyPlatform(): string | undefined {
 	const arch = process.arch === "x64" ? "amd64" : process.arch === "arm64" ? "arm64" : undefined;
@@ -246,6 +260,5 @@ function agyPlatform(): string | undefined {
 	if (process.platform === "win32") return `windows_${arch}`;
 	if (process.platform === "darwin") return `darwin_${arch}`;
 	if (process.platform !== "linux") return undefined;
-	const musl = existsSync("/lib/libc.musl-x86_64.so.1") || existsSync("/lib/libc.musl-aarch64.so.1");
-	return `linux_${arch}${musl ? "_musl" : ""}`;
+	return `linux_${arch}${isMusl() ? "_musl" : ""}`;
 }

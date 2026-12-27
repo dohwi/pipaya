@@ -1,6 +1,6 @@
 ---
 name: pipaya-usage
-description: Read when inspecting or configuring pipaya — session titles, home folders and tab pins, AGENTS.md, model instructions, skills, subagents, prompt templates, MCP servers, icons, models, connection concurrency, CLI accounts and model visibility (Claude Code, Codex, Antigravity), tools, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal). Not for source edits or extension development.
+description: Read when inspecting or configuring pipaya — session titles, home folders and tab pins, AGENTS.md, model instructions, skills, subagents, prompt templates, MCP servers, icons, models, connection concurrency, CLI accounts and model visibility (Claude Code, Codex, Antigravity, GitHub Copilot), tools, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal). Not for source edits or extension development.
 ---
 
 # Using and configuring pipaya
@@ -16,7 +16,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 | Add, replace or troubleshoot icons for sidebar folders and projects, skills, MCP servers, subagents, extensions and built-in tools | `references/icons.md` |
 | `server_settings`: model selection, custom model metadata, system prompt, tools, delegate policy, compaction, guard, retention, notifications, shared app settings, extensions | `references/server-settings.md` |
 | App settings kept on each device: theme, language, zoom, sounds, **keyboard shortcuts**, terminal, footer, send key, new-chat default | `references/app-settings.md` |
-| Agent CLI sessions (Claude Code, Codex, Antigravity): accounts, models, usage limits, what works on them | `references/agent-cli.md` |
+| Agent CLI sessions (Claude Code, Codex, Antigravity, GitHub Copilot): accounts, models, usage limits, what works on them | `references/agent-cli.md` |
 | Voice input (dictation): file and realtime modes, `/voice` API, microphone button and shortcut | `references/voice-input.md` |
 
 ## Existing session settings
@@ -59,7 +59,7 @@ Use `pipaya://settings/` plus exactly one of these targets (no server id, query,
 
 - Device: `general`, `display` (theme, language, zoom), `footer`, `input` (send key, clicks), `terminal`, `notifications` (system notifications, sounds), `limits` (account-limit strip), `advanced` (extension updates, safe mode, app update), `keys` (shortcuts), `backup` (export, transfer).
 - Server: `info` (address, version), `devices` (paired devices).
-- Models: `models`, `defaults` (new-chat model), `compaction`, `system-model`, `fallback-model`, `image-model`, `api` (connections, keys), `pisdk` (subscription login), `acp` (CLI accounts), `acp:agy`, `acp:claude`, `acp:codex`.
+- Models: `models`, `defaults` (new-chat model), `compaction`, `system-model`, `fallback-model`, `image-model`, `api` (connections, keys), `pisdk` (subscription login), `acp` (CLI accounts), `acp:agy`, `acp:claude`, `acp:codex`, `acp:copilot`.
 - In the composer, type `@` for sessions and groups, or `$` for models. `$[provider/model]` preserves its exact ID. A reference alone does not start work or change the chat model. Delegation still needs an eligible role and policy; a matching delegate does not switch to a fallback on failure.
 - Agent: `tools`, `delegate` (subagent limits and models), `guard`, `mcp`, `srvext` (extensions).
 - Chats: `sessions`, `workdir` (default folder), `system-prompt`, `notification-policy`, `retention`, `templates`, `voice`, `schedules`.

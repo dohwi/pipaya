@@ -20,7 +20,7 @@ export interface AcpLoginState {
 	status: "running" | "done" | "error" | "cancelled";
 	/** The sign-in page to open (https only). */
 	url?: string;
-	/** A device code to type on the sign-in page (Codex). */
+	/** A device code to type on the sign-in page (Codex or Copilot). */
 	userCode?: string;
 	/** The CLI waits for the code the sign-in page shows, pasted back here. */
 	needsCode: boolean;
@@ -47,7 +47,7 @@ interface Flow extends AcpLoginState {
 	proc: ReturnType<typeof Bun.spawn>;
 	timer: ReturnType<typeof setTimeout>;
 	deadline: number;
-	deviceAuth: boolean;
+	deviceAuth: "codex" | "copilot" | undefined;
 	/** A code was pasted: a failure after it is most likely about that code. */
 	answered: boolean;
 	stream: { stdout: string; stderr: string };
@@ -59,7 +59,7 @@ const FINISHED_KEEP_MS = 2 * 60_000;
 const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
 /** A device code as Codex prints it: `ABCD-EFGHI`. */
 const DEVICE_CODE = /\b[A-Z0-9]{4}-[A-Z0-9]{4,6}(?=[^A-Z0-9-])/;
-/** The marker a finished in-app login leaves in the profile's folder (Antigravity has no status command). */
+/** The marker a finished in-app login leaves in the profile's folder (Antigravity and Copilot have no status command). */
 export const LOGIN_MARK = ".pipaya-login";
 
 export class AcpLogins {
@@ -86,9 +86,10 @@ export class AcpLogins {
 		if (this.directories.has(binding)) throw conflict("a sign-in is already using this folder; try again shortly");
 		// its own process group: the Claude adapter starts the CLI as a child, which must end with it (cancel, timeout)
 		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+		const deviceAuth = agent === "codex" || agent === "copilot" ? agent : undefined;
 		const flow: Flow = {
-			id: randomUUID(), profileId, status: "running", needsCode: agent !== "codex", output: [], proc, stream: { stdout: "", stderr: "" },
-			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth: agent === "codex", answered: false,
+			id: randomUUID(), profileId, status: "running", needsCode: !deviceAuth, output: [], proc, stream: { stdout: "", stderr: "" },
+			deadline: this.now() + LOGIN_TIMEOUT_MS, deviceAuth, answered: false,
 			timer: setTimeout(() => this.finish(flow, "error", LOGIN_TIMEOUT_ERROR), LOGIN_TIMEOUT_MS).unref(),
 		};
 		this.flows.set(flow.id, flow);
@@ -192,6 +193,17 @@ export class AcpLogins {
 		flow.stream[name] = text;
 		const plain = text.replace(ANSI, "");
 		// Wait for a delimiter: a stream chunk can end in the middle of a challenge URL or device code.
+		if (flow.deviceAuth === "copilot") {
+			// The device code may precede the URL, even on the other stream. Never take a code from a URL.
+			const streams = Object.values(flow.stream).map((s) => s.replace(ANSI, ""));
+			for (const clean of streams) flow.url ??= clean.match(/(?:^|[\s("'<>])(https:\/\/github\.com\/login\/device)(?=[\s)"'<>.,])/)?.[1];
+			if (!flow.url) return;
+			for (const clean of streams) {
+				flow.userCode ??= clean.replace(/https?:\/\/\S+/g, "").match(/\b[A-Z0-9]{4}-[A-Z0-9]{4}(?=[^A-Za-z0-9-])/)?.[0];
+			}
+			if (flow.userCode) flow.stream = { stdout: "", stderr: "" };
+			return;
+		}
 		flow.url ??= plain.match(/https:\/\/[^\s"'<>]+(?=[\s"'<>])/)?.[0];
 		if (flow.deviceAuth && flow.url) {
 			const start = plain.indexOf(flow.url);

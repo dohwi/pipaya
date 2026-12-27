@@ -55,7 +55,7 @@ beforeAll(async () => {
 	mkdirSync(ws, { recursive: true });
 	mkdirSync(bin, { recursive: true });
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
-	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
+	for (const name of ["claude-agent-acp", "codex-acp", "agy", "copilot"]) {
 		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -339,6 +339,30 @@ describe("automatic account switching in a chat", () => {
 		for (const p of PROFILES) { unspend(p.id); await api("POST", `/acp/profiles/${p.id}/available`); }
 		await api("PUT", "/acp/profiles", { profiles: PROFILES });
 		await api("PUT", "/acp/failover", { claude: { enabled: true, onSignedOut: false }, codex: { enabled: false, onSignedOut: false } });
+	});
+
+	test("Copilot authentication failure switches only to another Copilot account when enabled", async () => {
+		const accounts = ["cp1", "cp2"].map(id => ({ id, label: id, agent: "copilot", enabled: true }));
+		for (const { id } of accounts) {
+			mkdirSync(folder(id), { recursive: true });
+			writeFileSync(join(folder(id), ".pipaya-login"), "ok");
+		}
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, ...accounts] })).status).toBe(200);
+		const id = await chat("acp-copilot/cp1");
+		try {
+			await say(id, "first question");
+			spend("cp1", "auth");
+			expect((await api("PUT", "/acp/failover", { copilot: { enabled: true, onSignedOut: true } })).status).toBe(200);
+			await say(id, "second question");
+			expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ provider: "acp-copilot", model: "cp2" });
+			const all = await transcript(id);
+			expect(all.at(-1)).toMatchObject({ provider: "acp-copilot", model: "cp2", stopReason: "stop" });
+			expect(texts(all).at(-1)).toBe("second question");
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/failover", { copilot: { enabled: false, onSignedOut: false } });
+			await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		}
 	});
 
 	test("off by default: a spent account fails the turn and the chat stays where it is", async () => {
