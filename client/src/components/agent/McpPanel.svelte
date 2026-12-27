@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from "svelte";
+	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import InlineFacts from "../ui/InlineFacts.svelte";
 	import Button from "../ui/Button.svelte";
@@ -52,6 +53,7 @@
 		onselect?: (name: string | null) => void;
 	} = $props();
 
+	let retry = $state(0);
 	let error = $state("");
 	let busy = $state(false);
 	let skillList = $state<SkillList | null>(null);
@@ -64,6 +66,7 @@
 	// Re-read on manual refresh and whenever a server connects, fails or is edited (mcp_updated).
 	$effect(() => {
 		refresh;
+		retry;
 		app.mcpTick;
 		untrack(() => { if (!data) loading = true; });
 		return abortable((signal) => api.mcp(signal), {
@@ -341,7 +344,7 @@
 	{#if server.status === "error"}
 		<Badge size="sm" tone="danger">{statusText(server.status)}</Badge>
 	{:else}
-		<span class="connection-state" class:ready={server.status === "ready"}>{statusText(server.status)}</span>
+		<span class="connection-state">{statusText(server.status)}</span>
 	{/if}
 	<InlineFacts items={[
 		server.status === "ready" && t("도구 {n}개", { n: server.tools.length }),
@@ -354,7 +357,9 @@
 {/snippet}
 
 <div class="body" aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : only ? { preview: `edit:${only}` } : null}>
-	{#if error}<Notice tone="warn">{error}</Notice>{/if}
+	{#if error}
+		<Notice tone="warn" onretry={!data && !loading ? () => retry++ : undefined}>{error}</Notice>
+	{/if}
 	{#if !form && only && onselect}
 		<ListBack title={t("MCP 서버")} onclick={() => onselect(null)} />
 	{:else if !form}
@@ -386,7 +391,10 @@
 						<Notice tone="danger" size="sm">{editingServer.error}</Notice>
 					{/if}
 					{#if editingServer.tools.length}
-						<p class="detail-tools mono">{editingServer.tools.map((x) => x.tool).join(", ")}</p>
+						<Accordion variant="text">
+							{#snippet head()}{t("도구 목록")}{/snippet}
+							<p class="detail-tools mono">{editingServer.tools.map((x) => x.tool).join(", ")}</p>
+						</Accordion>
 					{/if}
 				</div>
 			{/if}
@@ -422,6 +430,7 @@
 					<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.headers} rows="2" placeholder="Authorization: Bearer ..." spellcheck="false"></textarea>
 				</FormField>
 			{/if}
+			{#if form.original}<p class="hint">{t("저장된 비밀 값은 ••••••••로 가려 보입니다. 그대로 두면 기존 값이 유지됩니다.")}</p>{/if}
 			<FormField label={t("제외할 도구 (한 줄에 하나)")} hint={t("비워 두면 이 서버의 모든 도구를 에이전트에 보여 줍니다.")}>
 				<textarea class="field mono area" onfocus={(e) => e.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} bind:value={form.denyTools} rows="2" placeholder="delete_file" spellcheck="false"></textarea>
 			</FormField>
@@ -473,7 +482,6 @@
 					</div>
 				</div>
 			</FormField>
-			<p class="hint">{t("저장된 비밀 값은 ••••••••로 가려 보입니다. 그대로 두면 기존 값이 유지됩니다.")}</p>
 			<div class="actions form-actions">
 				{#if editingServer}
 					<ConfirmButton danger confirmLabel={t("정말 삭제")} onconfirm={() => removeAndClose(editingServer)} disabled={busy}>{t("삭제")}</ConfirmButton>
@@ -513,7 +521,7 @@
 		{#if only}
 			{@render cards()}
 		{:else}
-			<ListGroup title={t("MCP 서버")} count={t("{on}/{total}개 연결", { on: data.ready, total: data.servers.length })}>
+			<ListGroup title={t("{on}/{total}개 연결", { on: data.ready, total: data.servers.length })} count={t("도구 {n}개", { n: data.tools })}>
 				{@render cards()}
 			</ListGroup>
 			<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("MCP 서버 추가")}{#if settingsDrafts.has(draftKey(null))} · {t("작성 중")}{/if}</Button>
@@ -551,7 +559,6 @@
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
 	.fctrl { display: flex; align-items: center; gap: 8px; flex: none; }
 	.connection-state { color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
-	.connection-state.ready { color: var(--ok); }
 	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }
 	.detail-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
 	.detail-ident { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
