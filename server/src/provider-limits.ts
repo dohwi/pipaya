@@ -328,12 +328,25 @@ export class ProviderLimits {
 	}
 
 	read(id: PiLimitProvider, force = false): Promise<ProviderLimitReading> {
+		const running = this.running.get(id);
+		if (running) return running;
 		const hit = this.cache.get(id);
 		const ttl = hit?.status === "ok" || hit?.status === "unavailable" ? PROVIDER_LIMIT_TTL_MS : ERROR_TTL_MS;
 		if (hit && this.now() - hit.checkedAt < (force ? FORCE_FLOOR_MS : ttl)) return Promise.resolve(hit);
-		const running = this.running.get(id);
-		if (running) return running;
-		const job: Promise<ProviderLimitReading> = this.fetchUsage(id).then((v) => (this.running.get(id) === job ? this.store(id, v) : v));
+		const job: Promise<ProviderLimitReading> = this.fetchUsage(id).then((v) => {
+			// A chat can supply newer windows while the endpoint is in flight, even in the same millisecond.
+			const current = this.cache.get(id);
+			if (this.running.get(id) !== job) return current ?? v;
+			if (current && current !== hit) {
+				if (v.status !== "ok" || current.status !== "ok") return current;
+				// merge() keeps the original objects for windows not covered by chat headers.
+				// Overlay only chat observations since this request began, not the old weekly cache.
+				const windows = current.windows.filter(w => !hit?.windows.includes(w));
+				const plan = current.plan === hit?.plan ? v.plan ?? current.plan : current.plan;
+				return this.store(id, merge(v, { ...current, windows, plan }));
+			}
+			return this.store(id, v);
+		});
 		void job.finally(() => { if (this.running.get(id) === job) this.running.delete(id); }).catch(() => {});
 		this.running.set(id, job);
 		return job;

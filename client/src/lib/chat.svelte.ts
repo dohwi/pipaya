@@ -245,6 +245,8 @@ export class ChatState {
 	activePrompt: Outgoing | null = null;
 	/** Set when this client clicked Stop / pressed Esc on the active run; lets a reloaded tab still recover server-recalled text. */
 	abortRequested = false;
+	/** This client asked to stop the active run and it has not ended yet: the stop button shows it. */
+	stopping = $state(false);
 	/** Messages that were not sent because their run was stopped: the composer of this session takes them back once. */
 	restored = $state<Outgoing[]>([]);
 	/** Dropped by a stop while the run still winds down: handed back together when it ends (one notice, written order). */
@@ -628,6 +630,7 @@ export class ChatState {
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
 			this.earlierFailed = false;
 			this.running = st.running;
+			if (!st.running) this.stopping = false;
 			this.settled = !st.running;
 			// Whatever ended these while the stream was down is not replayed after a full read.
 			this.retrying = null;
@@ -728,6 +731,7 @@ export class ChatState {
 				this.running = st.running;
 				if (st.running) this.runStartedAt = this.runStartedAt ?? Date.now();
 				else {
+					this.stopping = false;
 					this.runStartedAt = null;
 					const s = this.streamItem();
 					if (s) s.streaming = false;
@@ -1225,6 +1229,7 @@ export class ChatState {
 				this.running = true;
 				this.settled = false;
 				this.stopped = false;
+				this.stopping = false;
 				this.abortRequested = false;
 				this.runStartedAt = Date.now();
 				this.clearSuggestions();
@@ -1254,6 +1259,7 @@ export class ChatState {
 				this.running = false;
 				this.settled = true;
 				this.stopped = d.status === "aborted";
+				this.stopping = false;
 				this.runStartedAt = null;
 				this.startMeter();
 				const s = this.streamItem();

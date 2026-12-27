@@ -36,9 +36,16 @@ tauri-plugin-barcode-scanner = "2"
 tauri = { version = "2.13", features = ["tray-icon"] }
 auto-launch = "0.6.1"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Same versions tauri/tao already use: full screen notifications (src/tray.rs).
+block2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSNotification", "NSOperation", "NSString"] }
+
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
 # Same versions tauri/wry already use: needed to switch off WebView2's browser shortcuts (Ctrl+F, Ctrl+P, F5 …).
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Variant"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_System_Variant", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "0.62"

@@ -1,6 +1,6 @@
 import { nonCacheTokens } from "@shared/token-budget";
 import { chatModelOptions } from "./chat-model-options";
-import { isAcpChat } from "./agent-family";
+import { isAcpChat, isAcpProvider } from "./agent-family";
 import { modelArgument, modelDisplayName, providerDisplayName } from "./model-name";
 import { ACTIVITY_LABEL, activityOf } from "./activity";
 import { workDir } from "./nav";
@@ -192,10 +192,10 @@ export function showRecentChats() {
 }
 
 /** Session targeted by slash commands: the chat peek modal when open, otherwise `activeId`. */
-const commandModels = () => chatModelOptions(app.models, id => id).map(o => o.model);
+const commandModels = () => chatModelOptions(app.models, id => providerDisplayName(app.providers, id)).map(({model, name}) => model.name === name ? model : { ...model, name });
 /** The `/model` row a chat on `cur` is on: its own, or the "any account" one of its account's model. */
 const isCurrent = (m: ModelInfo, cur: { provider: string; id: string } | null | undefined) =>
-	!!cur && cur.provider === m.provider && (cur.id === m.id || (!!m.acpAuto && cliValue(cur.id) === cliValue(m.id)));
+	!!cur && cur.provider === m.provider && (cur.id === m.id || (isAcpProvider(m.provider) && cliValue(cur.id) === cliValue(m.id)));
 const focusedId = (): string | null => app.focusedSessionId ?? app.activeId;
 
 /** Parent/child forks as an indented tree, across active and closed sessions. */
@@ -298,8 +298,8 @@ const DEFINITIONS: SlashCommand[] = [
 			const usable = commandModels();
 			const cur = app.effectiveModelOf(focusedId());
 			return usable.map((m) => ({
-				value: modelArgument(m, usable),
-				desc: m.account ?? m.name,
+				value: modelArgument(m, usable, app.providers),
+				desc: isAcpProvider(m.provider) ? providerDisplayName(app.providers, m.provider) : m.name,
 				current: isCurrent(m, cur),
 			}));
 		},
@@ -310,7 +310,7 @@ const DEFINITIONS: SlashCommand[] = [
 			if (!q) return void app.modelPickerTick++;
 			const usable = commandModels();
 			const hit =
-				usable.find((m) => modelArgument(m, usable).toLowerCase() === q) ??
+				usable.find((m) => modelArgument(m, usable, app.providers).toLowerCase() === q) ??
 				usable.find((m) => `${m.provider}/${m.id}`.toLowerCase() === q) ??
 				usable.filter((m) => m.id.toLowerCase() === q || m.name.toLowerCase() === q)[0];
 			if (!hit) return void app.toast(t("모델을 찾을 수 없습니다: {name}", { name: a.trim() }), "error", id);

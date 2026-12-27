@@ -3,6 +3,7 @@
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import { sessionTitle } from "../../lib/session-title";
 	import { mouseNavDirection } from "../../lib/back-trail";
+	import { runAction } from "../../lib/actions";
 	import { RENAME_KEY } from "../../lib/keys";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -78,8 +79,9 @@
 	/** A terminal pane: the server's shell instead of a conversation */
 	const term = $derived(app.terminal(id));
 	const isTerm = $derived(isTerminalId(id));
+	const restoring = $derived(!id && (!app.serverId || app.restoringPane));
 	// Only a just-created chat is known empty before loading. Keep existing transcripts in their normal layout.
-	const centered = $derived(!isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
+	const centered = $derived(!restoring && !isTerm && !needsCliChatUpdate(session) && (!id || Boolean(chat && (chat.ready || chat.awaitingFirstPrompt) && !chat.loadError && !chat.items.length && !chat.hasEarlier && !chat.running && !chat.compacting && !chat.retrying)));
 	const state = $derived(id && !isTerm ? activityOf(app, id) : "idle");
 	/** A label an extension put on this session. */
 	const tag = $derived(id ? (peerLabel(session, extensions.labelOf(id))) : undefined);
@@ -186,7 +188,18 @@
 		</div>
 	{/if}
 
-	{#if isTerm}
+	{#if restoring}
+		<!-- Never bind the saved session's input to the session-less draft while its id is being resolved. -->
+		<div class="gone" data-part="restoring-pane">
+			{#if !app.serverId && app.servers.length}
+				<Button size="sm" onclick={() => runAction("switchServer")}>{t("서버 전환")}</Button>
+			{:else if app.net === "offline" || app.net === "unauthorized" || app.net === "incompatible"}
+				<Button size="sm" onclick={() => app.newChat()}>{t("새 대화")}</Button>
+			{:else}
+				<span role="status">{t("불러오는 중…")}</span>
+			{/if}
+		</div>
+	{:else if isTerm}
 	<div class="body">
 		<SessionToasts id={id!} />
 		{#if term}

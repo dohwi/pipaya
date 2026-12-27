@@ -57,4 +57,23 @@ describe("bash tool stops reliably", () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	test("a stop does not wait long for a pipe an escaped descendant holds", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pipaya-kill-"));
+		try {
+			const ctl = new AbortController();
+			const run = bash(dir).execute("t4", { command: "setsid sleep 6 & echo $! > pid; wait" } as never, ctl.signal);
+			void run.catch(() => {});
+			while (!existsSync(join(dir, "pid"))) await sleep(10);
+			await sleep(50);
+			const at = Date.now();
+			ctl.abort();
+			await expect(run).rejects.toThrow(/aborted/);
+			expect(Date.now() - at).toBeLessThan(1700);
+		} finally {
+			const pidFile = join(dir, "pid");
+			if (existsSync(pidFile)) { try { process.kill(Number(readFileSync(pidFile, "utf8").trim()), "SIGKILL"); } catch {} }
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });

@@ -30,6 +30,8 @@ export const DEFAULT_STALL_MINUTES = 10;
  */
 export const SUBAGENT_QUIET_WORK_MS = 31 * 60_000;
 export const SUBAGENT_ABORT_GRACE_MS = 3_000;
+/** The same when the parent run was stopped: there is no report to wait for. */
+export const SUBAGENT_CANCEL_GRACE_MS = 1_000;
 
 /** Notices when a subagent has gone silent. `touch` on every sign of life, `hold` around work that may be quiet for long. */
 export class StallWatch {
@@ -116,7 +118,7 @@ export async function runDelegateWithinDeadline(
 		grace = setTimeout(() => {
 			try { onDetach?.(); } catch { /* never block detach */ }
 			detach(reason);
-		}, graceMs);
+		}, reason === "cancelled" ? Math.min(graceMs, SUBAGENT_CANCEL_GRACE_MS) : graceMs);
 		grace.unref?.();
 	};
 	const cancel = () => stop("cancelled");
@@ -308,7 +310,6 @@ function roleFiles(dir: string, name: string) {
 export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: string, name: string, input: SubagentInput, create: boolean): SubagentDef {
 	if (create && !isCatalogId("subagent", name)) throw badRequest(`for new role names, ${catalogIdRule("subagent")}`);
 	if (!create && !SUBAGENT_NAME.test(name)) throw badRequest("role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)");
-	if (input.model !== undefined && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const dir = dirOf(scope, cwd, home);
 	const { file: existing, entry } = roleFiles(dir, name);
 	const file = existing ?? entry;
@@ -316,6 +317,10 @@ export function saveSubagent(scope: SubagentDef["scope"], cwd: string, home: str
 	if (!create && !existing) throw notFound(`subagent role "${name}"`);
 	let meta: Record<string, unknown> = {};
 	if (existing) { try { meta = parseFrontmatter(readFileSync(file, "utf8")) ?? {}; } catch { /* unreadable: rewritten from the form */ } }
+	// A manually written bare id inherits the caller's connection. Keep it when editing
+	// other fields, but do not accept new unqualified selections from a picker.
+	const keepBare = input.model === meta.model && typeof input.model === "string" && /^[^/\s]+$/.test(input.model);
+	if (input.model !== undefined && !keepBare && !/^[^/\s]+\/\S+$/.test(input.model)) throw badRequest("model must be provider/model");
 	const set = (k: string, v: unknown) => { if (v === undefined || v === "") delete meta[k]; else meta[k] = v; };
 	set("description", input.description.trim());
 	set("model", input.model);

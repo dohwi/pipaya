@@ -3,6 +3,8 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { pressMic, voice } from "../../lib/voice.svelte";
+	import { composerBinding } from "../../lib/composer/input-keys";
+	import { keyCount, shortcutTitle } from "../../lib/keys";
 	import { hintOnce } from "../../lib/touch-hints";
 
 	/**
@@ -18,7 +20,11 @@
 	 * window (`pressMic`), since the button is replaced by the recording row the moment recording starts.
 	 */
 	/** The composer this button belongs to; "" on the new-chat screen, where the transcript goes to the open pane. */
-	let { paneId }: { paneId: string } = $props();
+	let { paneId, nativeDraft }: { paneId: string; nativeDraft: boolean } = $props();
+	const voiceKey = $derived.by(() => {
+		const combo = app.prefs.bindings.voiceInput;
+		return app.prefs.voiceKeyInInputs && keyCount(combo) === 1 ? combo : composerBinding(combo, nativeDraft);
+	});
 
 	function down(e: PointerEvent) {
 		if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -40,7 +46,7 @@
 				disabled={voice.transcribing}
 				aria-label={voice.recording ? t("녹음 정지") : t("음성으로 입력")}
 				aria-pressed={voice.recording}
-				title={t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)")}
+				title={shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey)}
 				onpointerdown={down}
 				oncontextmenu={(e) => e.preventDefault()}
 				onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void (voice.recording ? voice.stop() : voice.start(paneId)); } }}

@@ -131,31 +131,7 @@ function homeManualOfDir(
 	return null;
 }
 
-/** A returning worktree can have a stale saved slot. When it replaces its home row,
- * borrow the home slot without changing saved order or explicit project membership. */
-export function worktreePlacement(repos: RepoMap, over: ProjectOverrides, pinned: readonly string[] = []) {
-	const detached = new Set(over.ungrouped);
-	const fixed = new Set([...pinned, ...detached, ...(over.projects ?? []).flatMap((p) => p.dirs)]);
-	return (home: string, path: string) => {
-		if (fixed.has(path) || detached.has(home)) return false;
-		const from = repos[home];
-		const to = repos[path];
-		return from !== null && to !== null && (!from || !to || from.root === to.root);
-	};
-}
-
-/**
- * Group `dirs` (already in sidebar order) into projects, in this order of precedence:
- *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any linked
- *     worktree of a repository whose main checkout belongs to that project (unless explicitly placed elsewhere or in
- *     `over.ungrouped`). Placing only a linked worktree in a manual project never hijacks the main checkout or sibling
- *     worktrees. A hand-made project keeps its header even when only one of its folders is currently visible.
- *  2. the git repository of the folder, unless the user took the folder out (`over.ungrouped`); the main checkout leads.
- *     A lone moved worktree keeps the repository header so the home name is still visible.
- *  3. otherwise the folder alone.
- * A project takes the place of its first folder.
- */
-export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
+function manualOwners(repos: RepoMap, over: ProjectOverrides) {
 	const cleaned = cleanManualProjects(over.projects ?? []);
 	const manualOf = new Map<string, ManualProject>();
 	const manualByRepoRoot = new Map<string, ManualProject | null>();
@@ -179,6 +155,41 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		if (known && unfetchedRoot && known.id !== unfetchedRoot.id) return null;
 		return known ?? unfetchedRoot;
 	};
+	return { manualOf, ownerOfRepo };
+}
+
+/** A returning worktree can have a stale saved slot. When it replaces its home row,
+ * borrow the home slot without changing saved order or explicit project membership. */
+export function worktreePlacement(repos: RepoMap, over: ProjectOverrides, pinned: readonly string[] = []) {
+	const detached = new Set(over.ungrouped);
+	const { manualOf, ownerOfRepo } = manualOwners(repos, over);
+	const fixed = new Set([...pinned, ...detached, ...manualOf.keys()]);
+	return (home: string, path: string) => {
+		if (fixed.has(path) || detached.has(home)) return false;
+		const from = repos[home];
+		const to = repos[path];
+		if (from === null || to === null || (from && to && from.root !== to.root)) return false;
+		// A manually placed checkout may belong to a different block than its repository.
+		// Don't let a sibling borrow that project's rank and undo a header drag on redraw.
+		const project = manualOf.get(home);
+		const root = from?.root ?? to?.root;
+		return !project || !root || ownerOfRepo(root)?.id === project.id;
+	};
+}
+
+/**
+ * Group `dirs` (already in sidebar order) into projects, in this order of precedence:
+ *  1. a project the user made (`over.projects`, at least two stored folders): its explicit folders plus any linked
+ *     worktree of a repository whose main checkout belongs to that project (unless explicitly placed elsewhere or in
+ *     `over.ungrouped`). Placing only a linked worktree in a manual project never hijacks the main checkout or sibling
+ *     worktrees. A hand-made project keeps its header even when only one of its folders is currently visible.
+ *  2. the git repository of the folder, unless the user took the folder out (`over.ungrouped`); the main checkout leads.
+ *     A lone moved worktree keeps the repository header so the home name is still visible.
+ *  3. otherwise the folder alone.
+ * A project takes the place of its first folder.
+ */
+export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
+	const { manualOf, ownerOfRepo } = manualOwners(repos, over);
 	const out = new Set(over.ungrouped ?? []);
 	const resolvedManual = new Map<string, { project: ManualProject; anchor: string | null } | null>();
 	const manualFor = (d: DirBlock): { project: ManualProject; anchor: string | null } | null => {

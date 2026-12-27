@@ -31,9 +31,13 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 
 Close to the threshold, `CompactionAhead` (`compaction-ahead.ts`) writes the next summary in the background, and `compact()` uses it when it is due. It lives in memory only, publishes no events and is dropped when the summarized messages, the previous compaction, the models or the settings change. It never holds up a chat: it takes a slot of the connection only when one is free (`givingWay()` in `concurrency-gate.ts`) and gives it back when any other call has to wait. `compact()` first publishes `compaction_started` and waits for a summary still being written, then checks it and stores it with no `await`, event or model look-up in between, since those can run extension code; otherwise it plans from the current settings and runs `session_before_compact` as usual. The tokens of each reply are stored at once by `store.addCompactionUsage()` as a `session_compactions` row that repeats the latest compaction (`upto_seq` -1 when there is none), so they count whether or not the summary is used; `addCompaction()` moves them to the compaction when it is.
 
+Custom API chat requests take model and connection slots before `connection-keys.ts` selects a key. Provider metadata, proxies, key rows and the primary credential commit together before queued requests are woken. Each key row carries its own optional cap across models on that connection. It follows the key ID on reorder; removing the limit makes that key unlimited. When all eligible keys are full, waiters reload the key list and recheck the origin on wake. Optional round robin remembers the last assigned ID in memory per CLI or API connection, across models. Retries do not advance the cursor. Images and discovery keep their one-key path.
+
 A model request that fails before any content is repeated for about 90 seconds (`withUpstreamRetry()`). If it still fails with a network or gateway error, the server checks whether its own machine is offline: TCP connects, without sending data, to port 443 of Cloudflare DNS (`1.1.1.1`, `2606:4700:4700::1111`) and Google DNS (`8.8.8.8`, `2001:4860:4860::8888`). One success means online, and the error stands. Otherwise the run waits, checks again every 15 seconds and repeats the request once the connection is back, for up to 6 hours per request; clients get `run_retrying` with `offline: true`. The check never runs without such a failure, and it is skipped (the error stands) for a private server that failed by itself, when the connection or one of its keys has its own proxy, or when `HTTP_PROXY`/`HTTPS_PROXY` is set. When in doubt the error stands: an unneeded wait would block a run for hours. A connection that comes back after the 6 hours does not start new retries. Subagents and one-shot helper calls do not wait.
 
 A server that died during a run finalizes it at the next start (`recoverInterruptedRuns()`).
+
+Account limits are memory-only. Ordinary reads join any refresh already running; extension polls may use a cached snapshot while it runs. A pi subscription reading received from a chat takes precedence over an outstanding endpoint request. Both usage routes assemble the response from current cache entries after all accounts finish, so a slow sibling cannot restore a discarded reading.
 
 ## Events
 
@@ -42,6 +46,10 @@ A server that died during a run finalizes it at the next start (`recoverInterrup
 - **Persisted** events have an increasing `id` and are replayed after a reconnect (`?after=` or `Last-Event-ID`). They are kept for 24 hours; messages are stored separately.
 - **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
 - On first load the client reads a snapshot, then subscribes from the event id that came with it. After a drop it resumes from its last id and calls `catchUp()` for what a replay cannot carry.
+
+For a new chat or fork, `EventBus.commit()` stores the session, any copied history and the replay events in one synchronous transaction. It delivers `session_created` and then (for a branch) `session_forked` only after commit. A listener can read the branch immediately; a failed copy exposes neither a row nor an event.
+
+The client guards interactive launches before waiting for a connection or a POST. Navigation cancels the right to take focus, not a write already in flight. For a manual retry after an uncertain new-chat or fork response, the client reuses a request ID. `SessionRequests` matches it to the caller, source and input, not just the source: two intentional branches are still independent. This is bounded, in-memory retry protection (up to five minutes), not a guarantee across restarts. Older servers ignore the optional ID.
 
 To add an event, add its name to `server/src/shared/events.ts`. `EventSource` delivers only names registered there. Then handle it in the client and decide what happens to a client that missed it.
 
@@ -56,6 +64,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
 | Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
+| Workspace tree and trash | `routes/workspace-viewer-routes.ts` pages directory listings for the tree and folder preview. `routes/workspace-entry.ts` stages bounded folder copies before publishing, refusing links and `.git` rather than skipping content. Trash requires confirmation of the contents and uses a single rename to preserve the whole tree for undo. Separate mounts (as in `compose.yaml`) prevent that move. |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |
 | Environment of child processes | `child-env.ts` |
 | Stopping work when its client leaves | `client-gone.ts`; `idle-sockets.ts` notices it (Bun reports nothing once a request body was read) |
@@ -69,9 +78,22 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | MCP | `mcp.ts`, `mcp-tool.ts`, `mcp-skills.ts` |
 | Extensions | `extensions/` (`host.ts`, public API in `types.ts`) |
 | Login, devices, access | `auth-policy.ts`, `device-tokens.ts`, `pairing.ts`, `http-hooks.ts` |
+| Custom model settings | API connections are curated lists. Reads, startup and CLI polling never import models. Explicit discovery previews changes in the form; saving commits availability and rows together. Forms echo a revision of the saved metadata, availability and key list (order, labels, caps, primary presence and masked proxy URLs; never secret material or cooldowns). Stale forms fail without overwriting another editor; revisioned saves and agent edits recheck references before removing IDs. Explicit refresh merges new IDs and marks missing upstream IDs unavailable without touching tuned fields. `server-settings.ts` exposes metadata only; `sessions.ts` requires a direct user turn and owner-only permission for each mutation, independent of `ask_user`. `configuration.ts` rechecks before commit, and a provider event invalidates model caches. |
 | Icons of MCP servers, skills and roles | `item-icons.ts` (the PNG files, for the app's `/tool-icons` and the agents' `server_settings` → `icons`), `icon-tile.ts` (draws a shape from `shared/icon-shapes.ts` as PNG) |
 | Sidebar: agent tool, chosen icons | `sidebar-tool.ts`, `sidebar-icons.ts` (kept apart from the `sidebar` client setting, which older clients replace as a whole; also serves a folder's `.agents/icon.png`) |
 | Code shared with the client | `shared/` (no server dependencies) |
+
+### Remote peers
+
+`tools.ts` routes qualified handles to the registered network provider only. `peers.ts` stamps the real sender and hop depth. The provider authenticates the source, checks permissions at the destination and passes the source ID separately to `localPeer`. The destination revalidates options, limits writes by source and globally, and dispatches locally without forwarding. Only explicit pre-dispatch refusals are safe to report as undelivered. Never classify an error from a mutation as a failed preflight.
+
+Managed creation resolves the requested directory on the destination, relative to its default working directory or home (`~/`). Check raw path segments before normalization, then check the real, existing directory against workspace policy. Only management replies expose paths: `get` distinguishes the home from the current worktree and effective tool directory. Plain creation and list replies remain path-free.
+
+Remote messages give the receiving agent an explicit server and session for replies, even if a local group has the same name. Plain remote reads count visible dialogue, not tool-only rows. Multi-message scans stop with a notice after a bounded lookback; a single-message query can still reach the latest visible text. Multi-row detail reads still count tool calls and results.
+
+A remote session becomes visible before its first prompt is delivered. If delivery fails, remove it only while idle and empty, with no queued input or passive mail. A user may already have started work in it. The sender gets an uncertain result either way.
+
+`peer-batches.ts` keeps remote and local follow-ups apart. Both carry hop depth through consumption, but a remote prompt must never drain local inbox mail. Remote answers require the built-in `ask_user` marker and a matching pending tool call; extension questions and approvals are not eligible.
 
 ### `sessions.ts`
 
@@ -98,10 +120,13 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
+| Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |
 | Native desktop code | `src-tauri/src/` |
+
+On a cold server switch or reload, `openServer` captures the saved pane once. Until `attach` resolves it, `Pane` does not mount a session-less composer: a blank draft and its send lock belong to the folder, not the restored conversation. Explicit navigation supersedes the restore. With no saved pane a new chat remains usable during connection.
 
 Rules without UI state go in plain `.ts` files with their own tests. Folder roles: [client/README.md](../client/README.md#layout). Look and spacing: [design-system.md](design-system.md). Text: [i18n.md](i18n.md).
 

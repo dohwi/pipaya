@@ -216,6 +216,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		quietPeers: () => clientSettings.quietPeers(),
 		isGoalActive: (id) => goalActive(id),
 	});
+	// Bind ownership before any startup await can yield to an overdue notification timer.
+	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);
+	notifications.isTokenActive = (id) => deviceTokens.has(id);
+	const streamTickets = new StreamTickets();
+	deviceTokens.onRevoke((id) => {
+		streamTickets.revokeDevice(id);
+		notifications.forgetByTokenId(id);
+	});
 	teardown.onClose(() => notifications.close());
 	const unread = new UnreadTracker(db, bus, (id) => notifications.watching(id), () => clientSettings.quietPeers(), (id) => goalActive(id));
 	teardown.onClose(() => unread.dispose());
@@ -249,7 +257,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			["image", imageModel.get().model],
 		] as const) if (m?.provider) used.push({ role, provider: m.provider, model: m.model });
 		return used;
-	});
+	}, () => modelRoles.list());
 	const extensionSettings = new ExtensionSettings(cfg.dataDir);
 	const extensions = new ExtensionHost({
 		db, bus, registry, dataDir: cfg.dataDir, settings: extensionSettings, policies: new ExtensionPolicies(db),
@@ -282,14 +290,18 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const acpQuotas = new AcpQuotas({ command: (id) => acpProfiles.quotaCommand(id) });
 	// Automatic account switching per CLI (acp/failover.ts): which accounts spent their limit, shown in the settings.
 	const acpFailover = new AcpFailover(db);
+	teardown.onClose(() => acpQuotas.close());
 	acpProfiles.spentOf = (id) => {
 		const s = acpFailover.spentUntil(id);
 		return s ? { until: s.until, reason: s.why } : undefined;
 	};
 	const acpLogins = new AcpLogins((id, status) => {
-		sessions.clearAcpStandby(id);
+		// a CLI that runs keeps the login it started with: after a new one, open chats start theirs again
+		if (status === "done") sessions.restartAcpProfile(id);
+		else sessions.clearAcpStandby(id);
 		if (status === "done") {
-			if (acpProfiles.get(id)?.agent === "agy") acpProfiles.catalogs.delete(id); // the new login may have a different tier
+			acpRefresher.forget(id);
+			acpProfiles.catalogs.delete(id); // never reuse a probe or model list from the previous login
 			acpProfiles.forgetStatus(id);
 			acpQuotas.forget(id);
 			acpProfiles.clearFault(id);
@@ -313,6 +325,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 			if (!gone.length) return;
 			for (const id of gone) {
 				acpLogins.invalidate(id);
+				acpRefresher.forget(id);
 				acpQuotas.forget(id);
 			}
 			bus.publish(null, "configuration_updated", { scope: "acp" });
@@ -392,7 +405,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	const llm = new Llm(registry, modelRoles);
 	extensions.attach({
 		toolsChanged: () => sessions.notifyExtensionToolsChanged(),
-		localPeer: (request) => sessions.peers.localPeer(request),
+		localPeer: (request, source) => sessions.peers.localPeer(request, source),
 		cwd: (id) => { const r = store.get(id); return r ? workDirOf(r) : undefined; },
 		defaultCwd: () => configuration.defaultWorkdir(),
 		groups: {
@@ -404,6 +417,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 		models: {
 			list: async (o) => (await describeModels(registry, o?.provider, (p, id) => configuration.isUnavailable(p, id)))
+				.filter(m => m.available)
 				.map(({ provider, id, name, reasoning, thinkingLevels, contextWindow, maxTokens, vision, configured }) => ({ provider, id, name, reasoning, thinkingLevels, contextWindow, maxTokens, vision, configured })),
 			complete: async ({ signal, ...input }) => {
 				const r = await llm.complete(input, signal);
@@ -504,16 +518,10 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	await server.register(cors, { origin: (origin, cb) => cb(null, !origin || corsPolicy.allows(origin)), methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"], exposedHeaders: ["etag", "x-pipaya-file-path"], maxAge: CORS_MAX_AGE_S });
 	registerCompression(server);
 
-	const deviceTokens = new DeviceTokens(db, Date.now, cfg.deviceTokenIdleDays);
-	notifications.isTokenActive = (id) => deviceTokens.has(id);
-	const streamTickets = new StreamTickets();
 	const authThrottle = new AuthThrottle();
 	const delegatedDevices = new Map<string, string>();
 	const internalCalls = new WeakSet<object>();
-	deviceTokens.onRevoke((id) => {
-		streamTickets.revokeDevice(id);
-		notifications.forgetByTokenId(id);
-	});
+
 	const internalToken = `internal_${randomBytes(24).toString("hex")}`;
 	server.addHook("onRequest", async (req) => {
 		if (req.headers["x-pipaya-internal"] === internalToken) internalCalls.add(req.raw);
@@ -627,6 +635,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		busy,
 		corsPolicy,
 		imageBodyLimit: IMAGE_BODY_LIMIT,
+		deviceOf,
 		extensionCallerOf,
 		owner,
 	});
@@ -763,7 +772,6 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		},
 		refreshModels: (id) => { acpProfiles.refreshModels(id); },
 		quotas: acpQuotas,
-		refreshConnections: () => { void configuration.refreshStale(); },
 		updateTools: () => { void acpProfiles.tools.updateAgy(); },
 	});
 	acpQuotas.listen((profileId) => {
@@ -872,11 +880,13 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	registerClientSettingsRoutes(server, clientSettings, bus);
 	registerPairingRoutes(server, new Pairing((label) => deviceTokens.issue(label).token), deviceTokens);
 	registerLocaleRoutes(server, new LocaleStore(cfg.dataDir), bus);
-	await registerWebSocket(server, { bus, sessions, questions, owner }, opts.websocket);
-	registerTerminalRoutes(server, terminals);
+	/** Whoever opened a socket does something over it: a use of a paired device's access, or false when that has ended. */
+	const touch = (raw: object) => { const device = deviceOf.get(raw); return !device || deviceTokens.touch(device); };
+	await registerWebSocket(server, { bus, sessions, questions, owner, touch }, opts.websocket);
+	registerTerminalRoutes(server, terminals, touch);
 	registerAcpLegacyTtyRoutes(server, sessions);
 	// Realtime voice input borrows a chat connection's address and key (the Realtime API lives next to its chat API).
-	registerRealtimeVoice(server, voice, realtimeTarget, opts.realtimeConnect);
+	registerRealtimeVoice(server, voice, realtimeTarget, touch, opts.realtimeConnect);
 
 	await extensions.load();
 	mcp.start();
@@ -887,13 +897,14 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// The events table holds replay payloads, and closed sessions accumulate bulky inline toolResult images; prune both
 	// and incrementally reclaim SQLite pages / truncate the WAL. Also at startup: a server restarted more often than the
 	// 6 hour timer would otherwise never prune.
-	const runStorageMaintenance = () => {
+	const runMaintenance = () => {
 		try { bus.prune(EVENT_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old events failed"); }
 		try { store.pruneClosedToolImages(Date.now() - CLOSED_TOOL_IMAGE_RETENTION_MS); } catch (e) { server.log.warn({ err: e }, "pruning old closed tool images failed"); }
+		try { deviceTokens.expireIdle(); } catch (e) { server.log.warn({ err: e }, "expiring idle devices failed"); }
 		try { maintainDb(db); } catch (e) { server.log.warn({ err: e }, "sqlite maintenance failed"); }
 	};
-	runStorageMaintenance();
-	const prune = setInterval(runStorageMaintenance, 6 * 3600_000);
+	runMaintenance();
+	const prune = setInterval(runMaintenance, 6 * 3600_000);
 	prune.unref?.();
 	teardown.onClose(() => clearInterval(prune));
 
@@ -921,11 +932,9 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	// Finalize any runs left active by a previous crash / SIGKILL / sudden reboot before scheduled tasks or clients act on them.
 	sessions.recoverInterruptedRuns();
 	teardown.onClose(() => goals.stop());
-	// Read every connection's model list once at startup, in the background, so a fresh start already shows what the upstreams offer.
-	const configRefresh = configuration.refreshStale();
-	// Same for OpenRouter's own catalog: refreshed when it is stale, so the model picker opens on a current list.
+	// The shared catalog is independent of the user-curated API connection lists.
 	void configuration.refreshCatalog();
-	// Wait briefly (up to 5 s) for initial MCP connections and stale model catalogs before firing overdue scheduled tasks at boot.
+	// Wait briefly (up to 5 s) for initial MCP connections before firing overdue scheduled tasks at boot.
 	let warmupTimer: ReturnType<typeof setTimeout> | undefined;
 	const finishWarmup = () => {
 		if (bootWarmupDone) return;
@@ -936,7 +945,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 	warmupTimer = setTimeout(finishWarmup, 5_000);
 	warmupTimer.unref?.();
 	teardown.onClose(() => { if (warmupTimer) { clearTimeout(warmupTimer); warmupTimer = undefined; } });
-	void Promise.allSettled([mcp.waitInitial(), configRefresh]).then(finishWarmup);
+	void mcp.waitInitial().then(finishWarmup, finishWarmup);
 	scheduler.start();
 	teardown.onClose(() => scheduler.stop());
 	retention.start();

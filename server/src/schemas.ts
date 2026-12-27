@@ -206,7 +206,10 @@ export const SessionContext = Type.Object({
 	}, { description: "Category-level byte breakdown of what enters the model context" })),
 });
 
+const CreationRequestId = Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Client-generated id for retries of the same creation request on this server (up to 5 minutes)" }));
+
 export const CreateSessionBody = Type.Object({
+	requestId: CreationRequestId,
 	title: Type.Optional(Type.String({ maxLength: 200 })),
 	cwd: Type.Optional(Type.String({ description: "Absolute path of an existing directory anywhere on the server, or a path relative to the default working directory (created if missing). Omit for the default working directory." })),
 	provider: Type.Optional(Type.String()),
@@ -290,6 +293,7 @@ export const SessionList = Type.Object({
 });
 
 export const ForkBody = Type.Object({
+	requestId: CreationRequestId,
 	atSeq: Type.Optional(Type.Integer({ minimum: 0, description: "Copy messages with seq <= atSeq (default: all)" })),
 	title: Type.Optional(Type.String({ maxLength: 200 })),
 });

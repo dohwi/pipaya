@@ -33,12 +33,12 @@ Three states:
 
 - **Off** — the switch is off: no microphone in the message box.
 - **Needs setup / error** — on, but no address or key, the last connection test failed, or the browser cannot record
-  (an insecure page, no `MediaRecorder`). No microphone either; Settings > Voice input says what is missing.
-- **Ready** — on and the last **Check connection** passed: the microphone appears next to the send button at once.
+  (an insecure page, no `MediaRecorder`). Settings > Voice input says what is missing. Realtime servers can be keyless.
+- **Ready** — on, configured and the last **Check connection** did not fail. A null result means untested, not failed. `server_settings` → `voice` reports active-mode credential presence (`missing`, `configured`, `legacy` awaiting first-use pinning, `unusable`) without testing the key.
 
 So after changing the address, path, model or key, press **Check connection**. A test sends half a second of silence;
 an empty transcript counts as a pass (silence has nothing to say), while a rejected key, a wrong path or an unknown
-model is reported as that specific problem. The result is kept per server on the device, so a restart does not hide a
+model is reported as that specific problem. The result is kept on each server, so a restart does not hide a
 working button.
 
 A recording that fails while in use shows the reason in a chip beside the microphone (and as a toast). A settings
@@ -83,6 +83,7 @@ holding records while held. The app's own shortcuts win, and a shortcut the app 
 |---|---|---|
 | `GET` | `/voice` | Read `settings`, `hasKey`, `hasRealtimeKey`, resolved endpoints, and last test status |
 | `PUT` | `/voice` | `{ settings: { enabled, baseUrl, path, model, language, mode?, realtime? }, apiKey?, realtimeApiKey? }` (omit keys to keep stored values; prefer Settings UI for real keys) |
+| `POST` | `/voice/credential` | Admin only, if `GET /voice` advertises `canFillCredential`: fill one empty slot (`mode`, exact resolved `endpoint`, `key`) without changing settings; 409 if occupied or endpoint changed. Never request a key in chat. |
 | `POST` | `/voice/test` | Run connection probe for the active mode (`file` or `realtime`) |
 
 Source: `server/src/voice-input.ts`, `server/src/voice-realtime.ts`, `server/src/routes/voice-routes.ts`.

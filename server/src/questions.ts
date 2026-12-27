@@ -15,7 +15,11 @@ export interface QuestionItem {
 	allowFreeText: boolean;
 }
 
+/** Only the built-in tool passes the marker; never infer eligibility from a question ID or an extension payload. */
+export const builtinAsk = Symbol("builtin ask_user");
+
 export interface QuestionRequest {
+	[builtinAsk]?: true;
 	/** Server-generated session change confirmation, never answerable by automation. */
 	sessionChange?: boolean;
 	adminHandoff?: boolean;
@@ -75,12 +79,14 @@ export async function askQuestion(
 	toolCallId: string,
 	req: AskQuestionInput,
 	signal?: AbortSignal,
+	origin?: typeof builtinAsk,
 ): Promise<string> {
 	const items = req.items?.map((q) => ({ ...q, allowFreeText: q.allowFreeText ?? true }));
 	const outcome = await questions.ask(
 		{
 			sessionId,
 			toolCallId,
+			...(origin === builtinAsk ? { [builtinAsk]: true as const } : {}),
 			question: req.question,
 			...(req.adminHandoff ? { adminHandoff: true } : {}),
 			options: req.options,

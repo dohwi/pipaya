@@ -143,6 +143,12 @@ async function conversation() {
 	assert.deepEqual(calls, [["s", { thinkingLevel: "high" }], ["s", { thinkingLevel: "xhigh" }], ["s", { provider: "p", model: "n", thinkingLevel: "medium" }]]);
 	assert.equal(app.session("other")?.thinkingLevel, "medium");
 	app.activeId = "s";
+	// Raise and lower step from the latest saved level, and stop at the ends instead of wrapping.
+	calls.length = 0;
+	link.models = [{ id: "n", provider: "p", reasoning: true, configured: true, thinkingLevels: ["low", "medium", "high"] }];
+	for (const id of ["raiseThinking", "raiseThinking", "lowerThinking", "lowerThinking", "lowerThinking"] as const) runAction(id);
+	await tick();
+	assert.deepEqual(calls, ["high", "medium", "low"].map(thinkingLevel => ["s", { thinkingLevel }]));
 	app.conversation = conversation;
 	link.api.patchSession = patch;
 	link.models = [];

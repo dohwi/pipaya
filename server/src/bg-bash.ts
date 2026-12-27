@@ -27,6 +27,8 @@ export const DEFAULT_WAIT_SECONDS = 15;
 
 export const KILL_TERM_GRACE_MS = 500;
 export const KILL_GRACE_MS = 2000;
+/** The same after the person stopped the run: just past the SIGKILL, since nobody waits for the rest of the output. */
+export const ABORT_GRACE_MS = 800;
 /** Grace window to drain remaining pipe bytes after the main process exits (prevents detached descendants from pinning the job forever). */
 const POST_EXIT_PIPE_GRACE_MS = 500;
 

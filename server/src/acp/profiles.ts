@@ -1,6 +1,7 @@
+import { afterLast } from "../rotation.ts";
 import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import type { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, rmdirSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { createAssistantMessageEventStream, createProvider, type AssistantMessage, type Model, type Provider } from "@earendil-works/pi-ai";
 import Type, { type Static } from "typebox";
@@ -211,6 +212,8 @@ interface AgentSpec {
 	env: (configDir: string) => Record<string, string>;
 	/** Inherited variables that would sign the CLI in as someone else (an API key in the server's environment). */
 	scrub?: string[];
+	/** The same for families of names (tested in upper case). */
+	scrubPattern?: RegExp;
 	/** What to run by hand when the server cannot install it (shown in the settings). */
 	install: string;
 	login: (configDir: string) => string;
@@ -229,6 +232,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		command: "claude-agent-acp",
 		args: () => [],
 		env: (dir) => ({ CLAUDE_CONFIG_DIR: dir }),
+		// Any of these signs an empty folder in (checked with `claude auth status`), or sends the account's own login to
+		// another endpoint: the address and headers go together with the key they belong to.
+		scrub: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR", "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_UNIX_SOCKET", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_HOST_CREDS_FILE", "CLAUDE_CODE_HOST_AUTH_ENV_VAR", "CLAUDE_CODE_SESSION_ACCESS_TOKEN", "CLAUDE_CODE_SESSION_IDENTITY_TOKEN", "CLAUDE_CODE_HFI_BEARER_TOKEN", "CLAUDE_TRUSTED_DEVICE_TOKEN", "USE_STAGING_OAUTH", "USE_LOCAL_OAUTH"],
+		// families that grow with CLI releases; the tool switches named CLAUDE_CODE_USE_* stay
+		scrubPattern: /^(ANTHROPIC_(\w+_)?BASE_URL|ANTHROPIC_(FOUNDRY|IDENTITY)_\w+|CLAUDE_CODE_OAUTH_\w*TOKEN\w*|CLAUDE_CODE_\w+_FILE_DESCRIPTOR|CLAUDE_CODE_USE_(?!POWERSHELL_TOOL$|NATIVE_FILE_SEARCH$|COWORK_PLUGINS$)\w+)$/,
 		install: "npm i -g @agentclientprotocol/claude-agent-acp @anthropic-ai/claude-code",
 		compaction: { auto: true, percent: true, tokens: false },
 		login: (dir) => `CLAUDE_CONFIG_DIR=${q(dir)} claude auth login`,
@@ -241,6 +249,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		command: "codex-acp",
 		args: () => [],
 		env: (dir) => ({ CODEX_HOME: dir }),
+		// codex-acp signs an empty folder in with DEFAULT_AUTH_REQUEST and opens chats on MODEL_PROVIDER's endpoint without a
+		// login; CODEX_CONFIG can do the latter too (see `withoutCodexLogin`).
+		scrub: ["OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_ORGANIZATION", "OPENAI_PROJECT", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "DEFAULT_AUTH_REQUEST", "MODEL_PROVIDER",
+			"OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN_FILE", "CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_REVOKE_TOKEN_URL_OVERRIDE", "CODEX_AUTHAPI_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_APP_SERVER_LOGIN_CLIENT_ID", "CODEX_APP_SERVER_CHATGPT_BASE_URL",
+			"OPENAI_IDENTITY_TOKEN_SOURCE", "OPENAI_SPIFFE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT"],
 		install: "npm i -g @agentclientprotocol/codex-acp @openai/codex",
 		compaction: { auto: false, percent: false, tokens: true },
 		login: (dir) => `CODEX_HOME=${q(dir)} codex login --device-auth`,
@@ -259,10 +272,11 @@ export const AGENT_SPECS: Record<AcpAgentKind, AgentSpec> = {
 		args: () => ["acp"],
 		// AGY_NO_SELF_UPDATE: its background updater flashes a console window on Windows (see tools.ts).
 		env: (dir) => ({ HOME: dir, USERPROFILE: dir, SSH_CONNECTION: process.env.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1", AGY_ACP_FORCE_FILE_STORAGE: "1", ...AGY_NO_SELF_UPDATE }),
-		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR"],
+		scrub: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_QUOTA_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI", "GCLOUD_PROJECT", "CLOUDSDK_CORE_PROJECT", "GEMINI_HOME", "GEMINI_DIR", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "ANTIGRAVITY_PROJECT_ID", "AGY_ADC_AUTH"],
 		install: "curl -fsSL https://antigravity.google/cli/install.sh | sh",
 		compaction: { auto: false, percent: false, tokens: false },
-		login: (dir) => `HOME=${q(dir)} agy acp --login`,
+		// the same switches as `env`: without them a desktop keyring would take the login, shared by every account
+		login: (dir) => `HOME=${q(dir)} SSH_CONNECTION='127.0.0.1 0 127.0.0.1 0' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 AGY_ACP_FORCE_FILE_STORAGE=1 agy acp --login`,
 	},
 };
 
@@ -288,8 +302,26 @@ function defaultBinDirs(): string[] {
 /** Environment for the agent process: the host's, minus pipaya's own variables, plus the profile's folder. */
 export function agentEnv(spec: AgentSpec, configDir: string, source: Record<string, string | undefined> = process.env): Record<string, string> {
 	const env = cleanEnv(source);
-	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase())) delete env[k];
+	for (const k of Object.keys(env)) if (spec.scrub?.includes(k.toUpperCase()) || spec.scrubPattern?.test(k.toUpperCase())) delete env[k];
+	for (const k of Object.keys(env)) if (k.toUpperCase() === "CODEX_CONFIG") {
+		const config = withoutCodexLogin(env[k]!);
+		if (config) env[k] = config;
+		else delete env[k];
+	}
 	return { ...env, ...selfAddressEnv(), ...spec.env(configDir) };
+}
+
+/** Settings in codex-acp's CODEX_CONFIG that choose whose login, which login store or which endpoint is used. */
+const CODEX_LOGIN_KEYS = /^(model_providers?|profiles?|openai_base_url|chatgpt_base_url|cli_auth_credentials_store|preferred_auth_method|forced_.*)(\.|$)/;
+
+/** The server's CODEX_CONFIG without those keys; undefined when nothing usable is left. */
+function withoutCodexLogin(json: string): string | undefined {
+	try {
+		const parsed: unknown = JSON.parse(json);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+		const kept = Object.entries(parsed).filter(([k]) => !CODEX_LOGIN_KEYS.test(k));
+		return kept.length ? JSON.stringify(Object.fromEntries(kept)) : undefined;
+	} catch { return undefined; }
 }
 
 /** The name an account gets before anyone names it: "<first word of the CLI's name> <n>" ("Claude 1", "Codex 2"). */
@@ -346,6 +378,7 @@ export class AcpProfiles {
 	private onChange: (() => void) | undefined;
 	/** Login status per profile folder, checked with the CLI's own status command (cached: it starts a process). */
 	private status = new Map<string, { at: number; loggedIn: boolean | null; refused?: boolean }>();
+	private statusStops = new Map<string, () => void>();
 	private checking = new Map<string, Promise<boolean | null>>();
 	/** The last time a profile's CLI failed to start or answer, per profile id (memory only: a restart checks again). */
 	private faults = new Map<string, AcpFault>();
@@ -377,6 +410,8 @@ export class AcpProfiles {
 	/** Shutdown: ends running model reads, and nothing reports after. */
 	async close(): Promise<void> {
 		this.closed = true;
+		this.checking.clear();
+		for (const stop of this.statusStops.values()) stop();
 		await this.catalogs.close();
 	}
 
@@ -395,7 +430,7 @@ export class AcpProfiles {
 		if (health.kind === "auth") {
 			const key = this.statusKey(p.agent, this.configDir(p));
 			const was = this.status.get(key)?.loggedIn;
-			this.checking.delete(key);
+			this.forgetStatusOf(p);
 			this.status.set(key, { at: Date.now(), loggedIn: false, refused: p.agent === "agy" });
 			const cleared = this.faults.delete(id);
 			if (was !== false || cleared) this.onHealth?.();
@@ -433,6 +468,7 @@ export class AcpProfiles {
 	async recheck(id: string, onDone: () => void = () => {}): Promise<void> {
 		const p = this.get(id);
 		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
+		if (!p.enabled || this.closed) return;
 		this.faults.delete(id);
 		if (this.status.get(this.statusKey(p.agent, this.configDir(p)))?.refused) {
 			this.refreshModels(id, onDone);
@@ -440,7 +476,7 @@ export class AcpProfiles {
 		}
 		this.forgetStatus(id);
 		const loggedIn = await this.loggedIn(p);
-		if (loggedIn !== false) this.refreshModels(id, onDone);
+		if (p.pendingSince === undefined && loggedIn !== false && !this.closed && this.status.has(this.statusKey(p.agent, this.configDir(p)))) this.refreshModels(id, onDone);
 	}
 	/** Checks a new list against the saved one before it is saved (may throw: the list is then not saved). */
 	private guard: ((before: ProfileBinding[], after: ProfileBinding[]) => void) | undefined;
@@ -451,7 +487,10 @@ export class AcpProfiles {
 		if (!row) return [];
 		try {
 			const parsed: unknown = JSON.parse(row.data);
-			return Array.isArray(parsed) ? (parsed as AcpProfile[]) : [];
+			if (!Array.isArray(parsed)) return [];
+			// Older servers saved an email as soon as a CLI wrote it, even halfway through a first login.
+			for (const p of parsed as AcpProfile[]) if (p.pendingSince !== undefined && followsAccount(p)) p.label = publicLabel(p);
+			return parsed as AcpProfile[];
 		} catch {
 			return [];
 		}
@@ -541,24 +580,29 @@ export class AcpProfiles {
 			const configDir = p.configDir?.trim();
 			if (configDir && !isAbsolute(configDir)) throw badRequest(`configDir of ${p.id} must be an absolute path`);
 			const hidden = [...new Set((p.hiddenModels ?? []).map((v) => v.trim()).filter((v) => v && v !== "default"))];
-			const modelOptions = this.cleanModelOptions(p, previous.get(p.id));
+			const old = previous.get(p.id);
+			const modelOptions = this.cleanModelOptions(p, old);
 			// only the server marks an account pending: a saved list keeps the mark of an account that stays, never adds one
-			const pendingSince = previous.get(p.id)?.agent === p.agent ? previous.get(p.id)?.pendingSince : undefined;
+			const pendingSince = old?.agent === p.agent ? old.pendingSince : undefined;
+			// A whole-list save can race a completed login. An automatic name is not a client edit.
+			const folder = configDir ? { configDir: resolve(configDir) } : {};
+			const keepName = old?.agent === p.agent && followsAccount(old) && followsAccount(p)
+				&& this.configDir(old) === this.configDir({ id: p.id, ...folder });
 			let proxy: string | undefined;
 			try {
-				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy ?? previous.get(p.id)?.proxy, ALL_PROXY_SCHEMES), previous.get(p.id)?.proxy);
+				proxy = restoreProxyPassword(normalizeProxyUrl(p.proxy ?? old?.proxy, ALL_PROXY_SCHEMES), old?.proxy);
 			} catch (e) {
 				throw badRequest(`${label}: ${e instanceof Error ? e.message : String(e)}`);
 			}
 			return {
-				id: p.id, label, agent: p.agent, ...(configDir ? { configDir: resolve(configDir) } : {}), enabled: p.enabled,
+				id: p.id, label: keepName ? old.label : label, agent: p.agent, ...folder, enabled: p.enabled,
 				...(p.autoLabel !== undefined ? { autoLabel: p.autoLabel } : {}),
 				...(hidden.length ? { hiddenModels: hidden } : {}),
 				...(modelOptions ? { modelOptions } : {}),
 				...(pendingSince !== undefined ? { pendingSince } : {}),
 				...(proxy ? { proxy } : {}),
 				...(p.maxConcurrent !== undefined ? { maxConcurrent: p.maxConcurrent } : {}),
-				...((p.autoSwitch ?? previous.get(p.id)?.autoSwitch) === false ? { autoSwitch: false } : {}),
+				...((p.autoSwitch ?? old?.autoSwitch) === false ? { autoSwitch: false } : {}),
 			};
 		});
 		const dirs = new Map<string, string>();
@@ -584,6 +628,9 @@ export class AcpProfiles {
 			if (!now || now.agent !== old.agent || this.configDir(now) !== this.configDir(old)) {
 				this.catalogs.delete(old.id);
 				this.faults.delete(old.id);
+				this.forgetStatusOf(old);
+			} else if ((old.enabled && !now.enabled) || old.proxy !== now.proxy) {
+				this.catalogs.cancel(old.id);
 				this.forgetStatusOf(old);
 			}
 		}
@@ -626,12 +673,16 @@ export class AcpProfiles {
 		const list = this.list();
 		const waiting = list.find((p) => p.agent === agent && p.pendingSince !== undefined);
 		if (waiting) {
-			this.mark(waiting.id, this.now());
-			return this.get(waiting.id) ?? waiting;
+			waiting.pendingSince = this.now();
+			this.persistProfiles(list);
+			return waiting;
 		}
 		const taken = new Set(list.map((p) => p.id));
+		// Deleting an account keeps its folder (login, conversations): a number whose folder is still there is passed over,
+		// or the new account would come up signed in as the deleted one, and expiring it would delete that folder.
+		const used = (id: string) => taken.has(id) || lstatSync(this.configDir({ id }), { throwIfNoEntry: false }) !== undefined;
 		let n = 1;
-		while (taken.has(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
+		while (used(`${agent}-${n}`) || taken.has(`${agent}${n}`)) n++;
 		const made: AcpProfile = { id: `${agent}-${n}`, label: defaultLabel(agent, n), agent, enabled: true, autoLabel: true, pendingSince: this.now() };
 		const previous = new Map(list.map((p) => [p.id, p]));
 		previous.set(made.id, made);
@@ -640,21 +691,38 @@ export class AcpProfiles {
 
 	/** A pending account starting a sign-in gets five fresh minutes (counted from now, not from when it was added). */
 	touchPending(id: string): void {
-		if (this.get(id)?.pendingSince !== undefined) this.mark(id, this.now());
+		const list = this.list();
+		const p = list.find((p) => p.id === id);
+		if (p?.pendingSince === undefined) return;
+		p.pendingSince = this.now();
+		this.persistProfiles(list);
 	}
 
-	/** Signed in: the account stays for good. */
+	/** Publish a first login and its name together, including when a terminal login is found by the sweep. */
 	settle(id: string): void {
-		if (this.get(id)?.pendingSince !== undefined) this.mark(id, undefined);
+		const list = this.list();
+		const p = list.find((p) => p.id === id);
+		if (p?.pendingSince === undefined) return;
+		delete p.pendingSince;
+		if (followsAccount(p)) p.label = this.account(p)?.email.slice(0, 60) || publicLabel(p);
+		this.persistProfiles(list);
+		this.onChange?.();
 	}
 
 	/**
 	 * Removes pending accounts nobody signed in within five minutes (`busy`: a sign-in is still running for it) and their
-	 * folders. Returns the removed ids.
+	 * empty managed folders. Never recursively delete CLI data. Returns the removed ids.
 	 */
 	async expirePending(busy: (p: AcpProfile) => boolean): Promise<string[]> {
-		const due = (p: AcpProfile) => p.pendingSince !== undefined && p.pendingSince <= this.now() - PENDING_PROFILE_MS && !busy(p);
+		const due = (p: AcpProfile) => p.enabled && p.pendingSince !== undefined && p.pendingSince <= this.now() - PENDING_PROFILE_MS && !busy(p);
 		const candidates = this.list().filter(due);
+		const identity = (p: AcpProfile) => {
+			try {
+				const dir = lstatSync(this.configDir(p), { bigint: true });
+				return dir.isDirectory() ? `${dir.dev}:${dir.ino}:${dir.ctimeNs}` : undefined;
+			} catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : undefined; }
+		};
+		const before = new Map(candidates.map((p) => [p.id, identity(p)]));
 		if (!candidates.length) return [];
 		// the CLI's own check first: someone may have signed it in from a terminal
 		await Promise.all(candidates.map((p) => { this.forgetStatusOf(p); return this.loggedIn(p); }));
@@ -662,8 +730,13 @@ export class AcpProfiles {
 		const gone: AcpProfile[] = [];
 		// read again: the list may have changed (added again, signed in, deleted) while the CLI answered
 		for (const p of this.list().filter(due)) {
+			// A cancelled check is not proof that the replacement account is signed out.
+			if (!candidates.some((old) => old.id === p.id && old.agent === p.agent && old.pendingSince === p.pendingSince && old.proxy === p.proxy && this.configDir(old) === this.configDir(p))) continue;
+			const status = this.status.get(this.statusKey(p.agent, this.configDir(p)));
+			if (!status || !before.get(p.id) || before.get(p.id) !== identity(p)) continue;
 			if (this.signedIn(p)) this.settle(p.id);
-			else gone.push(p);
+			// Only agy uses file presence alone. A failed status command proves nothing about the folder.
+			else if (p.agent === "agy" ? !existsSync(join(this.configDir(p), ".gemini", AGY_TOKEN_FILE)) : status.loggedIn === false) gone.push(p);
 		}
 		if (!gone.length) return [];
 		const ids = new Set(gone.map((p) => p.id));
@@ -671,7 +744,9 @@ export class AcpProfiles {
 		for (const p of gone) {
 			this.forgetStatusOf(p);
 			// only the server's own folder for it: a folder someone pointed the account at is theirs
-			if (!p.configDir) try { rmSync(this.configDir(p), { recursive: true, force: true }); } catch { /* removed next time it is reused */ }
+			if (!p.configDir && before.get(p.id) !== "absent" && before.get(p.id) === identity(p)) {
+				try { rmdirSync(this.configDir(p)); } catch { /* nonempty or changed: leave it reserved */ }
+			}
 		}
 		return [...ids];
 	}
@@ -685,16 +760,7 @@ export class AcpProfiles {
 		const key = this.statusKey(p.agent, this.configDir(p));
 		this.status.delete(key);
 		this.checking.delete(key);
-	}
-
-	private mark(id: string, since: number | undefined): void {
-		const list = this.list();
-		const next = list.map((p) => {
-			if (p.id !== id) return p;
-			const { pendingSince: _, ...rest } = p;
-			return since === undefined ? rest : { ...rest, pendingSince: since };
-		});
-		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
+		this.statusStops.get(key)?.();
 	}
 
 	configDir(p: Pick<AcpProfile, "id" | "configDir">): string {
@@ -758,7 +824,8 @@ export class AcpProfiles {
 	 */
 	quotaCommand(id: string): { agent: AcpAgentKind; cwd: string; cmd: AcpLoginCommand } | { error: "auth" | "error"; message: string } {
 		const p = this.get(id);
-		if (!p) return { error: "error", message: "unknown agent profile" };
+		if (!p?.enabled || this.closed) return { error: "error", message: "unknown or disabled agent profile" };
+		if (p.pendingSince !== undefined) return { error: "auth", message: "not signed in" };
 		const out = this.quotaCommandOf(p);
 		return "cmd" in out ? { ...out, cmd: this.viaProxy(p, out.cmd) } : out;
 	}
@@ -798,28 +865,29 @@ export class AcpProfiles {
 	forgetStatus(id: string): void {
 		const p = this.get(id);
 		if (!p) return;
-		const key = this.statusKey(p.agent, this.configDir(p));
-		this.status.delete(key);
+		this.forgetStatusOf(p);
 		if (this.faults.get(id)?.source === "status") this.faults.delete(id);
-		this.checking.delete(key);
 		this.syncLabels();
 	}
 
-	/** Checks every profile's login (cached for a minute), so `views()` can report it; names follow their accounts. */
-	async refreshStatus(): Promise<void> {
-		await Promise.all(this.list().map((p) => this.loggedIn(p)));
+	/** Checks enabled profiles only (cached for a minute), so `views()` can report it; names follow their accounts. */
+	async refreshStatus(id?: string): Promise<void> {
+		if (this.closed) return;
+		await Promise.all(this.list().filter((p) => p.enabled && p.pendingSince === undefined && (!id || p.id === id)).map((p) => this.loggedIn(p)));
 		this.syncLabels();
 	}
 
 	/** Who a profile's folder is signed in as (identity fields only, never a token). */
 	account(p: AcpProfile): AcpAccount | null {
+		// CLI files can contain a previous or partial identity before the first sign-in has finished.
+		if (p.pendingSince !== undefined) return null;
 		const dir = this.configDir(p);
 		return readAccount(p.agent, dir, [join(dir, ".gemini")]);
 	}
 
 	/**
 	 * A profile whose name follows its account takes the account's email as its name once the CLI's files tell it (after a
-	 * login in the app or in a terminal). Stored as the account card’s name; catalog and extension output use the profile id instead.
+	 * login in the app or in a terminal). Catalog and extension output use the public label instead.
 	 */
 	syncLabels(): void {
 		const list = this.list();
@@ -832,7 +900,7 @@ export class AcpProfiles {
 			return { ...p, label: email, autoLabel: true };
 		});
 		if (!changed) return;
-		this.db.query("INSERT INTO settings (key, data) VALUES ('acp_profiles', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(next) });
+		this.persistProfiles(next);
 		this.onChange?.();
 	}
 
@@ -854,12 +922,16 @@ export class AcpProfiles {
 			try {
 				const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: dir, env: cmd.env, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
 				let timedOut = false;
-				const timer = setTimeout(() => { timedOut = true; proc.kill(); }, STATUS_TIMEOUT_MS);
-				const code = await proc.exited;
-				clearTimeout(timer);
+				const stop = () => { if (proc.exitCode === null && !proc.signalCode) proc.kill(); };
+				this.statusStops.set(key, stop);
+				const timer = setTimeout(() => { timedOut = true; stop(); }, STATUS_TIMEOUT_MS);
+				const code = await proc.exited.finally(() => {
+					clearTimeout(timer);
+					if (this.statusStops.get(key) === stop) this.statusStops.delete(key);
+				});
 				if (timedOut) fault = `the login check did not answer within ${STATUS_TIMEOUT_MS / 1000}s`;
 				// 126/127: could not be executed (a wrapper or the runner); a signal: it was killed. Neither says anything about the login.
-				else if (code >= 126 || proc.signalCode) fault = `the login check failed to run (${proc.signalCode ?? `exit code ${code}`})`;
+				else if ((code !== 0 && code !== 1) || proc.signalCode) fault = `the login check failed to run (${proc.signalCode ?? `exit code ${code}`})`;
 				else return code === 0;
 			} catch (e) {
 				fault = `the login check could not start: ${e instanceof Error ? e.message : String(e)}`;
@@ -915,7 +987,7 @@ export class AcpProfiles {
 			setup: {
 				installed: Boolean(launch), installing: this.tools.installing(p.agent),
 				...(installError ? { installError } : {}),
-				loggedIn: cached ? cached.loggedIn : null,
+				loggedIn: p.pendingSince !== undefined ? false : cached?.loggedIn ?? null,
 				...(login ? { login } : {}),
 				...(p.pendingSince !== undefined ? { pending: true } : {}),
 				...(fault ? { fault: { message: fault.message, at: fault.at } } : {}),
@@ -924,7 +996,7 @@ export class AcpProfiles {
 	}
 
 	private modelsView(p: AcpProfile) {
-		const c = this.catalogs.get(p.id);
+		const c = p.pendingSince === undefined ? this.catalogs.get(p.id) : undefined;
 		const hidden = new Set(p.hiddenModels ?? []);
 		const caps = (value?: string) => { const k = capsOf(c, value); return { levels: levelsOf(k.efforts), fast: k.fast, known: k.known }; };
 		return {
@@ -964,7 +1036,7 @@ export class AcpProfiles {
 	/** Launch eligibility without reading account identity or running a status subprocess. */
 	canLaunch(provider: string, id: string): boolean {
 		const p = this.get(id);
-		if (!p?.enabled || acpProviderId(p.agent) !== provider) return false;
+		if (!p?.enabled || p.pendingSince !== undefined || acpProviderId(p.agent) !== provider) return false;
 		const dir = this.configDir(p);
 		return Boolean(this.resolve(p.agent, dir)) && this.status.get(this.statusKey(p.agent, dir))?.loggedIn !== false;
 	}
@@ -996,19 +1068,43 @@ export class AcpProfiles {
 	 * wins whenever it offers the model, spent or not (switching moves it at the turn), so changing models in a chat does
 	 * not change its account; `exclude` is never picked.
 	 * undefined when no account can run it.
+	 *
+	 * `distribute` (a CLI switched on for it, failover.ts) spreads new chats instead of always taking the first account:
+	 * after `keep`, only accounts that take part in automatic switching (`autoSwitch !== false`) are chosen from, the first
+	 * in priority order whose turns have room (`maxConcurrent`, counted from `turns`: active and waiting here plus
+	 * `pending(id)`, the turns other sessions are about to start on it; unlimited has room always). When every one is full
+	 * the one least over its limit is taken (a tie keeps the priority order), so no chat is refused.
 	 */
-	pickAccount(agent: AcpAgentKind, value: string | undefined, opts: { keep?: string; exclude?: string; spent?: (id: string) => boolean } = {}): AcpProfile | undefined {
+	pickAccount(agent: AcpAgentKind, value: string | undefined, opts: { keep?: string; exclude?: string; spent?: (id: string) => boolean; distribute?: boolean; after?: string; pending?: (id: string) => number } = {}): AcpProfile | undefined {
 		// the chat's own account stays while it offers the model at all: a spent one is left to automatic switching at the turn
 		const kept = opts.keep === undefined ? undefined : this.get(opts.keep);
 		if (kept && kept.agent === agent && kept.enabled && kept.id !== opts.exclude && (value === undefined || offersModel(kept, this.catalogs.get(kept.id), value))) return kept;
-		const usable = this.list().filter((p) => {
+		const usable = afterLast(this.list(), opts.distribute ? opts.after : undefined).filter((p) => {
 			if (p.agent !== agent || !p.enabled || p.pendingSince !== undefined || p.id === opts.exclude) return false;
 			if (this.faults.has(p.id) || opts.spent?.(p.id)) return false;
 			const dir = this.configDir(p);
 			if (!this.resolve(p.agent, dir) || this.status.get(this.statusKey(p.agent, dir))?.loggedIn === false) return false;
 			return value === undefined || offersModel(p, this.catalogs.get(p.id), value);
 		});
-		return usable.find((p) => p.autoSwitch !== false) ?? usable[0];
+		if (!opts.distribute) return usable.find((p) => p.autoSwitch !== false) ?? usable[0];
+		// only accounts that may be moved to; a hand-picked `keep` above is the person's own choice and stays
+		const pool = usable.filter((p) => p.autoSwitch !== false);
+		if (!pool.length) return undefined;
+		// turns over the limit (negative = room left); unlimited never runs out and wins by being first in priority order
+		const overflow = (p: AcpProfile) => {
+			if (p.maxConcurrent === undefined) return -Infinity;
+			const { active, waiting } = this.turns.state(p.id);
+			return active + waiting + (opts.pending?.(p.id) ?? 0) - p.maxConcurrent;
+		};
+		const room = pool.find((p) => overflow(p) < 0);
+		if (room) return room;
+		let best = pool[0]!;
+		let bestOverflow = overflow(best);
+		for (const p of pool.slice(1)) {
+			const o = overflow(p);
+			if (o < bestOverflow) { best = p; bestOverflow = o; }
+		}
+		return best;
 	}
 
 	/** The profile and the CLI model value behind a model id `<profile>` or `<profile>/<value>`. */
@@ -1026,6 +1122,7 @@ export class AcpProfiles {
 		const p = this.get(id);
 		if (!p) throw badRequest("this agent CLI account does not exist (it was removed in the settings)");
 		if (!p.enabled) throw badRequest(`this ${AGENT_SPECS[p.agent].name} account is switched off in the settings`);
+		if (p.pendingSince !== undefined) throw badRequest("finish signing in to this account first");
 		const dir = this.configDir(p);
 		const launch = this.resolve(p.agent, dir);
 		if (!launch) throw badRequest(`${AGENT_SPECS[p.agent].name} is not installed yet; open Settings → Agent CLIs to install it`);
@@ -1100,13 +1197,16 @@ export class AcpProfiles {
 	 */
 	ownerModelNames(): Map<string, string> {
 		const out = new Map<string, string>();
-		for (const p of this.list()) for (const m of this.models(p, p.label.trim() || undefined)) out.set(`${m.provider}/${m.id}`, m.name);
+		for (const p of this.list()) {
+			if (p.pendingSince !== undefined) continue;
+			for (const m of this.models(p, p.label.trim() || undefined)) out.set(`${m.provider}/${m.id}`, m.name);
+		}
 		return out;
 	}
 
 	/** One provider per CLI (in profile order, so the order in Settings is the order in the picker). */
 	providers(): Provider[] {
-		const enabled = this.list().filter((p) => p.enabled);
+		const enabled = this.list().filter((p) => p.enabled && p.pendingSince === undefined);
 		return ACP_AGENT_KINDS.map((agent) => createProvider({
 			id: acpProviderId(agent),
 			name: AGENT_SPECS[agent].provider,

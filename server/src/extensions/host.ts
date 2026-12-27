@@ -157,6 +157,30 @@ function safeContainedFile(dir: string, rel: string, maxBytes?: number): string 
 	}
 }
 
+/** Removal targets the whole installed package, never a same-name settings folder for an external or stale entry. */
+function extensionRemoval({ name, path }: Pick<ExtensionInfo, "name" | "path">, installDir: string) {
+	const id = name.split("/")[0]!;
+	if (!existsSync(path)) return "missing";
+	if (!/^[\w.-]+$/.test(id) || id.startsWith(".")) return "external";
+	const entry = resolve(path);
+	const root = resolve(installDir, id);
+	if (!entry.startsWith(root + sep) && ![...SCRIPT_EXT].some(ext => entry === root + ext)) return "external";
+	// Also refuse a package or entry replaced with a symlink since discovery.
+	const rel = entry.slice(resolve(installDir).length + 1).split(sep).join("/");
+	return safeContainedFile(installDir, rel) ? "managed" : "external";
+}
+
+/** A multi-entry folder is a single removal target: a missing or external sibling blocks every entry. */
+export function withRemovalStatus(entries: ExtensionInfo[], installDir: string) {
+	const packages = new Map<string, ReturnType<typeof extensionRemoval>>();
+	for (const entry of entries) {
+		const id = entry.name.split("/")[0]!;
+		const status = extensionRemoval(entry, installDir);
+		if (!packages.has(id) || status !== "managed") packages.set(id, status);
+	}
+	return entries.map(entry => ({ ...entry, removal: packages.get(entry.name.split("/")[0]!)! }));
+}
+
 function assertContainedRegularFile(rootDir: string | undefined, file: string, maxBytes: number, label: string): string {
 	let st;
 	try { st = lstatSync(file); } catch { throw new Error(`${label}: the file is missing`); }
@@ -903,15 +927,16 @@ export class ExtensionHost {
 				ext.familyDefs.set(prefix, family);
 				ext.commandFamilies.push({ prefix, ...(family.label ? { label: family.label } : {}) });
 			},
+			peerManage: true,
 			get localPeer() { return ext.localPeer ?? inactivePeer; },
 			registerPeerNetwork: (handler: PeerNetwork) => {
 				if (ext.life.signal.aborted || typeof handler !== "function" || !this.loaded.includes(ext) || ext.error || this.loaded.some((other) => !other.error && other.peerNetwork)) throw new Error("invalid or duplicate peer network");
 				// A stale release must not revoke a later registration of the same handler.
 				const registration: PeerNetwork = (request, local) => handler(request, local);
 				ext.peerNetwork = registration;
-				ext.localPeer = async (request: PeerNetworkRequest) => {
+				ext.localPeer = async (request, source) => {
 					if (ext.peerNetwork !== registration || !this.active().includes(ext) || !this.bridge?.localPeer) return inactivePeer();
-					return this.bridge.localPeer(request);
+					return this.bridge.localPeer(request, source);
 				};
 				if (this.running.includes(ext)) this.bridge?.toolsChanged?.();
 				return () => {
@@ -1023,13 +1048,13 @@ export class ExtensionHost {
 	 * Runs every handler of `event` in load order. `step` folds each non-empty result into the caller's state
 	 * (and may return true to stop). A throwing handler is logged and skipped; it never breaks the agent.
 	 */
-	async emit(event: EventName, payload: any, sessionId: string | null, step?: (result: any) => boolean | void): Promise<void> {
+	async emit(event: EventName, payload: any, sessionId: string | null, step?: (result: any) => boolean | void, signal?: AbortSignal): Promise<void> {
 		for (const ext of this.active()) {
 			for (const handler of ext.handlers.get(event) ?? []) {
 				if (ext.life.signal.aborted) break;
 				try {
 					const ctx = sessionId ? this.context(sessionId, ext.name) : (null as unknown as ExtensionContext);
-					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name) : await handler(payload, ctx);
+					const result = event === "tool_call" ? await this.timedToolCall(handler, payload, ctx, ext.name, signal) : await handler(payload, ctx);
 					if (result !== undefined && result !== null && step && step(result) === true) return;
 				} catch (e) {
 					this.recordError(ext.name, `on:${event}`, e);
@@ -1039,7 +1064,8 @@ export class ExtensionHost {
 	}
 
 	/** A missing decision must not silently authorize a tool or leave a question card open. A throw retains its existing skip semantics. */
-	private async timedToolCall(handler: (payload: any, ctx: ExtensionContext) => unknown, payload: unknown, ctx: ExtensionContext, extension: string): Promise<unknown> {
+	private async timedToolCall(handler: (payload: any, ctx: ExtensionContext) => unknown, payload: unknown, ctx: ExtensionContext, extension: string, stop?: AbortSignal): Promise<unknown> {
+		if (stop?.aborted) return { block: true, reason: "Operation aborted" };
 		const ms = this.opts.toolCallTimeoutMs ?? 60_000;
 		const lifetime = new AbortController();
 		const bounded = ctx && { ...ctx, ask: async (id: string, req: AskRequest, signal?: AbortSignal) => {
@@ -1048,8 +1074,12 @@ export class ExtensionHost {
 			return ctx.ask(id, req, active);
 		} };
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let onStop: (() => void) | undefined;
 		try {
 			const timeout = new Promise<{ block: true; reason: string }>((resolve) => {
+				// A stopped run does not wait for the decision: the tool will not run.
+				onStop = () => resolve({ block: true, reason: "Operation aborted" });
+				stop?.addEventListener("abort", onStop, { once: true });
 				timer = setTimeout(() => {
 					const reason = `Extension ${extension}: tool_call did not answer within ${ms} ms`;
 					this.recordError(extension, "on:tool_call", new Error(reason));
@@ -1059,6 +1089,7 @@ export class ExtensionHost {
 			return await Promise.race([handler(payload, bounded), timeout]);
 		} finally {
 			clearTimeout(timer);
+			if (onStop) stop?.removeEventListener("abort", onStop);
 			lifetime.abort();
 		}
 	}

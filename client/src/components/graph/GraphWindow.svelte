@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onWindowFullscreen } from "../../lib/actions";
+	import { onCloseWindowKey, onWindowShortcut } from "../../lib/actions";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
@@ -24,6 +24,7 @@
 					applyLiveEvent(link.data, event);
 					applyLinkEvent(link.data, event, () => void link.refreshActivity());
 					graphRuns.onEvent(link.id, event.type, event.data);
+					if (event.type === "skills_updated") app.skillsTick++;
 					if (event.type === "provider_updated" || event.type === "configuration_updated") void link.refreshCatalog();
 				},
 			}))]));
@@ -42,7 +43,7 @@
 	});
 </script>
 
-<svelte:window onkeydown={onWindowFullscreen} />
+<svelte:window onkeydowncapture={onCloseWindowKey} onkeydown={onWindowShortcut} />
 
 <svelte:head><title>{t("그래프 뷰")} · pipaya</title></svelte:head>
 <main><GraphView /></main>

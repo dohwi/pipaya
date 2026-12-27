@@ -11,7 +11,7 @@
 	import { duration } from "../../lib/format";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { collapseIn, collapseOut, reflow } from "../../lib/motion";
-	import type { Form, Row } from "../../lib/connection-form";
+	import { isMissingRow, type Form, type Row } from "../../lib/connection-form";
 	import type { CatalogModel, ConnectionResult } from "../../lib/types";
 
 	/**
@@ -53,11 +53,11 @@
 		onprune: () => void;
 	} = $props();
 
-	const gone = $derived(form.rows.filter((r) => r.unavailable).length);
+	const gone = $derived(form.rows.filter(isMissingRow).length);
 	const ordered = $derived(
 		sortActiveFirst(
 			form.rows.map((row, index) => ({ row, index })),
-			({ row }) => (row.disabled ? 2 : row.unavailable ? 1 : 0),
+			({ row }) => (row.disabled ? 2 : isMissingRow(row) ? 1 : 0),
 		),
 	);
 </script>
@@ -70,7 +70,7 @@
 				<Icon name="download" /> {discovering ? t("불러오는 중…") : t("업스트림에서 불러오기")}
 			</Button>
 			{#if gone > 1}
-				<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy} onconfirm={onprune}>{t("불러오지 못한 {n}개 삭제", { n: gone })}</ConfirmButton>
+				<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} disabled={busy || discovering} onconfirm={onprune}>{t("불러오지 못한 {n}개 삭제", { n: gone })}</ConfirmButton>
 			{/if}
 		</div>
 	</div>
@@ -78,15 +78,16 @@
 	<div class="mpick">
 		{#each ordered as { row: r, index: i } (r)}
 			{@const id = r.id.trim()}
+			{@const unavailable = isMissingRow(r)}
 			{@const probe = id ? tests[id] : undefined}
-			<div class="mitem" class:off={r.disabled || r.unavailable} animate:reflow>
+			<div class="mitem" class:off={r.disabled || unavailable} animate:reflow>
 				<div class="mrow">
 					<!-- .wide: a row-wide button must not shrink on press, or the chevron at its edge slides out from under the pointer and the click is lost -->
-					<button type="button" class="mopen wide" onclick={() => onopen(i)}>
+					<button type="button" class="mopen wide" disabled={discovering} onclick={() => onopen(i)}>
 						<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={form.id} model={r.id} size={18} /></span>
 						<span class="midentity">
 							<span class="mname" title={r.name.trim() || id}>{r.name.trim() || id || t("새 모델")}</span>
-							{#if r.unavailable}
+							{#if unavailable}
 								<Badge tone="neutral" size="sm"><Icon name="alert" />{t("불러오지 못함")}</Badge>
 							{:else if !id}
 								<Badge tone="danger" size="sm" mono><Icon name="alert" />{t("ID 필요")}</Badge>
@@ -94,10 +95,10 @@
 								<InlineFacts items={[t("수동 입력")]} />
 							{/if}
 						</span>
-						{#if (r.fromUpstream && !r.unavailable) || matchedOf(r)}
+						{#if (r.upstreamId === id && !unavailable) || matchedOf(r)}
 							<!-- fixed slots: the server glyph sits at one x on every row, and a truncated name never clips it -->
 							<span class="mmeta">
-								<span class="mslot">{#if r.fromUpstream && !r.unavailable}<span class="lockic" title={t("업스트림 제공")}><Icon name="server" /></span>{/if}</span>
+								<span class="mslot">{#if r.upstreamId === id && !unavailable}<span class="lockic" title={t("업스트림 제공")}><Icon name="server" /></span>{/if}</span>
 								<span class="mslot">{#if matchedOf(r)}<span class="mchk" title={matchedOf(r)?.id}><Icon name="check" /></span>{/if}</span>
 							</span>
 						{/if}
@@ -105,12 +106,12 @@
 					</button>
 					<div class="mcontrols">
 						{#if ontest && !form.isNew}
-							<Button variant="ghost" size="sm" class={r.disabled ? "hidden" : ""} disabled={r.disabled || probe === "running" || !canTest || r.unavailable || !id} tabindex={r.disabled ? -1 : undefined} onclick={() => ontest(id)} title={t("실제 모델 요청을 1회 보냅니다 (요금이 발생할 수 있음)")}>
+							<Button variant="ghost" size="sm" class={r.disabled ? "hidden" : ""} disabled={r.disabled || probe === "running" || !canTest || unavailable || !id} tabindex={r.disabled ? -1 : undefined} onclick={() => ontest(id)} title={t("실제 모델 요청을 1회 보냅니다 (요금이 발생할 수 있음)")}>
 								{probe === "running" ? t("확인 중…") : t("테스트")}
 							</Button>
 						{/if}
 						<Switch checked={!r.disabled} disabled={busy} label={t("{id} 사용", { id: r.name.trim() || id || t("새 모델") })} onchange={(on) => { r.disabled = !on; }} />
-						{#if r.unavailable}<IconButton icon="trash" label={t("{name} 삭제", { name: r.name.trim() || id })} tip size="sm" disabled={busy} onclick={() => onremove(i)} />{:else if gone}<span class="tspace" aria-hidden="true"></span>{/if}
+						<IconButton icon="trash" label={t("{name} 삭제", { name: r.name.trim() || id })} tip size="sm" disabled={busy || discovering} onclick={() => onremove(i)} />
 					</div>
 				</div>
 				{#if !r.disabled && probe && probe !== "running"}
@@ -119,7 +120,7 @@
 			</div>
 		{/each}
 	</div>
-	<Button variant="dashed" onclick={onadd}><Icon name="plus" /> {t("모델 추가")}</Button>
+	<Button variant="dashed" disabled={busy || discovering || form.rows.length >= 100} onclick={onadd}><Icon name="plus" /> {t("모델 추가")}</Button>
 </section>
 
 <style>
@@ -169,11 +170,6 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-	}
-	/* keeps the switch column straight when only some rows carry a delete button (32px = IconButton sm) */
-	.tspace {
-		flex: none;
-		width: 32px;
 	}
 	.mopen {
 		flex: 1;
@@ -296,15 +292,14 @@
 	@container (max-width: 480px) {
 		.mitem { padding-block: 4px; }
 		.midentity { flex-direction: column; align-items: flex-start; }
-		.mname { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+		.mname { max-width: 100%; }
 		.mopen { padding-block: 4px; }
 		.mrow :global(.btn.hidden) { display: none; }
 	}
 	/* When an upstream mark or the deletion column leaves too little room, give the name its own row. */
 	@container (max-width: 400px) {
 		.mrow { flex-wrap: wrap; justify-content: flex-end; row-gap: 4px; }
-		.mopen { flex: 1 0 min(100%, 172px); }
-		.mopen:has(.mmeta) { flex-basis: min(100%, 216px); }
+		.mopen { flex: 1 0 100%; }
 	}
 	.fsec {
 		display: flex;

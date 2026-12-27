@@ -8,6 +8,7 @@
 	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { t, tc } from "../../lib/i18n";
+	import { formatCombo } from "../../lib/keys";
 	import { isPhone, surfaceIn, surfaceOut } from "../../lib/motion";
 	import { saveFile } from "../../lib/save-file";
 	import { attachInlineMediaZoom, type InlineMediaZoom } from "../../lib/media-zoom";
@@ -1512,8 +1513,8 @@
 						</div>
 						<span class="chint">
 							{selection.kind === "lines"
-								? t("Shift·Ctrl+클릭·드래그로 다중 선택")
-								: t("Enter 입력창에 넣기 · Ctrl+Enter 바로 보내기")}
+								? t("Shift·{mod}+클릭·드래그로 다중 선택", { mod: formatCombo("Mod") })
+								: t("Enter 입력창에 넣기 · {key} 바로 보내기", { key: formatCombo("Mod+Enter") })}
 						</span>
 					</div>
 				</div>

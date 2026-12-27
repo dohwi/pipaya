@@ -59,8 +59,8 @@
 		onchange={id => onchange?.(id === "auto" ? null : id)} />
 {/snippet}
 
-<!-- a proxy model that follows a catalog entry without speeds has nothing to choose: no row with only auto and standard -->
-{#if onchange && (lookup || proxy || value) && !(viaProxy && !own && loaded && !tiers.length && !value)}
+<!-- Even without extra catalog speeds, standard explicitly disables acceleration; keep the Auto tag usable. -->
+{#if onchange && (lookup || proxy || value)}
 	{#if cell}
 		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
 			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}

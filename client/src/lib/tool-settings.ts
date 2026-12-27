@@ -1,5 +1,26 @@
 import { msg, t, translate } from "./i18n";
-import type { ToolsInfo } from "./types";
+import { isAcpProvider } from "./agent-family";
+import { modelRefHintOf, modelRefName, splitModelRef } from "./model-name";
+import type { ModelInfo, ProviderInfo, ToolsInfo } from "./types";
+
+export const delegateModel = (m: ModelInfo) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true);
+
+export function usableDelegateModel(m: ModelInfo, providers: readonly ProviderInfo[]): boolean {
+	return delegateModel(m) && m.configured && m.available !== false && !providers.some(p => p.id === m.provider && !p.configured);
+}
+
+/** Never borrow a name from a different connection with the same model id, or expose CLI profile ids. */
+export function roleModelPreview(ref: string | undefined, models: readonly ModelInfo[], providers: readonly ProviderInfo[], ready: boolean) {
+	if (!ref) return { name: t("대화 모델"), hint: t("호출한 대화의 모델"), invalid: false };
+	const { provider, id } = splitModelRef(ref);
+	if (!provider) return { name: id, hint: t("호출한 대화의 연결을 사용합니다"), invalid: false };
+	const hit = models.find(m => m.provider === provider && m.id === id);
+	const name = modelRefName(models, ref);
+	const apiRef = modelRefHintOf(ref);
+	const hint = hit?.account || apiRef || name;
+	const invalid = ready && (!hit || !usableDelegateModel(hit, providers));
+	return { name: invalid && apiRef ? apiRef : name, hint, invalid };
+}
 
 const builtInGroups = [
 	{ id: "basic", label: msg("기본 작업"), names: ["read", "write", "edit", "ls", "grep", "glob", "bash", "bash_job", "workdir"] },

@@ -538,6 +538,8 @@ export type AcpCompactionPatch = Record<string, Partial<AcpCompactionEntry>>;
 
 /** Automatic account switching of one CLI: a chat whose account spent its limit goes on with the next account. */
 export interface AcpFailoverEntry {
+	distribute?: boolean;
+	roundRobin?: boolean;
 	enabled: boolean;
 	/** Also switch when the chat's account turns out signed out. */
 	onSignedOut: boolean;
@@ -672,7 +674,7 @@ export interface ModelInfo {
 	icon?: string;
 	/** A usable credential exists for this model's provider */
 	configured: boolean;
-	/** Client-side: the agent CLI account a model runs on, as the picker groups it ("<CLI> - me@x.com"). */
+	/** Client-side: the agent CLI account a model runs on, for account-specific controls ("<CLI> - me@x.com"). */
 	account?: string;
 	/** Client-side: that account's own name alone ("me@x.com", "me@x.com (2)"), for places that show the CLI apart. */
 	accountName?: string;
@@ -748,7 +750,7 @@ export interface CustomModel {
 	icon?: string;
 	/** Switched off: hidden from the model pickers, kept here so a refresh does not add it back */
 	disabled?: boolean;
-	/** Came from the upstream's model list: the id is fixed */
+	/** Track this ID on explicit upstream refreshes */
 	fromUpstream?: boolean;
 	/** Reasoning strengths the model accepts; absent = the server looks the name up, else minimal..high */
 	thinkingLevels?: ThinkingLevel[];
@@ -797,6 +799,11 @@ export interface CatalogInfo {
 
 /** Body of PUT /configuration/providers/:id */
 export interface CustomProviderInput {
+	/** Opaque saved model version. Older servers provide none. */
+	modelRevision?: string;
+	/** The form explicitly re-read the upstream. Empty means all tracked IDs returned. */
+	missingModels?: string[];
+	keyRoundRobin?: boolean;
 	name: string;
 	baseUrl: string;
 	api: ApiFormat;
@@ -814,6 +821,8 @@ export interface CustomProviderInput {
 
 /** One key in a save: a saved key by `id` (its secret kept unless `key` is typed), or a new one with its `key`. */
 export interface CustomProviderKeyInput {
+	/** Omit to preserve a saved cap, null to remove. */
+	maxConcurrent?: number | null;
 	id?: string;
 	label?: string;
 	key?: string;
@@ -823,6 +832,7 @@ export interface CustomProviderKeyInput {
 
 /** One saved key as the server shows it: never the secret. */
 export interface CustomProviderKey {
+	maxConcurrent?: number;
 	id: string;
 	label?: string;
 	/** The key's last four characters ("…a1b2") */
@@ -835,7 +845,7 @@ export interface CustomProviderKey {
 	primary?: true;
 }
 
-export interface CustomProvider extends Omit<CustomProviderInput, "keys"> {
+export interface CustomProvider extends Omit<CustomProviderInput, "keys" | "missingModels"> {
 	id: string;
 	/** A usable credential exists (or none is required) */
 	configured: boolean;

@@ -48,10 +48,28 @@ describe("parseHoldToQueue", () => {
 });
 
 describe("isHoldPointer", () => {
-	test("allows a primary press with a finger, pen or mouse and rejects any other button", () => {
-		expect(isHoldPointer({ button: 0 })).toBe(true);
-		expect(isHoldPointer({ button: 2 })).toBe(false);
-		expect(isHoldPointer({})).toBe(false);
+	test("idle: only a primary press from touch or pen may start a hold", () => {
+		expect(isHoldPointer({ button: 0, pointerType: "touch" }, "idle")).toBe(true);
+		expect(isHoldPointer({ button: 0, pointerType: "pen" }, "idle")).toBe(true);
+		expect(isHoldPointer({ button: 0, pointerType: "mouse" }, "idle")).toBe(false);
+		expect(isHoldPointer({ button: 0 }, "idle")).toBe(false);
+		expect(isHoldPointer({ button: 0, pointerType: "" }, "idle")).toBe(false);
+		expect(isHoldPointer({ button: 2, pointerType: "touch" }, "idle")).toBe(false);
+		expect(isHoldPointer({ button: 2, pointerType: "pen" }, "idle")).toBe(false);
+		expect(isHoldPointer({ button: 2, pointerType: "mouse" }, "idle")).toBe(false);
+		expect(isHoldPointer({}, "idle")).toBe(false);
+	});
+
+	test("running: any primary press holds, whatever the pointer type, and any other button is rejected", () => {
+		expect(isHoldPointer({ button: 0, pointerType: "mouse" }, "running")).toBe(true);
+		expect(isHoldPointer({ button: 0, pointerType: "touch" }, "running")).toBe(true);
+		expect(isHoldPointer({ button: 0, pointerType: "pen" }, "running")).toBe(true);
+		expect(isHoldPointer({ button: 0 }, "running")).toBe(true);
+		expect(isHoldPointer({ button: 0, pointerType: "" }, "running")).toBe(true);
+		expect(isHoldPointer({ button: 2, pointerType: "mouse" }, "running")).toBe(false);
+		expect(isHoldPointer({ button: 2, pointerType: "touch" }, "running")).toBe(false);
+		expect(isHoldPointer({ button: 2, pointerType: "pen" }, "running")).toBe(false);
+		expect(isHoldPointer({}, "running")).toBe(false);
 	});
 });
 

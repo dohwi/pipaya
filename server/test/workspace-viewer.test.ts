@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, linkSync, readdirSync, readFileSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
+import { copyFileSync, existsSync, linkSync, lstatSync, readdirSync, readFileSync, renameSync, unlinkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
@@ -57,9 +58,10 @@ async function setupServer(cwd: string, opts?: { isRewinding?: (id: string) => b
 		updatedAt: now,
 	});
 	const app = Fastify();
-	registerWorkspaceViewerRoutes(app, { dataDir: mkTempDir("pipaya-bin-"), store, isRewinding: opts?.isRewinding });
+	const dataDir = mkTempDir("pipaya-bin-");
+	registerWorkspaceViewerRoutes(app, { dataDir, store, isRewinding: opts?.isRewinding });
 	await app.ready();
-	return { app, db };
+	return { app, db, dataDir };
 }
 
 afterEach(() => {
@@ -121,6 +123,36 @@ describe("workspace viewer routes", () => {
 			db.close();
 		}
 	}, 20_000);
+
+	test("directory pages expose all ordinary entries, including folder-only search hits", async () => {
+		const dir = mkTempDir("pipaya-wv-pages-");
+		const { app, db } = await setupServer(dir);
+		const list = (params: string) => app.inject({ url: `/sessions/s1/workspace/tree?includeChanges=false&${params}` });
+		try {
+			const sub = join(dir, "many");
+			mkdirSync(sub);
+			for (let i = 0; i < 500; i++) writeFileSync(join(sub, `item-${i}`), "");
+			const exact = (await list("dir=many")).json();
+			expect(exact.entries).toHaveLength(500);
+			expect(exact.truncated).toBe(false);
+			expect(exact.nextOffset).toBeUndefined();
+			mkdirSync(join(sub, "empty-folder"));
+			symlinkSync(sub, join(sub, "empty-link"), "dir");
+			writeFileSync(join(sub, ".git"), "");
+			const first = (await list("dir=many")).json();
+			expect(first).toMatchObject({ truncated: true, nextOffset: 500, folderCopy: true });
+			expect(first.entries[0]).toEqual({ name: "empty-folder", path: "many/empty-folder", dir: true });
+			const last = (await list(`dir=many&offset=${first.nextOffset}`)).json();
+			expect(last.truncated).toBe(false);
+			expect(last.nextOffset).toBeUndefined();
+			expect([...first.entries.slice(1), ...last.entries]).toEqual(exact.entries);
+			expect((await list("q=empty&offset=500")).json().entries).toEqual([first.entries[0]]);
+			expect((await list("offset=-1")).statusCode).toBe(400);
+		} finally {
+			await app.close();
+			db.close();
+		}
+	});
 
 	test("lists tree, subdirectories, search, git changes, file contents, and diffs", async () => {
 		const repo = await initRepo();
@@ -406,7 +438,7 @@ describe("workspace viewer routes", () => {
 	});
 });
 
-test("entry actions require the same workspace, canonical paths, distinct names and empty directories", async () => {
+test("entry actions require the same workspace, canonical paths, distinct names and empty folders for legacy rmdir", async () => {
 	const workDir = mkTempDir("pipaya-wv-actions-");
 	let rewinding = false;
 	const { app, db } = await setupServer(workDir, { isRewinding: () => rewinding });
@@ -461,6 +493,150 @@ test("entry actions require the same workspace, canonical paths, distinct names 
 		expect(await Bun.file(join(workDir, "blob")).bytes()).toEqual(new Uint8Array([0,255]));
 		expect((await request("upload", "blob", {content:""})).statusCode).toBe(409);
 		expect(await act("rmdir", "docs")).toBe(200);
+		// A legacy empty folder has no payload, just a record.
+		const empty = (await request("trash", "")).json().entries.find((e: { dir: boolean }) => e.dir);
+		expect(await act("restore", "docs", empty.id)).toBe(200);
+		expect(readdirSync(join(workDir, "docs"))).toEqual([]);
+	} finally {
+		await app.close();
+		db.close();
+	}
+});
+
+test("folder copies publish complete independent trees or nothing", async () => {
+	const workDir = mkTempDir("pipaya-entry-copy-");
+	const { app, db } = await setupServer(workDir);
+	const src = join(workDir, "src.v2"), dest = join(workDir, "src.v2 (1)");
+	const request = (action: string, name?: string, version?: string) => app.inject({
+		method: "POST", url: "/sessions/s1/workspace/entry", payload: { workDir, action, path: "src.v2", name, version },
+	});
+	const copy = async (name: string) => request("copy", name, (await request("stat")).json().version);
+	try {
+		mkdirSync(join(src, "nested", "empty"), { recursive: true });
+		if (process.platform !== "win32") {
+			fs.chmodSync(src, 0o755);
+			fs.chmodSync(join(src, "nested"), 0o750);
+		}
+		writeFileSync(join(src, "nested", "한 글"), "original");
+		writeFileSync(join(src, ".hidden"), "hidden");
+		const binary = Buffer.concat([Buffer.alloc(150_000, 0x80), Buffer.from([0, 255])]);
+		writeFileSync(join(src, "data.bin"), binary);
+		expect((await request("copy", "stale", "stale")).statusCode).toBe(409);
+		expect((await copy("src.v2/nested/child")).statusCode).toBe(400);
+		expect((await copy("src.v2 (1)")).statusCode).toBe(200);
+		expect(readdirSync(join(dest, "nested", "empty"))).toEqual([]);
+		if (process.platform !== "win32") {
+			expect(lstatSync(dest).mode & 0o777).toBe(0o755 & ~process.umask());
+			expect(lstatSync(join(dest, "nested")).mode & 0o777).toBe(0o750 & ~process.umask());
+		}
+		expect(readFileSync(join(dest, ".hidden"), "utf8")).toBe("hidden");
+		expect(readFileSync(join(dest, "data.bin")).equals(binary)).toBe(true);
+		expect(readFileSync(join(dest, "nested", "한 글"), "utf8")).toBe("original");
+		writeFileSync(join(dest, "nested", "한 글"), "independent");
+		expect((await copy("src.v2 (1)")).statusCode).toBe(409);
+		expect(readFileSync(join(src, "nested", "한 글"), "utf8")).toBe("original");
+		expect(readFileSync(join(dest, "nested", "한 글"), "utf8")).toBe("independent");
+
+		const readOnly = join(src, "nested", "empty");
+		if (process.platform !== "win32") fs.chmodSync(readOnly, 0o555);
+		const publish = spyOn(fs, "renameSync").mockImplementationOnce(() => {
+			throw Object.assign(new Error("busy"), { code: "EBUSY" });
+		});
+		try {
+			expect((await copy("busy")).json().message).toBe("folder unavailable");
+		} finally { publish.mockRestore(); }
+		expect(readdirSync(workDir).sort()).toEqual(["src.v2", "src.v2 (1)"]);
+		const large = join(src, "too-large");
+		writeFileSync(large, "");
+		fs.truncateSync(large, 256 * 1024 * 1024 + 1);
+		expect((await copy("oversize")).json().message).toBe("folder copy too large");
+		unlinkSync(large);
+		const link = join(src, "nested", "link");
+		symlinkSync(dest, link, "dir");
+		expect((await copy("unsafe")).statusCode).toBe(409);
+		unlinkSync(link);
+		writeFileSync(join(src, "nested", ".git"), "gitdir: elsewhere");
+		expect((await copy("unsafe")).statusCode).toBe(409);
+		expect(readdirSync(workDir).sort()).toEqual(["src.v2", "src.v2 (1)"]);
+	} finally {
+		await app.close();
+		db.close();
+	}
+});
+
+test("folder trash and restore move one tree, without following links or replacing another entry", async () => {
+	const workDir = mkTempDir("pipaya-entry-trash-");
+	const outside = mkTempDir("pipaya-entry-out-");
+	const { app, db, dataDir } = await setupServer(workDir);
+	const request = (action: string, path: string, extra: Record<string, unknown> = {}) => app.inject({
+		method: "POST", url: "/sessions/s1/workspace/entry", payload: { action, path, workDir, ...extra },
+	});
+	const version = async () => (await request("stat", "docs")).json().version;
+	const trash = async () => (await request("trash", "")).json().entries;
+	const doc = join(workDir, "docs");
+	const note = join(doc, "nested", "한 글.md");
+	const restore = (name: string) => request("restore", "docs", { name });
+	try {
+		mkdirSync(join(doc, "nested"), { recursive: true });
+		writeFileSync(note, "노트");
+		writeFileSync(join(outside, "keep"), "outside data");
+		symlinkSync(outside, join(doc, "nested", "link"), "dir");
+		symlinkSync(outside, join(workDir, "alias"), "dir");
+		expect((await request("rmdir", "alias", { recursive: true })).statusCode).toBe(400);
+		expect((await request("delete", "docs", { version: await version(), recursive: true })).statusCode).toBe(400);
+		const stale = await version();
+		renameSync(doc, join(workDir, "old"));
+		mkdirSync(doc);
+		expect((await request("rmdir", "docs", { version: stale, recursive: true })).statusCode).toBe(409);
+		renameSync(doc, join(workDir, "empty"));
+		renameSync(join(workDir, "old"), doc);
+		writeFileSync(join(doc, ".hidden"), "hidden");
+
+		// No copy-and-remove fallback: a failed rename leaves the original and permits retry.
+		const confirmed = { version: await version(), recursive: true };
+		const move = spyOn(fs, "renameSync").mockImplementationOnce(() => {
+			throw Object.assign(new Error("different volume"), { code: "EXDEV" });
+		});
+		try {
+			const failed = await request("rmdir", "docs", confirmed);
+			expect(failed.statusCode).toBe(409);
+			expect(failed.json().message).toBe("trash is on another volume");
+		} finally { move.mockRestore(); }
+		expect(readFileSync(note, "utf8")).toBe("노트");
+		const bins = join(dataDir, "workspace-trash");
+		const bin = join(bins, readdirSync(bins)[0]!);
+		expect(readdirSync(bin)).toEqual([]);
+
+		const result = await request("rmdir", "docs", confirmed);
+		expect(result.statusCode).toBe(200);
+		const { item } = result.json();
+		expect(item).toMatchObject({ path: "docs", dir: true });
+		expect(await trash()).toEqual([item]);
+		expect(existsSync(doc)).toBe(false);
+		expect(readFileSync(join(outside, "keep"), "utf8")).toBe("outside data");
+		expect((await request("restore", "other", { name: item.id })).statusCode).toBe(400);
+		mkdirSync(doc);
+		expect((await restore(item.id)).statusCode).toBe(409);
+		expect(readdirSync(doc)).toEqual([]);
+		renameSync(doc, join(workDir, "taken"));
+
+		// A missing or replaced payload must not be restored as an empty folder or a link.
+		const payload = join(bin, item.id);
+		const backup = `${payload}.backup`;
+		renameSync(payload, backup);
+		expect(await trash()).toEqual([]);
+		expect((await restore(item.id)).statusCode).toBe(400);
+		symlinkSync(outside, payload, "dir");
+		expect((await restore(item.id)).statusCode).toBe(400);
+		expect(existsSync(doc)).toBe(false);
+		unlinkSync(payload);
+		renameSync(backup, payload);
+		expect((await restore(item.id)).statusCode).toBe(200);
+		expect(await trash()).toEqual([]);
+		expect(readFileSync(note, "utf8")).toBe("노트");
+		expect(readFileSync(join(doc, ".hidden"), "utf8")).toBe("hidden");
+		expect(lstatSync(join(doc, "nested", "link")).isSymbolicLink()).toBe(true);
+		expect(readFileSync(join(outside, "keep"), "utf8")).toBe("outside data");
 	} finally {
 		await app.close();
 		db.close();

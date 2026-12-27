@@ -13,6 +13,7 @@ export const K = {
   draft: "pipaya.draft",
   nextConnections: "pipaya.composer.nextConnections", // unsent cross-connection model choices keyed by server and session
   legacyDraftOwner: "pipaya.composer.legacyOwner", // sole possible original server, or null when ambiguous
+  sendLocks: "pipaya.composer.sendLocks",
   drafts: "pipaya.composer.drafts", // unsent composer text and revision by [server, session]
   sidebar: "pipaya.sidebar", // "1" when collapsed (desktop)
   sidebarW: "pipaya.sidebar.w", // desktop width in px
@@ -61,6 +62,7 @@ export const K = {
   dirOrder: "pipaya.dirorder", // sidebar directory order set by dragging: { <serverId>: [cwd, ...] }
   projects: "pipaya.projects", // hand-made sidebar projects: { <serverId>: [{ id, name, dirs: [cwd, ...] }, ...] }
   hints: "pipaya.hints.seen", // one-time touch hints already shown on this device: ["mic-hold", "steer-hold", ...]
+  tray: "pipaya.tray", // tray (menu bar) icon of the Windows and macOS apps: true | false
   limitStrip: "pipaya.limits.strip", // account limit strip in the header (sidebar top on a phone): "auto" | "off"
   limitAlert: "pipaya.limits.alert", // toast when a window's remaining share drops to this percent: 0 (never) | 10 | 20 | 30
   limitHidden: "pipaya.limits.hidden", // limit strip tiles left out: [tile id, ...] 

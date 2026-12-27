@@ -3,7 +3,7 @@
 	import { app, type ThemePref } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { ownPageUis } from "../../lib/extensions/own-ui.svelte";
-	import { formatCombo, isMac } from "../../lib/keys";
+	import { formatCombo, isMac, shownBinding } from "../../lib/keys";
 	import { getLangPref, languageName, languages, msg, setLangPref, systemLang, t } from "../../lib/i18n";
 	import type { ReducedMotionPref, RunningEnterMode, SendKeyMode, SessionOpenMode } from "../../lib/ux-prefs";
 	import Icon from "../ui/Icon.svelte";
@@ -49,7 +49,12 @@
 			: t("답변 속 도구 호출을 한 줄 요약 대신 모두 펼쳐 보여 줍니다"),
 	);
 	const langOptions = $derived([{ tag: "system", name: t("시스템") }, ...languages()]);
-	const mod = isMac ? "⌘" : "Ctrl";
+	const zoomHint = $derived([
+		app.prefs.bindings.zoomIn && `${t("확대")} ${formatCombo(app.prefs.bindings.zoomIn)}`,
+		app.prefs.bindings.zoomOut && `${t("축소")} ${formatCombo(app.prefs.bindings.zoomOut)}`,
+		app.prefs.bindings.zoomReset && `${t("100%로")} ${formatCombo(app.prefs.bindings.zoomReset)}`,
+	].filter(Boolean).join(" · "));
+	const mod = formatCombo("Mod");
 	const modEnterLabel = formatCombo("Mod+Enter");
 	const sessionOpenOptions = $derived<{ id: SessionOpenMode; label: string }[]>([
 		{ id: "peek", label: t("미리 보기") },
@@ -69,7 +74,7 @@
 	]);
 	const queueComboLabel = $derived(formatCombo(app.prefs.bindings.queueMessage ?? ""));
 	const runningEnterHint = $derived.by(() => {
-		const primary = app.prefs.sendKey === "mod-enter" ? modEnterLabel : "Enter";
+		const primary = formatCombo(shownBinding("steer", app.prefs.bindings, app.prefs.sendKey));
 		return queueComboLabel
 			? t("작업 중 {key}를 눌렀을 때의 기본 동작입니다. 반대 동작은 {alt}(으)로 실행합니다", { key: primary, alt: queueComboLabel })
 			: t("작업 중 {key}를 눌렀을 때의 기본 동작입니다", { key: primary });
@@ -107,7 +112,7 @@
 		</Segmented>
 	</SettingRow>
 	<div class="zoom">
-		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch}<small class="hint">{t("단축키 Ctrl/⌘ + · − · 0")}</small>{/if}</div>
+		<div class="ztext"><span>{t("화면 배율")}</span>{#if !touch && zoomHint}<small class="hint">{zoomHint}</small>{/if}</div>
 		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)}>
 			{#snippet trailing()}<Button size="sm" disabled={app.prefs.uiScale === 100} onclick={() => app.prefs.setUiScale(100)}>{t("100%로")}</Button>{/snippet}
 		</RangeField>
@@ -121,6 +126,11 @@
 	<SettingRow label={t("동작 줄이기")} hint={t("그래프 흐름 애니메이션과 화면 전환 효과를 줄입니다")}>
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
+	{#if device.tray}
+		<SettingRow label={t("트레이 아이콘")} hint={isMac ? t("작업 상태를 색으로 보여 주고, 누르면 창을 엽니다. 꺼도 창을 닫으면 앱은 Dock에 남아 계속 실행됩니다") : t("작업 상태를 색으로 보여 주고, 누르면 창을 엽니다. 끄면 창을 닫을 때 앱과 내장 서버도 종료됩니다")}>
+			<Switch checked={app.prefs.tray} label={t("트레이 아이콘")} onchange={(on) => app.prefs.setTray(on)} />
+		</SettingRow>
+	{/if}
 </section>
 <section class="set-group"><FooterSettings /></section>
 {:else if section === "input"}
@@ -213,6 +223,7 @@
 		gap: 4px;
 	}
 	.ztext .hint {
+		overflow-wrap: anywhere;
 		line-height: 16px;
 	}
 	section {

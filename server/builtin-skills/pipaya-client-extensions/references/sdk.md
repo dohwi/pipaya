@@ -60,7 +60,7 @@ Write `name`, `description` and the settings form in one language and add the ot
 
 ### Settings schema (`manifest.settings`)
 
-Up to 20 fields; the settings page renders a form and validates. Without it, the page shows a raw JSON editor.
+Up to 20 fields; the settings page renders a form and validates. Without it, the page shows a raw JSON editor. The app supplies the extension name and Back button; do not repeat them in the form.
 
 ```json
 "settings": [

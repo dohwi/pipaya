@@ -215,6 +215,32 @@ function isAdjacentInPlace(fromIdx: number, toIdx: number, edge: "before" | "aft
 	return fromIdx >= 0 && toIdx >= 0 && (edge === "before" ? toIdx === fromIdx + 1 : toIdx === fromIdx - 1);
 }
 
+/** A project header only moves between top-level blocks, never into another project. */
+export function moveManualProject(blocks: readonly SidebarBlock[], dirOrder: readonly string[], root: string, drop: BlockDrop, members: readonly string[]): string[] | null {
+	if (drop.place === "over") return null;
+	const from = topBlockIndex(blocks, { kind: "project", root });
+	const source = blocks[from];
+	if (source?.kind !== "project" || !source.manual) return null;
+	const to = blocks.findIndex((b) => drop.id === (b.kind === "dir" ? `dir:${b.dir.path}` : `project:${b.root}`));
+	const target = blocks[to];
+	if (!target || from === to || isAdjacentInPlace(from, to, drop.place)) return null;
+
+	// Keep the raw order within the group, even when the displayed project sorts its members differently.
+	const order = orderWithEmptyProjects(dirOrder, blocks);
+	const keys = new Set(orderKeys(source));
+	const moving = order.filter((p) => keys.has(p));
+	const rest = order.filter((p) => !keys.has(p));
+	const targets = target.kind === "dir" ? [target.dir.path] : orderKeys(target);
+	const after = drop.place === "after";
+	const anchor = after ? afterAnchorInOrder(rest, targets) : firstInOrder(rest, targets);
+	if (!moving.length || !anchor) return null;
+	// Move the slot and all saved members, not just the visible ones. Otherwise reopening a
+	// closed folder at its old slot can pull the entire project back across the drop target.
+	const run = new Set([root, ...moving, ...members]);
+	rest.splice(rest.indexOf(anchor) + Number(after), 0, ...run);
+	return rest;
+}
+
 /**
  * Decide which drop action (reorder line or merge highlight) applies when dragging `dragPath` over `hit`.
  * Returns `null` when dropping here would be a no-op (same slot, self, or blocked by git main-checkout pinning).

@@ -1,15 +1,21 @@
+import { searchMessages } from "./action-palettes";
+import { lastCode, remember, usage } from "./shortcut-tools";
+import { copyText } from "./clipboard";
+import { followUps } from "./composer/follow-ups.svelte";
+import { followUpKeypad, sentPrompts } from "./composer/input-keys";
+import { popOutTab } from "./session-window-menu";
 import { tick } from "svelte";
 import { errorText } from "./api";
 import { cliValue } from "./acp-auto";
 import { app } from "./store.svelte";
 import { workspaceViewer } from "./workspace-viewer.svelte";
-import { isTauri } from "./tauri";
+import { isDesktopTauri, isTauri } from "./tauri";
 import { findChat, runCommand, showRecentChats, showWorkStatus } from "./commands";
 import { chooseGroupLayout } from "./layout-picker";
-import { paneToward, panesOf, type Edge } from "./layout";
+import { paneToward, swap, type Edge } from "./layout";
 import { connectionState, orderServers, unreachable } from "./sidebar-model";
 import { attentionTarget, stepRailTarget, stepRowTarget, stepWorkspaceTarget, type StepTarget } from "./step-session";
-import { stepFrom, tabPanes } from "./nav";
+import { adjacentPane, stepFrom, tabPanes } from "./nav";
 import { appTakesKey } from "./terminal";
 import {
   isAltNavImeBypass,
@@ -27,14 +33,18 @@ import {
   type Page,
 } from "./back-trail";
 import {
-  actionFor,
+  ACTIONS, formatCombo, isActionId, actionFor,
   buildCombo,
   escapeShouldStop,
   escapeShouldUnzoom,
   hasLongerBinding,
   isBareCombo,
+  isFollowUp,
+  type FollowUpId,
   isMac,
+  inLongerShortcut,
   keyName,
+  macCloseWindowKey,
   MAX_KEYS,
   nextChord,
   OVERLAY_SELECTOR,
@@ -51,8 +61,8 @@ import { chord } from "./chord.svelte";
 import { extensions } from "./extensions/host.svelte";
 import { composing, releasedByKeyUp, type ShortcutUpReason } from "./extensions/shortcuts";
 import { voice, voiceKeyPress } from "./voice.svelte";
-import { availableThinkingLevels, createSerialQueue, startingThinkingLevel } from "./thinking";
-import { t } from "./i18n";
+import { availableThinkingLevels, createSerialQueue, startingThinkingLevel, stepThinkingLevel } from "./thinking";
+import { t, msg } from "./i18n";
 import { viewport } from "./viewport.svelte";
 
 
@@ -76,7 +86,7 @@ function next<T>(
   return list[(i + 1) % list.length];
 }
 
-function cycleModel() {
+function cycleModel(direction = 1) {
   return enqueueModelCycle(async (id) => {
     // Only the starred models, in the order they were starred
     const starred = app.favModelList.filter((m) => m.configured && m.available !== false);
@@ -95,7 +105,7 @@ function cycleModel() {
     );
     if (starred.length === 1 && cur === 0)
       return void app.toast(t("바꿀 다른 즐겨찾기 모델이 없습니다"), "error", undefined, openPicker);
-    const m = starred[(cur + 1) % starred.length];
+    const m = starred[((cur < 0 && direction < 0 ? 0 : cur) + direction + starred.length) % starred.length];
     if (!m) return;
     // A model and its starting strength travel together (like the model picker): the target's own default, else "medium",
     // clamped to a strength the target actually supports.
@@ -114,6 +124,18 @@ function cycleThinking() {
     const level = app.effectiveOf(id).thinkingLevel;
     const l = next(own, (x) => x === level);
     if (l) await app.chooseChatModel({ thinkingLevel: l }, id);
+  });
+}
+
+function stepThinking(dir: 1 | -1) {
+  return enqueueModelCycle(async (id) => {
+    const model = app.effectiveModelOf(id);
+    if (!model?.reasoning)
+      return void app.toast(t("이 모델은 추론 강도를 지원하지 않습니다"), "error", id);
+    const l = stepThinkingLevel(app.effectiveOf(id).thinkingLevel, model, dir);
+    if (!l)
+      return void app.toast(dir === 1 ? t("이미 가장 높은 추론 강도입니다") : t("이미 가장 낮은 추론 강도입니다"), "info", id);
+    await app.chooseChatModel({ thinkingLevel: l }, id);
   });
 }
 
@@ -199,12 +221,13 @@ function stepWorkspace(step: 1 | -1) {
  * Previous / next tab of the tab bar (the open folder's or project's tabs), wrapping. A split group counts as one tab per
  * pane. From a new chat (nothing focused) forward starts at the first tab, back at the last.
  */
-function stepTab(step: 1 | -1) {
+function stepTab(step: 1 | -1, index?: number) {
   const paneIds = app.stripDirs.flatMap((d) => d.tabs.flatMap((x) => tabPanes(x))).filter((id) => app.shows(id));
   const fileKeys = workspaceViewer.openFiles.map((p) => `file:${p}`);
   const order = [...paneIds, ...fileKeys];
   const current = workspaceViewer.activeFile ? `file:${workspaceViewer.activeFile}` : app.activeId;
-  const next = stepFrom(order, current, step);
+  const next = index === undefined ? stepFrom(order, current, step) : order[index];
+  if (index !== undefined && next === current) return;
   if (!next || next === current) {
     app.toast(t("이동할 다른 탭이 없습니다"), "info");
     return;
@@ -323,13 +346,17 @@ function focusToward(edge: Edge) {
   }
 }
 
-function cyclePane() {
+function cyclePane(step: 1 | -1, mode: "focus" | "swap") {
   const g = app.activeGroup;
-  if (!g || !app.activeId) return;
-  const ids = panesOf(g.layout).filter((x) => app.shows(x));
-  const id = stepFrom(ids, app.activeId, 1);
-  if (id && id !== app.activeId) {
-    app.zoomId = null;
+  const current = app.activeId;
+  if (!g || !current) return;
+  const id = adjacentPane(g.layout, current, step, (x) => app.shows(x));
+  if (!id) return;
+  app.zoomId = null;
+  if (mode === "swap") {
+    if (app.isFull(g.id)) app.toggleFull(g.id);
+    void app.saveLayout(g.id, swap(g.layout, current, id));
+  } else {
     void app.openSession(id);
   }
 }
@@ -366,16 +393,48 @@ function scrollTo(where: "top" | "bottom") {
   if (el) el.scrollTo({ top: where === "top" ? 0 : el.scrollHeight, behavior: "smooth" });
 }
 
-/** Detached windows share fullscreen, not the main window's session shortcuts. */
-export function onWindowFullscreen(e: KeyboardEvent) {
+/** The desktop app's window, as its own close button does. A browser tab is the browser's to close. */
+async function closeAppWindow() {
+  if (!isDesktopTauri()) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("close_window").catch(() => {});
+}
+
+/** Another shortcut uses the close key too, so the usual key rules decide. Not over a dialog, where none of them run. */
+const closeKeyShared = (e: KeyboardEvent) => !topLayer() && inLongerShortcut(app.prefs.bindings.closeWindow, followUps.forEvent(e));
+
+/**
+ * ⌘W may be the first half of W+Y, so then the window closes when W or ⌘ comes up without a Y. When the shortcut is
+ * recorded W first, Y may also follow after the release, within the usual wait of a chord.
+ */
+let closeOnRelease = false;
+/** The same wait begun with Ctrl+W, which never closes the window: it only ends. */
+let dropOnRelease = false;
+
+/**
+ * Capture phase, so an open dialog or a terminal cannot keep ⌘W from closing the window. True when it took the key.
+ * In the middle of a chord, or when a longer shortcut uses the key, the usual rules decide instead.
+ */
+export function onCloseWindowKey(e: KeyboardEvent): boolean {
+  const { bindings, recordingKey } = app.prefs;
+  if (recordingKey || chord.prefix || macCloseWindowKey(e, bindings) !== "close" || closeKeyShared(e)) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) runAction("closeWindow");
+  return true;
+}
+
+/** Detached windows share fullscreen and closing, not the main window's session shortcuts. */
+export function onWindowShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || e.isComposing || e.getModifierState?.("AltGraph")) return;
   const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
-  if (combo !== app.prefs.bindings.fullscreen || !combo) return;
+  const { fullscreen, closeWindow } = app.prefs.bindings;
+  if (!combo || (combo !== fullscreen && combo !== closeWindow) || macCloseWindowKey(e, app.prefs.bindings) === "leave") return;
   const target = e.target as HTMLElement | null;
   if (isBareCombo(combo) && typingTarget(e)) return;
   if (yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })) return;
   e.preventDefault();
-  if (!e.repeat) void toggleFullscreen();
+  if (!e.repeat) void (combo === fullscreen ? toggleFullscreen() : closeAppWindow());
 }
 
 /** The desktop app switches its window; a browser uses the Fullscreen API. */
@@ -421,7 +480,83 @@ export function foldAllSidebar(collapse: boolean, serverId?: string) {
   if (changed && hidden) app.toast(collapse ? t("사이드바 항목을 모두 접었습니다") : t("사이드바 항목을 모두 펼쳤습니다"));
 }
 
-const RUN: Record<ActionId, () => void | Promise<void>> = {
+function commandPalette() {
+  const recent = usage();
+  app.palette = {
+    closeShortcut: "commandPalette", title: t("명령 팔레트"), empty: msg("검색 결과가 없습니다"),
+    items: ACTIONS.filter(a => !a.fixed && a.id !== "commandPalette" && !isFollowUp(a.id))
+      .sort((a,b) => (recent[b.id]?.time ?? 0) - (recent[a.id]?.time ?? 0))
+      .map(a => ({id: a.id, title: t(a.label), sub: a.hint ? t(a.hint) : undefined,
+        keywords: `${a.id} ${a.label}`, tag: formatCombo(app.prefs.bindings[a.id])})),
+    onpick: async ({id}) => { await tick(); if (isActionId(id)) runAction(id); },
+  };
+}
+
+async function copyMessage(code: boolean) {
+  const chat = app.chat;
+  if (!chat) return;
+  let text = "";
+  if (code) {
+    for (let i = chat.items.length - 1; i >= 0 && !text; i--) {
+      const item = chat.items[i];
+      if (item?.kind === "assistant") text = lastCode(item.blocks.map(b => b.type === "text" ? b.text : "").join("\n\n"));
+    }
+  } else text = sentPrompts(chat.items).at(-1) ?? "";
+  if (!text) return void app.toast(t("복사할 내용이 없습니다"), "error");
+  const ok = await copyText(text);
+  app.toast(ok ? t("복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error");
+}
+
+async function stepPrompt(direction: 1 | -1) {
+  const el = scroller(), chat = app.chat, server = app.serverId, id = app.focusedSessionId;
+  if (!el || !chat || !server || !id) return;
+  const rect = el.getBoundingClientRect();
+  const rows = [...el.querySelectorAll<HTMLElement>("[data-prompt][data-seq]")];
+  const center = (row: HTMLElement) => {
+    const r = row.getBoundingClientRect();
+    return r.top - rect.top - Math.max(24, (rect.height - r.height) / 2);
+  };
+  const row = direction < 0 ? rows.reverse().find(r => center(r) < -2) : rows.find(r => center(r) > 2);
+  let seq = row ? Number(row.dataset.seq) : null;
+  if (!row && direction < 0 && chat.hasEarlier) {
+    const first = chat.items[0];
+    await chat.loadEarlier();
+    if (app.chat !== chat || !first || !chat.items.includes(first)) return;
+    seq = chat.items.slice(0, chat.items.indexOf(first)).reverse().find(x => x.kind === "user")?.seq ?? null;
+  }
+  if (seq != null) await app.jumpToMessage(server, id, {seq});
+}
+
+const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
+  commandPalette, searchMessages,
+  showShortcuts: () => app.openSettings("keys"),
+  focusInput: () => { window.dispatchEvent(new Event("pipaya:focus-composer")); },
+  editLastPrompt: () => { window.dispatchEvent(new Event("pipaya:edit-last-prompt")); },
+  previousModel: () => cycleModel(-1),
+  copyCode: () => copyMessage(true),
+  copyPrompt: () => copyMessage(false),
+  previousPrompt: () => stepPrompt(-1), nextPrompt: () => stepPrompt(1),
+  openFolder: () => { if (app.serverId && workspaceViewer.sessionId) { app.openDir(app.serverId, app.memberDir(app.activeId) ?? app.workdir); app.filesOpen = true; } },
+  closedChats: () => { if (app.serverId) app.openSessions(app.serverId); },
+  popOut: () => {
+    const id = app.focusedSessionId;
+    if (id) popOutTab(app.serverId, {kind:"session", x:{id, title:app.session(id)?.title ?? ""}});
+  },
+  scheduleList: () => { if (app.serverId) app.schedulesDialog = true; },
+  switchServer: () => {
+    app.palette = {title:t("서버 전환"), closeShortcut:"switchServer", empty:msg("검색 결과가 없습니다"),
+      items:app.servers.map(s => ({id:s.id,title:s.name,current:s.id === app.serverId})),
+      onpick: ({id}) => app.openServer(id)};
+  },
+  tab1: () => stepTab(1, 0),
+  tab2: () => stepTab(1, 1),
+  tab3: () => stepTab(1, 2),
+  tab4: () => stepTab(1, 3),
+  tab5: () => stepTab(1, 4),
+  tab6: () => stepTab(1, 5),
+  tab7: () => stepTab(1, 6),
+  tab8: () => stepTab(1, 7),
+  tab9: () => stepTab(1, 8),
   collapseAllSidebar: () => foldAllSidebar(true),
   expandAllSidebar: () => foldAllSidebar(false),
   toggleSidebar: () => {
@@ -460,6 +595,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
     if (app.graphOpen) return; // the chat behind the graph is not on screen
     void app.closeActive();
   },
+  closeWindow: () => void closeAppWindow(),
   reopenSession: () => {
     void app.reopenLastClosed();
   },
@@ -501,7 +637,10 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   focusRight: () => focusToward("right"),
   focusUp: () => focusToward("top"),
   focusDown: () => focusToward("bottom"),
-  cyclePane,
+  cyclePane: () => cyclePane(1, "focus"),
+  cyclePaneBack: () => cyclePane(-1, "focus"),
+  swapPaneNext: () => cyclePane(1, "swap"),
+  swapPanePrev: () => cyclePane(-1, "swap"),
   ungroup: () => {
     if (app.activeId && app.activeGroup) return app.leaveGroup(app.activeId);
     app.toast(t("그룹에 속한 대화가 아닙니다"), "error");
@@ -524,6 +663,8 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   modelPicker: () => void app.modelPickerTick++,
   cycleModel,
   cycleThinking,
+  raiseThinking: () => stepThinking(1),
+  lowerThinking: () => stepThinking(-1),
   splitRight: () => app.splitActive("right"),
   splitDown: () => app.splitActive("bottom"),
   stop: () => {
@@ -532,6 +673,7 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
   steer: () => {}, // fixed to Enter: handled by the composer itself
   renameTab: () => {}, // fixed to F2: handled by whatever has focus (row, pane title, chip, header), see RENAME_KEY
   queueMessage: () => void app.queueSendTick++,
+  toggleSendLock: () => void app.ui.toggleSendLockTick++,
   scheduleMessage: () => void app.scheduleSendTick++,
   cancelQueue: () => app.openQueue(),
   settings: () => {
@@ -549,6 +691,11 @@ const RUN: Record<ActionId, () => void | Promise<void>> = {
 export function runAction(id: ActionId, fromKey = false) {
   if (fromKey && isNavAction(id)) navChain.mark();
   else navChain.clear();
+  if (isFollowUp(id)) {
+    if (followUps.pick(id)) remember(id);
+    return;
+  }
+  remember(id);
   void RUN[id]();
 }
 
@@ -585,6 +732,7 @@ export function notePress(e: PointerEvent) {
 
 /** Leave a half-typed shortcut (Ctrl+B pressed, waiting for the next key) without running anything. */
 export function cancelChord() {
+  closeOnRelease = dropOnRelease = false;
   disarmPrefixAction();
   chord.prefix = null;
 }
@@ -606,14 +754,19 @@ function disarmPrefixAction() {
   prefixTimer = undefined;
 }
 
-function armPrefixAction(id: ActionId) {
+/** null: only end the wait. */
+function armPrefixAction(id: ActionId | null) {
   disarmPrefixAction();
+  const target = followUps.target;
+  const combo = id && app.prefs.bindings[id];
   prefixTimer = setTimeout(() => {
     prefixTimer = undefined;
     if (!chord.prefix) return;
     chord.prefix = null;
     clearHeldKeys();
-    if (!app.prefs.recordingKey && !topLayer()) runAction(id, true);
+    if (!id || app.prefs.recordingKey || topLayer()) return;
+    if (isFollowUp(id) && (target !== followUps.target || combo !== followUps.bindings[id])) return;
+    runAction(id, true);
   }, PREFIX_WAIT_MS);
 }
 
@@ -623,13 +776,15 @@ function armPrefixAction(id: ActionId) {
  * completes the shortcut or, when nothing is bound to it, ends the wait. There is no time limit.
  */
 export function onShortcutCapture(e: KeyboardEvent) {
+  if (!e.repeat) closeOnRelease = dropOnRelease = false;
+  if (onCloseWindowKey(e)) return;
   // Mouse macros and multimedia keyboards often emit BrowserBack / BrowserForward: always block browser page navigation
   // and walk conversation history even when focus is inside a terminal, text field, or IME composition.
   const browserNav = browserNavKeyDirection(e);
   if (browserNav) {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat && !app.prefs.recordingKey) {
+    if (!e.repeat && !app.prefs.recordingKey && !e.isComposing && !topLayer() && !document.querySelector(OVERLAY_SELECTOR)) {
       cancelChord();
       navChain.mark();
       handleNavGesture(browserNav);
@@ -645,7 +800,7 @@ export function onShortcutCapture(e: KeyboardEvent) {
       !topLayer() &&
       !app.prefs.recordingKey &&
       !MODIFIER_CODE.test(e.code) &&
-      !isNavShortcutEvent(e, app.prefs.bindings, { typing: typingTarget(e), terminal: inTerminal(e) })
+      !isNavShortcutEvent(e, followUps.forEvent(e), { typing: typingTarget(e), terminal: inTerminal(e) })
     ) {
       navChain.clear();
     }
@@ -663,24 +818,30 @@ export function onShortcutCapture(e: KeyboardEvent) {
     navChain.clear();
     return;
   }
+  const bindings = followUps.forEvent(e);
   if (e.key === "Enter") {
-    const id = actionFor(buildCombo(prefix, prefix.keys), app.prefs.bindings);
-    if (id) runAction(id, true);
+    const id = actionFor(buildCombo(prefix, prefix.keys), bindings);
+    if (id && !(id === "closeWindow" && chord.noClose)) runAction(id, true);
     else navChain.clear();
     return;
   }
-  const step = nextChord(prefix, e, app.prefs.bindings);
+  const step = nextChord(prefix, e, bindings);
   if (step.kind === "wait") {
     chord.prefix = step.prefix;
-    const own = actionFor(buildCombo(step.prefix, step.prefix.keys), app.prefs.bindings);
+    const own = actionFor(buildCombo(step.prefix, step.prefix.keys), bindings);
     if (own) armPrefixAction(own);
   } else if (step.kind === "run") runAction(step.id, true);
+  // ⌘W again while the first one still waits for its next key: close now.
+  else if (buildCombo(prefix, prefix.keys) === app.prefs.bindings.closeWindow && macCloseWindowKey(e, app.prefs.bindings) === "close") runAction("closeWindow", true);
   else navChain.clear();
 }
 
 /** Window-level key handler: runs the action bound to the keys held right now. */
 export function onShortcut(e: KeyboardEvent) {
   if (e.defaultPrevented || app.prefs.recordingKey) return;
+  if (app.prefs.sendKey === "mod-enter" && e.code === "Enter" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return;
+  const ctrlClose = macCloseWindowKey(e, app.prefs.bindings) === "leave";
+  if (ctrlClose && !closeKeyShared(e)) return;
   // Focus can land on the body outside the top panel. Its shortcuts still belong to the modal layer.
   if (topLayer()) return;
   // A focused terminal gets its keys (Ctrl+B, Esc, Alt+N...): only Mod+Shift/Alt shortcuts and F-keys reach the app,
@@ -688,7 +849,7 @@ export function onShortcut(e: KeyboardEvent) {
   const fromTerminal = inTerminal(e);
   // "Voice shortcut in inputs": its key belongs to the app in a text field and a terminal too, even mid-IME-composition.
   const voiceAnywhere = voice.takesKeyInInputs(e);
-  if (fromTerminal && !voiceAnywhere && !appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
+  if (fromTerminal && !voiceAnywhere && !appTakesKey(e, followUps.globalBindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return;
   // Esc stops the agent even while an IME composition is open (Korean/Japanese input leaves isComposing set). A
   // shortcut the app took from a terminal wins over the IME too: a half-composed Korean syllable must not eat it. So does
   // a Ctrl/⌘ combo anywhere (and non-printable Alt+Arrow/Bracket/Home/End/F-key combos): the last Korean syllable typed
@@ -796,14 +957,15 @@ export function onShortcut(e: KeyboardEvent) {
     (!fromTerminal && !(navChain.active && isNavAction(id)) && yieldsToNativeTextEdit({ combo, event: e, target, enabled: app.prefs.nativeInputKeys })));
   // Keys held together are one shortcut (J+K+L). Fall back to this key alone so a shortcut still works while
   // another plain key happens to be down.
+  const bindings = followUps.forEvent(e);
   for (const keys of [[...held], [key]]) {
     if (!keys.length || keys.length > MAX_KEYS) continue;
     const combo = buildCombo(mods, keys);
     // Several keys down at once are one shortcut whatever order they went down in (K+J = J+K).
-    const id = actionFor(combo, app.prefs.bindings, keys.length > 1);
+    let id = actionFor(combo, bindings, keys.length > 1);
     // The start of a longer shortcut waits for its next key even when nothing is bound to these keys alone
     // (Ctrl+B+B and Ctrl+B+C are bound, Ctrl+B is not).
-    const starts = hasLongerBinding(combo, app.prefs.bindings);
+    const starts = hasLongerBinding(combo, bindings);
     // A key the app does not use may belong to an extension (built-in shortcuts always win).
     if (!id && !starts && keys.length === 1) {
       const own = extensions.shortcutFor(combo);
@@ -814,6 +976,7 @@ export function onShortcut(e: KeyboardEvent) {
         extensions.pressShortcut(own).catch(extensionShortcutFailed);
         return;
       }
+      if (!own) id = followUpKeypad(e, bindings);
     }
     if (!id && !starts) continue;
     if (yieldsToInput(combo, id)) return;
@@ -821,12 +984,22 @@ export function onShortcut(e: KeyboardEvent) {
     if (starts) {
       const prefix = { ...mods, keys };
       chord.prefix = prefix;
-      if (id) armPrefixAction(id);
+      chord.noClose = ctrlClose;
+      if (id === "closeWindow") {
+        closeOnRelease = !ctrlClose;
+        dropOnRelease = ctrlClose;
+      } else if (id) armPrefixAction(id);
     } else {
+      if (id === "closeWindow") {
+        if (ctrlClose || e.repeat) return;
+        if (closeKeyShared(e)) closeOnRelease = true;
+        else runAction("closeWindow");
+        return;
+      }
       if (keys.length === 1 && id && isStepAction(id)) repeatStep = { combo, id };
       // "both" mode: recording starts on the way down; the keyup tells a tap (keep) from a hold (stop)
       if (id === "voiceInput") {
-        if (voice.ready || voice.busy) voiceKeyPress.down();
+        if (voice.ready || voice.busy) { remember(id); voiceKeyPress.down(); }
       } else runAction(id!, true);
     }
     return;
@@ -854,6 +1027,13 @@ export function endExtensionHold(reason: ShortcutUpReason) {
  * terminal or field that swallows the keyup cannot leave the extension holding (a microphone that never turns off).
  */
 export function onShortcutUpCapture(e: KeyboardEvent) {
+  if ((closeOnRelease || dropOnRelease) && (MODIFIER_CODE.test(e.code) || splitCombo(app.prefs.bindings.closeWindow).keys.includes(keyName(e.code)))) {
+    const drop = dropOnRelease;
+    closeOnRelease = dropOnRelease = false;
+    if (drop) armPrefixAction(null);
+    else if (chord.prefix) armPrefixAction("closeWindow");
+    else if (!topLayer() && !app.prefs.recordingKey) runAction("closeWindow");
+  }
   // The voice shortcut's key came up: a tap keeps the recording it started, a hold stops it. Capture for the same
   // reason as below: a terminal that swallows the keyup must not leave the microphone open.
   if (voiceKeyPress.active && !MODIFIER_CODE.test(e.code)) voiceKeyPress.up();

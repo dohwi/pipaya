@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, unlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AcpProfiles } from "../src/acp/profiles.ts";
@@ -50,10 +50,11 @@ beforeAll(async () => {
 	writeFileSync(join(home, ".agents", "AGENTS.md"), "# global rules\n");
 	mkdirSync(join(home, ".agents", "subagents"), { recursive: true });
 	writeFileSync(join(home, ".agents", "subagents", "cli.md"), "---\nname: cli\ndescription: a CLI subagent\nmodel: acp-claude/claude1\ntools: [read]\n---\nBe brief.");
+	writeFileSync(join(home, ".agents", "subagents", "spread.md"), "---\nname: spread\ndescription: automatic worker\nmodel: acp-claude/*\ntools: [read]\n---\nBe brief.");
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
 	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
 		// agy's print mode (a subagent's inference) is its own fake; the scenario travels in a file, the env is rebuilt
-		const print = name === "agy" ? `[ "$1" = "--version" ] && { echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
+		const print = name === "agy" ? `[ "$1" = "--version" ] && { cat ${JSON.stringify(join(dir, "agy-version"))} 2>/dev/null || echo 1.5.28; exit 0; }\ncase " $* " in *" --print= "*) FAKE_AGY_CONTROL=${JSON.stringify(join(dir, "agy-control.json"))} exec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-agy-print.ts"))} "$@";; esac\n` : "";
 		writeFileSync(join(bin, name), `#!/bin/sh\n${print}exec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -440,6 +441,35 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("a staggered automatic delegate counts a sibling sharing the parent turn", async () => {
+		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
+		const second = { ...profiles[0]!, id: "claude2", label: "Claude 2" };
+		for (const id of ["claude1", "claude2"]) {
+			mkdirSync(join(dir, "acp-profiles", id), { recursive: true });
+			writeFileSync(join(dir, "acp-profiles", id, ".fake-login"), "ok");
+		}
+		writeFileSync(join(ws, "sample.txt"), "worker-test-sentinel");
+		expect((await api("PUT", "/acp/profiles", { profiles: [...profiles, second].map(p => ({ ...p, maxConcurrent: 2 })) })).status).toBe(200);
+		await api("PUT", "/acp/failover", { claude: { distribute: true } });
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const run = () => app.sessions.callBridgeTool(id, "probe", "delegate", { role: "spread", task: "inspect sample.txt" }, new AbortController().signal);
+		try {
+			await app.sessions.send(id, { text: "ask permission" });
+			await until(() => app.sessions.status(id).pendingQuestions, "parent holding slot");
+			const launched = spyOn(AcpProfiles.prototype, "launch");
+			try {
+				const first = run();
+				await until(() => launched.mock.calls.some(([p]) => p === "claude1"), "first worker started", 2500);
+				const results = await Promise.all([first, run()]);
+				expect(launched.mock.calls.some(([p]) => p === "claude2")).toBe(true);
+				for (const result of results) expect(JSON.stringify(result)).toContain("verified fixture");
+			} finally { launched.mockRestore(); }
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/failover", { claude: { distribute: false } });
+			await api("PUT", "/acp/profiles", { profiles });
+		}
+	}, 15000);
 	test("a bridge delegate shares its own parent's slot but waits for a different account", async () => {
 		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
 		expect((await api("PUT", "/acp/profiles", { profiles: profiles.map(p => ({ ...p, maxConcurrent: 1 })) })).status).toBe(200);
@@ -547,6 +577,22 @@ describe("agent CLIs as subagents", () => {
 			expect(noteSeen).toBe("true");
 			// one full read (capped at 12k) plus one shortened, not two full reads
 			expect(Number(size)).toBeLessThan(20_000);
+			// an agy that keeps its conversation gets one process, and only the new entries after the first message
+			writeFileSync(join(dir, "agy-version"), "1.6.4\n");
+			utimesSync(join(bin, "agy"), new Date(1), new Date(1)); // the version is remembered per file
+			const seen = join(dir, "agy-seen.json.messages");
+			rmSync(seen, { force: true });
+			const kept = await delegate("TWO-STEPS", "gem");
+			expect(kept.isError).toBe(false);
+			const sent = readFileSync(seen, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { pid: number; message: string });
+			expect(sent.length).toBe(3);
+			expect(new Set(sent.map((m) => m.pid)).size).toBe(1);
+			for (const m of sent.slice(1)) {
+				expect(m.message).toContain("NEW JSON");
+				expect(m.message).not.toContain("TWO-STEPS");
+				expect(m.message).not.toContain('"tools"');
+				expect(m.message.match(/"toolResult"/g)?.length).toBe(1);
+			}
 			// agy reaching for a tool of its own is refused; the step is tried once more and can still succeed
 			const native = await delegate("NATIVE-ONCE", "gem");
 			expect(native.isError).toBe(false);

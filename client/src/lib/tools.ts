@@ -193,7 +193,7 @@ export function summarizeGenericArgs(args: Record<string, unknown>): string {
 }
 
 /** One line that says what a tool call is doing. */
-export function toolSummary(name: string, args: Record<string, unknown>): string {
+export function toolSummary(name: string, args: Record<string, unknown>, delegateModel = ""): string {
 	if (toolKind(name, args) === "skill") return "";
 	switch (name) {
 		case "acp_tool": {
@@ -219,7 +219,7 @@ export function toolSummary(name: string, args: Record<string, unknown>): string
 		}
 		case "subagent": return clip(firstLine(str(args.task)), 90);
 		case "delegate":
-			return clip(`${str(args.role)}: ${firstLine(str(args.task))}`, 90);
+			return clip(`${delegateModel ? `${delegateModel} · ` : ""}${str(args.role)}: ${firstLine(str(args.task))}`, 90);
 		case "peer": {
 			const action = str(args.action);
 			if (action === "list" && args.server) return clip(`list · ${str(args.server)}`, 90);

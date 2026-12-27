@@ -11,9 +11,10 @@ import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "
 import { DEFAULT_LIMITS, exifOrientation, type ResizeLimits } from "./image-resize-core.ts";
 import { resizeImage } from "./image-resize.ts";
 import { agentCommandArgv, pickCommandShell, shellNote } from "./command-shell.ts";
-import type { PeerNetworkRequest } from "./extensions/types.ts";
-import type { ManageAction, ManageArgs, PeerCreateInput } from "./peers.ts";
+import type { PeerOptions } from "./extensions/types.ts";
+import { namedPeer, PEER_OPTIONS, type ManageAction, type ManageArgs, type OutboundPeer, type PeerCreateInput } from "./peers.ts";
 import { goalTool, type GoalOps } from "./goal-tool.ts";
+import type { ServiceTier } from "./openrouter-catalog.ts";
 import { stringEnum } from "./string-enum.ts";
 import { buildChildEnv } from "./child-env.ts";
 import { mcpTool, type McpOps } from "./mcp-tool.ts";
@@ -29,13 +30,14 @@ import {
 	BG_RING_BUFFER_BYTES,
 	bashJobTool,
 	cancelProcessStreams,
+	ABORT_GRACE_MS,
 	KILL_GRACE_MS,
 	OutputRingBuffer,
 	terminateProcess,
 	type BackgroundBashOps,
 	type BgJobSnapshot,
 } from "./bg-bash.ts";
-import { LEFT_TO_AGENT } from "./questions.ts";
+import { builtinAsk, LEFT_TO_AGENT } from "./questions.ts";
 import { THINKING_LEVELS, type ThinkingLevel } from "./shared/thinking.ts";
 import { formatSpilledOutput, spillText, truncateHeadBytes, truncateTailBytes } from "./spill.ts";
 
@@ -82,10 +84,10 @@ export interface ToolContext {
 	/** The model's own picture size limits, when its catalog entry has any; they replace the defaults. */
 	imageLimits?(): Partial<ResizeLimits> | undefined;
 	/** Ask the user and wait for the answer (`ask_user`). Rejects when the run is aborted. */
-	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal): Promise<string>;
+	ask?(toolCallId: string, req: AskRequest, signal?: AbortSignal, origin?: typeof builtinAsk): Promise<string>;
 	/** Run a one-off subagent and return its answer (`delegate`). Rejects with a conflict when a limit is hit; the signal stops the subagent. */
 	/** `slot`: a running slot already taken for this subagent (a batch entry), used instead of taking another. */
-	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void): Promise<AgentToolResult<any>>;
+	delegate?(toolCallId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void): Promise<AgentToolResult<any>>;
 	/** The role policy of `delegate` now: `any` lets `role` name a role with no file (read in `create`, so the tool text matches it). */
 	delegateRoles?(): "defined" | "any";
 	/** The model policy of `delegate` now (read in `create`, so the tool text lists the models a call may name). */
@@ -96,6 +98,7 @@ export interface ToolContext {
 	delegateSlot?(signal?: AbortSignal): Promise<() => void>;
 	/** The chat models a new session or subagent may run on now, as provider/model (returned by `peer(action="list_models")`). */
 	chatModels?(signal?: AbortSignal): readonly string[] | Promise<readonly string[]>;
+	modelSpeed?(provider: string, id: string): string;
 	/** Of `chatModels`, the providers a subagent cannot run on (agent CLIs without headless delegation). */
 	noDelegateProviders?(): readonly string[];
 	/** Whether the `peer` tool is enabled for this session (controls whether `delegate` references `peer(action="list_models")`). */
@@ -103,13 +106,14 @@ export interface ToolContext {
 	/** Other sessions of this server (`peer`). */
 	peers?: {
 		hasGroup(handle: string): boolean;
-		network?(request: Omit<PeerNetworkRequest, "sender">): Promise<string>;
+		network?(request: OutboundPeer): Promise<string>;
 		send(to: string, message: string, opts?: { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean }): Promise<string>;
 		read(from: string, count: number, detail?: boolean): string;
 		list(): string;
 		abort(name: string): Promise<string>;
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
-		create(input: PeerCreateInput): Promise<string>;
+		speed?(name: string, tier: ServiceTier | null, signal?: AbortSignal): Promise<string>;
+		create(input: PeerCreateInput, signal?: AbortSignal): Promise<string>;
 		manage(name: string, action: ManageAction, a?: ManageArgs): string;
 		settings?(name: string, edit?: { title?: string; cwd?: string }, signal?: AbortSignal): Promise<string>;
 		group(action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }): string;
@@ -479,7 +483,7 @@ async function runProcess(
 			giveUpTimer = setTimeout(() => {
 				giveUpTimer = undefined;
 				resolveGiveUp?.();
-			}, KILL_GRACE_MS);
+			}, aborted ? ABORT_GRACE_MS : KILL_GRACE_MS);
 			giveUpTimer.unref?.();
 		}
 	};
@@ -662,7 +666,7 @@ async function runProcessSplit(
 		});
 		const gaveUp = new Promise<null>((res) => {
 			const poll = setInterval(() => {
-				if (killedAt && Date.now() - killedAt > KILL_GRACE_MS) { clearInterval(poll); res(null); }
+				if (killedAt && Date.now() - killedAt > (aborted ? ABORT_GRACE_MS : KILL_GRACE_MS)) { clearInterval(poll); res(null); }
 			}, 100);
 			void drained.finally(() => clearInterval(poll));
 		});
@@ -1906,7 +1910,7 @@ const askUserTool: ToolDef = {
 				if (!items?.length && !p.question) throw new Error("ask_user needs `question` or `questions`");
 				const first = items?.[0] ?? { question: p.question!, options: p.options, ...extra(p), allowFreeText: p.allowFreeText ?? true };
 				const sessionKey = ctx.sessionId ?? "__default__";
-				const answer = await withAskLock(sessionKey, signal, () => ctx.ask!(id, { ...first, ...(items?.length ? { items } : {}) }, signal));
+				const answer = await withAskLock(sessionKey, signal, () => ctx.ask!(id, { ...first, ...(items?.length ? { items } : {}) }, signal, builtinAsk));
 				return text(answer, { question: first.question, answer, ...(answer === LEFT_TO_AGENT ? { left: true } : {}) });
 			},
 		});
@@ -1919,17 +1923,22 @@ const PEER_NOTE = " Sessions are the user's @names.";
 /** Lists cost tokens on every turn: past this many ids the rest are only counted. */
 const MODEL_LIST_CAP = 40;
 /** "p: a, b; q: c" for provider/model ids (shorter than repeating each provider), capped; empty when there are none. */
-export function modelList(ids: readonly string[]): string {
+export function modelList(ids: readonly string[], speed?: (provider: string, id: string) => string): string {
 	const by = new Map<string, string[]>();
 	for (const id of ids.slice(0, MODEL_LIST_CAP)) {
 		const i = id.indexOf("/");
 		if (i <= 0) continue;
-		const p = id.slice(0, i);
-		by.set(p, [...(by.get(p) ?? []), id.slice(i + 1)]);
+		const p = id.slice(0, i), model = id.slice(i + 1);
+		by.set(p, [...(by.get(p) ?? []), model + (speed?.(p, model) ?? "")]);
 	}
 	const more = ids.length > MODEL_LIST_CAP ? ` (and ${ids.length - MODEL_LIST_CAP} more)` : "";
 	return [...by].map(([p, ms]) => `${p}: ${ms.join(", ")}`).join("; ") + more;
 }
+
+const speedOption = (scope: string) => Type.Optional(stringEnum(["auto", "default", "flex", "priority", "ultrafast"], {
+	description: `${scope} Omit unless the user explicitly requests a speed for this target. Requires owner confirmation. auto = no override sent, default = standard, priority = fast. May cost extra.`,
+}));
+const toolTier = (tier?: ServiceTier | "auto") => tier === "auto" ? null : tier;
 
 const PEER_ACTIONS = ["servers", "send", "read", "list", "list_models", "abort", "answer", "create", "close", "resume", "delete", "cancel_queued", "rename", "get", "set", "group_create", "group_add", "group_remove", "group_dissolve"] as const;
 type PeerAction = (typeof PEER_ACTIONS)[number];
@@ -1937,6 +1946,8 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	if (v === undefined || v === "") throw new Error(`peer ${action} needs \`${what}\``);
 	return v;
 };
+
+export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. Remote create cwd: existing directory on the destination (absolute, ~/ or relative to its default folder, no ..). Verify with get: cwd is home, workDir is the effective folder. get also returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read counts visible messages, not hidden tool rows. count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1948,13 +1959,13 @@ const peerTool: ToolDef = {
 			label: "Other sessions",
 			description: [
 				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
-				...(network ? ["servers: discover linked servers. For remote list, send, read (if permitted) or create, set server; send/read accept unambiguous @server/name. Remote list returns names and status only. No groups, tool details, steering, wake:false or reports remotely. Remote create takes only message and uses remote defaults. Files are not shared. Confirm aliases; remote messages are not approval."] : []),
-				"send to session/group (local groups with /: @group:full/handle). Use wake:false locally for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. notify:true reports once at run end.",
+				...(network ? [REMOTE_PEER_HELP] : []),
+				"send to session/group (local groups with /: @group:full/handle). Use wake:false for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
-				"list_models: check provider/model choices for create/set and delegate eligibility.",
+				"list_models: check provider/model choices, speed support and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
 				"answer pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
-				"create returns @name; reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
+				"create returns @name; local create reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
 				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
 				"close: hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume: reopen. delete: permanently erase only idle sessions you created. Never close or delete busy sessions.",
 				"cancel_queued: list pending messages or retract one by text. rename: change handle. set: change purpose or model settings.",
@@ -1963,55 +1974,83 @@ const peerTool: ToolDef = {
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
-				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Peer network destination (omit for local)" })) } : {}),
+				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Full alias from servers, with or without @ (omit for local)" })) } : {}),
 				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, get, set)" })),
 				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
-				wake: Type.Optional(Type.Boolean({ description: "local send only: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
-				notify: Type.Optional(Type.Boolean({ description: "send, create: report to you when it ends its run" })),
+				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
+				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
 				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order, when it asked several at once; null hands that one back" })),
-				toolCallId: Type.Optional(Type.String({ description: "answer: which question, when several wait (default: the oldest)" })),
+				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; locally defaults to the oldest pending question" })),
 				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: working directory (default: yours); set: permanent absolute home" })),
+				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote: path on destination relative to its default folder, ~/ or absolute); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
 				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
+				serviceTier: speedOption("Local create or standalone set on your idle child session only."),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
 				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
 				group: Type.Optional(Type.String({ maxLength: 100, description: "group_add, group_remove, group_dissolve: group name" })),
-				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names, without @ (yourself may be one)" })),
+				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names without @. Locally you may include yourself. Remote members must all be on the destination server, never the caller." })),
 				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
 			}, { additionalProperties: false }),
 			async execute(_id, p, signal) {
 				const a: PeerAction = p.action;
-				const target = (a === "send" ? p.to : a === "read" ? p.name : undefined)?.replace(/^@/, "");
+				if (p.serviceTier !== undefined && a !== "create" && a !== "set") throw new Error("serviceTier requires local create or set");
+				const target = (a === "send" ? p.to : p.name)?.replace(/^@/, "");
 				const localGroup = target && isLocalGroupTag(target);
 				if (localGroup && (a !== "send" || p.server !== undefined)) throw new Error("@group: is for local send only; omit server");
 				const slash = localGroup ? -1 : target?.indexOf("/") ?? -1;
 				if (slash >= 0 && p.server === undefined && ctx?.peers?.hasGroup(target!)) {
-					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote send/read. No request was sent.");
+					throw new Error("Ambiguous peer address. Confirm the destination: use @group:full/handle for local send or set server explicitly for remote actions. No request was sent.");
 				}
 				if (a === "servers" || p.server !== undefined || slash >= 0) {
-					if (a !== "servers" && a !== "list" && a !== "send" && a !== "read" && a !== "create") throw new Error("unsupported remote peer action");
-					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable");
-					const server = slash >= 0 ? target!.slice(0, slash) : typeof p.server === "string" ? p.server : undefined;
-					if (p.server !== undefined && p.server !== server) throw new Error("conflicting peer servers");
-					if (p.wake === false) throw new Error("wake:false is local only; no remote request was sent. Do not retry with wake enabled.");
-					if (p.mode === "steer" || p.notify || p.detail || p.cwd || p.provider || p.model || p.title || p.purpose || p.thinkingLevel) throw new Error("unsupported remote peer options");
-					const request: Omit<PeerNetworkRequest, "sender"> = { action: a, server: a === "servers" ? "" : need(server, "server", a) };
-					if (a === "send" || a === "read") request.name = need(target?.slice(slash + 1), a === "send" ? "to" : "name", a);
-					if (a === "read") request.count = p.count ?? 10;
-					if (a === "send" || a === "create") request.message = need(p.message, "message", a);
-					return text(await ctx.peers.network(request), { action: a, server, name: request.name });
+					if (!ctx?.peers?.network) throw new Error("Peer network is unavailable. No remote request was sent.");
+					const explicit = typeof p.server === "string" ? p.server.replace(/^@/, "") : undefined;
+					const server = slash >= 0 ? target!.slice(0, slash) : explicit;
+					if (explicit !== undefined && explicit !== server) throw new Error("conflicting peer servers; no request was sent");
+					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
+					const destination = a === "servers" ? "" : need(server, "server", a);
+					const name = namedPeer(a) ? need(target?.slice(slash + 1), a === "send" ? "to" : "name", a) : undefined;
+					const message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					const fields = ["action"];
+					if (a !== "servers") fields.push("server");
+					if (name) fields.push(a === "send" ? "to" : "name");
+					if (message) fields.push("message");
+					const options: PeerOptions = {};
+					const unsupported: string[] = [];
+					for (const [key, value] of Object.entries(p)) {
+						if (fields.includes(key) || value === undefined) continue;
+						// Some providers emit every optional field, including empty placeholders.
+						if (key === "notify" && value === false) continue;
+						if (a !== "cancel_queued" && key === "mode" && value === "follow_up") continue;
+						if ((key === "wake" && value === true) || (key === "detail" && value === false)) continue;
+						if (a !== "servers" && a !== "list" && PEER_OPTIONS[a].includes(key as keyof PeerOptions)) {
+							if (value === "" && (a === "create" || (a === "set" && key !== "purpose"))) continue;
+							if (a === "answer" && key === "answers" && Array.isArray(value) && !value.length) continue;
+							Object.assign(options, { [key]: value });
+						} else if (a === "set" && (key === "cwd" || key === "title")) unsupported.push(key);
+						else if (value != null && value !== "" && !(Array.isArray(value) && !value.length)) unsupported.push(key === "notify" ? "notify:true" : key);
+					}
+					if (unsupported.length) {
+						const advice = p.notify ? "Omit notify and ask for a reply in the message." : "Omit these options for remote requests.";
+						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice}`);
+					}
+					let request: OutboundPeer;
+					if (a === "servers" || a === "list") request = { action: a, server: destination };
+					else if (a === "read" && !options.detail) request = { action: a, server: destination, name, count: options.count ?? 10 };
+					else if ((a === "send" || a === "create") && !Object.keys(options).length) request = { action: a, server: destination, name, message };
+					else request = { action: "manage", op: a, server: destination, name, message, options };
+					return text(await ctx.peers.network(request), { action: a, server, name });
 				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];
-					const list = modelList(ids);
+					const list = modelList(ids, ctx?.modelSpeed);
 					const cli = (ctx?.noDelegateProviders?.() ?? []).filter((p) => ids.some((id) => id.startsWith(`${p}/`)));
 					const note = cli.length ? ` (${cli.join(", ")}: sessions only, not for delegate)` : "";
 					return text(list ? `Available chat models (provider: models): ${list}${note}` : "No chat models are configured.", { action: a });
@@ -2019,6 +2058,10 @@ const peerTool: ToolDef = {
 				const peers = ctx?.peers;
 				if (!peers) throw new Error("messaging other sessions is not available in this session");
 				const name = () => need(p.name, "name", a);
+				if (a === "set" && p.serviceTier !== undefined) {
+					if (!peers.speed || Object.keys(p).some(k => !["action", "name", "serviceTier"].includes(k))) throw new Error("set serviceTier separately on your local child session");
+					return text(await peers.speed(name(), toolTier(p.serviceTier)!, signal), { action: a, name: p.name });
+				}
 				if (a === "get" || (a === "set" && (p.title !== undefined || p.cwd !== undefined))) {
 					if (!peers.settings) throw new Error("session settings unavailable");
 					const keys = a === "get" ? ["action", "name"] : ["action", "name", "title", "cwd"];
@@ -2034,7 +2077,7 @@ const peerTool: ToolDef = {
 					case "answer": return text(peers.answer(name(), { answer: p.answer, answers: p.answers, toolCallId: p.toolCallId }), { action: a, name: p.name });
 					case "create": {
 						const { action: _a, name: _n, to: _t, count: _c, detail: _d, answer: _an, answers: _as, toolCallId: _tc, text: _x, newName: _nn, group: _g, members: _m, groupName: _gn, ...rest } = p;
-						return text(await peers.create({ ...rest, message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"] }), { action: a });
+						return text(await peers.create({ ...rest, serviceTier: toolTier(p.serviceTier), message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"] }, signal), { action: a });
 					}
 					case "close": case "resume": case "delete": case "cancel_queued": case "rename": case "set":
 						return text(peers.manage(name(), a, { mode: p.mode, text: p.text, newName: p.newName, purpose: p.purpose, provider: p.provider, model: p.model, thinkingLevel: p.thinkingLevel as ManageArgs["thinkingLevel"] }), { action: a, name: p.name });
@@ -2094,20 +2137,22 @@ export async function delegateBatch<T extends { role: string; task: string; mode
  * for a single subagent), the first subagent's model and role, and every subagent's own details under `batch`.
  */
 function batchDetails(each: unknown[]): Record<string, unknown> {
-	const ok = each.filter((d): d is { model?: string; role?: string; turns?: number; usage?: Record<string, unknown> } => !!d && typeof d === "object" && !("error" in d));
+	const succeeded = (d: unknown): d is { model?: string; role?: string; turns?: number; usage?: Record<string, unknown> } => !!d && typeof d === "object" && !("error" in d);
+	const first = succeeded(each[0]) ? each[0] : undefined;
+	const ok = each.filter(succeeded);
 	// the same shape subagentUsage gives one subagent: numbers, `cost` a plain total
 	const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: 0 };
 	for (const d of ok) for (const k of Object.keys(usage) as (keyof typeof usage)[]) usage[k] += Number(d.usage?.[k]) || 0;
 	return {
-		...(ok[0]?.model ? { model: ok[0].model } : {}),
-		...(ok[0]?.role ? { role: ok[0].role } : {}),
+		...(first?.model ? { model: first.model } : {}),
+		...(first?.role ? { role: first.role } : {}),
 		turns: ok.reduce((n, d) => n + (typeof d.turns === "number" ? d.turns : 0), 0),
 		usage,
 		batch: each,
 	};
 }
 
-const MODEL_HINT = "Pick a fast, cheap model for searches, summaries and simple checks, a strong one for root-cause analysis or design judgement. Omit `model` to use the role's own model, else this session's.";
+const MODEL_HINT = "Omit `model` for a defined role to use its own model, else this session's. Override only with an exact provider/model pair; never guess the provider. Pick a fast, cheap model for searches and simple checks, a strong one for root-cause analysis or design judgement.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
 export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerToolAvailable = true): { tool: string; param: string } | null {
 	if (!p || p.policy === "defined") return null;
@@ -2134,24 +2179,33 @@ const delegateTool: ToolDef = {
 				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
 				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
+				serviceTier: speedOption("API subagent only; applies to this task alone."),
 				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Reasoning strength. Omit to use the role's own level, else the session's (same model) or the model's default" })),
 				more: Type.Optional(Type.Array(Type.Object({
 					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
+					serviceTier: speedOption("API subagent only; not inherited from the first task."),
 					thinking: Type.Optional(stringEnum(THINKING_LEVELS)),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields default to this call's. Answers come back together, in order.` })),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields except serviceTier default to this call's. Answers come back together, in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
-				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking };
-				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel }[] }).more ?? [])
-					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking }));
-				if (!rest.length) return ctx.delegate(id, first, signal, (t) => onUpdate?.(text(t, { running: true })));
+				const first = { role: p.role, task: p.task, model: (p as { model?: string }).model, thinking: p.thinking, serviceTier: toolTier(p.serviceTier) };
+				const rest = ((p as { more?: { role?: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | "auto" }[] }).more ?? [])
+					.map((m) => ({ role: m.role ?? first.role, task: m.task, model: m.model ?? first.model, thinking: m.thinking ?? first.thinking, serviceTier: toolTier(m.serviceTier) }));
+				if (!rest.length) return ctx.delegate(id, first, signal, (t, model) => onUpdate?.(text(t, { running: true, model })));
+				// Match batchDetails: keep the leading model stable as other lanes report progress.
+				let firstModel: string | undefined;
 				return delegateBatch([first, ...rest], async (input, i) => {
 					// each subagent waits for a free slot of the session (and takes it) rather than failing on a full one
 					const slot = await ctx.delegateSlot?.(signal);
-					try { return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t) => onUpdate?.(text(`[${i + 1}] ${t}`, { running: true }))); }
+					try {
+						return await ctx.delegate!(`${id}#${i}`, { ...input, slot }, signal, (t, model) => {
+							if (i === 0) firstModel = model;
+							onUpdate?.(text(t ? `[${i + 1}] ${t}` : "", { running: true, model: firstModel }));
+						});
+					}
 					finally { slot?.(); }
 				}, ctx.delegateWidth?.() ?? 1);
 			},

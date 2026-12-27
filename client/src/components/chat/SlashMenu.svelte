@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { favoriteMoveKey } from "../../lib/composer/input-keys";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
+	import { ariaShortcut, shortcutTitle } from "../../lib/keys";
 	import { msg, t } from "../../lib/i18n";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { surfaceIn, surfaceOut } from "../../lib/motion";
@@ -33,6 +36,8 @@
 		optionId: (i: number) => string;
 	} = $props();
 
+	const moveUpKey = $derived(favoriteMoveKey("Up", followUps.globalBindings));
+	const moveDownKey = $derived(favoriteMoveKey("Down", followUps.globalBindings));
 	let listEl: HTMLDivElement | undefined = $state();
 	$effect(() => {
 		index;
@@ -64,8 +69,8 @@
 							tabindex="-1"
 							disabled={!item.canMoveUp}
 							aria-label={t("{name} 위로 이동", { name: item.text })}
-							aria-keyshortcuts="Alt+ArrowUp"
-							title={`${t("위로")} (Alt+↑)`}
+							aria-keyshortcuts={ariaShortcut(item.canMoveUp ? moveUpKey : "")}
+							title={shortcutTitle(t("위로"), item.canMoveUp ? moveUpKey : "")}
 							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, -1); }}
 						>
 							<Icon name="arrow-up" />
@@ -76,8 +81,8 @@
 							tabindex="-1"
 							disabled={!item.canMoveDown}
 							aria-label={t("{name} 아래로 이동", { name: item.text })}
-							aria-keyshortcuts="Alt+ArrowDown"
-							title={`${t("아래로")} (Alt+↓)`}
+							aria-keyshortcuts={ariaShortcut(item.canMoveDown ? moveDownKey : "")}
+							title={shortcutTitle(t("아래로"), item.canMoveDown ? moveDownKey : "")}
 							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, 1); }}
 						>
 							<Icon name="arrow-down" />

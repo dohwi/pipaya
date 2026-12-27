@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { formatCombo } from "../../lib/keys";
 	import { t } from "../../lib/i18n";
 	import Pane from "./Pane.svelte";
 	import { app } from "../../lib/store.svelte";
@@ -281,7 +282,7 @@
 			aria-valuemin="10"
 			aria-valuemax="90"
 			tabindex="0"
-			title={t("끌어서 크기 조절 · Shift: 이어진 선 함께 · Ctrl: 가이드에 맞춤 · 더블 클릭으로 반반")}
+			title={t("끌어서 크기 조절 · Shift: 이어진 선 함께 · {mod}: 가이드에 맞춤 · 더블 클릭으로 반반", { mod: formatCombo("Mod") })}
 			style:left={d.dir === "row" ? pct(d.area.x + d.area.w * d.ratio) : pct(d.area.x)}
 			style:top={d.dir === "row" ? pct(d.area.y) : pct(d.area.y + d.area.h * d.ratio)}
 			style:width={d.dir === "row" ? undefined : pct(d.area.w)}

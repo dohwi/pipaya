@@ -9,15 +9,17 @@
 	import { ApiError, errorText } from "../../lib/api";
 	import ExtensionMount from "../extensions/ExtensionMount.svelte";
 	import ExtensionPart from "../extensions/ExtensionPart.svelte";
-	import { tick, untrack } from "svelte";
+	import { flushSync, tick, untrack } from "svelte";
 	import type { ViewerImage } from "../../lib/store/ui-overlay.svelte";
 	import { matchMentions, peerMentions } from "../../lib/peers";
 	import { abortable } from "../../lib/abortable";
 	import { DebouncedList } from "../../lib/debounced-list.svelte";
 	import { newHistory, stepHistory } from "../../lib/prompt-history";
-	import { enterPlan, historyKey, lastPromptOf, menuAria, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
+	import { composerBinding, enterPlan, followUpOwnsEnter, historyKey, lastPromptOf, menuAria, menuYieldsArrow, recallLastPrompt, sentPrompts as sentPromptsOf, shouldDeferEnter } from "../../lib/composer/input-keys";
 	import { Ime } from "../../lib/composer/ime";
 	import { typedAfter } from "../../lib/composer/draft-base";
+	import { fileDropArea } from "../../lib/composer/file-drop";
 	import { acceptsSessionDrop, insertSessionMention, resolveSessionDropName } from "../../lib/composer/session-drop";
 	import { drag, dropTarget, type DropOpts } from "../../lib/dnd.svelte";
 	import { fileRows, folderRows, isCliCommandMessage, preserveCliIndentation, matchCliCommands, mentionRows, menuKey, menuKindOf, menuOpen, optionRows, orderSlashEntries, PROMPT_PREFIX, slashRows, starredFirst, slashScopeOf, type SlashEntry } from "../../lib/slash-menu";
@@ -27,7 +29,8 @@
 	import { workDir } from "../../lib/nav";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import { workspaceDrop, WORKSPACE_FILE_MIME } from "../../lib/workspace-edits";
-	import { applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
+	import { topLayer } from "../../lib/dialog";
+	import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -36,6 +39,7 @@
 	import { canScheduleSession, isAcpChat, isAcpProvider } from "../../lib/agent-family";
 	import RetryNotice from "./RetryNotice.svelte";
 	import SlotWaitNotice from "./SlotWaitNotice.svelte";
+	import { sendLocked, toggleSendLock } from "../../lib/composer/send-lock.svelte";
 	import SendControls from "./SendControls.svelte";
 	import ScheduleSheet from "./ScheduleSheet.svelte";
 	import { createScheduledTask, type ScheduleAttempt } from "../../lib/schedule-create";
@@ -60,10 +64,11 @@
 	import DropZone from "./DropZone.svelte";
 	import ReplyBadge from "./ReplyBadge.svelte";
 	import FileStrip from "./FileStrip.svelte";
+	import { keepKeyboard, typingOnTouch } from "../../lib/focus";
 	import { isTouch, uid } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
 	import { isNavShortcutEvent, navChain } from "../../lib/nav-focus";
-	import { buildCombo, formatCombo, keyName } from "../../lib/keys";
+	import { buildCombo, formatCombo, keyName, shortcutTitle, shownBinding } from "../../lib/keys";
 	import { msg, t } from "../../lib/i18n";
 	import { uniqueBy } from "../../lib/unique";
 	import { voice } from "../../lib/voice.svelte";
@@ -103,7 +108,7 @@
 	/** Message being answered: shown as a badge above the input, quoted into the prompt on send (never pasted into the text). */
 	let reply = $state<{ text: string; who?: string } | null>(null);
 	const replyPreview = $derived(reply ? reply.text.replace(/\s+/g, " ").trim() : "");
-	let dragging = $state(false);
+	let dragging = $state<"pane" | "box" | null>(null);
 	const ime = new Ime();
 
 	const running = $derived(chat?.running ?? false);
@@ -174,12 +179,29 @@
 			},
 		});
 	}
-	const canSend = $derived(!attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
+	const locked = $derived(sendLocked(pane.server, pane.id, app.workdir));
+	const lockLabel = $derived(locked ? t("잠금 해제") : t("입력창 잠금"));
+	const nativeDraft = $derived(app.prefs.nativeInputKeys && text.length > 0);
+	const lockKey = $derived(locked ? app.prefs.bindings.toggleSendLock : composerBinding(app.prefs.bindings.toggleSendLock, nativeDraft));
+	function toggleLock() {
+		if (voiceActive || capturePhase || scheduling) return;
+		toggleSendLock(pane.server, pane.id, app.workdir);
+		if (!locked) void tick().then(() => editor?.focus());
+	}
+	let lastLockTick = app.ui.toggleSendLockTick;
+	$effect(() => {
+		const tick = app.ui.toggleSendLockTick;
+		if (tick === lastLockTick) return;
+		lastLockTick = tick;
+		if (pane.focused) untrack(toggleLock);
+	});
+	const canSend = $derived(!locked && !attachLoading && (text.trim().length > 0 || attached.any) && (linkReady || parseSlash(text) !== null) && !Boolean(sendingState) && !submitBusy && !sending && !capturePhase);
 
 	export function focus() {
 		editor?.focus();
 	}
 	export function setText(t: string) {
+		if (locked) return;
 		text = t;
 		caret = t.length;
 		editor?.focus();
@@ -359,8 +381,12 @@
 		if (p === null || !pane.focused) return;
 		app.prefill = null;
 		// Keep what is already typed: append instead of overwriting.
-		const cur = untrack(() => text);
-		setText(cur.trim() ? `${cur.replace(/\s+$/, "")}\n${p}` : p);
+		const recovered = untrack(() => recoverPrefill(text, p, locked));
+		if (recovered.focus) setText(recovered.text);
+		else {
+			text = recovered.text;
+			caret = recovered.caret;
+		}
 	});
 
 	// A message that was not sent (its run was stopped, or it was taken back out of the queue) comes back here once,
@@ -434,7 +460,8 @@
 		const head = liveBase.before + pre + said;
 		text = head + liveBase.after;
 		caret = head.length;
-		void tick().then(() => editor?.scrollToOffset(head.length));
+		// An input locked with the keyboard up keeps its caret after the words, so typing goes on from there.
+		void tick().then(() => (editor?.isHeld() ? editor.setSelection(head.length) : editor?.scrollToOffset(head.length)));
 		voiceEnter = true;
 	});
 
@@ -600,7 +627,7 @@
 	/** Which of the four kinds of typing owns the menu, and whether it shows (see lib/slash-menu). */
 	const menuKind = $derived(menuKindOf({ slashQuery, hasArgSuggestions: argSuggestions !== null, cdArg, fileMention: mention !== null, atMention: atMention !== null }));
 	const slashOpen = $derived(
-		menuOpen(menuKind, {
+		!locked && menuOpen(menuKind, {
 			dismissed: slashDismissed,
 			cdRows: cdRows.length,
 			fileLoaded: mentionLoaded,
@@ -771,6 +798,7 @@
 	}
 
 	function pickRecommendation(index: number, completeOnly = false) {
+		if (locked) return;
 		// A tap on a row leaves the keyboard composing the last syllable ("@잔"): commit it first, or the editor skips
 		// redrawing the picked text and the late compositionend puts the typed text back.
 		editor?.commitComposition();
@@ -875,6 +903,7 @@
 	 * inputs stay message text, and an extension may veto or rewrite the text. Returns null when there is nothing to send.
 	 */
 	async function prepare() {
+		if (locked) return null;
 		if (attachFailed) return void missingAttachments(), null;
 		if (attachLoading || !draftScope) return null;
 		const saved = saveNow();
@@ -891,7 +920,7 @@
 		const plans = media;
 		const mediaTarget = model?.mediaTarget;
 		const filtered = cliCommand ? { text: raw } : await extensions.filterComposer(raw);
-		if (scope !== draftScope || pane.id !== draftKey) return null;
+		if (locked || scope !== draftScope || pane.id !== draftKey) return null;
 		if ("cancel" in filtered) return void app.toast(filtered.cancel, "error", pane.id), null;
 		if (fileIds.length !== attached.files.length || fileIds.some((id, i) => id !== attached.files[i]?.id) ||
 			(plans.some(Boolean) && (mediaTarget !== model?.mediaTarget || JSON.stringify(plans) !== JSON.stringify(media)))) {
@@ -973,7 +1002,7 @@
 
 	/** While a run is active: deliver the input as `steer` (between tool calls) or `follow_up` (after the run). */
 	async function during(kind: "steer" | "queue") {
-		if (!hasInput || capturePhase) return;
+		if (locked || !hasInput || capturePhase) return;
 		if (duringBusy || Boolean(sendingState)) {
 			app.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", pane.id);
 			return;
@@ -1099,30 +1128,20 @@
 			submitBusy = false;
 		}
 	}
-	const sendKeyLabel = $derived(app.prefs.sendKey === "mod-enter" ? formatCombo("Mod+Enter") : "Enter");
-	const rawQueueCombo = $derived(app.prefs.bindings.queueMessage ?? "");
-	const altComboUsable = $derived(
-		Boolean(rawQueueCombo) &&
-			rawQueueCombo !== "Enter" &&
-			!(app.prefs.sendKey === "mod-enter" && rawQueueCombo === "Mod+Enter"),
-	);
-	const altRunKey = $derived(altComboUsable ? formatCombo(rawQueueCombo) : "");
+	const sendKeyLabel = $derived(isTouch() ? "" : formatCombo(shownBinding("steer", app.prefs.bindings, app.prefs.sendKey)));
+	const altRunKey = $derived(isTouch() ? "" : formatCombo(composerBinding(app.prefs.bindings.queueMessage, nativeDraft, true)));
 	const steerKey = $derived(runningEnter === "queue" ? altRunKey : sendKeyLabel);
 	const queueKey = $derived(runningEnter === "queue" ? sendKeyLabel : altRunKey);
 	const runningHint = $derived.by(() => {
+		if (!sendKeyLabel) return t("작업 중 · / 명령");
 		if (runningEnter === "queue") {
 			return altRunKey
 				? t("작업 중 · {sendKey} 대기열 / {altKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
 				: t("작업 중 · {sendKey} 대기열 · / 명령", { sendKey: sendKeyLabel });
 		}
-		if (app.prefs.sendKey === "mod-enter") {
-			return altRunKey
-				? t("작업 중 · {sendKey} 끼워 넣기 / {altKey} 대기열 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
-				: t("작업 중 · {sendKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel });
-		}
 		return altRunKey
-			? t("작업 중 · Enter 끼워 넣기 / {key} 대기열 · / 명령", { key: altRunKey })
-			: t("작업 중 · Enter 끼워 넣기 · / 명령");
+			? t("작업 중 · {sendKey} 끼워 넣기 / {altKey} 대기열 · / 명령", { sendKey: sendKeyLabel, altKey: altRunKey })
+			: t("작업 중 · {sendKey} 끼워 넣기 · / 명령", { sendKey: sendKeyLabel });
 	});
 
 	// ── Up/Down in the input walks back through the prompts already sent in this conversation ──
@@ -1145,10 +1164,15 @@
 	}
 
 	function onKey(e: KeyboardEvent) {
+		if (locked) return;
 		if (slashOpen && !ime.composing && !e.isComposing) {
+			// An Arrow with Ctrl/⌘/Alt that a shortcut is bound to (e.g. a rebindable Alt+ArrowUp focus move) belongs to the
+			// app, not to the menu: the key is left alone so the shortcut fires even on a draft that starts with "/".
+			const appArrow = menuYieldsArrow(e, followUps.globalBindings);
 			// Alt+ArrowUp / Alt+ArrowDown reorders the highlighted row inside the "즐겨찾기" group,
-			// unless the user is chaining a bound navigation shortcut onto a draft that happens to start with "/".
+			// unless the user is chaining a bound navigation shortcut onto a draft or bound the arrow to an action.
 			if (
+				!appArrow &&
 				e.altKey &&
 				!e.ctrlKey &&
 				!e.metaKey &&
@@ -1156,7 +1180,7 @@
 				(e.key === "ArrowUp" || e.key === "ArrowDown") &&
 				menuKind === "slash" &&
 				!argSuggestions &&
-				!(navChain.active && isNavShortcutEvent(e, app.prefs.bindings, { typing: true }))
+				!(navChain.active && isNavShortcutEvent(e, followUps.globalBindings, { typing: true }))
 			) {
 				const row = menuItems[slashIndex];
 				if (row?.pinKey && (row.canMoveUp !== undefined || row.canMoveDown !== undefined)) {
@@ -1167,6 +1191,8 @@
 				}
 			}
 			const act = menuKey(e.key, { index: slashIndex, count: menuItems.length, kind: menuKind, shift: e.shiftKey, touch: isTouch() });
+			// A bound app shortcut wins over moving the menu highlight (nothing is prevented: the app handles it).
+			if (act?.do === "move" && appArrow) return;
 			if (act?.do === "move") {
 				e.preventDefault();
 				slashIndex = act.to;
@@ -1201,6 +1227,8 @@
 		}
 		if (e.key !== "Enter") return;
 		const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [keyName(e.code)]);
+		// Let the window dispatch an assigned follow-up, without sending the draft or inserting a newline.
+		if (!ime.composing && followUpOwnsEnter(combo, followUps.forEvent(e))) return "shortcut";
 		// Phones: Enter inserts a newline, the buttons send (a keyboard on a tablet still has the schedule shortcut). Desktop: Enter sends.
 		if (isTouch() && (combo === "Enter" || combo !== app.prefs.bindings.scheduleMessage)) return;
 		if (ime.composing || e.isComposing || e.keyCode === 229) {
@@ -1246,10 +1274,15 @@
 	}
 
 	function enterAction(e: KeyboardEvent | null, combo: string) {
-		// A deferred Enter acts on its own: the keydown that should have stopped the browser was mid-composition, so the
-		// browser has already put its newline (or confirmed a conversion) into the input. Drop it here, before reading the text.
+		if (locked) return;
 		if (!e) {
-			editor?.dropLastNewline();
+			// A deferred Enter may insert a newline or fire before compositionend. Reconcile the DOM now,
+			// or clearSent() will mistake the cleaned text for a new draft typed after prepare() took its snapshot.
+			flushSync(() => {
+				if (editor?.isFocused()) editor.settleComposition();
+				else editor?.commitComposition();
+				editor?.dropLastNewline();
+			});
 			// The menu was open under the composition ("@한글"): this Enter picks its row, as it does for Latin text.
 			if (slashOpen) {
 				const index = Math.min(slashIndex, menuItems.length - 1);
@@ -1385,7 +1418,7 @@
 	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
-	const composerReadonly = $derived(Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
+	const composerReadonly = $derived(locked || Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
 
 	let capture: AudioCapture | undefined;
 	const captureFormat = typeof MediaRecorder !== "undefined" && typeof MediaRecorder.isTypeSupported === "function"
@@ -1424,7 +1457,7 @@
 		capture?.cancel();
 		capture = undefined;
 		capturePhase = null;
-		if (refocus) void tick().then(() => document.getElementById(`${domId}-attach`)?.focus());
+		if (refocus && !typingOnTouch()) void tick().then(() => document.getElementById(`${domId}-attach`)?.focus());
 	}
 	function beginCapture() {
 		if (capture || !captureAllowed || !captureFormat || captureUnavailable) return;
@@ -1451,7 +1484,7 @@
 		capture = rec;
 		capturePhase = "opening";
 		void rec.start();
-		void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
+		if (!typingOnTouch()) void tick().then(() => document.getElementById(`${domId}-cancel-audio`)?.focus());
 	}
 	function finishCapture() {
 		if (capturePhase !== "recording") return;
@@ -1471,6 +1504,7 @@
 		if (attachFailed) missingAttachments();
 	}
 	function addPicked(picked: Iterable<File>) {
+		if (locked) return;
 		if (attachLoading) {
 			const files = [...picked];
 			return deferAttachment(() => addPicked(files));
@@ -1559,19 +1593,38 @@
 	}
 
 	let inputBox = $state<HTMLDivElement>();
-	function fileTarget(e: DragEvent) {
+	/** A drag that began in this page: a transcript image reports `Files` too, but only the input box takes it. */
+	let innerDrag = false;
+	/** Set when a dragover reaches the window; a place with its own drop (the file tree) stops it before that. */
+	let dragReached = false;
+	let dragLeft: ReturnType<typeof setTimeout> | undefined;
+	function fileTarget(e: DragEvent): "pane" | "box" | null {
 		const types = e.dataTransfer?.types;
-		if (!types?.includes("Files") && !types?.includes(WORKSPACE_FILE_MIME)) return false;
-		if (composerReadonly || composerDisabled || !(e.target instanceof Node) || !inputBox?.contains(e.target)) return false;
+		const workspace = !!types?.includes(WORKSPACE_FILE_MIME);
+		if (!workspace && !types?.includes("Files")) return null;
+		if (composerReadonly || composerDisabled || !inputBox) return null;
+		const at = e.target instanceof Element ? e.target : e.target instanceof Node ? e.target.parentElement : null; // Firefox may target a text node
+		if (!at) return null;
 		const session = app.session(pane.id);
-		if (types.includes(WORKSPACE_FILE_MIME) && session && workDir(session) !== workspaceViewer.workDir) return false;
+		if (workspace && session && workDir(session) !== workspaceViewer.workDir) return null;
 		// Suggestion menus live inside the box in the DOM but float outside its visible bounds.
 		const r = inputBox.getBoundingClientRect();
-		return e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+		const inBox = inputBox.contains(at) && e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+		const over = at.closest('[data-part="pane"]');
+		const layer = topLayer();
+		return fileDropArea({
+			workspace,
+			internal: innerDrag,
+			inBox,
+			over: !over ? "none" : over.contains(inputBox) ? "own" : "other",
+			focused: pane.focused,
+			covered: !!layer && !layer.contains(inputBox) && !inputBox.contains(layer),
+		});
 	}
 	function onDrop(e: DragEvent) {
-		dragging = false;
-		if (!fileTarget(e)) return;
+		const target = fileTarget(e);
+		dragging = null;
+		if (!target) return;
 		e.preventDefault();
 		const data = e.dataTransfer!;
 		if (data.types.includes(WORKSPACE_FILE_MIME)) {
@@ -1579,32 +1632,83 @@
 			if (item) void onDropWorkspaceFile(item.path, item.dir);
 		} else if (data.files.length) addPicked(data.files);
 	}
+
+	// Hooks for commands and extensions: focus this pane's input, or bring the last prompt back into an empty draft.
+	$effect(() => {
+		const focus = () => {
+			if (!pane.focused) return;
+			editor?.focus();
+		};
+		// Only an empty draft takes the prompt: what is typed now is never replaced. The history is stepped (as one
+		// ArrowUp does), so ArrowUp then walks on from that prompt and ArrowDown returns to the empty draft.
+		const recall = () => {
+			if (!pane.focused || composerReadonly || ime.composing) return;
+			const current = editor?.currentText() ?? untrack(() => text);
+			if (recallLastPrompt(sentPrompts, current) === null) return;
+			const step = stepHistory(history, "ArrowUp", current, current, current, sentPrompts);
+			if (!step.used || step.text === undefined) return;
+			const prompt = step.text;
+			text = prompt;
+			caret = prompt.length;
+			editor?.focus();
+			queueMicrotask(() => { editor?.setSelection(prompt.length, prompt.length); syncCaret(); });
+		};
+		window.addEventListener("pipaya:focus-composer", focus);
+		window.addEventListener("pipaya:edit-last-prompt", recall);
+		return () => {
+			window.removeEventListener("pipaya:focus-composer", focus);
+			window.removeEventListener("pipaya:edit-last-prompt", recall);
+		};
+	});
 </script>
 
 <svelte:window
 	onkeydown={onWindowKey}
+	onpointerdowncapture={() => (innerDrag = false)}
+	ondragstart={(e) => (innerDrag = !e.defaultPrevented)}
+	ondragovercapture={() => {
+		clearTimeout(dragLeft);
+		if (!dragging) return;
+		dragReached = false;
+		setTimeout(() => { if (!dragReached) dragging = null; });
+	}}
+	ondropcapture={() => {
+		dragging = null;
+		// After the drop's own handlers: a source removed by the drop never gets its dragend.
+		setTimeout(() => (innerDrag = false));
+	}}
 	ondragover={(e) => {
-		dragging = !!fileTarget(e);
+		dragReached = true;
+		dragging = fileTarget(e);
 		if (dragging) {
 			e.preventDefault();
 			e.dataTransfer!.dropEffect = "copy";
 		}
 	}}
 	ondragleave={(e) => {
-		if (!(e.relatedTarget instanceof Node && inputBox?.contains(e.relatedTarget))) dragging = false;
+		// Left the window. Moves inside it are settled by the next dragover, so the zone does not blink.
+		// WebKit may report no relatedTarget on those moves too, so the next dragover cancels this.
+		if (e.relatedTarget) return;
+		clearTimeout(dragLeft);
+		dragLeft = setTimeout(() => (dragging = null), 100);
 	}}
-	onblur={() => (dragging = false)}
-	ondragend={() => (dragging = false)}
+	onblur={() => (dragging = null)}
+	ondragend={() => {
+		dragging = null;
+		innerDrag = false;
+	}}
 	ondrop={onDrop}
 />
 
-<div class="wrap" class:centered data-part="composer">
+{#if dragging === "pane"}<DropZone pane />{/if}
+
+<div class="wrap" class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
 	<div bind:this={inputBox} class="box" data-part="composer.box" class:glow-working={running || compacting} class:glow-compacting={compacting} class:disabled={composerDisabled} class:session-drop-ready={canDropDraggedSession} class:session-drop-over={sessionDropOver} data-level={running && !compacting && app.effectiveModelOf(pane.id)?.reasoning ? app.effectiveOf(pane.id).thinkingLevel : undefined} use:dropTarget={sessionDrop}>
-		{#if dragging}<DropZone />{/if}
+		{#if dragging === "box"}<DropZone />{/if}
 		{#if canDropDraggedSession}
 			<div class="session-drop-layer" class:over={sessionDropOver} role="presentation" aria-hidden="true">
 				{#if sessionDropOver && draggedSessionName}
@@ -1622,18 +1726,19 @@
 			     The conversation's scheduled tasks are the last rows of the same list (after what waits for the next turn). -->
 			{#key pane.id}<QueuedList queued={chat?.waiting ?? []} oncancel={(q) => app.cancelQueued(q, pane.id)} onopen={(q) => app.openQueue(pane.id, q)} schedules={scheduled} {goal} scheduleOf={app.serverId && pane.id ? { serverId: app.serverId, sessionId: pane.id } : null} />{/key}
 		{/if}
-		{#if reply}
+		{#if !locked && reply}
 			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
 		{/if}
-		{#if attached.images.length}
+		{#if !locked && attached.images.length}
 			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
 		{/if}
-		{#if attached.files.length}
+		{#if !locked && attached.files.length}
 			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
+		<div class="input-surface" class:locked>
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-		{#if promptHint && !voiceActive}
+		{#if promptHint && !voiceActive && !locked}
 			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
 		{/if}
 		<ComposerEditor
@@ -1654,7 +1759,7 @@
 			oncompositionupdate={(e) => ime.update(e.data)}
 			oncompositionend={onCompositionEnd}
 		/>
-</div>
+		</div>
 
 		{#if voiceActive}
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
@@ -1671,12 +1776,13 @@
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
+			<div class="tools" inert={locked}>
 			{#if canTakePhoto || showAudio}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
 				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
-				<IconButton id={`${domId}-attach`} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("파일 첨부")} title={fileTitle} onclick={() => fileInput?.click()} />
 			{/if}
 			<input bind:this={fileInput} type="file" multiple hidden onchange={(e) => pickFiles(e.currentTarget)} />
 			{#if canTakePhoto}
@@ -1686,19 +1792,24 @@
 			{/if}
 
 			{#key app.link}
-				{#key pane.id}<ModelPicker />{/key}
+				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
+			</div>
 			<span class="grow"></span>
-			<VoiceInput paneId={pane.id ?? ""} />
-
+			{#if !locked}
+				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
+				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
+			{/if}
+			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
 			<SendControls
-				isCommand={isSlashCommand}
+				isCommand={!locked && isSlashCommand}
 				{compacting}
 				{running}
+				stopping={chat?.stopping ?? false}
 				{canSend}
-				{hasInput}
+				hasInput={!locked && hasInput}
 				sending={paneSending}
 				online={app.net === "online"}
 				onsend={() => void submit()}
@@ -1712,11 +1823,28 @@
 				onstop={() => app.abort(pane.id)}
 				folded={voice.visible && !hasInput}
 				holdToQueue={app.prefs.holdToQueue}
-				onschedule={canSchedule ? openSchedule : undefined}
+				onschedule={!locked && canSchedule ? openSchedule : undefined}
 			/>
 			</ExtensionPart>
+			</div>
 		</div>
 		{/if}
+		<div class="unlock" inert={!locked}>
+			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock}>
+				<span class="lock-status">
+					<svg viewBox="0 0 24 24" aria-hidden="true">
+						<path class="shackle" d="M7 11V8a5 5 0 0 1 10 0v3" />
+						<rect x="4" y="10" width="16" height="12" rx="3" />
+						<path d="M12 15v2" />
+					</svg>
+					<span class="lock-copy">
+						<strong>{t("입력창 잠김")}</strong>
+						<span>{t("눌러서 잠금 해제")}</span>
+					</span>
+				</span>
+			</Button>
+		</div>
+		</div>
 	</div>
 	{#if extensions.actions.length}
 		<div class="extension-actions" aria-label={t("확장 액션")}>
@@ -1812,6 +1940,111 @@
 	.field-wrap {
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
+	}
+	/* Keep queued rows outside the overlay and preserve the draft's layout without painting its text. */
+	.input-surface.locked {
+		display: block;
+		position: relative;
+		isolation: isolate;
+	}
+	.locked .field-wrap :global(.editor) {
+		visibility: hidden;
+	}
+	.locked .field-wrap {
+		opacity: 0;
+	}
+	.tools, .send-slot {
+		display: flex;
+		align-items: center;
+		gap: inherit;
+		min-width: 0;
+		transition: filter var(--motion-slow) var(--ease-std), opacity var(--motion-normal) var(--ease-std);
+	}
+	.locked .bar > [inert] {
+		filter: grayscale(1) blur(6px);
+		opacity: 0.35;
+	}
+	/* Stop and cancel remain real controls even with the composer covered. */
+	.locked .send-slot:not([inert]), .locked :global(.up-row) {
+		display: flex;
+		position: relative;
+		z-index: 2;
+	}
+	.unlock {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		border-radius: calc(var(--composer-radius) - 1px);
+		background: color-mix(in srgb, var(--accent-soft) 42%, transparent);
+		visibility: hidden;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity var(--motion-normal) var(--ease-std), visibility var(--motion-normal);
+	}
+	.locked .unlock {
+		visibility: visible;
+		opacity: 1;
+		pointer-events: auto;
+	}
+	.lock-status {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		transform: translateY(4px) scale(0.96);
+		transition: transform var(--motion-slow) var(--ease);
+	}
+	.locked .lock-status {
+		transform: none;
+	}
+	.lock-status svg {
+		color: var(--text);
+		width: 28px;
+		height: 28px;
+		stroke-width: 1.7;
+	}
+	.shackle {
+		transform: rotate(-24deg);
+		transform-origin: 7px 11px;
+		transition: transform var(--motion-fast) var(--ease);
+	}
+	.locked .shackle {
+		transform: none;
+		transition: transform var(--motion-slow) ease-in-out;
+	}
+	.lock-copy {
+		display: grid;
+		text-align: start;
+		font-size: var(--fs-xs);
+		line-height: 18px;
+		color: inherit;
+	}
+	.lock-copy strong {
+		font-size: var(--fs-md);
+		line-height: 20px;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.unlock :global(.btn.ghost) {
+		width: 100%;
+		height: 100%;
+		color: var(--text-dim);
+		border-radius: inherit;
+	}
+	.unlock :global(.btn.ghost:focus-visible) {
+		outline-offset: -4px;
+	}
+	.unlock :global(.ripple) {
+		display: none;
+	}
+	.unlock :global(.btn.ghost:active:not(:disabled)) {
+		background: transparent;
+		color: var(--text);
+	}
+	@media (hover: hover) {
+		.unlock :global(.btn.ghost:hover:not(:disabled)) {
+			background: transparent;
+			color: var(--text);
+		}
 	}
 	.field-wrap.calm {
 		opacity: 0.5;

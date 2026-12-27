@@ -10,6 +10,7 @@
 	import { viewport } from "../../lib/viewport.svelte";
 	import { isTouch } from "../../lib/format";
 	import { shouldTakeFocus } from "../../lib/focus-guard";
+	import { followUps } from "../../lib/composer/follow-ups.svelte";
 	import { navChain } from "../../lib/nav-focus";
 	import { voice } from "../../lib/voice.svelte";
 	import { applyMods, keySequence, touchLines, type Mods } from "../../lib/terminal-keys";
@@ -116,7 +117,7 @@
 		xt.attachCustomKeyEventHandler((e) => {
 			// The voice shortcut, when the user lets it work in inputs, is the app's here too (its key reaches no shell).
 			if (voice.takesKeyInInputs(e)) return false;
-			if (appTakesKey(e, app.prefs.bindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return false;
+			if (appTakesKey(e, followUps.globalBindings, app.prefs.terminal.appKeysFirst, app.prefs.nativeInputKeys, undefined, navChain.active)) return false;
 			const edit = terminalEditAction(e, {
 				nativeEdit: app.prefs.nativeInputKeys,
 				pty,

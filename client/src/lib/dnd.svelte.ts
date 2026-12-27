@@ -218,7 +218,7 @@ export function dragSource(node: HTMLElement, initial: SourceOpts) {
 		// the click that follows letting go (or the long press that opened the menu) is not a click on the row
 		if (active || st.held) swallowClick();
 		// held and let go in place: the menu opens now, where the finger was (not under it while it is still down)
-		const menuAt = !active && st.held && opts.menu ? { x: st.x, y: st.y } : null;
+		const menuAt = !active && st.held && opts.menu ? { x: st.x, y: st.y, touch: true } : null;
 		cleanup();
 		if (menuAt) opts.menu?.(menuAt);
 	}

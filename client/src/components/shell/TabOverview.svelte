@@ -242,7 +242,7 @@
 							role="button"
 							tabindex="0"
 							aria-current={on ? "page" : undefined}
-							aria-keyshortcuts={x.kind !== "group" ? "Delete Shift+ArrowLeft Shift+ArrowRight" : "Shift+ArrowLeft Shift+ArrowRight"}
+							aria-keyshortcuts={`${x.kind !== "group" ? "Delete Backspace " : ""}Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End`}
 							aria-label="{titleOf(x)}{st !== 'idle' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 							use:focusCurrent={x.id === current}
 							use:dragSource={{ id: x.id, disabled: !!query.trim() }}

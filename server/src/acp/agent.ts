@@ -11,6 +11,11 @@ import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } fro
 import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
+/** After a stop, how long the run waits for the CLI to confirm it before it ends anyway. */
+const STOP_GRACE_MS = 500;
+/** After a stop, how long the CLI has to finish cancelling before its process is closed. */
+const CANCEL_KILL_MS = 5000;
+
 /** One of pipaya's tools with its arguments, as the bridge ran it and as the CLI reports it (keys in a fixed order). */
 function bridgeKey(name: string, args: unknown): string {
 	const sorted = (v: unknown): unknown => Array.isArray(v) ? v.map(sorted)
@@ -176,7 +181,10 @@ export class AcpAgent {
 	/** Steers go to the front of the follow-up queue and stop the running turn at the next safe point (see steer); kept empty for SessionManager's lookups. */
 	readonly steeringQueue: { messages: AgentMessage[] } = { messages: [] };
 	private get queue(): AgentMessage[] { return this.followUpQueue.messages; }
-	private killTimer?: ReturnType<typeof setTimeout>;
+	/** What a stopped run left behind (a prompt being cancelled, a start being torn down): the CLI is not used before it ends. */
+	private winding?: Promise<void>;
+	/** The process a stop closed while it was starting: its failure is expected, also when it shows after the run ended. */
+	private stoppedRpc?: AcpRpc;
 	private runMessages: AgentMessage[] = [];
 	private block?: "text" | "thinking";
 	private deltaCarry = "";
@@ -353,6 +361,8 @@ export class AcpAgent {
 		for (const call of this.batch) {
 			this.state.pendingToolCalls.add(call.id);
 			this.emit({ type: "tool_execution_start", toolCallId: call.id, toolName: call.name, args: call.arguments });
+			const model = this.bridgeModel(call);
+			if (model) this.emit({ type: "tool_execution_update", toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: { content: [], details: { model } } });
 		}
 		this.batch = [];
 	}
@@ -409,7 +419,7 @@ export class AcpAgent {
 		return { modes, currentMode: shown };
 	}
 	private changingMode?: Promise<void>;
-	get preparing() { return !!this.connecting || !!this.choosing || !!this.changingMode; }
+	get preparing() { return !!this.winding || !!this.connecting || !!this.choosing || !!this.changingMode; }
 	async setMode(modeId: string): Promise<void> {
 		// Don't issue a setup request behind a prompt that could be waiting for user input.
 		if (this.state.isStreaming || this.changingMode) throw conflict("wait for the current CLI operation to finish before changing mode");
@@ -423,9 +433,11 @@ export class AcpAgent {
 		} finally { this.changingMode = undefined; }
 	}
 	private async applyMode(modeId: string): Promise<void> {
+		if (this.winding) await this.winding;
 		const rpc = this.rpc;
 		const state = this.acpState;
 		if (!rpc || !state) throw conflict("the agent CLI is not open yet");
+		if (rpc.dead) throw conflict("the agent CLI is not open anymore");
 		if (!state.modes.some(m => m.id === modeId)) throw badRequest("unknown ACP mode");
 		const collab = this.collab;
 		if (collab && modeId.startsWith(COLLAB_PREFIX)) {
@@ -583,8 +595,9 @@ export class AcpAgent {
 				this.opts.onToolCallChanged?.(entry.result);
 			}
 		} else {
+			const model = this.bridgeModel(call);
 			this.emit({ type: "tool_execution_update", toolCallId: u.toolCallId, toolName: call.name, args: call.arguments,
-				partialResult: { content, details } });
+				partialResult: { content, details: model ? { ...details, model } : details } });
 			if (finalStatus(entry.wire.status)) this.finishCall(u.toolCallId, entry.wire.status === "failed");
 		}
 		if (observe && this.kind === "codex") {
@@ -629,6 +642,7 @@ export class AcpAgent {
 	 * first: `undefined` when it was open already or the CLI started a new conversation instead.
 	 */
 	async open(cursor: ImportCursor): Promise<ReplayedTurn[] | undefined> {
+		if (this.winding) await this.winding;
 		if (this.disposed) throw new Error("ACP agent disposed");
 		if (this.ready && this.rpc && !this.rpc.dead) return undefined;
 		return (await this.connectShared(cursor)).replay;
@@ -641,6 +655,7 @@ export class AcpAgent {
 	 * prompted; a failure is left for the next prompt, which starts the CLI again and reports it.
 	 */
 	async warm(): Promise<void> {
+		if (this.winding) await this.winding;
 		if (this.disposed || this.state.isStreaming) return;
 		const { rpc } = this.ready && this.rpc && !this.rpc.dead ? { rpc: this.rpc } : await this.connectShared();
 		// a turn that began meanwhile applies its own choices; two writers would race the `sent` bookkeeping
@@ -749,11 +764,13 @@ export class AcpAgent {
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
 		this.approval = "ask";
+		// The run this start belongs to: it may be stopped, and another one begin, while the start is still being torn down.
+		const run = this.controller?.signal;
 		// A failed/cancelled connection can have a subprocess still winding down.
 		if (this.rpc) await this.rpc.close();
 		await this.opts.beforeStart?.();
 		if (this.disposed) throw new Error("ACP agent disposed");
-		this.controller?.signal.throwIfAborted();
+		run?.throwIfAborted();
 		this.ready = false;
 		this.calls.clear(); this.interrupted.clear(); this.completedWaits.clear(); this.codex = new CodexOutcomes();
 		this.liveState = undefined;
@@ -784,12 +801,12 @@ export class AcpAgent {
 				if (!standby) throw e;
 				await rpc.close();
 				if (this.disposed) throw e;
-				this.controller?.signal.throwIfAborted();
+				run?.throwIfAborted();
 				this.rpc = rpc = start();
 				init = await rpc.initialize();
 			}
 			if (this.disposed) throw new Error("ACP agent disposed");
-			this.controller?.signal.throwIfAborted();
+			run?.throwIfAborted();
 			if (init.protocolVersion !== 1) throw new Error("unsupported ACP protocol version");
 			const initialized = performance.now();
 			const mcpServers = this.opts.mcpServers.filter(s => {
@@ -870,7 +887,7 @@ export class AcpAgent {
 			await rpc.close();
 			if (!(e instanceof AcpResumeError) && isAuthError(e)) { this.health({ kind: "auth" }); throw new Error(notLoggedIn(this.opts.kind)); }
 			// a conversation the CLI cannot reopen is this session's problem, not a broken CLI
-			if (!this.stopping() && !(e instanceof AcpResumeError)) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
+			if (!this.stopping() && !run?.aborted && this.stoppedRpc !== rpc && !(e instanceof AcpResumeError)) this.health({ kind: "fault", message: e instanceof Error ? e.message : String(e) });
 			throw e;
 		} finally { this.openingState = undefined; }
 	}
@@ -945,6 +962,30 @@ export class AcpAgent {
 		this.turnController?.abort();
 		this.turnController = undefined;
 	}
+	/**
+	 * Waits for a step of the running turn. Once the run is stopped it waits at most STOP_GRACE_MS more: the run ends for
+	 * the person then, and the step winds down behind it (see `windDown`).
+	 */
+	private async whileRunning<T>(step: Promise<T>): Promise<T> {
+		const signal = this.controller!.signal;
+		const left = Promise.withResolvers<never>();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const stop = () => { timer = setTimeout(() => { this.windDown(step); left.reject(signal.reason); }, STOP_GRACE_MS); };
+		if (signal.aborted) stop();
+		else signal.addEventListener("abort", stop, { once: true });
+		try { return await Promise.race([step, left.promise]); }
+		finally { clearTimeout(timer); signal.removeEventListener("abort", stop); }
+	}
+	/** The CLI may finish cancelling (its process and conversation stay usable); one that does not is closed. */
+	private windDown(step: Promise<unknown>) {
+		const rpc = this.rpc;
+		const kill = setTimeout(() => { void rpc?.close(); }, CANCEL_KILL_MS - STOP_GRACE_MS);
+		const done: Promise<void> = step.then(() => {}, () => {}).finally(() => {
+			clearTimeout(kill);
+			if (this.winding === done) this.winding = undefined;
+		});
+		this.winding = done;
+	}
 	private async turn(message: AgentMessage) {
 		if (skipQuestionNotice(message)) return;
 		const notice = questionNotices.has(message);
@@ -970,11 +1011,14 @@ export class AcpAgent {
 				this.controller!.signal.throwIfAborted();
 				if (notice && skipQuestionNotice(message)) return;
 			}
-			await this.changingMode; this.controller!.signal.throwIfAborted();
-			const rpc = await this.connect(); this.controller!.signal.throwIfAborted();
-			await this.choosing?.catch(() => {}); this.controller!.signal.throwIfAborted();
-			await this.applyChoices(rpc, choice?.value ?? this.opts.modelValue); this.controller!.signal.throwIfAborted();
-			await this.restoreModes(); this.controller!.signal.throwIfAborted();
+			if (this.winding) { await this.whileRunning(this.winding); this.controller!.signal.throwIfAborted(); }
+			if (this.changingMode) await this.whileRunning(this.changingMode);
+			this.controller!.signal.throwIfAborted();
+			const rpc = await this.whileRunning(this.connect()); this.controller!.signal.throwIfAborted();
+			if (this.choosing) await this.whileRunning(this.choosing.catch(() => {}));
+			this.controller!.signal.throwIfAborted();
+			await this.whileRunning(this.applyChoices(rpc, choice?.value ?? this.opts.modelValue)); this.controller!.signal.throwIfAborted();
+			await this.whileRunning(this.restoreModes()); this.controller!.signal.throwIfAborted();
 			if (this.homeModeChecked) {
 				if (isElevatedMode(this.permissionMode ?? "") || isElevatedMode(this.acpState?.currentMode ?? "")) throw new Error("review the elevated CLI mode after changing the working folder");
 				this.homeModeChecked();
@@ -1016,7 +1060,7 @@ export class AcpAgent {
 			}
 			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
-			const res = await pending;
+			const res = await this.whileRunning(pending);
 			reason = stops[res.stopReason] ?? "error";
 			// stopped for a steer: this step is over, the run goes on with the steer
 			if (reason === "aborted" && this.yielded && !this.controller!.signal.aborted) reason = "stop";
@@ -1034,7 +1078,13 @@ export class AcpAgent {
 			// the CLI process went away mid-turn (not because the person stopped it): the settings show it as broken
 			else if (this.ready && this.rpc?.dead && !this.stopping()) this.health({ kind: "fault", message: error });
 		}
-		finally { this.closeTurn(); release?.(); this.settingUp = false; this.steeredDuringSetup = false; }
+		finally {
+			this.closeTurn();
+			// a CLI still cancelling keeps its place in the account's limit until it is done
+			if (release && this.winding) void this.winding.finally(release);
+			else release?.();
+			this.settingUp = false; this.steeredDuringSetup = false;
+		}
 		if (this.controller!.signal.aborted || reason === "aborted") { reason = "aborted"; error = "aborted"; failure = undefined; }
 		else if (receivedStop) this.checkBridge();
 		if (reason === "stop" && receivedStop) {
@@ -1102,7 +1152,7 @@ export class AcpAgent {
 				this.emit({ type: "agent_end", messages: this.runMessages });
 				await Promise.all(this.deliveries);
 			} finally {
-				clearTimeout(this.killTimer); this.killTimer = undefined; this.controller!.abort();
+				this.controller!.abort();
 				this.controller = undefined; this.state.isStreaming = false; this.ending = false;
 			}
 		});
@@ -1113,8 +1163,8 @@ export class AcpAgent {
 		this.controller.abort(); this.turnController?.abort(); this.clearAllQueues();
 		if (this.accepting) void this.rpc?.notify("session/cancel", { sessionId: this.id }).catch(() => {});
 		// still starting (initialize / session/new): nothing to cancel yet, so stop the process now instead of in 5s
-		else void this.rpc?.close();
-		this.killTimer = setTimeout(() => { void this.rpc?.close(); }, 5000);
+		// (an earlier stop may still be winding down: that CLI has its own deadline)
+		else if (!this.winding) { this.stoppedRpc = this.rpc; void this.rpc?.close(); }
 	}
 	followUp(msg: AgentMessage) {
 		if (this.stopping() || this.finishing) throw new Error("the ACP run is stopping and cannot accept follow-ups");
@@ -1165,11 +1215,23 @@ export class AcpAgent {
 	private bridgeDetails: { key: string; details: Record<string, unknown> }[] = [];
 	/** How many bridge calls of this turn ran with each tool and arguments, whatever they returned. */
 	private bridgeStarts = new Map<string, number>();
+	/** Live only: never persist a provisional match before the turn's duplicate check. */
+	private bridgeModels = new Map<string, string>();
+	private bridgeModel(call: ToolCall) {
+		if (!this.bridgeModels.size || call.name !== "delegate") return;
+		const key = bridgeKey(call.name, call.arguments);
+		const model = this.bridgeModels.get(key);
+		if (!model || this.bridgeStarts.get(key) !== 1) return;
+		for (const e of this.calls.values()) {
+			if (e.turn === this.turnId && e.call.id !== call.id && e.call.name === call.name && bridgeKey(call.name, e.call.arguments) === key) return;
+		}
+		return model;
+	}
 	/**
 	 * The bridge started running one of pipaya's tools for this turn: the turn does not yield until it is done. The
 	 * returned function ends it, with the tool's details to put on the card.
 	 */
-	bridgeCallStarted(name: string, args: unknown): (details?: unknown) => void {
+	bridgeCallStarted(name: string, args: unknown) {
 		this.bridgeCalls++;
 		this.sawTool = true;
 		const turn = this.turnId;
@@ -1177,7 +1239,7 @@ export class AcpAgent {
 		// every call of the turn counts for matching, also one that fails or returns nothing
 		this.bridgeStarts.set(key, (this.bridgeStarts.get(key) ?? 0) + 1);
 		let done = false;
-		return (details) => {
+		const finish = (details?: unknown) => {
 			if (done) return;
 			done = true; this.bridgeCalls--;
 			// details belong to the turn the call started in; a call that outlived its turn keeps them to itself
@@ -1185,6 +1247,15 @@ export class AcpAgent {
 				this.bridgeDetails.push({ key, details: details as Record<string, unknown> });
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 		};
+		finish.progress = (model: unknown) => {
+			if (done || !this.accepting || turn !== this.turnId || typeof model !== "string" || this.bridgeModels.get(key) === model) return;
+			this.bridgeModels.set(key, model);
+			for (const e of this.calls.values()) {
+				if (e.turn === turn && !e.result && this.state.pendingToolCalls.has(e.call.id) && e.call.name === name && bridgeKey(name, e.call.arguments) === key)
+					this.toolUpdate({ toolCallId: e.call.id }, false);
+			}
+		};
+		return finish;
 	}
 	/**
 	 * At the end of a turn, put the details pipaya's tools returned on the CLI's finished card of the same call. Matched
@@ -1192,6 +1263,7 @@ export class AcpAgent {
 	 * calls) is ambiguous, so none of those cards gets details rather than possibly the wrong ones.
 	 */
 	private attachBridgeDetails() {
+		this.bridgeModels.clear();
 		if (!this.bridgeDetails.length) { this.bridgeStarts.clear(); return; }
 		const cards = new Map<string, AcpCallEntry[]>();
 		for (const e of this.calls.values()) {
@@ -1228,7 +1300,7 @@ export class AcpAgent {
 	continue() { return Promise.resolve(); }
 	async dispose() {
 		this.disposed = true; this.abort(); await this.rpc?.close();
-		await this.connecting?.catch(() => {}); await this.idle; this.listeners.clear();
+		await this.connecting?.catch(() => {}); await this.idle; await this.winding; this.listeners.clear();
 	}
 }
 

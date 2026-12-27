@@ -73,6 +73,13 @@ def validate(channel):
         assert badge.size == (round(24 * scale),) * 2
         assert all(c.getextrema() == (255, 255) for c in badge.convert('RGB').split())
         assert alpha(badge).getpixel((0, 0)) == 0 and alpha(badge).getbbox()
+    if channel == 'stable':
+        for name, size, inset in (('16', 16, 0), ('20', 20, 0), ('24', 24, 0), ('32', 32, 0), ('mac', 44, 4)):
+            glyph = Image.open(icons / 'tray' / f'{name}.png')
+            assert glyph.mode == 'RGBA' and glyph.size == (size, size), name
+            box = alpha(glyph).getbbox()
+            assert min(box[0], box[1], size - box[2], size - box[3]) == inset, (name, box)
+            assert alpha(glyph).getpixel((0, 0)) == 0
     print(f'{channel}: Windows app/installer, Linux, macOS, iOS, Android and web icon exports verified')
 
 

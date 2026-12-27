@@ -1,5 +1,6 @@
 import { errorText, type Api, type EntryInfo } from "./api";
 import { t } from "./i18n";
+import type { WorkspaceEntry } from "./workspace-edits";
 
 export interface TreeScope { api: Api; sid: string; root: string }
 export interface TreeSource { path: string; dir: boolean; version: string }
@@ -12,9 +13,16 @@ export const absolute = (root: string, path: string) => {
 	return path ? root.replace(/[\\/]+$/, "") + sep + path.replaceAll("/", sep) : root;
 };
 
-export function duplicateName(path: string, n = 1) {
+/** Inserts between requests can push the last row onto the next page. Keep keyed rows unique. */
+export function mergeEntries(entries: WorkspaceEntry[], more: WorkspaceEntry[]) {
+	const all = new Map(entries.map((entry) => [entry.path, entry]));
+	for (const entry of more) all.set(entry.path, entry);
+	return [...all.values()];
+}
+
+export function duplicateName(path: string, n = 1, dir = false) {
 	const leaf = leafOf(path);
-	const dot = leaf.lastIndexOf(".");
+	const dot = dir ? -1 : leaf.lastIndexOf(".");
 	const split = dot <= 0 ? leaf.length : dot;
 	return childOf(parentOf(path), `${leaf.slice(0, split)} (${n})${leaf.slice(split)}`);
 }
@@ -27,7 +35,12 @@ export async function snapshot(scope: TreeScope, path: string, dir: boolean): Pr
 
 export function treeError(e: unknown) {
 	switch (errorText(e)) {
-		case "directory is not empty": return t("빈 폴더만 삭제할 수 있습니다.");
+		case "directory is not empty": return t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요");
+		case "trash is on another volume": return t("폴더와 휴지통이 서로 다른 드라이브에 있어 이동할 수 없습니다.");
+		case "folder on another volume": return t("다른 드라이브로 옮기려면 폴더를 복사한 뒤 붙여넣으세요.");
+		case "folder unavailable": return t("폴더가 사용 중이거나 접근 권한이 없습니다.");
+		case "unsupported folder contents": return t("링크나 지원하지 않는 항목이 있어 폴더를 복사하지 못했습니다.");
+		case "folder copy too large": return t("한 번에 항목 10,000개, 총 256MB까지 폴더를 복사할 수 있습니다.");
 		case "name already exists": return t("같은 이름의 파일이나 폴더가 있습니다.");
 		case "workspace changed": case "entry changed": return t("파일이 변경되었습니다. 새로고침 후 다시 시도하세요.");
 		case "invalid path": return t("경로가 없거나 지원하지 않는 파일입니다.");

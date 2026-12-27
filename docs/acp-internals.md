@@ -41,6 +41,8 @@ The CLI owns its context, retries and model calls. pipaya's compaction, overflow
 5. Session updates become pi events and go through `onAgentEvent()`, like any other chat.
 6. `live.unsubscribe()` revokes the lease and ends the process. This happens on close, delete, idle eviction, shutdown and account or model changes.
 
+A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whether or not the CLI has confirmed it. A CLI that is still cancelling winds down behind the ended run: it keeps its account slot, the next prompt waits for it, and its process is closed 5 seconds after the stop. A stop during start-up closes the process at once.
+
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
 
 ## The bridge
@@ -55,6 +57,8 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 
 ## Account switching
 
+For automatic model choices, `distribute` independently enables capacity-aware selection. `SessionManager` rechecks a fresh automatic chat on its first send and counts pending starts until the account semaphore takes over. Idle chats reserve nothing. Optional round robin advances once per new automatic task reservation, not for model previews. A concrete account selection never opts into this routing.
+
 `failover.ts` decides whether to switch and to whom; `SessionManager.recoverOnOtherAccount()` does it.
 
 - Off by default, and set per CLI. The order of accounts in the settings is their priority.
@@ -63,9 +67,17 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 - The next account does not know the conversation, so recent transcript is sent with the prompt.
 - One run never returns to an account it already tried.
 
+`AcpProfiles.addPending()` allocates an unused login folder or resumes a pending account. The client must not guess a free ID from the account list: a deleted account can still own that folder. Until `settle()` publishes the first sign-in and its name together, ignore identity hints, duplicate matches and cached models. A successful in-app login settles immediately. At expiry the sweep also checks for a terminal sign-in when no login is running.
+
+The background refresher reads CLI catalogs only. API connection model lists are edited or explicitly refreshed separately. Automatic login checks skip disabled accounts. A targeted usage or refresh request checks only that account. Removing, disabling or rebinding a profile invalidates scheduled and in-flight background reads. A new login discards the old plan and catalog before probing again. Explicit sign-in remains available while disabled.
+
 ## Subagents on a CLI
 
+For a `delegate` invoked through the bridge, the running card shows the resolved model when the call and its arguments match uniquely in the current turn. This live hint is not persisted; final details still require a unique match over the whole turn.
+
 Here the CLI is used **for inference only**. pipaya's loop runs the tools, under the role's allowlist, hooks and command guard. The CLI's own tools must stay disabled; if that cannot be guaranteed, the run must fail. The version and platform checks in `delegate-agy.ts` exist for this reason, so do not relax them without testing the real CLI. Limits and roles: [delegate.md](delegate.md).
+
+`AgyDelegateSession` (`delegate.ts`) decides per step whether to continue agy's conversation or start it over; `AgyConversation` (`delegate-agy.ts`) owns the process. A step may continue only if the transcript is exactly what agy saw plus its own reply. The full prompt is built lazily for restarts and size checks; continued steps format only new entries. A changed login or proxy invalidates reuse. Claude Code still runs one process per step.
 
 ## Rules
 

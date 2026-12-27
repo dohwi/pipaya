@@ -18,17 +18,17 @@ import { mediaNote, verifyDestination, type Upload } from "./media-input.ts";
 import { VideoBudget, streamWithMedia } from "./media-stream.ts";
 import { filesNote, inlineImagesHint, saveInlineImages, saveUploads } from "./uploads.ts";
 import type { EventBus } from "./events.ts";
-import { callThinkingLevel, checkServiceTier, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
+import { callThinkingLevel, checkServiceTier, takesServiceTier, ownTiers, clampThinkingLevel, modelDefaultTier, modelDefaultLevel, reasoningOption, type ModelRegistry } from "./models.ts";
 import { streamAtTier } from "./served-tier.ts";
 import { beforeDispatch, onQueue, type QueueNotice } from "./concurrency-gate.ts";
 import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
+import { THINKING_LEVELS, type DelegateCall, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
-import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
+import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, REMOTE_PEER_HELP, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
 import { isGone, workDirOf } from "./work-tree.ts";
 import { SessionWorkdirs } from "./session-workdirs.ts";
 import { SessionDescriber } from "./session-describer.ts";
@@ -44,10 +44,10 @@ import { repoOf } from "./git-info.ts";
 import { folderIconKey } from "./shared/sidebar-icons.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
-import { sameName, SESSION_NAME_RE } from "./member-names.ts";
+import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
 import { PeerInbox } from "./peer-inbox.ts";
-import { HINT_OPEN, PeerService, type GroupOps, type GroupRef } from "./peers.ts";
+import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
 import type { QuestionRequest } from "./questions.ts";
 import type { ExtensionHost } from "./extensions/host.ts";
 import type { MessageNote } from "./extensions/types.ts";
@@ -69,8 +69,8 @@ import { DEFAULT_DELEGATE_POLICY, type Configuration, type DelegatePolicyValue }
 import { ACP_WARM_MAX, DEFAULT_SYSTEM_PROMPT, FORCE_STOP_MS, IDLE_EVICT_MS, MAX_REPEATED_CALLS, MAX_RUN_TURNS, promptKey, SHUTDOWN_STOP_MS, type CompactionOutcome, type CreateSessionInput, type Deferred, type Live, type McpInstructionsGateState, type PromptMode, type RecallCandidate, type RunOrigin, type SessionStatus } from "./session-types.ts";
 import { cliDelegateProvider } from "./acp/delegate-capability.ts";
 import { promptText } from "./acp/transcript.ts";
-import { cliContextTokens, cliDelegate } from "./acp/delegate.ts";
-import { AgyPrewarm, AgyReady } from "./acp/delegate-agy.ts";
+import { AgyDelegateSession, cliContextTokens, cliDelegate } from "./acp/delegate.ts";
+import { AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
@@ -126,7 +126,7 @@ function promptOfLastTurn(messages: AgentMessage[]): Extract<AgentMessage, { rol
 export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
 
 // A JSON message body cannot tag itself as a server-generated notice.
-// Only PeerHost can mark a delivery. Remote work batches too, but has no local hop chain or inbox access.
+// Only PeerHost can mark a delivery. Remote work carries hop depth, but has no local inbox access.
 const peerDeliveryKey = Symbol("peerDelivery");
 const questionNoticeKey = Symbol("questionNotice");
 /**
@@ -152,7 +152,7 @@ type SendInput = {
 	clientRequestId?: string;
 	onAccepted?: () => void;
 	[questionNoticeKey]?: QuestionRequest;
-	[peerDeliveryKey]?: { hops?: number };
+	[peerDeliveryKey]?: { hops?: number; remote?: boolean };
 	[ownerScheduledKey]?: true;
 	[interactivePromptKey]?: boolean;
 };
@@ -193,6 +193,10 @@ export class SessionManager {
 	private bgBashShutdown: Promise<void> | null = null;
 	/** Active sendInner() count per session so rewind cannot race an in-flight prompt setup. */
 	private activeSends = new Map<string, number>();
+	// Only an explicitly automatic, still-empty chat can be reassigned on first send. Idle chats hold no slots.
+	private freshAuto = new Set<string>();
+	private lastCli = new Map<string, string>();
+	private startingCli = new Map<string, string>();
 	private preparingAcpSends = new Map<string, Set<AbortController>>();
 	/** Sessions currently executing a file rewind (refuses concurrent rewind/send/compact/retry/workdir/delete). */
 	private rewinding = new Set<string>();
@@ -205,6 +209,7 @@ export class SessionManager {
 	/** Chat models usable now (provider/model), refreshed on demand by list_models, at most every few seconds. */
 	private chatModelIds: string[] = [];
 	private chatModelsAt = 0;
+	private modelRevision = 0;
 	private refreshingModels?: Promise<void>;
 	private closing = false;
 	private sweeper: ReturnType<typeof setInterval>;
@@ -304,8 +309,17 @@ export class SessionManager {
 				// A run checks its budget at its next turn boundary by itself.
 				onSpent: (id) => { const l = this.live.get(id); if (l && !l.running) this.checkBudget(id, l); },
 			});
-			bus.subscribe((e) => { if (e.type === "configuration_updated" || e.type === "provider_updated") this.ahead?.refresh(); });
 		}
+		bus.subscribe((e) => {
+			if (e.type !== "configuration_updated" && e.type !== "provider_updated") return;
+			const scope = (e.data as { scope?: string }).scope;
+			if (e.type === "provider_updated" || scope === "provider" || scope === "acp") {
+				this.modelRevision++;
+				this.chatModelsAt = 0;
+				this.chatModelIds = [];
+			}
+			this.ahead?.refresh();
+		});
 		this.workdirOps = new SessionWorkdirs({
 			store,
 			bus,
@@ -328,7 +342,7 @@ export class SessionManager {
 			store,
 			groups: () => this.groupSource(),
 			isRunning: (id) => this.isRunning(id),
-			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops) => this.send(id, { [peerDeliveryKey]: { hops }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
+			deliver: (id, text, mode, busyMode, onAccepted, questionNotice, hops, remote) => this.send(id, { [peerDeliveryKey]: { hops, remote }, text, mode, busyMode, origin: "peer", onAccepted, [questionNoticeKey]: questionNotice }),
 			post: (id, text) => this.inbox.put(id, text),
 			retractQuestions: (id, toolCallId) => this.retractQuestionNotices(id, toolCallId),
 			rename: (id, name) => void this.update(id, { name }),
@@ -353,7 +367,15 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId) => this.create(input, parentId, { listUnderParent: true }),
+			create: (input, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, remote, signal }),
+			busy: id => this.adminBusy(id),
+			empty: created => this.isEmpty(created.id, created.purpose),
+			atCapacity: () => this.atCapacity(),
+			checkModel: (current, patch) => this.checkModelPatch(current, this.resolveModelPatch(current, patch)),
+			listModels: async () => {
+				await this.refreshChatModels();
+				return modelList(this.chatModelIds) || "No chat models are configured.";
+			},
 			update: (id, patch) => void this.update(id, patch),
 			remove: (id) => this.delete(id),
 			cancelQueued: (id, mode, text) => {
@@ -429,7 +451,7 @@ export class SessionManager {
 	}
 
 	/** Only direct client turns, never extensions, scheduled, peer, goal or mixed-origin turns. */
-	private interactiveChange(self: string, tool: "peer" | "sidebar", signal?: AbortSignal) {
+	private interactiveChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | "sidebar" | typeof SERVER_SETTINGS_TOOL, signal?: AbortSignal) {
 		const live = this.live.get(self);
 		signal?.throwIfAborted();
 		if (this.closing || !live?.running || live.stopCause || !live.clientPrompt || live.origin !== "user" || live.unattended
@@ -439,14 +461,17 @@ export class SessionManager {
 		return live;
 	}
 
-	/** Retargeting an existing scheduled chat can change which instructions run unattended. Never auto-approve. */
-	private async confirmHomeChange(self: string, question: string, signal?: AbortSignal) {
-		const q = this.questions, live = this.interactiveChange(self, "peer", signal), run = live.settled, generation = this.ext?.generation;
+	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
+	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal, requireAsk = false) {
+		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
+		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
-			if (live !== this.interactiveChange(self, "peer", signal) || live.settled !== run || generation !== this.ext?.generation
-				|| this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
-				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
-				throw conflict("home change requires enabled questions and an uninterrupted user run");
+			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
+				throw conflict("change requires an uninterrupted user run");
+			}
+			if (requireAsk && (this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
+				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL)))) {
+				throw conflict("change requires enabled questions and an uninterrupted user run");
 			}
 		};
 		if (!q) throw conflict("session change confirmation unavailable");
@@ -461,6 +486,30 @@ export class SessionManager {
 			}
 			return check;
 		});
+	}
+
+	private async confirmSpeed(self: string, tool: "peer" | typeof DELEGATE_TOOL, target: string, provider: string, model: string, tier: ServiceTier | null, signal?: AbortSignal) {
+		this.interactiveChange(self, tool, signal);
+		const selected = this.registry.models.getModel(provider, model);
+		if (!takesServiceTier(selected)) throw badRequest("model does not support speed selection");
+		if (tier !== null) await checkServiceTier(this.registry, provider, model, tier);
+		const label = tier === null ? "자동" : tier === "default" ? "표준" : tier === "priority" ? "fast (priority)" : tier;
+		const check = await this.confirmOwnerChange(self, tool, `${target} 응답 속도를 지정할까요?\n모델: ${quoted(`${provider}/${model}`)}\n속도: ${label}\n추가 요금이 들거나 사용량이 더 빨리 줄 수 있습니다.`, signal);
+		return () => {
+			check();
+			if (this.registry.models.getModel(provider, model) !== selected) throw conflict("model changed during confirmation");
+		};
+	}
+
+	private async peerSpeed(self: string, name: string, tier: ServiceTier | null, signal?: AbortSignal) {
+		const target = this.localSession(name);
+		const { id, provider, model } = target;
+		if (target.parentId !== self || this.adminBusy(id)) throw conflict("speed changes require an idle child session you created");
+		const check = await this.confirmSpeed(self, "peer", `하위 세션 @${target.name}`, provider, model, tier, signal);
+		check();
+		assertUnchanged(target, this.localSession(name));
+		if (this.adminBusy(id)) throw conflict("child session is busy");
+		return sessionSettings(this.update(id, { serviceTier: tier }), false);
 	}
 
 	private async peerSettings(self: string, name: string, edit?: SessionEdit, signal?: AbortSignal): Promise<string> {
@@ -496,7 +545,7 @@ export class SessionManager {
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmHomeChange(self, question, signal);
+			const check = await this.confirmOwnerChange(self, "peer", question, signal, true);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -1029,35 +1078,70 @@ export class SessionManager {
 
 	// ── CRUD ────────────────────────────────────────────────────────────────
 
+	private atCapacity(max = this.cfg.maxActiveSessions ?? DEFAULT_MAX_SESSIONS): boolean {
+		return max > 0 && this.store.activeCount() >= max;
+	}
+
 	/** Throws when one more active session would pass the server limit (PIPAYA_MAX_SESSIONS). */
 	private assertRoom(): void {
 		const max = this.cfg.maxActiveSessions ?? DEFAULT_MAX_SESSIONS;
-		if (max > 0 && this.store.activeCount() >= max) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
+		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; listUnderParent?: boolean }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
 		const auto = isAutoModel(this.splitSpec(input.provider, input.model, this.registry.defaultSelection?.()?.provider).model);
-		const { provider, model } = await this.resolveModel(input.provider, input.model);
-		this.assertChatModel(provider, model);
+		let provider: string, model: string, cwd: string;
+		try {
+			({ provider, model } = await this.resolveModel(input.provider, input.model));
+			this.assertChatModel(provider, model);
+		} catch (error) {
+			if (opts?.remote) peerPreflight(error);
+			throw error;
+		}
+		if (opts?.remote && input.cwd !== undefined) {
+			try {
+				cwd = homeTarget(input.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir), { base: this.defaultWorkdir(), home: this.home }).cwd;
+			} catch (error) { peerPreflight(error, "workdir"); }
+		} else {
+			try { cwd = this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined); }
+			catch (error) {
+				if (opts?.remote) peerPreflight(error);
+				throw error;
+			}
+		}
 		const tools = this.validateTools(input.tools ?? this.ext?.defaultTools() ?? DEFAULT_TOOLS);
 		const id = randomUUID();
-		const cwd = this.resolveCwd(extConfined ?? input.cwd, extConfined !== undefined);
 		const now = Date.now();
 		const serviceTier = input.serviceTier !== undefined ? input.serviceTier : this.startingTier(provider, model);
-		if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		if (opts?.listUnderParent && parentId && input.serviceTier !== undefined) {
+			const check = await this.confirmSpeed(parentId, "peer", "새 하위 세션", provider, model, input.serviceTier, opts.signal);
+			check();
+			this.assertRoom();
+		} else if (serviceTier) await checkServiceTier(this.registry, provider, model, serviceTier);
+		opts?.signal?.throwIfAborted();
 		this.assertVisibleModel(provider, model);
 		const liveModel = this.registry.models.getModel(provider, model);
-		// Re-read after model resolution. /clear moves the handle and copies preferences, never messages or a CLI binding.
+		// Re-read after model resolution. /clear copies preferences and labels the user chose, never messages or a CLI binding.
 		const source = opts?.clearFrom ? this.get(opts.clearFrom) : opts?.copyFrom ? this.get(opts.copyFrom) : undefined;
 		const independent = Boolean(opts?.copyFrom);
 		if (independent && source && (source.cwd !== cwd || source.provider !== input.provider || source.model !== input.model || source.thinkingLevel !== input.thinkingLevel || source.serviceTier !== input.serviceTier || source.accountPinned !== input.accountPinned)) throw conflict("source changed; retry with the current settings");
 		if (source?.closed) throw conflict("cannot clear a closed session");
 		const pending = source && !independent && this.store.clearReplacement(source.id);
 		if (pending) return this.view(pending);
+		const fork = opts?.fork;
+		const original = fork && this.get(fork.from);
+		if (original && (this.rewinding.has(original.id) || original.cwd !== input.cwd || original.provider !== input.provider || original.model !== input.model || original.systemPrompt !== input.systemPrompt || JSON.stringify(original.tools) !== JSON.stringify(tools))) {
+			throw conflict("source changed; retry with the current settings");
+		}
 		const freshName = this.peers.newName(parentId);
+		const keepTitle = !independent && source && !this.describer.hasAutomaticTitle(source);
+		// Peers still address a chat they made, or that made them, by its handle. A codename says nothing about the old topic:
+		// it moves too, but stays open to automatic naming.
+		const pinName = !independent && source && Boolean(source.namePinned || source.parentId || this.store.listedUnder(source.id).length);
+		const keepName = !independent && source?.name && (pinName || codenamePrefixOf(source.name) !== null) ? source.name : undefined;
 		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
 		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
 		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
@@ -1065,11 +1149,11 @@ export class SessionManager {
 		const record: SessionRecord = {
 			serviceTier,
 			id,
-			title: independent ? "New session" : source?.title ?? (input.title?.trim() || "New session"),
+			title: source ? (keepTitle ? source.title : "New session") : input.title?.trim() || "New session",
 			...(!independent && source?.titlePinned ? { titlePinned: true } : {}),
-			name: independent ? freshName : source?.name || freshName,
-			...(!independent && source?.name ? { namePinned: true } : {}),
-			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : "",
+			name: keepName ?? freshName,
+			...(keepName && pinName ? { namePinned: true } : {}),
+			purpose: source && (independent || !this.store.describeState(source.id).purposeAuto) ? source.purpose : opts?.remote?.purpose ?? "",
 			cwd,
 			...(source?.activeDir && !isGone(source.activeDir) ? { activeDir: this.workdirOps.destination(source, source.activeDir) } : {}),
 			provider,
@@ -1088,24 +1172,39 @@ export class SessionManager {
 			createdAt: now,
 			updatedAt: now,
 		};
+		if (original?.activeDir) record.activeDir = original.activeDir;
+		const view = this.view(record);
 		if (source && !independent) {
-			const previous = this.store.createReplacement(source.id, record, freshName);
+			const previous = this.store.createReplacement(source.id, record, keepName ? freshName : undefined);
 			this.workdirOps.noteInitialDir(record);
 			this.bus.publish(source.id, "session_updated", this.view(previous));
 			for (const s of this.store.listedUnder(id)) this.bus.publish(s.id, "session_updated", this.view(s));
+			this.bus.publish(id, "session_created", view);
 		} else {
-			this.store.create(record);
-			if (independent && source && this.store.describeState(source.id).purposeAuto) {
-				this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
-			}
+			// Never announce a blank branch or leave one behind if copying its history fails.
+			this.bus.commit(() => {
+				this.store.create(record, opts?.remote?.origin);
+				if (independent && source && this.store.describeState(source.id).purposeAuto) {
+					this.store.setDescribeState(record.id, { titleAuto: false, purposeAuto: true, lastUserCount: 0 });
+				}
+				const messages = fork && this.store.copyMessages(fork.from, id, fork.atSeq);
+				this.bus.publish(id, "session_created", view);
+				if (fork) this.bus.publish(id, "session_forked", { from: fork.from, atSeq: fork.atSeq ?? null, messages });
+			});
 			if (independent && record.activeDir) this.workdirOps.noteInitialDir(record);
 		}
-		const view = this.view(record);
-		this.bus.publish(id, "session_created", view);
+		if (fork && fork.atSeq === undefined) {
+			const loaded = this.loadedMcpTools.get(fork.from);
+			if (loaded?.size) this.loadedMcpTools.set(id, new Set(loaded));
+			const guided = this.guidedMcpServers.get(fork.from);
+			if (guided?.size) this.guidedMcpServers.set(id, new Set(guided));
+		}
+		if (isAcpProvider(provider) && !fork && !source && (auto || (!input.model && (!input.provider ? isAutoModel(this.registry.defaultSelection?.()?.model) : this.distributes(provider))))) this.freshAuto.add(id);
 		this.ext?.notify("session_start", { sessionId: id }, id);
+		if (fork) this.ext?.notify("session_fork", { sessionId: id, from: fork.from }, id);
 		if (!opts?.extensionCaller && isAcpProvider(provider) && !opts?.warm) this.acp?.profiles.warmDefault(provider, model);
 		// a chat the person just made starts its CLI now, so the first prompt (seconds away) does not wait for it; that start
-		// also reads the CLI's models. Not for forks or handoffs: their history is copied in after this returns.
+		// also reads the CLI's models. Forks and handoffs warm on open instead.
 		if (opts?.warm && !this.warmAcp(id, true) && isAcpProvider(provider)) this.acp?.profiles.warmDefault(provider, model);
 		return view;
 	}
@@ -1686,14 +1785,39 @@ export class SessionManager {
 		return this.update(id, patch);
 	}
 
-	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
-		const current = this.get(id);
+	private resolveModelPatch(current: SessionRecord, patch: SessionPatch): SessionPatch {
 		if (patch.model !== undefined && patch.provider === undefined) patch = { ...patch, ...this.splitSpec(undefined, patch.model, current.provider) };
 		// "any account" goes on the account the chat is on when that one can run the model, so a chat keeps its memory
 		if (isAutoModel(patch.model)) {
 			const provider = patch.provider ?? current.provider;
 			patch = { ...patch, provider, model: this.accountFor(provider, patch.model!, { keep: provider === current.provider ? acpProfileOf(current.model) : undefined }), accountPinned: false };
 		}
+		return patch;
+	}
+
+	private checkModelPatch(current: SessionRecord, patch: SessionPatch) {
+		const targetProvider = patch.provider ?? current.provider;
+		const budget = patch.tokenBudget === undefined ? current.tokenBudget : patch.tokenBudget;
+		if (budget != null && (!Number.isSafeInteger(budget) || budget <= 0)) throw badRequest("tokenBudget must be a positive integer or null");
+		if (budget != null && isAcpProvider(targetProvider)) throw badRequest("Agent CLI sessions do not support token budgets");
+		const targetModel = patch.model ?? current.model;
+		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
+		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
+		if (patch.provider !== undefined || patch.model !== undefined) {
+			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
+			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
+			this.assertChatModel(targetProvider, targetModel);
+			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
+			// A first prompt still on its way (before it is stored) counts too.
+			if ((this.store.nextSeq(current.id) > 0 || this.isRunning(current.id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
+		}
+		return { targetProvider, targetModel, targetLive, modelChanging };
+	}
+
+	update(id: string, patch: SessionPatch, options?: { automatic?: boolean }): SessionRecord {
+		const current = this.get(id);
+		const automaticModel = isAutoModel(patch.model) || patch.accountPinned === false;
+		patch = this.resolveModelPatch(current, patch);
 		const clean: SessionPatch = { ...patch };
 		if (patch.listedUnder) {
 			const seen = new Set([id]);
@@ -1720,23 +1844,9 @@ export class SessionManager {
 			if (current.accountPinned) clean.accountPinned = false;
 		}
 
-		const targetProvider = patch.provider ?? current.provider;
-		const budget = patch.tokenBudget === undefined ? current.tokenBudget : patch.tokenBudget;
-		if (budget != null && (!Number.isSafeInteger(budget) || budget <= 0)) throw badRequest("tokenBudget must be a positive integer or null");
-		if (budget != null && isAcpProvider(targetProvider)) throw badRequest("Agent CLI sessions do not support token budgets");
-		const targetModel = patch.model ?? current.model;
-		const modelChanging = targetProvider !== current.provider || targetModel !== current.model;
-		const targetLive = this.registry.models.getModel(targetProvider, targetModel);
-		if (patch.provider !== undefined || patch.model !== undefined) {
-			// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
-			if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
-			if (!targetLive) throw badRequest(`unknown model ${targetProvider}/${targetModel}${this.availableModelsHint()}`);
-			if (modelChanging) this.assertVisibleModel(targetProvider, targetModel);
-			this.assertChatModel(targetProvider, targetModel);
-			// The new agent would start without the memory the transcript shows: another family is a handoff, not a switch.
-			// A first prompt still on its way (before it is stored) counts too.
-			if ((this.store.nextSeq(id) > 0 || this.isRunning(id)) && !sameAgentFamily(current, { provider: targetProvider, model: targetModel })) throw agentLocked(current, { provider: targetProvider, model: targetModel });
-		}
+		const { targetProvider, targetModel, targetLive, modelChanging } = this.checkModelPatch(current, patch);
+		// A new model starts at the speed a new chat with it would: the speed never carries over to a model that may not offer it.
+		if (patch.serviceTier === undefined && modelChanging) clean.serviceTier = this.startingTier(targetProvider, targetModel);
 		if (patch.thinkingLevel !== undefined || modelChanging) {
 			const base = patch.thinkingLevel ?? (modelChanging ? ((targetLive ? modelDefaultLevel(targetLive) : undefined) ?? current.thinkingLevel) : current.thinkingLevel);
 			const clamped = clampThinkingLevel(base, targetLive);
@@ -1779,6 +1889,10 @@ export class SessionManager {
 			live.budgetWarned = false;
 		}
 		const modelChanged = updated.model !== current.model || updated.provider !== current.provider;
+		if (!options?.automatic && (patch.model !== undefined || patch.accountPinned !== undefined || patch.closed)) {
+			if (automaticModel && isAcpProvider(updated.provider) && !updated.accountPinned && !this.store.nextSeq(id) && !patch.closed) this.freshAuto.add(id);
+			else this.freshAuto.delete(id);
+		}
 		if (modelChanged || patch.closed) this.ahead?.cancel(id);
 		// Already queued follow-ups share the active process: apply the new choice at their turn boundary.
 		// Still retire the runtime and rotate its bridge lease at the existing boundary.
@@ -1873,9 +1987,9 @@ export class SessionManager {
 	}
 
 	/** Keep an intentionally configured session even if it has not received a message yet. */
-	isEmpty(id: string): boolean {
+	isEmpty(id: string, initialPurpose = ""): boolean {
 		const record = this.get(id);
-		if (record.tokenBudget || record.titlePinned || record.namePinned || record.purpose || Object.keys(record.toolOverrides ?? {}).length) return false;
+		if (record.tokenBudget || record.titlePinned || record.namePinned || record.purpose !== initialPurpose || Object.keys(record.toolOverrides ?? {}).length) return false;
 		if (this.store.nextSeq(id) > 0 || this.store.context(id) || this.inbox.has(id)) return false;
 		if (this.acp?.legacy?.has(id)) return false;
 		if (this.goals?.list(id).length) return false;
@@ -1896,6 +2010,7 @@ export class SessionManager {
 				live.stopCause ??= "close";
 				live.acpStart?.abort();
 				live.forceStopped = true;
+				this.startingCli.delete(id);
 				live.running = false;
 				live.agent.abort();
 				live.cutLoose?.();
@@ -1916,6 +2031,7 @@ export class SessionManager {
 		if (spillDir) {
 			try { rmSync(spillDir, { recursive: true, force: true }); } catch { /* ignore cleanup failure */ }
 		}
+		this.freshAuto.delete(id);
 		this.store.delete(id);
 		this.bus.publish(null, "session_deleted", { id });
 	}
@@ -1959,7 +2075,7 @@ export class SessionManager {
 	private async forkFrom(id: string, atSeq?: number, title?: string): Promise<SessionRecord> {
 		const src = this.get(id);
 		if (this.rewinding.has(id)) throw conflict("cannot fork while the session is rewinding");
-		const copy = await this.create(
+		return this.create(
 			{
 				title: title ?? `${src.title} (fork)`,
 				cwd: src.cwd,
@@ -1971,18 +2087,8 @@ export class SessionManager {
 				tools: src.tools,
 			},
 			src.id,
+			{ fork: { from: id, atSeq } },
 		);
-		const copied = this.store.copyMessages(id, copy.id, atSeq);
-		if (atSeq === undefined) {
-			const srcLoaded = this.loadedMcpTools.get(id);
-			if (srcLoaded?.size) this.loadedMcpTools.set(copy.id, new Set(srcLoaded));
-			const srcGuided = this.guidedMcpServers.get(id);
-			if (srcGuided?.size) this.guidedMcpServers.set(copy.id, new Set(srcGuided));
-		}
-		if (src.activeDir) this.store.setActiveDir(copy.id, src.activeDir); // the copy goes on in the worktree its history moved to
-		this.bus.publish(copy.id, "session_forked", { from: id, atSeq: atSeq ?? null, messages: copied });
-		this.ext?.notify("session_fork", { sessionId: copy.id, from: id }, copy.id);
-		return this.get(copy.id);
 	}
 
 	/**
@@ -2014,12 +2120,12 @@ export class SessionManager {
 			if (!target.snapshot && this.isRunning(id)) throw conflict("the session is working; hand it off after it finishes");
 		};
 		assertIdle();
+		// code empty_source: nothing to carry over, so a client switches the model of this session instead
+		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		// "any account" of the CLI the chat is on means another account of it: the same one is a model switch, not a handoff
 		const { provider, model } = await this.resolveModel(target.provider, target.model, { exclude: isAcpProvider(src.provider) ? acpProfileOf(src.model) : undefined });
 		this.assertChatModel(provider, model);
 		if (sameAgentFamily(src, { provider, model })) throw badRequest("the target model runs on the same agent; switch the session's model instead");
-		// code empty_source: nothing to carry over, so a client switches the model of this session instead
-		if (this.store.nextSeq(id) === 0) throw new HttpError(400, "empty_source", "the session has no messages yet; switch its model instead");
 		const revision = this.historyRevision(id);
 		const note = await this.handoffNoteFor(src, target.snapshot);
 		// The summary took a while: the source must still be there, idle, and say what was summarized.
@@ -2267,8 +2373,18 @@ export class SessionManager {
 			const legacy = this.legacyResume(record);
 			const importing = legacy ? this.resumeLegacy(id, legacy.sameConversation) : this.terminalImports.get(id);
 			if (importing) await raceAbort(importing, preparing?.signal);
+			if (preparing && !input.command && !this.isRunning(id) && this.activeSends.get(id) === 1 && !this.store.nextSeq(id) && this.freshAuto.has(id)) {
+				record = this.get(id);
+				if (!record.accountPinned && this.distributes(record.provider)) {
+					// A burst of peers may all have been created before the first one acquired a turn.
+					const model = this.accountFor(record.provider, "*" + record.model.slice(acpProfileOf(record.model).length));
+					if (model !== record.model) record = this.update(id, { model, thinkingLevel: record.thinkingLevel, serviceTier: record.serviceTier }, { automatic: true });
+					this.reserveCli(id, record.provider, model);
+				}
+			}
 			return await this.sendInnerBody(id, record, input, preparing?.signal);
 		} finally {
+			if (!this.isRunning(id) && this.activeSends.get(id) === 1) this.startingCli.delete(id);
 			const sends = this.preparingAcpSends.get(id);
 			if (preparing && sends?.delete(preparing) && !sends.size) this.preparingAcpSends.delete(id);
 			const n = (this.activeSends.get(id) ?? 1) - 1;
@@ -2421,6 +2537,7 @@ export class SessionManager {
 		const delivery = input[peerDeliveryKey];
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
+		if (delivery?.remote) this.batches.remote.add(message);
 		if (hops !== undefined || origin === "user") this.batches.hops.set(message, hops ?? 0);
 		if (question) questionNotices.set(message, {
 			request: question,
@@ -2803,6 +2920,7 @@ export class SessionManager {
 			if (!live.running || live.settled !== settled || this.live.get(id) !== live) return;
 			const effectiveCause = live.stopCause ?? cause;
 			live.forceStopped = true;
+			this.startingCli.delete(id);
 			live.running = false;
 			live.lastActive = Date.now();
 			this.dropQueued(id, live);
@@ -2901,11 +3019,12 @@ export class SessionManager {
 	 * has none) and the model it ran on; for a call still running (no result yet) that is the model it would get by the same
 	 * rule as `delegate`: the `model` argument when the policy takes one, else the role file's, else the session's own.
 	 */
-	delegateRuns(): DelegateRun[] {
+	async delegateRuns(): Promise<DelegateRun[]> {
 		const pol = this.delegatePolicy();
 		const disabled = this.disabledSubagents();
 		const roles = new Map<string, Map<string, SubagentDef>>(); // per cwd, read once per request
-		return this.store.delegateCalls().map(({ cwd, provider, sessionModel, ...c }) => {
+		const configured = new Map<string, Promise<boolean | undefined>>();
+		return Promise.all(this.store.delegateCalls().map(async ({ cwd, provider, sessionModel, ...c }) => {
 			let defs = roles.get(cwd);
 			if (!defs) roles.set(cwd, (defs = loadSubagents(cwd, this.home, disabled)));
 			const def = defs.get(c.role);
@@ -2914,10 +3033,11 @@ export class SessionManager {
 			if (!model) {
 				const asked = c.asked && pol.policy !== "defined" ? c.asked : undefined;
 				const spec = asked ?? def?.model;
-				model = !spec ? `${provider}/${sessionModel}` : spec.includes("/") ? spec : `${provider}/${spec}`;
+				const target = await this.delegateTarget(provider, sessionModel, spec, !!asked && pol.policy === "any", configured);
+				model = `${target.provider}/${target.model}`;
 			}
 			return { ...c, free: !def, running, model };
-		});
+		}));
 	}
 
 	/** Live state of every session that is running or waiting on the user (idle sessions are omitted). */
@@ -3028,6 +3148,7 @@ export class SessionManager {
 		this.suggester.park(id);
 		this.peers.resetRun(id);
 		this.delegates.resetRun(id);
+		this.freshAuto.delete(id);
 		live.running = true;
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
@@ -3118,6 +3239,7 @@ export class SessionManager {
 					}
 				}
 				if (live.forceStopped) return; // run_finished was already published when it was cut loose
+				this.startingCli.delete(id);
 				live.running = false;
 				live.runGoalNote = undefined;
 				live.lastActive = Date.now();
@@ -3204,6 +3326,7 @@ export class SessionManager {
 				void next.finally(() => this.pendingRuns.delete(next));
 			} catch (unexpected) {
 				if (live.forceStopped) return;
+				this.startingCli.delete(id);
 				live.running = false;
 				live.lastActive = Date.now();
 				const reason = (unexpected instanceof Error ? unexpected.message : String(unexpected)) || "The run stopped unexpectedly.";
@@ -3852,6 +3975,7 @@ export class SessionManager {
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
+				onAcquire: () => this.startingCli.delete(record.id),
 				onQueue: (n) => this.bus.publish(record.id, "run_queued", n, { ephemeral: true }),
 				onState: (acp) => this.bus.publish(record.id, "acp_state", { acp }, { ephemeral: true }),
 				archivedCalls: ids => this.store.archivedCalls(record.id, ids).map(({ seq, message }) => {
@@ -4010,7 +4134,7 @@ export class SessionManager {
 	}
 
 	/**
-	 * An account's CLI must start again (its outbound proxy changed): idle chats on it end their CLI now, running ones
+	 * An account's CLI must start again (its outbound proxy changed, or it was signed in anew): idle chats on it end their CLI now, running ones
 	 * when their run ends (`retireAcp`); the next prompt starts it with the new settings. Returns how many chats it touched.
 	 */
 	restartAcpProfile(profileId: string): number {
@@ -4114,7 +4238,7 @@ export class SessionManager {
 		return this.buildBridgeTools(id, this.bridgeToolNames(id), live?.acp ? live : undefined).map((tool) => ({
 			name: tool.name,
 			// model guidance only where the schema offers `model` (the delegate model policy decides)
-			description: `${ACP_BRIDGE_TOOLS.get(tool.name)}${tool.name === DELEGATE_TOOL && "model" in ((tool.parameters as { properties?: object }).properties ?? {}) ? " Pick `model` per task: a fast, cheap one for lookups and commands, a strong one for hard analysis." : ""}`,
+			description: `${ACP_BRIDGE_TOOLS.get(tool.name)}${tool.name === "peer" && "server" in ((tool.parameters as { properties?: object }).properties ?? {}) ? ` ${REMOTE_PEER_HELP}` : ""}${tool.name === DELEGATE_TOOL && "model" in ((tool.parameters as { properties?: object }).properties ?? {}) ? " Pick `model` per task: a fast, cheap one for lookups and commands, a strong one for hard analysis." : ""}`,
 			inputSchema: tool.parameters,
 		}));
 	}
@@ -4138,7 +4262,7 @@ export class SessionManager {
 		const bridgeDone = live.acp!.bridgeCallStarted(name, params);
 		let details: unknown;
 		try {
-			const blocked = await this.extensionToolCall(id, { toolCall, args: params });
+			const blocked = await this.extensionToolCall(id, { toolCall, args: params }, signal);
 			signal.throwIfAborted();
 			if (blocked) throw badRequest(blocked.reason);
 			if (name === "peer" && (params as { action: string }).action === "list_models") {
@@ -4147,7 +4271,7 @@ export class SessionManager {
 			}
 			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
-			const result = await tool.execute(toolCallId, params, signal);
+			const result = await tool.execute(toolCallId, params, signal, name === DELEGATE_TOOL ? (partial) => bridgeDone.progress(partial.details?.model) : undefined);
 			// a delegate's model, turns and token usage go onto the CLI's card of the call (session totals read them there)
 			if (name === DELEGATE_TOOL) details = result.details;
 			signal.throwIfAborted();
@@ -4253,6 +4377,12 @@ export class SessionManager {
 				if (!this.live.get(sessionId)?.acp) await raceAbort(this.refreshChatModels(), signal);
 				return this.chatModelIds;
 			},
+			modelSpeed: (provider, id) => {
+				const model = this.registry.models.getModel(provider, id);
+				if (!takesServiceTier(model)) return "";
+				const extra = model?.api === "acp" ? "priority; peer only" : ownTiers(model)?.join("/") ?? "catalog";
+				return ` [serviceTier: auto/default/${extra}]`;
+			},
 			noDelegateProviders: () => [...new Set(this.chatModelIds.map((id) => id.slice(0, id.indexOf("/"))))].filter((p) => !this.cliCanDelegate(p)),
 			peerToolAvailable: () => !this.disabledTools(sessionId).includes("peer"),
 			peers: {
@@ -4263,7 +4393,8 @@ export class SessionManager {
 				list: () => this.peers.list(sessionId),
 				abort: (name) => this.peers.abort(sessionId, name),
 				answer: (name, a) => this.peers.answer(sessionId, name, a),
-				create: (input) => this.peers.create(sessionId, input),
+				speed: (name, tier, signal) => this.peerSpeed(sessionId, name, tier, signal),
+				create: (input, signal) => this.peers.create(sessionId, input, signal),
 				manage: (name, action, a) => this.peers.manage(sessionId, name, action, a),
 				settings: (name, edit, signal) => this.peerSettings(sessionId, name, edit, signal),
 				group: (action, a) => this.peers.group(sessionId, action, a),
@@ -4273,7 +4404,9 @@ export class SessionManager {
 			mcp: this.mcpOps(),
 			sidebar: this.sidebarOps(sessionId),
 			devicePrefs: this.devicePrefsStore,
-			serverSettings: this.serverSettings,
+			serverSettings: this.serverSettings && ((section, values, caller) => this.serverSettings!(section, values, caller && {
+				...caller, confirmModels: question => this.confirmOwnerChange(sessionId, SERVER_SETTINGS_TOOL, question, caller.signal),
+			})),
 			workdir: {
 				show: () => {
 					const move = this.live.get(sessionId)?.acpMove;
@@ -4283,9 +4416,9 @@ export class SessionManager {
 			},
 		};
 		if (q) {
-			ctx.ask = async (toolCallId, req, signal) => {
+			ctx.ask = async (toolCallId, req, signal, origin) => {
 				if (req.adminHandoff && this.live.get(sessionId)?.unattended) throw new Error("Admin handoff unavailable in unattended runs");
-				return askQuestion(q, sessionId, toolCallId, req, signal);
+				return askQuestion(q, sessionId, toolCallId, req, signal, origin);
 			};
 		}
 		ctx.canSeeImages = () => {
@@ -4324,8 +4457,43 @@ export class SessionManager {
 		return !isAcpProvider(provider) || (!!this.acp && cliDelegateProvider(provider));
 	}
 
+	/** A saved role or allowlist entry is always a qualified pair. For an unrestricted call,
+	 * preserve the existing shorthand of repeating the chat's own slash-containing model id,
+	 * but never let it shadow a configured provider/model pair. The registry includes built-ins
+	 * with no credentials. History shares the same rule, with one check per ambiguous provider. */
+	private async delegateTarget(provider: string, model: string, spec: string | undefined, allowCurrentId: boolean, configured?: Map<string, Promise<boolean | undefined>>) {
+		if (!spec) return { provider, model };
+		const cut = spec.indexOf("/");
+		if (cut <= 0) return { provider, model: spec };
+		const target = { provider: spec.slice(0, cut), model: spec.slice(cut + 1) };
+		if (allowCurrentId && spec === model) {
+			if (!this.registry.models.getModel(target.provider, target.model)) return { provider, model };
+			if (!isAcpProvider(target.provider)) {
+				// Only a definite "not configured" permits the shorthand. An inconclusive check
+				// must neither redirect the call nor make the entire history unreadable.
+				const checked = configured?.get(target.provider) ?? this.registry.models.checkAuth(target.provider).then(Boolean, () => undefined);
+				configured?.set(target.provider, checked);
+				if (await checked === false) return { provider, model };
+			}
+		}
+		return target;
+	}
+
+	/** Only suggest exact, eligible refs. A matching id on another connection is never an automatic retry. */
+	private async delegateModelHint(id: string, policy: DelegatePolicyValue, role: SubagentDef, override: boolean, signal?: AbortSignal): Promise<string> {
+		if (policy.policy === "defined") return role.model ? "; check the role's model setting" : "; check the chat's model setting";
+		await raceAbort(this.refreshChatModels(), signal);
+		const eligible = this.chatModelIds.filter(ref => this.cliCanDelegate(ref.slice(0, ref.indexOf("/"))));
+		const choices = policy.policy === "any" ? eligible : eligible.filter(ref => policy.models.includes(ref));
+		const same = choices.filter(ref => ref.slice(ref.indexOf("/") + 1) === id);
+		const refs = same.length ? same : choices;
+		const hint = refs.length ? `; ${same.length ? "same model id" : "available for delegate"}: ${refs.slice(0, 5).join(", ")}${refs.length > 5 ? ", …" : ""}` : "";
+		// An override can be dropped even if the role's own model isn't in the override allowlist.
+		return override && role.model && eligible.includes(role.model) ? `${hint}; omit \`model\` to use ${role.name}'s own model (${role.model})` : hint;
+	}
+
 	private async usableApiChatModel({ provider, model }: { provider: string; model: string }) {
-		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.registry.isModelHidden?.(provider, model)) return null;
+		if (isAcpProvider(provider) || this.registry.isImageModel?.(provider, model) || this.excludedModel(provider, model)) return null;
 		const registered = this.registry.models.getModel(provider, model);
 		return registered && await this.registry.models.checkAuth(provider) ? registered : null;
 	}
@@ -4347,7 +4515,7 @@ export class SessionManager {
 	 * `delegate`: a one-off subagent run. The subagent is a bare Agent that is never stored, so it is no session and shows in no list;
 	 * only its final text goes back to the parent. Limits are enforced here and reported as conflicts, never dropped silently.
 	 */
-	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string) => void) {
+	private async delegate(sessionId: string, input: { role: string; task: string; model?: string; thinking?: ThinkingLevel; serviceTier?: ServiceTier | null; slot?: () => void }, signal: AbortSignal | undefined, progress: (line: string, model: string) => void) {
 		const rec = this.store.get(sessionId);
 		if (!rec) throw notFound("session");
 		let requestedThinking: ThinkingLevel | undefined;
@@ -4356,16 +4524,20 @@ export class SessionManager {
 			requestedThinking = input.thinking;
 		}
 		const name = input.role.replace(/\.md$/, "");
-		const defs = loadSubagents(rec.cwd, this.home, this.disabledSubagents());
 		const pol = this.delegatePolicy();
-		let def = defs.get(name);
-		if (!def && pol.roles === "any") {
-			// Free role: a name with no file is a general read-only subagent. A role file that exists but is switched off stays refused.
-			if (!SUBAGENT_NAME.test(name)) throw badRequest(`subagent role "${input.role}": role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)`);
-			if (loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
-			def = freeRole(name);
-		}
-		if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
+		const resolveRole = () => {
+			const defs = loadSubagents(rec.cwd, this.home, this.disabledSubagents());
+			let def = defs.get(name);
+			if (!def && pol.roles === "any") {
+				// Free role: a name with no file is a general read-only subagent. A role file that exists but is switched off stays refused.
+				if (!SUBAGENT_NAME.test(name)) throw badRequest(`subagent role "${input.role}": role names are letters, digits, '.', '_' and '-' (at most 40, starting with a letter or digit)`);
+				if (loadSubagents(rec.cwd, this.home).has(name)) throw notFound(`subagent role "${input.role}" is switched off in the settings`);
+				def = freeRole(name);
+			}
+			if (!def) throw notFound(`subagent role "${input.role}"; available: ${[...defs.keys()].join(", ") || "none (add files to ~/.agents/subagents or .agents/subagents, or switch a role on in the settings)"}`);
+			return def;
+		};
+		const def = resolveRole();
 		const spec = chooseModel(pol, input.model, def.model);
 		let provider = rec.provider, modelId = rec.model;
 		if (!spec && !this.cliCanDelegate(provider)) {
@@ -4381,26 +4553,28 @@ export class SessionManager {
 			if (!def.thinking) requestedThinking ??= alt.thinkingLevel;
 		}
 		if (spec) {
-			const split = this.splitSpec(undefined, spec, rec.provider);
-			if (split.provider && split.model) {
-				provider = split.provider;
-				modelId = split.model;
-			} else if (this.registry.models.getModel(rec.provider, spec)) {
-				provider = rec.provider;
-				modelId = spec;
-			} else {
-				const i = spec.indexOf("/");
-				[provider, modelId] = i > 0 ? [spec.slice(0, i), spec.slice(i + 1)] : [rec.provider, spec];
-			}
+			({ provider, model: modelId } = await this.delegateTarget(rec.provider, rec.model, spec, !!input.model && pol.policy === "any"));
 		}
 		// ACP permission callbacks cannot enforce the role tool allowlist or the command guard.
 		const cli = isAcpProvider(provider);
 		if (cli && !this.cliCanDelegate(provider)) throw badRequest("This CLI is not available for headless delegation; select Antigravity, a restricted Claude Code, a PI SDK or an API model");
 		this.assertVisibleModel(provider, modelId);
 		// "*/<model>" (any account of the CLI) runs on whichever account can run it now, like a chat started on it
-		if (cli && isAutoModel(modelId)) modelId = this.accountFor(provider, modelId);
+		const autoCli = cli && isAutoModel(modelId);
+		if (autoCli) modelId = this.accountFor(provider, modelId);
 		const model = this.registry.models.getModel(provider, modelId);
-		if (!model || this.registry.isImageModel?.(provider, modelId)) throw badRequest(`model ${provider}/${modelId} is not available for subagents${this.availableModelsHint()}`);
+		if (!model || this.registry.isImageModel?.(provider, modelId)) {
+			const hint = await this.delegateModelHint(modelId, pol, def, !!input.model && input.model !== def.model, signal);
+			throw badRequest(`model ${provider}/${modelId} is not available for subagents${hint}`);
+		}
+		if (input.serviceTier !== undefined) {
+			if (cli) throw badRequest("headless CLI delegates do not support speed selection");
+			const check = await this.confirmSpeed(sessionId, DELEGATE_TOOL, `서브에이전트 ${quoted(name)} (이번 작업만)`, provider, modelId, input.serviceTier, signal);
+			check();
+			assertUnchanged(pol, this.delegatePolicy());
+			assertUnchanged(def, resolveRole());
+			this.assertVisibleModel(provider, modelId);
+		}
 		const defs2 = this.toolDefs();
 		const off = this.disabledTools(sessionId);
 		const names = def.tools.filter((n) => defs2[n] && !off.includes(n));
@@ -4429,7 +4603,7 @@ export class SessionManager {
 				queued = n.queued ? watch.hold() : undefined;
 			});
 		};
-		const tier = this.subagentTier(rec, provider, modelId);
+		const tier = input.serviceTier === undefined ? this.subagentTier(rec, provider, modelId) : input.serviceTier;
 		// The report uses the same run and context, and counts toward the existing ceiling.
 		const oneCall = cap === 1 && tools.length > 0;
 		const readOnly = new Set(names.filter((n) => (n === "read" || n === "grep" || n === "glob" || n === "ls") && defs2[n] === TOOL_DEFS[n]));
@@ -4438,17 +4612,22 @@ export class SessionManager {
 		let startedAt = 0, stopping = false;
 		const parentAcp = this.live.get(sessionId)?.acp;
 		const parentProfile = parentAcp?.turnSignal ? acpProfileOf(parentAcp.state.model.id) : undefined;
-		// Antigravity takes ~3.5 s to start: the next step's process starts while pipaya runs this step's tools
-		const prewarm = cli && provider === "acp-agy" ? new AgyPrewarm(this.acp!.profiles) : undefined;
+		// one subagent run is one Antigravity conversation: each step sends only what is new
+		const cliSession = cli && provider === "acp-agy" ? new AgyDelegateSession(this.acp!.profiles) : undefined;
 		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
 		const delegateId = cli ? undefined : randomUUID();
+		const pendingId = autoCli && this.distributes(provider) ? randomUUID() : undefined;
 		const systemPrompt = subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : "");
 		const contextUsed = (messages: AgentMessage[]) => cli ? cliContextTokens(messages as Message[], systemPrompt.length) : contextTokens(messages, systemPrompt.length) ?? 0;
 		const agent = new Agent({
 			sessionId: delegateId,
 			transformContext: !cli && readOnly.has("read") ? async messages => collapseRepeatedReads(messages) : undefined,
 			initialState: { systemPrompt, model, thinkingLevel: callThinkingLevel(this.subagentThinking(rec, requestedThinking, def.thinking, provider, modelId), model), tools: oneCall ? [] : tools, messages: [] },
-			streamFn: cli ? (m, ctx, opts) => cliDelegate(this.acp!.profiles, m, ctx, opts, prewarm, parentProfile, watch) : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
+			streamFn: cli ? (m, ctx, opts) => {
+				// A child sharing its parent’s slot never acquires another one. Count it through settlement.
+				if (pendingId && parentProfile !== acpProfileOf(m.id)) this.startingCli.delete(pendingId);
+				return cliDelegate(this.acp!.profiles, m, ctx, opts, cliSession, parentProfile, watch);
+			} : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {
 				if (repeatCount >= MAX_REPEATED_CALLS) limit = "repeatedTools";
@@ -4457,7 +4636,7 @@ export class SessionManager {
 				// A subagent has no compaction: report while the report still fits, instead of failing with everything lost.
 				else if (contextUsed(turn.context.messages) >= thresholdFor(agent.state.model.contextWindow)) limit = "context";
 				if (!limit || stopping) return;
-				progress(`${def.name}: reporting partial results`);
+				report("reporting partial results");
 				// The loop syncs tool declarations from this context before the provider request.
 				return { context: { ...turn.context, tools: [] }, messages: [{ role: "system", content: SUBAGENT_WRAP_UP, timestamp: Date.now() }] };
 			},
@@ -4474,12 +4653,16 @@ export class SessionManager {
 			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
+		const report = (activity = "") => {
+			const active = agent.state.model;
+			progress(activity ? `${def.name}: ${activity}` : "", `${active.provider}/${active.id}`);
+		};
 		const toolHolds = new Map<string, () => void>();
 		agent.subscribe((e) => {
 			watch.touch();
 			if (e.type === "tool_execution_start") toolHolds.set(e.toolCallId, watch.hold());
 			else if (e.type === "tool_execution_end") toolHolds.get(e.toolCallId)?.();
-			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) progress(`${def.name}: ${e.toolName}`);
+			if (e.type === "tool_execution_start" && !stopping && !limit && !oneCall) report(e.toolName);
 		});
 		if (signal?.aborted) throw new Error("delegate aborted");
 		const release = this.delegates.acquire(sessionId, { calls: limitOf(pol.maxCalls), running: pol.maxConcurrent }, input.slot);
@@ -4487,10 +4670,12 @@ export class SessionManager {
 		const retryStop = new AbortController();
 		const retrySignal = signal ? AbortSignal.any([signal, retryStop.signal]) : retryStop.signal;
 		startedAt = performance.now();
+		if (pendingId) this.reserveCli(pendingId, provider, modelId);
 		const outcome = await runDelegateWithinDeadline(
 			async () => {
 				// A detached tool still occupies a slot until it settles; retries must not pile up stuck work.
 				try {
+					report();
 					await agent.prompt(input.task);
 					// A stream cut off after thinking/partial text (e.g. post-thought MALFORMED_FUNCTION_CALL or reset)
 					// bypasses withUpstreamRetry; drop the half-written reply and continue just like SessionManager.run.
@@ -4529,6 +4714,7 @@ export class SessionManager {
 							},
 							runWithFallback: async ({ fb, fbModel }) => {
 								agent.state.model = fbModel;
+								report();
 								agent.state.thinkingLevel = callThinkingLevel(fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model), fbModel);
 								await agent.continue();
 							},
@@ -4541,9 +4727,9 @@ export class SessionManager {
 					if (delegateId) releaseProviderSession(delegateId);
 				}
 			},
-			() => { stopping = true; retryStop.abort(); agent.abort(); void prewarm?.close(); }, signal, timeoutMs, undefined,
+			() => { stopping = true; retryStop.abort(); agent.abort(); void cliSession?.close(); }, signal, timeoutMs, undefined,
 			() => { if (!settled) reclaim = this.delegates.abandon(sessionId); }, watch,
-		).finally(async () => { await prewarm?.close(); });
+		).finally(async () => { if (pendingId) this.startingCli.delete(pendingId); await cliSession?.close(); });
 		if (outcome === "cancelled" || signal?.aborted) throw new Error("delegate aborted");
 		const timedOut = outcome === "deadline" || outcome === "stalled";
 		if (outcome === "deadline" || outcome === "stalled") limit = outcome;
@@ -4646,7 +4832,7 @@ export class SessionManager {
 			let blocked: { block: true; reason: string } | undefined;
 			await this.ext.emit("tool_call", { sessionId, toolCallId: toolCall.id, toolName: toolCall.name, args }, sessionId, (r) => {
 				if (r.block) { blocked = { block: true, reason: r.reason ?? `"${toolCall.name}" was blocked by an extension` }; return true; }
-			});
+			}, signal);
 			if (blocked) return blocked;
 			if (this.ext.changing || revision !== this.ext.generation) return changing;
 		}
@@ -4833,7 +5019,7 @@ export class SessionManager {
 				}
 				// Both pi and ACP emit this synchronously before consuming the user content.
 				this.batches.start(sessionId, event.message);
-				if (this.batches.hops.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
+				if (this.batches.hops.has(event.message) && !this.batches.remote.has(event.message) && !questionNotices.has(event.message)) this.inbox.attach(sessionId, event.message);
 				if (event.message.role === "assistant") live.streamOffsets = live.streamTiming = undefined;
 				// Replay only inspects `message.role` to open a stream bubble; avoid persisting full message content twice.
 				pub(
@@ -5074,8 +5260,10 @@ export class SessionManager {
 
 	private async readChatModels(): Promise<void> {
 		try {
+			const revision = this.modelRevision;
 			const all = await this.registry.models.getAvailable();
-			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.registry.isModelHidden?.(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
+			if (revision !== this.modelRevision) return this.readChatModels();
+			this.chatModelIds = all.filter((m) => !this.registry.isImageModel?.(m.provider, m.id) && !this.excludedModel(m.provider, m.id)).map((m) => `${m.provider}/${m.id}`);
 			this.chatModelsAt = Date.now();
 		} catch { /* keep the last list: the tool text only loses its hint */ }
 	}
@@ -5091,8 +5279,24 @@ export class SessionManager {
 		return this.registry.models.getModel(model.slice(0, i), model.slice(i + 1)) ? { provider: model.slice(0, i), model: model.slice(i + 1) } : { provider, model };
 	}
 
+	private excludedModel(provider: string, model: string) {
+		return this.registry.isModelHidden?.(provider, model) || this.registry.isUnavailable?.(provider, model);
+	}
+
 	private assertVisibleModel(provider: string, model: string): void {
+		if (this.registry.isUnavailable?.(provider, model)) throw badRequest(`model ${provider}/${model} is unavailable upstream`);
 		if (this.registry.isModelHidden?.(provider, model)) throw badRequest(`model ${provider}/${model} is hidden from new selections`);
+	}
+
+	// Drafts, picker previews and explicit account choices do not consume a turn in the rotation.
+	private reserveCli(id: string, provider: string, model: string) {
+		const account = acpProfileOf(model);
+		this.startingCli.set(id, account);
+		if (this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.roundRobin) this.lastCli.set(provider, account);
+	}
+
+	private distributes(provider: string): boolean {
+		return !!this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.distribute;
 	}
 
 	/**
@@ -5104,8 +5308,12 @@ export class SessionManager {
 		if (!deps || !isAcpProvider(provider) || provider === "acp") throw badRequest(`unknown model ${provider}/${model}`);
 		const cut = model.indexOf("/");
 		const value = cut < 0 ? undefined : model.slice(cut + 1) || undefined;
-		const spent = (id: string) => !!deps.failover?.spentUntil(id);
-		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent });
+		const settings = deps.failover?.get()[provider.slice(4) as AcpAgentKind];
+		const distribute = !!settings?.distribute;
+		const after = settings?.roundRobin ? this.lastCli.get(provider) : undefined;
+		const spent = (id: string) => !!deps.failover?.spentUntil(id) || (distribute && !!this.excludedModel(provider, value ? `${id}/${value}` : id));
+		const pending = (id: string) => [...this.startingCli.values()].filter(profile => profile === id).length;
+		const pick = deps.profiles.pickAccount(provider.slice(4) as AcpAgentKind, value, { ...opts, spent, distribute, after, pending });
 		if (!pick) throw badRequest("no account of this agent CLI can run this model now (signed out, used up or switched off)");
 		return value ? `${pick.id}/${value}` : pick.id;
 	}
@@ -5114,6 +5322,7 @@ export class SessionManager {
 		const defaults = this.registry.defaultSelection?.();
 		({ provider, model } = this.splitSpec(provider, model, defaults?.provider));
 		const p = provider ?? defaults?.provider;
+		if (provider && isAcpProvider(provider) && !model && this.distributes(provider)) model = "*";
 		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
 		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
 		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {
@@ -5130,7 +5339,7 @@ export class SessionManager {
 			if (!(await this.registry.models.checkAuth(p))) throw badRequest(`provider ${p} is not configured; set its API key first`);
 			return { provider: p, model: m };
 		}
-		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.registry.isModelHidden?.(m.provider, m.id));
+		const available = (await this.registry.models.getAvailable(p)).filter((m) => !this.excludedModel(m.provider, m.id));
 		const found = m ? available.find((x) => x.id === m) : available[0];
 		// an "any account" model found by its id alone still goes on an account
 		const pick = found && isAutoModel(found.id) ? { provider: found.provider, id: this.accountFor(found.provider, found.id, opts) } : found;
@@ -5179,7 +5388,8 @@ export class SessionManager {
 		// Only the default working directory grows new folders on demand; elsewhere a missing path is a typo.
 		const rel = relative(base, abs);
 		if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw badRequest(`directory does not exist: ${abs}`);
-		mkdirSync(abs, { recursive: true });
+		try { mkdirSync(abs, { recursive: true }); }
+		catch { throw badRequest(`could not create working directory: ${abs}`); }
 		if (confineToDefaultWorkdir) {
 			let realBase = base;
 			try { realBase = realpathSync(base); } catch { /* ignore */ }

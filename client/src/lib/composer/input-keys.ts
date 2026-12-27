@@ -1,3 +1,4 @@
+import { actionFor, buildCombo, hasLongerBinding, isBareCombo, isFollowUp, isNativeTextEditCombo, keyName, type FollowUpId } from "../keys";
 import type { RunningEnterMode, SendKeyMode } from "../ux-prefs";
 
 /**
@@ -54,6 +55,19 @@ export function edgeNavKey(
 	return null;
 }
 
+/** Label only shortcuts the focused editor can use. Queue Enter combinations are handled locally before typing. */
+export function composerBinding(combo: string, nativeDraft: boolean, localEnter = false): string {
+	if (localEnter && combo === "Shift+Enter") return combo;
+	return isBareCombo(combo) || (nativeDraft && isNativeTextEditCombo(combo)) ? "" : combo;
+}
+
+/** A reassigned follow-up must never send the draft instead. Unmodified Enter stays with the composer. */
+export function followUpOwnsEnter(combo: string, bindings: Record<string, string>): boolean {
+	if (combo === "Enter" || isBareCombo(combo)) return false;
+	const id = actionFor(combo, bindings);
+	return !!id && isFollowUp(id);
+}
+
 /** What an Enter press (already known not to be mid-composition and not on a touch device) does. */
 export type EnterPlan = "schedule" | "queue" | "newline" | "command" | "steer" | "send";
 
@@ -62,7 +76,8 @@ export type EnterPlan = "schedule" | "queue" | "newline" | "command" | "steer" |
  *  - `sendKey === "enter"` (default): `Enter` sends (or steers/queues while running per `runningEnter`), `Shift+Enter`
  *    inserts a newline, and `queueCombo` (e.g. `Alt+Enter`) performs the opposite mid-run action (queue vs steer).
  *  - `sendKey === "mod-enter"`: `Ctrl/⌘+Enter` (`Mod+Enter`) sends (or steers/queues while running), plain `Enter` and
- *    `Shift+Enter` insert a newline, and a distinct `queueCombo` performs the opposite mid-run action.
+ *    `Shift+Enter` insert a newline, and a distinct `queueCombo` performs the opposite mid-run action. `Mod+Enter`
+ *    stays the primary send even when `scheduleCombo` or `queueCombo` was bound to the same keys.
  *  - A known slash command runs locally even mid-run (`/stop`, ...); unrecognized `/...` inputs send as text.
  */
 export function enterPlan(s: {
@@ -81,18 +96,20 @@ export function enterPlan(s: {
 	const primaryRun: EnterPlan = runningEnter === "queue" ? "queue" : "steer";
 	const altRun: EnterPlan = runningEnter === "queue" ? "steer" : "queue";
 
-	if (s.scheduleCombo && s.combo !== "Enter" && s.combo === s.scheduleCombo) return "schedule";
+	const schedule = !!s.scheduleCombo && s.combo !== "Enter" && s.combo === s.scheduleCombo;
+
 	if (sendKey === "mod-enter") {
-		if (s.running && s.queueCombo && s.combo !== "Mod+Enter" && s.combo === s.queueCombo) {
-			return altRun;
-		}
+		// Mod+Enter is the primary send: a schedule (or queue) shortcut set to the same keys never takes it.
 		if (s.combo === "Mod+Enter") {
 			if (s.isCommand) return "command";
 			return s.running ? primaryRun : "send";
 		}
+		if (s.running && s.queueCombo && s.combo === s.queueCombo) return altRun;
+		if (schedule) return "schedule";
 		return "newline";
 	}
 
+	if (schedule) return "schedule";
 	if (s.running && s.queueCombo && s.combo !== "Enter" && s.combo === s.queueCombo) return altRun;
 	if (s.shift) return "newline";
 	if (s.isCommand) return "command";
@@ -143,6 +160,38 @@ export function lastPromptOf(items: readonly Item[] | undefined): string {
 	return "";
 }
 
+type KeyEvent = { key: string; code: string; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean };
+
+/**
+ * Whether an Arrow key press belongs to the app rather than to the open `/` `#` `@` menu's highlight: a Ctrl/⌘/Alt
+ * arrow some shortcut is bound to (or that starts a multi-key one), e.g. a rebindable Alt+ArrowUp / Ctrl+Alt+ArrowUp
+ * moving the focus between panes. The menu lets it through, so navigating with keys never snags on a draft that
+ * happens to start with `/`. A modified arrow nobody bound stays the menu's own (Alt+ArrowUp / Down reorder a star).
+ */
+export function menuYieldsArrow(e: KeyEvent, bindings: Record<string, string>): boolean {
+	if (e.shiftKey || !(e.altKey || e.ctrlKey || e.metaKey)) return false;
+	const name = keyName(/^Arrow/.test(e.code) ? e.code : e.key);
+	if (name !== "ArrowUp" && name !== "ArrowDown" && name !== "ArrowLeft" && name !== "ArrowRight") return false;
+	const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [name]);
+	return !!actionFor(combo, bindings) || hasLongerBinding(combo, bindings);
+}
+
+/** A slash menu only owns the reorder keys left free by the app (including chord prefixes). */
+export function favoriteMoveKey(direction: "Up" | "Down", bindings?: Record<string, string>) {
+	const key = `Arrow${direction}`;
+	if (bindings && menuYieldsArrow({ key, code: key, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, bindings)) return "";
+	return `Alt+${key}`;
+}
+
+/**
+ * What `pipaya:edit-last-prompt` puts into the input: the newest prompt of the conversation, or null when the draft is
+ * not empty (typed text is never replaced) or nothing was sent yet.
+ */
+export function recallLastPrompt(prompts: readonly string[], draft: string): string | null {
+	if (draft !== "") return null;
+	return prompts[prompts.length - 1] ?? null;
+}
+
 /**
  * ARIA for the textarea while the `/` `#` `@` menu is its popup: focus stays in the field, the highlight moves, so the
  * field points at the list and at the highlighted option. Closed menu: no attributes at all.
@@ -152,14 +201,10 @@ export function menuAria(open: boolean, listId: string, optionId: (i: number) =>
 	return { role: "combobox", "aria-autocomplete": "list", "aria-controls": listId, "aria-expanded": "true", ...(count ? { "aria-activedescendant": optionId(index) } : {}) };
 }
 
-/** Ctrl+number sends a follow-up; Shift mirrors Shift+click (fill only). */
-export function followUpKey(
-	e: Pick<KeyboardEvent, "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "defaultPrevented" | "repeat" | "isComposing" | "key" | "keyCode">,
-	count: number,
-) {
-	if (!e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return null;
-	// Shift changes the top-row character, but with Num Lock off a keypad key is navigation (e.g. Ctrl+End).
-	const digit = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
-	if (!digit || Number(digit) > count || (e.code.startsWith("Numpad") && e.key !== digit)) return null;
-	return { index: Number(digit) - 1, fillOnly: e.shiftKey };
+/** Preserve the number-pad alias for a bound digit, but not when Num Lock turns the key into navigation. */
+export function followUpKeypad(e: KeyEvent, bindings: Record<string, string>): FollowUpId | undefined {
+	if (!/^Numpad[0-9]$/.test(e.code) || e.key !== e.code.slice(-1)) return;
+	const combo = buildCombo({ mod: e.ctrlKey || e.metaKey, alt: e.altKey, shift: e.shiftKey }, [e.key]);
+	const id = actionFor(combo, bindings);
+	return id && isFollowUp(id) ? id : undefined;
 }

@@ -86,6 +86,60 @@ function makeHost(store: SessionStore, overrides: Partial<PeerHost> = {}) {
 }
 
 describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
+	test("Stop during a speed approval cancels even a plain create queued behind it", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("a", "A1");
+			const stop = new AbortController(), started = Promise.withResolvers<void>();
+			let calls = 0;
+			const { peers, delivered } = makeHost(store, {
+				create: async (_input, _parent, _remote, signal) => {
+					calls++;
+					started.resolve();
+					if (!signal?.aborted) await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+					throw signal!.reason;
+				},
+			});
+			const first = peers.create("a", { message: "first", serviceTier: "priority" }, stop.signal);
+			await started.promise;
+			const next = peers.create("a", { message: "queued" }, stop.signal);
+			stop.abort(new Error("stopped"));
+			const results = await Promise.allSettled([first, next]);
+			expect(results.map(r => r.status)).toEqual(["rejected", "rejected"]);
+			expect(calls).toBe(1);
+			expect(delivered).toHaveLength(0);
+		} finally { db.close(); }
+	});
+
+	test("only pre-dispatch rejections carry peer codes; long remote reads stay bounded", async () => {
+		const { db, store, seed } = makeStore();
+		try {
+			seed("b", "B1");
+			const { peers, delivered } = makeHost(store);
+			const request = { action: "send" as const, server: "lab", sender: "R", name: "B1", message: "x".repeat(8000) };
+			await expect(peers.localPeer({ ...request, message: request.message + "x" })).rejects.toMatchObject({ peerRejection: "invalid" });
+			await peers.localPeer(request);
+			expect(delivered[0]?.text.endsWith(request.message)).toBe(true);
+			expect(delivered[0]?.text).toContain('server="lab", to="R"');
+			for (let i = 0; i < 9; i++) {
+				await expect(peers.localPeer({ ...request, name: "missing" })).rejects.toMatchObject({ peerRejection: "missing", message: "missing" });
+			}
+			await expect(peers.localPeer(request)).rejects.toMatchObject({ peerRejection: "limited" });
+			const late = async (): Promise<never> => { throw Object.assign(new Error("private"), { peerRejection: "missing" }); };
+			const failing = makeHost(store, { deliver: late, create: late }).peers;
+			for (const action of ["create", "send"] as const) {
+				const error = await failing.localPeer({ ...request, action }).catch(e => e);
+				expect(error).not.toHaveProperty("peerRejection");
+				expect(error.message).toContain("delivery uncertain");
+			}
+			for (let i = 0; i < 40; i++) store.appendMessage("b", i, { role: "user", timestamp: i, content: `${i}: ${request.message}` });
+			const text = await peers.localPeer({ ...request, action: "read", count: 40 });
+			expect(text.length).toBeLessThanOrEqual(32_000);
+			expect(text).toContain("older message(s) left out");
+			expect(text).toContain("user: 39:");
+		} finally { db.close(); }
+	});
+
 	test("peer reads hide client metadata, remote reads omit tools and explain empty windows", async () => {
 		const { db, store, seed } = makeStore();
 		try {
@@ -103,8 +157,8 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			store.appendMessage("b", 1, { role: "assistant", content: [{ type: "toolCall", name: "ls", id: "call", arguments: { arg: "arg-only" } }] } as any);
 			store.appendMessage("b", 2, { role: "toolResult", toolName: "ls", toolCallId: "call", isError: false, content: [{ type: "text", text: "result-only" }], timestamp: 2 });
 			expect(await remote(3)).toBe("user: visible");
-			expect(await remote(1)).toContain("no visible messages");
-			expect(await remote(2)).toContain("no visible messages");
+			expect(await remote(1)).toBe("user: visible");
+			expect(await remote(2)).toBe("user: visible");
 			expect(peers.read("a", "B1", 3, true)).toContain("result-only");
 			expect(JSON.stringify(store.lastMessages("b", 3))).toContain("client-only");
 			const inbox = new PeerInbox(db);
@@ -113,6 +167,7 @@ describe("PeerService unit regressions (bugs 1, 2, 3)", () => {
 			inbox.attach("b", prompt);
 			store.appendMessage("b", 3, prompt);
 			expect(await remote(1)).toBe("user: next");
+			expect(await remote(2)).toBe("user: visible\nuser: next");
 			expect(JSON.stringify(store.lastMessages("b", 1))).toContain("private-mail");
 			store.appendMessage("b", 4, { role: "user", timestamp: 4, content: [
 				{ type: "text", text: "<pipaya-docs> example" },
@@ -387,12 +442,32 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("remote batches yield to people without draining local inbox mail or accepting a hop override", async () => {
+	test("a remote steer leaves local inbox mail for the next local prompt", async () => {
+		const [sender, target] = [await mk(), await mk()];
+		const { peers } = app.sessions;
+		const name = app.sessions.get(target).name;
+		const release = await holdWatcher(target);
+		try {
+			await until(() => upstream.requests.some(r => JSON.stringify(r.body?.messages.at(-1)).includes(`hold watcher ${target}`)));
+			await peers.send(sender, name, "local-only", { wake: false });
+			await peers.localPeer({ action: "manage", op: "send", server: "lab", sender: "R", senderId: "remote", hops: 0,
+				name, message: "remote-steer", options: { mode: "steer" } }, { id: "lab" });
+			expect(app.sessions.status(target).queuedMessages).toMatchObject([{ mode: "steer", text: expect.stringContaining("remote-steer") }]);
+		} finally { release(); }
+		await idle(target);
+		expect(await said(target)).toContain("remote-steer");
+		expect(await said(target)).not.toContain("local-only");
+		await app.sessions.send(target, { text: "local turn" });
+		await idle(target);
+		expect(await said(target)).toContain("local-only");
+	});
+
+	test("remote batches retain the highest hop depth, yield to people and leave the local inbox alone", async () => {
 		const [a, target] = [await mk(), await mk()];
 		const { peers } = app.sessions;
 		const name = app.sessions.get(target).name;
-		const remote = (message: string) => {
-			const request = { action: "send" as const, server: "lab", sender: "R", name, message, hops: 0 };
+		const remote = (message: string, hops: number) => {
+			const request = { action: "send" as const, server: "lab", sender: "R", name, message, hops };
 			return peers.localPeer(request);
 		};
 		const release = await holdWatcher(target);
@@ -400,15 +475,14 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 			// The initial user prompt must have passed message_start before mail arrives.
 			await until(() => upstream.requests.some(r => JSON.stringify(r.body?.messages.at(-1)).includes(`hold watcher ${target}`)));
 			await peers.send(a, name, "passive-only", { wake: false });
-			await remote("remote-one");
-			await remote("remote-two");
+			await remote("remote-one", 5);
+			await remote("remote-two", 1);
 			await app.sessions.send(target, { mode: "follow_up", text: "person" });
 			const queue = app.sessions.status(target).queuedMessages;
 			expect(queue).toHaveLength(2);
 			expect(queue[0]?.text).toBe("person");
 			expect(queue[1]?.text).toMatch(/remote-one[\s\S]*remote-two/);
 			expect(app.sessions.cancelQueued(target, "follow_up", "person")).toBe(true);
-			peers.received(target, 6);
 		} finally { release(); }
 		await idle(target);
 		expect(await said(target)).toContain("remote-two");
@@ -431,7 +505,7 @@ describe("SessionManager integration regressions (bugs 2, 4, 5)", () => {
 			await compact("/compact 1");
 			await peers.send(a, name, "one");
 			await compact("/compact 2");
-			await peers.localPeer({ action: "send", server: "lab", sender: "R", name, message: "two" });
+			await peers.localPeer({ action: "send", server: "lab", sender: "R", name, message: "two", hops: 3 });
 			await peers.send(b, name, "three", { notify: true });
 			await app.sessions.send(target, { mode: "follow_up", text: "person" });
 			expect(rows()).toEqual(["first", "/compact 1", "one", "/compact 2", "person", "two", "three"]);

@@ -24,6 +24,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   picker    the picker list uses verticalFade inside its own .vfade host, separate from the search and footer.
             Model options and short scale questions share the Segmented scale control.
   scope     scoped management lists share the initial Project / Global selection rule
+  detail    list details share one Back arrow and a detail title via ListBack.
   opener    keep leading artwork inside the single detail button, switches outside.
   facts     outline badges side by side: use InlineFacts instead of boxing each detail.
   chip      markup `class="chip …"`: a hand-made state pill (use Badge; a toggle is a Switch, one-of-N a Segmented).
@@ -249,6 +250,12 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Fade the scrolling picker list inside a dedicated .vfade host"))
         if f.name in ("SubagentsPanel.svelte", "TemplatesPanel.svelte") and not re.search(r"^\s*\w+\s*\?\?=\s*initialListScope\s*\(", text, re.M):
             hits.append((str(f.relative_to(ROOT)), "scope", "Use initialListScope on first load, counting all rows"))
+        if "<ListBack" in text:
+            for back in re.finditer(r"<ListBack\b((?:=>|[^>])*)>", text):
+                if not re.search(r"\btitle=", back[1]):
+                    hits.append((str(f.relative_to(ROOT)), "detail", "Give ListBack the detail title, not a separate list label"))
+            if re.search(r'<(?:IconButton|Icon)\b[^>]*(?:icon|name)="chevron-left"', text):
+                hits.append((str(f.relative_to(ROOT)), "detail", "Keep the only Back arrow in ListBack"))
         if f.name in ("ListItem.svelte", "ExtensionRow.svelte"):
             opener = re.search(r'<button\b[^>]*class="expand\b[^>]*>(.*?)</button>', text, re.S)
             lead = "{@render lead()}" if f.name == "ListItem.svelte" else "<ItemIcon"

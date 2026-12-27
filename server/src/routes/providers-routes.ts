@@ -1,6 +1,7 @@
 import { ACP_AGENT_KINDS, acpProviderId, AGENT_SPECS, isAcpProvider } from "../acp/profiles.ts";
 import type { Database } from "bun:sqlite";
 import type { FastifyInstance } from "fastify";
+import { PRIMARY_KEY_ID } from "../connection-keys.ts";
 import { AccountEmails } from "../account-email.ts";
 import type { Configuration } from "../configuration.ts";
 import type { SqliteCredentialStore } from "../credential-store.ts";
@@ -92,14 +93,21 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			// like GET /providers: the owner's apps (paired phones too) see the account, an extension does not
 			const extension = extensionCallerOf.has(req.raw);
 			const showAccount = !extension;
-			const list = await Promise.all((await providerLimits.signedIn()).map(async (p) => {
-				const q = await (extension ? providerLimits.readStale(p.id) : providerLimits.read(p.id, req.query.refresh === "1"));
+			const providers = await providerLimits.signedIn();
+			await Promise.all(providers.map(async (p) => {
+				await (extension ? providerLimits.readStale(p.id) : providerLimits.read(p.id, req.query.refresh === "1"));
 				if (showAccount) await accountEmails.backfill(p.id).catch(() => undefined);
+			}));
+			// Read one current snapshot after all awaits; a chat or login change may have replaced a sibling.
+			const list = [];
+			for (const p of providers) {
+				const q = providerLimits.cached(p.id);
+				if (!q) continue;
 				const email = showAccount ? accountEmails.current(p.id) : undefined;
 				// an error text can name the account: only the owner's apps see it
 				const { error, ...rest } = q;
-				return { ...rest, ...(showAccount && error ? { error } : {}), profileId: p.id, agent: p.id, provider: p.name, label: email ?? p.name };
-			}));
+				list.push({ ...rest, ...(showAccount && error ? { error } : {}), profileId: p.id, agent: p.id, provider: p.name, label: email ?? p.name });
+			}
 			return { quotas: list };
 		},
 	});
@@ -134,6 +142,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 					key: req.body.key,
 					...(origin ? { origin } : {}),
 				} as import("@earendil-works/pi-ai").Credential));
+				configuration.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+				configuration.keys.capacity.wake(id);
 				accountEmails.clear(id);
 				bus.publish(null, "provider_updated", { id, configured: true });
 			});
@@ -147,6 +157,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
 			if (RESERVED_CREDENTIAL_IDS.has(id)) throw notFound("provider");
 			await logins.whileChanging(id, async () => {
 				await credentials.deleteWithCleanup(id, () => accountEmails.clear(id));
+				configuration.keys.cooldowns.clear(id, PRIMARY_KEY_ID);
+				configuration.keys.capacity.wake(id);
 				bus.publish(null, "provider_updated", { id, configured: Boolean(await registry.models.checkAuth(id).catch(() => undefined)) });
 			});
 			return { ok: true };

@@ -12,6 +12,9 @@ import type { AcpQuotaReading } from "./quota.ts";
  *
  * The other account keeps no memory of the chat (each account's CLI keeps its own conversations), so the chat's recent
  * transcript goes over with the prompt, as a handoff does.
+ *
+ * `distribute` (off unless saved) is a separate switch: a new chat is started on the account of that CLI with free turns
+ * (`pickAccount` in profiles.ts), whatever `enabled` says about moving a running chat.
  */
 
 export const ACP_FAILOVER_KINDS = ["claude", "codex", "agy"] as const;
@@ -20,6 +23,8 @@ type Kind = (typeof ACP_FAILOVER_KINDS)[number];
 const Entry = Type.Object({
 	enabled: Type.Boolean({ description: "Switch to the next account when the chat's account has spent its usage limit" }),
 	onSignedOut: Type.Boolean({ description: "Also switch when the chat's account turns out signed out" }),
+	roundRobin: Type.Optional(Type.Boolean({ description: "Rotate eligible accounts per new automatic task while distribution is on. Default: fill in priority order." })),
+	distribute: Type.Optional(Type.Boolean({ description: "Start a new chat on the account of this CLI with free turns (least over its limit when all are full) instead of always the first one; absent = off, and independent of `enabled`" })),
 }, { additionalProperties: false });
 export type AcpFailoverEntry = Static<typeof Entry>;
 export const AcpFailoverSchema = Type.Object({ claude: Entry, codex: Entry, agy: Entry }, { additionalProperties: false });

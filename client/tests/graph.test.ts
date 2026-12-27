@@ -273,6 +273,17 @@ describe("buildGraph", () => {
 		expect(q.has(mid("p", "m2"))).toBe(true);
 	});
 
+	test("activeOnly keeps unread completions without marking them live until read", () => {
+		const states: Record<string, Activity> = { result: "done", closed: "done" };
+		const srv = server("a", [session("result"), session("closed", { closed: true })], { states });
+		const g = fitGraph([srv], { activeOnly: true }, 1280, 720);
+		expect(g.cards.get("s:a/result")?.activity).toBe("done");
+		expect(g.cards.has("s:a/closed")).toBe(false);
+		expect(focusCards(g)).toEqual([]);
+		states.result = "idle";
+		expect(buildGraph([srv], { activeOnly: true }).cards.size).toBe(0);
+	});
+
 	test("activeOnly filters out idle sessions/models/servers while preserving open spawn ancestors and running-delegate callers", () => {
 		const srvActive = server(
 			"a",
@@ -786,14 +797,14 @@ describe("helpers", () => {
 		expect(fitView(g, 300, 300).x).toBe(FIT_PAD.x);
 		expect(fitView(buildGraph([]), 800, 600)).toEqual({ k: 1, x: FIT_PAD.x, y: FIT_PAD.y });
 	});
-	test("fitView: a height-limited graph clears the floating toolbar", () => {
+	test("fitView: a height-limited graph keeps the pad at the bottom", () => {
 		const g = buildGraph([server("a", Array.from({ length: 10 }, (_, i) => session(`s${i}`)))]);
 		const h = 800;
 		const v = fitView(g, 4000, h);
 		expect(v.k).toBeGreaterThan(FIT_MIN);
 		expect(v.k).toBeLessThan(1);
 		const bottom = Math.max(...[...g.cards.values()].map((c) => v.y + (c.y + c.h / 2) * v.k));
-		expect(h - 16 - 42 - bottom).toBeGreaterThanOrEqual(12);
+		expect(h - bottom).toBeGreaterThanOrEqual(FIT_PAD.y - 0.001);
 	});
 	test("fitView: a graph that does not fit opens on the chats at work, never past its own ends", () => {
 		const many = Array.from({ length: 40 }, (_, i) => session(`s${i}`));

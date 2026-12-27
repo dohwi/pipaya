@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AcpQuotas, type AcpQuotaReading } from "../src/acp/quota.ts";
-import { AcpRefresher, AFTER_RUN_MS, CONNECTIONS_MS, IDLE_QUOTA_MS, IN_USE_MS, IN_USE_QUOTA_MS, INTEREST_MS, MODELS_MS, type AcpRefreshProfile } from "../src/acp/refresh.ts";
+import { AcpRefresher, AFTER_RUN_MS, IDLE_QUOTA_MS, IN_USE_MS, IN_USE_QUOTA_MS, INTEREST_MS, MODELS_MS, type AcpRefreshProfile } from "../src/acp/refresh.ts";
 
 const base: AcpRefreshProfile = { id: "a", enabled: true, loggedIn: true, fault: false, modelsFetchedAt: 0, modelsLoading: false };
 
@@ -9,7 +9,6 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 	const cache = new Map<string, AcpQuotaReading>();
 	const reads: [string, boolean | undefined][] = [];
 	const models: string[] = [];
-	let connections = 0;
 	let updates = 0;
 	const r = new AcpRefresher({
 		profiles: async () => list,
@@ -24,11 +23,10 @@ function rig(list: AcpRefreshProfile[], opts: { readThrows?: boolean } = {}) {
 				return v;
 			},
 		},
-		refreshConnections: () => { connections++; },
 		updateTools: () => { updates++; if (opts.readThrows) throw new Error("boom"); },
 		now: () => now,
 	});
-	return { r, reads, models, cache, connections: () => connections, updates: () => updates, advance: (ms: number) => { now += ms; }, at: () => now };
+	return { r, reads, models, cache, updates: () => updates, advance: (ms: number) => { now += ms; }, at: () => now };
 }
 
 describe("AcpRefresher", () => {
@@ -119,18 +117,9 @@ describe("AcpRefresher", () => {
 			{ ...base, id: "never", modelsFetchedAt: null },
 			{ ...base, id: "out", loggedIn: false, modelsFetchedAt: 1 },
 		];
-		const y = new AcpRefresher({ profiles: async () => list, refreshModels: (id) => x.models.push(id), quotas: { cached: () => undefined, read: async () => { throw new Error("x"); } }, refreshConnections: () => {}, now: x.at });
+		const y = new AcpRefresher({ profiles: async () => list, refreshModels: (id) => x.models.push(id), quotas: { cached: () => undefined, read: async () => { throw new Error("x"); } }, now: x.at });
 		await y.tick();
 		expect(x.models).toEqual(["old1"]);
-	});
-
-	test("API connections are re-read every interval, not on the first pass; overlapping ticks share one pass", async () => {
-		const x = rig([]);
-		await Promise.all([x.r.tick(), x.r.tick()]);
-		expect(x.connections()).toBe(0);
-		x.advance(CONNECTIONS_MS);
-		await Promise.all([x.r.tick(), x.r.tick()]);
-		expect(x.connections()).toBe(1);
 	});
 });
 

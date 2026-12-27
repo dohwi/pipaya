@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { applyDirDrop, leaveToStandalone, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
+import { applyDirDrop, leaveToStandalone, moveManualProject, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
 import type { DirBlock } from "../src/lib/nav";
-import { projectBlocks, withEmptyProjects, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
+import { isManualRoot, projectBlocks, withEmptyProjects, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
 
 const tab = (id: string) => ({ kind: "session", id, session: { id } }) as never;
 const dir = (path: string, ...ids: string[]): DirBlock => ({ path, tabs: ids.map(tab) });
@@ -793,5 +793,107 @@ describe("empty hand-made projects", () => {
 		const big = { projects: [{ id: "m", name: "M", dirs: ["/b", "/x", "/y"] }] };
 		expect(drop(three, ["/a", "/b", "/c"], "/b", { id: "project:manual:m", place: "before" }, big)).toEqual(["/a", "/b", "M:manual:m[]", "/c"]);
 		expect(drop(three, ["/a", "/b", "/c"], "/b", { id: "project:manual:m", place: "after" }, big)).toEqual(["/a", "M:manual:m[]", "/b", "/c"]);
+	});
+});
+
+describe("moveManualProject", () => {
+	const move = (blocks: readonly SidebarBlock[], order: readonly string[], root: string, drop: Parameters<typeof moveManualProject>[3]) =>
+		moveManualProject(blocks, order, root, drop, []);
+	/** Blocks as drawn for a raw `order`, which may also name an empty hand-made row the folder order itself never stores. */
+	const drawn = (over: ProjectOverrides, order: readonly string[]) =>
+		withEmptyProjects(projectBlocks(order.filter((p) => !isManualRoot(p)).map((p) => dir(p)), {}, over), over.projects ?? [], order);
+
+	test("moves an interleaved manual project beside a top-level folder, keeping its raw member order", () => {
+		// Raw order [/a, /t1, /b, /t2, /c] with P's stored order [/b, /a]: P draws at /a's slot as P[/b, /a].
+		const over: ProjectOverrides = { projects: [{ id: "p1", name: "P1", dirs: ["/b", "/a"] }] };
+		const order = ["/a", "/t1", "/b", "/t2", "/c"];
+		const blocks = drawn(over, order);
+		expect(shape(blocks)).toEqual(["M:manual:p1[/b,/a]", "/t1", "/t2", "/c"]);
+		// The interleaved members move as one run in raw order (/a then /b), not in the stored /b, /a.
+		expect(move(blocks, order, "manual:p1", { id: "dir:/t2", place: "before" })).toEqual(["/t1", "manual:p1", "/a", "/b", "/t2", "/c"]);
+		expect(move(blocks, order, "manual:p1", { id: "dir:/c", place: "after" })).toEqual(["/t1", "/t2", "/c", "manual:p1", "/a", "/b"]);
+		// Already right below /t1, a member of itself, or a merge: nothing to do.
+		expect(move(blocks, order, "manual:p1", { id: "dir:/t1", place: "before" })).toBeNull();
+		expect(move(blocks, order, "manual:p1", { id: "dir:/a", place: "before" })).toBeNull();
+		expect(move(blocks, order, "manual:p1", { id: "dir:/t2", place: "over" })).toBeNull();
+	});
+
+	test("moves a manual project before/after another top-level project without crossing its interleaved folders", () => {
+		const over: ProjectOverrides = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/a", "/b"] },
+				{ id: "q1", name: "Q1", dirs: ["/c", "/e"] },
+			],
+		};
+		// Raw [/a, /x, /b, /c, /y, /e]: P draws at /a, Q at /c, and /y sits between Q's members.
+		const order = ["/a", "/x", "/b", "/c", "/y", "/e"];
+		const blocks = drawn(over, order);
+		expect(shape(blocks)).toEqual(["M:manual:p1[/a,/b]", "/x", "M:manual:q1[/c,/e]", "/y"]);
+		// Before Q = Q's drawn slot at /c; after Q = right after it (ahead of /y), never past /e.
+		expect(move(blocks, order, "manual:p1", { id: "project:manual:q1", place: "before" })).toEqual(["/x", "manual:p1", "/a", "/b", "/c", "/y", "/e"]);
+		expect(move(blocks, order, "manual:p1", { id: "project:manual:q1", place: "after" })).toEqual(["/x", "/c", "manual:p1", "/a", "/b", "/y", "/e"]);
+	});
+
+	test("moves an empty manual project by keeping its root in the folder order", () => {
+		const over: ProjectOverrides = { projects: [{ id: "m", name: "M", dirs: ["/gone", "/also-gone"] }] };
+		// `dirOrder` holds folders only; the empty row is drawn from `manual:m`, which stood between /a and /b.
+		const order = ["/a", "manual:m", "/b", "/c"];
+		const paths = ["/a", "/b", "/c"];
+		const blocks = drawn(over, order);
+		expect(shape(blocks)).toEqual(["/a", "M:manual:m[]", "/b", "/c"]);
+		expect(move(blocks, paths, "manual:m", { id: "dir:/c", place: "after" })).toEqual(["/a", "/b", "/c", "manual:m"]);
+		expect(move(blocks, paths, "manual:m", { id: "dir:/a", place: "before" })).toEqual(["manual:m", "/a", "/b", "/c"]);
+		// Already right after /a and right before /b.
+		expect(move(blocks, paths, "manual:m", { id: "dir:/a", place: "after" })).toBeNull();
+		expect(move(blocks, paths, "manual:m", { id: "dir:/b", place: "before" })).toBeNull();
+
+		// A folder project moving around the empty row keeps the row's root once, in its new place.
+		const two: ProjectOverrides = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/a", "/b"] },
+				{ id: "m", name: "M", dirs: ["/gone", "/also-gone"] },
+			],
+		};
+		const rows = drawn(two, ["/a", "/b", "/c", "manual:m"]);
+		expect(shape(rows)).toEqual(["M:manual:p1[/a,/b]", "/c", "M:manual:m[]"]);
+		expect(move(rows, ["/a", "/b", "/c"], "manual:p1", { id: "project:manual:m", place: "after" })).toEqual(["/c", "manual:m", "manual:p1", "/a", "/b"]);
+	});
+
+	test("a moved project stays put when a closed member returns, including when all were closed", () => {
+		const project = { id: "p", name: "P", dirs: ["/closed", "/visible"] };
+		const over = { projects: [project] };
+		for (const paths of [["/visible", "/x"], ["/x"]]) {
+			const blocks = drawn(over, ["manual:p", ...paths]);
+			const saved = moveManualProject(blocks, paths, "manual:p", { id: "dir:/x", place: "after" }, project.dirs)!;
+			expect(saved.slice(0, 2)).toEqual(["/x", "manual:p"]);
+			expect(shape(drawn(over, saved))).toEqual(["/x", "M:manual:p[/closed,/visible]"]);
+			expect(saved).toHaveLength(4);
+		}
+	});
+
+	test("rejects merges, self drops, a project's own member, and folders owned by another project", () => {
+		const over: ProjectOverrides = {
+			projects: [
+				{ id: "p1", name: "P1", dirs: ["/a", "/b"] },
+				{ id: "q1", name: "Q1", dirs: ["/c", "/d"] },
+			],
+		};
+		const order = ["/a", "/x", "/b", "/c", "/d"];
+		const blocks = drawn(over, order);
+		expect(shape(blocks)).toEqual(["M:manual:p1[/a,/b]", "/x", "M:manual:q1[/c,/d]"]);
+		// A header never merges onto another block, nor onto itself.
+		expect(move(blocks, order, "manual:p1", { id: "project:manual:q1", place: "over" })).toBeNull();
+		expect(move(blocks, order, "manual:p1", { id: "project:manual:p1", place: "after" })).toBeNull();
+		// /c lives inside Q1, so it is no top-level block: a project is never dropped inside another.
+		expect(move(blocks, order, "manual:p1", { id: "dir:/c", place: "before" })).toBeNull();
+		// Git projects and plain folders have no movable header.
+		const repos: RepoMap = { "/r": repo("/r", "/r", "main"), "/r-1": repo("/r", "/r-1", "f1") };
+		const gitBlocks = projectBlocks([dir("/r"), dir("/r-1"), dir("/x")], repos);
+		expect(shape(gitBlocks)).toEqual(["G:/r[/r,/r-1]", "/x"]);
+		expect(move(gitBlocks, ["/r", "/r-1", "/x"], "/r", { id: "dir:/x", place: "after" })).toBeNull();
+		expect(move(blocks, order, "/x", { id: "dir:/c", place: "after" })).toBeNull();
+		// A project no longer drawn (stale root) or a vanished target is a no-op.
+		expect(move(blocks, order, "manual:gone", { id: "dir:/x", place: "after" })).toBeNull();
+		expect(move(blocks, order, "manual:p1", { id: "dir:/vanished", place: "after" })).toBeNull();
 	});
 });

@@ -166,6 +166,8 @@ test("every built-in shape is drawn inside its tile as a small PNG", () => {
 test("an agent chooses icons with server_settings, only for listed items and pictures it may read", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pipaya-icon-agent-"));
 	const home = join(root, "home"), ws = join(root, "work"), here = join(ws, "shop");
+	// Isolate the fixture from skills installed in ancestors of the test temp directory.
+	mkdirSync(join(ws, ".git"), { recursive: true });
 	const text = (path: string, data: string | Buffer) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, data); };
 	text(join(home, ".agents/skills/notes/SKILL.md"), "---\nname: notes\ndescription: Notes\n---\nBody");
 	text(join(here, ".agents/skills/local/SKILL.md"), "---\nname: local\ndescription: Local\n---\nBody");

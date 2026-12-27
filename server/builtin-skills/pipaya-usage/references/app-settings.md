@@ -34,12 +34,15 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `reducedMotion` | `"system"` or `"on"` |
 | `nativeInputKeys` | boolean. In text fields, the OS editing keys (⌘←/→) win over app shortcuts |
 | `voiceKeyInInputs` · `voiceDuckMedia` · `voiceDuckLevel` | boolean · boolean · 0–80 (media volume in percent while dictating) |
+| `tray` | boolean (tray / menu bar icon; Windows and macOS apps only) |
 | `limitStrip` · `limitAlert` | `"auto"` or `"off"` · `0`, `10`, `20`, `30` (remaining percent that shows a toast; 0 = never) |
 | `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
-| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Name only the fields to change. |
+| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Extra counts fold behind More only in chat panes up to 600 px wide, regardless of the window width. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
 ## `keybindings`
+
+`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 
 Use `{"action":"show"}` to find the exact action and check for fixed or conflicting bindings. If a change would unbind an unrelated action, do not silently take it; resolve the conflict first. Example after checking the device: `{"action":"set","device":"<id>","keybindings":{"newChat":"Mod+Shift+K"}}`. Check `applied` and `skipped`, then confirm with `show` on the same device. A timeout can still apply later; do not immediately overwrite a pending change. For manual editing use `[Shortcuts](pipaya://settings/keys)` (Settings → Shortcuts).
 
@@ -48,10 +51,18 @@ keys: `"Mod+K"`, `"Mod+Shift+P"`, `"Mod+B+V"` (Ctrl+B, then V). `Mod` is Ctrl on
 come from `KeyboardEvent.code` with the `Key`/`Digit` prefix dropped: `K`, `1`, `Comma`, `Period`, `Slash`, `Minus`,
 `Equal`, `BracketLeft`, `Backslash`, `Space`, `ArrowUp`, `F6`.
 
+In a split group, `F6` (`cyclePane`) and `Shift+F6` (`cyclePaneBack`) cycle focus in layout order. Add `Mod` to swap the focused pane with the next (`swapPaneNext`) or previous (`swapPanePrev`) pane instead. Both directions wrap.
+
 - `""` unbinds the action. `null` restores its default.
 - If a conflicting combo is sent, the device moves it to the new action and leaves the other action unbound. The result
   says `(taken from <id>)`.
 - The device skips fixed shortcuts (`stop` Esc, `steer` Enter, `renameTab` F2) and any combo they use.
+
+The command palette (`Mod+Shift+P`) runs app actions, including unassigned ones. `Mod+Slash` opens Shortcuts. Defaults depend on the platform: the Windows desktop app uses Alt+arrows for tabs and rows, while browsers and macOS keep their native navigation. `Mod+B` starts layout chords (V/H split, T terminal, F files, E panel, 1–9 select tabs without sending a follow-up). `Mod+Shift+F` searches open conversations on the active server after Enter. The search only shows up to 200 recent matches, using one page per conversation.
+
+Follow-up suggestions are local to the focused, unlocked chat, not palette commands. In Settings → Shortcuts → Chat, `followUpSend1`–`followUpSend5` send the corresponding suggestion immediately (`Mod+1`–`Mod+5`); `followUpFill1`–`followUpFill5` insert it into the composer (`Mod+Shift+1`–`Mod+Shift+5`). Each can be changed or cleared independently.
+
+Settings → Shortcuts filters changed, unassigned and previously used actions, supports key capture and swapping, and saves named presets on this device. JSON import/export and undo cover app bindings, not extensions. Resetting a group keeps other groups’ assignments. With `mod-enter` send mode the device reserves `Mod+Enter` too. Reversed multi-key combinations also conflict because simultaneously held keys match in either order.
 
 ## Over HTTP
 

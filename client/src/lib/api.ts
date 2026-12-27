@@ -483,7 +483,7 @@ export class Api {
 		const res = await this.sendFetch(path, {
 			method,
 			// User actions and recovering the event stream should jump ahead of background reads on busy WebView sockets.
-			...(method === "POST" && (path === "/sessions" || path.endsWith("/messages") || path === "/events/probe" || path === "/stream-tickets")
+			...(method === "POST" && (path === "/sessions" || path.endsWith("/fork") || path.endsWith("/copy-settings") || path.endsWith("/clear") || path.endsWith("/messages") || path.endsWith("/abort") || path === "/events/probe" || path === "/stream-tickets")
 				? { priority: "high" as const } : {}),
 			signal: this.signalFor(this.deadline(signal, timeoutMs)),
 			headers: this.authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...options?.headers }),
@@ -683,6 +683,7 @@ export class Api {
 	setExtensionExecution = (name: string, change: ExtensionExecutionChange) => this.req<{ extensions: unknown[] }>("PUT", `/server-extensions/${encodeURIComponent(name)}/execution`, change);
 	private serverExtensionsRaw = (signal?: AbortSignal) =>
 		this.req<{ canManage?: boolean; extensions: {
+			removal?: "managed" | "external" | "missing";
 			enabled?: boolean;
 			conflicts?: { kind: "tool" | "command"; name: string; candidates: string[]; builtin: boolean; selected: string | null }[];
 			name: string; tools: string[]; commands: { name: string; description?: string; args?: string }[]; commandFamilies: { prefix: string; label?: string }[]; methods: string[]; routes?: { methods: string[]; path: string; public: boolean }[]; providers: string[]; flags: { name: string; description?: string; type: string; value?: boolean | string }[]; events: string[]; companion?: string; title?: string; version?: string; description?: string; descriptions?: Record<string, string>; translations?: Record<string, Record<string, string>>; settings?: unknown[]; settingsId: string; panel?: unknown; ui?: { components: string[]; mounts: { slot: string; component: string; order?: number }[]; replaces: Record<string, string> }; clientPackage?: boolean; error?: string }[]; commands: { name: string; description?: string; args?: string; extension: string }[] }>("GET", "/server-extensions", undefined, signal);
@@ -869,7 +870,7 @@ export class Api {
 	catalog = (refresh = false) => this.req<CatalogInfo>("GET", `/configuration/catalog${refresh ? "?refresh=1" : ""}`, undefined, undefined, 60_000);
 	discoverModels = (input: { baseUrl: string; api: ApiFormat; providerId?: string; apiKey?: string; proxy?: string; keyProxy?: string }) =>
 		this.req<{ models: { id: string; name?: string }[] }>("POST", "/configuration/discover", input, undefined, 60_000);
-	saveCustomProvider = (id: string, input: CustomProviderInput) =>
+	saveCustomProvider = (id: string, input: CustomProviderInput & { createOnly?: boolean }) =>
 		this.req<CustomProvider>("PUT", `/configuration/providers/${encodeURIComponent(id)}`, input);
 	/** Re-read the connection's model list from its upstream now; resolves with the updated connection. */
 	refreshCustomProvider = (id: string) =>
@@ -951,7 +952,29 @@ export class Api {
 		return [...sessions.values()];
 	}
 	workspace = () => this.req<WorkspaceInfo>("GET", "/workspace");
-	createSession = (input: CreateSessionInput = {}) => this.req<Session>("POST", "/sessions", input);
+	/** Reuse an id only on a manual retry of an uncertain POST, never on a second successful creation.
+	 * Local to this connection: reconnecting to a different server cannot reuse a request. */
+	private uncertain = new Map<string, { requestId: string; until: number }>();
+	private async launch(path: string, input: object): Promise<Session> {
+		const key = JSON.stringify([path, input]);
+		const now = Date.now();
+		for (const [k, v] of this.uncertain) if (v.until <= now) this.uncertain.delete(k);
+		const attempt = this.uncertain.get(key) ?? { requestId: uid(), until: now + 5 * 60_000 };
+		try {
+			const result = await this.req<Session>("POST", path, { ...input, requestId: attempt.requestId });
+			if (!result?.id) throw new ApiError(0, "network", t("서버에 연결할 수 없습니다"));
+			this.uncertain.delete(key);
+			return result;
+		} catch (e) {
+			if ((e instanceof ApiError && (e.status === 0 || e.status >= 500 || e.status === 408)) || (e instanceof Error && e.name === "AbortError")) {
+				this.uncertain.set(key, attempt);
+				if (this.uncertain.size > 32) this.uncertain.delete(this.uncertain.keys().next().value!);
+			} else this.uncertain.delete(key);
+			throw e;
+		}
+	}
+	// Only explicit new-chat actions share manual retries. A scheduler, split or first prompt is a separate intent.
+	createSession = (input: CreateSessionInput = {}, launch = false) => launch ? this.launch("/sessions", input) : this.req<Session>("POST", "/sessions", input);
 	copySettings = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/copy-settings`);
 	clearSession = (id: string) => this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/clear`);
 	getSession = (id: string, view?: "chat") => this.req<SessionDetail>("GET", `/sessions/${id}${view ? "?view=chat" : ""}`);
@@ -1007,7 +1030,8 @@ export class Api {
 	/** Starts a CLI chat's agent ahead of the prompt (a server from before this answers 404, which the caller ignores). */
 	prepareAcp = (provider: string, model: string, cwd: string) => this.req<{ warm: boolean }>("POST", "/acp/prepare", { provider, model, cwd });
 	warmAcp = (id: string) => this.req<{ warm: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/acp/warm`);
-	setAcpProfiles = (profiles: AcpProfileInput[]) => this.req<AcpProfilesInfo>("PUT", "/acp/profiles", { profiles });
+	/** `base`: ids of the list the change was made from; the server refuses (409) when accounts came or went since. Older servers ignore it. */
+	setAcpProfiles = (profiles: AcpProfileInput[], base?: string[]) => this.req<AcpProfilesInfo>("PUT", base ? `/acp/profiles?base=${encodeURIComponent(base.join(","))}` : "/acp/profiles", { profiles });
 	/** How each CLI compacts its own context; only the CLIs named change. */
 	setAcpCompaction = (patch: AcpCompactionPatch) => this.req<AcpProfilesInfo>("PUT", "/acp/compaction", patch);
 	/** Automatic account switching per CLI; only the CLIs named change. */
@@ -1049,7 +1073,7 @@ export class Api {
 	/** Delete several at once. Ones running or waiting for the user are skipped and come back in `skipped`. */
 	deleteSessions = (ids: string[]) => this.req<{ deleted: string[]; skipped: string[] }>("POST", "/sessions/delete", { ids }, undefined, 60_000);
 	forkSession = (id: string, atSeq?: number, title?: string) =>
-		this.req<Session>("POST", `/sessions/${id}/fork`, { atSeq, title });
+		this.launch(`/sessions/${encodeURIComponent(id)}/fork`, { atSeq, title });
 	/** Continue the conversation in another agent family: a new session whose first prompt carries a summary of this one. */
 	handoffSession = (id: string, target: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean; snapshot?: boolean; requestId?: string }) =>
 		this.req<Session>("POST", `/sessions/${encodeURIComponent(id)}/handoff`, target, undefined, 120_000);
@@ -1274,15 +1298,18 @@ export class Api {
 
 	/* ---------- workspace read-only file viewer ---------- */
 
-	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean } = {}, signal?: AbortSignal) {
+	workspaceTree(sessionId: string, opts: { dir?: string; q?: string; includeChanges?: boolean; offset?: number } = {}, signal?: AbortSignal) {
 		const params = new URLSearchParams();
 		if (opts.includeChanges === false) params.set("includeChanges", "false");
+		if (opts.offset) params.set("offset", String(opts.offset));
 		if (opts.dir) params.set("dir", opts.dir);
 		if (opts.q) params.set("q", opts.q);
 		const qs = params.toString();
 		return this.req<{
 			workDir: string;
 			entryActions?: boolean;
+			folderCopy?: boolean;
+			nextOffset?: number;
 			dir: string;
 			dirExists?: boolean;
 			isRepo: boolean;
@@ -1313,7 +1340,7 @@ export class Api {
 		return this.req<{ entries: TrashEntry[] }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "trash", path: "" });
 	}
 
-	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string } = {}) {
+	workspaceEntry(sessionId: string, workDir: string, action: "create" | "mkdir" | "rename" | "delete" | "rmdir" | "move" | "copy" | "restore" | "upload", path: string, opts: { name?: string; version?: string; content?: string; recursive?: boolean } = {}) {
 		return this.req<{ item?: TrashEntry }>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action, path, ...opts });
 	}
 
@@ -1503,11 +1530,20 @@ const ROLE_LABELS: Record<string, string> = {
  */
 export function errorText(e: unknown, fallback?: string): string {
 	if (e instanceof ApiError) {
+		if (e.data?.reason === "model_in_use") {
+			const slot = String(e.data.slot);
+			const name = slot === "role" ? t("모델 역할 {role}", { role: String(e.data.role) })
+				: slot === "endpoint" ? t("이 연결의 기본 모델") : slot === "delegate" ? t("서브에이전트 허용 목록") : t(ROLE_LABELS[slot] ?? slot);
+			return t("{name}에서 사용 중인 모델입니다. 해당 설정을 먼저 변경하세요.", { name });
+		}
+		if (e.data?.reason === "models_changed") return t("다른 곳에서 모델 설정이 변경되어 저장하지 않았습니다. 연결을 다시 열어 확인하세요.");
+		if (e.data?.reason === "profiles_changed") return t("그사이 계정 목록이 바뀌어 저장하지 않았습니다. 목록을 확인하고 다시 시도하세요.");
 		if (e.data?.reason === "session_budget") return t("대화 토큰 예산에 도달했습니다. /budget으로 예산을 늘리거나 /budget off로 해제하세요.");
 		if (e.status === 0) return t("서버에 연결할 수 없습니다");
 		if (e.status === 401 || e.status === 403) return t("토큰이 거부되었습니다");
 		if (e.code === "auth_throttled") return t("잘못된 토큰이 여러 번 들어와 잠시 막혔습니다. 1분 뒤 다시 시도하세요");
 		if (isUnsupportedRoute(e)) return t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요");
+		if (e.code === "extension_not_removable") return t("이 확장은 삭제할 수 없습니다. 파일을 직접 변경했다면 서버 확장을 다시 불러오세요.");
 		if (e.code === "not_found") return t("대상을 찾을 수 없습니다");
 		if (e.code === "provider_in_use") {
 			const roles = (e.data?.inUse ?? []) as { role: string; model: string }[];

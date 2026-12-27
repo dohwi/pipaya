@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { listDetail } from "../../lib/dialog";
-	import { errorText, type ExtensionExecutionChange } from "../../lib/api";
+	import { ApiError, errorText, type ExtensionExecutionChange } from "../../lib/api";
 	import Button from "../ui/Button.svelte";
 	import { LocalizedError, t } from "../../lib/i18n";
 	import Icon from "../ui/Icon.svelte";
@@ -69,24 +69,67 @@
 	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => ext.enabled !== false && !ext.error && !missingClient(ext.companion)));
 	/** The server being listed, whether or not it is the open one: its events (settings saved, page changed, reloaded) keep the pages current. */
 	const listed = $derived(serverId ?? app.serverId);
-	let canManage = $state(false);
-	let fetchRevision = 0;
+	let canManage = $state<boolean>();
+	let readProblem = $state("");
+	let latestRead: Promise<ServerExt[] | undefined> | undefined;
 	const serverSettings = $derived(new PageSettings(listed, srvApi));
 	let owner = $state.raw<PageSettings | null>(null);
 	const openServer = $derived(owner === serverSettings && selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
 	let alive = true;
 	onDestroy(() => { alive = false; });
-	async function loadServerSide() {
+	function loadServerSide() {
+		const current = readServerSide();
+		latestRead = current;
+		return current;
+
+		async function readServerSide(): Promise<ServerExt[] | undefined> {
+			const here = serverSettings;
+			const api = srvApi;
+			if (owner !== here) { owner = here; serverSide = []; canManage = undefined; readProblem = ""; }
+			if (!api) return;
+			// Do not expose a new form with defaults while its saved settings are still on the way.
+			const [list, settings] = await Promise.allSettled([api.serverExtensions(), here.load()]);
+			if (!alive || serverSettings !== here) return;
+			// A concurrent extensions_updated event may have started a newer read. Follow its result.
+			if (latestRead !== current) return latestRead;
+			if (list.status === "rejected" || !Array.isArray(list.value?.extensions)) {
+				canManage = undefined;
+				const reason = list.status === "rejected" ? errorText(list.reason) : t("잘못된 응답");
+				readProblem = t("서버 확장 목록을 불러오지 못했습니다: {reason}", { reason });
+				return;
+			}
+			canManage = list.value.canManage === true;
+			serverSide = list.value.extensions;
+			readProblem = settings.status === "rejected" ? t("서버 확장 설정을 불러오지 못했습니다: {reason}", { reason: errorText(settings.reason) }) : "";
+			return list.value.extensions;
+		}
+	}
+
+	function refreshList(reload: boolean) {
 		const here = serverSettings;
 		const api = srvApi;
-		const revision = ++fetchRevision;
-		if (owner !== here) { owner = here; serverSide = []; canManage = false; }
-		if (!api) return;
-		// Do not expose a new form with defaults while its saved settings are still on the way.
-		const [res] = await Promise.all([api.serverExtensions().catch(() => null), here.load().catch(() => {})]);
-		if (!alive || serverSettings !== here || revision !== fetchRevision) return;
-		canManage = !!res?.canManage;
-		if (res) serverSide = res.extensions;
+		if (!api || owner !== here || (reload && !canManage)) return;
+		void run("$reload", async () => {
+			if (reload) {
+				try { await api.reloadServerExtensions(); }
+				catch (cause) {
+					if (!alive || serverSettings !== here) return;
+					if (cause instanceof ApiError && cause.status === 403) canManage = false;
+					tasks.error = t("서버 확장을 다시 불러오지 못했습니다: {reason}", { reason: errorText(cause) });
+					return;
+				}
+			}
+			if (!alive || serverSettings !== here) return;
+			const [entries, refreshed] = await reloadServer();
+			if (!alive || serverSettings !== here || !entries || readProblem) return;
+			if (!refreshed) {
+				tasks.notice = t("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.");
+				return;
+			}
+			const failed = entries.filter((ext) => ext.error).length;
+			if (failed) tasks.notice = t("서버 확장 {n}개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.", { n: failed });
+			else app.toast(reload ? t("서버 확장을 다시 불러왔습니다.") : t("서버 확장 목록을 새로고쳤습니다."), "ok");
+		});
 	}
 
 	function configure(ext: ServerExt, change: ExtensionExecutionChange) {
@@ -278,7 +321,7 @@
 	/** The server extension on the open server that pairs with the open client extension */
 	const pairedServer = $derived(selected ? serverSide.find((e) => e.companion === selected) : undefined);
 	const openEntry = $derived(selected ? list.find((e) => e.package.manifest.id === selected) : undefined);
-	$effect(() => { if (selected && !openEntry && !(selected.startsWith("srv:") && (!serverSide.length || openServer))) selected = null; });
+	$effect(() => { if (selected && !openEntry && !(selected.startsWith("srv:") && (canManage === undefined || openServer))) selected = null; });
 	function closeDetail() {
 		selected = null;
 		tasks.removing = null;
@@ -451,16 +494,26 @@
 	}
 
 	function removeServer(ext: ServerExt, keepSettings: boolean) {
+		const api = srvApi;
+		if (!api || !canManage || ext !== openServer || ext.removal !== "managed" || tasks.removing !== srvKey(ext.name)) return;
 		void run(srvKey(ext.name), async () => {
-			const api = srvApi;
-			if (!api) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
 			const key = serverDraftKey(listed, ext);
-			await api.removeServerExtension(ext.name, keepSettings);
+			try { await api.removeServerExtension(ext.name, keepSettings); }
+			catch (cause) {
+				if (!alive || api !== srvApi) return;
+				tasks.closeRemove();
+				await reloadServer();
+				throw new LocalizedError(errorText(cause));
+			}
 			extensionDrafts.clear(key);
+			if (!alive || api !== srvApi) return;
 			tasks.closeRemove();
-			selected = null;
-			await reloadServer();
-			app.toast(keepSettings ? t("확장을 삭제했습니다. 설정값은 유지했습니다.") : t("확장과 설정값을 삭제했습니다."), "ok");
+			if (selected === srvKey(ext.name)) selected = null;
+			const [entries, refreshed] = await reloadServer();
+			if (!alive || api !== srvApi || !entries || readProblem) return;
+			if (!refreshed) tasks.notice = t("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.");
+			else if (entries.some(e => e.name.split("/")[0] === ext.name.split("/")[0])) tasks.notice = t("설치본은 삭제했지만 같은 이름의 다른 확장이 남아 있습니다.");
+			else app.toast(keepSettings ? t("확장을 삭제했습니다. 설정값은 유지했습니다.") : t("확장과 설정값을 삭제했습니다."), "ok");
 		}, t("삭제하지 못했습니다"));
 	}
 
@@ -575,6 +628,7 @@
 		{#key draftKey}
 		<ServerDetail
 			ext={openServer}
+			{readProblem}
 			{draftKey}
 			{serverId}
 			settings={serverSettings.get(openServer.settingsId)?.value}
@@ -614,7 +668,12 @@
 	<section aria-labelledby="extensions-installed">
 		<div class="bar">
 			<h3 id="extensions-installed" class="section-label bar-title">{t("설치된 확장 ({n})", { n: list.length + unreadable.length + serverSide.length })}</h3>
-			{#if pending.length > 1}<Button size="sm" variant="update" class="add" disabled={!!tasks.busy.$all || tasks.busy.$import} onclick={updateAll}><Icon name="download" /> {tasks.busy.$all ? t("업데이트하는 중…") : t("모두 업데이트 ({n})", { n: pending.length })}</Button>{/if}
+			{#if srvApi && owner === serverSettings && canManage !== undefined}
+				<Button size="sm" busy={tasks.busy.$reload} disabled={tasks.busy.$all || tasks.busy.$import} onclick={() => refreshList(!!canManage)}>
+					{#if tasks.busy.$reload}{t("불러오는 중…")}{:else}<Icon name="retry" /> {canManage ? t("서버 확장 다시 불러오기") : t("목록 새로고침")}{/if}
+				</Button>
+			{/if}
+			{#if pending.length > 1}<Button size="sm" variant="update" class="add" disabled={!!tasks.busy.$reload || !!tasks.busy.$all || tasks.busy.$import} onclick={updateAll}><Icon name="download" /> {tasks.busy.$all ? t("업데이트하는 중…") : t("모두 업데이트 ({n})", { n: pending.length })}</Button>{/if}
 		</div>
 		{#if tasks.busy.$import}<p class="hint" role="status">{t("파일을 읽는 중…")}</p>{/if}
 		{#if extensions.safeMode}
@@ -626,7 +685,15 @@
 		{#if unreadable.length}
 			<Notice tone="warn" role="status">{t("이 버전에서 읽을 수 없는 확장 {n}개가 있습니다. 원본은 지우지 않고 그대로 보관합니다.", { n: unreadable.length })}</Notice>
 		{/if}
-		<p class="hint">{t("{name}에 설치되어 접속한 모든 기기가 함께 씁니다.", { name: serverName })}</p>
+		{#if !srvApi}
+			<Notice tone="warn" role="status">{t("서버에 연결되어 있지 않습니다.")}</Notice>
+		{:else if readProblem}
+			<Notice tone="danger" role="alert" onretry={tasks.busy.$reload ? undefined : () => refreshList(false)}>{readProblem}</Notice>
+		{:else if canManage === undefined}
+			<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>
+		{:else}
+			<p class="hint">{canManage ? t("{name}에서 서버를 재시작하지 않고 새로 추가하거나 변경한 확장을 모든 기기에 적용합니다.", { name: serverName }) : t("서버 확장을 다시 불러오려면 관리자 권한이 필요합니다. 이 기기에서는 목록만 새로고칠 수 있습니다.")}</p>
+		{/if}
 		{#each list as entry (entry.package.manifest.id)}
 			<div class="ext-slot" animate:reflow>
 				{@render installedRow(entry)}
@@ -660,7 +727,7 @@
 				</ExtensionRow>
 			</div>
 		{/each}
-		{#if !list.length && !unreadable.length && !serverSide.length}
+		{#if !list.length && !unreadable.length && !serverSide.length && canManage !== undefined && !readProblem}
 			<EmptyState as="p" compact>{t("이 서버에 설치된 확장이 없습니다")}</EmptyState>
 		{/if}
 		<!-- developer / manual package install -->

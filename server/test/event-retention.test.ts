@@ -3,6 +3,29 @@ import { EVENT_RETENTION_MS } from "../src/app.ts";
 import { EventBus } from "../src/events.ts";
 import { openDb } from "../src/db.ts";
 
+test("a failed batch isn't replayed or delivered; subscriber writes follow the committed events", () => {
+	const db = openDb(":memory:");
+	const bus = new EventBus(db);
+	const seen: [number, string, boolean][] = [];
+	bus.subscribe(e => {
+		seen.push([e.id, e.type, db.inTransaction]);
+		if (e.type === "first") bus.publish(null, "nested", {});
+	});
+	expect(() => bus.commit(() => {
+		bus.publish(null, "cancelled", {});
+		throw new Error("rollback");
+	})).toThrow("rollback");
+	expect(bus.latestId()).toBe(0);
+	expect(seen).toEqual([]);
+	bus.commit(() => {
+		bus.publish(null, "first", {});
+		bus.publish(null, "second", {});
+	});
+	expect(seen).toEqual([[1, "first", false], [2, "second", false], [3, "nested", false]]);
+	expect(bus.history({ after: 0, limit: 10 }).map(e => e.type)).toEqual(["first", "second", "nested"]);
+	db.close();
+});
+
 describe("event retention", () => {
 	test("prune drops only events older than the retention window", () => {
 		const db = openDb(":memory:");

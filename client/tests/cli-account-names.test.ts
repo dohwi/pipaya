@@ -60,9 +60,11 @@ describe("agent CLI accounts are named by their account, never their id", () => 
 		expect(modelRefHintOf("echo/m")).toBe("echo/m");
 	});
 
-	test("the /model argument names a CLI model by its name, with the account when two accounts offer it", () => {
+	test("the /model argument names a CLI model by its name, without an account, qualifying names shared by CLIs", () => {
 		const usable = named.filter((m) => m.id.includes("/"));
-		expect(usable.map((m) => modelArgument(m, usable))).toEqual(["me@x.test · Gemini Neon", "me@x.test (2) · Gemini Neon", "Opus"]);
+		expect(usable.map((m) => modelArgument(m, usable))).toEqual(["Gemini Neon", "Gemini Neon", "Opus"]);
+		const other = cli("acp-claude", "*/neon", "Gemini Neon");
+		expect(modelArgument(other, [...usable, other], [{ id: other.provider, name: "Claude Code" }])).toBe("Claude Code · Gemini Neon");
 		for (const m of usable) expect(leaks(modelArgument(m, usable))).toBe(false);
 	});
 

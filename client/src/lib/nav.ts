@@ -1,4 +1,4 @@
-import { panesOf } from "./layout";
+import { panesOf, type Layout } from "./layout";
 import type { TerminalInfo } from "./terminal";
 import type { Group, Session } from "./types";
 import { uniqueBy } from "./unique";
@@ -233,10 +233,13 @@ export function sidebarDirs(sessions: readonly Session[], groups: readonly Group
 export function orderWithHomes(order: string[], dirs: readonly DirBlock[]): string[] {
 	const homes = new Map(dirs.filter((d) => d.orderHome).map((d) => [d.path, d.orderHome!]));
 	if (!homes.size) return order;
+	// A dragged manual project explicitly places even its closed members. A visitor borrowing
+	// such a member's slot must not pull that home path out of the moved project.
+	const placed = new Set(order);
 	const result = new Set<string>();
 	for (const path of order) {
 		const home = homes.get(path);
-		if (home) result.add(home);
+		if (home && !placed.has(home)) result.add(home);
 		result.add(path);
 	}
 	return [...result];
@@ -307,3 +310,9 @@ export function stepFrom(order: readonly string[], current: string | null, step:
 	return order[(i + step + order.length) % order.length]!;
 }
 
+
+/** Focus and swap follow the same wrapping layout order, skipping unavailable panes. */
+export function adjacentPane(layout: Layout, current: string, step: 1 | -1, shows: (id: string) => boolean): string | null {
+	const ids = panesOf(layout).filter(shows);
+	return ids.length > 1 && ids.includes(current) ? stepFrom(ids, current, step) : null;
+}

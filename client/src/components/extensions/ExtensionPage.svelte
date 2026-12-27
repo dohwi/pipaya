@@ -5,12 +5,10 @@
 	import Spinner from "../ui/Spinner.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import Button from "../ui/Button.svelte";
-	import { viewport } from "../../lib/viewport.svelte";
 
 	/**
-	 * The frame of one extension's detail page, for an installed one and for one running on the server: the way back
-	 * (on a phone the window's own header arrow already leaves the extension first, see `phoneBack`), the heading with its state line and
-	 * the control at the right (the on/off switch, or a spinner), then the sections.
+	 * Installed and server extensions share a title, version, state and trailing controls. On a phone
+	 * ListBack puts the name and arrow in the sheet header, leaving the metadata with the controls.
 	 *
 	 *  id        the page's DOM id, so the list can bring focus back to it
 	 *  name      heading
@@ -23,7 +21,7 @@
 	let {
 		id,
 		name,
-		meta,
+		meta: version,
 		sub,
 		busy = false,
 		onback,
@@ -44,21 +42,16 @@
 </script>
 
 <div class="page" {id} tabindex="-1">
-	<!-- phone: the settings header's back arrow does this, a second one under it would be a duplicate -->
-	{#if !viewport.phone}<ListBack label={t("목록")} onclick={onback} />{/if}
-	<div class="line">
-		<div class="who">
-			<span class="top">
-				<h4 class="ename" tabindex="-1" data-detail-start={viewport.phone || undefined}>{name}</h4>
-				{#if meta}{@render meta()}{/if}
-				{#if sub && sub !== name}<span class="facts">{sub}</span>{/if}
-			</span>
-		</div>
-		<div class="actions">
+	<ListBack title={name} onclick={onback}>
+		{#snippet meta()}
+			{@render version?.()}
+			{#if sub && sub !== name}<span class="facts">{sub}</span>{/if}
+		{/snippet}
+		{#snippet actions()}
 			{#if busy}<Spinner label={t("처리 중")} />{/if}
-			{#if control}{@render control()}{/if}
-		</div>
-	</div>
+			{@render control?.()}
+		{/snippet}
+	</ListBack>
 	{#if upgrade}
 		<Notice tone="ok" icon="arrow-up" animated role="status">
 			{t("새 버전 v{version}을 사용할 수 있습니다.", { version: upgrade.version })}
@@ -71,13 +64,4 @@
 <style>
 	.page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 	.page:focus { outline: none; }
-	.line { display: flex; align-items: center; gap: 12px; }
-	/* spinner and switch share one row, vertically centred on the name block like the list rows */
-	.actions { flex: none; display: flex; align-items: center; gap: 8px; }
-	.who { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; flex: 1; gap: 4px; }
-	.top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; min-width: 0; }
-	h4 { margin: 0; font-size: var(--fs-lg); font-weight: 600; overflow-wrap: anywhere; }
-	@media (max-width: 760px) {
-		.line { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
-	}
 </style>

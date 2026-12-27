@@ -1733,6 +1733,11 @@ html[data-reduced-motion="true"] *::after {
 	transition-duration: 0.01ms !important;
 }
 
+/* A file is (or may be) dragged in: previews let it through to the window. Set in Root.svelte. */
+html.file-drag iframe {
+	pointer-events: none;
+}
+
 /* A session is being carried (lib/dnd.svelte.ts): no text selection, no stray cursors, no pull-to-refresh or overscroll */
 html.dnd,
 html.dnd * {

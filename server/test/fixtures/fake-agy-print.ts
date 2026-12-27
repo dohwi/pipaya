@@ -22,7 +22,9 @@ if (log) {
 }
 const conv = "c-1";
 const step = (s: Record<string, unknown>) => out({ event: "step_update", step_update: { conversation_id: conv, ...s } });
-const result = (r: Record<string, unknown>) => out({ event: "result", result: { conversation_id: conv, duration_seconds: 1, usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 2, cache_read_tokens: 1, total_tokens: 18 }, ...r } });
+// like agy 1.6.4, turns and usage are totals of the conversation
+let turn = 1;
+const result = (r: Record<string, unknown>) => out({ event: "result", result: { conversation_id: conv, duration_seconds: 1, usage: { input_tokens: 10 * turn, output_tokens: 5 * turn, thinking_tokens: 2 * turn, cache_read_tokens: turn, total_tokens: 18 * turn }, ...r, ...(r.num_turns === 1 && { num_turns: turn }) } });
 
 if (mode === "no-init") { result({ status: "ERROR", response: "", error: "not signed in", num_turns: 0 }); process.exit(1); }
 if (mode === "silent") { await new Promise(() => {}); }
@@ -32,12 +34,14 @@ if (mode === "wrong-mode") init.permission_mode = "always-proceed";
 out({ event: "init", conversation_id: conv, init });
 
 let prompt = "";
+let first = true;
 for await (const line of createInterface({ input: process.stdin })) {
-	if (!line.trim()) continue;
-	prompt = JSON.parse(line).message.content;
-	break;
-}
-if (log) appendFileSync(`${log}.prompt`, prompt);
+if (!line.trim()) continue;
+const message = JSON.parse(line).message.content as string;
+if (!first) turn++;
+first = false;
+prompt += message;
+if (log) { appendFileSync(`${log}.prompt`, message); appendFileSync(`${log}.messages`, `${JSON.stringify({ pid: process.pid, message })}\n`); }
 step({ step_index: 0, state: "DONE", step_type: "user_input" });
 switch (mode) {
 	case "answer": {
@@ -68,6 +72,34 @@ switch (mode) {
 		result({ status: "SUCCESS", response: mode === "answer" && prompt.includes("FENCED") ? `\`\`\`json\n${JSON.stringify(reply)}\n\`\`\`` : JSON.stringify(reply), num_turns: 1 });
 		break;
 	}
+	case "dies-second":
+		if (turn > 1) process.exit(1);
+		result({ status: "SUCCESS", response: '{"answer":"first"}', num_turns: 1 });
+		break;
+	case "error-second":
+		result(turn > 1 ? { status: "ERROR", response: "", error: "usage limit", num_turns: 1 } : { status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1 });
+		break;
+	case "error-reset-second":
+		result(turn > 1 ? { status: "ERROR", response: "", error: "usage limit", num_turns: 1, conversation_id: "c-2" } : { status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1 });
+		break;
+	case "hang-second":
+		if (turn > 1) await new Promise(() => {});
+		result({ status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1 });
+		break;
+	case "no-usage":
+		result({ status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1, usage: undefined });
+		break;
+	case "reset-second":
+		result({ status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1, ...(turn > 1 && { conversation_id: "c-2" }) });
+		break;
+	case "native-second":
+		if (turn > 1) {
+			step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
+			step({ step_index: 2, state: "ERROR", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task", error: { type: "TOOL_ERROR", message: "tool call denied by pre-tool hook: pipaya subagent: no native tools" } } });
+			await new Promise(() => {});
+		}
+		result({ status: "SUCCESS", response: '{"answer":"ok"}', num_turns: 1 });
+		break;
 	case "refused-step":
 		// agy 1.5.28: the tool step starts, then the hook's refusal follows
 		step({ step_index: 2, state: "ACTIVE", step_type: "tool", tool_name: "manage_task", tool_info: { name: "manage_task" } });
@@ -125,4 +157,5 @@ switch (mode) {
 		break;
 	case "hang":
 		await new Promise(() => {});
+}
 }

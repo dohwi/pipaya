@@ -62,6 +62,7 @@ describe("isNavAction & startsNavChord", () => {
 		expect(isNavAction("navForward")).toBe(true);
 		expect(isNavAction("focusUp")).toBe(true);
 		expect(isNavAction("cyclePane")).toBe(true);
+		expect(isNavAction("cyclePaneBack")).toBe(true);
 		expect(isNavAction("newChat")).toBe(false);
 		expect(isNavAction("findChat")).toBe(false);
 		expect(isNavAction(undefined)).toBe(false);

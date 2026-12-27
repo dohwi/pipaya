@@ -68,8 +68,8 @@
 	const dropIn = $derived(sb.marks.projectDropIn(root, memberPaths, n.server.id));
 </script>
 
-<div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
-	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "dir", serverId: n.server.id, path: dirs[0]?.path ?? root, paths: [], disabled: true, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
+<div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:carried={mark.carried} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
+	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: !manual || n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
 		{#if empty}
 			<span class="projfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
@@ -127,6 +127,9 @@
 		padding-right: 8px;
 		border-radius: var(--radius-sm);
 		transition: background var(--motion-fast) var(--ease-std);
+	}
+	.projblock.carried {
+		opacity: 0.45;
 	}
 	.projblock.drop-in {
 		background: var(--accent-soft);

@@ -1106,6 +1106,15 @@ describe("session labels, mentions and sender rules", () => {
 		host.stop();
 	});
 
+	test("account limits stay in install order across independent extension updates", async () => {
+		const { host } = await reload();
+		const a = await activate(host, code("example.first", ["account-limits"]));
+		const b = await activate(host, code("example.second", ["account-limits"]));
+		for (const { id, runtime } of [a, b, a]) call(host, id, "accountLimits.set", [[{ id, provider: "P" }]], runtime);
+		expect(host.limitAccounts.map(x => x.source)).toEqual([`ext:${a.id}`, `ext:${b.id}`]);
+		host.stop();
+	});
+
 	test("account limits: validated per account, replaced per call, cleared by clear and by disable", async () => {
 		const { host } = await reload();
 		const { id } = await activate(host, code("example.limits", ["account-limits"]));

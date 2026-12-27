@@ -1,7 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { flagVariable, serverFields, serverProvides, srvKey } from "../src/lib/server-extension";
+import { removalHint, flagVariable, serverFields, serverProvides, srvKey } from "../src/lib/server-extension";
 
 describe("server extension helpers", () => {
+	test("only admins with a confirmed managed installation may remove a server extension", () => {
+		expect(removalHint({ removal: "managed" }, true)).toBe("");
+		expect(removalHint({ removal: "managed" }, false)).not.toBe("");
+		const reasons = [{}, { removal: "external" }, { removal: "missing" }] as const;
+		const hints = reasons.map(ext => removalHint(ext, true));
+		expect(hints.every(Boolean)).toBe(true);
+		expect(new Set(hints).size).toBe(3);
+	});
 	test("the selection key is the name behind a prefix the sidebar tells apart from client ids", () => {
 		expect(srvKey("demo-srv/index")).toBe("srv:demo-srv/index");
 	});

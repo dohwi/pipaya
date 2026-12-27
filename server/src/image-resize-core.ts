@@ -167,7 +167,9 @@ export async function previewToFit(input: Uint8Array, maxDim: number, jpegQualit
 
 /**
  * Fits a picture into the limits: first the pixel size, then, while the encoding is still too big, JPEG at lower
- * quality and finally smaller dimensions. PNG and JPEG are both tried and the smaller one that fits wins.
+ * quality and finally smaller dimensions. PNG and JPEG are both tried and the smaller one that fits wins; a picture
+ * with transparent pixels is only ever written as PNG, since JPEG would fill them in (a logo's cut-out background
+ * became an opaque box that way).
  * Returns null when the bytes are not a picture Photon can decode or nothing fits.
  */
 export async function resizeToFit(input: Uint8Array, limits: Partial<ResizeLimits> = {}): Promise<ResizedImage | null> {
@@ -187,11 +189,12 @@ export async function resizeToFit(input: Uint8Array, limits: Partial<ResizeLimit
 		if (w > opts.maxWidth) { h = Math.max(1, Math.round((h * opts.maxWidth) / w)); w = opts.maxWidth; }
 		if (h > opts.maxHeight) { w = Math.max(1, Math.round((w * opts.maxHeight) / h)); h = opts.maxHeight; }
 		const qualities = [...new Set([opts.jpegQuality, 85, 70, 55, 40])];
+		const transparent = hasTransparency(img);
 		for (;;) {
 			const resized: PhotonImage = w === originalWidth && h === originalHeight ? img : photon.resize(img, w, h, photon.SamplingFilter.Lanczos3);
 			try {
 				const candidates: { bytes: Uint8Array; mimeType: string }[] = [{ bytes: resized.get_bytes(), mimeType: "image/png" }];
-				if (!opts.pngOnly) for (const q of qualities) candidates.push({ bytes: resized.get_bytes_jpeg(q), mimeType: "image/jpeg" });
+				if (!opts.pngOnly && !transparent) for (const q of qualities) candidates.push({ bytes: resized.get_bytes_jpeg(q), mimeType: "image/jpeg" });
 				const fit = candidates.filter((c) => base64Size(c.bytes.byteLength) < opts.maxBytes).sort((a, b) => a.bytes.byteLength - b.bytes.byteLength)[0];
 				if (fit) return { data: Buffer.from(fit.bytes).toString("base64"), mimeType: fit.mimeType, width: w, height: h, originalWidth, originalHeight };
 			} finally {

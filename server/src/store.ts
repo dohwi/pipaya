@@ -13,6 +13,8 @@ export { THINKING_LEVELS, type ThinkingLevel };
 import { nameKey } from "./member-names.ts";
 import { replaceToolMessageImages } from "./tool-images.ts";
 
+export interface PeerOrigin { sourceId: string; senderId: string }
+
 export interface SessionRecord {
 	id: string;
 	title: string;
@@ -265,7 +267,14 @@ export class SessionStore {
 		});
 	}
 
-	create(r: SessionRecord): void {
+	create(r: SessionRecord, origin?: PeerOrigin): void {
+		if (origin) {
+			this.db.transaction(() => {
+				this.create(r);
+				this.db.query("INSERT INTO peer_origin (session_id, source_id, sender_id) VALUES (?, ?, ?)").run(r.id, origin.sourceId, origin.senderId);
+			})();
+			return;
+		}
 		this.usageCache.delete(r.id);
 		this.detailCache.delete(r.id);
 		this.historyCache.delete(r.id);
@@ -300,6 +309,10 @@ export class SessionStore {
 			});
 	}
 
+	createdByPeer(id: string, origin: PeerOrigin): boolean {
+		return !!this.db.query("SELECT 1 FROM peer_origin WHERE session_id = ? AND source_id = ? AND sender_id = ?").get(id, origin.sourceId, origin.senderId);
+	}
+
 	clearPending(id: string): boolean {
 		return !!this.db.query("SELECT 1 FROM pending_clears WHERE source = ? OR replacement = ?").get(id, id);
 	}
@@ -309,10 +322,13 @@ export class SessionStore {
 		return row ? this.get(row.replacement) : undefined;
 	}
 
-	/** Both histories must always have unique handles, even if the client disconnects before it closes the source. */
-	createReplacement(sourceId: string, replacement: SessionRecord, archiveName: string): SessionRecord {
+	/**
+	 * Both histories must always have unique handles, even if the client disconnects before it closes the source.
+	 * `archiveName`: the source's new handle when the replacement takes over its own; omitted, the source keeps it.
+	 */
+	createReplacement(sourceId: string, replacement: SessionRecord, archiveName?: string): SessionRecord {
 		return this.db.transaction(() => {
-			const previous = this.update(sourceId, { name: archiveName, namePinned: true })!;
+			const previous = archiveName ? this.update(sourceId, { name: archiveName, namePinned: true })! : this.get(sourceId)!;
 			this.create(replacement);
 			this.db.query("UPDATE sessions SET listed_under = ? WHERE listed_under = ?").run(replacement.id, sourceId);
 			this.db.query("INSERT INTO pending_clears (source, replacement) VALUES (?, ?)").run(sourceId, replacement.id);
@@ -759,6 +775,20 @@ export class SessionStore {
 			.all({ sid: sessionId, n })
 			.reverse()
 			.map((r) => toStored(r as MessageRow));
+	}
+
+	/** Skip tool results in SQL. A tool-only assistant turn may still need to be skipped by the reader. */
+	*recentDialogue(id: string): Generator<StoredMessage> {
+		// A caller normally returns after the first row. Breaking out of iterate() can leave
+		// a read transaction open on this connection and prevent WAL checkpoints.
+		const latest = this.db.query("SELECT seq, role, data, created_at FROM messages WHERE session_id = ? AND seq < ? AND role IN ('user', 'assistant') ORDER BY seq DESC LIMIT 1");
+		let before = Number.MAX_SAFE_INTEGER;
+		while (true) {
+			const row = latest.get(id, before) as MessageRow | null;
+			if (!row) return;
+			before = row.seq;
+			yield toStored(row);
+		}
 	}
 
 	// ── compaction ──────────────────────────────────────────────────────────

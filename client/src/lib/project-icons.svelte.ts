@@ -24,10 +24,12 @@ export interface IconSource {
 
 const TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/png", webp: "image/webp", ico: "image/x-icon" };
 const MAX_BYTES = 512 * 1024;
+/** Files opened per folder before giving up on it: the best match may be too big, or no picture at all */
+const MAX_TRIES = 3;
 const extOf = (path: string) => path.slice(path.lastIndexOf(".") + 1).toLowerCase();
 
-/** The likeliest project icon among `paths`: a plain favicon near the top, not a variant kept for tests or a preview channel. */
-export function pickIcon(paths: readonly string[]): string | null {
+/** The possible project icons among `paths`, likeliest first: a plain favicon near the top, not a variant kept for tests or a preview channel. */
+export function rankIcons(paths: readonly string[]): string[] {
 	const score = (path: string) => {
 		const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
 		const m = /^(favicon|icon|logo|app-icon)(?:[-_.@]?(\d+)(?:x\d+)?)?\.(svg|png|webp|ico)$/.exec(name);
@@ -41,13 +43,11 @@ export function pickIcon(paths: readonly string[]): string | null {
 			(/(^|[/_-])(canary|beta|dev|tests?|fixtures?|examples?|vendor|tmp|out)([/_-]|$)/i.test(path) ? 20 : 0)
 		);
 	};
-	let best: string | null = null;
-	let low = Infinity;
-	for (const p of paths) {
-		const s = score(p);
-		if (s < low) [best, low] = [p, s];
-	}
-	return best;
+	return [...new Set(paths)]
+		.map((path) => ({ path, s: score(path) }))
+		.filter((c) => c.s < Infinity)
+		.sort((a, b) => a.s - b.s)
+		.map((c) => c.path);
 }
 
 /** Whether the picture's visible pixels are all but black. */
@@ -151,7 +151,7 @@ class ProjectIcons {
 		if (old) URL.revokeObjectURL(old.url);
 	}
 
-	load(key: string, api: Api, sources: readonly IconSource[]) {
+	load(key: string, api: Pick<Api, "listFiles" | "fetchFile">, sources: readonly IconSource[]) {
 		// asked once per set of folders: a project that gains a folder may find the icon its first one did not have
 		const ask = [key, ...sources.map((s) => s.dir).sort()].join("\u0000");
 		if (!sources.length || this.asked.has(ask)) return;
@@ -159,24 +159,27 @@ class ProjectIcons {
 		this.queue = this.queue.then(() => (this.found.has(key) ? undefined : this.look(key, api, sources))).catch(() => {});
 	}
 
-	private async look(key: string, api: Api, sources: readonly IconSource[]) {
+	private async look(key: string, api: Pick<Api, "listFiles" | "fetchFile">, sources: readonly IconSource[]) {
 		for (const { session, dir, repo } of sources.slice(0, 3)) {
-			for (const q of ["favicon", "icon", "logo"]) {
+			let paths: string[];
+			try {
+				// every name before choosing: a favicon deep in an example must not beat the logo at the top. The server walks the folder once for all three
+				const lists = await Promise.all(["favicon", "icon", "logo"].map((q) => api.listFiles(dir, q)));
+				paths = lists.flatMap((l) => l.entries.filter((e) => !e.dir && (repo || e.path.split("/").length <= 2)).map((e) => e.path));
+			} catch {
+				continue; // this folder cannot be read (gone, or outside the workspace): try the next one
+			}
+			for (const path of rankIcons(paths).slice(0, MAX_TRIES)) {
+				let url: string | undefined;
 				try {
-					const path = pickIcon((await api.listFiles(dir, q)).entries.filter((e) => !e.dir && (repo || e.path.split("/").length <= 2)).map((e) => e.path));
-					if (!path) continue;
 					const raw = await api.fetchFile(session, path);
 					if (raw.size > MAX_BYTES) continue;
 					// the server may label an SVG as text; an <img> never runs what is inside one
-					const url = URL.createObjectURL(new Blob([raw], { type: TYPES[extOf(path)] }));
-					try {
-						this.found.set(key, { url, dark: await isDark(url) });
-						return;
-					} catch {
-						URL.revokeObjectURL(url); // not a picture after all
-					}
+					url = URL.createObjectURL(new Blob([raw], { type: TYPES[extOf(path)] }));
+					this.found.set(key, { url, dark: await isDark(url) });
+					return;
 				} catch {
-					break; // this folder cannot be read (gone, or outside the workspace): try the next one
+					if (url) URL.revokeObjectURL(url); // unreadable, or not a picture after all: try the next best
 				}
 			}
 		}

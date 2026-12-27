@@ -22,11 +22,31 @@ export class SqliteCredentialStore implements CredentialStore {
 	}
 
 	async read(providerId: string): Promise<Credential | undefined> {
-		const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as {
-			data: string;
-		} | null;
-		const credential = row ? (JSON.parse(row.data) as Credential) : undefined;
+		const credential = this.stored(providerId);
 		return credential && !unsupportedCredential(providerId, credential) ? credential : undefined;
+	}
+
+	private stored(providerId: string): Credential | undefined {
+		const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as { data: string } | null;
+		return row ? JSON.parse(row.data) as Credential : undefined;
+	}
+
+	/** Save a custom provider's rows and its primary credential in one synchronous SQLite transaction.
+	 * The callback returns undefined to keep the credential, null to remove it, or the new pinned key. */
+	commitProvider(providerId: string, save: (current: Credential | undefined) => { key: string; origin: string } | null | undefined): Promise<void> {
+		return this.enqueue(providerId, async () => {
+			this.db.transaction(() => {
+				const next = save(this.stored(providerId));
+				if (next === null) this.db.query("DELETE FROM credentials WHERE provider_id = ?").run(providerId);
+				else if (next) this.write(providerId, { type: "api_key", ...next });
+			})();
+		});
+	}
+
+	private write(providerId: string, credential: Credential) {
+		if (unsupportedCredential(providerId, credential)) throw new Error("GitHub Enterprise sign-in is not supported");
+		this.db.query("INSERT INTO credentials (provider_id, data) VALUES ($id, $data) ON CONFLICT(provider_id) DO UPDATE SET data = $data")
+			.run({ id: providerId, data: JSON.stringify(credential) });
 	}
 
 	async list(): Promise<readonly CredentialInfo[]> {
@@ -50,10 +70,7 @@ export class SqliteCredentialStore implements CredentialStore {
 			// SDK login may have queued the write before logout or a replacement cancelled it.
 			signal?.throwIfAborted();
 			if (updated) {
-				if (unsupportedCredential(providerId, updated)) throw new Error("GitHub Enterprise sign-in is not supported");
-				this.db
-					.query("INSERT INTO credentials (provider_id, data) VALUES ($id, $data) ON CONFLICT(provider_id) DO UPDATE SET data = $data")
-					.run({ id: providerId, data: JSON.stringify(updated) });
+				this.write(providerId, updated);
 				return updated;
 			}
 			return this.read(providerId);
@@ -64,13 +81,22 @@ export class SqliteCredentialStore implements CredentialStore {
 		return this.deleteWithCleanup(providerId);
 	}
 
+	/** Fill an empty slot only. Check the live destination and invalidate dependent state in the same transaction. */
+	insertIfMissing(providerId: string, credential: Credential, matches: () => boolean, onInsert: () => void): Promise<boolean> {
+		return this.enqueue(providerId, async () => this.db.transaction(() => {
+			if (!matches() || unsupportedCredential(providerId, credential)) return false;
+			const inserted = this.db.query("INSERT INTO credentials (provider_id, data) VALUES (?, ?) ON CONFLICT(provider_id) DO NOTHING").run(providerId, JSON.stringify(credential));
+			if (!inserted.changes) return false;
+			onInsert();
+			return true;
+		}).immediate());
+	}
+
 	/** Atomically delete a credential inside the per-provider queue only when `predicate` still holds on the latest stored value. */
 	async deleteIf(providerId: string, predicate: (current: Credential | undefined) => boolean): Promise<void> {
 		await this.enqueue(providerId, async () => {
 			this.db.transaction(() => {
-				const row = this.db.query("SELECT data FROM credentials WHERE provider_id = $id").get({ id: providerId }) as { data: string } | null;
-				const current = row ? (JSON.parse(row.data) as Credential) : undefined;
-				if (predicate(current)) {
+				if (predicate(this.stored(providerId))) {
 					this.db.query("DELETE FROM credentials WHERE provider_id = $id").run({ id: providerId });
 				}
 			})();

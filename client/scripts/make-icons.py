@@ -138,6 +138,18 @@ def android(tile, mark, out):
         save(icon, out / f'drawable-{density}' / 'ic_stat_pipaya.png')
 
 
+def tray(mark, out):
+    """Tray silhouettes: only the alpha counts, the app paints them (src-tauri/src/tray.rs). One set for both channels."""
+    shape = mark.crop(mark.getchannel('A').point(lambda v: 255 * (v > 127)).getbbox())
+    # Windows fills its 16/20/24/32 slot. macOS: 18pt of a 22pt menu bar, at 2x.
+    for name, canvas, glyph in (('16', 16, 16), ('20', 20, 20), ('24', 24, 24), ('32', 32, 32), ('mac', 44, 36)):
+        scale = glyph / max(shape.size)
+        fitted = shape.resize((round(shape.width * scale), round(shape.height * scale)), RESAMPLE)
+        icon = Image.new('RGBA', (canvas, canvas), 'white')
+        icon.putalpha(centered(fitted, canvas).getchannel('A'))
+        save(icon, out / f'{name}.png')
+
+
 def web(mark, opaque, tile, out):
     save(square(mark, 120), out / 'mark.png')
     save(square(tile, 96), out / 'notification.png')
@@ -161,6 +173,8 @@ def make(channel):
     out = TAURI / ('icons' if channel == 'stable' else 'icons-canary')
     desktop(tile, opaque, out)
     android(tile, mark, out)
+    if channel == 'stable':
+        tray(mark, out / 'tray')
     web(mark, opaque, tile, CLIENT / 'public' / 'brand' / channel)
     print(f'{channel} felt icons exported')
 

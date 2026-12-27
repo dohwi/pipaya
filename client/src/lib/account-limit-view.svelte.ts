@@ -35,6 +35,7 @@ export class UsageFeed {
 	fetch(force = false): Promise<void> {
 		if (this.running) {
 			// one read at a time; a later ask runs once after it (a forced one wins)
+			if (force) this.refreshing = true;
 			if (force || !this.queued) this.queued = force ? "force" : "plain";
 			return this.running;
 		}
@@ -59,7 +60,7 @@ export class UsageFeed {
 			this.running = null;
 			const next = this.queued;
 			this.queued = null;
-			if (next) void this.fetch(next === "force");
+			if (next) return this.fetch(next === "force");
 		});
 		return this.running;
 	}

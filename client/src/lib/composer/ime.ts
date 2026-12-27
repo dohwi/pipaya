@@ -60,6 +60,8 @@ export class Ime {
 	release(): string | null {
 		// A conversion still running: its end decides, not this timer.
 		if (this.composing && this.current && !hangulCommit(this.current)) return null;
+		// The timer can be the only end signal. A stale timer with no Enter pending must not end a new composition.
+		if (this.waiting) this.composing = false;
 		return this.releaseNow();
 	}
 

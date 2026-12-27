@@ -66,6 +66,23 @@ describe("tab context menu", () => {
 		expect(calls).toEqual(["menu"]);
 	});
 
+	test("menu keys anchor to the row even when the browser supplies pointer coordinates", () => {
+		const opened: unknown[] = [];
+		const { node } = tab({ menu: (pt) => { opened.push(pt); } });
+		for (const init of [{ button: -1, clientX: 60, clientY: 20 }, { clientX: 0, clientY: 0 }]) {
+			node.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true, ...init }));
+		}
+		expect(opened).toEqual([{ x: 12, y: 40, key: true }, { x: 12, y: 40, key: true }]);
+	});
+
+	test("the native touch contextmenu does not race the hold or look like a keyboard open", () => {
+		const { node, calls } = tab({});
+		const ev = new win.PointerEvent("contextmenu", { bubbles: true, cancelable: true, button: -1, pointerType: "touch" });
+		node.dispatchEvent(ev);
+		expect(ev.defaultPrevented).toBe(true);
+		expect(calls).toEqual([]);
+	});
+
 	test("without hold, a mouse press held still stays a click and a touch hold opens the menu", async () => {
 		const { node, calls } = tab({});
 		node.dispatchEvent(ptr("pointerdown"));

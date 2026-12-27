@@ -362,3 +362,49 @@ describe("a caller signal keeps the deadline", () => {
 		expect(DEFAULT_REQUEST_TIMEOUT_MS).toBe(15_000);
 	});
 });
+
+describe("Api.launch manual retry", () => {
+	test("an uncertain launch reuses its requestId on a manual retry only", async () => {
+		const real = globalThis.fetch;
+		const sent: Record<string, unknown>[] = [];
+		let reply: () => Response = () => Response.json({ id: "s1" });
+		globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+			sent.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+			return reply();
+		}) as unknown as typeof fetch;
+		const rid = async (call: () => Promise<unknown>, fails: boolean) => {
+			const before = sent.length;
+			expect(await call().then(() => false, () => true)).toBe(fails);
+			return sent[before]!.requestId as string | undefined;
+		};
+		const status = (s: number) => (reply = () => new Response(JSON.stringify({ error: { code: "e", message: "m" } }), { status: s }));
+		const lost = () => (reply = () => { throw new TypeError("socket hang up"); });
+		const ok = () => (reply = () => Response.json({ id: "s1" }));
+		try {
+			const api = new Api({ baseUrl: "http://srv", token: "t" });
+			status(502);
+			const fork = await rid(() => api.forkSession("s", 0), true);
+			expect(typeof fork).toBe("string");
+			expect(await rid(() => api.createSession({ cwd: "x" }), true)).toBeUndefined(); // a first send keeps no key and does not clear one
+			expect(await rid(() => api.forkSession("s", 0), true)).toBe(fork);
+			lost();
+			expect(await rid(() => api.forkSession("s", 0), true)).toBe(fork);
+			expect(await rid(() => api.forkSession("s", 1), true)).not.toBe(fork); // another position is another intent
+			expect(await rid(() => new Api({ baseUrl: "http://other", token: "t" }).forkSession("s", 0), true)).not.toBe(fork);
+			ok();
+			expect(await rid(() => api.forkSession("s", 0), false)).toBe(fork);
+			expect(await rid(() => api.forkSession("s", 0), false)).not.toBe(fork); // a second fork is a new creation
+			status(502);
+			const created = await rid(() => api.createSession({ cwd: "x" }, true), true);
+			expect(await rid(() => api.createSession({ cwd: "x" }, true), true)).toBe(created);
+			status(400);
+			expect(await rid(() => api.createSession({ cwd: "x" }, true), true)).toBe(created); // this rejection ends the uncertain attempt
+			ok();
+			const next = await rid(() => api.createSession({ cwd: "x" }, true), false);
+			expect(next).not.toBe(created);
+			expect(await rid(() => api.createSession({ cwd: "x" }, true), false)).not.toBe(next);
+		} finally {
+			globalThis.fetch = real;
+		}
+	});
+});

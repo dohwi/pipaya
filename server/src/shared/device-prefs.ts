@@ -36,6 +36,7 @@ export const DEVICE_PREF_SPECS = {
 	voiceKeyInInputs: { kind: "bool" },
 	voiceDuckMedia: { kind: "bool" },
 	voiceDuckLevel: { kind: "num", min: 0, max: 80 },
+	tray: { kind: "bool" },
 	limitStrip: { kind: "enum", values: ["auto", "off"] },
 	limitAlert: { kind: "enum", values: [0, 10, 20, 30] },
 	terminal: {

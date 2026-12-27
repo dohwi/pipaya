@@ -13,7 +13,7 @@ import type { TypeBoxProvider } from "../typebox-provider.ts";
  *
  * Needs @fastify/websocket registered first (see ws.ts).
  */
-export function registerTerminalRoutes(server: FastifyInstance, terminals: TerminalManager): void {
+export function registerTerminalRoutes(server: FastifyInstance, terminals: TerminalManager, touch: (raw: object) => boolean): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.get("/terminals/info", {
 		schema: { response: { 200: TerminalSupport, ...errors(401) } },
@@ -67,6 +67,12 @@ export function registerTerminalRoutes(server: FastifyInstance, terminals: Termi
 		if (attached.scrollback.length) sendBinary(attached.scrollback);
 
 		socket.on("message", (raw: Buffer, isBinary: boolean) => {
+			try {
+				if (!touch(req.raw)) return; // its access ended while the socket was open
+			} catch (e) {
+				req.log.error(e);
+				return void socket.close(1011, "internal error"); // the view attaches again, so the input is not lost unseen
+			}
 			if (isBinary) return void terminals.write(id, raw.toString("utf8"));
 			let msg: { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
 			try {

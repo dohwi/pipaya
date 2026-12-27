@@ -1,12 +1,17 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { foldMenu } from "../src/lib/row-menu";
 import { setLang } from "../src/lib/i18n";
 import { collectSidebarFoldTargets, sidebarFoldSummary, type SidebarFoldServer } from "../src/lib/sidebar-model";
 import { projectKey, type SidebarBlock } from "../src/lib/projects";
 import type { DirBlock } from "../src/lib/nav";
-import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, projectMenuEntries, rowMenuEntries, shortName, targetId, unreachable, type RowActions, type ServerState } from "../src/lib/sidebar-model";
+import { asWorkdir, connectionState, dirKey, edgeOf, groupKey, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, parentPath, projectMenuEntries, rowMenuEntries, shortName, targetId, unreachable, type MenuEntry, type RowActions, type ServerState } from "../src/lib/sidebar-model";
 
 beforeEach(() => setLang("ko"));
 afterAll(() => setLang("en"));
+
+function foldedIcons(entries: MenuEntry[]) {
+	return foldMenu<{ icon: string; extra?: boolean; footer?: boolean }>(entries, false, { icon: "more" }, { icon: "back" }).map((e) => e.icon);
+}
 
 describe("server state", () => {
 	test("the app's connection state maps onto the sidebar's", () => {
@@ -176,9 +181,9 @@ describe("row menu", () => {
 	test("a conversation's full menu keeps renaming, settings, pinning and closing in front", () => {
 		const no = () => {};
 		const all = { ...act, sessionSettings: no, media: no, copySettings: no, togglePin: no, schedule: no, toggleScheduled: no, listSeparately: no, moveWorkdir: no, leaveGroup: no, arrangeGroup: no, groupIdOf: () => "g1" };
-		const front = (member: boolean) => rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, all, member).filter((e) => !e.extra).map((e) => e.icon);
-		expect(front(false)).toEqual(["pencil", "settings", "pin", "x"]);
-		expect(front(true)).toEqual(["pencil", "settings", "unlink", "x"]);
+		const front = (member: boolean) => foldedIcons(rowMenuEntries({ kind: "session", x: { id: "s1", title: "Chat" } }, all, member));
+		expect(front(false)).toEqual(["pencil", "settings", "pin", "more", "x"]);
+		expect(front(true)).toEqual(["pencil", "settings", "unlink", "more", "x"]);
 	});
 	test("a lone tab has nothing to leave", () => {
 		expect(rowMenuEntries({ kind: "session", x: { id: "s1", title: "" } }, { ...act, leaveGroup: () => {} }).map((e) => e.icon)).not.toContain("unlink");
@@ -365,10 +370,12 @@ describe("project context menu", () => {
 	test("ordering: create, rename, icon, workdir, worktree, copy, dissolve", () => {
 		const all = { create: rail, rename: () => {}, setIcon: () => {}, setWorkdir: () => {}, openWorktree: () => {}, copyPath: () => {}, dissolve: () => {} };
 		expect(projectMenuEntries(all).map((e) => e.icon)).toEqual(["chat", "terminal", "pencil", "image", "folder", "fork", "copy", "unlink"]);
+		expect(foldedIcons(projectMenuEntries(all))).toEqual(["chat", "terminal", "pencil", "image", "copy", "more", "unlink"]);
 	});
 	test("a folder's order: pin, rename, icon, join, workdir, leave, worktree, copy", () => {
 		const all = { togglePin: () => {}, rename: () => {}, setIcon: () => {}, joinProject: () => {}, setProjectWorkdir: () => {}, leaveProject: () => {}, openWorktree: () => {}, copyPath: () => {} };
 		expect(headMenuEntries(all).map((e) => e.icon)).toEqual(["pin", "pencil", "image", "repo", "folder", "unlink", "fork", "copy"]);
+		expect(foldedIcons(headMenuEntries(all))).toEqual(["pin", "pencil", "image", "copy", "more"]);
 	});
 });
 

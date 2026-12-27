@@ -163,6 +163,31 @@ test("the tool only takes pictures from its own folder or repository, and no SVG
 	expect((await icons())[lone].image).toMatch(/^img:/);
 });
 
+test("a transparent picture keeps its transparency when it is shrunk into an icon", async () => {
+	const { PhotonImage } = await import("@silvia-odwyer/photon-node");
+	// Opaque noise in the middle, a cut-out border: JPEG would turn the border into a solid box.
+	const side = 200;
+	const px = new Uint8Array(side * side * 4);
+	let x = 987;
+	for (let y = 0; y < side; y++) for (let i = 0; i < side; i++) {
+		const at = (y * side + i) * 4;
+		x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+		px[at] = x >>> 8; px[at + 1] = x >>> 16; px[at + 2] = x >>> 24;
+		px[at + 3] = i > 10 && i < side - 11 && y > 10 && y < side - 11 ? 255 : 0;
+	}
+	writeFileSync(join(repo, "cutout.png"), Buffer.from(new PhotonImage(px, side, side).get_bytes()));
+	expect(await tool({ action: "set_icon", dir: lone, image: "../cutout.png" })).toMatchObject({ error: false });
+	const { image } = (await icons())[lone];
+	const served = await app.server.inject({ method: "GET", url: `/configuration/icons/${image.slice(4)}`, headers: { authorization: "Bearer t" } });
+	expect(served.headers["content-type"]).toBe("image/png");
+
+	mkdirSync(join(lone, ".agents"));
+	writeFileSync(join(lone, ".agents", "icon.png"), Buffer.from(new PhotonImage(px, side, side).get_bytes()));
+	const file = await app.server.inject({ method: "GET", url: `/sidebar/icon-file?dir=${encodeURIComponent(lone)}`, headers: { authorization: "Bearer t" } });
+	expect(file.headers["content-type"]).toBe("image/png");
+	rmSync(join(lone, ".agents"), { recursive: true });
+});
+
 test("a folder's .agents/icon.png is served small, follows edits, and never leaves the workspace or carries SVG", async () => {
 	const read = (d: string) => app.server.inject({ method: "GET", url: `/sidebar/icon-file?dir=${encodeURIComponent(d)}`, headers: { authorization: "Bearer t" } });
 	const file = join(lone, ".agents", "icon.png");

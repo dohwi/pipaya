@@ -5,7 +5,7 @@
  *    shortly after each run ends, so the picker opens on the number the last message left. Other accounts are read
  *    every half hour. Limits are read only while some app or extension asked for them in the last day: a server whose
  *    users never look at limits starts no CLI for them.
- *  - Model lists are read again every few hours (one account per tick), and the API connections' lists with them.
+ *  - Model lists are read again every few hours (one account per tick).
  *  - The CLIs the server installed itself are updated (Antigravity's own updater is off, see tools.ts).
  *
  * Each read starts a CLI process, so every interval here is minutes, never seconds.
@@ -22,7 +22,6 @@ export const INTEREST_MS = 24 * 3600_000;
 /** After a run ends, its account's limits are read this much later (the plan's counter settles first). */
 export const AFTER_RUN_MS = 5_000;
 export const MODELS_MS = 3 * 3600_000;
-export const CONNECTIONS_MS = 30 * 60_000;
 
 export interface AcpRefreshProfile {
 	id: string;
@@ -37,8 +36,6 @@ export interface AcpRefreshDeps {
 	profiles(): Promise<AcpRefreshProfile[]>;
 	refreshModels(id: string): void;
 	quotas: { cached(id: string): AcpQuotaReading | undefined; read(id: string, force?: boolean): Promise<AcpQuotaReading> };
-	/** The API connections' model lists (refreshes only the stale ones itself). */
-	refreshConnections(): void;
 	/** Updates the agent CLIs the server installed itself (throttled by the callee; see AcpTools.updateAgy). */
 	updateTools?: () => void;
 	now?: () => number;
@@ -48,7 +45,6 @@ export class AcpRefresher {
 	private used = new Map<string, number>();
 	private running = new Set<string>();
 	private interest = Number.NEGATIVE_INFINITY;
-	private connectionsAt: number;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private afterRun = new Map<string, ReturnType<typeof setTimeout>>();
 	private ticking: Promise<void> | null = null;
@@ -57,8 +53,6 @@ export class AcpRefresher {
 
 	constructor(private deps: AcpRefreshDeps) {
 		this.now = deps.now ?? Date.now;
-		// startup already reads the connections' lists (app.ts), so the first background pass waits a full interval
-		this.connectionsAt = this.now();
 	}
 
 	start(): void {
@@ -108,7 +102,7 @@ export class AcpRefresher {
 		return this.running.has(profileId) || this.now() - (this.used.get(profileId) ?? Number.NEGATIVE_INFINITY) < IN_USE_MS;
 	}
 
-	/** One pass: due limit reads, at most one model list, and the API connections. Overlapping calls share one pass. */
+	/** One pass: due limit reads and at most one CLI model list. Overlapping calls share one pass. */
 	tick(): Promise<void> {
 		if (this.stopped) return Promise.resolve();
 		this.ticking ??= this.pass().catch(() => {}).finally(() => { this.ticking = null; });
@@ -117,10 +111,6 @@ export class AcpRefresher {
 
 	private async pass(): Promise<void> {
 		const now = this.now();
-		if (now - this.connectionsAt >= CONNECTIONS_MS) {
-			this.connectionsAt = now;
-			try { this.deps.refreshConnections(); } catch { /* the next pass tries again */ }
-		}
 		try { this.deps.updateTools?.(); } catch { /* the next pass tries again */ }
 		const list = (await this.deps.profiles()).filter((p) => p.enabled);
 		if (this.stopped) return;

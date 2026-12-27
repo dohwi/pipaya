@@ -125,7 +125,7 @@
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline"} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} title={t("추론 강도")}>{shownLevel}</span>{/if}
-	{#if takesTier(current) && shownTier}<span class="tag speed opt" data-opt="tier" title={t("응답 속도")}>{tierLabel(shownTier)}</span>{/if}
+	{#if tierApi && takesTier(current) && !current?.imageGeneration}<span class="tag speed opt" data-opt="tier" data-tier={shownTier ?? "auto"} title={t("응답 속도")}>{shownTier ? tierLabel(shownTier) : t("자동")}</span>{/if}
 	{#if account}<span class="tag acct opt" data-opt="account" title={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
@@ -231,8 +231,9 @@
 		.trigger.inline .tag.opt:hover {
 			box-shadow: inset 0 0 0 1px var(--border-strong);
 		}
-		.trigger.inline .tag.think.opt:hover {
-			box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lv) 55%, transparent);
+		.trigger.inline .tag.think.opt:hover,
+		.trigger.inline .tag.speed.opt:hover {
+			box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 55%, transparent);
 		}
 	}
 	.tag.think {
@@ -268,9 +269,18 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	/* Match the speed selector without changing chip dimensions or tinting it like reasoning. */
 	.tag.speed {
-		box-shadow: inset 0 0 0 1px var(--text-faint);
+		background: color-mix(in srgb, currentColor 14%, transparent);
+	}
+	.tag.speed[data-tier="auto"] {
+		color: var(--info);
+	}
+	.tag.speed[data-tier="flex"] {
+		color: var(--ok);
+	}
+	.tag.speed[data-tier="priority"],
+	.tag.speed[data-tier="ultrafast"] {
+		color: var(--warn);
 	}
 	.field .mname {
 		flex: 1;

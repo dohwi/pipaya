@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyRestoredMessages, dropAttachmentToken, dropImageToken, extractSkillNames, mergeReturned, shiftAttachmentTokens, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
+import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, dropImageToken, extractSkillNames, mergeReturned, shiftAttachmentTokens, insertToken, knownMention, mentionAt, mirrorHtml, promptInputText, replaceMention, slashAt, splitTokens, tokenizeComposer } from "../src/lib/composer-text";
 
 describe("mentionAt", () => {
 	test("finds the token that ends at the caret", () => {
@@ -96,6 +96,14 @@ describe("insertToken", () => {
 		expect(insertToken("ab", 2, "#image1")).toEqual({ text: "ab #image1 ", caret: 11 });
 		expect(insertToken("a b", 2, "#image1")).toEqual({ text: "a #image1 b", caret: 10 });
 		expect(insertToken("", 0, "#image1")).toEqual({ text: "#image1 ", caret: 8 });
+	});
+	test("leaves the caret past the token, so its menu stays closed", () => {
+		for (const [text, pos] of [["a b", 1], ["a\nb", 1], ["\nb", 0]] as const) {
+			const next = insertToken(text, pos, "#file1");
+			expect(mentionAt("file", next.text, next.caret)).toBeNull();
+		}
+		expect(insertToken("a b", 1, "#file1")).toEqual({ text: "a #file1 b", caret: 9 });
+		expect(insertToken("a\nb", 1, "#file1")).toEqual({ text: "a #file1 \nb", caret: 9 });
 	});
 });
 
@@ -368,4 +376,9 @@ test("CLI send preserves the complete draft, including leading and trailing whit
 	const text = "  /review  branch\n  ";
 	expect(promptInputText(text, true)).toBe(text);
 	expect(promptInputText(text)).toBe("/review  branch");
+});
+
+test("rewind restores text even in a locked composer without taking focus", () => {
+	expect(recoverPrefill("draft ", "rewound", true)).toEqual({ text: "draft\nrewound", caret: 13, focus: false });
+	expect(recoverPrefill("", "rewound", false)).toEqual({ text: "rewound", caret: 7, focus: true });
 });

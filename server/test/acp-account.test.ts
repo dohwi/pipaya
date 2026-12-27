@@ -205,6 +205,35 @@ describe("helpers", () => {
 		expect(followsAccount({ agent: "claude", label: "Claude 1", autoLabel: false })).toBe(false);
 		expect(followsAccount({ agent: "claude", label: "me@example.com", autoLabel: true })).toBe(true);
 	});
+	test("keys in the server's environment never sign a Claude Code or Codex account in", () => {
+		const keys = { ANTHROPIC_API_KEY: "k", anthropic_auth_token: "k", ANTHROPIC_BASE_URL: "http://x", CLAUDE_CODE_OAUTH_TOKEN: "k", CLAUDE_CODE_USE_BEDROCK: "1", OPENAI_API_KEY: "k", CODEX_API_KEY: "k", CODEX_ACCESS_TOKEN: "k" };
+		const claude = agentEnv(AGENT_SPECS.claude, "/p/c", { PATH: "/bin", ...keys });
+		expect(claude).toMatchObject({ PATH: "/bin", CLAUDE_CONFIG_DIR: "/p/c" });
+		expect(Object.keys(claude).filter((k) => /anthropic|claude_code/i.test(k))).toEqual([]);
+		const codex = agentEnv(AGENT_SPECS.codex, "/p/x", { PATH: "/bin", ...keys });
+		expect(codex).toMatchObject({ PATH: "/bin", CODEX_HOME: "/p/x" });
+		expect(Object.keys(codex).filter((k) => /openai|codex_(api|access)/i.test(k))).toEqual([]);
+	});
+	test("every known way to sign in through the environment is dropped; proxy, certificates and tool switches stay", () => {
+		const kept = { HTTPS_PROXY: "http://p", NODE_EXTRA_CA_CERTS: "/ca", CODEX_PATH: "/codex", CLAUDE_CODE_USE_POWERSHELL_TOOL: "1", CLAUDE_CODE_MAX_OUTPUT_TOKENS: "1" };
+		const claude = ["BEDROCK", "VERTEX", "FOUNDRY", "ANTHROPIC_AWS", "MANTLE", "ANTHROPIC_GOOGLE_CLOUD", "GATEWAY", "SOME_NEW_CLOUD"].map((n) => `CLAUDE_CODE_USE_${n}`)
+			.concat("ANTHROPIC_BEDROCK_MANTLE_BASE_URL", "ANTHROPIC_IDENTITY_TOKEN_FILE", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_TRUSTED_DEVICE_TOKEN", "CLAUDE_CODE_API_BASE_URL", "CLAUDE_CODE_CUSTOM_OAUTH_URL", "ANTHROPIC_UNIX_SOCKET");
+		const codex = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "DEFAULT_AUTH_REQUEST", "MODEL_PROVIDER", "CODEX_APP_SERVER_CHATGPT_BASE_URL", "CODEX_AUTHAPI_BASE_URL", "CODEX_APP_SERVER_LOGIN_ISSUER"];
+		const agy = ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GEMINI_BASE_URL", "CLOUD_CODE_URL", "AGY_ADC_AUTH"];
+		for (const [agent, names] of [["claude", claude], ["codex", codex], ["agy", agy]] as const) {
+			const spec = AGENT_SPECS[agent];
+			const env = agentEnv(spec, "/p/x", { ...kept, ...Object.fromEntries([...names, ...(spec.scrub ?? [])].map((n) => [n, "1"])) });
+			expect(env).toMatchObject(kept);
+			expect([...names, ...(spec.scrub ?? [])].filter((n) => n in env)).toEqual([]);
+		}
+	});
+	test("a Codex adapter gets no login or provider from the server, but keeps its other settings", () => {
+		const env = agentEnv(AGENT_SPECS.codex, "/p/x", { DEFAULT_AUTH_REQUEST: "{}", MODEL_PROVIDER: "x", CODEX_CONFIG: JSON.stringify({ model_provider: "x", "model_providers.x.base_url": "http://x", cli_auth_credentials_store: "keyring", model_verbosity: "low" }) });
+		expect(env.DEFAULT_AUTH_REQUEST).toBeUndefined();
+		expect(env.MODEL_PROVIDER).toBeUndefined();
+		expect(JSON.parse(env.CODEX_CONFIG!)).toEqual({ model_verbosity: "low" });
+		for (const CODEX_CONFIG of ['{"model_provider":"x"}', "not json", "[1]", "null"]) expect(agentEnv(AGENT_SPECS.codex, "/p/x", { CODEX_CONFIG }).CODEX_CONFIG).toBeUndefined();
+	});
 	test("Antigravity runs in its own HOME with file-stored login, without Google keys of the server", () => {
 		const env = agentEnv(AGENT_SPECS.agy, "/p/agy1", { PATH: "/bin", GEMINI_API_KEY: "k", google_api_key: "k", GEMINI_HOME: "/x", HOME: "/home/me" });
 		expect(env).toMatchObject({ PATH: "/bin", HOME: "/p/agy1", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" });
@@ -214,6 +243,8 @@ describe("helpers", () => {
 		expect(env.GEMINI_API_KEY).toBeUndefined();
 		expect(env.google_api_key).toBeUndefined();
 		expect(env.GEMINI_HOME).toBeUndefined();
+		// signed in by hand, it must land in the same file, not in a shared keyring
+		expect(AGENT_SPECS.agy.login("/p/agy1")).toContain("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1");
 		// other CLIs keep what they get
 		expect(agentEnv(AGENT_SPECS.claude, "/p/c", { GEMINI_API_KEY: "k" }).GEMINI_API_KEY).toBe("k");
 	});

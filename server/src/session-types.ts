@@ -203,7 +203,7 @@ export interface Live {
 }
 
 /** How long a cooperative abort may take before the run is forcibly cut loose. */
-export const FORCE_STOP_MS = 8000;
+export const FORCE_STOP_MS = 3000;
 /** Shorter deadline on server shutdown so runs are finalized before the supervisor's SIGKILL / exit timer. */
 export const SHUTDOWN_STOP_MS = 5000;
 

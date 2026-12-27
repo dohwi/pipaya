@@ -9,6 +9,7 @@
  */
 import { Api, ApiError, transcribeTimeoutMs, type VoiceSettings, type VoiceView } from "./api";
 import { app } from "./store.svelte";
+import { sendLocked } from "./composer/send-lock.svelte";
 import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
 import { swallowClick } from "./press-menu";
@@ -235,6 +236,7 @@ class VoiceStore extends VoiceRemote {
 
 	/** Starts recording into `paneId`. Returns a failure kind when the microphone could not be opened. */
 	async start(paneId: string): Promise<VoiceFailure | null> {
+		if (sendLocked(app.serverId, paneId || null, app.workdir)) return null;
 		if (this.recording || this.opening || this.transcribing) return null;
 		this.failure = null;
 		this.paneId = paneId;

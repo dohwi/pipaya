@@ -1,6 +1,7 @@
 <script lang="ts">
 	import IconButton from "./IconButton.svelte";
 	import type { Snippet } from "svelte";
+	import type { ListHeading } from "../../lib/list-heading";
 	import { t } from "../../lib/i18n";
 	import { sheetPull } from "../../lib/sheet";
 
@@ -16,6 +17,7 @@
 		id,
 		onclose,
 		onback,
+		detail,
 		closeDisabled = false,
 		pull = true,
 		divider = false,
@@ -33,6 +35,7 @@
 		onclose?: () => void;
 		/** shows a back arrow before the title */
 		onback?: () => void;
+		detail?: ListHeading | null;
 		closeDisabled?: boolean;
 		/** false: not a pull handle (embedded, or closing must wait) */
 		pull?: boolean;
@@ -50,11 +53,13 @@
 </script>
 
 <header class="mh" class:divider class:compact use:sheetPull={{ onclose: () => onclose?.(), disabled: !pull || !onclose || closeDisabled }}>
-	{#if onback}<IconButton icon="chevron-left" label={t("뒤로")} onclick={onback} />{/if}
+	{#if detail || onback}
+		<IconButton icon="chevron-left" label={t("뒤로")} data-back data-detail-start={detail ? true : undefined} onclick={detail?.onback ?? onback} disabled={detail?.disabled} />
+	{/if}
 	{#if lead}<span class="mh-lead">{@render lead()}</span>{/if}
 	<div class="mh-title">
-		<h2 {id}>{title}{@render titleExtra?.()}</h2>
-		{#if sub}<span class="mh-sub" class:mono={subMono}>{sub}</span>{/if}
+		<h2 {id} class:detail={!!detail} title={detail?.title}>{detail?.title ?? title}{#if !detail}{@render titleExtra?.()}{/if}</h2>
+		{#if !detail && sub}<span class="mh-sub" class:mono={subMono}>{sub}</span>{/if}
 	</div>
 	{#if actions || onclose}
 		<div class="mh-acts">
@@ -117,6 +122,15 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	h2.detail {
+		/* A long extension name must not crowd the scrollable body out of a short sheet. */
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		white-space: normal;
+		overflow-wrap: anywhere;
 	}
 	.compact h2 {
 		font-size: var(--fs-lg);

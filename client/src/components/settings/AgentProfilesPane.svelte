@@ -29,7 +29,7 @@
 	import { flash } from "../../lib/settings-focus";
 	import { app } from "../../lib/store.svelte";
 	import { openExternal } from "../../lib/tauri";
-	import { ProfileLoadOrder, profileLogin, capsFor, groupProfilesByAgent, nextProfile, planLabel, profileInput as inputOf, swapProfileInAgent, withModelOptions, withModelShown, type AcpAgentInfo } from "../../lib/acp-profiles";
+	import { ProfileLoadOrder, profileLogin, capsFor, groupProfilesByAgent, pendingProfile, planLabel, profileInput as inputOf, swapProfileInAgent, withModelOptions, withModelShown, type AcpAgentInfo } from "../../lib/acp-profiles";
 	import { tierLabel } from "../../lib/service-tier";
 	import type { AcpCompactionPatch, AcpFailoverEntry, AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "../../lib/types";
 
@@ -74,6 +74,13 @@
 		list = { id, data };
 	}
 
+	/** Refresh/check/install can overlap deleting an account. Never restore their older snapshots after a save. */
+	async function applyRefresh(result: Promise<AcpProfilesInfo>) {
+		const mine = loadOrder.current;
+		const data = await result;
+		if (loadOrder.acceptRead(mine)) applyList(serverId, data);
+	}
+
 	$effect(() => {
 		void app.configTick;
 		const id = serverId;
@@ -95,7 +102,7 @@
 	const agentById = $derived(new Map(agents.map((a) => [a.id, a])));
 	const agentNameOf = (id: string) => agentById.get(id)?.name ?? id;
 	/** Every account of every CLI, in saved order. */
-	const all = $derived(info?.profiles ?? null);
+	const all = $derived(info?.profiles.map(pendingProfile) ?? null);
 	const groups = $derived(all ? groupProfilesByAgent(agents, all) : []);
 	const hasEnabled = $derived(!!all?.some((p) => p.enabled));
 	const usage = accountUsage(() => hasEnabled ? apiOf(serverId) : null);
@@ -167,7 +174,7 @@
 	 * so the later one is the extra (pickers call it "me@x.com (2)" until it is removed); the first one keeps quiet.
 	 */
 	const repeatOf = (p: AcpProfile): string | undefined => {
-		const order = all?.map((x) => x.id) ?? [];
+		const order = all?.filter((x) => !x.setup.pending).map((x) => x.id) ?? [];
 		const at = order.indexOf(p.id);
 		return p.sameAccountAs.find((id) => order.indexOf(id) >= 0 && order.indexOf(id) < at);
 	};
@@ -180,15 +187,27 @@
 	}
 
 	async function save(next: AcpProfileInput[], toSheet = false): Promise<boolean> {
-		const a = apiOf(serverId);
+		const id = serverId;
+		const a = apiOf(id);
 		if (!a || busy) return false;
 		busy = true;
 		if (toSheet) sheetError = "";
 		else error = "";
 		try {
-			applyList(serverId, await a.setAcpProfiles(next));
+			applyList(id, await a.setAcpProfiles(next, all?.map((p) => p.id)));
 			return true;
 		} catch (e) {
+			// made from an old list: show the current one, so the next try starts from it
+			if (e instanceof ApiError && e.data?.reason === "profiles_changed") {
+				const now = await a.acpProfiles().catch(() => null);
+				if (id !== serverId) return false;
+				if (now) applyList(id, now);
+				// a toast: a reload clears `error`, and the sheet closes when its account is the one that went
+				app.toast(errorText(e), "error");
+				if (network && !networkProfile) closeNetwork();
+				if (sheet && !sheetProfile) closeModelSheet();
+				return false;
+			}
 			if (toSheet) sheetError = errorText(e);
 			else error = errorText(e);
 			return false;
@@ -214,29 +233,20 @@
 		if (!all || !a || busy) return;
 		busy = true;
 		error = "";
-		let id: string | undefined;
 		try {
 			const { added, ...data } = await a.addAcpProfile(agentId);
 			applyList(serverId, data);
-			id = added;
+			const made = data.profiles.find((p) => p.id === added);
+			if (made?.setup.installed && !made.setup.login) void watches?.start(added);
+			void tick().then(() => {
+				root?.querySelector<HTMLElement>(`[data-profile="${CSS.escape(added)}"]`)?.scrollIntoView({ block: "nearest" });
+			});
 		} catch (e) {
-			if (!(e instanceof ApiError && e.status === 404)) error = errorText(e);
+			// Only the server can tell whether a seemingly free id still has a login folder.
+			error = e instanceof ApiError && e.status === 404 ? t("CLI 계정을 관리하려면 서버를 업데이트하세요.") : errorText(e);
 		} finally {
 			busy = false;
 		}
-		if (id === undefined) {
-			if (error || !all) return;
-			// a server from before pending accounts: save a new one the old way
-			const next = nextProfile(agentId, agentNameOf(agentId), all.map((p) => p.id));
-			if (!(await save([...all.map(inputOf), next]))) return;
-			id = next.id;
-		}
-		const made = list?.data.profiles.find((p) => p.id === id);
-		if (made?.setup.installed) void watches?.start(made.id);
-		const addedId = id;
-		void tick().then(() => {
-			root?.querySelector<HTMLElement>(`[data-profile="${CSS.escape(addedId)}"]`)?.scrollIntoView({ block: "nearest" });
-		});
 	}
 
 	/** One CLI's automatic switching; the answer is the whole list again. */
@@ -260,7 +270,7 @@
 		if (!a) return;
 		error = "";
 		try {
-			applyList(serverId, await a.clearAcpSpent(p.id));
+			await applyRefresh(a.clearAcpSpent(p.id));
 		} catch (e) {
 			error = errorText(e);
 		}
@@ -388,7 +398,7 @@
 		if (!a) return;
 		error = "";
 		try {
-			applyList(serverId, await a.refreshAcp(p.id));
+			await applyRefresh(a.refreshAcp(p.id));
 		} catch (e) {
 			error = errorText(e);
 		}
@@ -405,7 +415,7 @@
 		refreshingAll = true;
 		error = "";
 		try {
-			applyList(serverId, await a.refreshAcp());
+			await applyRefresh(a.refreshAcp());
 			// limits show in the header strip now; asking again here still refreshes what it reads
 			await usageFeedOf(a).fetch();
 		} catch (e) {
@@ -431,7 +441,7 @@
 		checking[p.id] = true;
 		error = "";
 		try {
-			applyList(serverId, await a.checkAcpProfile(p.id));
+			await applyRefresh(a.checkAcpProfile(p.id));
 		} catch (e) {
 			error = errorText(e);
 		} finally {
@@ -444,7 +454,7 @@
 		if (!a) return;
 		error = "";
 		try {
-			applyList(serverId, await a.installAcpTool(p.agent));
+			await applyRefresh(a.installAcpTool(p.agent));
 		} catch (e) {
 			error = errorText(e);
 		}
@@ -742,7 +752,7 @@
 
 {#if network && networkProfile}
 	{#key networkProfile.id}
-		<AcpNetworkSheet name={networkProfile.label} proxy={networkProfile.proxy ?? ""} autoSwitch={networkProfile.autoSwitch !== false} switching={!!info?.failover?.[networkProfile.agent]?.enabled}
+		<AcpNetworkSheet name={networkProfile.label} proxy={networkProfile.proxy ?? ""} autoSwitch={networkProfile.autoSwitch !== false} switching={!!(info?.failover?.[networkProfile.agent]?.enabled || info?.failover?.[networkProfile.agent]?.distribute)}
 			{busy} error={sheetError} oncheck={checkProxy} onsave={saveNetwork} onclose={closeNetwork} />
 	{/key}
 {/if}

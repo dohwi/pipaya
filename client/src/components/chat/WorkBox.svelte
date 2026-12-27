@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ToolMark from "./ToolMark.svelte";
 	import ToolStack from "./ToolStack.svelte";
-	import { modelRefName } from "../../lib/model-name";
+	import { delegateModelName, delegateModelRef, modelRefName } from "../../lib/model-name";
 	import { t } from "../../lib/i18n";
 	import { collapseIn, collapseOut, easeEnter, easeExit, fadeIn, fadeOut, ms } from "../../lib/motion";
 	import Icon from "../ui/Icon.svelte";
@@ -9,7 +9,7 @@
 	import ToolCard from "./ToolCard.svelte";
 	import QuestionReply from "./QuestionReply.svelte";
 	import { app } from "../../lib/store.svelte";
-	import { getPane } from "../../lib/pane";
+	import { getPane, paneModels } from "../../lib/pane";
 	import { duration, fullTime } from "../../lib/format";
 	import { isImageTool, toolLabel, toolSummary } from "../../lib/tools";
 	import { workIcon, workSummary } from "../../lib/work-summary";
@@ -86,7 +86,13 @@
 	/** What kind of work the box holds at a glance: the icon of the kind the summary names first. */
 	const icon = $derived(workIcon(steps));
 	/** A box of one call (and no thoughts) also names what it touched, the way its card would. */
-	const single = $derived(tools.length === 1 && steps.length === 1 && !active ? toolSummary(tools[0]!.name, tools[0]!.args) : "");
+	const summaryOf = (step: Extract<Step, { kind: "tool" }>) => {
+		if (step.name !== "delegate") return toolSummary(step.name, step.args);
+		const run = runOf(step.id);
+		const model = delegateModelRef(run.details, run.args?.model ?? step.args.model);
+		return toolSummary(step.name, step.args, delegateModelName(paneModels(pane), model, run.state === "error", run.details));
+	};
+	const single = $derived(tools.length === 1 && steps.length === 1 && !active ? summaryOf(tools[0]!) : "");
 
 	/**
 	 * Folded by default; opening shows every step in place. The "expand work" setting (Ctrl/⌘+O) opens or folds every
@@ -103,7 +109,7 @@
 		if (!active || shown < 0) return null;
 		const s = steps[shown]!;
 		if (s.kind === "think") return { key: `k${shown}`, tool: null, text: t("생각 중"), mono: false };
-		return { key: `t${shown}`, tool: s, text: s.id ? toolSummary(s.name, s.args) || s.name : t("준비 중…"), mono: !!s.id };
+		return { key: `t${shown}`, tool: s, text: s.id ? summaryOf(s) || s.name : t("준비 중…"), mono: !!s.id };
 	});
 	/**
 	 * Live preview: the last lines of what the box is about right now. Between two steps (nothing running, the
@@ -139,7 +145,7 @@
 		const a = s.args;
 		const src = s.name === "bash" ? text(a.command) : s.name === "write" ? text(a.content) : s.name === "edit" ? text(a.newText) : "";
 		// a tool with nothing to show but its target (read, ls, grep …): say what it touched
-		return { lines: tail(src || toolSummary(s.name, a)), kind: "src" };
+		return { lines: tail(src || summaryOf(s)), kind: "src" };
 	});
 	/**
 	 * Between two steps the next one has nothing to show yet (a call still preparing, a thought with no text), so `peek` is
@@ -178,7 +184,7 @@
 			.flatMap((s, i) => (s.kind === "tool" && isImageTool(s.name) && runs[i]?.state === "done" ? [runs[i]!] : []))
 			.map((r) => (typeof r.details?.model === "string" ? (r.details.model as string) : ""))
 			.find(Boolean);
-		return ref ? modelRefName(app.models, ref) : null;
+		return ref ? modelRefName(paneModels(pane), ref) : null;
 	});
 	const awaitingCall = $derived(awaitingIdx >= 0 ? (steps[awaitingIdx] as Extract<Step, { kind: "tool" }>) : null);
 	/** The question the waiting call asks the user (ctx.ask); it is answered right here. */

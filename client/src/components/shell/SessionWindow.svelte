@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onWindowFullscreen } from "../../lib/actions";
+	import { onCloseWindowKey, onWindowShortcut } from "../../lib/actions";
 	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
@@ -55,7 +55,7 @@
 	}
 </script>
 
-<svelte:window onkeydown={onWindowFullscreen} />
+<svelte:window onkeydowncapture={onCloseWindowKey} onkeydown={onWindowShortcut} />
 <svelte:head><title>{title} · pipaya</title></svelte:head>
 <main>
 	<header>

@@ -52,7 +52,7 @@ Bun loads `.env` in the server working directory. See `.env.example`.
 | `PIPAYA_OPENROUTER_URL` | `https://openrouter.ai/api/v1/models` | Where the live list is read from (a mirror). The picture-making models are read from its `/images/models` sibling |
 
 A fresh server has an empty catalog: there are no built-in providers and no environment-based authentication.
-Saved custom providers and models are restored from SQLite on restart.
+Saved custom providers and models are restored from SQLite on restart. API models are added from upstream only on explicit import or refresh, which can restore deleted IDs. Disable a model to keep its settings but hide it even after a refresh.
 Register endpoints and models through `/configuration/providers/:id` (or the client's Settings → Models), then set keys with `/providers/:id/credential`.
 
 ## REST API

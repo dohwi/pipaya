@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
@@ -91,7 +91,13 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		try { await pi.localPeer({action: "list", server: "dev", sender: "Remote"}); return true; } catch { return false; }
 	})`);
 	writeFileSync(sync, `export default pi => {
+		let calls = 0;
+		pi.registerMethod("calls", () => calls);
+		pi.registerMethod("rejection", async p => {
+			try { await pi.localPeer(p); } catch (e) { return e.peerRejection ?? "unknown"; }
+		});
 		const handler = async (request, local) => {
+			calls++;
 			if (local !== pi.localPeer) throw Error("wrong dispatcher");
 			return JSON.stringify(request);
 		};
@@ -106,6 +112,7 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		stale();
 		pi.registerMethod("release", () => { release(); release(); return true; });
 		pi.registerMethod("incoming", p => pi.localPeer(p));
+		pi.registerMethod("authenticated", p => pi.peerManage === true ? pi.localPeer(p, { id: "trusted-device" }) : "unsupported");
 	}`);
 	const inbound = (request: object) => api("POST", "/server-extensions/bridge/methods/incoming", { server: "맥북", sender: "Remote", ...request });
 	const id = await newSession();
@@ -123,10 +130,47 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(remote().server).toBeDefined();
 		expect(peer().description).toContain("Remote list returns names and status only");
 		expect(JSON.parse(await run({ action: "servers" }))).toEqual({ action: "servers", server: "", sender });
-		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, name: "A1", message: "hi" });
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", message: "hi" }))).toEqual({ action: "send", server: "dev", sender, senderId: id, hops: 0, name: "A1", message: "hi" });
 		expect(JSON.parse(await run({ action: "read", name: "@dev/B1", count: 3 }))).toEqual({ action: "read", server: "dev", sender, name: "B1", count: 3 });
 		expect(await run({ action: "send", server: "other", to: "dev/A1", message: "hi" })).toContain("conflicting");
-		expect(await run({ action: "delete", server: "dev", name: sender })).toContain("unsupported");
+		expect(JSON.parse(await run({ action: "delete", server: "dev", name: sender }))).toEqual({ action: "manage", op: "delete", server: "dev", sender, senderId: id, hops: 0, name: sender });
+		const get = JSON.parse(await run({ action: "get", name: `dev/${sender}` }));
+		expect(get).toEqual({ action: "manage", op: "get", server: "dev", sender, senderId: id, hops: 0, name: sender });
+		expect(JSON.parse((await api("POST", "/server-extensions/bridge/methods/authenticated", get)).json.result).name).toBe(sender);
+		expect((await inbound(get)).status).toBe(409);
+		expect(remote().notify.description).toContain("local send, create only");
+		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
+		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
+		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
+		const defaults = { mode: "follow_up", notify: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
+		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, senderId: id, hops: 0, message: "ok" });
+		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
+		const before = await calls();
+		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
+		expect(await run({ action: "read", server: "@other", name: "@dev/A1" })).toContain("conflicting");
+		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*ask for a reply/);
+		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", notify: true })).toMatch(/notify:true.*ask for a reply/);
+		for (const key of ["sender", "senderId", "source", "hops"]) {
+			expect(await run({ action: "send", server: "dev", to: "A1", message: "no", [key]: "forged" })).toMatch(/unknown field|Unsupported remote|Validation failed/);
+		}
+		for (const key of ["title", "cwd"]) expect(await run({ action: "set", name: "dev/A1", [key]: "private" })).toContain("No request was sent");
+		for (const [args, extras] of [
+			[{ action: "servers" }, { server: "dev" }],
+			[{ action: "list", server: "dev" }, { name: "A1", group: "team" }],
+			[{ action: "send", to: "@dev/A1", message: "no" }, { count: 1, name: "B1" }],
+			[{ action: "read", name: "dev/A1" }, { to: "B1", message: "no" }],
+			[{ action: "create", server: "dev", message: "no" }, { name: "A1", to: "B1", members: ["A1"], text: "hidden" }],
+		] as const) {
+			const error = await run({ ...args, ...extras });
+			for (const key of Object.keys(extras)) expect(error).toContain(key);
+			expect(error).toContain("No request was sent");
+			expect(error).not.toContain("hidden");
+		}
+		expect(await calls()).toBe(before);
+		for (const [name, expected] of [["missing", "missing"], ["/invalid", "invalid"]]) {
+			const result = await api("POST", "/server-extensions/bridge/methods/rejection", { action: "read", server: "lab", sender: "R", name });
+			expect(result.json.result).toBe(expected);
+		}
 		expect((await inbound({ action: "list" })).json.result).toBe(`@${sender} · idle`);
 		const member = await newSession();
 		const group = await api("POST", "/groups", { name: "Lab Team/T", layout: {
@@ -138,9 +182,9 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(await run({ action: "send", to: "@lab-Team/t", message: "ambiguous" })).toContain("Ambiguous");
 		expect(await run({ action: "read", name: "Lab-Team/T" })).toContain("Ambiguous");
 		expect(await run({ action: "send", to: "@group:Lab-Team/T", server: "Lab-Team", message: "conflict" })).toContain("local send only");
-		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, name: "T", message: "remote" });
+		expect(JSON.parse(await run({ action: "send", server: "Lab-Team", to: "T", message: "remote" }))).toEqual({ action: "send", server: "Lab-Team", sender, senderId: id, hops: 0, name: "T", message: "remote" });
 		expect(JSON.parse(await run({ action: "read", server: "Lab-Team", name: "T" }))).toEqual({ action: "read", server: "Lab-Team", sender, name: "T", count: 10 });
-		expect(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" })).toContain("local only");
+		expect(JSON.parse(await run({ action: "send", to: "@dev/A1", wake: false, message: "quiet" }))).toEqual({ action: "manage", op: "send", name: "A1", message: "quiet", server: "dev", sender, senderId: id, hops: 0, options: { wake: false } });
 		expect(await messages(member)).toHaveLength(0);
 		expect(await run({ action: "send", to: "@group:lab-team/T", message: "online-local" })).toContain("Sent to group");
 		await untilIdle(member);
@@ -176,7 +220,7 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		await api("POST", "/server-extensions/reload");
 	}
 	expect(await run({ action: "servers" })).toMatch(/unavailable|Validation failed for tool "peer"/i);
-});
+}, 20_000);
 
 describe("server extension reload", () => {
 	const folder = () => join(dir, "extensions", "multi");
@@ -217,6 +261,60 @@ describe("server extension reload", () => {
 
 describe("server extension removal", () => {
 	const names = async () => ((await api("GET", "/server-extensions")).json.extensions as any[]).map((e) => e.name);
+	const removal = async (name: string) => ((await api("GET", "/server-extensions")).json.extensions as any[]).find((e) => e.name === name)?.removal;
+	test("DELETE refuses an external extension even when a same-name folder sits in the server's folder", async () => {
+		const marker = join(dir, "extensions", "demo");
+		mkdirSync(marker, { recursive: true });
+		writeFileSync(join(marker, "marker.txt"), "dummy");
+		try {
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			expect((await api("DELETE", "/server-extensions/demo")).status).toBe(400);
+			expect(await removal("demo")).toBe("external");
+			expect(existsSync(join(extDir, "demo.js"))).toBe(true);
+			expect(readFileSync(join(marker, "marker.txt"), "utf8")).toBe("dummy");
+		} finally {
+			rmSync(marker, { recursive: true, force: true });
+			await api("POST", "/server-extensions/reload");
+		}
+	});
+
+	test("an installed extension moved away by hand is stale until a reload, and DELETE leaves the folder alone", async () => {
+		const code = join(dir, "extensions", "vanished.js");
+		const moved = join(dir, "vanished.moved.js");
+		const marker = join(dir, "extensions", "vanished");
+		writeFileSync(code, "export default () => {};");
+		mkdirSync(marker, { recursive: true });
+		writeFileSync(join(marker, "marker.txt"), "dummy");
+		try {
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			renameSync(code, moved);
+			expect(await names()).toContain("vanished");
+			expect((await api("DELETE", "/server-extensions/vanished")).status).toBe(400);
+			expect(await removal("vanished")).toBe("missing");
+			expect(readFileSync(join(marker, "marker.txt"), "utf8")).toBe("dummy");
+			expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
+			expect(await names()).not.toContain("vanished");
+		} finally {
+			rmSync(moved, { force: true });
+			rmSync(marker, { recursive: true, force: true });
+			await api("POST", "/server-extensions/reload");
+		}
+	});
+	test("one missing entry blocks deletion of a multi-entry package until rediscovery", async () => {
+		const folder = join(dir, "extensions", "many");
+		mkdirSync(folder, { recursive: true });
+		writeFileSync(join(folder, "package.json"), JSON.stringify({ pipaya: { extensions: ["a.js", "b.js"] } }));
+		for (const file of ["a.js", "b.js"]) writeFileSync(join(folder, file), "export default () => {};");
+		await api("POST", "/server-extensions/reload");
+		expect(await removal("many/a")).toBe("managed");
+		renameSync(join(folder, "b.js"), join(dir, "moved-b.js"));
+		expect(await removal("many/a")).toBe("missing");
+		expect((await api("DELETE", "/server-extensions/many%2Fa")).status).toBe(400);
+		expect(existsSync(join(folder, "a.js"))).toBe(true);
+		await api("POST", "/server-extensions/reload");
+		expect((await api("DELETE", "/server-extensions/many%2Fa")).status).toBe(200);
+		expect(await names()).not.toContain("many/a");
+	});
 	test("DELETE removes an installed folder, optionally keeping its settings", async () => {
 		const folder = join(dir, "extensions", "gone");
 		mkdirSync(folder, { recursive: true });
@@ -224,6 +322,7 @@ describe("server extension removal", () => {
 		writeFileSync(join(folder, "settings.json"), '{"a":1}');
 		expect((await api("POST", "/server-extensions/reload")).status).toBe(200);
 		expect(await names()).toContain("gone");
+		expect(await removal("gone")).toBe("managed");
 		expect((await api("DELETE", "/server-extensions/gone?keepSettings=true")).status).toBe(200);
 		expect(await names()).not.toContain("gone");
 		expect(existsSync(join(folder, "index.js"))).toBe(false);
@@ -460,6 +559,12 @@ export default (pi) => { pi.on("extension_unload", () => appendFileSync(${JSON.s
 			const timeout = await held; expect(timeout.blocked).toContain("did not answer");
 			answer({ block: false }); await Bun.sleep(0); expect(timeout.args.last).toBe(false);
 			expect((await run("ask")).blocked).toContain("did not answer"); expect(cancelledAsk).toBe(true);
+			expect(host.errors.filter(e => e.where === "on:tool_call")).toHaveLength(4);
+			// a stopped run does not wait for the decision, and the tool stays blocked
+			const stop = new AbortController(), args = { last: false }; let reason = "";
+			const waiting = host.emit("tool_call", { toolName: "held", args, hold: new Promise(() => {}) }, "s", r => { if (r.block) { reason = r.reason; return true; } }, stop.signal);
+			stop.abort(); await waiting;
+			expect({ reason, args }).toEqual({ reason: "Operation aborted", args: { last: false } });
 			expect(host.errors.filter(e => e.where === "on:tool_call")).toHaveLength(4);
 		} finally { await host.shutdown(); rmSync(exDir, { recursive: true, force: true }); }
 	});

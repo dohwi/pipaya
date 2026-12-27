@@ -18,6 +18,7 @@ export { EXTENSION_CALLER_HEADER, EXTENSION_RPC_HEADER };
  */
 export const isAdminOnlyRoute = (method: string, path: string): boolean =>
 	(path === "/pairing" && (method === "POST" || method === "DELETE")) ||
+	(path === "/voice/credential" && method === "POST") ||
 	path === "/devices/tokens" ||
 	path.startsWith("/devices/tokens/") ||
 	((path === "/server-extensions/reload" || path === "/server-extensions/install") && method === "POST") ||

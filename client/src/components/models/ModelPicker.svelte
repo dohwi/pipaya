@@ -10,6 +10,7 @@
 	import type { DefaultModelSelection } from "../../lib/types";
 
 	/** The composer's model button: the shared ModelField, wired to this chat's model and the open-picker shortcut. */
+	let { locked }: { locked: boolean } = $props();
 	let open = $state(false);
 
 	// Composer keys this picker by link and session. Queued saves can outlive the component.
@@ -41,7 +42,7 @@
 		const tick = app.modelPickerTick;
 		if (tick === lastTick) return;
 		lastTick = tick;
-		if (pane.focused) open = true;
+		if (pane.focused && !locked) open = true;
 	});
 
 	function pick(c: Partial<DefaultModelSelection> | null) {

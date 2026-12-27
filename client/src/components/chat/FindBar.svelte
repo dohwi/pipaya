@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, tick, untrack } from "svelte";
 	import { t } from "../../lib/i18n";
+	import { shortcutTitle } from "../../lib/keys";
 	import { loadBackTo, rowOfSeq } from "../../lib/chat-history";
 	import { findRanges, MAX_MATCHES } from "../../lib/find";
 	import { app } from "../../lib/store.svelte";
@@ -11,7 +12,7 @@
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 
-	/** Search inside one conversation (Ctrl+F). Highlights with the CSS Custom Highlight API, so the message DOM is never touched. */
+	/** Search inside one conversation. Highlights with the CSS Custom Highlight API, so the message DOM is never touched. */
 	let { paneId, focused }: { paneId: string | null; focused: boolean } = $props();
 
 	let open = $state(false);
@@ -157,7 +158,7 @@
 	// Narrow screens: Back closes the bar (without raising the keyboard). Beside a wide chat it is no page of its own.
 	backSteps(() => (open && viewport.narrow ? 1 : 0), () => close(false));
 
-	// Ctrl+F: the focused pane opens or closes its bar.
+	// findInChat: the focused pane opens or closes its bar.
 	let seen = untrack(() => app.findTick);
 	$effect(() => {
 		const n = app.findTick;
@@ -248,14 +249,14 @@
 			{/if}
 			{#if !archive}
 			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : "0") : ""}</span>
-			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} title={t("이전 결과 (Shift+Enter)")}>
+			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} title={shortcutTitle(t("이전 결과"), "Shift+Enter")}>
 				<Icon name="chevron-left" />
 			</button>
-			<button class="b tap" onclick={() => step(1)} disabled={!ranges.length} aria-label={t("다음 결과")} title={t("다음 결과 (Enter)")}>
+			<button class="b tap" onclick={() => step(1)} disabled={!ranges.length} aria-label={t("다음 결과")} title={shortcutTitle(t("다음 결과"), "Enter")}>
 				<Icon name="chevron-right" />
 			</button>
 			{/if}
-			<button class="b tap" onclick={() => close()} aria-label={t("닫기")} title={t("닫기 (Esc)")}><Icon name="x" /></button>
+			<button class="b tap" onclick={() => close()} aria-label={t("닫기")} title={shortcutTitle(t("닫기"), archive ? "" : "Escape")}><Icon name="x" /></button>
 		</div>
 		{#if archive}
 			<div class="results">

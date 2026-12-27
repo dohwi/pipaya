@@ -28,11 +28,19 @@ Where they are read from (each entry is a file or a folder; names starting with 
 
 The server ships no extensions of its own: install them from the marketplace (`pipaya-marketplace`; the default ones are folders of `pipaya-extensions`). `ask_user` and `peer` are built in: an older extension that only added one of them is not loaded. `examples/extensions/todo.ts` is a small one to copy from.
 
-Reload without a restart: `POST /server-extensions/reload`. Loaded extensions, their tools, commands, methods and load errors: `GET /server-extensions`, `GET /server-extensions/errors[?extension=name]`. A load error disables only the failing extension.
+Reload without a restart as admin: Settings → Server extensions → **Reload server extensions**, or `POST /server-extensions/reload`. Loaded extensions, their tools, commands, methods and load errors: `GET /server-extensions`, `GET /server-extensions/errors[?extension=name]`. A load error disables only the failing extension.
+
+`GET /server-extensions` reports `removal` per entry. Only an admin can remove a `managed` package from the server's installation folder. For `external` entries (such as `~/.agents/extensions`) manage files at their source. `missing` means the host still has an entry whose file is gone. Reload after manual changes; refreshing the list alone does not unload code.
 
 The server owner can stop or restart a package without deleting files or settings (`PUT /server-extensions/:extension/execution` with `{enabled: false}` or `{enabled: true}`). This reloads the host. Stop affects every entry in the same package. Old tool calls are rejected; use the supplied abort signal and close timers and listeners on unload. Server extensions are trusted code, not sandboxed processes. Stopping an extension cannot undo side effects.
 
 A tool or ordinary slash command shared by multiple active extensions is unavailable until the owner chooses its provider. Read the `conflicts` on the extension, then send `{kind: "tool" | "command", name, provider}` to the same endpoint. `provider` is the exact extension name, or `null` to restore the default. One provider can also bridge peer requests with `pi.registerPeerNetwork?.(handler)`; release the returned registration when disabled. Authenticate and authorize each incoming request before calling the supplied local dispatcher. A remote tool request never falls back to local delivery.
+
+For remote management check `pi.peerManage === true`. Older hosts support plain actions only. Carry `senderId` and `hops` unchanged on plain `send` and `create` when present. Use `action: "manage"` with `op` and validated `options` for new operations; never downgrade it to a plain action. Rebuild allowlisted fields at every hop. Require separate opt-in for management, plus read permission for detailed reads and queue access or create permission for creation options. Managed `create` resolves `cwd` at the destination (existing absolute, `~/` or relative to its default workdir, without `..`). Only managed `create` and `get` report directory information; never copy it into a plain list or create reply. Even plain `read` with `count:1` may return nearly 32,000 characters of the latest visible user or assistant message.
+
+Call `pi.localPeer(request, { id })` with a stable identity derived from authentication, never from a request field or display alias. Bind it to the pairing so that re-pairing cannot restore delete rights. The ID must match `[A-Za-z0-9_:-]{1,200}`. It is required for management; pass it for plain actions too so the destination can limit writes per source and record who created a session. See `PeerNetworkRequest` in `server/src/extensions/types.ts`.
+
+Only a **pre-delivery** rejection carries `peerRejection`: `invalid`, `workdir` (remote create only, no path or filesystem details), `missing`, `limited`, `busy`, `conflict`, `forbidden` or `unsupported`. Relay only these codes, never exception text, paths or session names. Any other failure leaves delivery uncertain. Do not automatically retry.
 
 ## Implementation guides
 

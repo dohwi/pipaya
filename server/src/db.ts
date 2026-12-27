@@ -469,6 +469,12 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	// (someone edited or deleted it in between). Recorded so a rewind reports it instead of overwriting that text.
 	// NULL on every row that saw no such change, which is what the old rows mean.
 	(db) => addColumn(db, "file_checkpoints", "mid_turn_change", "TEXT"),
+	// Network delete authority belongs to this exact session, not its name, parent or descendants.
+	`CREATE TABLE IF NOT EXISTS peer_origin (
+		session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+		source_id TEXT NOT NULL,
+		sender_id TEXT NOT NULL
+	);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

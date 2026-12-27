@@ -7,7 +7,7 @@ The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It
 | File | Role |
 |---|---|
 | `src-tauri/src/lib.rs` | App setup, windows, and `local_server`: starting and stopping the sidecar |
-| `src-tauri/src/tray.rs` | Tray icon, start at login, hide on close (Windows, macOS) |
+| `src-tauri/src/tray.rs`, `tray_core.rs` | Tray icon and its state colour, start at login, hide on close (Windows, macOS). `tray_core.rs` has no OS crates: `rustc --test` runs its tests on Linux |
 | `scripts/prepare-desktop.ts` | Runs before `tauri dev` / `tauri build`; skips mobile |
 | `scripts/build-sidecar.ts` | Compiles the server to `src-tauri/binaries/pipaya-server-<target triple>` |
 | `scripts/windowless-sidecar.ts` | Marks the Windows binary as a GUI program so no console opens |
@@ -37,14 +37,21 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - A normal exit stops the sidecar in `RunEvent::Exit`.
 - The Windows updater skips that event. `StopOnExit`, a Tauri resource, stops the sidecar instead, before the installer replaces the file. Without it the running `.exe` stays locked and the update fails.
 - CLI adapters and bridge helpers run from the same `.exe` and can outlive the app. The installer hooks end the ones started from this install folder.
+- A server started outside the app, such as by a boot task, may not let the installer stop it. The installer then renames the running file to `pipaya-server.exe.<n>.old` and installs next to it. That server keeps running the old version until it is restarted, and a later install deletes the `.old` file. The uninstaller stops with an error instead.
+- Running a newer setup by hand offers "uninstall before installing" first, which runs the **installed** version's uninstaller and so stops at such a server. Choose not to uninstall, or stop the server first. In-app updates skip that page.
 - If the app crashes or is killed, its server stops by itself. The app holds the other end of the server's stdin and sets `PIPAYA_EXIT_ON_STDIN_END=1`, so the server sees the pipe close.
 - The app **terminates** the sidecar, so the server gets no chance to shut down cleanly. Anything that must survive has to be stored already; interrupted runs are finalized at the next start.
 
 ## Tray (Windows, macOS)
 
-- Closing the main window hides it. The app and server keep running.
+- Closing the main window (its button, or ⌘W in the Mac app) hides it. The app and server keep running.
+- On macOS a full screen window leaves full screen first and is hidden when AppKit reports the animation over (`FullscreenHide` in `tray_core.rs`): hidden earlier, it would leave a black Space.
+- A click on the icon opens the window; a right click opens the menu.
+- The icon is the Android notification silhouette, painted natively. The page sends the most urgent `Activity` over all connected servers (`src/lib/tray.ts`): asking orange, failed red, done green, working blue. Idle follows the menu bar or taskbar (black or white). Counts are in the tooltip. Windows refuses changes while there is no taskbar, so a refused one is repeated natively.
+- **Tray icon** in Settings (device setting `tray`) removes it. The page owns the setting; a `tray-hidden` file in the app data folder tells the next start. Without the icon, closing the window still hides it on macOS, where the Dock opens it again. On Windows nothing else could, so closing follows the normal exit path. "Start in Background at Login" is in the icon's menu: show the icon to change it.
+- `backgroundThrottling` is `throttle` for the main window: by default macOS suspends a page hidden for some minutes, and the icon would stop changing. WebKit has this switch from macOS 14; on older versions the icon can lag until the window is opened.
 - **Quit ... and Stop Server** shows the window first, because the page asks for confirmation when work is running.
-- **Start in Background at Login** starts the app with `--background`: no window, server on. If the tray or the server fails, the window is shown, so a hidden app is never unreachable.
+- **Start in Background at Login** starts the app with `--background`: no window, server on. If the server fails, or there is no tray icon on Windows, the window is shown, so a hidden app is never unreachable.
 - Only one instance runs; starting the app again shows the existing window.
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).

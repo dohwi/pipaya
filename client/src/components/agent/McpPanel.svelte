@@ -355,7 +355,9 @@
 
 <div class="body" aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : only ? { preview: `edit:${only}` } : null}>
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
-	{#if !form}
+	{#if !form && only && onselect}
+		<ListBack title={t("MCP 서버")} onclick={() => onselect(null)} />
+	{:else if !form}
 		<ExtrasIntro
 			what={t("외부 도구 서버를 에이전트에 연결합니다. 연결된 서버의 도구를 에이전트가 직접 호출합니다.")}
 			how={t("도구 이름은 mcp_서버이름_도구이름 이고 이 서버의 모든 대화에서 쓸 수 있습니다. stdio 서버는 이 서버 컴퓨터에서 명령을 실행하니 믿을 수 있는 것만 추가하세요.")}
@@ -364,17 +366,7 @@
 
 	{#if form}
 		<form class="form" onsubmit={submit}>
-			<div class="fhead">
-				<ListBack label={t("MCP 서버 목록")} onclick={backToList} disabled={busy} />
-				{#if editingServer}
-					<div class="fctrl">
-						{#if editingServer.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(editingServer)} disabled={busy} />{/if}
-						<Switch checked={editingServer.enabled} disabled={busy} onchange={(on) => toggle(editingServer, on)} label={editingServer.name} />
-					</div>
-				{:else if !form.original}
-					<span class="ftitle mono">{t("MCP 서버 추가")}</span>
-				{/if}
-			</div>
+			<ListBack title={form.original ? t("MCP 서버 수정") : t("MCP 서버 추가")} onclick={backToList} disabled={busy} />
 			{#if form.original && data && !editingServer}
 				<Notice tone="warn">{t("목록에 ‘{name}’ 서버가 없어 변경 사항을 저장할 수 없습니다.", { name: form.original })}</Notice>
 			{:else if editingServer}
@@ -384,6 +376,10 @@
 						<div class="detail-ident">
 							<div class="detail-title">{@render serverTitle(editingServer)}</div>
 							<span class="detail-sub">{@render serverAddress(editingServer)}</span>
+						</div>
+						<div class="fctrl">
+							{#if editingServer.enabled}<IconButton icon="retry" size="sm" label={t("다시 연결")} tip onclick={() => reconnect(editingServer)} disabled={busy} />{/if}
+							<Switch checked={editingServer.enabled} disabled={busy} onchange={(on) => toggle(editingServer, on)} label={editingServer.name} />
 						</div>
 					</div>
 					{#if editingServer.error}
@@ -491,35 +487,37 @@
 	{:else if !data && loading}
 		<EmptyState loading />
 	{:else if data}
-		{#if only && onselect}
-			<div class="fhead">
-				<ListBack label={t("MCP 서버 목록")} onclick={() => onselect(null)} />
-			</div>
-		{/if}
 		{#if data.truncatedTools}
 			<Notice tone="warn">{t("도구 상한(128개)을 넘어 {n}개 도구가 빠졌습니다. 서버에서 제외할 도구를 지정하거나 안 쓰는 서버를 끄세요.", { n: data.truncatedTools })}</Notice>
 		{/if}
-		<ListGroup title={t("MCP 서버")} count={t("{on}/{total}개 연결", { on: data.ready, total: data.servers.length })}>
-		<ul class="list">
-			{#each shown as s (s.name)}
-				<li animate:reflow in:rowIn out:rowOut>
-					<ListItem off={!s.enabled} listKey="edit:{s.name}" onopen={() => edit(s)}>
-						{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} {refresh} off={!s.enabled} large />{/snippet}
-						{#snippet title()}
-							{@render serverTitle(s)}
-							{#if settingsDrafts.has(draftKey(s.name))}<Badge size="sm">{t("작성 중")}</Badge>{/if}
-						{/snippet}
-						{#snippet sub()}{@render serverAddress(s)}{/snippet}
-						{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
-						{#if s.error}<p class="meta err">{s.error}</p>{/if}
-					</ListItem>
-				</li>
-			{:else}
-				<EmptyState as="li">{t("등록된 MCP 서버가 없습니다.")}</EmptyState>
-			{/each}
-		</ul>
-		</ListGroup>
-		{#if !only}<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("MCP 서버 추가")}{#if settingsDrafts.has(draftKey(null))} · {t("작성 중")}{/if}</Button>{/if}
+		{#snippet cards()}
+			<ul class="list">
+				{#each shown as s (s.name)}
+					<li animate:reflow in:rowIn out:rowOut>
+						<ListItem off={!s.enabled} listKey="edit:{s.name}" onopen={() => edit(s)}>
+							{#snippet lead()}<ItemIcon {serverId} kind="mcp" id={s.name} {refresh} off={!s.enabled} large />{/snippet}
+							{#snippet title()}
+								{@render serverTitle(s)}
+								{#if settingsDrafts.has(draftKey(s.name))}<Badge size="sm">{t("작성 중")}</Badge>{/if}
+							{/snippet}
+							{#snippet sub()}{@render serverAddress(s)}{/snippet}
+							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={on => toggle(s, on)} label={s.name} />{/snippet}
+							{#if s.error}<p class="meta err">{s.error}</p>{/if}
+						</ListItem>
+					</li>
+				{:else}
+					<EmptyState as="li">{t("등록된 MCP 서버가 없습니다.")}</EmptyState>
+				{/each}
+			</ul>
+		{/snippet}
+		{#if only}
+			{@render cards()}
+		{:else}
+			<ListGroup title={t("MCP 서버")} count={t("{on}/{total}개 연결", { on: data.ready, total: data.servers.length })}>
+				{@render cards()}
+			</ListGroup>
+			<Button variant="dashed" data-list-key="add" onclick={add}><Icon name="plus" /> {t("MCP 서버 추가")}{#if settingsDrafts.has(draftKey(null))} · {t("작성 중")}{/if}</Button>
+		{/if}
 	{/if}
 </div>
 
@@ -551,9 +549,7 @@
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.meta.err { color: var(--danger); }
 	.form { display: flex; flex-direction: column; gap: var(--dlg-gap); }
-	.fhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 	.fctrl { display: flex; align-items: center; gap: 8px; flex: none; }
-	.ftitle { font-size: var(--fs-sm); line-height: 20px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.connection-state { color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
 	.connection-state.ready { color: var(--ok); }
 	.detail-card { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-side); }

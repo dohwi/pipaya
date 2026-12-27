@@ -52,7 +52,7 @@ Bun은 서버 작업 디렉터리의 `.env`를 읽습니다. `.env.example`을 �
 | `PIPAYA_OPENROUTER_URL` | `https://openrouter.ai/api/v1/models` | 실시간 목록을 읽어 올 주소(미러). 그림 모델 목록은 그 주소의 `/images/models`에서 읽습니다 |
 
 새 서버의 카탈로그는 비어 있습니다. 내장 프로바이더도, 환경변수 기반 인증도 없습니다.
-저장된 커스텀 프로바이더와 모델은 재시작해도 SQLite에서 복원됩니다.
+저장된 커스텀 프로바이더와 모델은 재시작해도 SQLite에서 복원됩니다. API 모델은 직접 불러오거나 새로고침할 때만 업스트림에서 추가됩니다. 이때 삭제한 ID도 다시 추가될 수 있습니다. 설정을 유지하면서 새로고침 후에도 숨기려면 모델을 끄세요.
 엔드포인트와 모델은 `/configuration/providers/:id`(또는 클라이언트의 Settings → Models)로 등록하고, 키는 `/providers/:id/credential`로 설정합니다.
 
 ## REST API

@@ -287,6 +287,34 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.expandedDirs).toEqual({ app: true, "app/lib": true, "src-old": true });
 	});
 
+	it("closes a trashed subtree as a batch and ignores late directory replies", async () => {
+		const store = new WorkspaceViewerStore();
+		const opened: string[] = [];
+		const api = {
+			baseUrl: "http://trash.test",
+			workspaceTree: async () => ({ entries: [], isRepo: false, branch: null }),
+			workspaceFile: async (_id: string, path: string) => { opened.push(path); return { path, content: path }; },
+		} as never;
+		store.bind(api, "s", "/repo");
+		store.openFiles = ["first", "src/a", "src/lib/b", "src/c", "src-old/keep", "last"];
+		store.activeFile = store.selectedPath = "src/lib/b";
+		store.expandedDirs = { src: true, "src/lib": true, "src-old": true };
+		store.dirEntries = { src: [], "src/lib": [], "src-old": [] };
+		const late = store.loadDir("src/lib");
+		store.closeFolder("src");
+		await late;
+		expect(store.openFiles).toEqual(["first", "src-old/keep", "last"]);
+		expect(store.activeFile).toBe("src-old/keep");
+		expect(opened).toEqual(["src-old/keep"]);
+		expect(store.expandedDirs).toEqual({ "src-old": true });
+		expect(store.dirEntries).toEqual({ "src-old": [] });
+		await store.openFile("src-old/keep", "file", "right");
+		store.closeFolder("src-old");
+		expect(store.splitEdge).toBeNull();
+		expect(store.selectedPath).toBeNull();
+		expect(store.fileData).toBeNull();
+	});
+
 	it("hydrates initialRepo hint on bind, updates detached HEAD, notifies onMeta, and clears stale state on dir switch or initial error", async () => {
 		const store = new WorkspaceViewerStore();
 		const metas: { workDir: string; isRepo: boolean; branch: string | null }[] = [];
@@ -342,6 +370,46 @@ describe("WorkspaceViewerStore repo & branch metadata", () => {
 		expect(store.isRepo).toBe(false);
 		expect(store.branch).toBeNull();
 		expect(store.head).toBeNull();
+	});
+
+	it("pages root and nested folders separately, ignores stale pages and tolerates older servers", async () => {
+		const store = new WorkspaceViewerStore();
+		const file = (path: string) => ({ path, name: path, dir: false });
+		const late = Promise.withResolvers<unknown>();
+		let reads = 0, legacy = false;
+		const api = {
+			baseUrl: "http://pages.test",
+			workspaceTree: async (_id: string, { dir = "", offset }: { dir?: string; offset?: number }) => {
+				const meta = { workDir: "/repo", dir, isRepo: false, branch: null };
+				if (!offset) return { ...meta, entries: [file(`${dir}a`)], truncated: true, ...(legacy ? {} : { nextOffset: 1, folderCopy: true }) };
+				reads++;
+				if (dir) return late.promise;
+				return { ...meta, entries: [file("a"), file("b")], truncated: false };
+			},
+		} as never;
+		store.bind(api, "s", "/repo");
+		await store.refreshTree();
+		expect(store.folderCopy).toBe(true);
+		await store.loadDir("src");
+		await store.loadMore("");
+		expect(store.rootEntries.map((f) => f.path)).toEqual(["a", "b"]);
+		expect(store.pages.has("")).toBe(false);
+		await store.refreshTree({ preserveOpenDirs: true });
+		expect(store.rootEntries.map((f) => f.path)).toEqual(["a", "b"]);
+		const pending = store.loadMore("src");
+		await store.loadMore("src");
+		expect(reads).toBe(3);
+		store.closeFolder("src");
+		late.resolve({ dir: "src", workDir: "/repo", entries: [file("src/b")] });
+		await pending;
+		expect(store.dirEntries.src).toBeUndefined();
+		expect(store.pages.has("src")).toBe(false);
+		legacy = true;
+		await store.refreshTree();
+		expect(store.folderCopy).toBe(false);
+		expect(store.pages.get("")).toEqual({ offset: undefined });
+		await store.loadMore("");
+		expect(reads).toBe(3);
 	});
 
 	it("an expanded folder survives a racing legacy root refresh, but not a newer read of the same folder", async () => {

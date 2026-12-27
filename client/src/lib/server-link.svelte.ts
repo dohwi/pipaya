@@ -135,6 +135,14 @@ export class ServerLink {
 	private modelRead = 0;
 	private publishedRead = 0;
 	private publishedCatalog = 0;
+	/** Keep cached labels on failure, but don't use an unverified catalog to validate a saved choice. */
+	catalogStale = $state(false);
+	private catalogStatusRead = 0;
+	private catalogStatus(read: number, stale: boolean) {
+		if (read < this.catalogStatusRead) return;
+		this.catalogStatusRead = read;
+		this.catalogStale = stale;
+	}
 	// Newest successful request wins, regardless of completion order or which picker started it.
 	private publishModels(read: number, models: ModelInfo[]) {
 		if (read <= this.publishedRead) return;
@@ -790,6 +798,7 @@ export class ServerLink {
 		this.attempt?.abort();
 		const attempt = (this.attempt = new AbortController());
 		const api = this.api.scoped(attempt.signal);
+		let pendingCatalog: number | undefined;
 		try {
 			const startListed = () => {
 				// Older servers return only a cursor. Read activity *after* it, never before the replay boundary.
@@ -848,6 +857,7 @@ export class ServerLink {
 
 			// Wave 2: model/provider catalog (4 requests, cleanly within HTTP/1.1's socket budget and its own deadline).
 			const read = ++this.modelRead;
+			pendingCatalog = read;
 			const catalogReq = Promise.all([
 				api.models(),
 				api.providers(),
@@ -862,6 +872,8 @@ export class ServerLink {
 			);
 			if (token !== this.token) return;
 			this.publishModels(read, models);
+			this.catalogStatus(read, false);
+			pendingCatalog = undefined;
 			this.tools = tools.tools;
 			if (read > this.publishedCatalog) {
 				this.publishedCatalog = read;
@@ -909,6 +921,7 @@ export class ServerLink {
 			);
 		} catch (e) {
 			if (token !== this.token) return;
+			if (pendingCatalog !== undefined) this.catalogStatus(pendingCatalog, true);
 			attempt.abort(); // what is still out (the catalog after a health failure, the rest after a deadline) stops here
 			if (e instanceof ApiError && isClientTooOld(e.status, e.code)) {
 				this.net = "incompatible";
@@ -945,6 +958,7 @@ export class ServerLink {
 			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(() => null)]);
 			if (token !== this.token || read <= this.publishedCatalog) return false;
 			this.publishedCatalog = read;
+			this.catalogStatus(read, false);
 			this.providers = providers;
 			this.publishModels(read, models);
 			this.serverDefault = config?.effectiveDefaults ?? null;
@@ -955,6 +969,7 @@ export class ServerLink {
 			void this.refreshModelSettings();
 			return true;
 		} catch {
+			if (token === this.token) this.catalogStatus(read, true);
 			return false; // the next sync retries
 		}
 	}

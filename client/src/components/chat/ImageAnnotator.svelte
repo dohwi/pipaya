@@ -2,6 +2,7 @@
 	import { untrack } from "svelte";
 	import { on } from "svelte/events";
 	import { t } from "../../lib/i18n";
+	import { shortcutTitle } from "../../lib/keys";
 	import {
 		encodeAnnotatedImage,
 		hasInk,
@@ -557,9 +558,9 @@
 	<div class="heading">
 		<h2>{t("이미지 편집")}</h2>
 		<div class="actions history">
-			<IconButton icon="trash" label={t("선택한 표시 삭제")} title={`${t("선택한 표시 삭제")} (Delete)`} onclick={removeSelected} disabled={selected === undefined} />
-			<IconButton icon="undo" label={t("실행 취소")} title={`${t("실행 취소")} (Ctrl+Z)`} onclick={() => history(-1)} disabled={!cursor} />
-			<IconButton icon="retry" label={t("다시 실행")} title={`${t("다시 실행")} (Ctrl+Shift+Z)`} onclick={() => history(1)} disabled={cursor === steps.length - 1} />
+			<IconButton icon="trash" label={t("선택한 표시 삭제")} title={`${t("선택한 표시 삭제")} (Delete/Backspace)`} onclick={removeSelected} disabled={selected === undefined} />
+			<IconButton icon="undo" label={t("실행 취소")} title={shortcutTitle(t("실행 취소"), "Mod+Z")} onclick={() => history(-1)} disabled={!cursor} />
+			<IconButton icon="retry" label={t("다시 실행")} title={shortcutTitle(t("다시 실행"), "Mod+Shift+Z")} onclick={() => history(1)} disabled={cursor === steps.length - 1} />
 		</div>
 		<div class="actions">
 			<Button variant="ghost" onclick={() => oncancel()} focus>{t("취소")}</Button>

@@ -99,7 +99,7 @@
 		</section>
 
 		<section class="fsec">
-			<SettingRow label={t("자동 전환에 포함")} hint={switching ? t("다른 계정에서 자동 전환이 일어나면 이 계정이 전환 대상이 될 수 있습니다.") : t("이 CLI의 자동 전환이 꺼져 있습니다.")}>
+			<SettingRow label={t("자동 전환에 포함")} hint={switching ? t("자동 계정 전환이나 병렬 실행 분산을 켜면 이 계정에도 요청을 보낼 수 있습니다.") : t("이 CLI의 자동 전환이 꺼져 있습니다.")}>
 				<Switch checked={joins} label={t("자동 전환에 포함")} disabled={busy} onchange={(v) => (joins = v)} />
 			</SettingRow>
 		</section>

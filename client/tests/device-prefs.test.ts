@@ -136,9 +136,9 @@ describe("applying a change", () => {
 
 	test("shortcuts: set, unbind, default, taken from another, fixed and unknown skipped", () => {
 		const h = host();
-		const r = applyDevicePrefChange(h, "s1", { keybindings: { newChat: "Mod+Shift+K", openGraph: "", settings: "Mod+N", stop: "Mod+K", nope: "Mod+L" } });
+		const r = applyDevicePrefChange(h, "s1", { keybindings: { newChat: "Mod+Shift+K", findChat: "", settings: "Mod+N", stop: "Mod+K", nope: "Mod+L" } });
 		expect(h.prefs.bindings.newChat).toBe("Mod+Shift+K");
-		expect(h.prefs.bindings.openGraph).toBe("");
+		expect(h.prefs.bindings.findChat).toBe("");
 		expect(h.prefs.bindings.settings).toBe("Mod+N");
 		expect(r.skipped.map((s) => s.key).sort()).toEqual(["keybindings.nope", "keybindings.stop"]);
 		const r2 = applyDevicePrefChange(h, "s1", { keybindings: { newChat: null, toggleWorkExpand: "Escape" } });
@@ -146,7 +146,7 @@ describe("applying a change", () => {
 		// Mod+N went back to newChat, so settings lost it
 		expect(h.prefs.bindings.settings).toBe("");
 		expect(r2.skipped[0]?.key).toBe("keybindings.toggleWorkExpand");
-		expect(JSON.parse(mem.get("pipaya.keys")!).openGraph).toBe("");
+		expect(JSON.parse(mem.get("pipaya.keys")!).findChat).toBe("");
 	});
 
 	test("language, launch default; bad and unknown values are skipped, the rest applied", () => {

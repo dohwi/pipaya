@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	createAssistantMessageEventStream,
 	getCurrentTools,
@@ -12,7 +12,7 @@ import {
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { cliDelegateEnabled } from "./delegate-capability.ts";
-import { AgyDelegateError, AgyNativeToolError, type AgyPrewarm, agyChoice, runAgyInference } from "./delegate-agy.ts";
+import { AgyConversation, AgyDelegateError, AgyLostError, AgyNativeToolError, type AgyRunResult, agyChoice } from "./delegate-agy.ts";
 import { capsOf, effortFor } from "./catalog.ts";
 import type { ThinkingLevel } from "../shared/thinking.ts";
 import { forceKillProcess } from "../bg-bash.ts";
@@ -25,10 +25,10 @@ import type { StallWatch } from "../subagents.ts";
 // Permission prompts alone don't provide this boundary. Do not add an adapter without a
 // native tool-free mode that also disables hooks, skills and inherited MCP servers.
 /**
- * Run one subagent step on an agent CLI. `prewarm` (Antigravity) hands a process started during the previous step and
- * starts the next one, so a step waits for agy's ~3.5 s start only once per run. `watch` hears about progress and waits.
+ * Run one subagent step on an agent CLI. `session` (Antigravity) keeps one CLI conversation for the whole run, so a step
+ * sends only what is new. `watch` hears about progress and waits.
  */
-export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, prewarm?: AgyPrewarm, parentProfile?: string, watch?: StallWatch) {
+export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, session?: AgyDelegateSession, parentProfile?: string, watch?: StallWatch) {
 	const out = createAssistantMessageEventStream();
 	const msg: AssistantMessage = {
 		role: "assistant",
@@ -85,7 +85,6 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		}
 		opts?.signal?.throwIfAborted();
 		const tools = getCurrentTools(ctx.messages);
-		const { transcript } = delegateTranscript(ctx);
 		if (model.provider === "acp-agy" && profile.agent === "agy") {
 			// the account itself ("<profile>", no model) runs the default model the CLI reported, never the model some chat
 			// switched to last (`currentModel`): that one may be hidden from this account's picker
@@ -95,20 +94,18 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			if (!value && profile.hiddenModels?.includes(pick)) throw new Error("CLI delegate: this account's default model is hidden; pick a model");
 			// only an effort this model offers (agy refuses others); none known leaves agy's own default
 			const effort = effortFor(opts?.reasoning as ThinkingLevel | undefined, capsOf(catalog, pick).efforts);
-			const prompt = cliPrompt(transcript, tools);
 			const open = { value: pick, ...(effort ? { effort } : {}) };
-			const once = async (p: string) => prewarm
-				? (await prewarm.take(profile.id, open, opts?.signal)).run(p, opts?.signal, () => watch?.touch())
-				: runAgyInference(profiles, profile.id, { prompt: p, ...open }, opts?.signal, {}, () => watch?.touch());
+			const own = session ?? new AgyDelegateSession(profiles);
 			// agy ends its own silent steps (STEP_IDLE_MS); a short stall setting must not cut in before that
 			const quiet = watch?.hold();
-			// a tool of agy's own was refused before it ran: one more try with the rule spelled out, then the call fails
-			const run = await once(prompt).catch((e: unknown) => {
-				if (!(e instanceof AgyNativeToolError) || opts?.signal?.aborted) throw e;
-				return once(`${NATIVE_TOOL_RETRY}\n\n${prompt}`);
-			}).finally(() => quiet?.());
-
-			finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
+			try {
+				const run = await own.step(profile.id, open, ctx.messages, () => cliWhole(delegateTranscript(ctx).transcript, tools), tools, model.contextWindow, opts?.signal, () => watch?.touch());
+				finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
+				own.commit(ctx.messages, msg, tools);
+			} finally {
+				quiet?.();
+				if (!session) await own.close();
+			}
 			return;
 		}
 		if (!cliDelegateEnabled()) throw new Error("CLI delegation requires an operator-approved unmanaged CLI installation");
@@ -152,7 +149,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		];
 		if (value) args.push("--model", value);
 		if (opts?.reasoning && ["low", "medium", "high", "xhigh", "max"].includes(opts.reasoning)) args.push("--effort", opts.reasoning);
-		const input = Buffer.from(JSON.stringify({ transcript, tools: compactTools(tools) }));
+		const input = Buffer.from(JSON.stringify({ transcript: delegateTranscript(ctx).transcript, tools: compactTools(tools) }));
 		if (input.length > 4 * 1024 * 1024) throw new Error("CLI delegate input exceeds 4 MiB");
 		opts?.signal?.throwIfAborted();
 		const grouped = process.platform !== "win32";
@@ -173,6 +170,9 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 				opts?.signal?.removeEventListener("abort", stopStatus);
 			}
 			opts?.signal?.throwIfAborted();
+			const current = profiles.get(profile.id);
+			if (!current?.enabled || current.agent !== profile.agent || profiles.configDir(current) !== profiles.configDir(profile) || current.proxy !== profile.proxy)
+				throw new Error("Claude Code account changed during the login check");
 			const child = Bun.spawn([launch.command, ...args], { windowsHide: true, cwd, env, detached: grouped, stdin: input, stdout: "pipe", stderr: "ignore" });
 			const reader = child.stdout.getReader();
 			const kill = () => {
@@ -235,7 +235,7 @@ const NATIVE_TOOL_RETRY = 'Your previous attempt called a tool yourself (for exa
 /** Tools one model step may ask for at once: independent lookups go out together instead of one call per model turn. */
 const MAX_CALLS = 8;
 const DELEGATE_SYSTEM =
-	'Act as the model for a pipaya subagent. Follow the system messages in the supplied JSON transcript. You have no native tools. Return only JSON: {"answer":"final response"}, or {"calls":[{"tool":"an available pipaya tool name","arguments":{...}}, ...]} to run up to 8 tools. Each step re-reads the whole transcript, so: ask for every independent lookup you need now in one step (several greps, reads of several files) instead of one per step, and only order calls across steps when one needs the result of another; keep results small (specific grep patterns, a path or glob to search in, read only the line range you need). pipaya executes the calls and returns all results. Results you already answered after are shortened in later steps: before the next calls, state in "note" the facts you will need (paths, line numbers, names), e.g. {"note":"...","calls":[...]}. Never claim to have executed a tool yourself.';
+	'Act as the model for a pipaya subagent. Follow system messages in transcript. No native tools. Return only JSON: {"answer":"final response"} or {"note":"facts to keep","calls":[{"tool":"name","arguments":{}}]}. Batch up to 8 independent calls per step. Use narrow searches and line ranges. pipaya runs the calls; never claim you did. Earlier results may be shortened; keep paths and key facts in note.';
 
 /**
  * One tool result as the CLI model sees it: at most this many characters, the rest cut with a note. A CLI model re-reads
@@ -254,13 +254,14 @@ export const CLI_SEEN_RESULT_CHARS = 1_500;
 const cut = (text: string, max: number, hint: string) => (text.length > max ? `${text.slice(0, max)}\n[cut: ${text.length - max} more characters; ${hint}]` : text);
 
 /** The subagent's conversation as plain JSON for a CLI's text transport: no base64 blobs, no provider-specific fields. */
-function delegateTranscript(ctx: Pick<TranscriptContext, "messages">) {
-	if (ctx.messages.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
+function delegateTranscript(ctx: Pick<TranscriptContext, "messages">, from = 0) {
+	const entries = ctx.messages.slice(from);
+	if (entries.some((m) => typeof m.content !== "string" && m.content.some((b) => b.type === "image")))
 		throw new Error("CLI delegate accepts text only");
 	// results before the last assistant message were already read by the model
 	let lastAssistant = -1;
-	ctx.messages.forEach((m, i) => { if (m.role === "assistant") lastAssistant = i; });
-	const transcript = ctx.messages.map((m, i) => {
+	entries.forEach((m, i) => { if (m.role === "assistant") lastAssistant = i; });
+	const transcript = entries.map((m, i) => {
 		const parts: unknown[] = typeof m.content === "string" ? [m.content]
 			: (m.content as readonly { type: string; text?: string; name?: string; arguments?: unknown }[]).flatMap((b): unknown[] => (b.type === "toolCall" ? [{ tool: b.name, arguments: b.arguments }] : b.type === "text" && b.text ? [b.text] : []));
 		// one text part stays a plain string: the JSON stays short and reads the same
@@ -301,7 +302,83 @@ export function compactTools(tools: ReturnType<typeof getCurrentTools>) {
 	return tools.map((t) => ({ name: t.name, description: t.description, parameters: node(t.parameters) }));
 }
 
-/** The whole prompt for one step: the protocol, then the conversation and the tools as compact JSON. */
-function cliPrompt(transcript: unknown[], tools: ReturnType<typeof getCurrentTools>) {
-	return `${DELEGATE_SYSTEM}\n\nReply with the JSON object only, no code fence and no other text.\n\nINPUT JSON:\n${JSON.stringify({ transcript, tools: compactTools(tools) })}`;
+/** Declare the incremental format once, not in every tool reply. */
+function cliWhole(transcript: unknown[], tools: ReturnType<typeof getCurrentTools>) {
+	return `${DELEGATE_SYSTEM} NEW JSON appends to transcript; omitted tools are unchanged.\nINPUT JSON:\n${JSON.stringify({ transcript, tools: compactTools(tools) })}`;
+}
+
+/**
+ * A kept conversation holds every result in full and is read again (from the cache) on each step. Past this many tokens
+ * it may start over from the shortened transcript instead, when that is at most half as long. Do not lower this to save
+ * tokens: measured, a run that restarts every few steps costs more (a new conversation has no cache) than one that keeps
+ * growing its own.
+ */
+export const CLI_SESSION_TOKENS = 60_000;
+/** Whatever the shortened transcript saves, a kept conversation never grows past this share of the model's window. */
+const SESSION_WINDOW_SHARE = 0.7;
+
+type Messages = TranscriptContext["messages"];
+type DelegateTools = ReturnType<typeof getCurrentTools>;
+const digest = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex");
+
+/** One subagent run on Antigravity: decides per step between continuing agy's conversation and starting it over. */
+export class AgyDelegateSession {
+	/** What agy's conversation holds: the messages sent, its own reply to them, the tools declared and its size. */
+	private held: { count: number; sent: string; reply: string; tools: string } | undefined;
+	private tokens = 0;
+	readonly agy: AgyConversation;
+
+	constructor(profiles: AcpProfiles, agy?: AgyConversation) { this.agy = agy ?? new AgyConversation(profiles); }
+
+	/** The message for the running conversation, or undefined when this step must send everything again. */
+	private next(messages: Messages, full: () => string, tools: DelegateTools, window: number): string | undefined {
+		const h = this.held;
+		// the transcript must be what agy saw plus its own reply; anything rewritten or dropped since starts over
+		if (!h || messages.length <= h.count + 1 || digest(messages.slice(0, h.count)) !== h.sent || digest(messages[h.count]!.content) !== h.reply) return undefined;
+		const declared = compactTools(tools);
+		const { transcript } = delegateTranscript({ messages }, h.count + 1);
+		const text = `Reply only in JSON.\nNEW JSON:\n${JSON.stringify({ transcript, ...(JSON.stringify(declared) !== h.tools && { tools: declared }) })}`;
+		const size = this.tokens + tokensOf(text);
+		if (size > window * SESSION_WINDOW_SHARE || (size > CLI_SESSION_TOKENS && tokensOf(full()) * 2 <= size)) return undefined;
+		return text;
+	}
+
+	async step(profileId: string, open: { value: string; effort?: string }, messages: Messages, build: () => string, tools: DelegateTools, window: number, signal: AbortSignal | undefined, onProgress: () => void): Promise<AgyRunResult> {
+		let whole: string | undefined, restarted = false;
+		const full = () => whole ??= build();
+		const text = this.next(messages, full, tools, window);
+		// until `commit`, a failed or unusable reply means the next step starts over
+		this.held = undefined;
+		const fresh = async (prompt: string) => {
+			restarted = true;
+			const ready = await this.agy.open(profileId, open, signal);
+			return ready.step(prompt, signal, onProgress, !ready.reusable);
+		};
+		const once = async () => {
+			const ready = text === undefined ? undefined : await this.agy.resume(profileId, open);
+			if (!ready) return fresh(full());
+			// the kept process ended or lost its conversation: this step goes to a new one with everything
+			return ready.step(text!, signal, onProgress).catch((e: unknown) => {
+				if (!(e instanceof AgyLostError) || signal?.aborted) throw e;
+				return fresh(full());
+			});
+		};
+		// a tool of agy's own was refused before it ran: one more try with the rule spelled out, then the call fails
+		const run = await once().catch((e: unknown) => {
+			if (!(e instanceof AgyNativeToolError) || signal?.aborted) throw e;
+			return fresh(`${NATIVE_TOOL_RETRY}\n\n${full()}`);
+		});
+		// a reply without usage must not make a long conversation look empty
+		this.tokens = run.usage.input + run.usage.cacheRead + run.usage.output || (!restarted && text ? this.tokens + tokensOf(text) : tokensOf(full())) + tokensOf(run.text);
+		return run;
+	}
+
+	/** The reply was usable and is now part of the transcript: the next step may continue from it. */
+	commit(messages: Messages, reply: AssistantMessage, tools: DelegateTools) {
+		if (!this.agy.reusable) return;
+		// the reply is already delivered: something that cannot be serialized only means the next step starts over
+		try { this.held = { count: messages.length, sent: digest(messages), reply: digest(reply.content), tools: JSON.stringify(compactTools(tools)) }; } catch {}
+	}
+
+	close(): Promise<void> { return this.agy.close(); }
 }

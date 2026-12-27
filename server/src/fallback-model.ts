@@ -4,7 +4,7 @@ import Type, { type Static } from "typebox";
 import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
 import type { ModelRegistry } from "./models.ts";
-import { ModelChoice, type ModelChoiceValue } from "./model-choice.ts";
+import { ModelChoice, selectableModel, type ModelChoiceValue } from "./model-choice.ts";
 
 /**
  * Automatic fallback model used when a chat or subagent call repeatedly ends in a zero-output upstream failure
@@ -36,7 +36,7 @@ export class FallbackModelSettings {
 
 	set(next: FallbackModelValue): FallbackModelValue {
 		if (next.model) {
-			if (!this.registry.models.getModel(next.model.provider, next.model.model)) {
+			if (!selectableModel(this.registry, next.model, this.get().model)) {
 				throw badRequest(`unknown model ${next.model.provider}/${next.model.model}`);
 			}
 			if (this.registry.isImageModel?.(next.model.provider, next.model.model)) {

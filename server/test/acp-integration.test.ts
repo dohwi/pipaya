@@ -204,6 +204,74 @@ describe("set up from the apps", () => {
 		expect(claude.setup.login).toBeUndefined();
 	});
 
+	test("a new sign-in starts the CLI of open chats again; a cancelled one leaves it", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const pid = async () => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "pid" })).status).toBeLessThan(300);
+			await untilIdle(id);
+			return (await transcript(id)).at(-1).content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("");
+		};
+		try {
+			const first = await pid();
+			expect(first).toMatch(/^\d+$/);
+			const cancelled = (await api("POST", "/acp/profiles/claude1/login")).json;
+			await api("DELETE", `/acp/logins/${cancelled.id}`);
+			expect(await pid()).toBe(first);
+			const signIn = async (code: string) => {
+				let start = await api("POST", "/acp/profiles/claude1/login");
+				for (let i = 0; start.status === 409 && i < 50; i++) { await Bun.sleep(10); start = await api("POST", "/acp/profiles/claude1/login"); }
+				let state = start.json;
+				await api("POST", `/acp/logins/${state.id}/answer`, { code });
+				for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
+				return state.status;
+			};
+			expect(await signIn("bad-code")).toBe("error");
+			expect(await pid()).toBe(first);
+			expect(await signIn("good-code")).toBe("done");
+			const second = await pid();
+			expect(second).toMatch(/^\d+$/);
+			expect(second).not.toBe(first);
+			const hang = async () => {
+				expect((await api("POST", `/sessions/${id}/messages`, { text: "hang" })).status).toBeLessThan(300);
+				for (let i = 0; i < 250 && !JSON.stringify((await api("GET", `/sessions/${id}/status`)).json.streamingMessage ?? "").includes("waiting"); i++) await Bun.sleep(20);
+			};
+			// stopping a reply alone keeps the CLI
+			await hang();
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			expect(await pid()).toBe(second);
+			// a reply under way is not cut off by a sign-in: its CLI ends after the run
+			await hang();
+			expect(await signIn("good-code")).toBe("done");
+			expect((await api("GET", `/sessions/${id}/status`)).json).toMatchObject({ running: true });
+			await api("POST", `/sessions/${id}/abort`);
+			await untilIdle(id);
+			const third = await pid();
+			expect(third).toMatch(/^\d+$/);
+			expect(third).not.toBe(second);
+		} finally { await api("DELETE", `/sessions/${id}`); }
+	});
+
+	test("a list made before accounts came or went is refused and changes nothing", async () => {
+		const ids = async () => (await api("GET", "/acp/profiles")).json.profiles.map((p: any) => p.id);
+		const save = (profiles: unknown[], base: string) => api("PUT", `/acp/profiles?base=${encodeURIComponent(base)}`, { profiles });
+		const less = PROFILES.filter((p) => p.id !== "off1");
+		try {
+			expect((await save(less, "claude1,codex1,off1")).status).toBe(200);
+			// another device still shows off1 and saves its list
+			const back = await save(PROFILES, "claude1,codex1,off1");
+			expect(back.status).toBe(409);
+			expect(back.json.error?.data?.reason ?? back.json.data?.reason ?? back.json.reason ?? JSON.stringify(back.json)).toContain("profiles_changed");
+			expect(await ids()).toEqual(["claude1", "codex1"]);
+			// one that never saw codex1 would delete it
+			expect((await save(less.slice(0, 1), "claude1")).status).toBe(409);
+			expect((await save([], "")).status).toBe(409);
+			expect(await ids()).toEqual(["claude1", "codex1"]);
+			// adding an account from the current list is fine, in any order
+			expect((await save(PROFILES, "codex1,claude1")).status).toBe(200);
+		} finally { expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200); }
+	});
+
 	test("a wrong code ends the login without relaying raw CLI output; cancel stops a running one", async () => {
 		const started = await api("POST", "/acp/profiles/off1/login");
 		expect(started.status).toBe(200);
@@ -212,7 +280,7 @@ describe("set up from the apps", () => {
 		await api("POST", `/acp/logins/${state.id}/answer`, { code: "bad-code" });
 		for (let i = 0; i < 200 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", `/acp/logins/${state.id}`)).json; }
 		expect(state.status).toBe("error");
-		expect(state.error).toContain("did not complete");
+		expect(state.error).toContain("after the code was entered");
 		expect(state.output).toEqual([]);
 
 		const again = (await api("POST", "/acp/profiles/off1/login")).json;
@@ -1344,6 +1412,25 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("the CLI bridge requests owner permission for a model ID edit even with ask_user off", async () => {
+		const provider = "bridge-edit", path = `/configuration/providers/${provider}`;
+		expect((await api("PUT", path, echoProviderBody("http://127.0.0.1:1/v1"))).status).toBe(200);
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		try {
+			expect((await api("PATCH", `/sessions/${id}`, { toolOverrides: { ask_user: false } })).status).toBe(200);
+			const args = { action: "set", section: "models", values: { provider, model: ECHO_MODEL.id, patch: { id: "custom-chat" } } };
+			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya server_settings ${JSON.stringify(args)}` });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q.permission).toBe(true);
+			expect(q.question).toContain("custom-chat");
+			expect((await api("POST", `/sessions/${id}/questions/${q.toolCallId}`, { answer: "변경 승인" })).status).toBe(200);
+			await untilIdle(id);
+			const saved = (await api("GET", "/configuration")).json.providers.find((p: { id: string }) => p.id === provider);
+			expect(saved.models[0].id).toBe("custom-chat");
+		} finally { await api("DELETE", `/sessions/${id}`); await api("DELETE", path); }
+	}, 15000);
+
 	test("the bridge's schedule tool makes a task for its own agent CLI chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		try {
@@ -1365,12 +1452,15 @@ describe("agent CLI sessions", () => {
 		expect((await api("PUT", "/configuration/providers/deleg-echo2", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL] })).status).toBe(200);
 		process.env.FAKE_ACP_REPORT_BRIDGE = "1";
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
+		const seen: unknown[] = [];
+		const off = app.bus.subscribe(e => { if (e.type === "tool_execution_update") seen.push(e.data); }, id);
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: `call pipaya delegate ${JSON.stringify({ role: "probe2", task: "alpha", more: [{ task: "beta" }, { task: "gamma" }] })}` });
 			await untilIdle(id);
 			const t = await transcript(id);
 			const reply = t.at(-1)?.content[0]?.text as string;
 			for (const [i, w] of [[1, "alpha"], [2, "beta"], [3, "gamma"]] as const) { expect(reply).toContain(`[${i}/3] probe2`); expect(reply).toContain(`answer to ${w}`); }
+			expect(seen).toContainEqual(expect.objectContaining({ toolName: "delegate", partialResult: expect.objectContaining({ details: expect.objectContaining({ model: `deleg-echo2/${ECHO_MODEL.id}` }) }) }));
 			// the CLI's card of the call carries the batch's summed usage and turns
 			const card = t.find((m) => m.role === "toolResult" && m.toolName === "delegate") as unknown as { details: { turns: number; usage: { totalTokens: number }; batch: unknown[] } };
 			expect(card.details.batch).toHaveLength(3);
@@ -1380,6 +1470,7 @@ describe("agent CLI sessions", () => {
 			const usage = (await api("GET", `/sessions/${id}/usage`)).json as { totalTokens: number };
 			expect(usage.totalTokens).toBeGreaterThanOrEqual(card.details.usage.totalTokens);
 		} finally {
+			off();
 			delete process.env.FAKE_ACP_REPORT_BRIDGE;
 			await api("DELETE", `/sessions/${id}`);
 			await api("DELETE", "/configuration/providers/deleg-echo2");

@@ -328,59 +328,61 @@
 
 <!-- Reserve room before the first reply; allow narrow screens to wrap without clipping. -->
 <div class="statusline mono" data-part="statusline" data-layout={footer.layout} data-align={footer.align} data-expanded={expanded} role="group" aria-label={t("대화 통계")}>
-	{#each extensions.statuses as item (`${item.owner}:${item.id}`)}
-		<StatusItem title={item.owner}>{item.text}</StatusItem>
-	{/each}
-	{#each visible as id (id)}
-		{#if id === "elapsed"}
-			{#if elapsed}
-				<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
+	<div class="metrics">
+		{#each extensions.statuses as item (`${item.owner}:${item.id}`)}
+			<StatusItem title={item.owner}>{item.text}</StatusItem>
+		{/each}
+		{#each visible as id (id)}
+			{#if id === "elapsed"}
+				{#if elapsed}
+					<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
+				{/if}
+			{:else if id === "agents"}
+				{#if ctxFiles}
+					<StatusItem more icon="prompt" empty={ctxFiles === 0} onclick={() => (openKey = ctxKey)} label={t("AGENTS.md {n}개", { n: ctxFiles })} title={filesTip}>{t("{n}개", { n: ctxFiles })}</StatusItem>
+				{/if}
+			{:else if id === "skills"}
+				{#if skillCount}
+					<StatusItem more icon="skill" empty={skillCount === 0} onclick={() => app.openSkills(pane.id)} label={t("스킬 {n}개", { n: skillCount })} title={skillsTip}>{t("{n}개", { n: skillCount })}</StatusItem>
+				{/if}
+			{:else if id === "mcp"}
+				{#if mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)}
+					<StatusItem more={!mcpHere.failed} icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
+				{/if}
+			{:else if id === "roles"}
+				{#if rolesHere && rolesCount > 0}
+					<StatusItem more icon="bot" empty={rolesCount === 0} onclick={() => app.openSubagents(pane.id)} label={t("서브에이전트 역할 {n}개", { n: rolesCount })} title={rolesTip}>{t("{n}개", { n: rolesCount })}</StatusItem>
+				{/if}
+			{:else if id === "templates"}
+				{#if builtinTplNames && builtinTplNames.length > 0}
+					<StatusItem more icon="prompt" empty={builtinTplNames.length === 0} onclick={() => app.openTemplates(pane.id)} label={t("프롬프트 템플릿 {n}개", { n: builtinTplNames.length })} title={builtinTplTip}>{t("{n}개", { n: builtinTplNames.length })}</StatusItem>
+				{/if}
+			{:else if id === "commands"}
+				{#if tplNames && tplNames.length > 0}
+					<StatusItem more icon="list" empty={tplNames.length === 0} onclick={() => app.openCommands(pane.id)} label={t("확장 명령 {n}개", { n: tplNames.length })} title={tplTip}>{t("{n}개", { n: tplNames.length })}</StatusItem>
+				{/if}
+			{:else if id === "context"}
+				<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
+				<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
+					{#snippet mark()}
+						<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
+							<circle cx="9" cy="9" r="7" class="track" />
+							<circle cx="9" cy="9" r="7" class="fill" stroke-dasharray={ring} stroke-dashoffset={ring * (1 - Math.min(100, ctxPct) / 100)} />
+						</svg>
+					{/snippet}
+					{ctxDisplay}
+				</StatusItem>
+			{:else if id === "cost"}
+				{#if costLabel}
+					<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
+				{/if}
+			{:else if id === "cache"}
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+			{:else if id === "speed"}
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 			{/if}
-		{:else if id === "agents"}
-			{#if ctxFiles}
-				<StatusItem more icon="prompt" empty={ctxFiles === 0} onclick={() => (openKey = ctxKey)} label={t("AGENTS.md {n}개", { n: ctxFiles })} title={filesTip}>{t("{n}개", { n: ctxFiles })}</StatusItem>
-			{/if}
-		{:else if id === "skills"}
-			{#if skillCount}
-				<StatusItem more icon="skill" empty={skillCount === 0} onclick={() => app.openSkills(pane.id)} label={t("스킬 {n}개", { n: skillCount })} title={skillsTip}>{t("{n}개", { n: skillCount })}</StatusItem>
-			{/if}
-		{:else if id === "mcp"}
-			{#if mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)}
-				<StatusItem more={!mcpHere.failed} icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
-			{/if}
-		{:else if id === "roles"}
-			{#if rolesHere && rolesCount > 0}
-				<StatusItem more icon="bot" empty={rolesCount === 0} onclick={() => app.openSubagents(pane.id)} label={t("서브에이전트 역할 {n}개", { n: rolesCount })} title={rolesTip}>{t("{n}개", { n: rolesCount })}</StatusItem>
-			{/if}
-		{:else if id === "templates"}
-			{#if builtinTplNames && builtinTplNames.length > 0}
-				<StatusItem more icon="prompt" empty={builtinTplNames.length === 0} onclick={() => app.openTemplates(pane.id)} label={t("프롬프트 템플릿 {n}개", { n: builtinTplNames.length })} title={builtinTplTip}>{t("{n}개", { n: builtinTplNames.length })}</StatusItem>
-			{/if}
-		{:else if id === "commands"}
-			{#if tplNames && tplNames.length > 0}
-				<StatusItem more icon="list" empty={tplNames.length === 0} onclick={() => app.openCommands(pane.id)} label={t("확장 명령 {n}개", { n: tplNames.length })} title={tplTip}>{t("{n}개", { n: tplNames.length })}</StatusItem>
-			{/if}
-		{:else if id === "context"}
-			<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
-			<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
-				{#snippet mark()}
-					<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
-						<circle cx="9" cy="9" r="7" class="track" />
-						<circle cx="9" cy="9" r="7" class="fill" stroke-dasharray={ring} stroke-dashoffset={ring * (1 - Math.min(100, ctxPct) / 100)} />
-					</svg>
-				{/snippet}
-				{ctxDisplay}
-			</StatusItem>
-		{:else if id === "cost"}
-			{#if costLabel}
-				<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
-			{/if}
-		{:else if id === "cache"}
-			<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
-		{:else if id === "speed"}
-			<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
-		{/if}
-	{/each}
+		{/each}
+	</div>
 	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={foldLabel} title={foldLabel} onclick={() => (expanded = !expanded)}><Icon name={expanded ? "chevron-left" : "more"} /></button>{/if}
 </div>
 
@@ -434,7 +436,7 @@
 			color: var(--text);
 		}
 	}
-	/* inside: the one-row status line scrolls sideways and so clips, and its bottom edge is the button's (scripts/ui-focus.py) */
+	/* Keep the focus ring inside the compact button at the bottom edge of the row. */
 	.morebtn:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: -2px;
@@ -460,29 +462,22 @@
 	.statusline[data-align="start"] {
 		justify-content: flex-start;
 	}
-	/* One row that scrolls sideways instead of wrapping: wrapping makes the composer jump when an item appears (`safe` keeps the first item reachable). */
-	.statusline[data-layout="scroll"] {
-		padding-bottom: 4px; /* room for an item's focus ring inside the clip, taken back by the margin */
-		margin-bottom: -4px;
-		flex-wrap: nowrap;
-		justify-content: safe center;
+	/* Only the metrics scroll. Keep the fold control reachable even when counts exceed the pane. */
+	.metrics {
+		display: contents;
+		min-width: 0;
+		align-items: center;
+		column-gap: inherit;
+		padding: 4px;
+		margin: -4px; /* preserve focus rings at both edges of the scroller */
 		overflow-x: auto;
 		overflow-y: hidden;
 		scrollbar-width: none;
 	}
-	.statusline[data-layout="scroll"][data-align="start"] {
-		justify-content: flex-start;
-	}
-	.statusline[data-layout="scroll"]::-webkit-scrollbar {
-		display: none;
-	}
-	.statusline[data-layout="scroll"] > :global(*) {
-		flex: none;
-	}
-	/* narrow pane: tighter spacing, and one row only. Wrapping made the composer jump when a status was added; what does not
-	   fit scrolls sideways instead (`safe` keeps the first item reachable when the row overflows). */
-	.statusline[data-layout="auto"][data-expanded="false"] :global(.more) { display: none; }
-	.statusline[data-layout="auto"] .morebtn { display: inline-flex; align-items: center; justify-content: center; }
+	.statusline[data-layout="scroll"] { flex-wrap: nowrap; }
+	.statusline[data-layout="scroll"] .metrics { display: flex; }
+	.metrics::-webkit-scrollbar { display: none; }
+	.metrics > :global(*) { flex: none; }
 	@container (max-width: 600px) {
 		.statusline :global(.more) {
 			display: none;
@@ -490,17 +485,13 @@
 		.statusline[data-expanded="true"] :global(.more) {
 			display: inline-flex;
 		}
-		.statusline[data-expanded="true"] {
-			flex-wrap: wrap;
-		}
 		.morebtn {
 			display: inline-flex;
 			align-items: center;
 			justify-content: center;
 		}
 	}
-	/* touch: a 40px-wide hit box around the 24px button (the look and the row stay as they are). Sideways only: the row scrolls
-	   sideways and clips anything taller, and the row's 16px padding leaves room for the 12px it reaches past the button; on the left it stops at the item before it. */
+	/* A 40px-wide touch target: use the right gutter, stopping short of the counts on the left. */
 	@media (pointer: coarse) {
 		.morebtn {
 			position: relative;
@@ -519,24 +510,8 @@
 			column-gap: 8px;
 			padding: 4px 16px 0;
 		}
-		.statusline[data-layout="auto"] {
-			padding-bottom: 4px; /* the focus ring's room, as in the scroll layout */
-			margin-bottom: -4px;
-			flex-wrap: nowrap;
-			justify-content: safe center;
-			overflow-x: auto;
-			overflow-y: hidden;
-			scrollbar-width: none;
-		}
-		.statusline[data-layout="auto"][data-align="start"] {
-			justify-content: flex-start;
-		}
-		.statusline[data-layout="auto"]::-webkit-scrollbar {
-			display: none;
-		}
-		.statusline[data-layout="auto"] > :global(*) {
-			flex: none;
-		}
+		.statusline[data-layout="auto"] { flex-wrap: nowrap; }
+		.statusline[data-layout="auto"] .metrics { display: flex; }
 		.statusline :global(.ring) {
 			width: 10px;
 			height: 10px;

@@ -1,5 +1,6 @@
 <script lang="ts">
-	import type { ActionId } from "../../lib/keys";
+	import { favoriteMoveKey } from "../../lib/composer/input-keys";
+	import { ariaShortcut, shortcutTitle, type ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
 	import TierOptions from "./TierOptions.svelte";
 	import { takesTier } from "../../lib/service-tier";
@@ -11,10 +12,11 @@
 	import PickerModal from "../ui/PickerModal.svelte";
 	import ModelLogo from "./ModelLogo.svelte";
 	import PickerOption from "../ui/PickerOption.svelte";
+	import { isAcpProvider } from "../../lib/agent-family";
 	import { chatModelOptions } from "../../lib/chat-model-options";
 	import Select from "../ui/Select.svelte";
 	import Segmented from "../ui/Segmented.svelte";
-	import { accountModelsFor, autoModelFor, isAutoModelId, profileOf } from "../../lib/acp-auto";
+	import { accountModelsFor, autoModelFor, cliValue, isAutoModelId, profileOf } from "../../lib/acp-auto";
 	import { capsOf } from "../../lib/model-caps";
 	import { serialSaves } from "../../lib/serial-saves";
 	import { availableThinkingLevels, clampThinkingLevel } from "../../lib/thinking";
@@ -108,8 +110,11 @@
 	 */
 	const auto = $derived(sel ? (isAutoModelId(sel.model) ? models.find((m) => m.provider === sel!.provider && m.id === sel!.model) : autoModelFor(models, sel)) : undefined);
 	const accountChoices = $derived(auto ? accountModelsFor(models, auto) : []);
-	/** The row that stands for the chosen model: its "any account" row when it has one. */
-	const rowOf = (s: { provider: string; model: string } | null) => (s ? (isAutoModelId(s.model) ? s.model : autoModelFor(models, s)?.id) : undefined) ?? s?.model;
+	/** A legacy or disabled auto entry can be represented by a concrete row instead. */
+	const rowOf = (s: { provider: string; model: string } | null) => {
+		if (!s || !isAcpProvider(s.provider)) return s?.model;
+		return options.find(o => o.model.provider === s.provider && cliValue(o.model.id) === cliValue(s.model))?.model.id ?? s.model;
+	};
 	// a chat on an account's model whose row stands for every account: that model's own settings (its account's strengths)
 	const info = $derived(sel ? (labels.get(key(sel.provider, sel.model))?.model ?? models.find((m) => m.provider === sel!.provider && m.id === sel!.model)) : undefined);
 	// Nothing picked: offer strengths only when some listed model reasons (the image model list has none).
@@ -140,6 +145,8 @@
 	const shown = $derived(groups.map((g) => ({ ...g, models: g.models.filter((m) => !isFav(m) && matches(m)) })).filter((g) => g.models.length));
 	const starred = $derived(favs.map((k) => labels.get(k)?.model).filter((m): m is ModelInfo => !!m && matches(m)));
 	/** Arrows only when there is an order to change: two or more favorites on screen. */
+	const moveUpKey = favoriteMoveKey("Up");
+	const moveDownKey = favoriteMoveKey("Down");
 	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
 	let favEl = $state<HTMLElement | null>(null);
 
@@ -254,10 +261,10 @@
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowUp" title={`${t("위로")} (Alt+↑)`}>
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} title={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
 					<Icon name="arrow-up" />
 				</button>
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts="Alt+ArrowDown" title={`${t("아래로")} (Alt+↓)`}>
+				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} title={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
 					<Icon name="arrow-down" />
 				</button>
 			{/if}

@@ -328,6 +328,11 @@ export class SessionDescriber {
 		return job;
 	}
 
+	/** Whether the title came from the conversation (the system model or the first message) rather than from the user. */
+	hasAutomaticTitle(record: SessionRecord): boolean {
+		return !record.titlePinned && (this.deps.store.describeState(record.id).titleAuto || isAutomaticTitle(record, this.firstUserText(record.id) ?? ""));
+	}
+
 	/** Records manual edits to title or purpose so periodic refresh leaves user-edited fields alone (clearing purpose allows regeneration). */
 	markManual(id: string, change: { title?: boolean; purpose?: boolean; purposeCleared?: boolean }): void {
 		const prevDone = { ...(this.done.get(id) ?? {}) };

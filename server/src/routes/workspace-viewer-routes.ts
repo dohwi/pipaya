@@ -322,7 +322,11 @@ function mapStatus(x: string, y: string): WorkspaceChange["status"] {
 	return "M";
 }
 
-function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry[]; truncated: boolean } | null {
+/** Distinct names that collate equally still need a stable order across pages. */
+const cmpName = (a: string, b: string) => a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+
+type Listing = { entries: WorkspaceEntry[]; truncated: boolean; nextOffset?: number };
+function listDirEntries(root: string, relDir: string, offset: number): Listing | null {
 	const absDir = safeInsideRoot(root, relDir);
 	if (!absDir || !existsSync(absDir)) return null;
 	const st = lstatSync(absDir);
@@ -331,29 +335,18 @@ function listDirEntries(root: string, relDir: string): { entries: WorkspaceEntry
 	const dirents = readdirSync(absDir, { withFileTypes: true });
 	const entries: WorkspaceEntry[] = [];
 	for (const d of dirents) {
-		if (d.name === ".git") continue;
-		const relPath = prefix ? `${prefix}/${d.name}` : d.name;
-		if (d.isSymbolicLink()) {
-			// Skip symlinks pointing outside the working directory so the tree never lists unreadable links.
-			const resolved = safeInsideRoot(root, relPath);
-			if (!resolved) continue;
-			try {
-				const targetStat = lstatSync(resolved);
-				entries.push({ name: d.name, path: relPath, dir: targetStat.isDirectory() });
-			} catch {
-				continue;
-			}
-			continue;
-		}
-		entries.push({ name: d.name, path: relPath, dir: d.isDirectory() });
+		// List only ordinary entries supported by the workspace tree, without traversing links.
+		if (d.name === ".git" || (!d.isFile() && !d.isDirectory())) continue;
+		entries.push({ name: d.name, path: prefix ? `${prefix}/${d.name}` : d.name, dir: d.isDirectory() });
 	}
-	entries.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
-	const truncated = entries.length > MAX_DIR_ENTRIES;
-	return { entries: truncated ? entries.slice(0, MAX_DIR_ENTRIES) : entries, truncated };
+	entries.sort((a, b) => Number(b.dir) - Number(a.dir) || cmpName(a.name, b.name));
+	const page = entries.slice(offset, offset + MAX_DIR_ENTRIES);
+	const truncated = entries.length > offset + MAX_DIR_ENTRIES;
+	return { entries: page, truncated, nextOffset: truncated ? offset + MAX_DIR_ENTRIES : undefined };
 }
 
 /** `truncated`: a match was left out, or the scan gave up before it had seen every folder. */
-function searchFiles(root: string, query: string): { entries: WorkspaceEntry[]; truncated: boolean } {
+function searchFiles(root: string, query: string): Listing {
 	const needle = query.trim().toLowerCase();
 	if (!needle) return { entries: [], truncated: false };
 	const results: WorkspaceEntry[] = [];
@@ -380,9 +373,9 @@ function searchFiles(root: string, query: string): { entries: WorkspaceEntry[]; 
 				truncated = true;
 				break;
 			}
-			if (d.isDirectory() && SKIP_DIRS.has(d.name)) continue;
-			const relPath = relDir ? `${relDir}/${d.name}` : d.name;
 			const isDir = d.isDirectory();
+			if (d.name === ".git" || (isDir ? SKIP_DIRS.has(d.name) : !d.isFile())) continue;
+			const relPath = relDir ? `${relDir}/${d.name}` : d.name;
 			if (relPath.toLowerCase().includes(needle)) {
 				// Only one match too many tells a cut list from one that just fits.
 				if (results.length >= MAX_SEARCH_RESULTS) {
@@ -394,7 +387,7 @@ function searchFiles(root: string, query: string): { entries: WorkspaceEntry[]; 
 			if (isDir) queue.push(relPath);
 		}
 	}
-	results.sort((a, b) => Number(a.dir) - Number(b.dir) || a.path.length - b.path.length || a.path.localeCompare(b.path));
+	results.sort((a, b) => Number(a.dir) - Number(b.dir) || a.path.length - b.path.length || cmpName(a.path, b.path));
 	return { entries: results, truncated };
 }
 
@@ -523,11 +516,12 @@ export function registerWorkspaceViewerRoutes(
 				dir: Type.Optional(Type.String()),
 				q: Type.Optional(Type.String()),
 				includeChanges: Type.Optional(Type.Boolean()),
+				offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2147483647 })),
 			}),
 		},
 	}, async (req) => {
 		const { id } = req.params as { id: string };
-		const { dir, q, includeChanges } = req.query as { dir?: string; q?: string; includeChanges?: boolean };
+		const { dir, q, includeChanges, offset } = req.query as { dir?: string; q?: string; includeChanges?: boolean; offset?: number };
 		const root = workDirFor(id);
 		const normalizedDir = (dir ?? "").replace(/^\/+|\/+$/g, "");
 		const query = q?.trim() ?? "";
@@ -542,12 +536,13 @@ export function registerWorkspaceViewerRoutes(
 			Promise.resolve(
 				query
 					? searchFiles(root, query)
-					: listDirEntries(root, normalizedDir),
+					: listDirEntries(root, normalizedDir, offset ?? 0),
 			),
 		]);
 
 		return {
 			entryActions: true,
+			folderCopy: true,
 			workDir: root,
 			dir: normalizedDir,
 			isRepo: git.isRepo,
@@ -556,6 +551,7 @@ export function registerWorkspaceViewerRoutes(
 			dirExists: listing !== null,
 			entries: listing?.entries ?? [],
 			truncated: listing?.truncated ?? false,
+			nextOffset: listing?.nextOffset,
 			changes: git.changes,
 		};
 	});

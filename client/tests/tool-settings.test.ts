@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { groupTools } from "../src/lib/tool-settings";
+import type { ModelInfo } from "../src/lib/types";
+import { groupTools, roleModelPreview, usableDelegateModel } from "../src/lib/tool-settings";
 
 describe("settings tool groups", () => {
 	test("built-ins have a fixed order, regardless of catalog order or checked state", () => {
@@ -33,5 +34,26 @@ describe("settings tool groups", () => {
 			{ id: "basic", locked: ["read"], rows: [] },
 		]);
 		expect(groupTools({ locked: [], toggleable: [], disabled: [] })).toEqual([]);
+	});
+});
+
+describe("subagent model previews", () => {
+	const model = { provider: "proxy", id: "vendor/flash", name: "Flash", configured: true, available: true } as ModelInfo;
+	test("matches the complete provider and id, and waits for the catalog", () => {
+		const preview = (ref?: string, ready = true) => roleModelPreview(ref, [model], [], ready);
+		expect(preview("proxy/vendor/flash")).toEqual({ name: "Flash", hint: "proxy/vendor/flash", invalid: false });
+		expect(preview("local/vendor/flash")).toEqual({ name: "local/vendor/flash", hint: "local/vendor/flash", invalid: true });
+		expect(preview("local/vendor/flash", false).invalid).toBe(false);
+		expect(preview().invalid).toBe(false);
+		expect(preview("flash")).toMatchObject({ name: "flash", invalid: false });
+	});
+	test("the roles and allowlist reject unusable choices without exposing CLI profile ids", () => {
+		for (const patch of [{ available: false }, { configured: false }, { imageGeneration: true }]) {
+			expect(roleModelPreview("proxy/vendor/flash", [{ ...model, ...patch }], [], true).invalid).toBe(true);
+		}
+		expect(usableDelegateModel(model, [{ id: "proxy", name: "Proxy", configured: false, storedCredential: null }])).toBe(false);
+		const cli = { ...model, provider: "acp-agy", id: "profile-1/flash" };
+		expect(roleModelPreview("acp-agy/profile-1/flash", [cli], [], true)).toEqual({ name: "Flash", hint: "Flash", invalid: true });
+		expect(usableDelegateModel({ ...cli, cliDelegate: true }, [])).toBe(true);
 	});
 });

@@ -1,10 +1,21 @@
 import type { AccountLimits } from "./account-limits";
 import type { AcpModelCaps, AcpModelOptions, AcpProfile, AcpProfileInput, AcpProfilesInfo } from "./types";
 
+/** Older servers can report a deleted account's identity while a new one is still signing in. */
+export function pendingProfile(p: AcpProfile): AcpProfile {
+	if (!p.setup.pending) return p;
+	const label = p.autoLabel ? p.publicLabel || p.agentName : p.label;
+	return {
+		...p, label, account: null, accountAlias: undefined, sameAccountAs: [], spent: undefined,
+		setup: { ...p.setup, loggedIn: false },
+		models: { list: [], efforts: [], fetchedAt: null, loading: false },
+	};
+}
+
 /** Account hints and cached models prove past use, never that a session is still valid. */
 export function profileLogin(p: AcpProfile, usage?: AccountLimits["status"]) {
+	if (p.setup.pending) return "first";
 	if (p.spent?.reason === "auth") return "again";
-	if (p.setup.pending && !p.setup.loggedIn) return "first";
 	if (usage === "auth") return "again";
 	if (p.setup.loggedIn === false) {
 		return p.account || p.models.fetchedAt != null || p.models.list.length ? "again" : "first";
@@ -70,6 +81,8 @@ export function swapProfileInAgent<T extends Pick<AcpProfile, "id" | "agent">>(p
  */
 export class ProfileLoadOrder {
 	private rev = 0;
+	/** A secondary refresh must not supersede a pending GET unless the refresh succeeds. */
+	get current(): number { return this.rev; }
 	startRead(): number {
 		return ++this.rev;
 	}
@@ -117,16 +130,6 @@ export function capsFor(p: Pick<AcpProfile, "models">, m: Partial<AcpModelCaps> 
 	if (m?.levels) return { levels: m.levels, fast: !!m.fast, known: !!m.known };
 	const levels = (["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const).filter((l) => p.models.efforts.includes(l) || (l === "off" && (p.models.efforts.includes("none") || p.models.efforts.includes("minimal"))));
 	return { levels: [...levels], fast: false, known: false };
-}
-
-/**
- * A new account of a CLI: the next free id `<agent>-<n>` (ids are unique across every CLI) and the default name
- * "<first word of the CLI's name> <n>", which turns into the account's email once it signs in.
- */
-export function nextProfile(agent: string, agentName: string, taken: readonly string[]): AcpProfileInput {
-	let n = 1;
-	while (taken.includes(`${agent}-${n}`) || taken.includes(`${agent}${n}`)) n++;
-	return { id: `${agent}-${n}`, label: `${agentName.split(" ")[0]} ${n}`, agent, enabled: true, autoLabel: true };
 }
 
 /** The list after one model of a profile is shown or hidden in the picker. */

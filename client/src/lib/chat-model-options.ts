@@ -1,17 +1,20 @@
 import { isAcpProvider } from "./agent-family";
-import { cliValue, profileOf } from "./acp-auto";
+import { AUTO_ACCOUNT, cliValue, profileOf } from "./acp-auto";
 import type { ModelInfo } from "./types";
 
 /**
  * The launch menu chooses connections; this menu chooses concrete models. Keep full IDs for dispatch/stars.
- * An agent CLI model sits under its account (`account`, "<CLI> - me@x.com", set by `accountNamedModels`). Before the
- * accounts are read it is named from the server's catalog, which calls an account's own model by the account
- * ("me@x.com") and the others "<account> · <model>": the group is "<CLI> - <account>", the row the model. The internal
- * account id in a model id is never a name to show: a catalog that names an account by it groups under the CLI alone.
  *
- * A CLI with two or more accounts lists each model once more for "any account" (`acpAuto`, see acp-auto.ts): that one
- * row stands for the model under the CLI, and the accounts' own rows of it are left out (the account is then an option
- * of the chosen model). A model only some account offers outside that list keeps its account row.
+ * An agent CLI lists its models per account (`<account id>/<CLI value>`; the bare `<account id>` is that account's own
+ * entry, where the CLI picks the model) and, once two or more accounts share the CLI, each model once more for "any
+ * account" (`<CLI value>` under `*`, see acp-auto.ts). The picker shows a CLI as one group named by the CLI: one row per
+ * CLI model value, whatever listing it came from. The internal account id is never a name to show, and the account is
+ * not a group either: it is an option of the chosen model, never in front of its name or its group.
+ *
+ * A usable "any account" row stands for the model under the CLI and the accounts' own rows of it stay out. Without one,
+ * the model keeps a usable account's concrete id (the row dispatches there) and is listed once for the value, not once
+ * per account. A row that cannot be chosen now never hides one that can: when the "any account" row is disabled (no
+ * key, not listed upstream), the account's usable row is the one shown.
  *
  * `all` (settings pickers): rows that cannot be chosen now stay (no key, not listed upstream, image models; the picker
  * shows them disabled). An account's own entry (`<profile>`, the CLI picks the model) is never a row, here or in the
@@ -19,21 +22,43 @@ import type { ModelInfo } from "./types";
  */
 export function chatModelOptions(models: readonly ModelInfo[], providerName: (id: string) => string, { all = false, includeUnavailable = false }: { all?: boolean; includeUnavailable?: boolean } = {}) {
 	const cli = (m: ModelInfo) => m.api === "acp" || isAcpProvider(m.provider);
+	const usable = (m: ModelInfo) => m.configured && m.available !== false;
+	const shown = (m: ModelInfo) => all || (m.configured && (includeUnavailable || m.available !== false) && !m.imageGeneration);
+	// an account's own entry is never a row; its name is what the account is called, to take out of its models' names
 	const accounts = new Map(models.filter(m => cli(m) && !m.id.includes("/")).map(m => [`${m.provider}\0${m.id}`, m.name?.trim() || m.id]));
-	const anyAccount = new Set(models.filter(m => m.acpAuto).map(m => `${m.provider}\0${cliValue(m.id)}`));
+	// every listing of one CLI model value goes in one row: the "any account" one and each account's
+	const listings = new Map<string, ModelInfo[]>();
+	for (const model of models) {
+		const value = cli(model) ? cliValue(model.id) : undefined;
+		if (!value) continue;
+		const key = `${model.provider}\0${value}`;
+		const list = listings.get(key);
+		if (list) list.push(model);
+		else listings.set(key, [model]);
+	}
+	// the usable "any account" row wins; else a usable account's row (one for the value, its id kept for dispatch);
+	// a value with nothing usable keeps a disabled row, for the settings pickers to show
+	const rowFor = (list: readonly ModelInfo[]) => {
+		const rows = list.filter(shown);
+		return rows.find(m => !!m.acpAuto && usable(m)) ?? rows.find(usable) ?? rows.find(m => !!m.acpAuto) ?? rows[0];
+	};
+	/** The model's own name: the account prefix a catalog may put in front (`me@x.com · Model X`) is not shown. */
+	const nameOf = (m: ModelInfo, value: string) => {
+		const profile = profileOf(m.id);
+		const label = m.accountName?.trim() || accounts.get(`${m.provider}\0${profile}`) || profile;
+		const prefix = [label, profile].map(x => `${x} · `).find(x => m.name.startsWith(x));
+		return (prefix ? m.name.slice(prefix.length) : m.name).trim() || value;
+	};
+	const listed = new Set<string>();
 	return models.flatMap(model => {
-		if (!all && (!model.configured || (!includeUnavailable && model.available === false) || model.imageGeneration)) return [];
-		const provider = providerName(model.provider);
-		if (!cli(model)) return [{ model, name: model.name || model.id, group: provider, groupId: model.provider }];
-		const slash = model.id.indexOf("/");
-		if (slash < 1 || slash === model.id.length - 1) return [];
-		if (model.acpAuto) return [{ model, name: model.name || model.id.slice(slash + 1), group: provider, groupId: `${model.provider}\0*` }];
-		if (anyAccount.has(`${model.provider}\0${cliValue(model.id)}`)) return [];
-		const profile = profileOf(model.id), groupId = `${model.provider}\0${profile}`;
-		if (model.account) return [{ model, name: model.name || model.id.slice(slash + 1), group: model.account, groupId }];
-		const label = accounts.get(groupId) ?? profile;
-		const prefix = [label, profile].map(x => `${x} · `).find(x => model.name.startsWith(x));
-		const name = (prefix ? model.name.slice(prefix.length) : model.name) || model.id.slice(slash + 1);
-		return [{ model, name, group: label === profile ? provider : `${provider} - ${label}`, groupId }];
+		if (!cli(model)) return shown(model) ? [{ model, name: model.name || model.id, group: providerName(model.provider), groupId: model.provider }] : [];
+		const value = cliValue(model.id);
+		if (!value) return [];
+		const key = `${model.provider}\0${value}`;
+		if (listed.has(key)) return [];
+		listed.add(key);
+		const chosen = rowFor(listings.get(key) ?? []);
+		if (!chosen) return [];
+		return [{ model: chosen, name: nameOf(chosen, value), group: providerName(chosen.provider), groupId: `${chosen.provider}\0${AUTO_ACCOUNT}` }];
 	});
 }

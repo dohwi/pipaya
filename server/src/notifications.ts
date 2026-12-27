@@ -159,6 +159,8 @@ export class NotificationService {
    * that are connected right now (kept in memory only, so they drop out once they stop reporting).
    */
   devices(): DeviceInfo[] {
+    const owners = this.db.query("SELECT DISTINCT owner_token FROM notification_devices WHERE owner_token IS NOT NULL").all() as { owner_token: string }[];
+    for (const owner of new Set([...owners.map(r => r.owner_token), ...[...this.presence.values()].flatMap(p => p.ownerToken ?? [])])) this.ownerActive(owner);
     const live = new Map(this.live());
     const out = new Map<string, DeviceInfo>();
     const rows = this.db.query("SELECT id, platform, enabled, token IS NOT NULL AS has_token, name, os, app, last_seen FROM notification_devices").all() as { id: string; platform: DevicePlatform; enabled: number; has_token: number; name: string | null; os: string | null; app: string | null; last_seen: number | null }[];
@@ -168,6 +170,12 @@ export class NotificationService {
     }
     for (const [id, p] of live) if (!out.has(id)) out.set(id, { id, platform: p.platform, name: p.name ?? null, os: p.os ?? null, app: p.app ?? null, enabled: p.enabled, live: true, push: false, lastSeen: p.at });
     return [...out.values()].sort((a, b) => Number(b.live) - Number(a.live) || (b.lastSeen ?? 0) - (a.lastSeen ?? 0));
+  }
+  /** Whether whoever registered a device still has access; when not, all its devices are forgotten. */
+  private ownerActive(owner: string): boolean {
+    if (owner === ADMIN_OWNER || this.isTokenActive(owner)) return true;
+    this.forgetByTokenId(owner);
+    return false;
   }
   /** Removes a device. Returns false when this server never knew it. Tells the device itself so it can stop reporting. */
   forget(id: string): boolean {
@@ -299,10 +307,7 @@ export class NotificationService {
       const device = this.db.query("SELECT id, token, platform, provider, lang, previews, owner_token FROM notification_devices WHERE id = ? AND platform IN ('android', 'ios') AND enabled = 1 AND token IS NOT NULL").get(id) as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; lang: string | null; previews: number; owner_token: string | null } | null;
       if (!device) continue;
       if (!device.owner_token) { this.forget(device.id); continue; }
-      if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
-        this.forgetByTokenId(device.owner_token);
-        continue;
-      }
+      if (!this.ownerActive(device.owner_token)) continue;
       if (this.attended()) continue;
       try {
         const transport = this.push[device.provider];
@@ -325,10 +330,7 @@ export class NotificationService {
     const devices = this.db.query("SELECT id, token, platform, provider, owner_token FROM notification_devices WHERE platform = 'android' AND token IS NOT NULL").all() as { id: string; token: string; platform: DevicePlatform; provider: PushProvider; owner_token: string | null }[];
     for (const device of devices) {
       if (!device.owner_token) { this.forget(device.id); continue; }
-      if (device.owner_token !== ADMIN_OWNER && !this.isTokenActive(device.owner_token)) {
-        this.forgetByTokenId(device.owner_token);
-        continue;
-      }
+      if (!this.ownerActive(device.owner_token)) continue;
       if (device.id === reader) continue;
       const clear = this.push[device.provider]?.clear;
       if (!clear) continue;

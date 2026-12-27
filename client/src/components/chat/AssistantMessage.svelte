@@ -229,7 +229,9 @@
 					{#if !pane.readonly}
 						<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={reply} disabled={!plainText} />
 						{#if tail.seq !== null && session && (tail.stopReason === "stop" || tail.stopReason === "length")}
-							<IconButton icon="fork" label={t("여기서 분기")} tip size="sm" onclick={() => app.fork(session.id, tail.seq!)} />
+							{@const state = app.forkState(session.id, tail.seq)}
+							{@const pending = state === "pending"}
+							<IconButton icon={pending ? "clock" : "fork"} label={pending ? t("분기 중…") : t("여기서 분기")} disabled={!!state} aria-busy={pending} tip size="sm" onclick={() => app.fork(session.id, tail.seq!)} />
 						{/if}
 					{/if}
 				</span>

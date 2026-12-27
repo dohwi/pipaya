@@ -1,10 +1,10 @@
 <script lang="ts">
-	import { isAcpProvider } from "../../lib/agent-family";
+	import { abortable } from "../../lib/abortable";
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
 	import { sortActiveFirst } from "../../lib/list-order";
 	import { reflow } from "../../lib/motion";
-	import { groupTools, toolLabel, toolTooltip } from "../../lib/tool-settings";
+	import { delegateModel, groupTools, roleModelPreview, toolLabel, toolTooltip, usableDelegateModel } from "../../lib/tool-settings";
 	import { Api, errorText } from "../../lib/api";
 	import { fetchNamedModels } from "../../lib/session-launch";
 	import { modelRefHintOf, modelRefName } from "../../lib/model-name";
@@ -16,6 +16,7 @@
 	import DialogBody from "../ui/DialogBody.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
+	import Notice from "../ui/Notice.svelte";
 	import Modal from "../ui/Modal.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
@@ -86,41 +87,50 @@
 	/** A load that finished for another server is not this server's. */
 	const shown = $derived(cfg && cfg.id === serverId ? cfg : null);
 
+	let rolesRefresh = $state(0);
+	let failedCatalog = $state<string | null>(null);
+	const modelsStale = $derived(failedCatalog === serverId);
 	let models = $state<{ id: string; list: ModelInfo[]; providers: ProviderInfo[] } | null>(null);
 	$effect(() => {
 		const id = serverId;
 		const a = apiOf(id);
 		if (!a) return;
 		// CLI models named by their account, never the internal profile id; connections by name for the picker's groups
-		void Promise.all([fetchNamedModels(a), a.providers().catch(() => [])])
-			.then(([list, providers]) => (models = { id, providers, list: list.filter((m) => !m.imageGeneration && (!isAcpProvider(m.provider) || m.cliDelegate === true)) }))
-			.catch(() => {});
+		void rolesRefresh;
+		void app.configTick;
+		return abortable((signal) => {
+			const api = a.scoped(signal);
+			return Promise.all([fetchNamedModels(api), api.providers()]);
+		}, {
+			ok: ([list, providers]) => {
+				models = { id, providers, list: list.filter(delegateModel) };
+				failedCatalog = null;
+			},
+			fail: () => (failedCatalog = id),
+		});
 	});
 	const modelList = $derived(models && models.id === serverId ? models.list : []);
 	const providerList = $derived(models && models.id === serverId ? models.providers : []);
+	const modelsReady = $derived(models?.id === serverId && !modelsStale);
+	const firstUsable = $derived(modelsReady && modelList.find(m => usableDelegateModel(m, providerList)));
 
 	/** Compact global role summary + separate management modal (like ProviderCard -> ConnectionForm). */
 	let rolesOpen = $state(false);
-	let rolesRefresh = $state(0);
-	let rolesData = $state<{ id: string; list: SubagentInfo[] } | null>(null);
+	let rolesData = $state<{ id: string; list: SubagentInfo[] | null } | null>(null);
 	let modalCount = $state<{ on: number; total: number } | null>(null);
 
-	function loadRoleSummary(id: string) {
-		apiOf(id)
-			?.subagents()
-			.then((r) => (rolesData = { id, list: r.subagents.filter((x) => x.scope === "global") }))
-			.catch(() => {});
-	}
 	$effect(() => {
+		if (rolesOpen) return; // the modal has its own live list; read the summary again on close
 		void app.skillsTick;
 		void rolesRefresh;
 		const id = serverId;
-		untrack(() => loadRoleSummary(id));
+		const api = apiOf(id);
+		if (!api) return;
+		return abortable(signal => api.subagents(undefined, signal), {
+			ok: r => (rolesData = { id, list: r.subagents.filter(x => x.scope === "global") }),
+			fail: () => (rolesData = { id, list: null }),
+		});
 	});
-	function closeRolesModal() {
-		rolesOpen = false;
-		loadRoleSummary(serverId);
-	}
 	// If Settings was opened specifically for a role (e.g. from Graph view), open the management modal automatically.
 	$effect(() => {
 		const f = app.settingsFocus;
@@ -128,9 +138,10 @@
 	});
 	const globalRoles = $derived(rolesData && rolesData.id === serverId ? rolesData.list : null);
 	const rolesActive = $derived(globalRoles ? globalRoles.filter((r) => r.enabled).length : 0);
+	const invalidRoles = $derived(globalRoles?.filter(r => r.enabled && roleModelPreview(r.model, modelList, providerList, modelsReady).invalid).length ?? 0);
 	const rolesDisabled = $derived(globalRoles ? globalRoles.filter((r) => !r.enabled).length : 0);
 	const rolesHint = $derived.by(() => {
-		if (!globalRoles) return "~/.agents/subagents";
+		if (!globalRoles) return rolesData?.id === serverId ? t("목록을 불러오지 못했습니다") : "~/.agents/subagents";
 		if (!globalRoles.length) return t("등록된 전역 역할이 없습니다. 관리 창에서 새 역할을 추가하세요.");
 		const names = globalRoles.filter((r) => r.enabled).slice(0, 4).map((r) => r.name);
 		const more = rolesActive > names.length ? ` +${rolesActive - names.length}` : "";
@@ -193,13 +204,14 @@
 	type AllowlistRow = { key: string; label: string; switchLabel: string; hint: string; on: boolean; missing: boolean };
 	const allowlistRows = $derived.by((): AllowlistRow[] => {
 		const d = shown?.tools?.delegate;
-		if (!d || d.policy !== "allowlist") return [];
+		if (!modelsReady || !d || d.policy !== "allowlist") return [];
 		const present: AllowlistRow[] = modelList.map((m) => {
 			const key = `${m.provider}/${m.id}`;
+			const missing = !usableDelegateModel(m, providerList);
 			// an agent CLI model is told apart by its account ("<CLI> - me@x.com"), not by its id, which holds the internal profile id
 			// "any account" (`*/<model>`) is named by its CLI: its id is no name to show
 			const cliName = m.acpAuto ? (providerList.find((p) => p.id === m.provider)?.name ?? m.provider) : undefined;
-			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : cliName ? `${cliName} · ${m.name}` : m.name.trim() || key, hint: m.account ?? cliName ?? key, on: d.models.includes(key), missing: false };
+			return { key, label: m.name.trim() || m.id, switchLabel: m.account ? `${m.account} · ${m.name}` : cliName ? `${cliName} · ${m.name}` : m.name.trim() || key, hint: [m.account ?? cliName ?? key, missing && t("모델 사용 불가")].filter(Boolean).join(" · "), on: d.models.includes(key), missing };
 		});
 		const known = new Set(present.map((r) => r.key));
 		const missing: AllowlistRow[] = d.models
@@ -255,13 +267,14 @@
 			<Segmented size="sm" full={false} label={t("서브에이전트 역할 선택")} value={d.roles} options={roleModes} onchange={(id) => saveDelegate({ roles: id })} />
 		</SettingRow>
 		<SettingRow label={t("서브에이전트 모델")} hint={modeHint[d.policy]}>
-			<Segmented size="sm" full={false} label={t("서브에이전트 모델 선택")} value={d.policy} options={modes} onchange={(id) => saveDelegate({ policy: id, ...(id === "allowlist" && !d.models.length && modelList[0] ? { models: [`${modelList[0].provider}/${modelList[0].id}`] } : {}) })} />
+			<Segmented size="sm" full={false} label={t("서브에이전트 모델 선택")} value={d.policy} options={modes} onchange={(id) => saveDelegate({ policy: id, ...(id === "allowlist" && !d.models.length && firstUsable ? { models: [`${firstUsable.provider}/${firstUsable.id}`] } : {}) })} />
 		</SettingRow>
+		{#if modelsStale}<Notice size="sm" tone="warn" onretry={() => rolesRefresh++}>{t("모델 목록을 확인하지 못했습니다. 새로고침해 주세요.")}</Notice>{/if}
 		{#if d.policy === "allowlist"}
 			{#each allowlistRows as r (r.key)}
 				<div animate:reflow>
 					<SettingRow label={r.label} hint={r.hint} dim={r.missing}>
-						<Switch checked={r.on} label={r.switchLabel} onchange={(on) => toggleModel(r.key, on)} />
+						<Switch checked={r.on} disabled={r.missing && !r.on} label={r.switchLabel} onchange={(on) => toggleModel(r.key, on)} />
 					</SettingRow>
 				</div>
 			{/each}
@@ -295,13 +308,14 @@
 				<div class="roles-head">
 					<span class="roles-count">
 						{#if !globalRoles}
-							…
+							{rolesData?.id === serverId ? "~/.agents/subagents" : "…"}
 						{:else if !globalRoles.length}
 							{t("전역 역할 없음")}
 						{:else}
 							{t("전역 역할 {n}개", { n: rolesActive })}
 						{/if}
 					</span>
+					{#if invalidRoles}<Badge size="sm" tone="warn">{t("모델 사용 불가")} {invalidRoles}</Badge>{/if}
 					{#if rolesDisabled}
 						<Badge size="sm">{t("꺼짐 {n}개", { n: rolesDisabled })}</Badge>
 					{/if}
@@ -315,7 +329,7 @@
 
 {#if rolesOpen}
 	<Modal
-		onclose={closeRolesModal}
+		onclose={() => (rolesOpen = false)}
 		title={t("서브에이전트 역할")}
 		sub={modalCount ? `${t("{total}개 중 {on}개 사용", modalCount)} · ~/.agents/subagents` : "~/.agents/subagents"}
 		width="xl"
@@ -328,7 +342,7 @@
 			<IconButton icon="retry" label={t("새로고침")} tip onclick={() => rolesRefresh++} />
 		{/snippet}
 		<DialogBody gap>
-			<SubagentsPanel {serverId} models={modelList} providers={providerList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
+			<SubagentsPanel {serverId} models={modelList} {modelsReady} {modelsStale} providers={providerList} globalOnly refresh={rolesRefresh} bind:count={modalCount} bare />
 		</DialogBody>
 	</Modal>
 {/if}

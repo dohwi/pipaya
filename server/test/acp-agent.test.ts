@@ -452,6 +452,58 @@ test("uncooperative prompt is killed after cancellation grace", async () => {
 	await agent.prompt("ignore cancel"); expect(last().stopReason).toBe("aborted");
 	off(); await agent.prompt("say hello"); expect(last().stopReason).toBe("stop");
 }, 10000);
+test("a stop ends the run soon even when the CLI ignores it, and the next prompt still works", async () => {
+	const { agent, events, last } = setup();
+	const run = agent.prompt("ignore cancel");
+	while (!events.some(e => e.type === "message_update")) await Bun.sleep(5);
+	const at = performance.now();
+	agent.abort(); await run;
+	expect(performance.now() - at).toBeLessThan(1500);
+	expect(last().stopReason).toBe("aborted"); expect(agent.state.isStreaming).toBe(false);
+	expect(agent.preparing).toBe(true); // the CLI is still winding down
+	// a prompt sent meanwhile waits for it, and stopping that one is quick too
+	const waiting = agent.prompt("never sent"); await Bun.sleep(20);
+	const again = performance.now();
+	agent.abort(); await waiting;
+	expect(performance.now() - again).toBeLessThan(1500);
+	await agent.prompt("say hello");
+	expect(last()).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "hello" }] });
+	expect(agent.preparing).toBe(false);
+}, 15000);
+test("a CLI that is slow to cancel keeps its process, and its late output stays out of the next turn", async () => {
+	const { agent, events, last } = setup({ launch: { ...launch, env: { FAKE_ACP_CANCEL_DELAY: "1000" } } });
+	const pid = async () => { await agent.prompt("pid"); return last().content; };
+	const before = await pid();
+	events.length = 0;
+	const run = agent.prompt("hang");
+	while (!events.some(e => e.type === "message_update")) await Bun.sleep(5);
+	const at = performance.now();
+	agent.abort(); await run;
+	expect(performance.now() - at).toBeLessThan(950);
+	expect(last().stopReason).toBe("aborted");
+	expect(await pid()).toEqual(before);
+	expect(last().stopReason).toBe("stop");
+}, 10000);
+test("a stopped turn holds the account's slot until the CLI is done", async () => {
+	let released = 0;
+	const { agent, events } = setup({ acquireTurn: async () => () => { released++; }, launch: { ...launch, env: { FAKE_ACP_CANCEL_DELAY: "1000" } } });
+	const run = agent.prompt("hang");
+	while (!events.some(e => e.type === "message_update")) await Bun.sleep(5);
+	agent.abort(); await run;
+	expect(released).toBe(0);
+	await agent.prompt("say hello");
+	expect(released).toBe(2);
+}, 10000);
+test("a stop while the CLI is starting reports no fault", async () => {
+	const health: string[] = [];
+	const { agent, last } = setup({ launch: { ...launch, env: { FAKE_ACP_SILENT: "initialize" } }, onHealth: h => { health.push(h.kind); } });
+	const run = agent.prompt("hello"); await Bun.sleep(300);
+	const at = performance.now();
+	agent.abort(); await run;
+	expect(performance.now() - at).toBeLessThan(1500);
+	await agent.dispose();
+	expect(last().stopReason).toBe("aborted"); expect(health).toEqual([]);
+}, 10000);
 
 test("ignores load replay and publishes modes, commands, plans, usage and refreshed effort", async () => {
 	const catalogs: unknown[] = [];

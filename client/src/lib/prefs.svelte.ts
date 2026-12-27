@@ -3,7 +3,7 @@
  * mirror); a settings file or backup carries them through `capture` / `apply`.
  */
 import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
-import { ACTIONS, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
+import { ACTIONS, canonCombo, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
 import { syncSystemBars, syncWindowTheme } from "./native-push";
 import { setDurableSetting } from "./durable-storage";
@@ -42,22 +42,11 @@ function readVolume(): number {
   return typeof v === "number" ? Math.min(MAX_VOLUME, Math.max(0, v)) : 100;
 }
 
-function readBindings(): Record<ActionId, string> {
-  const raw = read<Record<string, unknown> | null>(K.keys, null);
-  const out = { ...DEFAULT_BINDINGS };
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const own = new Set<ActionId>();
-    for (const [id, combo] of Object.entries(raw)) {
-      if (!isActionId(id) || typeof combo !== "string" || ACTIONS.find((a) => a.id === id)?.fixed) continue;
-      out[id] = combo;
-      own.add(id);
-    }
-    // A combo the user chose wins over a later default that landed on the same keys: that default is left unbound.
-    const chosen = new Set([...own].map((id) => out[id]).filter(Boolean));
-    for (const a of ACTIONS) if (!own.has(a.id) && chosen.has(out[a.id])) out[a.id] = "";
-  }
-  return out;
+function reserveSend(bindings: Record<ActionId,string>, mode: SendKeyMode) {
+  if (mode === "mod-enter") for (const a of ACTIONS) if (bindings[a.id] === "Mod+Enter") bindings[a.id] = "";
+  return bindings;
 }
+const readBindings = () => reserveSend(bindingsFrom(read<Record<string, unknown> | null>(K.keys, null)), parseSendKeyMode(read(K.sendKey, "enter")));
 
 // Stored as a bare string because index.html reads it before the app boots.
 function readTheme(): ThemePref {
@@ -92,6 +81,7 @@ export interface FullPreferenceValues extends PreferenceValues {
   voiceKeyInInputs?: boolean;
   voiceDuckMedia?: boolean;
   voiceDuckLevel?: number;
+  tray?: boolean;
   limitStrip?: LimitStripMode;
   limitAlert?: LimitAlertAt;
   terminal?: TerminalPrefs;
@@ -139,6 +129,8 @@ export class Preferences {
   voiceDuckMedia = $state(parseVoiceDuckMedia(read<unknown>(K.voiceDuckMedia, false)));
   /** Target media volume percent (0-80) while voice input is recording (desktop/web). */
   voiceDuckLevel = $state(parseVoiceDuckLevel(read<unknown>(K.voiceDuckLevel, DEFAULT_VOICE_DUCK_LEVEL)));
+  /** The tray (menu bar) icon of the Windows and macOS apps. */
+  tray = $state(read<unknown>(K.tray, true) !== false);
   /** The account limit strip: header right end (sidebar top on a phone), or off. */
   limitStrip = $state<LimitStripMode>(parseLimitStripMode(read<unknown>(K.limitStrip, "auto")));
   /** Remaining percent that raises a toast once per window; 0 never. */
@@ -186,6 +178,7 @@ export class Preferences {
     this.voiceKeyInInputs = read<unknown>(K.voiceKeyInInputs, false) === true;
     this.voiceDuckMedia = parseVoiceDuckMedia(read<unknown>(K.voiceDuckMedia, false));
     this.voiceDuckLevel = parseVoiceDuckLevel(read<unknown>(K.voiceDuckLevel, DEFAULT_VOICE_DUCK_LEVEL));
+    this.tray = read<unknown>(K.tray, true) !== false;
     this.limitStrip = parseLimitStripMode(read<unknown>(K.limitStrip, "auto"));
     this.limitAlert = parseLimitAlertAt(read<unknown>(K.limitAlert, 10));
     this.limitHidden = readHiddenTiles();
@@ -297,6 +290,11 @@ export class Preferences {
     write(K.noticeClick, this.noticeClick);
   }
 
+  setTray(on: boolean) {
+    this.tray = on;
+    write(K.tray, on);
+  }
+
   setLimitStrip(mode: LimitStripMode) {
     this.limitStrip = parseLimitStripMode(mode);
     write(K.limitStrip, this.limitStrip);
@@ -327,6 +325,7 @@ export class Preferences {
   setSendKey(mode: SendKeyMode) {
     this.sendKey = parseSendKeyMode(mode);
     write(K.sendKey, this.sendKey);
+    reserveSend(this.bindings, this.sendKey);
   }
 
   setCliRunningEnter(mode: RunningEnterMode) {
@@ -423,12 +422,12 @@ export class Preferences {
   setBinding(id: ActionId, combo: string): ActionId | null {
     if (ACTIONS.find((a) => a.id === id)?.fixed) return null;
     // a fixed shortcut (Esc, Enter, F2) stays with its action
-    if (fixedActionFor(combo)) return null;
+    if (fixedActionFor(combo) || (this.sendKey === "mod-enter" && combo === "Mod+Enter")) return null;
     let taken: ActionId | null = null;
     const next = { ...this.bindings, [id]: combo };
     if (combo) {
       for (const a of ACTIONS) {
-        if (a.id !== id && next[a.id] === combo) {
+        if (a.id !== id && canonCombo(next[a.id]) === canonCombo(combo)) {
           next[a.id] = "";
           taken = a.id;
         }
@@ -461,8 +460,8 @@ export class Preferences {
     if (!keybindings) return;
     const next = { ...this.bindings };
     for (const [id, combo] of Object.entries(keybindings)) {
-      if (!isActionId(id)) continue;
-      if (combo) for (const a of ACTIONS) if (a.id !== id && next[a.id] === combo && !(a.id in keybindings)) next[a.id] = "";
+      if (!isActionId(id) || ACTIONS.find(a => a.id === id)?.fixed || fixedActionFor(combo) || (this.sendKey === "mod-enter" && combo === "Mod+Enter")) continue;
+      if (combo) for (const a of ACTIONS) if (a.id !== id && canonCombo(next[a.id]) === canonCombo(combo) && !(a.id in keybindings)) next[a.id] = "";
       next[id] = combo;
     }
     this.bindings = next;
@@ -471,9 +470,7 @@ export class Preferences {
 
   /** Replace every shortcut (a backup restore): unnamed actions go back to their default. */
   replaceBindings(keybindings: Record<string, string>) {
-    const back = { ...DEFAULT_BINDINGS };
-    for (const [id, combo] of Object.entries(keybindings)) if (isActionId(id)) back[id] = combo;
-    this.bindings = back;
+    this.bindings = reserveSend(bindingsFrom(keybindings), this.sendKey);
     this.saveBindings();
   }
 
@@ -513,6 +510,7 @@ export class Preferences {
       voiceKeyInInputs: this.voiceKeyInInputs,
       voiceDuckMedia: this.voiceDuckMedia,
       voiceDuckLevel: this.voiceDuckLevel,
+      tray: this.tray,
       limitStrip: this.limitStrip,
       limitAlert: this.limitAlert,
       terminal: { ...this.terminal },
@@ -538,6 +536,7 @@ export class Preferences {
     if (typeof p.voiceKeyInInputs === "boolean") this.setVoiceKeyInInputs(p.voiceKeyInInputs);
     if (typeof p.voiceDuckMedia === "boolean") this.setVoiceDuckMedia(p.voiceDuckMedia);
     if (typeof p.voiceDuckLevel === "number") this.setVoiceDuckLevel(p.voiceDuckLevel);
+    if (typeof p.tray === "boolean") this.setTray(p.tray);
     if (p.limitStrip !== undefined) this.setLimitStrip(parseLimitStripMode(p.limitStrip));
     if (p.limitAlert !== undefined) this.setLimitAlert(parseLimitAlertAt(p.limitAlert));
     if (p.terminal !== undefined) {

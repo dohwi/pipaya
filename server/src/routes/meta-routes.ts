@@ -86,7 +86,6 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 	app.get("/models", {
 		schema: { querystring: S.ModelsQuery, response: { 200: S.ModelList, ...S.errors(400, 401) } },
 		handler: async (req, reply) => {
-			configuration.refreshStale();
 			const all = await describeModels(registry, req.query.provider, (p, id) => configuration.isUnavailable(p, id), configuration.icons());
 			// the owner's apps name an account by its email, like its settings; extensions and paired devices keep the public names
 			const owner = !auth.extensionCallerOf.has(req.raw) && !auth.deviceOf.has(req.raw) ? deps.acpOwnerNames?.() : undefined;

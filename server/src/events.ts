@@ -70,6 +70,24 @@ export class EventBus {
 		this.selectLatest = db.query("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS id");
 	}
 
+	private pending?: PipayaEvent[];
+
+	/** Commit a synchronous write and its replay events together. Subscribers only see committed data.
+	 * Events published by subscribers during delivery follow the batch in cursor order. */
+	commit(write: () => void): void {
+		if (this.db.inTransaction) throw new Error("event commit needs its own transaction");
+		const outer = this.pending;
+		const batch: PipayaEvent[] = [];
+		this.pending = batch;
+		try {
+			this.db.transaction(write)();
+			if (outer) outer.push(...batch);
+			else for (const event of batch) this.deliver(event);
+		} finally {
+			this.pending = outer;
+		}
+	}
+
 	publish(sessionId: string | null, type: string, data: unknown, opts: { ephemeral?: boolean; persistData?: unknown } = {}): PipayaEvent {
 		const ts = Date.now();
 		let id = 0;
@@ -79,15 +97,20 @@ export class EventBus {
 			id = Number(res.lastInsertRowid);
 		}
 		const event: PipayaEvent = { id, sessionId, type, ts, data };
+		if (this.pending) this.pending.push(event);
+		else this.deliver(event);
+		return event;
+	}
+
+	private deliver(event: PipayaEvent): void {
 		for (const l of this.listeners) {
-			if (l.sessionId && l.sessionId !== sessionId) continue;
+			if (l.sessionId && l.sessionId !== event.sessionId) continue;
 			try {
 				l.fn(event);
 			} catch {
 				// A broken subscriber must never break the publisher.
 			}
 		}
-		return event;
 	}
 
 	/** Resolve a stored message's event after a restart; retention may already have pruned it. */

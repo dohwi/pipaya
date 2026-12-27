@@ -50,13 +50,14 @@
 	]);
 	const matches = $derived.by(() => {
 		const all = uniqueBy(spec?.items ?? [], (i) => i.id);
+		if (spec?.onquery) return all;
 		if (chatPalette) {
 			return all.filter((i) => (!workStatus || i.status !== "closed") &&
 				(filter === "all" || (filter === "open" ? i.status !== "closed" : filter === "active" ? i.status !== "idle" : i.status === filter)) &&
 				chatSearchMatches(query, i.title, i.sub, i.keywords));
 		}
 		const q = query.trim().toLowerCase();
-		return q ? all.filter((i) => `${i.title} ${i.sub ?? ""}`.toLowerCase().includes(q)) : all;
+		return q ? all.filter((i) => `${i.title} ${i.sub ?? ""} ${i.keywords ?? ""} ${i.tag ?? ""}`.toLowerCase().includes(q)) : all;
 	});
 	const groups = $derived.by(() => {
 		if (!workStatus) return [];
@@ -113,6 +114,8 @@
 	function scrollToIndex() {
 		listEl?.querySelector<HTMLElement>(`[data-i="${index}"]`)?.scrollIntoView({ block: "nearest" });
 	}
+	const cancel = $derived(spec?.cancel);
+	$effect(() => cancel);
 	function close() {
 		app.palette = null;
 	}
@@ -142,7 +145,8 @@
 			queueMicrotask(scrollToIndex);
 		} else if (e.key === "Enter") {
 			e.preventDefault();
-			choose(index);
+			if (spec?.onquery && !items.length && query.trim()) spec.onquery(query.trim(), true);
+			else choose(index);
 		}
 	}
 	const paletteIn = (node: Element) => (isPhone() ? modalIn(node) : surfaceIn(node, { y: -12 }));
@@ -170,7 +174,8 @@
 			<input
 				bind:this={input}
 				bind:value={query}
-				oninput={() => (selected = null)}
+				maxlength={spec.onquery ? 512 : undefined}
+				oninput={() => { selected = null; spec?.onquery?.("", false); }}
 				onkeydown={onKey}
 				placeholder={chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
 				spellcheck="false"
@@ -205,7 +210,7 @@
 			{#if !items.length}
 				{#if spec.loading}<EmptyState loading tone="plain" />
 				{:else if !query && filter === "active"}<EmptyState tone="plain">{t("진행 중인 작업이 없습니다")}</EmptyState>
-				{:else}<EmptyState tone="plain">{query || filter !== "all" ? t("일치하는 항목이 없습니다") : t(spec.empty)}</EmptyState>{/if}
+				{:else}<EmptyState tone="plain">{!spec.onquery && (query || filter !== "all") ? t("일치하는 항목이 없습니다") : t(spec.empty)}</EmptyState>{/if}
 			{/if}
 		</div>
 		</div>

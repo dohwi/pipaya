@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { t } from "../../lib/i18n";
+	import { typingOnTouch } from "../../lib/focus";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
@@ -17,6 +18,7 @@
 	let {
 		compacting,
 		running,
+		stopping = false,
 		canSend,
 		hasInput,
 		sending,
@@ -26,8 +28,8 @@
 		queueFirst = false,
 		acpChat = false,
 		queueKey = "",
-		steerKey = "Enter",
-		sendKey = "Enter",
+		steerKey,
+		sendKey,
 		onsteer,
 		onstop,
 		folded = false,
@@ -37,6 +39,8 @@
 	}: {
 		compacting: boolean;
 		running: boolean;
+		/** A stop was asked for and the run has not ended yet. */
+		stopping?: boolean;
 		canSend: boolean;
 		hasInput: boolean;
 		sending: boolean;
@@ -48,9 +52,9 @@
 		queueFirst?: boolean;
 		acpChat?: boolean;
 		/** The steer shortcut as shown to the user ("" = unbound). */
-		steerKey?: string;
+		steerKey: string;
 		/** The idle send shortcut as shown to the user ("" = hidden). */
-		sendKey?: string;
+		sendKey: string;
 		onsteer: () => void;
 		onstop: () => void;
 		folded?: boolean;
@@ -58,7 +62,7 @@
 		holdToQueue?: boolean;
 		/** The draft is a slash command: the send button runs it. */
 		isCommand?: boolean;
-		/** Opens the schedule sheet (hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
+		/** Opens the schedule sheet (right-click or touch-hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
 		onschedule?: () => void;
 	} = $props();
 
@@ -90,9 +94,19 @@
 		onPrimary: () => mode === "idle" ? canSend && onsend() : queueFirst ? onqueue() : onsteer(),
 	});
 
+	let lastPointer = "";
 	function pressStart(e: PointerEvent) {
-		if (!isHoldPointer(e)) return;
-		hold.start();
+		lastPointer = e.pointerType;
+		if (mode === "compacting") return;
+		if (isHoldPointer(e, mode)) hold.start();
+		else if (e.button === 0) hold.reset();
+	}
+	function scheduleContext(e: MouseEvent) {
+		if (mode !== "idle" || !online || sending || !onschedule) return;
+		e.preventDefault();
+		// Touch and pen can also emit contextmenu; their hold timer owns the gesture.
+		const pointer = (e as PointerEvent).pointerType || lastPointer;
+		if (pointer !== "touch" && pointer !== "pen") onschedule();
 	}
 	function pressEnd() {
 		hold.cancel();
@@ -102,7 +116,7 @@
 	}
 	function closeMenu(returnFocus = false) {
 		menu = false;
-		if (returnFocus) primaryBtn?.focus();
+		if (returnFocus && !typingOnTouch()) primaryBtn?.focus();
 	}
 	backSteps(() => (menu ? 1 : 0), () => closeMenu());
 	function pick(fn: () => void) {
@@ -132,7 +146,7 @@
 	$effect(() => {
 		if (!menu) return;
 		const first = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
-		if (first) first.focus();
+		if (first && !typingOnTouch()) first.focus(); // moving the focus would close the on-screen keyboard
 		const close = (e: PointerEvent) => {
 			if (e.button <= 2) closeMenu(); // the mouse Back button takes the menu's own step
 		};
@@ -174,7 +188,7 @@
 			{:else if mode === "running"}
 				<div class="stack">
 					{#if isCommand}
-						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={t("명령 실행")}><Icon name="send" /></button>
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")}><Icon name="send" /></button>
 					{:else if hasInput}
 					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
@@ -217,14 +231,14 @@
 						</button>
 					</div>
 					{/if}
-					<button class="send stop tap" onclick={onstop} aria-label={t("중지")} title={t("작업 중지")}><Icon name="stop" /></button>
+					<button class="send stop tap" onclick={onstop} aria-busy={stopping || undefined} aria-label={t("중지")} title={t("작업 중지")}>{#if stopping}<Spinner />{:else}<Icon name="stop" />{/if}</button>
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
-					<!-- not `disabled` while empty: holding it still opens the schedule sheet -->
+					<!-- not `disabled` while empty: secondary actions still open the schedule sheet -->
 					<button class="send tap" class:on={canSend} disabled={!canSend && !(onschedule && online && !sending)} aria-disabled={!canSend || undefined}
 						onpointerdown={pressStart} onpointerup={pressEnd} onpointerleave={pressEnd} onpointercancel={pressEnd}
-						oncontextmenu={(e) => coarse() && e.preventDefault()} onclick={primaryClick}
+						oncontextmenu={scheduleContext} onclick={primaryClick}
 						aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>

@@ -5,7 +5,7 @@
 	import { callImage } from "../../lib/item-icons";
 	import ModelLogo from "../models/ModelLogo.svelte";
 	import { brandOf } from "../../lib/brand";
-	import { splitModelRef } from "../../lib/model-name";
+	import { delegateModelRef, splitModelRef } from "../../lib/model-name";
 	import { toolArgStr, toolIcon } from "../../lib/tools";
 	import Icon, { type IconName } from "../ui/Icon.svelte";
 
@@ -18,7 +18,7 @@
 	const acp = $derived(name === "acp_tool" ? details?.acp : undefined);
 	const model = $derived.by(() => {
 		if (name !== "delegate" && name !== "subagent") return undefined;
-		const ref = toolArgStr(details?.model) || toolArgStr(args.model);
+		const ref = name === "delegate" ? delegateModelRef(details, args.model) : toolArgStr(args.model);
 		return ref ? splitModelRef(ref) : undefined;
 	});
 	const src = $derived(callImage(icons(), name, args, acp));
