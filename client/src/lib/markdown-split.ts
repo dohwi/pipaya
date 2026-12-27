@@ -173,7 +173,9 @@ export function largeRowTail(src: string): number | undefined {
 	let cut = opening.length + 1;
 	for (let i = header; i < rows.length; i++) {
 		const row = rows[i]!;
-		if (i === rows.length - 1 && !row) break;
+		// A numeric list marker may arrive one digit at a time. Only the growing last
+		// line can be incomplete; a finished line must still match the original marker.
+		if (i === rows.length - 1 && (!row || ((bullet === "." || bullet === ")") && /^\d{1,9}$/.test(row)))) break;
 		if (table) {
 			if (!row.startsWith("|")) return;
 		} else if (BULLET.exec(row)?.[0].at(-1) !== bullet || /^([-*])(?:[ \t]*\1){2,}[ \t]*$/.test(row)) return;

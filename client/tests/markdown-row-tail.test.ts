@@ -81,3 +81,14 @@ describe("large streaming row blocks", () => {
 		expect(done.settled.match(/<tr>/g)?.length).toBe(small.split("\n").length - 2);
 	});
 });
+
+for (const separator of [".", ")"]) test(`numbered stream stays in the same preview through a partial marker ${separator}`, () => {
+	const list = Array.from({ length: 560 }, (_, i) => `${i + 1}${separator} a moderately long item with **text**\n`).join("");
+	const settled = largeRowTail(list);
+	expect(settled).toBeGreaterThan(0);
+	const next = `561${separator} a new item`;
+	for (let i = 1; i <= next.length; i++) expect(largeRowTail(list + next.slice(0, i))).toBe(settled);
+	expect(largeRowTail(list + "561\ntext")).toBeUndefined();
+	expect(largeRowTail(list + "1234567890")).toBeUndefined();
+	expect(largeRowTail("- item\n".repeat(2400) + "123")).toBeUndefined();
+});
