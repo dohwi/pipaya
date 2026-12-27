@@ -419,6 +419,7 @@ export class ServerLink {
 
 	stop(): void {
 		this.stopped = true;
+		this.iconsRead++;
 		this.initialSync = undefined;
 		this.reposGen++;
 		this.reposAsked.clear();
@@ -743,6 +744,9 @@ export class ServerLink {
 					void this.catchUp();
 					// A warm reconnect can skip the offline state and miss ephemeral sync events.
 					this.itemIconsTick++;
+					// A failed icon read has no new event to replay, even if the cursor is current.
+					void this.refreshSidebarIcons();
+					this.folderIconsTick++;
 					this.hooks.ready(this, true);
 				},
 				onError: () => {
@@ -989,11 +993,19 @@ export class ServerLink {
 
 	async refreshSidebarIcons(): Promise<void> {
 		const read = ++this.iconsRead;
-		try {
-			const { icons } = await this.boundedApi(10_000).sidebarIcons();
-			if (read === this.iconsRead) this.sidebarIcons = icons;
-		} catch (e) {
-			if (read === this.iconsRead && isUnsupportedRoute(e)) this.sidebarIcons = null;
+		for (let attempt = 0; attempt < 2; attempt++) {
+			try {
+				const { icons } = await this.boundedApi(10_000).sidebarIcons();
+				if (read === this.iconsRead) this.sidebarIcons = icons;
+				return;
+			} catch (e) {
+				if (read !== this.iconsRead) return;
+				if (isUnsupportedRoute(e)) this.sidebarIcons = null;
+				// Preserve the last map on failure. Only a successful empty map means reset.
+				if (attempt || !this.online || (e instanceof ApiError && e.status >= 400 && e.status < 500)) return;
+				await new Promise(resolve => setTimeout(resolve, 500));
+				if (read !== this.iconsRead || !this.online) return;
+			}
 		}
 	}
 

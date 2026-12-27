@@ -122,6 +122,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 |---|---|
 | REST calls and the event stream | `lib/api.ts` |
 | Connection, snapshot, reconnect | `lib/server-link.svelte.ts` |
+| Chosen sidebar icons | `lib/server-link.svelte.ts` refreshes the server-local map on full and warm opens as well as change events. `components/shell/sidebar/ProjectMark.svelte` retries missing pictures on reconnect using `lib/model-icon-image.ts`’s per-server blob cache. Failed reads do not reset the choice. |
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |

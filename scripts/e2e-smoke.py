@@ -2492,6 +2492,40 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(empty.locator(".dirblock")).to_have_count(1)
             assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
 
+        def recover_project_picture():
+            # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.
+            png = page.evaluate("() => document.createElement('canvas').toDataURL().split(',')[1]")
+            icon = api.call("POST", "/configuration/icons", {"data": png})["icon"]
+            def choose(value):
+                api.call("PUT", "/sidebar/icons", {"key": "manual:pair", "icon": value})
+            choose({"image": icon})
+            page.add_init_script("""{
+                const fetch = window.fetch;
+                window.pictureReads = 0;
+                window.fetch = (...args) => {
+                    if (String(args[0]).endsWith('/configuration/icons/%s') && ++window.pictureReads <= 2)
+                        return Promise.reject(new TypeError('offline'));
+                    return fetch(...args);
+                };
+                window.EventSource = class extends EventSource {
+                    constructor(...args) { super(...args); if (this.url.includes('/events?')) window.stream = this; }
+                };
+            }""" % icon.removeprefix("img:"))
+            page.reload()
+            mark = page.locator('[data-block="project:manual:pair"] .projtoggle .dicon')
+            page.wait_for_function("window.pictureReads === 2")
+            expect(mark).to_have_text("Q")
+            page.evaluate("window.stream.dispatchEvent(new Event('error'))")
+            expect(mark.locator("img")).to_have_js_property("complete", True)
+            assert mark.locator("img").evaluate("img => img.naturalWidth > 0")
+            choose({"text": "P"})
+            expect(mark).to_have_text("P")
+            choose({"image": icon})
+            expect(mark.locator("img")).to_be_visible()
+            assert page.evaluate("window.pictureReads") == 3  # reuses the recovered blob
+            choose(None)
+            expect(mark).to_have_text("Q")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2532,6 +2566,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
+            step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:

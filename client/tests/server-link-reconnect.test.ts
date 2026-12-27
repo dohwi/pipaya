@@ -191,6 +191,51 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
+	test("sidebar icons recover a failed initial read, retain the last map on failure, and catch up on warm reopen", async () => {
+		const { link, api, finish, streams } = setup();
+		const icons = { "manual:pair": { image: "img:a" } };
+		let reads = 0;
+		Object.assign(api, { sidebarIcons: async () => {
+			reads++;
+			if (reads === 2) return { icons };
+			if (reads === 5) return { icons: {} }; // reset while disconnected
+			throw new Error("network down");
+		} });
+		try {
+			await link.refreshSidebarIcons();
+			expect(link.sidebarIcons).toEqual(icons);
+			await link.refreshSidebarIcons();
+			expect(reads).toBe(4);
+			expect(link.sidebarIcons).toEqual(icons);
+			const wake = link.resume(false);
+			finish(false);
+			await wake;
+			streams[0]!.onOpen!();
+			await Bun.sleep(0);
+			expect(link.sidebarIcons).toEqual({});
+			expect(reads).toBe(5);
+		} finally { link.stop(); }
+	});
+
+	test("a pending sidebar retry cannot undo a manual change or reset", async () => {
+		const { link, api } = setup();
+		let reads = 0;
+		Object.assign(api, {
+			sidebarIcons: async () => { reads++; throw new Error("offline"); },
+			setSidebarIcon: async (key: string, icon: unknown) => ({ icons: icon ? { [key]: icon } : {} }),
+		});
+		try {
+			const stale = link.refreshSidebarIcons();
+			await Bun.sleep(0);
+			await link.setSidebarIcon("manual:pair", { text: "P" });
+			await stale;
+			expect(reads).toBe(1);
+			expect(link.sidebarIcons).toEqual({ "manual:pair": { text: "P" } });
+			await link.setSidebarIcon("manual:pair", null);
+			expect(link.sidebarIcons).toEqual({});
+		} finally { link.stop(); }
+	});
+
 	test("icon changes invalidate only their own link, including missed live events", async () => {
 		const { link, state, finish, streams } = setup();
 		const other = setup().link;
@@ -209,6 +254,7 @@ describe("foreground recovery", () => {
 			streams[0]!.onOpen!();
 			await Bun.sleep(0);
 			expect(link.itemIconsTick).toBe(2);
+			expect(link.folderIconsTick).toBe(1);
 			expect(other.itemIconsTick).toBe(0);
 		} finally { link.stop(); other.stop(); }
 	});

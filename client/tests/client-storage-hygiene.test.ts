@@ -186,6 +186,23 @@ describe("chat-scroll LRU cap", () => {
 });
 
 describe("model-icon-image LRU cap & server revocation", () => {
+	test("a transient image failure retries once for all readers; missing images stay uncached", async () => {
+		const conn = { baseUrl: "http://icon.test", token: "t" };
+		let reads = 0;
+		globalThis.fetch = (async () => {
+			reads++;
+			return new Response("image", { status: reads === 1 ? 503 : reads === 2 ? 200 : 404 });
+		}) as unknown as typeof fetch;
+		const [a, b] = await Promise.all([loadIconImage(conn, "img:a"), loadIconImage(conn, "img:a")]);
+		expect(a).not.toBeNull();
+		expect(b).toBe(a);
+		expect(peekIconImage(conn, "img:a")).toBe(a);
+		expect(reads).toBe(2);
+		expect(await loadIconImage(conn, "img:missing")).toBeNull();
+		expect(await loadIconImage(conn, "img:missing")).toBeNull();
+		expect(reads).toBe(4);
+	});
+
 	test("evicts oldest blob URL past MAX_ICON_CACHE and revokes only removed server on revokeServerIconImages", async () => {
 		let seq = 0;
 		const create = spyOn(URL, "createObjectURL").mockImplementation(() => `blob:icon-${++seq}`);
