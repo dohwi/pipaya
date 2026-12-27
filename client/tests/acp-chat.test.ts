@@ -1,38 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { compileModule } from "svelte/compiler";
-import ts from "typescript";
+import { describe, expect, test } from "bun:test";
 import { EVENT_TYPES, type Api } from "../src/lib/api";
-import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
+import { loadRunes } from "./compile-runes";
 import type { AcpState, PipayaEvent } from "../src/lib/types";
 
+const { ChatState } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte", ["api"]);
 
-let ChatState: typeof ChatStateType;
-let dir: string;
-beforeAll(async () => {
-	// Compile the real rune module with Svelte, rather than substituting fake $state globals.
-	const tmp = resolve("../tmp");
-	await mkdir(tmp, { recursive: true });
-	dir = await mkdtemp(join(tmp, "acp-chat-"));
-	const build = await Bun.build({
-		entrypoints: [resolve("src/lib/chat.svelte.ts")], target: "bun",
-		plugins: [{ name: "runes", setup(builder) {
-			builder.onResolve({ filter: /\/src\/lib\/api\.ts$/ }, ({ path }) => ({ path, external: true }));
-			builder.onLoad({ filter: /chat\.svelte\.ts$/ }, async ({ path }) => {
-				const source = ts.transpileModule(await Bun.file(path).text(), {
-					compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-				}).outputText;
-				return { contents: compileModule(source.replace('from "./api"', `from ${JSON.stringify(resolve("src/lib/api.ts"))}`), { filename: path, generate: "client" }).js.code, loader: "js" };
-			});
-		} }],
-	});
-	if (!build.success) throw new Error(build.logs.join("\n"));
-	const file = join(dir, "chat.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
-	ChatState = (await import(file)).ChatState;
-});
-afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
 
 const idle: AcpState = { modes: [], currentMode: null, commands: [], plan: [] };
 const live: AcpState = {
