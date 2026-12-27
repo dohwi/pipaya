@@ -318,10 +318,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(page.get_by_role("button", name="작업 폴더: " + str(path), exact=True)).to_be_visible()
 
             composer().fill("root only")
+            box = page.locator('[data-part="composer.box"]')
+            original_height = box.bounding_box()["height"]
             composer().press("Control+Shift+l")
             unlock = page.get_by_role("button", name="잠금 해제", exact=True)
             expect(unlock).to_be_visible()
-            centers = unlock.evaluate("""button => [button, button.closest('[data-part="composer.box"]')].map(el => {
+            assert box.bounding_box()["height"] == original_height
+            expect(unlock).to_have_text("입력창 잠김")
+            centers = unlock.evaluate("""button => [button.querySelector(".lock-status"), button.closest('[data-part="composer.box"]')].map(el => {
                 const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2];
             })""")
             assert all(abs(a - b) < 1 for a, b in zip(*centers)), centers
@@ -882,6 +886,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(running_input).to_be_empty()
             waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
             expect(waiting.get_by_role("listitem")).to_have_count(3)
+            page.keyboard.press("Control+Shift+l")
+            unlock = page.get_by_role("button", name="잠금 해제", exact=True)
+            stop = page.get_by_role("button", name="중지", exact=True)
+            unlock.click(trial=True)
+            stop.click(trial=True)
+            u, s = unlock.bounding_box(), stop.bounding_box()
+            assert u["x"] + u["width"] <= s["x"] and u["y"] <= s["y"] < u["y"] + u["height"]
+            waiting.get_by_role("button", name="queue first", exact=False).first.click(trial=True)
+            surface = page.locator(".input-surface.locked").bounding_box()
+            label = unlock.locator(".lock-status").bounding_box()
+            for axis, size in [("x", "width"), ("y", "height")]:
+                assert abs(label[axis] + label[size] / 2 - surface[axis] - surface[size] / 2) < 1
+            page.mouse.click(surface["x"] + surface["width"] / 2, surface["y"] + surface["height"] / 2)
+            expect(running_input).to_be_focused()
 
             dialog = page.get_by_role("dialog", name=re.compile("^대기열"))
             queue = dialog.get_by_role("listbox")
@@ -1110,6 +1128,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
             # Hold the list until the intermediate state is observable: no provisional, writable blank pane.
             sid = page.locator(".pane[data-pane]").first.get_attribute("data-pane")
+            lock_mark = page.locator(f'[data-tab="{sid}"] .tlock')
+            expect(lock_mark).to_be_visible()
+            expect(page.locator('[data-tab] .tlock')).to_have_count(1)
             held = []
             def delay_list(route):
                 if route.request.method == "GET" and not held:
@@ -1132,7 +1153,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator(f'[data-pane="{sid}"] [data-composer]')).to_have_attribute("aria-readonly", "true")
             expect(page.locator("[data-composer]")).to_have_attribute("data-value", "kept across a reload")
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_disabled()
+            expect(lock_mark).to_be_visible()
             page.get_by_role("button", name="잠금 해제", exact=True).click()
+            expect(lock_mark).to_have_count(0)
             composer().fill("")
             expect(composer()).to_have_attribute("data-value", "")
 
@@ -1189,6 +1212,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             composer().press("Home")
             composer().press("End")
             composer().type("!")
+            height = box.bounding_box()["height"]
+            composer().press("Control+Shift+l")
+            expect(thumb).to_be_hidden()
+            expect(chip).to_be_hidden()
+            assert box.bounding_box()["height"] == height
+            page.get_by_role("button", name="잠금 해제", exact=True).click()
+            expect(thumb).to_be_visible()
+            expect(chip).to_be_visible()
+            assert box.bounding_box()["height"] == height
             page.reload()
             expect(composer()).to_have_attribute("data-value", re.compile(r"#image1\s+#file1\s+look!"))
             expect(composer().locator('.tok.image svg.ic')).to_have_count(1)

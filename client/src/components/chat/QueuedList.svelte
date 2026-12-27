@@ -229,7 +229,7 @@
 	{/each}
 	{#if scheduleOf}
 		{#each tasks as task, i (task.id)}
-			<li in:rowIn out:rowOut><ScheduleRow s={task} n={i + 1} serverId={scheduleOf.serverId} sessionId={scheduleOf.sessionId} blocked={() => dragged} /></li>
+			<li in:rowIn out:rowOut><ScheduleRow s={task} n={total === 1 ? null : i + 1} serverId={scheduleOf.serverId} sessionId={scheduleOf.sessionId} blocked={() => dragged} /></li>
 		{/each}
 	{/if}
 </ul>

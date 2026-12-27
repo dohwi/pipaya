@@ -33,6 +33,7 @@
 	import { recoverPrefill, applyRestoredMessages, dropAttachmentToken, extractSkillNames, insertToken, mentionAt, promptInputText, replaceMention, slashAt, tokenizeComposer, type Mention } from "../../lib/composer-text";
 	import ComposerEditor from "./ComposerEditor.svelte";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import ModelPicker from "../models/ModelPicker.svelte";
 	import AcpPlan from "./AcpPlan.svelte";
@@ -87,9 +88,10 @@
 	let { centered = false }: { centered?: boolean } = $props();
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
-	/** This conversation's scheduled tasks (the open server's list, kept current by App), paused ones included. */
+	/** This conversation's scheduled tasks (the open server's list, kept current by App), enabled only. */
 	const scheduled = $derived(app.schedules.listOf(app.serverId, pane.id));
 	const goal = $derived(app.goals.of(app.serverId, pane.id));
+	const hasQueue = $derived(!!(chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)));
 
 	// Unsent input survives switching to another session and back (kept per session; "" = new chat), and a restart.
 	let text = $state("");
@@ -1721,44 +1723,45 @@
 		{:else if slashOpen}
 			<SlashMenu items={menuItems} index={slashIndex} label={menuKind === "cd" ? msg("폴더") : menuKind === "file" ? msg("파일") : menuKind === "mention" ? msg("멘션") : argSuggestions ? t("{cmd} 값 선택", { cmd: commandText(argSuggestions.cmd) }) : slashScope && !slashScope.commands && !slashScope.startMacros ? msg("스킬과 프롬프트 템플릿") : msg("명령")} empty={menuKind === "cd" ? msg("일치하는 폴더가 없습니다") : menuKind === "file" ? msg("일치하는 파일이 없습니다") : argSuggestions?.empty} listId={menuListId} optionId={menuOptionId} onpick={pickRecommendation} onhover={(i) => (slashIndex = i)} onpin={menuKind === "slash" && !argSuggestions ? pinSlash : undefined} onmove={menuKind === "slash" && !argSuggestions ? moveFav : undefined} />
 		{/if}
-		{#if chat?.waiting.length || ((scheduled.length || goal) && app.serverId && pane.id)}
+		{#if hasQueue}
 			<!-- keyed by session: a height pulled in one conversation does not carry over when the pane switches to another.
 			     The conversation's scheduled tasks are the last rows of the same list (after what waits for the next turn). -->
 			{#key pane.id}<QueuedList queued={chat?.waiting ?? []} oncancel={(q) => app.cancelQueued(q, pane.id)} onopen={(q) => app.openQueue(pane.id, q)} schedules={scheduled} {goal} scheduleOf={app.serverId && pane.id ? { serverId: app.serverId, sessionId: pane.id } : null} />{/key}
 		{/if}
-		{#if !locked && reply}
-			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
-		{/if}
-		{#if !locked && attached.images.length}
-			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
-		{/if}
-		{#if !locked && attached.files.length}
-			<FileStrip files={attached.files} {media} onremove={removeFile} />
-		{/if}
-
-		<div class="input-surface" class:locked>
-		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-		{#if promptHint && !voiceActive && !locked}
-			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
-		{/if}
-		<ComposerEditor
-			bind:this={editor}
-			bind:text
-			{parts}
-			readonly={composerReadonly}
-			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
-			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
-			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
-			onkeydown={onKey}
-			oninput={onEditorInput}
-			onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
-			onclick={syncCaret}
-			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
-			onpaste={onPaste}
-			oncompositionstart={() => ime.start()}
-			oncompositionupdate={(e) => ime.update(e.data)}
-			oncompositionend={onCompositionEnd}
-		/>
+		<div class="input-surface" class:locked class:queued={hasQueue} class:stoppable={running} class:stacked={compacting || uploadActive}>
+		<div class="draft-content" inert={locked}>
+			{#if reply}
+				<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
+			{/if}
+			{#if attached.images.length}
+				<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
+			{/if}
+			{#if attached.files.length}
+				<FileStrip files={attached.files} {media} onremove={removeFile} />
+			{/if}
+			<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
+			{#if promptHint && !voiceActive && !locked}
+				<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
+			{/if}
+			<ComposerEditor
+				bind:this={editor}
+				bind:text
+				{parts}
+				readonly={composerReadonly}
+				placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
+				onkeydown={onKey}
+				oninput={onEditorInput}
+				onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
+				onclick={syncCaret}
+				onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
+				onpaste={onPaste}
+				oncompositionstart={() => ime.start()}
+				oncompositionupdate={(e) => ime.update(e.data)}
+				oncompositionend={onCompositionEnd}
+			/>
+			</div>
 		</div>
 
 		{#if voiceActive}
@@ -1832,15 +1835,8 @@
 		<div class="unlock" inert={!locked}>
 			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock}>
 				<span class="lock-status">
-					<svg viewBox="0 0 24 24" aria-hidden="true">
-						<path class="shackle" d="M7 11V8a5 5 0 0 1 10 0v3" />
-						<rect x="4" y="10" width="16" height="12" rx="3" />
-						<path d="M12 15v2" />
-					</svg>
-					<span class="lock-copy">
-						<strong>{t("입력창 잠김")}</strong>
-						<span>{t("눌러서 잠금 해제")}</span>
-					</span>
+					<Icon name="lock" />
+					<span class="lock-label">{t("입력창 잠김")}</span>
 				</span>
 			</Button>
 		</div>
@@ -1941,28 +1937,42 @@
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	/* Keep queued rows outside the overlay and preserve the draft's layout without painting its text. */
+	/* Hide the draft without collapsing text, replies or attachments and moving the queue. */
 	.input-surface.locked {
-		display: block;
 		position: relative;
 		isolation: isolate;
 	}
-	.locked .field-wrap :global(.editor) {
+	.draft-content {
+		display: flow-root;
+	}
+	.locked .draft-content {
 		visibility: hidden;
 	}
-	.locked .field-wrap {
-		opacity: 0;
+	/* Exclude stop from the hit area, then balance its inset to center the label. */
+	.locked.stoppable:not(.stacked) .unlock {
+		--stop-space: calc(var(--stop-inset, 8px) + 38px + 8px);
+		right: var(--stop-space);
+	}
+	.locked.stoppable:not(.stacked) .unlock :global(.btn.ghost) {
+		padding-left: calc(8px + var(--stop-space));
+	}
+	/* Upload and compaction controls occupy their own row below the draft. */
+	.locked.stacked {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+	}
+	.locked.stacked .draft-content, .locked.stacked .unlock {
+		grid-area: 1 / 1 / 2 / 2;
 	}
 	.tools, .send-slot {
 		display: flex;
 		align-items: center;
 		gap: inherit;
 		min-width: 0;
-		transition: filter var(--motion-slow) var(--ease-std), opacity var(--motion-normal) var(--ease-std);
+		transition: opacity var(--motion-normal) var(--ease-std);
 	}
 	.locked .bar > [inert] {
-		filter: grayscale(1) blur(6px);
-		opacity: 0.35;
+		opacity: 0;
 	}
 	/* Stop and cancel remain real controls even with the composer covered. */
 	.locked .send-slot:not([inert]), .locked :global(.up-row) {
@@ -1975,7 +1985,6 @@
 		inset: 0;
 		z-index: 1;
 		border-radius: calc(var(--composer-radius) - 1px);
-		background: color-mix(in srgb, var(--accent-soft) 42%, transparent);
 		visibility: hidden;
 		opacity: 0;
 		pointer-events: none;
@@ -1986,46 +1995,35 @@
 		opacity: 1;
 		pointer-events: auto;
 	}
+	/* Draw inside the existing editor padding; the queue stays put. */
+	.locked.queued::before {
+		content: "";
+		position: absolute;
+		inset: 8px var(--composer-line) auto;
+		border-top: 1px solid var(--border);
+	}
 	.lock-status {
-		display: flex;
+		display: inline-flex;
+		min-width: 0;
 		align-items: center;
-		gap: 12px;
-		transform: translateY(4px) scale(0.96);
-		transition: transform var(--motion-slow) var(--ease);
-	}
-	.locked .lock-status {
-		transform: none;
-	}
-	.lock-status svg {
-		color: var(--text);
-		width: 28px;
-		height: 28px;
-		stroke-width: 1.7;
-	}
-	.shackle {
-		transform: rotate(-24deg);
-		transform-origin: 7px 11px;
-		transition: transform var(--motion-fast) var(--ease);
-	}
-	.locked .shackle {
-		transform: none;
-		transition: transform var(--motion-slow) ease-in-out;
-	}
-	.lock-copy {
-		display: grid;
-		text-align: start;
-		font-size: var(--fs-xs);
-		line-height: 18px;
-		color: inherit;
-	}
-	.lock-copy strong {
-		font-size: var(--fs-md);
+		gap: 8px;
+		font-size: var(--fs-base);
+		font-weight: 500;
 		line-height: 20px;
-		font-weight: 600;
-		color: var(--text);
+	}
+	.lock-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.lock-status :global(svg) {
+		flex: none;
+		width: 16px;
+		height: 16px;
 	}
 	.unlock :global(.btn.ghost) {
 		width: 100%;
+		border: 0;
+		padding-inline: 8px;
 		height: 100%;
 		color: var(--text-dim);
 		border-radius: inherit;
@@ -2087,8 +2085,16 @@
 		flex: 1;
 		min-width: 0;
 	}
+	@container (max-width: 260px) {
+		.locked.stoppable .lock-label {
+			display: none;
+		}
+	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
+		.input-surface {
+			--stop-inset: 4px;
+		}
 		.wrap {
 			padding: 0 16px max(16px, calc(10px + var(--sab))); /* safe bottom spacing on mobile so statusline never clips */
 		}
