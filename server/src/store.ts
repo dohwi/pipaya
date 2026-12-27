@@ -208,7 +208,7 @@ export class SessionStore {
 	private stmtUsageSummaries: Statement;
 	private stmtUsageSubagents: Statement;
 	private appendMessageTx: (sessionId: string, seq: number, message: AgentMessage) => void;
-	private replaceMessageTx: (sessionId: string, seq: number, message: AgentMessage) => void;
+	private replaceMessageTx: (sessionId: string, seq: number, message: AgentMessage) => boolean;
 
 	constructor(private db: Database) {
 		this.stmtGet = db.query("SELECT * FROM sessions WHERE id = $id");
@@ -261,9 +261,19 @@ export class SessionStore {
 			this.stmtAppendMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message), t });
 			touchHistory.run({ id: sessionId, t });
 		});
+		// Compare the values SQLite actually sums, not mutable agent objects. The ACP API
+		// distinguishes legacy context gauges from billable usage with the same numbers.
+		const sameBilling = db.query(`SELECT 1 FROM messages
+			WHERE session_id = $sid AND seq = $seq AND role = 'assistant'
+			AND json_extract(data, '$.api') IS json_extract($data, '$.api')
+			AND json_extract(data, '$.usage') IS json_extract($data, '$.usage')
+			AND json_type(data, '$.usage') = 'object' AND json_type($data, '$.usage') = 'object'`);
 		this.replaceMessageTx = db.transaction((sessionId: string, seq: number, message: AgentMessage) => {
-			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data: JSON.stringify(message) });
+			const data = JSON.stringify(message);
+			const unchanged = message.role === "assistant" && this.usageCache.has(sessionId) && !!sameBilling.get({ sid: sessionId, seq, data });
+			this.stmtReplaceMessage.run({ sid: sessionId, seq, role: message.role, data });
 			touchHistory.run({ id: sessionId, t: Date.now() });
+			return unchanged;
 		});
 	}
 
@@ -598,7 +608,12 @@ export class SessionStore {
 	}
 
 	replaceMessage(sessionId: string, seq: number, message: AgentMessage): void {
-		this.replaceMessageTx(sessionId, seq, message);
+		const unchanged = this.replaceMessageTx(sessionId, seq, message);
+		const cached = this.usageCache.get(sessionId);
+		// Advance one revision only, after commit. A skipped revision or a different connection's
+		// write still invalidates the prefix on the next read. Context and bytes always change.
+		if (cached && unchanged && !this.db.inTransaction) cached.revision++;
+		else this.usageCache.delete(sessionId);
 	}
 
 	/** Only committed, per-session scalars: no messages, live state, model metadata or whole responses.
