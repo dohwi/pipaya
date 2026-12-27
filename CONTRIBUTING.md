@@ -23,7 +23,7 @@ English, Conventional Commits: `type(scope): subject`
 
 ```sh
 cd server && bun run typecheck && bun run lint -- --error-on-warnings && bun run test
-cd client && bun run check && bun run test && bun run build
+cd client && bun run check --fail-on-warnings && bun run test && bun run build
 ```
 
 Screen smoke test (real browser, starts and removes its own server): `pip install playwright==1.63.0 && playwright install chromium`, then `python3 scripts/e2e-smoke.py --build`. On failure it leaves screenshots and a console log in `tmp/e2e/`.
@@ -54,7 +54,7 @@ Update the affected document in the same pull request as the code. Describe stru
 
 ### Releases
 
-Users only get an update when a version bump reaches `main`. Only the rolling `latest` release exists; version tags are not created.
+Stable updates follow version bumps on `main` (`latest`). Canary uses opt-in builds from `dev` (`canary`). Both are rolling releases, not per-version tags. [CI and recovery](docs/canary.md#release-gates-and-recovery).
 
 1. Branch `chore/release-X.Y.Z`, run `bun scripts/bump-version.ts X.Y.Z`, commit `chore(release): vX.Y.Z`.
 2. Merge it to `main`. The *Client release* workflow (triggered by the `tauri.conf.json` change) builds every platform and updates the `latest` release.
@@ -83,7 +83,7 @@ Group work with a GitHub milestone named after the version, not with a long-live
 
 ```sh
 cd server && bun run typecheck && bun run lint -- --error-on-warnings && bun run test
-cd client && bun run check && bun run test && bun run build
+cd client && bun run check --fail-on-warnings && bun run test && bun run build
 ```
 
 화면 스모크 테스트(실제 브라우저, 서버를 스스로 띄우고 지움): `pip install playwright==1.63.0 && playwright install chromium` 후 `python3 scripts/e2e-smoke.py --build`. 실패하면 `tmp/e2e/`에 스크린샷과 콘솔 로그가 남습니다.
@@ -114,7 +114,7 @@ pipaya는 **마이크로커널(플러그인) 아키텍처**를 따릅니다. 서
 
 ### 릴리스
 
-사용자는 버전 업이 `main`에 반영돼야 업데이트를 받습니다. 롤링 `latest` 릴리스만 존재하며 버전 태그는 만들지 않습니다.
+Stable은 `main` 버전 변경 시 `latest`로, Canary는 `dev`에서 수동 빌드 시 `canary`로 배포합니다. 둘 다 롤링 릴리스이며 버전별 태그를 만들지 않습니다. [CI와 복구 절차](docs/canary.md#release-gates-and-recovery)를 확인하세요.
 
 1. `chore/release-X.Y.Z` 브랜치에서 `bun scripts/bump-version.ts X.Y.Z`를 실행하고 `chore(release): vX.Y.Z`로 커밋합니다.
 2. `main`에 병합합니다. `tauri.conf.json` 변경으로 *Client release* 워크플로가 실행되어 모든 플랫폼을 빌드하고 `latest` 릴리스를 갱신합니다.

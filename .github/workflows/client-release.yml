@@ -32,7 +32,10 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       should_release: ${{ steps.gate.outputs.should_release }}
@@ -43,10 +46,10 @@ jobs:
           CHANNEL: ${{ inputs.channel || 'stable' }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Stable ships from main only; canary from the `dev` integration branch (or main).
+          # A channel cannot be dispatched from a tag or from the other branch.
           case "$CHANNEL:$GITHUB_REF" in
-            stable:refs/heads/main | canary:refs/heads/main | canary:refs/heads/dev) ;;
-            *) echo "::error::$CHANNEL builds only from main$([ "$CHANNEL" = canary ] && echo ' or dev'), not $GITHUB_REF"; exit 1 ;;
+            stable:refs/heads/main | canary:refs/heads/dev) ;;
+            *) echo "::error::Expected stable on main or canary on dev"; exit 1 ;;
           esac
           [ "$CHANNEL" = canary ] || exit 0
           # Installed canaries update only to a higher version: the base must not fall behind stable.
@@ -136,6 +139,12 @@ jobs:
       - name: App and server carry the same version
         if: steps.gate.outputs.should_release == 'true'
         run: bun scripts/check-versions.ts
+      - name: Require the exact branch CI before signing
+        if: steps.gate.outputs.should_release == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/scripts/release-ci.cjs')({ github, context, attempts: 81 });
       - name: Read the app version
         id: version
         if: steps.gate.outputs.should_release == 'true'
@@ -198,7 +207,7 @@ jobs:
           name: windows-release
           path: client/release-assets/${{ env.PRODUCT }}-windows-x64-setup.exe*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
 
   macos:
     needs: validate
@@ -266,7 +275,7 @@ jobs:
           name: macos-release
           path: client/release-assets/${{ env.PRODUCT }}-macos-arm64.*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
 
   android:
     needs: validate
@@ -359,18 +368,19 @@ jobs:
           name: android-release
           path: client/release-assets/*.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
       - name: Remove signing key
         if: always()
         run: rm -f "$ANDROID_KEYSTORE_PATH"
 
   publish:
     needs: [validate, windows, macos, android]
-    if: (github.ref == 'refs/heads/main' || (inputs.channel == 'canary' && github.ref_type == 'branch')) && needs.validate.outputs.should_release == 'true'
+    if: needs.validate.outputs.should_release == 'true' && ((inputs.channel == 'canary' && github.ref == 'refs/heads/dev') || (inputs.channel != 'canary' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -416,11 +426,12 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: ${{ inputs.channel == 'canary' && 7 || 90 }}
-      - name: Point the latest release at this version
+      - name: Verify and replace the channel release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         with:
           script: |
+            await require('./.github/scripts/release-ci.cjs')({ github, context });
             const publish = require('./.github/scripts/rolling-release.cjs');
             await publish({ github, context, core, tag: process.env.RELEASE_TAG, version: process.env.VERSION });
