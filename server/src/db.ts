@@ -644,7 +644,7 @@ export function convertToIncrementalAutoVacuum(
 export function maintainDb(
 	db: Database,
 	opts: { maxIncrementalPages?: number; budgetMs?: number; chunkPages?: number } = {},
-): { reclaimedPages: number; walTruncated: boolean } {
+): { reclaimedPages: number; remainingPages: number; walTruncated: boolean } {
 	const maxPages = opts.maxIncrementalPages ?? DEFAULT_INCREMENTAL_VACUUM_PAGES;
 	const budgetMs = opts.budgetMs ?? DEFAULT_MAINTAIN_BUDGET_MS;
 	const chunk = Math.max(1, Math.floor(opts.chunkPages ?? INCREMENTAL_VACUUM_CHUNK_PAGES));
@@ -666,7 +666,7 @@ export function maintainDb(
 	const cp = db.query("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy?: number } | null;
 	const walTruncated = cp !== null && cp.busy === 0;
 	db.exec("PRAGMA optimize");
-	return { reclaimedPages, walTruncated };
+	return { reclaimedPages, remainingPages: pragmaInt(db, "freelist_count"), walTruncated };
 }
 
 function migrate(db: Database): void {

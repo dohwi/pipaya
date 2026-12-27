@@ -9,7 +9,7 @@ import Value from "typebox/value";
 import { badRequest } from "./errors.ts";
 import { formatBytes, isUnsupportedPicture, MAX_IMAGE_BYTES, sniffImage } from "./image-file.ts";
 import { DEFAULT_LIMITS, exifOrientation } from "./image-resize-core.ts";
-import { resizeImage } from "./image-resize.ts";
+import { previewImage, resizeImage } from "./image-resize.ts";
 import type { ModelRegistry } from "./models.ts";
 import { selectableModel } from "./model-choice.ts";
 import { safePath, type ToolContext, type ToolDef } from "./tools.ts";
@@ -18,7 +18,7 @@ import { safePath, type ToolContext, type ToolDef } from "./tools.ts";
  * Image generation. An image model (a connection's model marked `imageGeneration`) never runs a chat. The server's
  * "image model" setting picks one, and while it is set the agent gets the `generate_image` tool: it describes a picture
  * (and may pass pictures in the folder to edit), the picture is saved in the working directory and the tool answers
- * with its path and the picture itself.
+ * with its path and an inline preview.
  */
 
 /** Where generated pictures land, relative to the session's working directory. */
@@ -114,7 +114,16 @@ export async function requestImages(registry: ModelRegistry, model: Model<Api>, 
 	return result;
 }
 
-/** One request to the image model; the pictures are written under GENERATED_DIR in `cwd`. */
+/** Keep the full output on disk, not a second multi-MiB copy in each tool result and fork.
+ * Only decode bounded PNGs. Leave GIF/WebP and small or unrecognized outputs alone. */
+async function inlinePreview(bytes: Buffer, signal?: AbortSignal) {
+	if (bytes.length <= 256 * 1024 || bytes.length > MAX_REF_IMAGE_BYTES) return null;
+	const info = sniffImage(bytes);
+	if (info?.mimeType !== "image/png" || !info.width || !info.height || info.width * info.height > 16_000_000) return null;
+	return previewImage(bytes, 1024, 82, signal);
+}
+
+/** One request to the image model; write originals under GENERATED_DIR and return previews for chat. */
 export async function generateImages(
 	registry: ModelRegistry,
 	model: Model<Api>,
@@ -137,7 +146,10 @@ export async function generateImages(
 		const abs = safePath(cwd, path);
 		await mkdir(dirname(abs), { recursive: true });
 		await writeFile(abs, bytes);
-		images.push({ path, mimeType, data: c.data });
+		const preview = await inlinePreview(bytes, signal);
+		images.push(preview
+			? { path, mimeType: preview.mimeType, data: Buffer.from(preview.bytes).toString("base64") }
+			: { path, mimeType, data: c.data });
 	}
 	return { text: texts.join("\n"), images };
 }

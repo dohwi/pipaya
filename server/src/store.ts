@@ -863,54 +863,46 @@ export class SessionStore {
 		return updated;
 	}
 
-	/**
-	 * Replaces inline base64 image blocks in `toolResult` messages belonging to sessions closed before `cutoffMs`.
-	 * Cursor-paginated and time-budgeted so a single maintenance pass never stalls the event loop and text-only
-	 * false positives containing the literal substring cannot starve subsequent rows.
-	 */
-	pruneClosedToolImages(cutoffMs: number, opts: number | { limit?: number; budgetMs?: number } = {}): number {
-		const limit = typeof opts === "number" ? opts : (opts.limit ?? 100);
-		const budgetMs = typeof opts === "number" ? 200 : (opts.budgetMs ?? 200);
-		if (limit <= 0) return 0;
-		const PAGE = 100;
-		const select = this.db.query(
-			`SELECT m.session_id, m.seq, m.data
-			 FROM messages m
-			 JOIN sessions s ON s.id = m.session_id
-			 WHERE s.closed = 1 AND s.updated_at < $cutoff
-			   AND m.role = 'toolResult'
-			   AND instr(m.data, '"type":"image"') > 0
-			   AND (m.session_id > $afterSid OR (m.session_id = $afterSid AND m.seq > $afterSeq))
-			 ORDER BY m.session_id, m.seq
-			 LIMIT $page`,
-		);
+	private imageCursor?: { cutoff: number; sid: string; seq: number };
+
+	/** Only expired closed tool outputs lose inline images. Resume after the last committed row,
+	 * rechecking session eligibility each slice so reopening a chat stops cleanup immediately. */
+	pruneClosedToolImages(cutoff: number, { limit = 100, budgetMs = 40, maxRows = 512 } = {}) {
+		if (limit <= 0 || maxRows <= 0) return { updated: 0, more: false };
+		const start = Date.now();
+		const cursor = this.imageCursor?.cutoff === cutoff ? this.imageCursor : { cutoff, sid: "", seq: -1 };
+		// Page keys only: even a handful of screenshots can be tens of MiB. Avoid scanning
+		// every payload in SQL before the time budget can be checked.
+		const keys = this.db.query(`SELECT m.session_id AS sid, m.seq FROM messages m INDEXED BY idx_messages_session_role_seq
+			CROSS JOIN sessions s ON s.id = m.session_id
+			WHERE (m.session_id, m.role, m.seq) > ($sid, 'toolResult', $seq) AND m.role = 'toolResult'
+			AND s.closed = 1 AND s.updated_at < $cutoff ORDER BY m.session_id, m.role, m.seq LIMIT $page`);
+		const read = this.db.query(`SELECT data FROM messages WHERE session_id = $sid AND seq = $seq
+			AND instr(data, '"type":"image"') > 0`);
 		const update = this.db.query("UPDATE messages SET data = $data WHERE session_id = $sid AND seq = $seq");
-		const started = Date.now();
-		let afterSid = "";
-		let afterSeq = -1;
+		let next: typeof this.imageCursor;
 		let updated = 0;
-		while (updated < limit) {
-			if (budgetMs > 0 && Date.now() - started >= budgetMs) break;
-			const rows = select.all({ cutoff: cutoffMs, afterSid, afterSeq, page: PAGE }) as { session_id: string; seq: number; data: string }[];
-			if (!rows.length) break;
-			this.db.transaction(() => {
-				for (const row of rows) {
-					afterSid = row.session_id;
-					afterSeq = row.seq;
-					if (updated >= limit) break;
-					let parsed: unknown;
-					try { parsed = JSON.parse(row.data); } catch { continue; }
-					const stripped = replaceToolMessageImages(parsed);
-					if (stripped === parsed) continue;
-					update.run({ sid: row.session_id, seq: row.seq, data: JSON.stringify(stripped) });
-					this.detailCache.delete(row.session_id);
-					this.historyCache.delete(row.session_id);
-					updated++;
+		this.db.transaction(() => {
+			const rows = keys.all({ ...cursor, page: maxRows + 1 }) as { sid: string; seq: number }[];
+			for (const [i, row] of rows.entries()) {
+				if (i >= maxRows || updated >= limit || (i > 0 && budgetMs > 0 && Date.now() - start >= budgetMs)) {
+					next = { cutoff, ...rows[i - 1]! };
+					break;
 				}
-			})();
-			if (rows.length < PAGE) break;
-		}
-		return updated;
+				const hit = read.get(row) as { data: string } | null;
+				if (!hit) continue;
+				let parsed: unknown;
+				try { parsed = JSON.parse(hit.data); } catch { continue; }
+				const stripped = replaceToolMessageImages(parsed);
+				if (stripped === parsed) continue;
+				update.run({ ...row, data: JSON.stringify(stripped) });
+				this.detailCache.delete(row.sid);
+				this.historyCache.delete(row.sid);
+				updated++;
+			}
+		})();
+		this.imageCursor = next;
+		return { updated, more: next !== undefined };
 	}
 
 	/** One snapshot and one pass: reads are historical, bytes only cover the summary and its active suffix.

@@ -94,6 +94,32 @@ function userWithImage(text = "hi"): AgentMessage {
 	} as unknown as AgentMessage;
 }
 
+/** Matches the `instr(data, '"type":"image"')` prefilter but holds no image block, so stripping leaves it unchanged. */
+function toolResultFalsePositive(id: string): AgentMessage {
+	return {
+		role: "toolResult",
+		toolCallId: id,
+		toolName: "grep",
+		isError: false,
+		timestamp: Date.now(),
+		details: { type: "image" },
+		content: [{ type: "text", text: "no image block in content" }],
+	} as unknown as AgentMessage;
+}
+
+type ContentBlock = { type: string; text?: string };
+const PLACEHOLDER_BLOCK: ContentBlock = { type: "text", text: STORAGE_IMAGE_PLACEHOLDER };
+
+
+function contentOf(store: SessionStore, id: string, seq = 0): ContentBlock[] {
+	const stored = store.messages(id).find((m) => m.seq === seq);
+	return (stored!.message as unknown as { content: ContentBlock[] }).content;
+}
+
+function keepsImage(store: SessionStore, id: string, seq = 0): boolean {
+	return contentOf(store, id, seq).some((c) => c.type === "image");
+}
+
 describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 	test("new file DB enables INCREMENTAL auto_vacuum and WAL journal_size_limit", () => {
 		const path = join(tempDir(), "new.db");
@@ -184,9 +210,13 @@ describe("SQLite openDb, convertToIncrementalAutoVacuum & maintainDb", () => {
 			const skipped = maintainDb(db, { maxIncrementalPages: 0 });
 			expect(skipped.reclaimedPages).toBe(0);
 			expect(skipped.walTruncated).toBe(true);
+			const partial = maintainDb(db, { maxIncrementalPages: 10 });
+			expect(partial.remainingPages).toBeGreaterThan(0);
+			expect(partial.remainingPages).toBe(skipped.remainingPages - partial.reclaimedPages);
 
 			const res = maintainDb(db, { maxIncrementalPages: 4096, chunkPages: 64, budgetMs: 5000 });
 			expect(res.reclaimedPages).toBeGreaterThan(50);
+			expect(res.remainingPages).toBe(0);
 			expect(res.walTruncated).toBe(true);
 			expect(pragmaInt(db, "freelist_count")).toBe(0);
 			if (existsSync(`${path}-wal`)) {
@@ -272,17 +302,7 @@ describe("SessionStore toolResult image replacement", () => {
 		store.appendMessage("open-old", 0, toolResultWithImage("o0"));
 		store.appendMessage("closed-recent", 0, toolResultWithImage("r0"));
 		store.appendMessage("closed-old-a", 0, userWithImage("keep user image"));
-		for (let i = 1; i <= 120; i++) {
-			store.appendMessage("closed-old-a", i, {
-				role: "toolResult",
-				toolCallId: `fp-${i}`,
-				toolName: "grep",
-				isError: false,
-				timestamp: oldTime,
-				details: { type: "image" },
-				content: [{ type: "text", text: "no image block in content" }],
-			} as unknown as AgentMessage);
-		}
+		for (let i = 1; i <= 120; i++) store.appendMessage("closed-old-a", i, toolResultFalsePositive(`fp-${i}`));
 		store.appendMessage("closed-old-a", 121, toolResultWithImage("a121", "real image a"));
 		store.appendMessage("closed-old-b", 0, toolResultWithImage("b0"));
 		setUpdatedAt(db, "open-old", oldTime);
@@ -290,20 +310,88 @@ describe("SessionStore toolResult image replacement", () => {
 		setUpdatedAt(db, "closed-old-a", oldTime);
 		setUpdatedAt(db, "closed-old-b", oldTime);
 
-		expect(store.pruneClosedToolImages(cutoff, 0)).toBe(0);
-		expect(store.pruneClosedToolImages(cutoff, { limit: 1, budgetMs: 5000 })).toBe(1);
-		const aMsgs = new Map(store.messages("closed-old-a").map((m) => [m.seq, m.message as { content: { type: string; text?: string }[] }]));
-		expect(aMsgs.get(0)!.content.some((c) => c.type === "image")).toBe(true);
-		expect(aMsgs.get(121)!.content.some((c) => c.type === "image")).toBe(false);
-		expect(aMsgs.get(121)!.content.some((c) => c.type === "text" && c.text === STORAGE_IMAGE_PLACEHOLDER)).toBe(true);
-		expect((store.messages("closed-old-b")[0]!.message as { content: { type: string }[] }).content.some((c) => c.type === "image")).toBe(true);
+		expect(store.pruneClosedToolImages(cutoff, { limit: 0 })).toEqual({ updated: 0, more: false });
+		// One update is the cap; the rest of the sweep is left for the next call.
+		expect(store.pruneClosedToolImages(cutoff, { limit: 1, budgetMs: 5000 })).toEqual({ updated: 1, more: true });
+		expect(keepsImage(store, "closed-old-a", 0)).toBe(true);
+		expect(keepsImage(store, "closed-old-a", 121)).toBe(false);
+		expect(contentOf(store, "closed-old-a", 121)).toContainEqual(PLACEHOLDER_BLOCK);
+		expect(contentOf(store, "closed-old-a", 121).some((c) => c.type === "text" && c.text === "real image a")).toBe(true);
+		expect(keepsImage(store, "closed-old-b")).toBe(true);
 
-		expect(store.pruneClosedToolImages(cutoff, { limit: 10, budgetMs: 5000 })).toBe(1);
-		expect((store.messages("closed-old-b")[0]!.message as { content: { type: string; text?: string }[] }).content).toEqual([
-			{ type: "text", text: STORAGE_IMAGE_PLACEHOLDER },
-		]);
-		expect((store.messages("open-old")[0]!.message as { content: { type: string }[] }).content.some((c) => c.type === "image")).toBe(true);
-		expect((store.messages("closed-recent")[0]!.message as { content: { type: string }[] }).content.some((c) => c.type === "image")).toBe(true);
+		// Resuming with the same cutoff walks past the false positives to the last image row and completes the sweep.
+		expect(store.pruneClosedToolImages(cutoff, { limit: 10, budgetMs: 5000 })).toEqual({ updated: 1, more: false });
+		expect(contentOf(store, "closed-old-b")).toEqual([PLACEHOLDER_BLOCK]);
+		expect(keepsImage(store, "open-old")).toBe(true);
+		expect(keepsImage(store, "closed-recent")).toBe(true);
+		db.close();
+	});
+
+	test("pruneClosedToolImages caps eligible toolResult rows per slice, counting false positives", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		const now = Date.now();
+		const oldTime = now - 10 * 24 * 3600_000;
+		const cutoff = now - 7 * 24 * 3600_000;
+		makeSession(db, store, "closed", { closed: true, updatedAt: oldTime });
+		store.appendMessage("closed", 0, toolResultFalsePositive("fp-0"));
+		store.appendMessage("closed", 1, toolResultFalsePositive("fp-1"));
+		store.appendMessage("closed", 2, toolResultWithImage("real-2"));
+		setUpdatedAt(db, "closed", oldTime); // appends touch updated_at
+
+		// maxRows=2: the slice examines only seq 0 and 1, both false positives, and still reports more work left.
+		expect(store.pruneClosedToolImages(cutoff, { limit: 10, budgetMs: 5000, maxRows: 2 })).toEqual({ updated: 0, more: true });
+		expect(keepsImage(store, "closed", 2)).toBe(true);
+
+		// The next slice resumes right after the examined rows, so the real image behind them is not starved.
+		expect(store.pruneClosedToolImages(cutoff, { limit: 10, budgetMs: 5000, maxRows: 2 })).toEqual({ updated: 1, more: false });
+		expect(contentOf(store, "closed", 2)).toEqual([PLACEHOLDER_BLOCK]);
+
+		// Completion starts a fresh sweep. Changing the cutoff also discards an unfinished cursor.
+		expect(store.pruneClosedToolImages(cutoff, { maxRows: 2 }).more).toBe(true);
+		expect(store.pruneClosedToolImages(cutoff - 1, { maxRows: 2 }).more).toBe(true);
+		db.close();
+	});
+
+	test("pruneClosedToolImages protects sessions reopened between slices and restarts the sweep afterwards", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		const now = Date.now();
+		const cut = now - 7 * 24 * 3600_000;
+		const oldTime = now - 10 * 24 * 3600_000;
+		makeSession(db, store, "a", { closed: true, updatedAt: oldTime });
+		makeSession(db, store, "b", { closed: true, updatedAt: oldTime });
+		store.appendMessage("a", 0, toolResultWithImage("a0"));
+		store.appendMessage("b", 0, toolResultWithImage("b0"));
+		setUpdatedAt(db, "a", oldTime);
+		setUpdatedAt(db, "b", oldTime);
+
+		expect(store.pruneClosedToolImages(cut, { limit: 1, budgetMs: 5000 })).toEqual({ updated: 1, more: true });
+
+		// The user reopens "b" mid-sweep: it must keep its image even though the cursor has not reached it yet.
+		store.update("b", { closed: false });
+		setUpdatedAt(db, "b", oldTime); // still old, so only `closed` protects it
+		expect(store.pruneClosedToolImages(cut, { limit: 10, budgetMs: 5000 })).toEqual({ updated: 0, more: false });
+		expect(keepsImage(store, "b")).toBe(true);
+
+		// Closing it again after the sweep finished needs a fresh call, which must see it despite the old cursor.
+		store.update("b", { closed: true });
+		setUpdatedAt(db, "b", oldTime);
+		expect(store.pruneClosedToolImages(cut, { limit: 10, budgetMs: 5000 })).toEqual({ updated: 1, more: false });
+		expect(contentOf(store, "b")).toEqual([PLACEHOLDER_BLOCK]);
+		db.close();
+	});
+
+	test("malformed tool output does not stall the sweep or get rewritten", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		makeSession(db, store, "closed", { closed: true });
+		const broken = '{broken "type":"image"';
+		db.query("INSERT INTO messages (session_id, seq, role, data, created_at) VALUES ('closed', 0, 'toolResult', ?, 1)").run(broken);
+		store.appendMessage("closed", 1, toolResultWithImage("real"));
+		setUpdatedAt(db, "closed", 1);
+		expect(store.pruneClosedToolImages(2, { budgetMs: 0 })).toEqual({ updated: 1, more: false });
+		expect(db.query("SELECT data FROM messages WHERE seq = 0").get()).toEqual({ data: broken });
 		db.close();
 	});
 });
@@ -428,6 +516,10 @@ describe("Retention onPurged hook, SessionMedia orphan sweep & cache bounds", ()
 		// Seed an expired event before buildApp starts.
 		const seed = openDb(dbPath);
 		seed.query("INSERT INTO events (session_id, type, data, ts) VALUES (NULL, 'ping', '{}', 1)").run();
+		const store = new SessionStore(seed);
+		makeSession(seed, store, "expired", { closed: true });
+		for (let i = 0; i < 101; i++) store.appendMessage("expired", i, toolResultWithImage(String(i)));
+		setUpdatedAt(seed, "expired", 1);
 		seed.close();
 
 		const cfg: Config = {
@@ -444,6 +536,12 @@ describe("Retention onPurged hook, SessionMedia orphan sweep & cache bounds", ()
 		try {
 			const history = app.bus.history({ after: 0, limit: 20 });
 			expect(history.some((e) => e.type === "ping")).toBe(false);
+			const check = new Database(dbPath, { readonly: true });
+			try {
+				const remaining = check.query(`SELECT count(*) AS n FROM messages WHERE session_id = 'expired' AND instr(data, '"type":"image"') > 0`);
+				for (let i = 0; i < 30 && (remaining.get() as { n: number }).n > 0; i++) await Bun.sleep(100);
+				expect(remaining.get()).toEqual({ n: 0 });
+			} finally { check.close(); }
 		} finally {
 			await app.close();
 		}
