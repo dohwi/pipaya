@@ -151,10 +151,12 @@ describe("Api.send progress, cancellation, and clientRequestId", () => {
 		try {
 			const api = new Api({ baseUrl: "http://srv", token: "tok" });
 			const ctl = new AbortController();
-			const p1 = api.send("s1", "hi", "prompt", undefined, [{ name: "a.bin", data: "QUJD" }], {
+			const p1 = api.send("s1", "hi", "steer", undefined, [{ name: "a.bin", data: "QUJD" }], {
+				expectedRunId: "before-upload",
 				signal: ctl.signal,
 				onProgress: () => {},
 			});
+			expect(JSON.parse(xhrs[0]!.body).expectedRunId).toBe("before-upload");
 			ctl.abort();
 			expect(xhrs[0]!.aborted).toBe(true);
 			await expect(p1).rejects.toHaveProperty("name", "AbortError");

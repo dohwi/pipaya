@@ -282,6 +282,30 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
+	for (const outcome of ["success", "offline", "denied"] as const) test(`a settings refresh cannot finish a pending full catalog: ${outcome}`, async () => {
+		const { link, api, state, streams } = boot();
+		const tools = Promise.withResolvers<{ tools: { name: string }[] }>();
+		let notified = 0, reads = 0;
+		state.hooks.catalog = () => notified++;
+		Object.assign(api, { tools: () => tools.promise, models: async () => [{ id: ++reads === 1 ? "old" : "new" }] });
+		try {
+			await link.sync();
+			streams[0]!.onOpen!();
+			// The store can adopt the updated default without letting a send skip verification.
+			expect(await link.refreshCatalog()).toBe(true);
+			expect(link.catalogReady).toBe(false);
+			if (outcome === "success") tools.resolve({ tools: [{ name: "read" }] });
+			else tools.reject(new ApiError(outcome === "offline" ? 0 : 403, "failed", "failed"));
+			await Bun.sleep(0);
+			expect(link.models[0]?.id).toBe("new");
+			expect(notified).toBe(outcome === "success" ? 1 : 0);
+			expect(link.catalogReady).toBe(outcome === "success");
+			expect(link.net).toBe(outcome === "denied" ? "unauthorized" : "online");
+			if (outcome === "success") expect(link.tools[0]?.name).toBe("read");
+			if (outcome === "offline") expect(state.catalogRetry).toBeDefined();
+		} finally { link.stop(); }
+	});
+
 	for (const status of [401, 403, 426]) test(`catalog ${status} closes an open stream and blocks queued callbacks`, async () => {
 		const { link, api, streams, ready } = boot();
 		const gate = Promise.withResolvers<never>();

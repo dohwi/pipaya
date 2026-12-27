@@ -318,6 +318,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 				text, mode, command, images, files, clientRequestId,
 				[ownerPromptKey]: client && req.body.interactive === true && deps.owner(req.raw),
 				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+				expectedRunId: req.body.expectedRunId,
 			}));
 		},
 	});

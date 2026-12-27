@@ -1,4 +1,4 @@
-import type { Group, PipayaEvent, Session } from "./types";
+import type { Group, PipayaEvent, Session, SessionDetail } from "./types";
 import { applyQueueEvent, type QueuedItem } from "./queue";
 import type { TerminalInfo } from "./terminal";
 
@@ -49,14 +49,57 @@ export function settleCompactionRunning(
 	return "unknown";
 }
 
-/** Forget what a session was doing (it closed, was deleted, or its run ended). */
+// Only track in-flight graph reads and snapshot cursors the stream has not reached yet.
+// Keep these non-reactive: a Svelte proxy would change the identity of a pending read.
+type QueueRead = { changes: { id: number; type: string; data: Record<string, unknown> }[] };
+const queueReads = new WeakMap<LinkData, Map<string, QueueRead | number>>();
+
+/** Reconcile only the queue changes newer than this snapshot; a closed session cancels the read. */
+export async function seedQueue(d: LinkData, sid: string, signal: AbortSignal, read: () => Promise<SessionDetail>) {
+	let reads = queueReads.get(d);
+	if (!reads) {
+		reads = new Map();
+		queueReads.set(d, reads);
+	}
+	const pending: QueueRead = { changes: [] };
+	reads.set(sid, pending);
+	try {
+		const { status } = await read();
+		if (signal.aborted || !d.running[sid] || reads.get(sid) !== pending) return;
+		const cursor = status.queueCursor;
+		// Legacy servers cannot tell us whether a racing change is already included.
+		if (cursor === undefined && pending.changes.length) return;
+		let items = status.queuedMessages ?? [];
+		for (const e of pending.changes) {
+			if (!e.id || e.id > (cursor ?? 0)) items = applyQueueEvent(items, e.type, e.data);
+		}
+		if (items.length) d.queued[sid] = items;
+		else delete d.queued[sid];
+		if (cursor && !pending.changes.some(e => e.id >= cursor)) reads.set(sid, cursor);
+	} finally {
+		if (reads.get(sid) === pending) reads.delete(sid);
+	}
+}
+
+/** Forget what a session was doing when it closed or was deleted. */
 function clearLive(d: LinkData, id: string) {
 	delete d.queued[id];
 	delete d.tool[id];
+	queueReads.get(d)?.delete(id);
 }
 
-function queue(d: LinkData, sid: string, type: string, data: unknown) {
-	const next = applyQueueEvent(d.queued[sid] ?? [], type, (data ?? {}) as Record<string, unknown>);
+function queue(d: LinkData, sid: string, e: PipayaEvent, type: string = e.type, data = e.data) {
+	const reads = queueReads.get(d);
+	const read = reads?.get(sid);
+	if (typeof read === "number") {
+		if (e.id >= read || !e.id) reads?.delete(sid);
+		if (e.id > 0 && e.id <= read) return;
+	} else if (read) {
+		// Bound memory even if a relay stalls. On overflow keep the live queue.
+		if (read.changes.length >= 128) reads?.delete(sid);
+		else read.changes.push({ id: e.id, type, data: data ?? {} });
+	}
+	const next = applyQueueEvent(d.queued[sid] ?? [], type, data ?? {});
 	if (next.length) d.queued[sid] = next;
 	else delete d.queued[sid];
 }
@@ -79,16 +122,19 @@ export function applyLiveEvent(d: LinkData, e: PipayaEvent): void {
 	switch (e.type) {
 		case "run_finished":
 			delete d.tool[sid];
-			queue(d, sid, e.type, e.data);
+			// Only an in-flight read belongs to the outgoing run. A published snapshot may
+			// already cover a later run whose events are still buffered behind this one.
+			if (typeof queueReads.get(d)?.get(sid) === "object") queueReads.get(d)?.delete(sid);
+			queue(d, sid, e);
 			break;
 		case "queue_changed":
 		case "message_queued":
 		case "message_dequeued":
-			queue(d, sid, e.type, e.data);
+			queue(d, sid, e);
 			break;
 		case "message_end": {
 			const m = (e.data as { message?: { role?: string; content?: unknown } } | null)?.message;
-			if (m?.role === "user" && d.queued[sid]) queue(d, sid, "delivered", { text: textOf(m.content) });
+			if (m?.role === "user" && (d.queued[sid] || queueReads.get(d)?.has(sid))) queue(d, sid, e, "delivered", { text: textOf(m.content) });
 			break;
 		}
 		case "tool_execution_start": {

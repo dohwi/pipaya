@@ -22,7 +22,7 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
 
 1. The composer calls `POST /sessions/:id/messages`. Model picks travel as `$[provider/model]` text, not executable commands. The composer, sent messages and server share `shared/model-mentions.ts`; see [delegation](delegate.md) for policy and fallback behavior.
 2. `SessionManager.send()` removes duplicates by `clientRequestId`, runs commands and extension `input` hooks, and adds attachments and hints.
-3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts.
+3. If the session is busy, the message is queued as a `steer` (joins the current run) or a `follow_up` (waits for it). Otherwise `run()` starts. A client targeting a specific run echoes its ID from `run_started` or the status snapshot. The server deduplicates accepted requests first and checks the target before processing input and again after hooks and uploads. A different active run returns `409 run_changed`: keep the draft rather than retrying as a new prompt. Older clients and servers can omit the ID.
 4. `run()` records the run in `active_runs`, publishes `run_started` and calls the agent: pi's loop, or `AcpAgent` for an agent CLI. Before pi's loop, `autoCompact()` compacts when the context plus the messages about to be sent reaches the threshold; between turns `compactMidRun()` does the same.
 5. Agent events reach `onAgentEvent()`. Streaming text goes out as `message_update`. A finished message is saved with `store.appendMessage()` and then published as `message_end`.
 6. After a failure, `run()` tries the recoveries in order: smaller images, another CLI account, compaction, fallback model. CLI chats use only the account switch.
@@ -150,11 +150,12 @@ Rules without UI state go in plain `.ts` files with their own tests. Folder role
 
 ### Transcript and graph lifetime
 
+- Session restore and the event stream do not wait for the full model and tools catalog. A settings-only refresh can replace older model choices, but cannot verify missing tools. A send owns its slot during verification; stopping a run cancels local waits without cancelling a POST the server may already have accepted.
 - A hover keeps one speculative transcript beyond the recent chat cache. A different hover cancels the previous requests unless the chat is visible or owns unsent input. Opening it promotes the same transcript. Evicting it also aborts the older-page prefetch.
-- For a distant hit, `lib/chat-history.ts` calls `ChatState.readAt` to read a window around the target rather than loading the gap. The latest transcript continues receiving messages; the ranges join only when they meet.
+- For a distant hit, `lib/chat-history.ts` calls `ChatState.readAt` to read a window around the target rather than loading the gap. The latest transcript continues receiving messages; the ranges join only when they meet. A forward page with no progress probes the first later row before jumping across a sparse range.
 - `lib/open-chat-search.ts` keeps session and message cursors across bounded batches. It includes unseen arrivals from the active server before declaring completion. Continue a partial search from the palette.
 - `markdown-split.ts`, `markdown.ts` and `patch-html.ts` keep settled blocks intact while the end grows. For a large, simple list or table, the overflow is escaped text. Finished replies always use the normal sanitized renderer.
-- `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. A new subscription cancels the old one. Backfill at most four missing queue snapshots per server at once.
+- `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. A new subscription cancels the old one. Backfill at most four missing queue snapshots per server at once. Reconcile each with stream changes after its queue cursor; prefer live state if a legacy snapshot races a change.
 
 ## Module boundaries
 

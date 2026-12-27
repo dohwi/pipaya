@@ -292,6 +292,7 @@ export function transcribeTimeoutMs(bytes: number): number {
 }
 
 export interface SendOptions {
+	expectedRunId?: string;
 	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
 	clientRequestId?: string;
@@ -1118,8 +1119,8 @@ export class Api {
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>
 		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?tail=${n}&omitToolImages=true`, undefined, signal).then((r) => r.messages);
 	/** Persisted messages strictly after `after`, oldest first (used to fill any gap when catching up a finished run). */
-	messagesAfter = (id: string, after: number, limit = 200) =>
-		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true`).then((r) => r.messages);
+	messagesAfter = (id: string, after: number, limit = 200, deferToolText = false) =>
+		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true${deferToolText ? "&deferToolText=true" : ""}`).then((r) => r.messages);
 	send = (
 		id: string,
 		text: string,
@@ -1135,6 +1136,7 @@ export class Api {
 			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media, mediaTarget: f.mediaTarget } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
 			...(opts?.interactive ? { interactive: true } : {}),
+			...(opts?.expectedRunId ? { expectedRunId: opts.expectedRunId } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);
 		if (opts?.onProgress && typeof XMLHttpRequest !== "undefined") {
@@ -1228,10 +1230,11 @@ export class Api {
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
-	queueCommand = (id: string, text: string, instructions?: string) =>
+	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string) =>
 		this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, {
 			text,
 			mode: "follow_up",
+			...(expectedRunId ? { expectedRunId } : {}),
 			command: { name: "compact", ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) },
 		});
 	retry = (id: string) => this.req<{ accepted: "retry" }>("POST", `/sessions/${id}/retry`);

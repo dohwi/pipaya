@@ -9,7 +9,7 @@ const assistant = (text: string, stopReason = "pending") => ({ role: "assistant"
 
 /**
  * A chat whose server says what `status()` returns. `running`/`streamingMessage` are what a wake reads back, because the
- * events that would have carried them (`run_started`, `run_finished`, `message_update`) are live-only.
+ * run transitions can be missed on reconnect and `message_update` is live-only.
  */
 const setup = (status: () => Record<string, unknown>) => {
 	const api = {
@@ -28,10 +28,41 @@ describe("catching up after the window was in the background", () => {
 		await chat.load();
 		expect(chat.running).toBe(false);
 
-		// The window was away: run_started was live-only and never arrived.
+		// The window was away and run_started has not arrived.
 		running = true;
 		await chat.catchUp();
 		expect(chat.running).toBe(true);
+	});
+
+	test("a slower wake cannot restore an older run or its partial response", async () => {
+		const status = (runId: string) => ({ ...base, running: true, runId, streamingMessage: assistant(runId) });
+		const chat = setup(() => status("first"));
+		await chat.load();
+		const slow = Promise.withResolvers<unknown>();
+		let requests = 0;
+		Object.assign(chat["api"], { getSession: async () => ++requests === 1 ? slow.promise : { status: status("second") } });
+		const stale = chat.catchUp();
+		await chat.catchUp();
+		slow.resolve({ status: status("first") });
+		await stale;
+		expect(chat.runId).toBe("second");
+		expect(JSON.stringify(chat.items)).toContain("second");
+	});
+
+	test("a second idle wake does not discard the first wake's missing transcript rows", async () => {
+		let running = true;
+		const chat = setup(() => ({ ...base, running }));
+		await chat.load();
+		const reading = Promise.withResolvers<void>();
+		const rows = Promise.withResolvers<unknown[]>();
+		Object.assign(chat["api"], { messagesAfter: () => { reading.resolve(); return rows.promise; } });
+		running = false;
+		const first = chat.catchUp();
+		await reading.promise;
+		await chat.catchUp();
+		rows.resolve([{ seq: 0, createdAt: 10, message: assistant("persisted result", "stop") }]);
+		await first;
+		expect(JSON.stringify(chat.items)).toContain("persisted result");
 	});
 
 	test("a run that ended while away stops the working state and settles the bubble", async () => {

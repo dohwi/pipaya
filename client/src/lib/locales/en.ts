@@ -366,6 +366,7 @@ export const en: Record<string, string> = {
 	"취소할 대기열이 없습니다": "Nothing queued to cancel",
 	"이미 전달되어 취소할 수 없습니다": "Already delivered, can't cancel",
 	"대기열에서 빼지 못했습니다": "Couldn't remove it from the queue",
+	"진행 중인 작업이 바뀌어 보내지 않았습니다. 내용을 확인하고 다시 보내세요.": "Not sent: a different task is running. Review the message and send it again.",
 	"작업이 중지되어 보내지 않았습니다": "Not sent: the task was stopped",
 	"중지해서 보내지 않은 메시지를 입력창에 돌려놓았습니다": "Put the messages that weren't sent back in the input, since the task was stopped",
 	"대기열 / 끼워 넣기 취소": "Cancel queued / steered messages",

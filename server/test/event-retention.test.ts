@@ -275,3 +275,28 @@ test("reopening with an interior hole never lowers an existing retention floor o
 		expect(new EventBus(db).prunedThrough()).toBe(4);
 	} finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
+
+for (const invalid of ["broken", "-1", "2.5", "99999"]) test(`an impossible replay floor (${invalid}) resets once, not on every new snapshot`, () => {
+	const dir = mkdtempSync(join(tmpdir(), "replay-invalid-"));
+	const file = join(dir, "events.db");
+	let db = openDb(file);
+	try {
+		let bus = new EventBus(db);
+		for (let i = 0; i < 4; i++) bus.publish(null, "ping", {});
+		db.query("INSERT OR REPLACE INTO settings(key, data) VALUES ('events_pruned_through', ?)").run(invalid);
+		db.close();
+		db = openDb(file);
+		bus = new EventBus(db);
+		expect(bus.prunedThrough()).toBe(4);
+		const stale = openStream(bus, { recovery: "1", after: "3" });
+		expect(stale.chunks.some(c => c.startsWith("event: replay_reset"))).toBe(true);
+		stale.raw.emit("close");
+		const fresh = openStream(bus, { recovery: "1", after: "4" });
+		try {
+			expect(fresh.chunks.some(c => c.startsWith("event: replay_reset"))).toBe(false);
+			bus.publish(null, "ping", {});
+			expect(bus.prunedThrough()).toBe(4);
+			expect(fresh.replayed()).toEqual([5]);
+		} finally { fresh.raw.emit("close"); }
+	} finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});

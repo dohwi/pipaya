@@ -171,6 +171,24 @@ test("a removed seq at the edge still joins the live window without duplicates",
 	expect(chat.items.map(i => i.key)).toEqual(history.slice(chat.historyStart).filter(row => row.seq !== 9987).map(row => `m${row.seq}`));
 });
 
+test("a gap larger than a page seeks the next row without skipping or loading the rest", async () => {
+	const { chat, api } = await setup();
+	const rows = history.filter(row => row.seq < 5000 || row.seq >= 8000);
+	let probes = 0;
+	api.tailMessages = async (_id, n, before = history.length) => rows.filter(r => r.seq < before).slice(-n);
+	Object.assign(api, { messagesAfter: async (_id: string, after: number, limit: number) => {
+		probes++;
+		expect(limit).toBe(1);
+		return rows.filter(r => r.seq > after).slice(0, limit);
+	} });
+	expect(await chat.readAt(4950, alive)).toBe(true);
+	for (let i = 0; i < 3 && chat.reading.historyTail < 8000; i++) await chat.loadNewer();
+	expect(probes).toBe(1);
+	expect(chat.newerFailed).toBe(false);
+	expect(chat.reading.historyTail).toBeGreaterThanOrEqual(8000);
+	expect(chat.reading.items.map(i => i.key)).toEqual(rows.filter(r => r.seq >= chat.reading.historyStart && r.seq <= chat.reading.historyTail).map(r => `m${r.seq}`));
+});
+
 test("a jump within the current window cancels an older forward page", async () => {
 	const { chat } = await setup();
 	await loadBackTo(chat, 5000, alive);

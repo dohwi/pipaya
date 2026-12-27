@@ -889,6 +889,64 @@ describe("tools", () => {
 		expect(idle.status).toBe(409);
 		expect(idle.json.error.reason).toBeUndefined();
 	});
+
+	test("a queued send targets one run across reconnects, without changing legacy sends or idempotent retries", async () => {
+		const id = (await api("POST", "/sessions", {})).json.id as string;
+		const path = `/sessions/${id}`;
+		const status = async () => (await api("GET", `${path}/status`)).json;
+		const post = (body: object) => api("POST", `${path}/messages`, body);
+		const start = async () => {
+			expect((await post({ text: "!bash sleep 30" })).status).toBe(202);
+			for (let i = 0; i < 100 && !(await status()).pendingToolCalls.length; i++) await Bun.sleep(25);
+			const current = (await status()).runId;
+			expect(current).toBeString();
+			expect(current.length).toBeGreaterThan(0);
+			expect((await api("GET", `${path}?view=chat`)).json.status.runId).toBe(current);
+			const events = (await api("GET", `/events/history?sessionId=${id}&limit=1000`)).json.events;
+			expect(events.filter((e: any) => e.type === "run_started").at(-1).data.runId).toBe(current);
+			return current as string;
+		};
+		const stop = async () => {
+			await api("POST", `${path}/abort`);
+			await untilIdle(id);
+			expect((await status()).runId).toBeUndefined();
+		};
+		try {
+			const first = await start();
+			// Hold one send after the first check, as a slow input hook would.
+			const active = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			const manager = app.sessions as unknown as { preprocess: typeof app.sessions["preprocess"] };
+			const hook = spyOn(manager, "preprocess").mockImplementationOnce(async (_id, text) => {
+				active.resolve();
+				await resume.promise;
+				return { handled: false, text, parts: [] };
+			});
+			const delayed = post({ mode: "steer", text: "delayed", expectedRunId: first });
+			let second: string;
+			try {
+				await Promise.race([active.promise, delayed.then(() => { throw Error("send did not wait for the hook"); })]);
+				await stop();
+				second = await start();
+			} finally {
+				resume.resolve();
+				hook.mockRestore();
+			}
+			expect((await delayed).json.error.reason).toBe("run_changed");
+			expect(second).not.toBe(first);
+			for (const input of [{ mode: "steer" }, { mode: "follow_up" }, { mode: "follow_up", command: { name: "compact" } }]) {
+				const stale = await post({ ...input, text: "stale", expectedRunId: first });
+				expect(stale.status).toBe(409);
+				expect(stale.json.error.reason).toBe("run_changed");
+			}
+			expect((await status()).queuedMessages).toEqual([]);
+			const send = { mode: "steer", text: "current", clientRequestId: "guard-retry" };
+			expect((await post({ ...send, expectedRunId: second })).status).toBe(202);
+			expect((await post({ ...send, expectedRunId: first })).status).toBe(202);
+			expect((await post({ text: "legacy", mode: "follow_up" })).status).toBe(202);
+			expect((await status()).queuedMessages.map((m: any) => m.text)).toEqual(["current", "legacy"]);
+		} finally { await stop(); }
+	});
 });
 
 describe("events", () => {

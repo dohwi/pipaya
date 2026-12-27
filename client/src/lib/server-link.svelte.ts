@@ -147,14 +147,16 @@ export class ServerLink {
 	private catalogRetry?: ReturnType<typeof setTimeout>;
 	private catalogAttempt?: AbortController;
 	private catalogStatusRead = 0;
+	// A settings refresh omits tools, so it cannot finish the first full read after a snapshot.
+	private needsFullCatalog = false;
 	get catalogReady(): boolean { return this.loaded && !this.catalogStale && !this.stopped && this.net !== "unauthorized" && this.net !== "incompatible"; }
 
-	async waitForCatalog(ms = 4_000): Promise<boolean> {
+	async waitForCatalog(ms = 4_000, signal?: AbortSignal): Promise<boolean> {
 		const end = Date.now() + ms;
-		while (!this.catalogReady && !this.stopped && this.net !== "unauthorized" && this.net !== "incompatible" && Date.now() < end) {
+		while (!signal?.aborted && !this.catalogReady && !this.stopped && this.net !== "unauthorized" && this.net !== "incompatible" && Date.now() < end) {
 			await new Promise(resolve => setTimeout(resolve, 50));
 		}
-		return this.catalogReady;
+		return !signal?.aborted && this.catalogReady;
 	}
 
 	private catalogStatus(read: number, stale: boolean) {
@@ -839,6 +841,7 @@ export class ServerLink {
 		this.attempt?.abort();
 		const attempt = (this.attempt = new AbortController());
 		const api = this.api.scoped(attempt.signal);
+		this.needsFullCatalog = true;
 		this.catalogStatus(++this.modelRead, true);
 		try {
 			const startListed = () => {
@@ -988,23 +991,29 @@ export class ServerLink {
 			const [models, providers, tools, config] = await withDeadline(Promise.all([
 				api.models(), api.providers(), api.tools(), api.configuration().catch(optionalConfiguration),
 			]), CATALOG_TIMEOUT_MS, () => new ApiError(0, "network", t("서버에 연결할 수 없습니다")));
-			if (token !== this.token) return;
+			if (token !== this.token || attempt.signal.aborted) return;
 			this.tools = tools.tools;
-			if (read < this.catalogStatusRead) return;
-			this.publishModels(read, models);
-			this.publishedCatalog = read;
-			this.providers = providers;
-			this.serverDefault = config?.effectiveDefaults ?? null;
-			this.endpointDefaults = config?.endpointDefaults;
-			this.customProviders = config?.providers ?? [];
-			this.workdirInfo = config?.workdir ?? null;
-			this.toolsInfo = config?.tools ?? null;
-			this.catalogStatus(read, false);
+			this.needsFullCatalog = false;
+			if (read >= this.catalogStatusRead) {
+				this.publishModels(read, models);
+				this.publishedCatalog = read;
+				this.providers = providers;
+				this.serverDefault = config?.effectiveDefaults ?? null;
+				this.endpointDefaults = config?.endpointDefaults;
+				this.customProviders = config?.providers ?? [];
+				this.workdirInfo = config?.workdir ?? null;
+				this.toolsInfo = config?.tools ?? null;
+				this.catalogStatus(read, false);
+			} else {
+				// A newer refresh owns the settings. Only its success can complete this pair.
+				if (this.publishedCatalog !== this.catalogStatusRead) return;
+				this.catalogStale = false;
+			}
 			this.hooks.catalog?.(this);
 		} catch (e) {
-			if (token !== this.token || read < this.catalogStatusRead) return;
+			if (token !== this.token || attempt.signal.aborted || this.blockConnection(e)) return;
+			if (!this.needsFullCatalog && read < this.catalogStatusRead) return;
 			this.catalogStatus(read, true);
-			if (this.blockConnection(e)) return;
 			this.retryCatalog(token, delay);
 		} finally {
 			attempt.abort();
@@ -1023,7 +1032,7 @@ export class ServerLink {
 		}
 	}
 
-	/** Reread providers, models and the server's defaults. False when the server could not be reached. */
+	/** True if the refreshed settings won. Sends must separately check catalogReady (tools may still be loading). */
 	async refreshCatalog(): Promise<boolean> {
 		const token = this.token, read = ++this.modelRead;
 		const api = this.boundedApi(10_000);
@@ -1031,7 +1040,7 @@ export class ServerLink {
 			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(optionalConfiguration)]);
 			if (token !== this.token || read <= this.publishedCatalog) return false;
 			this.publishedCatalog = read;
-			this.catalogStatus(read, false);
+			this.catalogStatus(read, this.needsFullCatalog);
 			this.providers = providers;
 			this.publishModels(read, models);
 			this.serverDefault = config?.effectiveDefaults ?? null;
@@ -1040,7 +1049,7 @@ export class ServerLink {
 			if (config?.workdir) this.workdirInfo = config.workdir;
 			if (config?.tools) this.toolsInfo = config.tools;
 			void this.refreshModelSettings();
-			return !this.catalogStale;
+			return read === this.catalogStatusRead;
 		} catch (e) {
 			if (token === this.token && read >= this.catalogStatusRead) {
 				this.catalogStatus(read, true);

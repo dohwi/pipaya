@@ -156,6 +156,7 @@ type SendInput = {
 	images?: ImageContent[];
 	files?: Upload[];
 	mode?: PromptMode | "auto";
+	expectedRunId?: string;
 	busyMode?: "steer" | "follow_up";
 	origin?: RunOrigin;
 	command?: { name: "compact"; instructions?: string };
@@ -1416,6 +1417,7 @@ export class SessionManager {
 		return {
 			...(acp ? { acp } : {}),
 			running: live?.running ?? false,
+			...(live?.running && live.runId ? { runId: live.runId } : {}),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
 			pendingQuestions,
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
@@ -2466,6 +2468,10 @@ export class SessionManager {
 			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
 		}
 		const requestedMode = input.mode ?? "prompt";
+		// Check before processing commands, then again after hooks and uploads (assertJoinable).
+		if (input.expectedRunId && (requestedMode === "steer" || requestedMode === "follow_up")) {
+			this.assertJoinable(id, requestedMode, input.expectedRunId);
+		}
 		const isAuto = requestedMode === "auto";
 		const busyMode: "steer" | "follow_up" = input.busyMode ?? "follow_up";
 		const preMode: PromptMode = isAuto ? (this.live.get(id)?.running ? busyMode : "prompt") : requestedMode;
@@ -2505,7 +2511,7 @@ export class SessionManager {
 			if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 		}
 		if (!isAuto) {
-			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode);
+			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode, input.expectedRunId);
 			const running = this.live.get(id);
 			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
@@ -2612,7 +2618,7 @@ export class SessionManager {
 		});
 
 		if (mode === "steer" || mode === "follow_up") {
-			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
+			if (!isAuto) this.assertJoinable(id, mode, input.expectedRunId); // again: the uploads above took a while, the run may have ended or been stopped
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
@@ -2748,8 +2754,11 @@ export class SessionManager {
 	 * A steer / follow_up needs a run that is going and not being stopped (a stopped run takes nothing more). The 409
 	 * says `reason: "stopped"` when the run was stopped, so a client keeps the text instead of starting a new run with it.
 	 */
-	private assertJoinable(id: string, mode: "steer" | "follow_up"): void {
+	private assertJoinable(id: string, mode: "steer" | "follow_up", expectedRunId?: string): void {
 		const live = this.live.get(id);
+		if (expectedRunId && live?.running && live.runId !== expectedRunId) {
+			throw conflict("the active run changed; review the message before sending again", { reason: "run_changed" });
+		}
 		if (live?.running && !live.stopCause && !live.acp?.finishing) return;
 		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
@@ -3206,6 +3215,7 @@ export class SessionManager {
 		}
 		this.freshAuto.delete(id);
 		live.running = true;
+		live.runId = randomUUID();
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
 		this.userCliTurns.delete(live);
@@ -3234,7 +3244,7 @@ export class SessionManager {
 		const cutLoosePromise = new Promise<void>((r) => { releaseCutLoose = r; });
 		live.cutLoose = releaseCutLoose;
 		this.store.markRunActive(id, { origin, startedAt: live.runStartedAt, ...(pendingPrompt ? { pendingPrompt } : {}) });
-		this.bus.publish(id, "run_started", droppedSeq !== undefined ? { mode, origin, droppedSeq } : { mode, origin });
+		this.bus.publish(id, "run_started", { mode, origin, runId: live.runId, ...(droppedSeq !== undefined ? { droppedSeq } : {}) });
 		this.goals?.onRunStarted(id);
 
 		const settled = (async () => {
