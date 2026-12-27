@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { questionPolicy } from "../src/question-policy.ts";
 
-test("only an explicit user-run opt-out may proceed without asking again", () => {
+test("an explicit opt-out covers the user and delegated work within existing authority", () => {
 	for (const origin of ["user", "peer", "schedule", "goal"] as const) {
 		for (const disabled of [true, false]) for (const available of [true, false]) {
 			const guidance = questionPolicy(origin, disabled, available);
-			const optOut = origin === "user" && disabled;
+			const optOut = (origin === "user" || origin === "peer") && disabled;
 			expect(guidance).toContain("Never bypass a refusal");
 			expect(guidance.includes("Proceed without asking again")).toBe(optOut);
 			// Chat is never a consent channel, in any mode.
@@ -18,7 +18,7 @@ test("only an explicit user-run opt-out may proceed without asking again", () =>
 	}
 });
 
-test("a missing ask_user tool is not an opt-out and automated runs never take it", () => {
+test("a missing ask_user tool is not an opt-out and schedules and goals never take it", () => {
 	const continuation = questionPolicy("user", true, false, false);
 	expect(continuation).toContain("defer anything needing new consent");
 	expect(continuation).toContain("Proceed without asking again");
@@ -30,7 +30,11 @@ test("a missing ask_user tool is not an opt-out and automated runs never take it
 	expect(guidance).toContain("unavailable, not disabled");
 	expect(guidance).toContain("require explicit approval for the exact scope");
 	expect(guidance).not.toContain("Proceed without asking again");
-	for (const origin of ["peer", "schedule", "goal"] as const) {
+	const peer = questionPolicy("peer", true, false);
+	expect(peer).toContain("within existing authority");
+	expect(peer).not.toContain("Use built-in server approval flows directly");
+	expect(questionPolicy("peer", false, false)).toBe(questionPolicy("peer", false, true));
+	for (const origin of ["schedule", "goal"] as const) {
 		expect(questionPolicy(origin, true, false)).toBe(questionPolicy(origin, false, true));
 	}
 });

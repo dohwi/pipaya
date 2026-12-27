@@ -99,11 +99,13 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 
 Managed creation resolves the requested directory on the destination, relative to its default working directory or home (`~/`). Check raw path segments before normalization, then check the real, existing directory against workspace policy. Only management replies expose paths: `get` distinguishes the home from the current worktree and effective tool directory. Plain creation and list replies remain path-free.
 
-Remote messages give the receiving agent an explicit server and session for replies, even if a local group has the same name. Plain remote reads count visible dialogue, not tool-only rows. Multi-message scans stop with a notice after a bounded lookback; a single-message query can still reach the latest visible text. Multi-row detail reads still count tool calls and results.
+Remote messages give the receiving agent an explicit server and session for replies, even if a local group has the same name. Remote `notify:true` adds a best-effort reply request to the message, not a watch or a new wire option. The sender checks the final message length before dispatch. Send receipts reflect the accepted queue mode. At the hop limit, only an explicit, management-authorized `wake:false` can still deliver mail without starting another run.
+
+Plain remote reads count visible dialogue, not tool-only rows. Multi-message scans stop with a notice after a bounded lookback; a single-message query can still reach the latest visible text. Multi-row detail reads still count tool calls and results.
 
 A remote session becomes visible before its first prompt is delivered. If delivery fails, remove it only while idle and empty, with no queued input or passive mail. A user may already have started work in it. The sender gets an uncertain result either way.
 
-`peer-batches.ts` keeps remote and local follow-ups apart. Both carry hop depth through consumption, but a remote prompt must never drain local inbox mail. Remote answers require the built-in `ask_user` marker and a matching pending tool call; extension questions and approvals are not eligible.
+`peer-batches.ts` keeps remote and local follow-ups apart. Both carry hop depth through consumption, but a remote prompt must never drain local inbox mail. `sessions.ts` selects question guidance by the origin of the consumed prompt rather than the run’s notification origin. A peer follow-up in a user run therefore receives peer guidance without acquiring user permissions. Remote answers require the built-in `ask_user` marker and a matching pending tool call; extension questions and approvals are not eligible.
 
 ### `sessions.ts`
 

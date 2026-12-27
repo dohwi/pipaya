@@ -487,6 +487,24 @@ describe("automatic account switching in a chat", () => {
 		await api("POST", "/acp/profiles/c1/check");
 	});
 
+	test("a retried peer follow-up keeps its question policy until the next user prompt", async () => {
+		const id = await chat();
+		await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
+		// The fixture always answers pid, but the next prompt will fail over.
+		spend("c1");
+		await app.sessions.send(id, { text: "pid" });
+		await app.sessions.send(id, { text: "bridge guidance", origin: "peer", mode: "follow_up" });
+		await untilIdle(id);
+		expect(app.sessions.get(id).model).toBe("c2");
+		const guidance = texts(await transcript(id)).at(-1);
+		expect(guidance).toContain("This is a peer run");
+		expect(guidance).toContain("Proceed without asking again");
+		await say(id, "bridge guidance");
+		const user = texts(await transcript(id)).at(-1);
+		expect(user).toContain("The user disabled questions");
+		expect(user).not.toContain("This is a peer run");
+	});
+
 	test("messages queued behind the failed turn go over to the next account; nothing is dropped", async () => {
 		const id = await chat();
 		spend("c1", "slow");

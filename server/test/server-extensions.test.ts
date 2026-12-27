@@ -138,19 +138,28 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(get).toEqual({ action: "manage", op: "get", server: "dev", sender, senderId: id, hops: 0, name: sender });
 		expect(JSON.parse((await api("POST", "/server-extensions/bridge/methods/authenticated", get)).json.result).name).toBe(sender);
 		expect((await inbound(get)).status).toBe(409);
-		expect(remote().notify.description).toContain("local send, create only");
+		expect(remote().notify.description).toContain("no automatic watch");
 		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
 		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
 		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
 		const defaults = { mode: "follow_up", notify: false, separate: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
 		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, senderId: id, hops: 0, message: "ok" });
+		for (const params of [{ action: "create", model: "m" }, { action: "send", to: "A1" }]) {
+			const result = await run({ ...params, server: "dev", message: "work", notify: true });
+			expect(result).toContain("no automatic watch");
+			const request = JSON.parse(result.split("\n")[0]);
+			expect(request.message).toMatch(/^work\n\nWhen finished or blocked/);
+			expect(request).not.toHaveProperty("notify");
+			if (params.action === "create") expect(request).toMatchObject({ action: "manage", op: "create", options: { model: "m" } });
+			else expect(request).toMatchObject({ action: "send", name: "A1" });
+		}
 		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
 		const before = await calls();
 		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
 		expect(await run({ action: "read", server: "@other", name: "@dev/A1" })).toContain("conflicting");
 		expect(await run({ action: "create", server: "dev", message: "no", separate: true })).toContain("separate");
-		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*ask for a reply/);
-		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", notify: true })).toMatch(/notify:true.*ask for a reply/);
+		expect(await run({ action: "list", server: "dev", notify: true })).toContain("No request was sent");
+		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", wake: false, notify: true })).toContain("wake:false");
 		for (const key of ["sender", "senderId", "source", "hops"]) {
 			expect(await run({ action: "send", server: "dev", to: "A1", message: "no", [key]: "forged" })).toMatch(/unknown field|Unsupported remote|Validation failed/);
 		}

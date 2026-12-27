@@ -193,6 +193,7 @@ export class SessionManager {
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
 	private readonly userPrompts = new WeakSet<AgentMessage>();
 	private readonly automaticTurns = new WeakSet<Live>();
+	private readonly promptOrigins = new WeakMap<AgentMessage, RunOrigin>();
 	private readonly userCliTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
@@ -763,7 +764,7 @@ export class SessionManager {
 		const live = id ? this.live.get(id) : undefined;
 		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
 		const hint = disabled && id && id !== "preview" ? ` ${this.disabledToolReason(id, ASK_USER_TOOL)} Chat consent cannot enable a tool or replace mandatory server approvals.` : "";
-		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always") + hint;
+		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always") + hint;
 	}
 
 	private disabledToolReason(id: string, name: string): string {
@@ -2595,6 +2596,7 @@ export class SessionManager {
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
+		this.promptOrigins.set(message, origin);
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
 		if (delivery?.remote) this.batches.remote.add(message);
@@ -3226,7 +3228,7 @@ export class SessionManager {
 		this.stopped.delete(id);
 		this.userCliTurns.delete(live);
 		this.automaticTurns.delete(live);
-		live.origin = origin;
+		live.origin = live.promptOrigin = origin;
 		live.unattended = false;
 		live.clientPrompt = false;
 		live.runStartedAt = Date.now();
@@ -4219,6 +4221,7 @@ export class SessionManager {
 			const body = firstDelivery ? undefined : (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
 				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
 			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
+			if (retry) this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
 			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 			acp.handoffOnNextPrompt = (delivered) => {
 				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
@@ -5154,6 +5157,8 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				// A queued peer can join a user run. Change guidance on consumption, not on enqueue.
+				if (event.message.role === "user") live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
 				if (live.acp && event.message.role === "user") {
 					if (this.userPrompts.has(event.message)) this.userCliTurns.add(live);
 					else this.userCliTurns.delete(live);

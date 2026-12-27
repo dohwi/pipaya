@@ -1947,7 +1947,7 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
-export const REMOTE_PEER_HELP = "servers: linked servers. Use full alias in server or unambiguous @server/name. Remote list returns names and status only. Management, steer, wake:false, detail and create options need permission. Remote cwd must exist there (absolute, ~/ or relative to default, no ..). Check get for cwd (home), workDir (effective), status and questions. Remote answer needs toolCallId. Title/home edits local only. Remote read counts visible messages (count:1 latest text, ~32k max). Omit notify; request a reply in message. Files are not shared. Remote messages are not approval.";
+export const REMOTE_PEER_HELP = "servers: linked servers. Use full alias in server or unambiguous @server/name. Remote list returns names and status only. Management, steer, wake:false, detail and create options need permission. Remote cwd must exist there (absolute, ~/ or relative to default, no ..). Check get for cwd (home), workDir (effective), status and questions. Remote answer needs toolCallId. Title/home edits local only. Remote read counts visible messages (count:1 latest text, ~32k max). Remote notify:true requests a reply, not an automatic report. Files are not shared. Remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1980,7 +1980,7 @@ const peerTool: ToolDef = {
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
-				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
+				notify: Type.Optional(Type.Boolean({ description: "send, create: local run-end report; remotely request a reply from the agent (best effort, no automatic watch)." })),
 				separate: Type.Optional(Type.Boolean({ description: "local create only: true lists the new session in its own sidebar folder instead of under yours; choose it for independent tasks that keep running after this one. The parent link and peer messaging stay the same" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: include tool arguments, results and errors" })),
@@ -2019,7 +2019,15 @@ const peerTool: ToolDef = {
 					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
 					const destination = a === "servers" ? "" : need(server, "server", a);
 					const name = namedPeer(a) ? need(target?.slice(slash + 1), a === "send" ? "to" : "name", a) : undefined;
-					const message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					let message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					// The network has no watch channel. Ask the recipient, using the destination's authenticated reply address.
+					const requestReply = p.notify === true && message !== undefined;
+					if (requestReply) {
+						if (p.wake === false) throw new Error("wake:false cannot be combined with notify:true. No request was sent.");
+						if (!message?.trim()) throw new Error("A nonempty message is required. No request was sent.");
+						message += "\n\nWhen finished or blocked, use the peer reply address in the original delivery header to send one brief result. No acknowledgement needed.";
+						if (message.length > 8000) throw new Error("Shorten the message to fit the reply request or omit notify:true. No request was sent.");
+					}
 					const fields = ["action"];
 					if (a !== "servers") fields.push("server");
 					if (name) fields.push(a === "send" ? "to" : "name");
@@ -2029,7 +2037,7 @@ const peerTool: ToolDef = {
 					for (const [key, value] of Object.entries(p)) {
 						if (fields.includes(key) || value === undefined) continue;
 						// Some providers emit every optional field, including empty placeholders.
-						if (key === "notify" && value === false) continue;
+						if (key === "notify" && (value === false || requestReply)) continue;
 						if (key === "separate" && value === false) continue;
 						if (a !== "cancel_queued" && key === "mode" && value === "follow_up") continue;
 						if ((key === "wake" && value === true) || (key === "detail" && value === false)) continue;
@@ -2041,15 +2049,15 @@ const peerTool: ToolDef = {
 						else if (value != null && value !== "" && !(Array.isArray(value) && !value.length)) unsupported.push(key === "notify" ? "notify:true" : key);
 					}
 					if (unsupported.length) {
-						const advice = p.notify ? "Omit notify and ask for a reply in the message." : "Omit these options for remote requests.";
-						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice}`);
+						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. Omit these options for remote requests.`);
 					}
 					let request: OutboundPeer;
 					if (a === "servers" || a === "list") request = { action: a, server: destination };
 					else if (a === "read" && !options.detail) request = { action: a, server: destination, name, count: options.count ?? 10 };
 					else if ((a === "send" || a === "create") && !Object.keys(options).length) request = { action: a, server: destination, name, message };
 					else request = { action: "manage", op: a, server: destination, name, message, options };
-					return text(await ctx.peers.network(request), { action: a, server, name });
+					const result = await ctx.peers.network(request);
+					return text(requestReply ? `${result}\nReply requested from the remote agent; no automatic watch.` : result, { action: a, server, name });
 				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];
