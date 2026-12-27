@@ -37,6 +37,12 @@ export function serverFields(ext: Pick<ServerExt, "settings"> & { translations?:
 		}
 	});
 	if (problem) return { problem };
+	// Server-only optional hint. Older hosts ignore it and still understand the select and `when`.
+	// Limit it to one section selector followed only by its own conditional fields.
+	const index = fields.findIndex((f, i) => (declared[i] as Record<string, unknown>).presentation === "tabs" && f.type === "select"
+		&& !f.readonly && !f.component && !f.when && typeof f.default === "string"
+		&& i + 1 < fields.length && fields.slice(i + 1).every(child => child.when?.key === f.key));
+	if (index >= 0) fields[index]!.presentation = "tabs";
 	return fields.length ? { fields: localizeFields(fields, cleanTable(ext.translations)) } : {};
 }
 

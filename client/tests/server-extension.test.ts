@@ -49,6 +49,41 @@ describe("server extension helpers", () => {
 		const later = serverFields({ settings: [{ key: "url", type: "string", label: "주소", when: { key: "role", equals: "b" } }, role] } as never);
 		expect(later.problem).toMatch(/^settings\[0\]\.when\.key/);
 	});
+	test("a select with a valid default and a dependent choice may be drawn as tabs", () => {
+		// Two choices, each with a field of its own: the shape a tab bar needs.
+		const r = serverFields({
+			settings: [
+				{ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options: [{ value: "one", label: "One" }, { value: "two", label: "Two" }] },
+				{ key: "first", type: "string", label: "First", when: { key: "mode", equals: "one" } },
+				{ key: "second", type: "string", label: "Second", when: { key: "mode", equals: "two" } },
+			],
+		} as never);
+		expect(r.problem).toBeUndefined();
+		expect(r.fields!.map((f) => f.key)).toEqual(["mode", "first", "second"]);
+		expect(r.fields![0]!.presentation).toBe("tabs");
+	});
+	test("a tab hint that cannot work falls back to the ordinary control, without a problem", () => {
+		const options = [{ value: "one", label: "One" }, { value: "two", label: "Two" }];
+		const dependent = { key: "detail", type: "string", label: "Detail", when: { key: "mode", equals: "one" } };
+		const presentationOf = (...settings: unknown[]) => {
+			const r = serverFields({ settings } as never);
+			expect(r.problem).toBeUndefined();
+			return r.fields![0]!.presentation;
+		};
+		// a hint this client does not know
+		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "carousel", options }, dependent)).toBeUndefined();
+		// only a select has choices to put in tabs
+		expect(presentationOf({ key: "mode", type: "string", label: "Mode", default: "one", presentation: "tabs" }, dependent)).toBeUndefined();
+		// a read-only field is never edited, so nothing can depend on it (that alone is the fallback)
+		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", readonly: true, options })).toBeUndefined();
+		// no default: there is no choice to open on
+		expect(presentationOf({ key: "mode", type: "select", label: "Mode", presentation: "tabs", options }, dependent)).toBeUndefined();
+		// no field depends on it: tabs with nothing to show
+		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options })).toBeUndefined();
+		// A trailing unrelated row must keep its original position, not move above the tabs.
+		const selector = { key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options };
+		expect(presentationOf(selector, dependent, { key: "unrelated", type: "boolean", label: "Other" })).toBeUndefined();
+	});
 	test("a broken form is reported as text instead of throwing", () => {
 		const r = serverFields({ settings: [{ key: "x", type: "nope", label: "X" }] });
 		expect(r.fields).toBeUndefined();

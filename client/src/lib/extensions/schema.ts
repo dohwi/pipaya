@@ -114,6 +114,8 @@ export interface SettingField {
 	 * keeps its value but is never required and never an error, so a choice that hides it never blocks a save.
 	 */
 	when?: SettingCondition;
+	/** Optional server-form presentation, never part of the stored setting. */
+	presentation?: "tabs";
 	format?: "origin";
 	min?: number;
 	max?: number;
