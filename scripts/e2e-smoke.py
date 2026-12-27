@@ -124,7 +124,7 @@ def main():
         # server
         sport = free_port()
         # PIPAYA_SELF_UPDATE=0: a CI runner looks supervised (INVOCATION_ID) and a pushed main is ahead of the release tag, so the
-        # server offers itself an update; the settings button then reads "설정 서버 업데이트 있음" and the exact name lookup fails.
+        # server offers itself an update; the settings button then reads "설정 · 서버 업데이트 있음" and the exact name lookup fails.
         server_env = {"PIPAYA_HOST": "127.0.0.1", "PIPAYA_PORT": str(sport), "PIPAYA_DATA_DIR": str(data), "PIPAYA_PUSH_FCM": "0", "PIPAYA_LOG_LEVEL": "warn", "PIPAYA_SELF_UPDATE": "0"}
         for k in ("PIPAYA_TOKEN", "PIPAYA_WORKSPACE", "PIPAYA_DB", "PIPAYA_PROVIDER", "PIPAYA_MODEL", "PIPAYA_RESTRICT_WORKSPACE"):
             server_env[k] = None  # the developer's own settings must not leak into the run
@@ -1852,7 +1852,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
-            pp.get_by_role("button", name=re.compile(r"^(?:업데이트 있음 )?설정$")).tap()
+            pp.get_by_role("button", name=re.compile(r"^설정(?: · 업데이트 있음)?$")).tap()
             settings = pp.get_by_role("dialog", name="설정")
             tabs = settings.get_by_role("tab")
             expect(settings.get_by_role("tab", name="모델")).to_be_visible()
