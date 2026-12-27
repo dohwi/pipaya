@@ -29,6 +29,9 @@
 	import { openContextMenu, closeContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
 	import Icon from "../ui/Icon.svelte";
+	import ProjectMark from "./sidebar/ProjectMark.svelte";
+	import { folderIcon } from "@shared/sidebar-icons";
+	import { markOf } from "../../lib/project-icons.svelte";
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
 	/** Desktop expand button: hand keyboard focus to the expanded sidebar's fold button so it doesn't fall to body. */
 	function expandSidebar(e: MouseEvent) {
@@ -126,6 +129,8 @@
 	const copy = (text: string) => void copyText(text).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error"));
 	const os = (sec: Section) => platformName(app.links[sec.server.id]?.terminalSupport?.platform);
 	const manualEntry = (sec: Section, root: string) => app.sidebar.overrides(sec.server.id).projects?.find((p) => manualRoot(p.id) === root);
+	const faceOf = (sec: Section, path: string, root?: string) => markOf(path, root, home(sec),
+		(p) => app.sidebar.projectName(sec.server.id, p) ?? app.sidebar.dirName(sec.server.id, p));
 	const projectOf = (sec: Section, path: string) => {
 		const b = sec.blocks.find((x) => x.kind === "project" && x.dirs.some((d) => d.path === path));
 		return b?.kind === "project" ? b : null;
@@ -236,6 +241,8 @@
 	{@const lbl = member ? memberLabel(d.path, home(sec), { git: m.git, repos: repos(sec), customName: app.sidebar.dirName(sec.server.id, d.path) }) : dirLabel(d.path, home(sec), app.sidebar.dirName(sec.server.id, d.path))}
 	{@const st = dirsState([d], sec.state)}
 	{@const n = dirsCount([d], sec.state, st)}
+	{@const repo = repos(sec)[d.path]}
+	{@const custom = folderIcon(app.links[sec.server.id]?.sidebarIcons ?? {}, d.path, repo)}
 	{@const empty = !d.tabs.length}
 	{@const cur = member ? memberActive(viewOf(sec), d.path, m.shown) : dirActive(viewOf(sec), d.path)}
 	<button
@@ -249,7 +256,12 @@
 		aria-current={cur ? "true" : undefined}
 		aria-disabled={empty ? "true" : undefined}
 	>
-		<span class="ini" class:pair={[...lbl.initial].length > 1}>{lbl.initial}</span>
+		{#if member && (m.git || !custom)}
+			<span class="ini" class:pair={[...lbl.initial].length > 1}>{lbl.initial}</span>
+		{:else}
+			{@const face = faceOf(sec, d.path, repo?.root)}
+			<ProjectMark {...face} {custom} server={sec.server.id} dirs={[d]} fallback="folder" size={member ? 20 : 24} />
+		{/if}
 		{@render pinned(sec, d)}
 		{#if n > 0}<Pin count={n} tone={tone(st)} pulse={st === "working"} />{/if}
 	</button>
@@ -261,6 +273,10 @@
 	{@const folded = !projectExpandedInRail(sv, b.dirs)}
 	{@const manual = isManualRoot(b.root) || !!b.manual}
 	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
+	{@const face = manual ? { id: b.root, name: lbl.name, seed: lbl.name } : faceOf(sec, b.root, b.root)}
+	{#snippet projectIcon(size: number)}
+		<ProjectMark {...face} custom={app.links[sec.server.id]?.sidebarIcons?.[b.root]} server={sec.server.id} dirs={manual ? [] : b.dirs} fallback="repo" {size} />
+	{/snippet}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
 	{@const pcount = dirsCount(b.dirs, sec.state, st)}
@@ -278,8 +294,7 @@
 			aria-current={cur ? "true" : undefined}
 			aria-disabled={total ? undefined : "true"}
 		>
-			<span class="ini">{lbl.initial}</span>
-			<span class="badge" aria-hidden="true"><Icon name="repo" /></span>
+			{@render projectIcon(24)}
 			{#if pcount > 0}<Pin count={pcount} tone={tone(st)} pulse={st === "working"} />{/if}
 		</button>
 	{:else}
@@ -294,8 +309,7 @@
 				aria-current={shown ? "true" : undefined}
 				aria-disabled={total ? undefined : "true"}
 			>
-				<Icon name="repo" />
-				<span>{lbl.initial}</span>
+				{@render projectIcon(20)}
 			</button>
 			{#each b.dirs as d (d.path)}
 				{@render dirBtn(sec, d, true, { git: !manual, shown })}
@@ -451,15 +465,10 @@
 		border-radius: var(--radius-sm);
 		/* the list scrolls and clips, but the rail leaves 6px beside a tile, enough for the pin (default -3px + 2px ring) to overhang the corner */
 	}
-	/* a folder: its first letter on a faint tile, so the count pinned to the corner sits on something; hover and selected are stronger */
+	/* a folder: its mark on a faint tile, so the count pinned to the corner sits on something; hover and selected are stronger */
 	.agent.dir {
 		color: var(--text-faint);
 		background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
-	}
-	.ini {
-		font-size: var(--fs-xl);
-		font-weight: 700;
-		line-height: 1;
 	}
 	.sico {
 		display: inline-flex;
@@ -497,16 +506,12 @@
 		border-radius: 0 2px 2px 0;
 		background: var(--text);
 	}
-	/* a folded project: one tile with a stacked-card bar under it and the repo glyph in its corner */
+	/* a folded project: one tile with a stacked-card bar under it */
 	.agent.proj.folded {
 		color: var(--text-faint);
 		background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
 		border: 1px solid var(--border);
-		padding: 0 4px 4px 0; /* keeps wide initials clear of the bottom-right repo badge */
 		margin-bottom: 4px; /* clears the 3px stacked-card bar below the tile */
-	}
-	.agent.proj.folded .ini {
-		font-size: var(--fs-lg);
 	}
 	.agent.proj.folded::after {
 		content: "";
@@ -519,17 +524,6 @@
 		border: 1px solid var(--border);
 		border-top: 0;
 		background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
-	}
-	.agent.proj.folded .badge {
-		position: absolute;
-		bottom: 4px;
-		right: 4px;
-		display: grid;
-		color: var(--text-faint);
-	}
-	.agent.proj.folded .badge > :global(svg) {
-		width: 10px;
-		height: 10px;
 	}
 	.agent.proj.folded.active,
 	.agent.proj-head.active,
@@ -562,24 +556,13 @@
 	}
 	.agent.proj-head {
 		height: 28px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 4px;
-		line-height: 16px;
-		font-size: var(--fs-xs);
-		font-weight: 700;
-		color: var(--text-faint);
-	}
-	.agent.proj-head > :global(svg) {
-		width: 12px;
-		height: 12px;
-		flex: none;
 	}
 	.agent.dir.member {
 		height: 38px;
 	}
 	.agent.dir.member .ini {
+		font-weight: 700;
+		line-height: 1;
 		font-size: var(--fs-lg);
 	}
 	.agent.dir.member .ini.pair {
