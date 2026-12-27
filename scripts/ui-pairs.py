@@ -122,7 +122,7 @@ if a.seed:
 # The screens of the app and how to reach each one (clicks in order; `>> nth=N` picks one of several).
 SCREENS = [
     ("main", []),
-    ("dir-picker", [".where"]),
+    ("dir-picker", [".where:visible"]),
     ("model-picker", [".trigger.inline"]),
     *([("chat", ['.dirblock[data-block$="pairs-check"] > .dir .dirtoggle'])] if a.seed else []),
     ("main-context", [".statusline .b >> nth=0"]),

@@ -218,6 +218,8 @@ export const en: Record<string, string> = {
 	"이 컴퓨터에서 시작": "Start on this computer",
 	"이 컴퓨터에서 서버를 시작하지 못했습니다. 주소와 토큰으로 연결해 주세요.": "Could not start a server on this computer. Connect with an address and token instead.",
 	"주소와 토큰으로 연결": "Connect with address and token",
+	"토큰은 어디서 보나요?": "Where can I find my token?",
+	"{folder}에서 시작": "Start in {folder}",
 	"서버가 아직 없나요?": "No server yet?",
 	"서버는 한 번 설치해 두면 PC·폰·웹 어느 기기에서든 같은 대화를 이어 가게 해 줍니다.": "Install a server once and continue the same conversations from any PC, phone or browser.",
 	"서버 설치 (Linux·macOS)": "Install a server (Linux, macOS)",
@@ -284,7 +286,8 @@ export const en: Record<string, string> = {
 	"서버가 토큰을 거부했습니다.": "The server rejected the token.",
 	"토큰 수정": "Edit token",
 	"서버에 다시 연결하는 중…": "Reconnecting to the server…",
-	"다시 연결하기": "Reconnect",
+	"연결이 끊겼습니다. 자동으로 다시 시도합니다.": "Disconnected. Retrying automatically.",
+	"지금 시도": "Retry now",
 	"설정 · 확장": "Settings · Extensions",
 
 	/* ---- trusted extension UI ---- */

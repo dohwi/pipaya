@@ -576,6 +576,10 @@
 			transform: none;
 		}
 	}
+	/* Keep the header picker if an extension replaces the welcome screen without its own button. */
+	:global(main:has([data-part="welcome"] .where)) header .where {
+		display: none;
+	}
 	.where:focus-visible {
 		outline-offset: -1px;
 	}

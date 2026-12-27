@@ -15,6 +15,7 @@
 
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
+	const emptyChat = $derived(!pane.id || (chat?.ready && !chat.items.length && !chat.hasEarlier && !chat.loadError));
 
 	// Live call statistics come from the transcript; server context and billing totals also include compaction.
 	const calls = $derived(
@@ -347,8 +348,7 @@
 			{:else if id === "mcp" && mcpHere && mcpHere.failed > 0}
 				<!-- a failed server needs a look, so it stands on its own in red -->
 				<StatusItem icon="plug" level="danger" onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개 실패", { n: mcpHere.failed })}</StatusItem>
-			{:else if id === "context"}
-				<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
+			{:else if id === "context" && (!emptyChat || ctx !== null)}
 				<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
 					{#snippet mark()}
 						<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
@@ -362,9 +362,9 @@
 				{#if costLabel}
 					<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 				{/if}
-			{:else if id === "cache"}
+			{:else if id === "cache" && (!emptyChat || hit !== null)}
 				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
-			{:else if id === "speed"}
+			{:else if id === "speed" && (!emptyChat || speedText)}
 				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 			{/if}
 			{#if id === setup[0]?.id}

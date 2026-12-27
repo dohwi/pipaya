@@ -558,8 +558,12 @@
 				<Icon name="key" /> {t("서버가 토큰을 거부했습니다.")}
 				<button class="link" onclick={() => app.openSettings("servers", app.serverId)}>{t("토큰 수정")}</button>
 			{:else}
-				{#if retrying}<Spinner size={12} />{:else}<Icon name="wifi-off" />{/if} {t("서버에 다시 연결하는 중…")}
-				{#if !retrying}<button class="link" onclick={retryNow}>{t("다시 연결하기")}</button>{/if}
+				{#if retrying}
+					<Spinner size={12} /> {t("서버에 다시 연결하는 중…")}
+				{:else}
+					<Icon name="wifi-off" /> {t("연결이 끊겼습니다. 자동으로 다시 시도합니다.")}
+					<button class="link" onclick={retryNow}>{t("지금 시도")}</button>
+				{/if}
 			{/if}
 		</div>
 	{/if}
@@ -663,9 +667,6 @@
 	{#key app.serverId}<Lazy load={load.tabOverview} onclose={() => (app.tabOverview = false)} />{/key}
 {/if}
 <ConversationDialogs />
-{#if app.servers.length === 0}
-	<button class="extension-entry" onclick={() => app.openSettings("srvext")}>{t("설정 · 확장")}</button>
-{/if}
 
 {#if app.dirPicker}
 	<Lazy load={load.dirPicker} onclose={() => (app.dirPicker = false)} />
@@ -732,15 +733,6 @@
 		right: 0;
 		top: calc(64px + var(--sat));
 		z-index: var(--z-popover);
-	}
-	.extension-entry {
-		position: fixed;
-		right: 16px;
-		bottom: calc(16px + var(--sab));
-		padding: 8px 12px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--bg-elev);
 	}
 	.app {
 		display: flex;
@@ -856,6 +848,7 @@
 	}
 	/* the reconnect action is an underlined text link in the strip's own colour; tap it to retry right away */
 	.banner button.link {
+		flex: none;
 		padding: 0 4px;
 		height: auto;
 		min-height: var(--control-h-sm);
