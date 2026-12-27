@@ -56,12 +56,12 @@
 	}
 </script>
 
-<button type="button" class="go wide" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} title={tip}>
+<button type="button" class="go wide" onclick={() => { if (!blocked()) app.openGoal(sessionId); }} data-tip={tip}>
 	<span class="gb"><Badge size="sm" tone={goalTone(g.status)} minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="target" />{t("목표")}</span></Badge></span>
 	<span class="gt"><span class="obj">{g.objective}</span>{#if g.status !== "active"}<span class="st {goalTone(g.status)}">{` · ${goalLabel(g.status)}`}</span>{/if}</span>
 	<span class="use {level}">{goalUsage(g)}</span>
 </button>
-<button type="button" class="gx" onclick={() => (asking = { goal: g, server: serverId })} disabled={busy} aria-label={t("목표 멈추기")} title={t("일시정지 또는 지우기")}><Icon name="x" /></button>
+<button type="button" class="gx" onclick={() => (asking = { goal: g, server: serverId })} disabled={busy} aria-label={t("목표 멈추기")} data-tip={t("일시정지 또는 지우기")}><Icon name="x" /></button>
 
 {#if asking}
 	<ConfirmDialog

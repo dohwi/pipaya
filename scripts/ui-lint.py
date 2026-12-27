@@ -18,7 +18,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (use --motion-* tokens)
-  tooltip   a native title and the shared data-tip on the same HTML control (two overlapping tooltips)
+  tooltip   a native title on an HTML control (use data-tip and keep the accessible name)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
   viewport  raw `100vw`, `100vh`, or `NNdvh` outside `app.css`: use `var(--vw)` / `var(--dvh)` so `--ui-zoom` scales it
@@ -248,9 +248,9 @@ def main():
                     hits.append((str(f.relative_to(ROOT)), "picker", "Colour only enabled, selected speed choices"))
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
         for tag in re.finditer(r"<[a-z][\w-]*\s+(?:=>|[^>])*>", text):
-            if re.search(r"\sdata-tip=", tag[0]) and re.search(r"\s(?:title=|\{title\})", tag[0]):
+            if not tag[0].startswith("<iframe ") and re.search(r"\s(?:title=|\{title\})", tag[0]):
                 line = text.count("\n", 0, tag.start()) + 1
-                hits.append((f"{f.relative_to(ROOT)}:{line}", "tooltip", "Use data-tip without a duplicate native title"))
+                hits.append((f"{f.relative_to(ROOT)}:{line}", "tooltip", "Use data-tip, not native title, on HTML controls"))
         if f.name in ("ModelPickerModal.svelte", "TierOptions.svelte", "AcpModelSheet.svelte", "ModelPage.svelte", "QuestionReply.svelte"):
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             if not re.search(r"<Segmented\s+[^>]*?\bscale\b", markup) or "<Ladder" in markup:

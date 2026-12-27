@@ -135,7 +135,7 @@
 				aria-valuemin={DOCK_MIN_W}
 				aria-valuenow={collapsed ? 0 : width}
 				tabindex="0"
-				title={collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
+				data-tip={collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
 				onpointerdown={resize.down}
 				onpointermove={resize.move}
 				onpointerup={resize.up}

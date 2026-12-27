@@ -9,7 +9,7 @@
 	 *  variant  soft = tinted fill (default), outline = border only, solid = filled with the accent colour
 	 *  size     sm (18px) for dense rows, md (22px, matches the model field's `.chip`)
 	 *  mono     monospace face, for codes and counts
-	 *  title    native tooltip on the badge itself (do not wrap `<Badge>` in a bare `<span>`, which breaks flex centring)
+	 *  title    shared tooltip on the badge itself (do not wrap `<Badge>` in a bare `<span>`, which breaks flex centring)
 	 * Every badge uses `--radius-xs` (4px) rounded corners; round pills are kept for counters (`.cbadge`) and switches.
 	 */
 	let {
@@ -32,7 +32,7 @@
 	} = $props();
 </script>
 
-<span class="badge {tone} {variant} {size}" class:mono style:min-width={minWidth ? `${minWidth}px` : undefined} {title}>{@render children()}</span>
+<span class="badge {tone} {variant} {size}" class:mono style:min-width={minWidth ? `${minWidth}px` : undefined} data-tip={title}>{@render children()}</span>
 
 <style>
 	.badge {

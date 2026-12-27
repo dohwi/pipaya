@@ -353,7 +353,7 @@
 {/snippet}
 
 {#snippet serverAddress(server: McpServerInfo)}
-	<span title={target(server)}>{server.transport === "stdio" ? "stdio" : "HTTP"} · <span class="mono">{target(server)}</span></span>
+	<span data-tip={target(server)}>{server.transport === "stdio" ? "stdio" : "HTTP"} · <span class="mono">{target(server)}</span></span>
 {/snippet}
 
 <div class="body" aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original}` : "add") : only ? { preview: `edit:${only}` } : null}>

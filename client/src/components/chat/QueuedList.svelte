@@ -197,7 +197,7 @@
 {#if canGrow}
 	<!-- A window splitter (WAI-ARIA): focusable, with value attributes; ↑/↓, Home and End resize like the drag. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-	<div class="grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label={t("대기열 높이 조절")} aria-valuemin={baseH} aria-valuemax={maxH} aria-valuenow={listH} title={t("끌어서 높이 조절 · 더블 클릭으로 원래 크기")}
+	<div class="grip" role="separator" aria-orientation="horizontal" tabindex="0" aria-label={t("대기열 높이 조절")} aria-valuemin={baseH} aria-valuemax={maxH} aria-valuenow={listH} data-tip={t("끌어서 높이 조절 · 더블 클릭으로 원래 크기")}
 		onpointerdown={onGripDown} onmousedown={keepFocus} onpointermove={onGripMove} onpointerup={onGripUp} onpointercancel={onGripUp} onlostpointercapture={() => { unscheduleWrite(gripKey); pendingGripY = null; resize = null; }} ondblclick={() => (userH = null)} onkeydown={onGripKey}></div>
 {/if}
 {#if thumb || canGrow}
@@ -220,11 +220,11 @@
 	{#each keyedQueued(queued) as q (q.key)}
 		<li in:rowIn out:rowOut>
 			<!-- The row shows one cut line; a click opens the whole message (and its copy / remove) in the queue dialog. -->
-			<button type="button" class="qo wide" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} title={t("자세히 보기")}>
+			<button type="button" class="qo wide" onclick={() => { if (!dragged) onopen({ mode: q.mode, text: q.text, deferred: q.deferred }); }} data-tip={t("자세히 보기")}>
 				<QueueBadge {q} />
 				<QueueText text={q.text} />
 			</button>
-			<button type="button" class="qx" onclick={() => oncancel(q)} aria-label={t("{name} 취소", { name: queuedShown(q.text) })} title={t("취소")}><Icon name="x" /></button>
+			<button type="button" class="qx" onclick={() => oncancel(q)} aria-label={t("{name} 취소", { name: queuedShown(q.text) })} data-tip={t("취소")}><Icon name="x" /></button>
 		</li>
 	{/each}
 	{#if scheduleOf}

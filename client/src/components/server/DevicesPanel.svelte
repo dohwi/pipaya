@@ -166,7 +166,7 @@
 			{#each shown as d (d.id)}
 				{@const platform = [d.os ?? platformName(d.platform), d.app].filter(Boolean).join(" · ")}
 				<li class:live={d.live} animate:reflow in:rowIn out:rowOut>
-					<span class="kind" class:on={d.live} title={d.live ? t("연결됨") : t("연결 끊김")}><Icon name={icon(d)} /></span>
+					<span class="kind" class:on={d.live} role="img" aria-label={d.live ? t("연결됨") : t("연결 끊김")} data-tip={d.live ? t("연결됨") : t("연결 끊김")}><Icon name={icon(d)} /></span>
 					<div class="meta">
 						<span class="name">
 							<span class="nm">{d.name ?? platformName(d.platform)}</span>

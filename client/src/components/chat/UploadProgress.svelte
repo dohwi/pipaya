@@ -20,7 +20,7 @@
 </script>
 
 <div class="up-row" role="group" aria-label={t("파일 업로드")}>
-	<button class="cancel tap" onclick={oncancel} title={t("업로드 취소")} aria-label={t("업로드 취소")}>
+	<button class="cancel tap" onclick={oncancel} data-tip={t("업로드 취소")} aria-label={t("업로드 취소")}>
 		<Icon name="x" />
 	</button>
 	<span class="mark"><Spinner size={12} tone="muted" /></span>

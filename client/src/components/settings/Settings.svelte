@@ -425,7 +425,7 @@
 					{#if attention}<Pin tone={app.issueCount(attention.id) ? "danger" : "ok"} label={`${app.serverLabel(attention)} · ${serverHint(attention.id)}`} />{/if}
 				</div>
 			{:else if server}
-				<span class="srvname" title={app.serverLabel(server)}>{app.serverLabel(server)}</span>
+				<span class="srvname" data-tip={app.serverLabel(server)}>{app.serverLabel(server)}</span>
 			{/if}
 			<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
 		{/if}

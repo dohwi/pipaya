@@ -24,7 +24,6 @@
 </script>
 
 {#if supported}
-	<div class="section-label">{t("음성 입력")}</div>
 	<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={duckHint}>
 		<Switch
 			checked={app.prefs.voiceDuckMedia}

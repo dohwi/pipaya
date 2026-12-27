@@ -147,7 +147,7 @@
 									<div
 										class="bar-seg tone-{seg.tone}"
 										style:flex="{seg.bytes} 0 0"
-										title={`${t(seg.labelKey)}: ${bytes(seg.bytes)} (${t("약 {n} 토큰", { n: compact(seg.estTokens) })}, ${fmtPct(seg.pct)})`}
+										data-tip={`${t(seg.labelKey)}: ${bytes(seg.bytes)} (${t("약 {n} 토큰", { n: compact(seg.estTokens) })}, ${fmtPct(seg.pct)})`}
 									></div>
 								{/each}
 							</div>

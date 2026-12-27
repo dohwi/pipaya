@@ -143,12 +143,12 @@
 		<!-- A window frame is a non-interactive group that also behaves as a drag handle; it holds the close button, so it cannot itself be a button. -->
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div class="bar" role="group" tabindex="0" aria-label={t("{title} 창: 화살표 키로 이동, Shift와 화살표 키로 크기 조절", { title: p.title })} use:sheetPull={{ onclose: () => hide(p) }} onkeydown={(e) => nudge(e, p, "move")} onpointerdown={(e) => down(e, p, "move")} onpointermove={move} onpointerup={up} onpointercancel={up}>
-			<span class="title" title={p.title}>{p.title}</span>
-			{#if p.title !== owner}<span class="owner" title={owner}>{owner}</span>{/if}
+			<span class="title" data-tip={p.title}>{p.title}</span>
+			{#if p.title !== owner}<span class="owner" data-tip={owner}>{owner}</span>{/if}
 			<IconButton icon="x" label={t("확장 창 닫기")} onclick={() => hide(p)} />
 		</div>
 		<div class="body"><ExtensionSurface panel={p} /></div>
-		<div class="corner" role="button" aria-label={t("크기 조절 (Shift와 화살표 키)")} tabindex="0" title={t("끌어서 크기 조절")} onkeydown={(e) => nudge(e, p, "size")} onpointerdown={(e) => down(e, p, "size")} onpointermove={move} onpointerup={up} onpointercancel={up}></div>
+		<div class="corner" role="button" aria-label={t("크기 조절 (Shift와 화살표 키)")} tabindex="0" data-tip={t("끌어서 크기 조절")} onkeydown={(e) => nudge(e, p, "size")} onpointerdown={(e) => down(e, p, "size")} onpointermove={move} onpointerup={up} onpointercancel={up}></div>
 	</section>
 {/each}
 

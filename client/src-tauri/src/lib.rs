@@ -1,3 +1,7 @@
+#[cfg(windows)]
+mod microphone;
+#[cfg(any(windows, test))]
+mod microphone_core;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -872,6 +876,11 @@ pub fn run() {
         .plugin(tauri_plugin_pipaya_push::init())
         .plugin(tauri_plugin_deep_link::init());
 
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri::plugin::Builder::<tauri::Wry>::new("pipaya-mic")
+        .on_webview_ready(microphone::install)
+        .build());
+
     // Before the page can call a tray command.
     #[cfg(any(windows, target_os = "macos"))]
     let builder = builder.manage(tray::State::default());
@@ -895,6 +904,12 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            microphone::microphone_language,
+            #[cfg(windows)]
+            microphone::microphone_prompt_open,
+            #[cfg(windows)]
+            microphone::reset_microphone,
             graph_window,
             session_window,
             show_toast,
@@ -912,6 +927,8 @@ pub fn run() {
             media_duck::set_media_duck
         ])
         .on_page_load(|window, _payload| {
+            #[cfg(windows)]
+            if _payload.event() == tauri::webview::PageLoadEvent::Started { microphone::cancel(window.label()); }
             #[cfg(desktop)]
             {
                 use tauri::Manager;
@@ -926,6 +943,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             #[cfg(desktop)]
             if let tauri::WindowEvent::Destroyed = event {
+                #[cfg(windows)]
+                microphone::cancel(window.label());
                 use tauri::Manager;
                 if window.label() != "main" { return; }
                 for (label, child) in window.app_handle().webview_windows() {

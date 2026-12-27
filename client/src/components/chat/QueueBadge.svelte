@@ -8,7 +8,7 @@
 	const label = $derived(queuedLabel(q));
 </script>
 
-<span class="qb" title={label} aria-label={label} role="img">
+<span class="qb" data-tip={label} aria-label={label} role="img">
 	<Badge variant="soft" size="sm" mono tone={queuedTone(q.mode)} minWidth={QUEUE_BADGE_W}>
 		<span class="in"><Icon name={q.mode === "steer" ? "bolt" : "list"} /><span class="n">{q.n}</span></span>
 	</Badge>

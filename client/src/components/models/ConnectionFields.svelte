@@ -38,7 +38,7 @@
 	<div class="namerow">
 		{#if onpicklogo}
 			<!-- the connection's own logo, beside its name in the model picker and the connection list (its models keep their makers') -->
-			<button type="button" class="logopick" onclick={onpicklogo} aria-label={`${t("연결 로고")}: ${logoName}`} title={`${t("연결 로고")}: ${logoName}`}>
+			<button type="button" class="logopick" onclick={onpicklogo} aria-label={`${t("연결 로고")}: ${logoName}`} data-tip={`${t("연결 로고")}: ${logoName}`}>
 				<ConnectionLogo conn={connection} icon={form.icon} size={20} />
 				<Icon name="chevron-down" />
 			</button>

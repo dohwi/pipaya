@@ -56,7 +56,7 @@
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
-			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
+			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} data-tip={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
 				{#if item.sessionId}<span class="glyph"><SessionMentionLogo id={item.sessionId} size={14} /></span>{:else if item.model}<span class="glyph"><ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored /></span>{:else if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
@@ -72,7 +72,7 @@
 							disabled={!item.canMoveUp}
 							aria-label={t("{name} 위로 이동", { name: item.text })}
 							aria-keyshortcuts={ariaShortcut(item.canMoveUp ? moveUpKey : "")}
-							title={shortcutTitle(t("위로"), item.canMoveUp ? moveUpKey : "")}
+							data-tip={shortcutTitle(t("위로"), item.canMoveUp ? moveUpKey : "")}
 							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, -1); }}
 						>
 							<Icon name="arrow-up" />
@@ -84,7 +84,7 @@
 							disabled={!item.canMoveDown}
 							aria-label={t("{name} 아래로 이동", { name: item.text })}
 							aria-keyshortcuts={ariaShortcut(item.canMoveDown ? moveDownKey : "")}
-							title={shortcutTitle(t("아래로"), item.canMoveDown ? moveDownKey : "")}
+							data-tip={shortcutTitle(t("아래로"), item.canMoveDown ? moveDownKey : "")}
 							onclick={(e) => { e.stopPropagation(); onmove?.(item.pinKey!, 1); }}
 						>
 							<Icon name="arrow-down" />
@@ -97,7 +97,7 @@
 						tabindex="-1"
 						aria-pressed={!!item.pinned}
 						aria-label={t("{name} 즐겨찾기", { name: item.text })}
-						title={item.pinned ? t("즐겨찾기 해제") : t("즐겨찾기")}
+						data-tip={item.pinned ? t("즐겨찾기 해제") : t("즐겨찾기")}
 						onclick={(e) => { e.stopPropagation(); onpin?.(item.pinKey!); }}
 					>
 						<Icon name="star" />

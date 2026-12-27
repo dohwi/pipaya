@@ -239,11 +239,11 @@
 {#snippet chatRow(c: Card)}
 	{@const s = c.session!}
 	<li>
-		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !s.closed) ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} data-tip={detached || (app.prefs.graphClick === "open" && !s.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={s.id} server={c.server} state={c.activity} size={20} /></span>
-			<span class="nm {c.activity}" class:who={!!s.name} title={c.label}>{c.label}</span>
-			{#if s.name}<span class="sub" title={sessionTitle(s.title)}>{sessionTitle(s.title)}</span>{/if}
-			<span class="end" title={fullTime(s.updatedAt)}>{#if multiServers}<span class="source" title={serverDisplayName(c.server)}>{serverDisplayName(c.server)}</span><i>·</i>{/if}{ago(s.updatedAt)}</span>
+			<span class="nm {c.activity}" class:who={!!s.name} data-tip={c.label}>{c.label}</span>
+			{#if s.name}<span class="sub" data-tip={sessionTitle(s.title)}>{sessionTitle(s.title)}</span>{/if}
+			<span class="end" data-tip={fullTime(s.updatedAt)}>{#if multiServers}<span class="source" data-tip={serverDisplayName(c.server)}>{serverDisplayName(c.server)}</span><i>·</i>{/if}{ago(s.updatedAt)}</span>
 		</button>
 	</li>
 {/snippet}
@@ -254,13 +254,13 @@
 	{@const act = link ? activityOf(link.data, r.sessionId) : "idle"}
 	{@const caller = chatOf(server, r.sessionId)}
 	<li>
-		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !caller?.closed) ? t("대화 열기") : t("빠른 보기")}>
+		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} data-tip={detached || (app.prefs.graphClick === "open" && !caller?.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={r.sessionId} {server} state={act} size={20} /></span>
 			<span class="nm {act}" class:who={!!caller?.name}>{chatName(server, r.sessionId)}</span>
 			{#if r.error}
-				<span class="sub mono" title={modelRefHintOf(r.model) || undefined}>{delegateModelName(link?.models ?? [], r.model, true)}</span>
+				<span class="sub mono" data-tip={modelRefHintOf(r.model) || undefined}>{delegateModelName(link?.models ?? [], r.model, true)}</span>
 			{:else if caller?.name}
-				<span class="sub" title={sessionTitle(caller.title)}>{sessionTitle(caller.title)}</span>
+				<span class="sub" data-tip={sessionTitle(caller.title)}>{sessionTitle(caller.title)}</span>
 			{/if}
 			<span class="end">
 				{#if !r.running}
@@ -268,7 +268,7 @@
 					{#if r.doneAt !== null}<i>·</i><span class="mono">{duration(Math.max(0, r.doneAt - r.at))}</span>{/if}
 					<i>·</i>
 				{/if}
-				<span title={fullTime(r.at)}>{ago(r.at)}</span>
+				<span data-tip={fullTime(r.at)}>{ago(r.at)}</span>
 			</span>
 		</button>
 	</li>
@@ -281,13 +281,13 @@
 				{#if c.kind === "model"}<ModelLogo conn={link?.conn} icon={iconOf(c.provider, c.label)} provider={c.provider} model={c.label} size={20} colored />
 				{:else}<Icon name={c.kind === "provider" ? "plug" : "bot"} />{/if}
 			</span>
-			<span class="nm" title={c.name} class:mono={c.kind === "model" && c.name === c.label}>{c.name}</span>
+			<span class="nm" data-tip={c.name} class:mono={c.kind === "model" && c.name === c.label}>{c.name}</span>
 			{#if c.kind === "subagent" && c.model}
 				{@const ref = splitModelRef(c.model.model)}
 				<!-- a role card is one role on one model: the row says which -->
-				<span class="sub model" title={modelRefHintOf(c.model.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={c.model.name === ref.id}>{c.model.name}</span></span>
+				<span class="sub model" data-tip={modelRefHintOf(c.model.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={c.model.name === ref.id}>{c.model.name}</span></span>
 			{/if}
-			<span class="end" title={end}>{end}</span>
+			<span class="end" data-tip={end}>{end}</span>
 			<span class="chev"><Icon name="chevron-right" /></span>
 		</button>
 	</li>
@@ -373,7 +373,7 @@
 						<dd>
 							{#if roleModel && def.model}
 								{@const ref = splitModelRef(def.model)}
-								<span class="model" title={roleModel.hint}>
+								<span class="model" data-tip={roleModel.hint}>
 									<ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored />
 									<span class="mn" class:invalid={roleModel.invalid} class:mono={roleModel.name === ref.id}>{roleModel.name}</span>
 								</span>
@@ -387,7 +387,7 @@
 						{@const ref = splitModelRef(m.model)}
 						<dt>{t("실행한 모델")}</dt>
 						<dd>
-							<span class="model" title={modelRefHintOf(m.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
+							<span class="model" data-tip={modelRefHintOf(m.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={m.name === ref.id}>{m.name}</span></span>
 							{#if card.asked}<span class="faint">{t("에이전트가 모델을 직접 골랐습니다 ({n}회)", { n: card.asked })}</span>{/if}
 						</dd>
 					{/if}
@@ -410,7 +410,7 @@
 								<button class="row wide" onclick={() => onpick(`v:${sid}`)}>
 									<span class="mark"><Icon name="server" /></span>
 									<span class="nm">{serverDisplayName(sid)}</span>
-									<span class="end"><span class="source" title={serverSummary(sid)}>{serverSummary(sid)}</span></span>
+									<span class="end"><span class="source" data-tip={serverSummary(sid)}>{serverSummary(sid)}</span></span>
 									<span class="chev"><Icon name="chevron-right" /></span>
 								</button>
 							</li>

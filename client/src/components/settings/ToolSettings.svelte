@@ -235,14 +235,14 @@
 						<div class="hint locked-names">
 							{#each group.locked as name, i (name)}
 								<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
-								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
+								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} data-tip={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
 							{/each}
 						</div>
 						<Badge size="sm">{t("항상 켜짐")}</Badge>
 					</div>
 				{/if}
 				{#each group.rows as row (row.name)}
-					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
+					<div class="tool-row" data-tool={row.name} data-tip={toolTooltip(row.name)}>
 						<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
 							<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
 						</SettingRow>

@@ -116,7 +116,7 @@
 		<div class="stepper" role="tablist" aria-label={t("질문 {n}개", { n: items!.length })}>
 			{#each items! as it, i (i)}
 				{#if i > 0}<span class="link" class:done={answered(i - 1)} aria-hidden="true"></span>{/if}
-				<button class="step tap" class:on={i === tab} class:filled={answered(i)} role="tab" aria-selected={i === tab} aria-label={`${i + 1}. ${it.question}`} title={it.question} onclick={() => go(i)}>
+				<button class="step tap" class:on={i === tab} class:filled={answered(i)} role="tab" aria-selected={i === tab} aria-label={`${i + 1}. ${it.question}`} data-tip={it.question} onclick={() => go(i)}>
 					{#if answered(i)}<Icon name="check" />{:else}{i + 1}{/if}
 				</button>
 			{/each}
@@ -146,7 +146,7 @@
 				<Button class={["opt", "wide", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
 					{#if cur.multiple}<span class="box" class:on aria-hidden="true">{#if on}<Icon name="check" />{/if}</span>{/if}
 					<span class="txt">
-						<span class="lab">{#if cur.recommended === o}<span class="rec-mark" title={t("추천")} role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>&#8288;{/if}{o}</span>
+						<span class="lab">{#if cur.recommended === o}<span class="rec-mark" data-tip={t("추천")} role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>&#8288;{/if}{o}</span>
 						{#if descOf(o)}<span class="desc">{descOf(o)}</span>{/if}
 					</span>
 					{#if !cur.multiple && on}<Icon name="check" />{/if}
@@ -169,7 +169,7 @@
 				onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && (cur.multiple ? sendPicks() : reply(typed))}
 			/>
 			{#if !cur.multiple}
-				<button class="go tap" disabled={!typed.trim()} onclick={() => reply(typed)} aria-label={items ? t("저장") : t("보내기")} title={items ? t("저장") : t("보내기")}>
+				<button class="go tap" disabled={!typed.trim()} onclick={() => reply(typed)} aria-label={items ? t("저장") : t("보내기")} data-tip={items ? t("저장") : t("보내기")}>
 					<Icon name={items ? "check" : "send"} />
 				</button>
 			{/if}

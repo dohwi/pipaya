@@ -18,6 +18,7 @@
 	import LimitSettings from "./LimitSettings.svelte";
 	import TerminalSettings from "../terminal/TerminalSettings.svelte";
 	import UpdateSettings from "./UpdateSettings.svelte";
+	import MicrophoneSettings from "./MicrophoneSettings.svelte";
 	import VoiceDuckSettings from "./VoiceDuckSettings.svelte";
 	import {
 		isTouchOnlyDevice,
@@ -166,7 +167,11 @@
 		</SettingRow>
 	{/if}
 </section>
-{#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
+<section class="set-group">
+	<div class="section-label">{t("음성 입력")}</div>
+	<MicrophoneSettings />
+	{#if canVoiceDuck}<VoiceDuckSettings capability={device.voiceDuck} />{/if}
+</section>
 <section class="set-group"><TerminalSettings /></section>
 {:else if section === "notifications"}
 <section class="set-group">

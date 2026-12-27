@@ -117,6 +117,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "input", device: "touchHold", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림 미리보기"), words: "notification previews privacy lock screen push 알림 내용 숨기기 잠금 화면 푸시" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "input", label: msg("마이크 권한"), words: "microphone permission access recording mic 마이크 권한 허용 차단 초기화 녹음" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", device: "voiceDuck", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("터미널"), words: "terminal font size 글꼴 폰트 글자 크기 maple mono" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language

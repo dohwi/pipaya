@@ -12,7 +12,7 @@
 	<Icon name="reply" />
 	<span class="rwho">{who ?? t("답장")}</span>
 	<span class="rtext">{text}</span>
-	<button class="rx tap" onclick={oncancel} aria-label={t("답장 취소")} title={t("답장 취소")}><Icon name="x" /></button>
+	<button class="rx tap" onclick={oncancel} aria-label={t("답장 취소")} data-tip={t("답장 취소")}><Icon name="x" /></button>
 </div>
 
 <style>

@@ -20,6 +20,7 @@ export type PressHooks = {
 	busy: () => boolean;
 	start: () => unknown;
 	stop: () => void;
+	blur?: () => void;
 	now?: () => number;
 };
 
@@ -64,7 +65,15 @@ export class PressToTalk {
 		return "stop";
 	}
 
-	/** The press will never get its end (blur, pointercancel): stop rather than keep recording. */
+	/** Release the held key/pointer even if a native permission dialog intercepted its up event. */
+	blur() {
+		if (!this.pressing) return;
+		this.pressing = false;
+		if (this.startedHere && this.hooks.blur) this.hooks.blur();
+		else this.hooks.stop();
+	}
+
+	/** An explicit cancellation always stops, including during a permission prompt. */
 	cancel() {
 		if (!this.pressing) return;
 		this.pressing = false;
@@ -162,7 +171,7 @@ export function serverFailure(code: string): VoiceFailure {
 }
 
 export const FAILURE_TEXT: Record<VoiceFailure, string> = {
-	micDenied: msg("마이크 권한이 거부되었습니다. 브라우저나 앱의 권한 설정에서 마이크를 허용한 뒤 다시 시도하세요."),
+	micDenied: msg("마이크 접근이 허용되지 않았습니다. 다시 시도하거나 설정에서 권한을 확인하세요."),
 	noMic: msg("마이크를 찾을 수 없습니다. 장치 연결을 확인하세요."),
 	micBusy: msg("마이크를 열 수 없습니다. 다른 앱이 쓰고 있을 수 있습니다."),
 	micFailed: msg("마이크를 시작하지 못했습니다."),

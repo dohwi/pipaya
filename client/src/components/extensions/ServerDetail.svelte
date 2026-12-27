@@ -255,7 +255,7 @@
 	{#if ext.tools.length || ext.commands.length || ext.flags.length}
 		<section class="block set-group">
 			<h3 class="section-label">{t("제공 기능")}</h3>
-			{#if provides.length}<p class="brief" title={provides.join(", ")}>{provides.join(", ")}</p>{/if}
+			{#if provides.length}<p class="brief" data-tip={provides.join(", ")}>{provides.join(", ")}</p>{/if}
 			{#each ext.flags as flag (flag.name)}
 				<p class="hint"><code>{flagVariable(flag.name)}</code>{flag.description ? ` — ${flag.description}` : ""}{flag.value !== undefined ? ` (${t("현재 값")}: ${String(flag.value)})` : ""}</p>
 			{/each}

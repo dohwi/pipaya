@@ -140,7 +140,7 @@
 							<h4>{t(group.label)}</h4>
 							{#each group.rows as row (row.name)}
 								{@const value = overrides[row.name]}
-								<div class="choice" title={toolTooltip(row.name)}>
+								<div class="choice" data-tip={toolTooltip(row.name)}>
 									<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
 										<Segmented size="sm" full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
 											options={[

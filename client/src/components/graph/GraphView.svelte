@@ -1345,7 +1345,7 @@
 					class:ghost
 					class:arriving={u < 1}
 					data-card={ghost ? undefined : c.id}
-					title={ghost ? undefined : c.kind === "session" ? openHint : detailHint}
+					data-tip={ghost ? undefined : c.kind === "session" ? openHint : detailHint}
 					style:--in={u}
 					style:width="{c.w}px"
 					style:height="{p.h}px"
@@ -1353,41 +1353,41 @@
 				>
 					{#if c.kind === "server"}
 						<span class="lead"><Icon name="server" /></span>
-						<span class="nm fl" title={c.label}>{@render flow(c.label)}</span>
-						<span class="meta"><span class="give fl mid" title={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
+						<span class="nm fl" data-tip={c.label}>{@render flow(c.label)}</span>
+						<span class="meta"><span class="give fl mid" data-tip={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
 					{:else if c.kind === "provider"}
 						<span class="lead"><Icon name="plug" /></span>
-						<span class="nm fl" title={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
+						<span class="nm fl" data-tip={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
 						<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 					{:else if c.kind === "model"}
 						<span class="lead"><ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored /></span>
 						{@const hint = modelRefHint(c.provider, c.label)}
-						{#if c.name === c.label}<span class="nm mono fl mid" title={c.name}>{@render flow(c.name, true)}</span>
-						{:else}<span class="nm fl" title={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
+						{#if c.name === c.label}<span class="nm mono fl mid" data-tip={c.name}>{@render flow(c.name, true)}</span>
+						{:else}<span class="nm fl" data-tip={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
 						<span class="meta"><span class="give fl">{@render flow(modelSource(c))}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 					{:else if c.kind === "subagent"}
 						{@const m = c.model}
 						{@const ref = m ? splitModelRef(m.model) : null}
 						<span class="lead"><Icon name="bot" /></span>
-						<span class="nm fl mid" title={c.label}>{@render flow(c.label, true)}</span>
+						<span class="nm fl mid" data-tip={c.label}>{@render flow(c.label, true)}</span>
 						<span class="meta">
 							{#if m}
-								<span class="model" title={m.name !== ref?.id ? modelRefHintOf(m.model) || undefined : undefined}>
+								<span class="model" data-tip={m.name !== ref?.id ? modelRefHintOf(m.model) || undefined : undefined}>
 									<ModelLogo conn={app.links[c.server]?.conn} icon={iconOf(c.server, ref?.provider, ref?.id ?? "")} provider={ref?.provider} model={ref?.id} size={14} colored />
 									<span class="mn fl" class:mono={m.name === ref?.id} class:mid={m.name === ref?.id}>{@render flow(m.name, m.name === ref?.id)}</span>
 								</span><i>·</i>
 							{/if}
 							<span>{t("{n}회", { n: c.count })}</span>
-							{#if c.free}<i>·</i><span title={t("역할 파일 없이 에이전트가 이름을 정한 서브에이전트입니다. 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다")}>{t("즉석")}</span>{/if}
+							{#if c.free}<i>·</i><span data-tip={t("역할 파일 없이 에이전트가 이름을 정한 서브에이전트입니다. 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다")}>{t("즉석")}</span>{/if}
 							{#if multiServer}<i>·</i><span>{serverNames.get(c.server) ?? c.server}</span>{/if}
 						</span>
 						{#if c.running && c.calls?.length}
 							<!-- who runs it now (the card says on what model): the newest caller's handle in the working colour -->
 							{@const k = c.calls[0]!}
-							<span class="doing" in:glowFade={{ delay: 120 }} title={c.calls.map((x) => x.who).join("\n")}>
+							<span class="doing" in:glowFade={{ delay: 120 }} data-tip={c.calls.map((x) => x.who).join("\n")}>
 								<Icon name="bolt" /><b class="by fl">{@render flow(k.who)}</b>
 								<span class="what">{t("실행 중")}</span>
-								{#if c.calls.length > 1}<span class="q" title={t("실행 중 {n}", { n: c.calls.length })}>{t("외 {n}", { n: c.calls.length - 1 })}</span>{/if}
+								{#if c.calls.length > 1}<span class="q" data-tip={t("실행 중 {n}", { n: c.calls.length })}>{t("외 {n}", { n: c.calls.length - 1 })}</span>{/if}
 							</span>
 						{/if}
 					{:else}
@@ -1395,15 +1395,15 @@
 						{@const tool = toolNow(c)}
 						{@const busy = c.activity === "working" || c.activity === "asking"}
 						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
-						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} title={c.label}>{@render flow(c.label)}</span>
+						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} data-tip={c.label}>{@render flow(c.label)}</span>
 						{@const separate = inWindow(c.server, s.id)}
 						{#if separate || !busy || multiServer || c.group}
 							<span class="when">
-								{#if separate}<span class="separate" title={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
-								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" title={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
+								{#if separate}<span class="separate" role="img" aria-label={t("세션 창으로 이동")} data-tip={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
+								{#if c.group}<span class="grp" data-tip={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" data-tip={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
 							</span>
 						{/if}
-						{#if s.name}<span class="title fl" title={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
+						{#if s.name}<span class="title fl" data-tip={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
 						{#if busy}
 							<span class="doing" class:ask={c.activity === "asking"} in:glowFade={{ delay: 120 }}>
 								{#if c.activity === "asking"}
@@ -1413,7 +1413,7 @@
 								{:else}
 									<Icon name="brain" /><span class="what">{t("생각 중")}</span>
 								{/if}
-								{#if c.queued}<span class="q" title={t("전달 대기 중인 메시지")}><Icon name="list" />{c.queued}</span>{/if}
+								{#if c.queued}<span class="q" data-tip={t("전달 대기 중인 메시지")}><Icon name="list" />{c.queued}</span>{/if}
 							</span>
 						{/if}
 					{/if}

@@ -160,14 +160,14 @@
 				{#each group.items as m (keyOf(m))}
 					{@const thumb = thumbs.get(keyOf(m))}
 					<li use:lazyThumb={m}>
-						<button type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} title={m.name} aria-label={t("대화에서 보기: {name}", { name: m.name })}>
+						<button type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} data-tip={m.name} aria-label={t("대화에서 보기: {name}", { name: m.name })}>
 							{#if thumb}
 								<img src={thumb} alt="" decoding="async" />
 							{:else if m.kind === "video" || thumb === null}
 								<span class="ph" class:gone={thumb === null}><Icon name={m.kind === "video" ? "play" : "image"} /><span class="name">{m.name}</span></span>
 							{/if}
 						</button>
-						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("크게 보기")} title={t("크게 보기")}><Icon name="expand" /></button>
+						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("크게 보기")} data-tip={t("크게 보기")}><Icon name="expand" /></button>
 					</li>
 				{/each}
 			</ul>

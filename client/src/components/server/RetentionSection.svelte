@@ -158,7 +158,7 @@
 		{#if s.enabled}
 			<div class="status">
 				<span class="hint">
-					{s.onlyClosed ? t("닫은 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span title={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
+					{s.onlyClosed ? t("닫은 대화 {n}개가 삭제 대상입니다.", { n: info.due }) : t("열림 여부와 관계없이 대화 {n}개가 삭제 대상입니다.", { n: info.due })}{#if info.lastRun}{" · "}<span data-tip={fullTime(info.lastRun)}>{t("마지막 정리 {when}", { when: livePast(info.lastRun) })}</span>{/if}
 				</span>
 				<Button size="sm" disabled={busy || info.due === 0} onclick={preview}>{t("지금 정리")}</Button>
 			</div>

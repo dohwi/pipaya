@@ -49,7 +49,7 @@
 				data-tip={shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey)}
 				onpointerdown={down}
 				oncontextmenu={(e) => e.preventDefault()}
-				onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void (voice.recording ? voice.stop() : voice.start(paneId)); } }}
+				onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (e.repeat) return; void (voice.recording ? voice.stop() : voice.start(paneId)); } }}
 			>
 				<Icon name={voice.recording ? "mic-rec" : "mic"} />
 			</button>

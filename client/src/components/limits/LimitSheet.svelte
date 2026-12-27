@@ -88,18 +88,18 @@
 						{:else}
 							<span class="glyph letter" aria-hidden="true">{tileInitial(g.tile.label)}</span>
 						{/if}
-						<h3 class="label" title={g.tile.label}>{g.tile.label}</h3>
+						<h3 class="label" data-tip={g.tile.label}>{g.tile.label}</h3>
 						{#if g.accounts.length > 1 && groups.length > 1}<span class="count">{t("계정 {n}개", { n: g.accounts.length })}</span>{/if}
 					</div>
 					<div class="accts">
 					{#each g.accounts as a (a.key)}
-						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
+						<div class="acct" class:off={a.off} role="group" aria-label={a.name} data-tip={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
 								<span class="identity">
-									<span class="name" title={a.name}>{a.name}</span>
+									<span class="name" data-tip={a.name}>{a.name}</span>
 									{#if a.off}<Badge size="sm">{t("소진")}</Badge>{/if}
 								</span>
-								{#if a.plan}<span class="plan" title={a.plan}>{a.plan}</span>{/if}
+								{#if a.plan}<span class="plan" data-tip={a.plan}>{a.plan}</span>{/if}
 								{#if a.off}<span class="sr-only">{t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 								{#if a.checked && newest - a.checked > STALE_MS}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
 							</div>

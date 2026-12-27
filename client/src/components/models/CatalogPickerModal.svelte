@@ -78,7 +78,7 @@
 		{#snippet name()}{c.name.replace(/^[^:]+:\s*/, "")}{/snippet}
 		{#snippet meta()}<span class="mono">{c.id}</span> · <CapTags model={{ reasoning: c.reasoning, vision: c.vision, imageGeneration: c.image }} ctx={c.image ? undefined : compact(c.contextWindow)} />{/snippet}
 		{#snippet trailing()}
-			<button type="button" class="web tap" tabindex="-1" onclick={() => void openExternal(pageUrl(c.id))} aria-label={t("{name} OpenRouter 페이지 열기", { name: c.name })} title={t("OpenRouter에서 보기")}>
+			<button type="button" class="web tap" tabindex="-1" onclick={() => void openExternal(pageUrl(c.id))} aria-label={t("{name} OpenRouter 페이지 열기", { name: c.name })} data-tip={t("OpenRouter에서 보기")}>
 				<Icon name="globe" />
 			</button>
 		{/snippet}
@@ -88,12 +88,12 @@
 <PickerModal title={t("OpenRouter에서 찾은 모델")} {onclose} bind:query={filter} placeholder={t("모델 검색")} width="m" minList="200px" empty={!rows.length && !showSuggested ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet footerStart()}
 		{#if onrefresh}
-			<button type="button" class="src" onclick={onrefresh} disabled={refreshing} title={detail}>
+			<button type="button" class="src" onclick={onrefresh} disabled={refreshing} data-tip={detail}>
 				<Icon name="retry" />
 				<span>{refreshing ? t("불러오는 중…") : source}</span>
 			</button>
 		{:else}
-			<span class="src plain" title={detail}>{source}</span>
+			<span class="src plain" data-tip={detail}>{source}</span>
 		{/if}
 	{/snippet}
 	{#snippet list()}

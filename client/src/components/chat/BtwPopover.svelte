@@ -92,7 +92,7 @@
 		<aside class="btw-card" role="region" aria-label={t("사이드 질문 응답")}>
 			<header class="btw-head">
 				<Badge tone="info" size="sm" mono>/btw</Badge>
-				<p class="btw-q" title={entry.question}>{entry.question}</p>
+				<p class="btw-q" data-tip={entry.question}>{entry.question}</p>
 				<div class="btw-actions">
 					{#if entry.streaming}
 						<IconButton icon="stop" size="sm" label={t("응답 중지")} title={t("응답 중지")} onclick={() => btw.stop(entry.sessionId)} />

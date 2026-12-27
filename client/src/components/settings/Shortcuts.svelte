@@ -302,19 +302,19 @@
 					{#if note?.id === a.id}<span class="note" class:bad={note.bad}>{note.text}</span>{/if}
 				</div>
 				{#if a.fixed}
-					<span class="key fixed" title={t("고정된 단축키입니다")}>{formatCombo(combo)}</span>
+					<span class="key fixed" data-tip={t("고정된 단축키입니다")}>{formatCombo(combo)}</span>
 					<span class="slot" aria-hidden="true"></span>
 				{:else}
 					{#if recording === a.id}
 						<span class="key rec" aria-live="polite">{live || t("키를 누르세요…")}</span>
-						<button class="step ok tap" disabled={!canConfirm} onclick={confirm} title={t("이 단축키로 저장")} aria-label={t("이 단축키로 저장")}><Icon name="check" /></button>
-						<button class="step tap" onclick={stop} title={t("취소")} aria-label={t("취소")}><Icon name="x" /></button>
+						<button class="step ok tap" disabled={!canConfirm} onclick={confirm} data-tip={t("이 단축키로 저장")} aria-label={t("이 단축키로 저장")}><Icon name="check" /></button>
+						<button class="step tap" onclick={stop} data-tip={t("취소")} aria-label={t("취소")}><Icon name="x" /></button>
 					{:else}
 						<button class="key" class:none={!combo} onclick={() => start(a.id)}>
 							{#if combo}{formatCombo(combo)}{:else}{t("없음")}{/if}
 						</button>
-						<button class="reset tap" disabled={!combo} onclick={() => bind(a.id, "")} title={t("단축키 없애기")} aria-label={t("{name} 단축키 없애기", { name: t(a.label) })}><Icon name="x" /></button>
-						<button class="reset tap" disabled={combo === DEFAULT_BINDINGS[a.id]} onclick={() => bind(a.id, a.default)} title={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: t(a.label) })}><Icon name="undo" /></button>
+						<button class="reset tap" disabled={!combo} onclick={() => bind(a.id, "")} data-tip={t("단축키 없애기")} aria-label={t("{name} 단축키 없애기", { name: t(a.label) })}><Icon name="x" /></button>
+						<button class="reset tap" disabled={combo === DEFAULT_BINDINGS[a.id]} onclick={() => bind(a.id, a.default)} data-tip={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: t(a.label) })}><Icon name="undo" /></button>
 					{/if}
 				{/if}
 			</li>
@@ -339,14 +339,14 @@
 				</div>
 				{#if recordingExt?.key === x.owner + ":" + x.id}
 					<span class="key rec" aria-live="polite">{live || t("키를 누르세요…")}</span>
-					<button class="step ok tap" disabled={!canConfirm} onclick={confirmExt} title={t("이 단축키로 저장")} aria-label={t("이 단축키로 저장")}><Icon name="check" /></button>
-					<button class="step tap" onclick={stopExt} title={t("취소")} aria-label={t("취소")}><Icon name="x" /></button>
+					<button class="step ok tap" disabled={!canConfirm} onclick={confirmExt} data-tip={t("이 단축키로 저장")} aria-label={t("이 단축키로 저장")}><Icon name="check" /></button>
+					<button class="step tap" onclick={stopExt} data-tip={t("취소")} aria-label={t("취소")}><Icon name="x" /></button>
 				{:else}
 					<button class="key" class:none={!x.combo} onclick={() => startExt(x)}>
 						{#if x.combo}{formatCombo(x.combo)}{:else}{t("없음")}{/if}
 					</button>
-					<button class="reset tap" disabled={!x.combo} onclick={() => setExt(x, "")} title={t("단축키 없애기")} aria-label={t("{name} 단축키 없애기", { name: x.label })}><Icon name="x" /></button>
-					<button class="reset tap" disabled={!x.override} onclick={() => extensions.resetShortcutCombo(x.owner, x.id)} title={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: x.label })}><Icon name="undo" /></button>
+					<button class="reset tap" disabled={!x.combo} onclick={() => setExt(x, "")} data-tip={t("단축키 없애기")} aria-label={t("{name} 단축키 없애기", { name: x.label })}><Icon name="x" /></button>
+					<button class="reset tap" disabled={!x.override} onclick={() => extensions.resetShortcutCombo(x.owner, x.id)} data-tip={t("기본값으로")} aria-label={t("{name} 기본값으로", { name: x.label })}><Icon name="undo" /></button>
 				{/if}
 			</li>
 		{/each}

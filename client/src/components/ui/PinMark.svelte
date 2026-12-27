@@ -37,7 +37,7 @@
 	const name = $derived(label ?? (kind === "goal" ? t("목표") : t("고정됨")));
 </script>
 
-<span class="pinmark k-{kind} t-{tone}" class:quiet role="img" aria-label={name} title={name}>
+<span class="pinmark k-{kind} t-{tone}" class:quiet role="img" aria-label={name} data-tip={name}>
 	{#if kind === "goal"}
 		<!-- a ring with a filled centre, sized to match the pin's painted footprint (~6.4px inside 9px) -->
 		<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7.4" class="ring" /><circle cx="12" cy="12" r="2.6" class="dot" /></svg>

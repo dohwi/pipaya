@@ -151,6 +151,12 @@ describe("inline image and media deduplication", () => {
 		expect(root.querySelectorAll("a.wd-file")).toHaveLength(1);
 	});
 
+	test("link titles become text hints without creating markup or native titles", () => {
+		const root = parseHtml(renderMarkdown('[link](https://example.org "<em>label</em>") plain'));
+		expect(root.querySelector("a")?.getAttribute("data-tip")).toBe("<em>label</em>");
+		expect(root.querySelector("[title], em")).toBeNull();
+	});
+
 	test("workdir file links split directory and basename for narrow truncation, and keep non-path labels intact", () => {
 		const root = parseHtml(
 			renderMarkdown(
@@ -159,10 +165,10 @@ describe("inline image and media deduplication", () => {
 		);
 		const links = [...root.querySelectorAll("a.wd-file")];
 		expect(links).toHaveLength(3);
-		expect(links[0]?.getAttribute("title")).toBe("client/src/App.svelte");
+		expect(links[0]?.getAttribute("data-tip")).toBe("client/src/App.svelte");
 		expect(links[0]?.querySelector(".wd-dir")?.textContent).toBe("client/src/");
 		expect(links[0]?.querySelector(".wd-base")?.textContent).toBe("App.svelte");
-		expect(links[1]?.getAttribute("title")).toBe("out/report.pdf");
+		expect(links[1]?.getAttribute("data-tip")).toBe("out/report.pdf");
 		expect(links[1]?.querySelector(".wd-lbl")?.textContent).toBe("report.pdf");
 		expect(links[2]?.querySelector(".wd-lbl code")?.textContent).toBe("src/a.ts");
 	});

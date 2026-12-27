@@ -138,11 +138,11 @@
 					onclick={goBack}
 				/>
 			{/if}
-			<span class="st" title={isClosed ? t("닫힘") : ACTIVITY_LABEL[activity]}><AgentBadge id={session} {server} state={activity} size={24} /></span>
+			<span class="st" data-tip={isClosed ? t("닫힘") : ACTIVITY_LABEL[activity]}><AgentBadge id={session} {server} state={activity} size={24} /></span>
 		</span>
 	{/snippet}
 	{#snippet headerActions()}
-		<button class="open tap" onclick={openChat} aria-label={isClosed ? t("다시 열기") : t("대화 열기")} title={isClosed ? t("다시 열기") : t("대화 열기")}>
+		<button class="open tap" onclick={openChat} aria-label={isClosed ? t("다시 열기") : t("대화 열기")} data-tip={isClosed ? t("다시 열기") : t("대화 열기")}>
 			<Icon name={isClosed ? "undo" : "arrow-right"} />
 			<span class="lbl">{isClosed ? t("다시 열기") : t("대화 열기")}</span>
 		</button>

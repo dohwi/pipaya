@@ -309,7 +309,7 @@ Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 /
 | `pointer: coarse` | touch: action buttons are always visible, `.tap` adds an invisible 44px hit area |
 
 **Hints belong to the control.** Keep the accessible name or visible label; add `tip` or a more specific `title` on
-`IconButton`, `title` on `Button`, or `data-tip` on plain HTML. Don't add a second native `title`. `lib/tooltip.ts`
+`IconButton`, `title` on `Button`, or `data-tip` on plain HTML. `ui-lint` rejects native `title` on HTML controls, including `{title}` shorthand. Keep iframe names accessible. `lib/tooltip.ts`
 shows one non-interactive text hint after 420ms (90ms for keyboard navigation or a neighbouring control), separates
 shortcut keys and flips at the viewport edge. Escape dismisses the hint first. Keep `use:tapTitle` for touch readouts
 and dedicated hover cards for rich content. Do not add hints to an already open popup trigger.

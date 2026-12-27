@@ -176,7 +176,7 @@
 							<li>
 								<ListItem off={f.action === "skip"}>
 									{#snippet title()}
-										<span class="name file-path" title={f.path}>{f.path}</span>
+										<span class="name file-path" data-tip={f.path}>{f.path}</span>
 										{#if f.conflict}
 											<Badge size="sm" tone="warn">{conflictLabel(f)}</Badge>
 										{/if}

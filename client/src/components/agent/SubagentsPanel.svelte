@@ -296,7 +296,7 @@
 										<span class="name mono">{r.name}</span>
 										{#if model.invalid}<Badge size="sm" tone="warn" title={model.hint}>{t("모델 사용 불가")}</Badge>{/if}
 										<span class="role-meta">
-											<span class="role-model" class:invalid={model.invalid} title={model.hint}>{model.name}</span>
+											<span class="role-model" class:invalid={model.invalid} data-tip={model.hint}>{model.name}</span>
 											<span aria-hidden="true">·</span>
 											<span>{t("도구 {n}개", { n: r.tools.length })}</span>
 										</span>
@@ -305,7 +305,7 @@
 								{/snippet}
 								{#snippet sub()}
 									{@const summary = r.description || [r.thinking, r.maxTurns > 0 && t("최대 {n}회", { n: r.maxTurns })].filter(Boolean).join(" · ")}
-									<span title={summary}>{summary}</span>
+									<span data-tip={summary}>{summary}</span>
 								{/snippet}
 								{#snippet trail()}<Switch checked={r.enabled} disabled={busy} onchange={(on) => toggle(r, on)} label={r.name} />{/snippet}
 							</ListItem>

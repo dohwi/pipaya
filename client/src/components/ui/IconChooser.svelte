@@ -111,7 +111,7 @@
 		<div class="colors">
 			<button type="button" class="swatch auto" aria-pressed={!color} onclick={() => (color = undefined)}>{t("자동")}</button>
 			{#each ICON_COLOR_NAMES as c (c)}
-				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} title={t(COLOR_LABEL[c])} onclick={() => (color = c)}></button>
+				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} data-tip={t(COLOR_LABEL[c])} onclick={() => (color = c)}></button>
 			{/each}
 		</div>
 	</FormField>
@@ -135,7 +135,7 @@
 				<SearchField label={t("아이콘 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
 				<div class="grid" role="group" aria-label={t("기본 아이콘")}>
 					{#each shapes as [id, g] (id)}
-						<button type="button" class="cell" aria-pressed={glyph === id} aria-label={t(g.label)} title={t(g.label)} onclick={() => (glyph = id)}>
+						<button type="button" class="cell" aria-pressed={glyph === id} aria-label={t(g.label)} data-tip={t(g.label)} onclick={() => (glyph = id)}>
 							<svg viewBox="0 0 24 24" aria-hidden="true"><path d={g.path} /></svg>
 						</button>
 					{:else}

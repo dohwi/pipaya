@@ -276,7 +276,7 @@
 			<span class="fail">{tools.length > 1 ? t("{n}개 실패", { n: failed }) : t("실패")}</span>
 		{/if}
 		{#if total}
-			{#if endedAt}<time class="dur" datetime={new Date(endedAt).toISOString()} title={endedTitle}>{duration(total)}</time>
+			{#if endedAt}<time class="dur" datetime={new Date(endedAt).toISOString()} data-tip={endedTitle}>{duration(total)}</time>
 			{:else}<span class="dur">{duration(total)}</span>{/if}
 		{/if}
 	{/if}

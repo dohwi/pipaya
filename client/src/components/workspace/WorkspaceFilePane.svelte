@@ -1342,7 +1342,7 @@
 							</div>
 						</div>
 					{:else if kind === "pdf" && mediaUrl}
-						<iframe class="pdf" src={mediaUrl} title={fileName}></iframe>
+						<iframe class="pdf" src={mediaUrl} title="" aria-label={fileName}></iframe>
 					{:else if (kind === "audio" || kind === "video") && mediaFailed}
 						<div class="stage">
 							<EmptyState tone="plain" compact>{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</EmptyState>
@@ -1391,7 +1391,7 @@
 						</div>
 					{:else if kind === "html" && showRichPreview && htmlUrl}
 						<!-- fully sandboxed: no scripts, no same-origin, no forms, no navigation -->
-						<iframe class="html" src={htmlUrl} sandbox="" referrerpolicy="no-referrer" title={fileName}></iframe>
+						<iframe class="html" src={htmlUrl} sandbox="" referrerpolicy="no-referrer" title="" aria-label={fileName}></iframe>
 					{:else if table}
 						<div class="tablewrap">
 							<table>

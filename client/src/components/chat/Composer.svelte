@@ -1486,7 +1486,9 @@
 			},
 			onfailure: (reason, error) => {
 				stopCapture(true);
-				app.toast(t(FAILURE_TEXT[reason === "device" ? micFailure(error) : reason]), "error", id);
+				const failure = reason === "device" ? micFailure(error) : reason;
+				app.toast(t(FAILURE_TEXT[failure]), failure === "micDenied" ? "info" : "error", id, failure === "micDenied"
+					? { label: t("마이크 권한"), run: () => app.openSettings("input") } : undefined);
 			},
 		});
 		capture = rec;

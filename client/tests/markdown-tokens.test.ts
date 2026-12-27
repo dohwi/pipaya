@@ -117,7 +117,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		]);
 
 		const skills = [...host.querySelectorAll<HTMLButtonElement>("button.wd-skill")];
-		expect(skills.map((b) => [b.textContent, b.dataset.skill, b.title])).toEqual([
+		expect(skills.map((b) => [b.textContent, b.dataset.skill, b.dataset.tip])).toEqual([
 			["/skill:orchestrate", "orchestrate", "View skill orchestrate"],
 			["/skill:release", "release", "View skill release"],
 		]);
@@ -264,7 +264,7 @@ describe("decorateMarkdownTokens + patchHtml", () => {
 		});
 
 		const selfChips = [...host.querySelectorAll<HTMLSpanElement>("span.wd-mention.wd-self")];
-		expect(selfChips.map((s) => [s.textContent, s.dataset.mentionSelf, s.title])).toEqual([
+		expect(selfChips.map((s) => [s.textContent, s.dataset.mentionSelf, s.dataset.tip])).toEqual([
 			["@서아", "1", "현재 대화"],
 			["@서아", "1", "현재 대화"],
 		]);

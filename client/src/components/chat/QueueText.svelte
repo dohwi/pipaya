@@ -53,7 +53,7 @@
 	<p class="full"><TokenText text={body} sessionId={app.queueDialog} /></p>
 {:else}
 	<span class="line">
-		{#if head}<span class="from" title={head.from}><Icon name={server ? "server" : "chat"} /><span class="who">{head.from}</span></span>{/if}
+		{#if head}<span class="from" data-tip={head.from}><Icon name={server ? "server" : "chat"} /><span class="who">{head.from}</span></span>{/if}
 		<span class="qt">{body}</span>
 	</span>
 {/if}

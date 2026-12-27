@@ -464,10 +464,10 @@
 							{#snippet trail()}<Switch checked={s.enabled} disabled={busy} onchange={(on) => toggle(s, on)} label={labelOf(s)} />{/snippet}
 							<p class="desc">{s.prompt}</p>
 							<p class="meta">
-								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{" · "}
-								{#if s.enabled && s.nextRunAt}<span title={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
+								{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} data-tip={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{" · "}
+								{#if s.enabled && s.nextRunAt}<span data-tip={fullTime(s.nextRunAt)}>{t("다음 실행 {when}", { when: liveNext(s.nextRunAt) })}</span>
 								{:else}{t("꺼져 있음")}{/if}
-								{#if s.lastRunAt}{" · "}<span title={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
+								{#if s.lastRunAt}{" · "}<span data-tip={fullTime(s.lastRunAt)}>{t("마지막 {when}", { when: livePast(s.lastRunAt) })}</span>{/if}
 							</p>
 							{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{s.lastError}</p>{/if}
 						</ListItem>
@@ -521,12 +521,12 @@
 									{/snippet}
 									<p class="desc">{s.prompt}</p>
 									<p class="meta">
-										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} title={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
+										{#if sessionOf(s.sessionId)}<button type="button" class="sess-link" onclick={() => openTarget(s.sessionId)} data-tip={t("이 대화 열기")}>{sessionLabel(s.sessionId)}</button>{:else}{t("닫은 대화")}{/if}{#if historyDays > 0 || s.lastRunAt}{" · "}{/if}
 										{#if historyDays > 0}
-											{#if s.lastRunAt}<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
+											{#if s.lastRunAt}<span data-tip={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) }) : t("{when} 실행 · {day}에 지워짐", { when: livePast(s.lastRunAt), day: shortDate(purgeAt(s, historyKeepMs)) })}</span>
 											{:else}{t("{day}에 지워짐", { day: shortDate(purgeAt(s, historyKeepMs)) })}{/if}
 										{:else if s.lastRunAt}
-											<span title={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀", { when: livePast(s.lastRunAt) }) : t("{when} 실행", { when: livePast(s.lastRunAt) })}</span>
+											<span data-tip={fullTime(s.lastRunAt)}>{s.lastStatus?.startsWith("skipped") ? t("{when} 건너뜀", { when: livePast(s.lastRunAt) }) : t("{when} 실행", { when: livePast(s.lastRunAt) })}</span>
 										{/if}
 									</p>
 									{#if s.lastStatus === "error" && s.lastError}<p class="meta err">{s.lastError}</p>{/if}

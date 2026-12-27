@@ -180,7 +180,7 @@
 		<div class="restore">
 			<span class="txt">
 				<span class="t">{t("마지막 가져오기 이전 상태")}</span>
-				<span class="s">{#if savedAt}<span title={fullTime(savedAt)}>{t("{when} 백업됨", { when: livePast(savedAt) })}</span>{" · "}{/if}{t("이 기기에만 저장되어 있습니다")}</span>
+				<span class="s">{#if savedAt}<span data-tip={fullTime(savedAt)}>{t("{when} 백업됨", { when: livePast(savedAt) })}</span>{" · "}{/if}{t("이 기기에만 저장되어 있습니다")}</span>
 			</span>
 			{#if !confirmingRestore}
 				<Button size="sm" onclick={() => (confirmingRestore = true)}>{t("되돌리기")}</Button>

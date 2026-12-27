@@ -505,11 +505,11 @@
 						<img bind:this={picImg} src={url} alt={open.file.name} draggable="false" />
 					</button>
 					{#if picScale > 1}
-						<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} title={t("맞춤")}>{Math.round(picScale * 100)}%</button>
+						<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} data-tip={t("맞춤")}>{Math.round(picScale * 100)}%</button>
 					{/if}
 				</div>
 			{:else if kind === "pdf" && url}
-				<iframe class="pdf" src={url} title={open.file.name}></iframe>
+				<iframe class="pdf" src={url} title="" aria-label={open.file.name}></iframe>
 			{:else if (kind === "audio" || kind === "video") && mediaFailed}
 				<div class="note">{t("재생할 수 없는 파일입니다. 파일이 깨졌거나 이 기기가 지원하지 않는 코덱일 수 있습니다. 저장해서 열어 보세요.")}</div>
 			{:else if kind === "audio" && url}
@@ -520,7 +520,7 @@
 				<EmptyState tone="plain" compact>{t("빈 파일입니다")}</EmptyState>
 			{:else if kind === "html" && htmlUrl && !source}
 				<!-- fully sandboxed: no scripts, no same-origin, no forms, no navigation -->
-				<iframe class="html" src={htmlUrl} sandbox="" referrerpolicy="no-referrer" title={open.file.name}></iframe>
+				<iframe class="html" src={htmlUrl} sandbox="" referrerpolicy="no-referrer" title="" aria-label={open.file.name}></iframe>
 			{:else if lineView}
 				{@const endLineNum = lineView.start + lineView.rows.length - 1}
 				<div class="lines" style:--lno-w={`${Math.max(3, String(endLineNum).length)}ch`} bind:this={linesHost}>

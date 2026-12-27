@@ -31,7 +31,7 @@
 	);
 </script>
 
-<div class="running" role="status" aria-label={label} title={label}>
+<div class="running" role="status" aria-label={label} data-tip={label}>
 	<ToolMark id={first.id} name={first.name} args={first.args} />
 	<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
 	<span class="lbl">{t("실행 중")}</span>
