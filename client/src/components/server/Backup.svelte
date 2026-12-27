@@ -262,7 +262,7 @@
 	}
 	@media (max-width: 640px) {
 		.actions > :global(.btn) {
-			flex: 1;
+			flex: 1 1 100%;
 		}
 	}
 	.actions :global(svg) {
