@@ -25,7 +25,7 @@
 {#if settings}
 	{@const s = settings}
 	<section class="set-group">
-		<div class="section-label">{t("폴백 모델")}</div>
+		<div class="section-label">{t("폴백 모델")}<span class="hint" role="status">{setting.busy ? t("저장 중…") : ""}</span></div>
 		<ServerModelField
 			{serverId}
 			{models}
@@ -50,7 +50,7 @@
 				{t("모델이 응답 없이 반복해서 끊기면 이 모델로 자동 전환해 이어갑니다.")}
 			{/if}
 		</p>
-		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
+		{#if setting.error}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
 {/if}
 
@@ -60,7 +60,25 @@
 		flex-direction: column;
 		gap: 8px;
 	}
+	.section-label {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+	}
+	section > :global(.trigger.field) {
+		height: auto;
+		min-height: var(--control-h);
+		padding-block: 8px;
+	}
+	section > :global(.trigger.field .mname) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	@media (pointer: coarse) {
+		section > :global(.trigger.field) { min-height: 44px; }
+	}
 	.note {
+		overflow-wrap: anywhere;
 		margin: 0;
 	}
 	.bad {
