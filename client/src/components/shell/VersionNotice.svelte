@@ -43,7 +43,7 @@
 	<div class="strip" class:danger={kind === "update-app"} role={kind === "update-app" ? "alert" : "status"} in:surfaceIn={{ y: -10 }} out:surfaceOut={{ y: -10 }}>
 		<span class="msg">
 			{#if kind === "update-app"}
-				{t("이 서버는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요")}
+				{updater.phase === "restart-error" ? updater.error : t("이 서버는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요")}
 			{:else if serverUpdater.available}
 				{t("서버가 앱보다 오래된 버전입니다. 일부 기능이 동작하지 않을 수 있습니다")}
 			{:else}
@@ -51,7 +51,7 @@
 			{/if}
 			{#if serverUpdater.error}<span class="err">{serverUpdater.error}</span>{/if}
 		</span>
-		{#if kind === "update-app" && updater.supported}
+		{#if kind === "update-app" && updater.supported && updater.phase !== "restart-error"}
 			<button type="button" class="act" disabled={updater.phase === "checking"} aria-busy={updater.phase === "checking" || undefined} onclick={updateApp}>{updater.phase === "checking" ? t("확인 중…") : t("업데이트 확인")}</button>
 		{:else if kind === "update-server" && serverUpdater.available}
 			{#if pending}
