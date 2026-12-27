@@ -273,6 +273,17 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
 		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred) }),
 	});
+	app.get("/continuations", {
+		schema: { response: { 200: Type.Array(Type.Object({ id: Type.String(), revision: Type.Integer(), reason: Type.Union([Type.Literal("limit"), Type.Literal("transient")]) })), ...S.errors(401) } },
+		handler: async () => sessions.continuations(),
+	});
+	app.post("/sessions/:id/continue", {
+		schema: { params: S.IdParams, body: Type.Object({ revision: Type.Integer({ minimum: 0 }) }), response: { 202: Type.Object({ accepted: Type.Boolean() }), ...S.errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => {
+			await sessions.continueWork(req.params.id, req.body.revision);
+			return reply.status(202).send({ accepted: true });
+		},
+	});
 	app.post("/sessions/:id/retry", {
 		schema: { params: S.IdParams, response: { 202: Type.Object({ accepted: Type.Literal("retry") }), ...S.errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {

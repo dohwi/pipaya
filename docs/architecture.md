@@ -60,6 +60,8 @@ For a new chat or fork, `EventBus.commit()` stores the session, any copied histo
 
 The client guards interactive launches before waiting for a connection or a POST. Navigation cancels the right to take focus, not a write already in flight. For a manual retry after an uncertain new-chat or fork response, the client reuses a request ID. `SessionRequests` matches it to the caller, source and input, not just the source: two intentional branches are still independent. This is bounded, in-memory retry protection (up to five minutes), not a guarantee across restarts. Older servers ignore the optional ID.
 
+Work status offers manual batch continuation for visible failures. Reading a chat clears an inbox mark, not its eligibility: the server checks the stored error tail and latest run outcome, then rechecks readiness and history revision on each request. Native sessions retry the failed reply, CLI sessions receive a continuation prompt instead of replaying actions, and usage-limited goals resume through the goal manager. A reset time only gates availability; it never starts work.
+
 To add an event, add its name to `server/src/shared/events.ts`. `EventSource` delivers only names registered there. Then handle it in the client and decide what happens to a client that missed it.
 
 ## Server (`server/src/`)

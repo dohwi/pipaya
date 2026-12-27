@@ -59,7 +59,7 @@ import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResult
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { KEYS_FREE_AT, classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { DEFAULT_NETWORK_WAIT, type NetworkWait } from "./internet-check.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
@@ -75,7 +75,7 @@ import { AgyDelegateSession, cliContextTokens, cliDelegate } from "./acp/delegat
 import { AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
-import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
+import { classifyAcpFailure, modelOnAccount, type AcpFailure, type AcpLimitMark } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { escapeHandoffHints, HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { isElevatedMode } from "./acp/agent.ts";
@@ -2880,6 +2880,35 @@ export class SessionManager {
 		if (removed) this.releaseRequestKey(this.deferredRequestKey.get(removed));
 		this.bus.publish(id, "message_dequeued", { mode, text });
 		return true;
+	}
+
+	continuations(only?: string) {
+		return this.store.failedTails(only).flatMap(id => {
+			const record = this.get(id);
+			const live = this.live.get(id);
+			if (record.scheduled || record.parentId || live?.running || live?.compacting || live?.deferred?.length ||
+				live?.agent.hasQueuedMessages() || this.questions?.list(id).length || this.rewinding.has(id) || this.activeSends.has(id)) return [];
+			const goal = this.goals?.get(id);
+			if (goal && goal.status !== "complete" && goal.status !== "usage_limited") return [];
+			const last = this.store.lastMessages(id, 1)[0]?.message;
+			if (last?.role !== "assistant" || last.stopReason !== "error" || last.provider !== record.provider || last.model !== record.model) return [];
+			const { pipayaLimit: mark, [KEYS_FREE_AT]: freeAt } = last as { pipayaLimit?: AcpLimitMark; [KEYS_FREE_AT]?: number };
+			if (Math.max(mark?.resetsAt ?? 0, freeAt ?? 0) > Date.now()) return [];
+			const limit = mark || classifyAcpFailure({ message: last.errorMessage }).kind === "limit";
+			if (!limit && classifyUpstreamError(last) !== "transient") return [];
+			return [{ id, revision: this.store.historyRevision(id), reason: limit ? "limit" as const : "transient" as const }];
+		});
+	}
+
+	/** Claim one displayed failure, never whatever newer turn happens to be idle now. */
+	async continueWork(id: string, revision: number) {
+		if (this.continuations(id)[0]?.revision !== revision) throw conflict("work has changed");
+		if (this.goals?.get(id)?.status === "usage_limited") {
+			this.goals.patch(id, { status: "active" });
+		} else if (isAcpProvider(this.get(id).provider)) {
+			// The CLI owns its transcript. Do not replay a prompt that may have already run tools.
+			await this.send(id, { mode: "prompt", text: "Continue the interrupted task. Check the current state first and do not repeat completed steps. Reply in the original language." });
+		} else this.retry(id);
 	}
 
 	/** Retry after an error/abort: drops the failed assistant message and re-requests. */

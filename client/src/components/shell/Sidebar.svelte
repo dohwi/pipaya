@@ -855,13 +855,16 @@
 	let workNameW = $state(0);
 	let numberWidths = $state<Partial<Record<Activity, number>>>({});
 	const workFit = $derived.by(() => {
-		const states = URGENCY.filter((s) => s !== "idle" && app.workSummary.counts[s]);
-		if (!workW) return "";
-		// Each badge adds 12px glyph + 1px optical gap + 8px padding; 4px between badges.
-		const need = states.reduce((w, s) => w + 21 + (numberWidths[s] ?? 0), Math.max(0, states.length - 1) * 4);
-		const room = workW - 44; // row padding (24), inbox (16) and gap (4)
-		if (need <= room - workNameW - 4) return "";
-		return need <= room ? "nameless" : "nameless dense";
+		const digits = URGENCY.flatMap((s) => (s !== "idle" && app.workSummary.counts[s] ? [String(Math.min(app.workSummary.counts[s], 100)).length] : []));
+		if (!workW || !digits.length) return "";
+		const need = (gap: number, icon = 12) => digits.reduce((w, d) => w + icon + 1 + d * 8, (digits.length - 1) * gap);
+		const room = workW - 44; // the row's padding (24), its icon (16) and the gap after it (4)
+		const labelled = room - workNameW - 4;
+		if (need(12) <= labelled) return "";
+		if (need(4) <= labelled) return "tight";
+		if (need(12) <= room) return "nameless";
+		if (need(4) <= room) return "nameless tight";
+		return need(4, 10) <= room ? "nameless tight small-icons" : "nameless bare";
 	});
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	// Measure the actual translation and optional count, even while labels are out of flow.
@@ -1171,11 +1174,11 @@
 	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
-	/* the open tab: a soft wash that fades out to the right and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
+	/* the open tab: a soft even wash and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
 	:global(:where(.side) .list .slide-ind),
 	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
-		background: linear-gradient(90deg, color-mix(in srgb, var(--text) 13%, transparent), color-mix(in srgb, var(--text) 5%, transparent));
+		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}
 	:global(:where(.side) .list .slide-ind) {
 		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
@@ -1215,41 +1218,39 @@
 	.wcounts {
 		flex: 1;
 		min-width: 0;
-		height: 18px;
+		height: 20px;
 		overflow: hidden;
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;
-		gap: 4px;
+		gap: 12px;
 	}
+	.tight .wcounts { gap: 4px; }
 	.wcount {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		box-sizing: border-box;
-		flex: none;
-		height: 18px;
-		padding: 0 4px;
-		border-radius: var(--radius-xs);
-		color: var(--text-dim);
-		font-size: var(--fs-2xs);
+		height: 20px;
+		color: var(--text-faint);
+		font-size: var(--fs-xs);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
-		line-height: 18px;
+		line-height: 20px;
 	}
 	.wcount :global(svg) {
 		width: 12px;
 		height: 12px;
-		margin-right: 1px; /* optical: the glyph keeps 1.5px of its own box clear, so the digits stand about 2px off it */
+		margin-right: 1px; /* optical: the inset of the 12px glyph adds another pixel before the count */
 	}
-	.wcount.neutral { padding: 0; }
-	.wcount.info { background: var(--info-soft); color: var(--info); }
-	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
-	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
-	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
-	/* Four 99+ counts at minimum width: recover 22px without dropping any state glyph. */
-	.dense .wcounts { gap: 2px; /* compact: save 6px across three gaps */ }
-	.dense .wcount { padding: 0 2px; /* compact: save 4px per badge */ }
+	.wcount.info { color: var(--info); }
+	.wcount.ok { color: var(--ok); }
+	.wcount.warn { color: var(--warn); }
+	.wcount.danger { color: var(--danger); }
+	.small-icons .wcount :global(svg) { width: 10px; height: 10px; }
+	/* the last resort: until then the glyphs stay, so colour is never the only cue */
+	.bare .wcount :global(svg) {
+		display: none;
+	}
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);
@@ -1317,6 +1318,10 @@
 		background: var(--bg-active);
 		color: var(--text);
 	}
+	.navbtn.work {
+		height: 40px;
+		margin-bottom: 4px;
+	}
 	.sico {
 		position: relative;
 		display: inline-flex;
@@ -1347,6 +1352,9 @@
 		}
 		.navbtn {
 			height: 40px;
+		}
+		.navbtn.work {
+			height: 44px;
 		}
 	}
 

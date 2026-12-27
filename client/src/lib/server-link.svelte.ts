@@ -602,6 +602,8 @@ export class ServerLink {
 	}
 
 	private activityRevision = 0;
+	/** Invalidates the on-demand work-status list, even when a watched failure has no unread mark. */
+	continuationRevision = $state(0);
 	private terminalRevision = 0;
 
 	/** Reads of sessions the lists do not hold, by id; a deletion drops its entry so a late reply cannot bring the row back. */
@@ -643,6 +645,8 @@ export class ServerLink {
 		if (e.id > this.cursor) this.cursor = e.id;
 		// A live transition can race a snapshot even when it is not persisted (id = 0).
 		if (e.type.startsWith("terminal_")) this.terminalRevision++;
+		if (e.type === "run_finished" || e.type === "session_rewound" || e.type === "goals_updated" ||
+			e.type === "question_resolved" || e.type === "compaction_finished" || e.type === "session_updated") this.continuationRevision++;
 		if (e.type === "run_started" || e.type === "run_finished" || e.type.startsWith("question_") ||
 			e.type.startsWith("compaction_") || e.type === "session_unread" || e.type === "session_deleted" ||
 			(e.type === "session_updated" && e.data.closed)) this.activityRevision++;

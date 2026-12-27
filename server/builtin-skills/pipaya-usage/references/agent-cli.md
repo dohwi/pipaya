@@ -22,6 +22,8 @@ Use `server_settings` sections `cliCompaction` and `failover` (`server-settings.
 
 `failover` → `{agy: {distribute: true}}` (also `claude`, `codex`, `copilot`) enables parallel distribution independently of refusal switching. Default off. New automatic chats and `*/<model>` workers use eligible accounts in priority order, skipping full accounts when possible. Excluded accounts do not participate. Add `roundRobin: true` to alternate eligible accounts per new automatic task rather than filling the first. Only pool accounts trusted with the same work.
 
+After a usage reset, open **Work status** and choose **Resume all** beside the status filter. Only the matching visible chats with a usage-limit or temporary-error badge are included. A CLI receives a new instruction to check existing work before continuing. This is manual, not an automatic retry at reset.
+
 ## HTTP reference (authorized integrations only)
 
 | Method | Path | Body / notes |

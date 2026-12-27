@@ -416,6 +416,8 @@ function fileLocation(res: Response) {
 	return undefined;
 }
 
+export interface Continuation { id: string; revision: number; reason: "limit" | "transient" }
+
 export class Api {
 	constructor(
 		private conn: Connection,
@@ -1265,6 +1267,8 @@ export class Api {
 			...(expectedRunId ? { expectedRunId } : {}),
 			command: { name: "compact", ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) },
 		});
+	continuations = () => this.req<Continuation[]>("GET", "/continuations");
+	continueWork = (id: string, revision: number) => this.req<{ accepted: true }>("POST", `/sessions/${id}/continue`, { revision });
 	retry = (id: string) => this.req<{ accepted: "retry" }>("POST", `/sessions/${id}/retry`);
 	/** Resolves only after the server has durably committed the compacted model context. */
 	compactSession = (id: string, customInstructions?: string) =>
