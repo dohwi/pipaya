@@ -3658,7 +3658,7 @@ class AppStore {
     // ordinary navigation eviction never runs. Keep one extra speculative slot.
     if (this.hoverChat) this.dropHover(this.hoverChat);
     const loading = this.ensureChat(id);
-    const chat = this.chats[id];
+    const chat = this.chatOf(id);
     if (!chat) return;
     this.hoverChat = chat;
     void loading.then(() => {
