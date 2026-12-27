@@ -54,7 +54,7 @@
 		<!-- The row is a div so the pick button and the star button are siblings (no button inside a button). -->
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
-			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : undefined} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
+			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} title={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
 				{#if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
@@ -227,7 +227,11 @@
 	.pin:active { scale: 0.85; }
 	.n {
 		flex: none;
-		min-width: 128px;
+		min-width: 0;
+		width: min(160px, 45%);
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
 		font-size: var(--fs-sm);
 		font-weight: 600;
 		color: var(--text);
@@ -239,7 +243,11 @@
 		color: var(--text-faint);
 	}
 	.row.on .glyph { color: var(--text); }
-	.glyph + .n { min-width: 112px; } /* fit /model [model] without shifting its description */
+	/* Reserve the same label column with or without the leading glyph. */
+	.glyph + .n { width: min(138px, calc(45% - 22px)); }
+	.n:has(+ .d:empty) { width: auto; flex: 1; }
+	.d:empty { display: none; }
+	@media (hover: none) { .row.on .n { white-space: normal; overflow-wrap: anywhere; } }
 	.n.skill {
 		color: var(--accent);
 	}
@@ -272,9 +280,6 @@
 		color: var(--text-faint);
 	}
 	@media (max-width: 640px) {
-		.n, .glyph + .n {
-			min-width: 0;
-		}
 		.d {
 			font-size: var(--fs-xs);
 		}
@@ -285,6 +290,10 @@
 		.cmd { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
 		.row:has(.acts) .cmd { padding-right: 4px; }
 		.acts { margin-right: 4px; }
+		.cmd { gap: 8px; }
+		.glyph { margin-right: 0; }
+		.n, .glyph + .n { width: 42%; }
+		@media (hover: none) { .row.on .d { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; } }
 		.none { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
 	}
 </style>
