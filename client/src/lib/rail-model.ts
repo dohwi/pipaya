@@ -9,6 +9,22 @@ import { leafName, shortName, unreachable, type ServerState } from "./sidebar-mo
 /** The first character (a whole code point, so Hangul and emoji survive) of a label in capitals; "?" for a blank one. */
 export const railInitial = (source: string): string => [...source.trim()][0]?.toUpperCase() ?? "?";
 
+/** Printed words inside a hyphenated name: letters and digits only, so other scripts and emoji keep one whole letter. */
+const ASCII_WORD = /^[A-Za-z0-9]+$/;
+
+/**
+ * The tile letters of a git member's branch name: its last path segment (`tmp/dev/workspace/shop-web`), and for ASCII
+ * hyphen-separated words the first letter of the first two (`shop-web` -> `SW`, `shop-api` -> `SA`) so sibling worktrees
+ * stop sharing one letter. A single word, Hangul or emoji still gives one whole code point; the full name stays the tooltip.
+ */
+export function compactInitials(source: string): string {
+	const segs = source.replace(/\\/g, "/").split("/").filter(Boolean);
+	const last = segs[segs.length - 1] ?? "";
+	const words = last.split("-").filter(Boolean);
+	if (words.length > 1 && words.every((w) => ASCII_WORD.test(w))) return words.slice(0, 2).map(railInitial).join("");
+	return railInitial(words[0] ?? last);
+}
+
 /** A rail server is listed when it can be read and has at least one block (pinned folders with no tabs count). */
 export const railServerVisible = (state: ServerState, blockCount: number): boolean => !unreachable(state) && blockCount > 0;
 
@@ -27,12 +43,15 @@ export function dirLabel(path: string, home: string | undefined, customName?: st
 	return label(base);
 }
 
-/** A folder inside a project: git members read as their branch (unless renamed), manual ones as a standalone folder does. */
+/** A folder inside a project: git members read as their branch (unless renamed) with compact initials, manual ones as a standalone folder does. */
 export function memberLabel(path: string, home: string | undefined, o: { git: boolean; repos: RepoMap; customName?: string }): RailLabel {
 	const custom = o.customName?.trim();
 	if (custom) return label(custom);
 	const repo = o.git ? o.repos[path] : null;
-	if (repo) return label(branchLabel(path, repo).name);
+	if (repo) {
+		const name = branchLabel(path, repo).name;
+		return { name, initial: compactInitials(name) };
+	}
 	return label(leafName(path, home));
 }
 
