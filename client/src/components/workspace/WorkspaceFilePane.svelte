@@ -5,7 +5,7 @@
 	import { ApiError, errorText } from "../../lib/api";
 	import { MAX_CLIPBOARD_FILE_BYTES, copyFile, copyImage, copyText, fileCopyMessage, supportsFileClipboard } from "../../lib/clipboard";
 	import { highlightCode, onHighlightReady } from "../../lib/code-highlight";
-	import { baseName, extOf, parseTable, previewKind, sizeLabel, type PreviewKind } from "../../lib/files";
+	import { baseName, parseTable, previewKind, type PreviewKind } from "../../lib/files";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { t, tc } from "../../lib/i18n";
 	import { formatCombo } from "../../lib/keys";
@@ -19,7 +19,6 @@
 	import { buildFullFileDiff, canUseWorkingTreeHighlight, formatLineSpec, restoreEol, splitHighlightedHtml, type FullDiffRow } from "../../lib/workspace-edits";
 	import { workspaceViewer } from "../../lib/workspace-viewer.svelte";
 	import Markdown from "../chat/Markdown.svelte";
-	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
@@ -518,7 +517,7 @@
 					offset += (lines[i]?.length ?? 0) + 1;
 				}
 				ta.setSelectionRange(offset, offset);
-				ta.scrollTop = Math.max(0, (focusLine - 6) * 20);
+				ta.scrollTop = Math.max(0, (focusLine - 6) * parseFloat(getComputedStyle(ta).lineHeight));
 				if (editGutter) editGutter.scrollTop = ta.scrollTop;
 			}
 		});
@@ -555,6 +554,7 @@
 	}
 
 	function onEditorKey(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
 			e.preventDefault();
 			void commitEdit();
@@ -565,7 +565,7 @@
 			cancelEdit();
 			return;
 		}
-		if (e.key === "Tab" && editArea) {
+		if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && editArea && !editSaving) {
 			e.preventDefault();
 			const start = editArea.selectionStart;
 			const end = editArea.selectionEnd;
@@ -918,14 +918,17 @@
 	}
 
 	function onCommentKey(e: KeyboardEvent) {
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === "Escape") {
 			e.preventDefault();
+			const opener = !phone && selection?.kind === "lines" ? scrollHost?.querySelector<HTMLButtonElement>(".row.picked .lnbtn") : null;
 			clearSelection();
+			opener?.focus({ preventScroll: true });
 		} else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
 			e.preventDefault();
 			if (commentText.trim()) void sendNow();
 			else insertToComposer();
-		} else if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+		} else if (e.key === "Enter" && !e.shiftKey) {
 			e.preventDefault();
 			insertToComposer();
 		}
@@ -1098,8 +1101,10 @@
 		{#if !hideMbarForBinary || workspaceViewer.splitEdge}
 		<div class="mbar" class:docked={!!workspaceViewer.splitEdge}>
 			{#if workspaceViewer.splitEdge}
-				<span class="split-name" title={selectedPath}>{baseName(selectedPath)}</span>
-				<IconButton icon="x" size="sm" label={t("닫기")} disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
+				<div class="split-title">
+					<span class="split-name" title={selectedPath}>{fileName}</span>
+					<IconButton icon="x" size="sm" label={t("닫기")} disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
+				</div>
 			{/if}
 			{#if editing}
 				<div class="mtools">
@@ -1111,8 +1116,8 @@
 					</Button>
 				</div>
 			{:else}
-				<div class="mleft">
-					{#if modeOptions.length > 0}
+				{#if modeOptions.length > 0}
+					<div class="mleft">
 						<Segmented
 							label={t("보기 모드")}
 							options={modeOptions}
@@ -1121,15 +1126,15 @@
 							full={false}
 							onchange={onModeChange}
 						/>
-					{/if}
-					{#if workspaceViewer.viewMode === "diff" && selectedChange && changeAnchors.length > 1}
-						<div class="cnav">
-							<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} onclick={() => jumpToChange(activeChangeIdx - 1)} />
-							<span class="cidx mono">{activeChangeIdx + 1}/{changeAnchors.length}</span>
-							<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} onclick={() => jumpToChange(activeChangeIdx + 1)} />
-						</div>
-					{/if}
-				</div>
+						{#if workspaceViewer.viewMode === "diff" && selectedChange && changeAnchors.length > 1}
+							<div class="cnav">
+								<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} onclick={() => jumpToChange(activeChangeIdx - 1)} />
+								<span class="cidx mono">{activeChangeIdx + 1}/{changeAnchors.length}</span>
+								<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} onclick={() => jumpToChange(activeChangeIdx + 1)} />
+							</div>
+						{/if}
+					</div>
+				{/if}
 				<div class="fact">
 					{#if canEditText}
 						<IconButton
@@ -1285,6 +1290,7 @@
 									<button
 										type="button"
 										class="lnbtn diff-ln"
+										aria-label={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										title={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										onpointerdown={(e) => onLinePointerDown(e, "diff", idx)}
 										onkeydown={(e) => onLineKeyClick(e, "diff", idx)}
@@ -1307,9 +1313,9 @@
 					{#if mediaLoading}
 						<div class="stage"><EmptyState tone="plain" loading compact>{t("파일을 불러오는 중…")}</EmptyState></div>
 					{:else if mediaError}
-						<div class="stage"><Notice tone="danger" size="sm">{mediaError}</Notice></div>
+						<div class="stage"><Notice tone="danger" size="sm" onretry={() => workspaceViewer.bumpMediaRefresh()}>{mediaError}</Notice></div>
 					{:else if kind === "asset" && mediaUrl}
-						{#key mediaUrl}<AssetPreview url={mediaUrl} name={fileName} />{/key}
+						<div class="stage">{#key mediaUrl}<AssetPreview url={mediaUrl} name={fileName} />{/key}</div>
 					{:else if kind === "image" && mediaUrl}
 						<div class="stage">
 							<div class="pic-stage" bind:this={picStage}>
@@ -1361,9 +1367,7 @@
 				{:else if currentFileData?.binary}
 					<div class="stage">
 						<div class="bcard">
-							<Badge mono>{extOf(fileName)}</Badge>
-							<span class="bname mono">{fileName}</span>
-							{#if displaySize !== undefined}<span class="bsize mono">{sizeLabel(displaySize)}</span>{/if}
+							<span class="binary-note">{t("미리볼 수 없는 형식입니다. 저장해서 열어 보세요.")}</span>
 							<div class="bact">
 								<Button size="sm" variant="primary" disabled={saving} onclick={downloadCurrentFile}>{t("저장")}</Button>
 								{#if canCopyCurrentFile}
@@ -1375,6 +1379,8 @@
 							</div>
 						</div>
 					</div>
+				{:else if currentFileData?.content === "" && !currentFileData.truncated}
+					<div class="stage"><EmptyState tone="plain" compact>{t("빈 파일입니다")}</EmptyState></div>
 				{:else if currentFileData}
 					{#if currentFileData.truncated}
 						<div class="trunc">{t("파일이 커서 앞부분만 표시합니다 (읽기 전용).")}</div>
@@ -1417,6 +1423,7 @@
 									<button
 										type="button"
 										class="lnbtn"
+										aria-label={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										title={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										onpointerdown={(e) => onLinePointerDown(e, "file", idx)}
 										onkeydown={(e) => onLineKeyClick(e, "file", idx)}
@@ -1461,7 +1468,7 @@
 						bind:value={commentText}
 						onkeydown={onCommentKey}
 						aria-label={commentHeading}
-						placeholder={t("수정 요청을 입력하거나 비우고 Enter로 줄 위치만 입력창에 넣으세요…")}
+						placeholder={t("수정 요청을 적어 주세요. 비우면 위치만 넣습니다.")}
 					></textarea>
 				</div>
 				<DialogFooter fill>
@@ -1504,7 +1511,7 @@
 						bind:value={commentText}
 						onkeydown={onCommentKey}
 						aria-label={commentHeading}
-						placeholder={t("수정 요청을 입력하거나 비우고 Enter로 줄 위치만 입력창에 넣으세요…")}
+						placeholder={t("수정 요청을 적어 주세요. 비우면 위치만 넣습니다.")}
 					></textarea>
 					<div class="cfoot">
 						<div class="cact">
@@ -1532,6 +1539,7 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--bg);
+		container: file-pane / inline-size;
 	}
 	.mbar {
 		display: none;
@@ -1549,8 +1557,16 @@
 			display: flex;
 		}
 	}
+	.split-title {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		flex: 1 1 96px;
+		min-width: 0;
+	}
 	.split-name {
-		flex: 1 1 80px;
+		flex: 1;
+		line-height: 20px;
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1561,6 +1577,7 @@
 	:global(main.narrow-main) .mbar {
 		display: flex;
 	}
+	.mleft { flex-wrap: wrap; }
 	.mleft,
 	.mtools {
 		display: inline-flex;
@@ -1572,8 +1589,19 @@
 		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
-		gap: 0; /* 32px sm buttons already carry 8px inner padding each (16px ink-to-ink), keeping icon spacing tight and uniform */
+		gap: 4px;
 		flex: none;
+	}
+	@container file-pane (max-width: 380px) {
+		.split-title { flex-basis: 100%; }
+		.split-title :global(.iconbtn) { margin-right: -8px; /* align with the download glyph below */ }
+		.mleft { flex: 1 1 auto; }
+	}
+	@container file-pane (max-width: 300px) {
+		.mleft, .mtools { flex: 1 1 100%; flex-wrap: wrap; }
+		.mleft :global(.seg) { width: 100%; grid-auto-columns: minmax(0, 1fr); }
+		.mleft :global(.seg > button) { white-space: normal; padding-inline: 4px; height: auto; min-height: 32px; overflow-wrap: anywhere; }
+		.fact { gap: 0; }
 	}
 	/* Pull only the final action button's 8px right inset outside the 12px gutter; `>` prevents matching nested wrapper spans like `[data-file-comment-btn]` */
 	.mbar .fact > :global(.iconbtn:last-child) {
@@ -1684,7 +1712,7 @@
 	}
 	.egutter {
 		flex: none;
-		width: 48px;
+		width: 56px; /* same number column in read and edit mode */
 		padding: 8px 8px 8px 4px;
 		overflow: hidden;
 		text-align: right;
@@ -1702,9 +1730,8 @@
 		flex: 1;
 		min-width: 0;
 		min-height: 0;
-		padding: 8px 12px;
+		padding: 8px 12px 8px 4px; /* code starts after the same 4px gap in both modes */
 		border: 0;
-		outline: none;
 		resize: none;
 		background: transparent;
 		color: var(--text);
@@ -1715,6 +1742,9 @@
 		overflow: auto;
 	}
 
+	.earea:focus-visible, .lnbtn:focus-visible {
+		outline-offset: -2px; /* stay inside the scrolling code surface */
+	}
 	.lines {
 		padding: 8px 0;
 		font-size: var(--fs-xs);
@@ -1824,6 +1854,18 @@
 		color: var(--text);
 		line-height: 20px;
 	}
+	/* A narrow split should still show the whole change without panning past the line numbers. */
+	@container file-pane (max-width: 560px) {
+		.row { min-width: 0; align-items: flex-start; contain-intrinsic-size: auto 24px; }
+		.txt { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+		.lnbtn, .egutter { width: 44px; padding-left: 4px; }
+		.row, .lnbtn, .dsig, .txt { line-height: 24px; }
+		.lines { font-size: var(--fs-sm); }
+		.lnbtn.diff-ln { width: 76px; padding: 0 4px; }
+		.hunk-acts { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+		.hunk-acts :global(.hunk-btn) { min-height: 32px; }
+	}
+
 	/* Reuse app syntax palette tokens from Markdown.svelte */
 	.txt :global(:is(.hljs-keyword, .hljs-doctag, .hljs-template-tag, .hljs-template-variable, .hljs-type, .hljs-variable.language_, .hljs-meta .hljs-keyword)) {
 		color: var(--syn-keyword);
@@ -1857,6 +1899,7 @@
 	.stage {
 		min-height: 100%;
 		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: minmax(0, 2fr) auto minmax(0, 3fr);
 		justify-items: center;
 		padding: 24px;
@@ -1906,6 +1949,11 @@
 		cursor: zoom-in;
 		max-width: 100%;
 	}
+	.pic-stage:has(.pic:focus-visible) {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
+	}
+	.pic:focus-visible { outline: none; /* the clipping stage draws the ring */ }
 	.pic img {
 		display: block;
 		max-width: 100%;
@@ -1967,26 +2015,13 @@
 		display: flex;
 		flex-direction: column;
 		align-items: center;
-		gap: 8px;
-		padding: 24px;
-		border-radius: var(--radius);
-		border: 1px solid var(--border);
-		background: var(--bg-side);
-		width: 100%;
-		max-width: 420px;
+		gap: 4px;
 		text-align: center;
 	}
-	.bname {
+	.binary-note {
 		font-size: var(--fs-sm);
-		font-weight: 600;
-		color: var(--text);
-		word-break: break-all;
 		line-height: 20px;
-	}
-	.bsize {
-		font-size: var(--fs-xs);
-		color: var(--text-faint);
-		line-height: 16px;
+		color: var(--text-dim);
 	}
 	.bact {
 		display: flex;
@@ -2086,7 +2121,7 @@
 		border: 1px solid var(--border-strong);
 		background: var(--bg);
 		color: var(--text);
-		font-size: var(--fs-xs);
+		font-size: var(--fs-sm);
 		line-height: 20px;
 		resize: vertical;
 	}
