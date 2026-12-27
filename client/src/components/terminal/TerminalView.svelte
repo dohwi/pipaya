@@ -52,6 +52,11 @@
 			cursor: css("--text", dark ? "#ededed" : "#0a0a0b"),
 			cursorAccent: css("--bg", dark ? "#161616" : "#ffffff"),
 			selectionBackground: dark ? "#ffffff33" : "#00000026",
+			// the app's own scrollbar colour (app.css); the ruler lane it stands in stays invisible
+			scrollbarSliderBackground: css("--border-strong", dark ? "#3f3f46" : "#d4d4d8"),
+			scrollbarSliderHoverBackground: css("--text-faint", dark ? "#9494a0" : "#63636c"),
+			scrollbarSliderActiveBackground: css("--text-faint", dark ? "#9494a0" : "#63636c"),
+			overviewRulerBorder: "#00000000",
 			...(dark
 				? {}
 				: {
@@ -107,6 +112,7 @@
 			cursorBlink: app.prefs.terminal.cursorBlink,
 			scrollback: app.prefs.terminal.scrollback,
 			convertEol: false,
+			overviewRuler: { width: 8 }, // the scrollbar's width: 8px like every other one in the app (xterm's own is 14)
 			...(windowsPty ? { windowsPty } : {}),
 			theme: theme(),
 		});
@@ -464,6 +470,9 @@
 	}
 	.screen :global(.xterm-viewport) {
 		background: transparent !important;
+	}
+	.screen :global(.xterm .scrollbar > .slider) {
+		border-radius: var(--radius-sm); /* as ::-webkit-scrollbar-thumb in app.css */
 	}
 	.note {
 		position: absolute;
