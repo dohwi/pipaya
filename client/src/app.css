@@ -476,6 +476,9 @@ body,
 	margin: 0;
 }
 html {
+	/* Keep body clipping local: overflow propagated to the viewport would still allow caret scrolling. */
+	overflow: hidden;
+	overscroll-behavior: none;
 	-webkit-text-size-adjust: 100%;
 	-webkit-tap-highlight-color: transparent;
 }
@@ -488,7 +491,7 @@ body {
 	overflow-wrap: break-word;
 	color: var(--text);
 	background: var(--bg);
-	overflow: hidden;
+	overflow: clip;
 	overscroll-behavior: none;
 	-webkit-font-smoothing: antialiased;
 	-moz-osx-font-smoothing: grayscale;

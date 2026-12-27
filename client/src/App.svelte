@@ -746,7 +746,8 @@
 		display: flex;
 		height: 100%;
 		height: var(--dvh);
-		overflow: hidden;
+		/* A hidden scroll container can still pan when Chromium pages the editor caret. */
+		overflow: clip;
 	}
 	.side {
 		flex: none;

@@ -227,6 +227,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator('[data-part="composer"]').get_by_role("button", name=re.compile("Echo"))).to_be_visible()
             check_centered_input()
             check_new_chat_effect()
+            if not a.webkit_lifecycle:  # Chromium caret paging semantics
+                check_composer_paging()
 
         def reload_and_resize():
             # WebKit can fire pagehide before visibilitychange. The last presence PUT must survive navigation.
@@ -265,6 +267,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
             assert 0 < box['top'] - title['bottom'] <= 25, boxes
+
+        def check_composer_paging():
+            # Simulate off-screen content at either shell boundary. Chromium can scroll
+            # even overflow:hidden ancestors sideways when paging a contenteditable.
+            field = composer()
+            field.fill("어디서")
+            try:
+                for shell in ("[data-part=app]", "body"):
+                    style = page.add_style_tag(content=f"{shell} {{position:relative}} {shell}::after {{content:'';position:absolute;left:100%;top:0;width:120px;height:1px}}")
+                    try:
+                        x = field.bounding_box()["x"]
+                        for key, offset in (("PageUp", 0), ("PageDown", 3)):
+                            field.press(key)
+                            page.wait_for_timeout(300)  # allow asynchronous browser scrolling
+                            assert field.bounding_box()["x"] == x, (shell, key)
+                            assert field.evaluate("() => getSelection().focusOffset") == offset, key
+                    finally:
+                        style.evaluate("s => s.remove()")
+            finally:
+                field.fill("")
 
         def check_new_chat_effect():
             # on by default on the empty screen, never in the way of the composer
