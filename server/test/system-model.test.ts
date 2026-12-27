@@ -166,7 +166,7 @@ describe("parseDescription and session names", () => {
 		expect(desc).toContain("[feat]");
 		expect(desc).toContain("Write all fields except name in Korean.");
 		expect(desc).toContain("lowercase ASCII kebab-case");
-		expect(describeSystemPrompt({ name: true }, custom)).not.toContain("Korean");
+		expect(describeSystemPrompt({ name: true }, custom)).not.toMatch(/\bKorean\b/i);
 		expect(desc).toContain("always start with [tag]");
 		expect(desc).toContain("include package name");
 		expect(desc).toContain("prefer verbs");
