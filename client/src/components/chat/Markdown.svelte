@@ -778,42 +778,44 @@
 	/* A message body fills its line: Korean breaks between syllables (not app.css keep-all, which left a long Korean word's
 	   width empty at the right edge), and a word wider than the line breaks anywhere */
 	.md {
+		min-width: 0;
 		word-break: normal;
 		overflow-wrap: anywhere;
 		line-height: 24px; /* whole-pixel line box (vs body's 23.25px) so streaming growth keeps scroll heights integer */
 	}
-	.md :global(> :first-child) {
+	.md :global(> :first-child),
+	.md :global(:is(li, blockquote) > :first-child) {
 		margin-top: 0;
 	}
-	.md :global(> :last-child) {
+	.md :global(> :last-child),
+	.md :global(:is(li, blockquote) > :last-child) {
 		margin-bottom: 0;
 	}
 	.md :global(a) {
-		color: var(--text);
+		color: var(--info);
 		text-decoration: underline;
-		text-decoration-color: var(--border-strong);
+		text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
 		text-underline-offset: 3px;
 		transition: text-decoration-color var(--motion-fast) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.md :global(a:hover) {
-			text-decoration-color: var(--text);
+			text-decoration-color: currentColor;
 		}
 	}
 	/* Block rhythm in px on the 4px scale: 12 between blocks, a heading 24 above / 8 below (em values gave 12.75 / 14.25 / 23.8 / 9.1). */
 	.md :global(p) {
 		margin: 0 0 12px;
 	}
-	.md :global(h1),
-	.md :global(h2),
-	.md :global(h3),
-	.md :global(h4) {
+	.md :global(:is(h1, h2, h3, h4, h5, h6)) {
 		margin: 24px 0 8px;
-		line-height: 1.3;
+		font-size: 1em;
+		line-height: 24px;
 		font-weight: 650;
 	}
 	.md :global(h1) {
 		font-size: 1.4em;
+		line-height: 28px;
 	}
 	.md :global(h2) {
 		font-size: 1.22em;
@@ -826,16 +828,14 @@
 		margin: 0 0 12px;
 		padding-left: 24px;
 	}
-	.md :global(li) {
-		margin: 4px 0;
-	}
-	.md :global(li > p) {
+	.md :global(li),
+	.md :global(li > :is(p, ul, ol)) {
 		margin: 4px 0;
 	}
 	.md :global(blockquote) {
 		margin: 0 0 12px;
-		padding: 0.1em 0 0.1em 16px; /* text-relative: the bar reaches just past the quoted lines */
-		border-left: 3px solid var(--border-strong);
+		padding-left: 12px;
+		border-left: 4px solid color-mix(in srgb, var(--info) 50%, var(--border));
 		color: var(--text-dim);
 	}
 	.md :global(hr) {
@@ -850,8 +850,8 @@
 		border-radius: var(--radius-xs);
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
-		-webkit-box-decoration-break: clone;
-		box-decoration-break: clone;
+		line-height: 1.4; /* keep the mono baseline within a 24px prose line */
+		/* Leave box-decoration-break at slice as on .wd-file: cloned padding overflowed by 5px. */
 	}
 	.md :global(.codeblock) {
 		margin: 0 0 12px;
@@ -867,7 +867,8 @@
 		gap: 8px;
 		padding: 4px 4px 4px 12px;
 		font-size: var(--fs-xs);
-		color: var(--text-faint);
+		line-height: 20px;
+		color: var(--text-dim);
 		border-bottom: 1px solid var(--border);
 		font-family: var(--mono);
 	}
@@ -879,18 +880,40 @@
 	}
 	.md :global(.copy) {
 		flex: none;
+		min-width: 56px; /* keep the language label still when Copy becomes Copied */
+		text-align: right; /* 8px + header inset = the same 12px as the language on the left */
 		white-space: nowrap;
 		font-family: var(--font);
 		font-size: var(--fs-xs);
 		padding: 4px 8px;
 		border-radius: var(--radius-sm);
-		color: var(--text-dim);
+		color: var(--info);
+	}
+	@media (pointer: coarse) {
+		.md :global(.copy) {
+			position: relative;
+			padding-block: 8px;
+		}
+		.md :global(.copy::after) {
+			content: "";
+			position: absolute;
+			inset: -4px 0; /* 36px plus the two 4px header insets: 44px without reaching the code */
+		}
 	}
 	@media (hover: hover) {
 		.md :global(.copy:hover) {
-			background: var(--bg-hover);
-			color: var(--text);
+			background: var(--info-soft);
 		}
+	}
+	.md :global(.copy:active) {
+		background: var(--info-soft);
+	}
+	.md :global(:is(pre, .tablewrap):focus-visible) {
+		outline-offset: -2px; /* the code block clips outside focus rings */
+	}
+	.md :global(.codeblock > pre) {
+		/* Follow the clipping edge at both lower corners of the keyboard focus ring. */
+		border-radius: 0 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px);
 	}
 	.md :global(pre) {
 		margin: 0;
@@ -908,6 +931,7 @@
 		white-space: pre;
 	}
 	.md :global(.tablewrap) {
+		container-type: inline-size;
 		overflow-x: auto;
 		overflow-y: hidden;
 		margin: 0 0 12px;
@@ -916,21 +940,33 @@
 	}
 	.md :global(table) {
 		border-collapse: collapse;
-		width: 100%;
+		width: max-content;
+		min-width: 100%;
 		font-size: 0.93em;
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
 	}
 	.md :global(th),
 	.md :global(td) {
 		padding: 8px 12px;
 		text-align: left;
+		vertical-align: top;
 		border-bottom: 1px solid var(--border);
-		white-space: nowrap;
+		/* Keep short values together, but fit a long description inside even a split pane. */
+		max-width: min(48ch, 88cqi);
+		word-break: keep-all;
+	}
+	@container (max-width: 480px) {
+		.md :global(th),
+		.md :global(td) {
+			padding-inline: 8px;
+		}
 	}
 	.md :global(tr:last-child td) {
 		border-bottom: 0;
 	}
 	.md :global(th) {
-		background: var(--bg-elev);
+		background: var(--bg-group);
 		font-weight: 600;
 	}
 	.md :global(img) {
@@ -1237,7 +1273,7 @@
 	   block: on a list (`ul`/`ol`) as a direct `::after` it became a block of its own under the list, one line taller, and
 	   vanished when the next paragraph started (the whole reply jumped by a line). Down to three list levels; the caret is
 	   left out where the last thing is a code block or table. Blinking only toggles visibility, so it never moves layout. */
-	.md.streaming :global(> :is(p, h1, h2, h3, h4):last-child)::after,
+	.md.streaming :global(> :is(p, h1, h2, h3, h4, h5, h6):last-child)::after,
 	.md.streaming :global(> blockquote:last-child > p:last-child)::after,
 	.md.streaming :global(> :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, table, blockquote, .codeblock, .tablewrap))))::after,
 	.md.streaming :global(> :is(ul, ol):last-child > li:last-child > p:last-child)::after,
@@ -1246,13 +1282,14 @@
 	.md.streaming :global(> :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child:not(:has(> :is(ul, ol, p, pre, table, blockquote, .codeblock, .tablewrap))))::after,
 	.md.streaming :global(> :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > :is(ul, ol):last-child > li:last-child > p:last-child)::after {
 		content: "";
-		display: inline-block;
-		width: 7px;
-		height: 1.05em;
-		margin-left: 4px;
-		vertical-align: text-bottom;
+		/* Keep the inline position after the last glyph, without wrapping a full line just for the caret. */
+		position: absolute;
+		pointer-events: none;
+		width: 4px;
+		height: 1em;
+		margin-top: calc((1lh - 1em) / 2); /* vertically centred within the current line */
 		border-radius: 2px;
-		background: var(--accent);
+		background: var(--info);
 		animation: caret 1s steps(2, start) infinite;
 	}
 	/* `text-wrap: balance` (app.css) re-splits a heading's lines on every token, so its words jump between lines while it is written */
