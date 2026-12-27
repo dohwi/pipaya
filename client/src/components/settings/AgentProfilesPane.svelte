@@ -471,7 +471,7 @@
 <div class="body" bind:this={root}>
 	<ExtrasIntro
 		what={t("대화를 pipaya 자체 엔진 대신 공식 에이전트 CLI로 실행합니다. 계정을 추가하면 서버가 CLI를 설치하고, 로그인하면 그 계정의 모델이 모델 선택에 나타납니다.")}
-		how={t("로그인 정보는 계정별로 저장됩니다. 같은 CLI 안에서 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다. 예약 작업에는 쓸 수 없습니다.")}
+		how={t("로그인 정보는 계정별로 저장됩니다. 같은 CLI 안에서 위쪽에 있는 계정일수록 모델 선택에 먼저 표시되고, 자동 전환도 이 순서를 따릅니다.")}
 	/>
 	{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 
@@ -767,7 +767,7 @@
 <style>
 	.body { display: flex; flex-direction: column; gap: 24px; } /* sections 24 apart, like the API tab */
 	section { display: flex; flex-direction: column; gap: 8px; }
-	.set-group > .head { display: flex; align-items: center; gap: 8px; }
+	.set-group > .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 	.set-group > .head > :global(.btn) { margin-left: auto; }
 	.head .count { font-size: var(--fs-xs); line-height: 20px; color: var(--text-faint); }
 	.groups { display: flex; flex-direction: column; gap: 16px; }

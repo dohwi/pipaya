@@ -43,7 +43,6 @@
 			disabled={!app.prefs.voiceDuckMedia}
 			oninput={(v) => app.prefs.setVoiceDuckLevel(v)}
 			onchange={() => app.prefs.applyVoiceDuckLevel()}
-			alignAction
 		/>
 	{/if}
 {/if}

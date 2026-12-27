@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from "svelte";
+	import Select from "../ui/Select.svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
 	import { ACTIONS, shownBinding, formatCombo } from "../../lib/keys";
@@ -21,7 +22,6 @@
 	import SettingsTransfer from "./SettingsTransfer.svelte";
 	import Backup from "../server/Backup.svelte";
 	import ServerForm from "../server/ServerForm.svelte";
-	import Select from "../ui/Select.svelte";
 	import Segmented from "../ui/Segmented.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Button from "../ui/Button.svelte";
@@ -136,13 +136,6 @@
 	const needsUpdate = (id: string) => id === app.serverId && (serverUpdater.available || app.compat !== "ok");
 	/** An extension update on any saved server lights the sidebar's settings dot: the picker says which server it is on. */
 	const extensionUpdate = (id: string) => extensionUpdates.serverCount(id) > 0;
-	function serverHint(id: string, offline: boolean) {
-		if (offline) return t("서버에 연결되어 있지 않습니다");
-		const n = app.issueCount(id);
-		if (n) return t("설정 문제 {n}", { n });
-		if (needsUpdate(id)) return app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요");
-		return extensionUpdate(id) ? t("업데이트 있음") : undefined;
-	}
 	const server = $derived(app.servers.find((s) => s.id === sid) ?? app.servers.find((s) => s.id === app.serverId) ?? null);
 	// without a server there is nothing server-specific left to show
 	$effect(() => {
@@ -153,14 +146,15 @@
 	});
 	/** Same order as the sidebar: up, checking, then unreachable (shown only; the saved order is untouched). */
 	const chips = $derived(orderServers(app.servers.map((s) => ({ s, local: s.local, state: connectionState(app.links[s.id]?.net ?? "connecting") }))));
-	// A cross-server sidebar alert must still lead to its source from the default page.
+	function serverHint(id: string) {
+		const n = app.issueCount(id);
+		if (n) return t("설정 문제 {n}", { n });
+		if (needsUpdate(id)) return app.compat === "ok" ? t("서버 업데이트 있음") : t("업데이트 필요");
+		return extensionUpdate(id) ? t("업데이트 있음") : undefined;
+	}
 	const attention = $derived.by(() => {
-		const other = chips.filter(({ s }) => s.id !== server?.id);
-		const issue = other.find(({ s }) => app.issueCount(s.id));
-		const target = issue ?? other.find(({ s }) => needsUpdate(s.id) || extensionUpdate(s.id));
-		if (!target) return null;
-		const id = target.s.id;
-		return { label: `${app.serverLabel(target.s)} · ${serverHint(id, false)}`, issue: !!issue };
+		const others = chips.filter(({ s }) => s.id !== server?.id);
+		return (others.find(({ s }) => app.issueCount(s.id)) ?? others.find(({ s }) => serverHint(s.id)))?.s;
 	});
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
 	/** The agent CLIs the server can run (empty hides the CLI tab on older servers). */
@@ -273,6 +267,10 @@
 	/** Filter handed to the shortcut list when a shortcut result is opened. */
 	let keyFilter = $state("");
 	const words = $derived(queryWords(query));
+	// A scrolled pane shares its scroller with search. Keep the first hit visible on a new query.
+	$effect(() => {
+		if (words.length && selection?.query !== query) layout?.querySelector(".body")?.scrollTo(0, 0);
+	});
 	const hits = $derived(
 		searchSettings(words, {
 			hasServer: !!server,
@@ -407,47 +405,51 @@
 	});
 </script>
 
-<Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
-	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined} />
-	{#if !detailPhone || current.server}
-	<div class="searchbar" class:detail={detailPhone}>
-		{#if !detailPhone}
-		<div class="query" bind:this={searchBar}>
-			<SearchField label={t("설정·단축키 검색")} bind:value={query} role="combobox" aria-autocomplete="list"
-				aria-expanded={!!words.length} aria-controls={words.length ? resultsId : undefined}
-				aria-activedescendant={active ? hitId(active) : undefined} onkeydown={searchKeys} />
-		</div>
-		{/if}
+{#snippet search()}
+	<div class="searchbar" bind:this={searchBar}>
+		<SearchField label={t("설정·단축키 검색")} bind:value={query} role="combobox" aria-autocomplete="list"
+			aria-expanded={!!words.length} aria-controls={words.length ? resultsId : undefined}
+			aria-activedescendant={active ? hitId(active) : undefined} onkeydown={searchKeys} />
+	</div>
+{/snippet}
+
+{#snippet serverPicker()}
+	<div class="srvbar">
 		{#if !chips.length}
 			<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
-		{:else if words.length || (!listing && current.server) || attention}
-			<div class="srvbar">
-				{#if chips.length > 1}
-					<div class="target">
+		{:else}
+			{#if chips.length > 1}
+				<div class="target">
 					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
-						options={chips.map(({ s, state }) => ({ value: s.id, label: app.serverLabel(s), hint: serverHint(s.id, unreachable(state)) }))} />
-					{#if attention}<Pin tone={attention.issue ? "danger" : "ok"} label={attention.label} />{/if}
-					</div>
-				{:else if server}
-					<span class="srvname" title={app.serverLabel(server)}>{app.serverLabel(server)}</span>
-				{/if}
-				{#if tab === "info" && !words.length}
-					<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
-				{/if}
-			</div>
+						options={chips.map(({ s, state }) => ({ value: s.id, label: app.serverLabel(s), hint: serverHint(s.id) ?? (unreachable(state) ? t("서버에 연결되어 있지 않습니다") : undefined) }))} />
+					{#if attention}<Pin tone={app.issueCount(attention.id) ? "danger" : "ok"} label={`${app.serverLabel(attention)} · ${serverHint(attention.id)}`} />{/if}
+				</div>
+			{:else if server}
+				<span class="srvname" title={app.serverLabel(server)}>{app.serverLabel(server)}</span>
+			{/if}
+			<IconButton icon="plus" size="sm" label={t("서버 추가")} tip onclick={() => (app.serverForm = "new")} />
 		{/if}
 	</div>
-	{/if}
+{/snippet}
+
+<Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined}>
+		{#snippet actions()}
+			{#if !viewport.phone}{@render search()}{/if}
+		{/snippet}
+	</ModalHeader>
+	{#if viewport.phone && !detailPhone}{@render search()}{/if}
 
 	<div class="layout" class:phone={viewport.phone} class:single={detailPhone || !!words.length} bind:this={layout}>
 		{#if !detailPhone && !words.length}
-		<SettingsNav bind:tab bind:generalSub bind:extId bind:dir bind:installFor serverName={server ? app.serverLabel(server) : ""} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
+		<SettingsNav bind:tab bind:extId bind:dir bind:installFor bind:generalSub {serverPicker} {server} {serverOnline} phone={viewport.phone} {touch} onopen={() => { step = "detail"; previousSearch = null; query = ""; }} />
 		{/if}
 
 		{#if !listing || words.length}
 		<div class="body editor-scroll">
 			{#if words.length}
 				<div class="pane" role="region" aria-label={t("검색 결과")} in:fadeIn>
+					{#if chips.length > 1}{@render serverPicker()}{/if}
 					<SearchHits {hits} {resultsId} {hitId} activeKey={active?.key} onpick={pick} />
 				</div>
 			{:else}
@@ -572,44 +574,32 @@
 
 <style>
 	.searchbar {
-		display: flex;
-		align-items: center;
-		gap: 8px;
-		flex: none;
-		padding: 0 var(--dlg-px) var(--dlg-foot-t);
+		width: min(440px, 50vw);
+		margin-right: 8px;
 	}
-	.query {
-		flex: 1;
-		min-width: 0;
+	@media (max-width: 600px) {
+		.searchbar {
+			width: auto;
+			margin: 0 var(--dlg-px) var(--dlg-foot-t);
+		}
 	}
 	.srvbar {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		max-width: 44%;
-		width: 200px;
-		justify-content: flex-end;
-	}
-	.detail .srvbar {
-		max-width: 100%;
-		width: 100%;
-		justify-content: flex-start;
-	}
-	.target {
-		position: relative;
-		flex: 1;
+		gap: 8px;
 		min-width: 0;
 	}
+	.pane > .srvbar { width: min(100%, 240px); }
+	.target, .subopt { position: relative; --pin-ring: var(--bg); }
+	.target, .srvname { flex: 1; min-width: 0; }
 	.srvname {
+		padding-left: 12px;
+		font-size: var(--fs-xs);
+		font-weight: 600;
 		color: var(--text-dim);
-		font-size: var(--fs-sm);
-		overflow: hidden;
 		white-space: nowrap;
+		overflow: hidden;
 		text-overflow: ellipsis;
-	}
-	.subopt {
-		position: relative;
-		--pin-ring: var(--bg);
 	}
 	.layout {
 		flex: 1;

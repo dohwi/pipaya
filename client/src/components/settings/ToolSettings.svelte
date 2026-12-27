@@ -223,7 +223,8 @@
 </script>
 
 <section class="set-group" data-focus="tools" aria-label={t("에이전트 도구")}>
-	<div class="section-label">{t("에이전트 도구")}</div>
+	<!-- The tab names this section visually; keep its search jump target. -->
+	<span class="section-label sr-only">{t("에이전트 도구")}</span>
 	<p class="hint tool-note">{t("이 서버의 기본값입니다. 대화나 탭을 우클릭해 세션 설정에서 따로 바꿀 수 있습니다.")}</p>
 	{#if toolList}
 		{#each toolList as group (group.id)}
@@ -279,7 +280,7 @@
 				</div>
 			{/each}
 		{/if}
-		{#if delegateError}<span class="hint danger">{delegateError}</span>{/if}
+		{#if delegateError}<span class="hint danger" role="alert">{delegateError}</span>{/if}
 		<SettingRow label={t("동시에 실행할 서브에이전트")} hint={t("한 대화에서 동시에 돌 수 있는 수")}>
 			<Select size="sm" width="112px" label={t("동시에 실행할 서브에이전트")} value={d.maxConcurrent} options={nums([1, 2, 3, 4, 6, 8], d.maxConcurrent)} onchange={(n) => saveDelegate({ maxConcurrent: n })} />
 		</SettingRow>
@@ -380,6 +381,9 @@
 		line-height: 20px;
 	}
 	.tool-row {
+		display: grid;
+		align-items: center;
+		min-height: 36px;
 		padding-block: 4px;
 		overflow-wrap: anywhere;
 	}
@@ -389,8 +393,6 @@
 	}
 	@media (pointer: coarse) {
 		.tool-row {
-			display: grid;
-			align-items: center;
 			min-height: 44px; /* match Switch's 44px touch target without overlapping its neighbours */
 		}
 		.tool-row :global(.sw.tap::after) {

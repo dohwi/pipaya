@@ -94,7 +94,7 @@ SCREENS = [
     ("tab-overview", CHAT + ['[data-part="tab-count"] >> visible=true'], '[role="dialog"] .card'),
     *[(f"settings-{n}", settings(n), f'.pane[role="tabpanel"]:has(> .phead h3:text-is("{n}")), .modal:has(.layout.phone) > .mh h2:text-is("{n}")') for n in SETTINGS],
     ("settings-search", ["button.settings", 'fill:.searchbar input|모델'], '.hits button'),
-    ("server-add", settings("서버 연결") + [ 'button[title="서버 추가"]'], '[role="dialog"][aria-label="서버 추가"]'),
+    ("server-add", ["button.settings", 'button[title="서버 추가"]'], '[role="dialog"][aria-label="서버 추가"]'),
     ("connect", CONNECT, '.cm .tabpane'),
     ("connect-api", API_KEY, '.cm .item:has-text("OpenAI 호환")'),
     ("connection-new", API_KEY + ['.cm .item:has-text("OpenAI 호환")'], '.cm .fform'),

@@ -26,11 +26,11 @@
 	 */
 	let {
 		tab = $bindable(),
-		generalSub = $bindable(),
 		extId = $bindable(),
 		dir = $bindable(),
 		installFor = $bindable(null),
-		serverName = "",
+		generalSub = $bindable(),
+		serverPicker,
 		server,
 		serverOnline = true,
 		phone = false,
@@ -38,13 +38,13 @@
 		onopen,
 	}: {
 		tab: string;
-		generalSub: DeviceSection;
 		extId: string | null;
 		dir: number;
 		/** Set to a client extension id to open its install preview in the 확장 section (the clip of a pair whose client half is missing) */
 		installFor?: string | null;
 		/** Label above the chosen server's sections, so it is clear which server they belong to */
-		serverName?: string;
+		serverPicker: import("svelte").Snippet;
+		generalSub: DeviceSection;
 		server: Server | null;
 		/** False while the server does not answer: its sections (all but "정보") are greyed out and cannot be opened. */
 		serverOnline?: boolean;
@@ -164,24 +164,16 @@
 	<div class="glabel" aria-hidden="true">{t("이 기기")}</div>
 	{#each groups.common as x (x.id)}
 		{#if x.id === "general"}
-			{#each DEVICE_SECTIONS as section (section.id)}
-				{@render item(x, section)}
-			{/each}
+			{#each DEVICE_SECTIONS as section (section.id)}{@render item(x, section)}{/each}
 		{:else}
 			{@render item(x)}
 		{/if}
 	{/each}
+	<div class="gsep" role="separator" aria-orientation="horizontal"></div>
+	<div class="picker">{@render serverPicker()}</div>
 	{#if server}
-		<div class="gsep" role="separator" aria-orientation="horizontal"></div>
-		<div class="glabel" aria-hidden="true" title={serverName}><span>{serverName}</span></div>
-		{#each groups.server as x, i (x.id)}
-			{#if i > 0 && x.cluster !== groups.server[i - 1]?.cluster}
-				<div class="subsep" aria-hidden="true"></div>
-			{/if}
-			{@render item(x)}
-		{/each}
+		{#each groups.server as x (x.id)}{@render item(x)}{/each}
 	{/if}
-	{#if groups.last.length}<div class="gsep" role="separator" aria-orientation="horizontal"></div>{/if}
 	{#each groups.last as x (x.id)}
 		{@render item(x)}
 	{/each}
@@ -192,7 +184,7 @@
 			{@const off = !serverOnline && needsOnlineServer(x.id)}
 			{@const kids = off ? [] : extsOf(x.id)}
 			{@const open = kids.length > 0 && !strip.current && !collapsed[x.id]}
-			{@const active = tab === x.id && (!section || section.id === generalSub) && !(open && kids.some((kid) => kid.id === extId))}
+			{@const active = tab === x.id && (!section || generalSub === section.id) && !(open && kids.some((kid) => kid.id === extId))}
 			{@const schedCount = !off && x.id === "schedules" && server ? app.schedules.all(server.id).count : 0}
 			<div class="row" class:has={kids.length > 0} class:counted={!kids.length && schedCount > 0}>
 				<button role="tab" class:srvtab={x.server} disabled={off} title={off ? t("서버에 연결되어 있지 않습니다") : !section && x.sub ? t(x.sub) : undefined} aria-selected={!phone && active} tabindex={phone || active ? 0 : -1} class:on={!phone && active} onclick={() => go(x.id, section?.id)}>
@@ -249,16 +241,10 @@
 	.nav .gsep {
 		flex: none;
 		height: 1px;
-		margin: 8px 12px 4px; /* 4px nav gap + 8 = 12 above the rule, 4 + 4 = 8 below it, before the server's label */
+		margin: 8px 4px 4px; /* 4px nav gap + 8 = 12 above the rule, 4 + 4 = 8 below it, before the server's label */
 		background: var(--border);
 	}
-	.nav .subsep {
-		flex: none;
-		height: 1px;
-		margin: 4px 12px;
-		background: var(--border);
-		opacity: 0.65;
-	}
+	.picker { flex: none; min-width: 0; }
 	.nav .upmark {
 		flex: none;
 		display: inline-flex;
@@ -555,8 +541,8 @@
 			height: 24px;
 			margin: 0 4px;
 		}
-		.nav .subsep {
-			display: none;
+		.picker {
+			width: 180px;
 		}
 		.nav .tree, .nav button.fold, .nav .cbadge {
 			display: none;

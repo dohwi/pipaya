@@ -269,6 +269,13 @@ test("device settings do not advertise a built-in sync server", () => {
 	}
 });
 
+test("visible settings titles outrank matches in descriptions", () => {
+	expect(find("한도 알림")[0]?.title).toBe("잔량 부족 알림");
+	const hits = find("알림", true);
+	expect(hits[0]?.key).toBe("sub:general:notifications");
+	expect(hits.findIndex(h => h.title === "알림음")).toBeLessThan(hits.findIndex(h => h.key === "tab:sessions"));
+});
+
 test("search and deep links select the same device section", () => {
 	for (const [query, section] of [["zoom", "display"], ["terminal", "input"], ["알림음", "notifications"], ["안전 모드", "advanced"], ["업데이트 알림", "advanced"]] as const) {
 		const hit = find(query, false).find(h => h.key.startsWith("item:"));

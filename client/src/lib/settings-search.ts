@@ -150,7 +150,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar 화면 하단 상태 아이콘 푸터" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "notifications", label: msg("한도 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "notifications", label: msg("잔량 부족 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("자동 삭제 범위"), words: "retention delete closed open scope 열린 대화 포함 닫은 대화만 자동 삭제 범위" }, // i18n-ok: search words in either language
 ];
 
@@ -190,7 +190,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
-	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${tabName(tab)} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
+	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${t("이 기기")} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
 	for (const x of SETTINGS_TABS) {
 		if (x.id === "general") continue; // its visible rows are indexed below
 		if (x.server && !opts.hasServer) continue;
@@ -213,8 +213,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
 			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
 				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
-				if (words.length === 1 && words[0] === norm(name)) out.unshift(hit);
-				else out.push(hit);
+				out.push(hit);
 			}
 		}
 	}
@@ -222,5 +221,12 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		if (matches(words, `${t(a.label)} ${a.label} ${a.hint ? t(a.hint) : ""} ${a.combo} ${a.shown}`))
 			out.push({ key: `key:${a.id}`, title: t(a.label), where: tabName("keys"), combo: a.shown, target: { tab: "keys", keyFilter: t(a.label) } });
 	}
-	return out;
+	// Stable within a tier, including aliases that match only a hint.
+	const query = words.join(" ");
+	function rank(h: Hit) {
+		if (h.target.tool && norm(h.target.tool) === query) return 0;
+		if (norm(h.title) === query) return 1;
+		return matches(words, h.title) ? 2 : 3;
+	}
+	return out.sort((a, b) => rank(a) - rank(b));
 }

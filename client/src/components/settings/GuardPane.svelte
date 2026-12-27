@@ -79,6 +79,7 @@
 	<div class="section-label">{t("위험 명령 차단")}</div>
 	{#if shown}
 		{@const s = shown.settings}
+		<span class="hint">{t("에이전트와 서브에이전트가 bash 도구를 실행하기 전에 검사합니다. 바꾸면 바로 적용됩니다.")}</span>
 		<SettingRow label={t("대규모 삭제 차단")} hint={t("루트(/), 홈(~, $HOME), 최상위 시스템 폴더(/etc, /usr, /var 등)에 대한 rm -rf, find -delete, --no-preserve-root를 막습니다.")}>
 			<Switch checked={s.wipe} disabled={busy} label={t("대규모 삭제 차단")} onchange={(on) => void save("wipe", on)} />
 		</SettingRow>
@@ -97,7 +98,6 @@
 		<SettingRow label={t("강제 Git 푸시 차단")} hint={t("원격 히스토리를 덮어쓰는 git push --force(-f)를 막습니다. 안전한 --force-with-lease는 허용합니다.")}>
 			<Switch checked={s.forcePush} disabled={busy} label={t("강제 Git 푸시 차단")} onchange={(on) => void save("forcePush", on)} />
 		</SettingRow>
-		<span class="hint">{t("에이전트와 서브에이전트가 bash 도구를 실행하기 전에 검사합니다. 바꾸면 바로 적용됩니다.")}</span>
 	{:else if !error}
 		<EmptyState loading />
 	{/if}
@@ -108,10 +108,10 @@
 	{@const s = shown.settings}
 	<section class="set-group">
 		<div class="section-label">{t("추가 명령 보호")}</div>
+		<span class="hint">{t("기본값은 꺼짐입니다. 공유 서버나 운영 환경처럼 더 엄격한 제한이 필요할 때 켜 두세요.")}</span>
 		<SettingRow label={t("원격 스크립트 즉시 실행 차단")} hint={t("curl이나 wget 출력을 sh, bash 등 셸로 바로 넘겨 실행하는 명령을 막습니다. jq 등 일반 파이프는 허용합니다.")}>
 			<Switch checked={s.remoteExec} disabled={busy} label={t("원격 스크립트 즉시 실행 차단")} onchange={(on) => void save("remoteExec", on)} />
 		</SettingRow>
-		<span class="hint">{t("기본값은 꺼짐입니다. 공유 서버나 운영 환경처럼 더 엄격한 제한이 필요할 때 켜 두세요.")}</span>
 	</section>
 {/if}
 
