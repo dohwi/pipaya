@@ -2346,7 +2346,6 @@ export const en: Record<string, string> = {
 	"v{version}으로 업데이트": "Update to v{version}",
 	"새 버전 v{version}": "New version v{version}",
 	"새 버전 v{version}을 사용할 수 있습니다.": "Version v{version} is available.",
-	"새 버전": "New version",
 	"나중에": "Later",
 	"앱 업데이트": "App updates",
 	"시작할 때 새 버전 확인": "Check for updates on launch",
