@@ -2710,6 +2710,7 @@ export const en: Record<string, string> = {
 	"변환 API 키": "Transcription API key",
 	"키는 서버에만 저장되고 다시 표시되지 않습니다. 비우고 저장하면 키를 지웁니다.": "The key is stored on the server only and never shown again. Save it empty to remove it.",
 	"연결 확인": "Check connection",
+	"저장 후 연결 확인": "Save and test connection",
 	"상태": "Status",
 	"입력창의 마이크": "Microphone in the message box",
 	"사용할 수 있습니다": "Ready to use",
