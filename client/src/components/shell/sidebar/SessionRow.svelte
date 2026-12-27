@@ -170,11 +170,9 @@
 		height: 12px;
 		stroke-width: 2;
 	}
-	@container row-details (width < 52px) {
-		.from { display: none; }
-	}
+	/* Leave space for a readable title before adding the parent or branch. The tooltip keeps both. */
 	@container row-details (width < 128px) {
-		.copy:not(.identified) .from { display: none; }
+		.from { display: none; }
 	}
 	.fn {
 		min-width: 0;
