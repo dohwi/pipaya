@@ -125,6 +125,7 @@
 		error = "";
 		try {
 			const found = await loadBackTo(target, seq, () => run === generation && target === chat && open);
+			await tick();
 			if (run !== generation || !open || target !== chat) return;
 			const root = scroller();
 			const row = root && rowOfSeq(root, seq);
