@@ -6,7 +6,7 @@
 
 	/**
 	 * The tab count in a small rounded square, a mobile browser's tab button: opens the tab overview. It sits in
-	 * TabControls beside "+": `bar` is the 28px button pinned to the right end of the tab strip, `header` the 32 x 40 one
+	 * TabControls beside "+": `bar` is the 28px button pinned to the right end of the tab strip, `header` the 28 x 40 one
 	 * of the phone header (where the strip is folded away for a lone tab).
 	 */
 	let { count, place = "bar" }: { count: number; place?: "bar" | "header" } = $props();
@@ -48,6 +48,17 @@
 	}
 	.count.header:focus-visible {
 		outline-offset: -2px; /* 40px in a 44px bar, like the header's other buttons */
+	}
+	@media (pointer: coarse) {
+		/* Keep the shared .tap hit area inside this slot, clear of neighbouring controls. */
+		.count.tap::after {
+			width: 100%;
+			height: max(100%, 36px);
+		}
+		.count:active {
+			background: var(--bg-active);
+			color: var(--text);
+		}
 	}
 	.count.on {
 		background: var(--bg-hover);

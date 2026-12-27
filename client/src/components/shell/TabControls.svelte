@@ -112,6 +112,22 @@
 	.header .add:focus-visible {
 		outline-offset: -2px; /* 40px in a 44px bar, like the header's other buttons */
 	}
+	@media (pointer: coarse) {
+		/* The file toggle's 44px touch area extends into the adjacent header slot. */
+		.ctl.header {
+			position: relative;
+			z-index: 1;
+		}
+		/* Keep the shared .tap hit area inside this slot, clear of neighbouring controls. */
+		.add.tap::after {
+			width: 100%;
+			height: max(100%, 36px);
+		}
+		.add:active {
+			background: var(--bg-active);
+			color: var(--text);
+		}
+	}
 	.add.on {
 		background: var(--bg-hover);
 		color: var(--text);
