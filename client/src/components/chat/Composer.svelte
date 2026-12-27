@@ -1580,9 +1580,10 @@
 		});
 	}
 
-	async function onDropWorkspaceFile(path: string, dir: boolean) {
-		const scope = draftScope, api = app.api, id = pane.id;
-		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
+	async function onDropWorkspaceFile(path: string, dir: boolean, fromLink = false) {
+		const scope = draftScope, api = app.api, id = pane.id, root = app.memberDir(id);
+		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api
+			&& (!fromLink || (root === app.memberDir(id) && pane.focused && !composerReadonly && !composerDisabled && !ime.composing));
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
 		if (!attachLoading && !dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
 			try {
@@ -1599,6 +1600,16 @@
 		}
 		if (current()) attachWorkspacePath(path, dir);
 	}
+
+	$effect(() => {
+		if (!pane.focused || !pane.id || composerReadonly || composerDisabled || attachLoading) return;
+		const scope = draftScope;
+		pane.insertPath = (path, dir) => {
+			if (!scope || scope !== draftScope || !pane.focused || composerReadonly || composerDisabled || ime.composing) return;
+			void onDropWorkspaceFile(path, dir, true);
+		};
+		return () => { pane.insertPath = undefined; };
+	});
 
 	let inputBox = $state<HTMLDivElement>();
 	let composerWidth = $state(0);

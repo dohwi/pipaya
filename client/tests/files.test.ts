@@ -119,6 +119,7 @@ describe("previews", () => {
 		expect(splitFileRef("src/a.ts:0")).toEqual({ path: "src/a.ts" });
 		expect(splitFileRef("src/a.ts:50-42")).toEqual({ path: "src/a.ts", line: 50 });
 		expect(fileRefOfHref("./src/a.ts#L42-L50")).toEqual({ path: "src/a.ts", line: 42, endLine: 50 });
+		expect(fileRefOfHref("./")).toEqual({ path: "./" });
 		expect(fileRefOfHref("./src/a.ts:12")).toEqual({ path: "src/a.ts", line: 12 });
 		expect(fileRefOfHref("src/a.ts?v=1#L15")).toEqual({ path: "src/a.ts", line: 15 });
 		expect(formatFileLine(undefined)).toBe("");

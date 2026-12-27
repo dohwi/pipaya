@@ -197,7 +197,7 @@ export function splitFileRef(raw: string): ParsedFileRef {
 /** Parse a markdown file link, relative or absolute on the server (`./src/a.ts#L42-L50`, `src/a.ts:42`, `src/a.ts?v=1`) into a clean path + optional line range. */
 export function fileRefOfHref(href: string): ParsedFileRef {
 	const hash = /#L(\d+)(?:-L?(\d+))?$/i.exec(href);
-	const base = splitFileRef(filePathOf(href));
+	const base = splitFileRef(href === "./" ? "./" : filePathOf(href));
 	if (base.line || !hash) return base;
 	const line = validLine(hash[1]);
 	const end = validLine(hash[2]);

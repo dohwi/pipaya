@@ -109,6 +109,8 @@ export class WorkspaceViewerStore {
 	splitEdge = $state<Zone | null>(null);
 	/** Live header metadata & action callbacks registered by the mounted `WorkspaceFilePane` so `Header.svelte` renders them natively. */
 	paneControl = $state<WorkspacePaneControl | null>(null);
+	/** The mounted tree owns scrolling, selection and expansion, independently of the open file tab. */
+	revealEntry?: (path: string, folder: boolean) => void;
 
 	selectedPath = $state<string | null>(null);
 	fileData = $state<WorkspaceFileData | null>(null);

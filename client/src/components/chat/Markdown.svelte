@@ -124,6 +124,8 @@
 	import { getPane } from "../../lib/pane";
 	import type { MentionTarget } from "../../lib/peers";
 	import { hideMentionHover, scheduleMentionHoverHide, showMentionHover } from "../../lib/mention-hover.svelte";
+	import { chatPath } from "../../lib/chat-path";
+	import { contextPoint, delegatePressMenu, recentTouch, type Point } from "../../lib/press-menu";
 	import { openMentionMenu } from "../../lib/mention-menu";
 
 	const INLINE_IMAGE_MAX = 1280;
@@ -193,7 +195,7 @@
 			selfSession: t("현재 대화"),
 			openSkill: (name: string) => t("스킬 {name} 보기", { name }),
 			openPrompt: (name: string) => t("프롬프트 {name} 보기", { name }),
-			openFile: (name: string) => t("{name} 미리 보기", { name }),
+			openFile: (name: string) => name,
 		};
 		return {
 			...rendered,
@@ -638,6 +640,16 @@
 		app.openImage(items, Math.max(0, at));
 	}
 
+	function pathMenus(host: HTMLElement) {
+		const selector = "a.wd-file[data-file], .wd-file[role=button][data-file], img.wd-pic[data-wd-src]";
+		return delegatePressMenu(host, (target) => {
+			if (!mentions || !sessionId || pane.readonly || paneServer !== app.serverId || app.chatPeek) return;
+			const node = target.closest<HTMLElement>(selector);
+			const sid = sessionId;
+			if (node) return (pt: Point) => { void chatPath(node, pane, sid, pt, true); };
+		}, (target) => target.closest(selector) ?? target);
+	}
+
 	function onClick(e: MouseEvent) {
 		const el = e.target as HTMLElement;
 		if (mentions) {
@@ -671,7 +683,12 @@
 		if (file) {
 			e.preventDefault();
 			const path = file.dataset.file;
-			if (sessionId && path) {
+			if (sessionId && path && paneServer === app.serverId) {
+				if (mentions && !pane.readonly && !app.chatPeek && !modalCount()) {
+					const pt = contextPoint(e, file);
+					void chatPath(file, pane, sessionId, { ...pt, touch: pt.touch || recentTouch() }, false);
+					return;
+				}
 				const line = Number(file.dataset.line);
 				const endLine = Number(file.dataset.endLine);
 				app.openFile(sessionId, {
@@ -772,7 +789,7 @@
 
 <!-- Delegated click/hover/context-menu for the links and buttons inside the rendered HTML: those are focusable and keyboard-activated themselves. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="md" class:streaming bind:this={root} onclick={onClick} oncontextmenu={onContextMenu} onpointerover={onPointerOver} onpointerout={onPointerOut} onkeydown={onKeyDown} use:patchHtml={patchInput}></div>
+<div class="md" class:streaming bind:this={root} onclick={onClick} oncontextmenu={onContextMenu} onpointerover={onPointerOver} onpointerout={onPointerOut} onkeydown={onKeyDown} use:pathMenus use:patchHtml={patchInput}></div>
 
 <style>
 	/* A message body fills its line: Korean breaks between syllables (not app.css keep-all, which left a long Korean word's
@@ -993,6 +1010,9 @@
 		top: -1px; /* measured: lifts middle (x-height/2) onto the 24px line and Hangul ink centre */
 		cursor: pointer;
 		transition: none; /* instant hover tint avoids GPU background-color layer promotion snapping inline chips by 1px */
+	}
+	.md :global(.wd-file), .md :global(img.wd-pic[data-wd-src]) {
+		-webkit-touch-callout: none;
 	}
 	.md :global(:is(a, span).wd-file::before) {
 		content: "";

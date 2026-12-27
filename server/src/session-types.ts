@@ -12,7 +12,7 @@ import type { ThinkingLevel } from "./store.ts";
 import type { ReadTrackEntry } from "./tools.ts";
 
 /** How replies link files. Shared by the default prompt and the agent CLIs, which never see that prompt. */
-export const FILE_LINK_GUIDE = "Link each file once: [report](out/report.pdf) or ![chart](out/chart.png) inline. "
+export const FILE_LINK_GUIDE = "Link each file once: [report](out/report.pdf) or ![chart](out/chart.png) inline. For a batch link its folder: [Results](out/). "
 	+ "Relative links open from the session's current working directory at finish. Verify files exist there; use absolute paths elsewhere. "
 	+ "For branch-only files or removed worktrees, give a web URL or plain path.";
 
