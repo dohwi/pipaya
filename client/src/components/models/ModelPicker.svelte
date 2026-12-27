@@ -117,7 +117,7 @@
 			padding-inline: 4px;
 		}
 	}
-	@container model-slot (min-width: 138px) {
+	@container model-slot (min-width: 134px) {
 		.model-slot > :global(.trigger.inline .tag.speed[data-tier="auto"]) {
 			display: inline-flex;
 		}
@@ -127,7 +127,7 @@
 			display: grid;
 		}
 	}
-	@container model-slot (min-width: 110px) {
+	@container model-slot (min-width: 106px) {
 		.model-slot > :global(.trigger.inline .tag.think) {
 			display: inline-flex;
 		}
