@@ -260,13 +260,23 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(heading).to_be_visible()
             expect(pane.get_by_role("textbox")).to_have_count(1)
             expect(pane.locator('[data-pipaya-logo]')).to_have_count(0)
-            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'), p.querySelector('[data-part="composer"]')].map(e => {
+            # The sidebar can still be moving after a resize. Measure all centres in the same frame.
+            boxes = pane.evaluate("""p => [p, p.querySelector('h1'), p.querySelector('[data-part="composer.box"]'),
+                    p.querySelector('[data-part="composer"]'), p.querySelector('[data-part="welcome"] .where')].map(e => {
+                if (!e) return null;
                 const r = e.getBoundingClientRect(); return { cx: r.x + r.width / 2, top: r.top, bottom: r.bottom, width: r.width };
             })""")
-            area, title, box, wrap = boxes
+            area, title, box, wrap, folder = boxes
             assert abs(box['cx'] - area['cx']) < 1 and box['width'] <= 641, boxes
             assert abs((title['top'] - area['top']) - (area['bottom'] - wrap['bottom'])) <= 2, boxes
-            assert 0 < box['top'] - title['bottom'] <= 25, boxes
+            welcome = pane.locator('[data-part="welcome"]')
+            if welcome.count():
+                expect(welcome.get_by_role("button", name=re.compile("^작업 폴더:"))).to_be_visible()
+                assert folder and abs(folder['cx'] - area['cx']) < 1, boxes
+                assert 0 < folder['top'] - title['bottom'] <= 9, boxes
+                assert 0 < box['top'] - folder['bottom'] <= 13, boxes
+            else:
+                assert 0 < box['top'] - title['bottom'] <= 25, boxes
 
         def check_composer_paging():
             # Simulate off-screen content at either shell boundary. Chromium can scroll
@@ -2141,7 +2151,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(demo_sheet.locator("[role=meter] .value")).to_have_text(["73%", "0%"])
             # used up: the card is switched off (greyed), and says so to a screen reader
             expect(demo_sheet).to_have_class(re.compile(r"\boff\b"))
-            expect(demo_sheet.locator(".sr-only")).to_contain_text("소진")
+            expect(demo_sheet.get_by_text("소진", exact=True)).to_be_visible()
+            expect(demo_sheet.locator(".sr-only")).to_have_text("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")
             # Paired cards: both spend lines start directly under their reset, regardless of amount length.
             budget = limits_sheet.locator('[data-tile="mistral"] .sub')
             expect(budget.locator('.amount')).to_have_count(2)
