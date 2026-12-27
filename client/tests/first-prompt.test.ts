@@ -860,3 +860,45 @@ test("an unverified catalog leaves a queued draft unsent and reports why", async
 	expect(messages).toHaveLength(1);
 	expect(calls).toEqual([]);
 });
+
+test("500 hover intents without navigation keep one speculative read and protect visible and unsent chats", async () => {
+	const { ctx, api, snapshot } = setup();
+	const seed = await api.createSession();
+	const signals: AbortSignal[] = [];
+	Object.assign(api, { scoped: (signal: AbortSignal) => { signals.push(signal); return api; } });
+	Object.assign(ctx, { chatUsed: new Map(), lastVisible: new Set(["visible"]) });
+	Object.defineProperty(ctx, "visibleIds", { value: ["visible"] });
+	const opening = ctx.ensureChat("visible");
+	const visible = ctx.chats.visible;
+	for (let i = 0; i < 500; i++) {
+		const id = `hover-${i}`;
+		ctx.sessions.push({ ...seed, id });
+		ctx.prefetchChat("test", id);
+		if (i === 0) ctx.chats[id]!.held.push({ text: "keep", files: [], images: [] });
+	}
+	expect(Object.keys(ctx.chats).sort()).toEqual(["hover-0", "hover-499", "visible"]);
+	expect(signals.filter(s => !s.aborted)).toHaveLength(3);
+	expect(ctx.chats.visible).toBe(visible);
+	const last = ctx.chats["hover-499"];
+	ctx.syncChats(["hover-499"]);
+	snapshot.resolve();
+	await opening;
+	expect(ctx.chats["hover-499"]).toBe(last);
+	expect(last?.ready).toBe(true);
+	expect(ctx.chats["hover-0"]?.held[0]?.text).toBe("keep");
+});
+
+test("an unsuccessful hover is not the final result of opening a conversation", async () => {
+	const { ctx, api, snapshot } = setup();
+	const s = await api.createSession();
+	ctx.sessions.push(s);
+	const detail = api.getSession;
+	let reads = 0;
+	api.getSession = async () => { if (++reads === 1) throw Error("offline"); return detail(); };
+	ctx.prefetchChat("test", s.id);
+	await Bun.sleep(0);
+	snapshot.resolve();
+	await ctx.ensureChat(s.id);
+	expect(reads).toBe(2);
+	expect(ctx.chats[s.id]?.ready).toBe(true);
+});

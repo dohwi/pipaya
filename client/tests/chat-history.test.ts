@@ -17,7 +17,7 @@ const history = Array.from({ length: 10_000 }, (_, seq): StoredMessage => {
 		: { role: "user", timestamp, content: seq === 0 ? [text, image] : [text] } };
 });
 
-async function setup() {
+async function setup(warm = true) {
 	const reads: number[] = [];
 	const api = {
 		getSession: async () => ({ status: { running: false, pendingToolCalls: [], pendingQuestions: 0 } }),
@@ -35,7 +35,7 @@ async function setup() {
 	const chat = new ChatState("session", api as unknown as Api);
 	await chat.load();
 	expect(chat.ready).toBe(true);
-	chat.prefetchEarlier(); // warm the ordinary scroll cache before measuring a jump
+	if (warm) chat.prefetchEarlier(); // warm the ordinary scroll cache before measuring a jump
 	reads.length = 0;
 	return { chat, reads, api };
 }
@@ -195,4 +195,21 @@ test("a deferred tool read survives the transfer from the historical window to t
 	await pending;
 	expect(chat.tools.call?.output).toBe("full output");
 	expect(chat.tools.call?.deferredText).toBeUndefined();
+});
+
+test("evicting a chat aborts its outstanding history prefetch and releases the awaiter", async () => {
+	const { chat, api } = await setup(false);
+	let signal: AbortSignal | undefined;
+	Object.assign(api, { scoped: (s: AbortSignal) => ({
+		tailMessages: async () => new Promise<never>((_resolve, reject) => {
+			signal = s;
+			s.addEventListener("abort", () => reject(Error("cancelled")), { once: true });
+		}),
+	}) });
+	const pending = chat.loadEarlier();
+	expect(signal?.aborted).toBe(false);
+	chat.dispose();
+	expect(signal?.aborted).toBe(true);
+	await pending;
+	expect(chat.earlierFailed).toBe(false);
 });

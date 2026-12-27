@@ -1455,6 +1455,7 @@ class AppStore {
       this.schedules.forget(server);
       this.goals.forget(server);
       for (const chat of Object.values(this.chats)) chat.dispose();
+      this.hoverChat = undefined;
       this.chats = {};
       this.links = {};
       this.continuedIn = null;
@@ -1848,6 +1849,7 @@ class AppStore {
     const back = !!(want && parked[want]?.ready && (same || (link?.loaded && this.shows(want))));
     this.activeId = back ? want : null;
     this.restoreTarget = link && !back && !pending?.chat && !pending?.terminal ? want : null;
+    this.hoverChat = undefined;
     this.chats = back || same ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
@@ -1875,6 +1877,7 @@ class AppStore {
     this.ui.closeChatPeek();
     this.activeId = null;
     for (const chat of Object.values(this.chats)) chat.dispose();
+    this.hoverChat = undefined;
     this.chats = {};
     try {
       localStorage.removeItem(K.currentServer);
@@ -2507,6 +2510,7 @@ class AppStore {
   /** When each transcript was last on screen, and which were on screen at the previous sync (see syncChats). */
   private chatUsed = new Map<string, number>();
   private lastVisible = new Set<string>();
+  private hoverChat?: ChatState;
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
 
@@ -3650,7 +3654,25 @@ class AppStore {
     // The creation event can expose the draft's row before POST /sessions returns its id.
     // Don't let a speculative hover take ownership while a first send is preparing its transcript.
     if (this.isSending(null)) return;
-    void this.ensureChat(id);
+    // A pointer can traverse the entire sidebar without changing visibleIds, so the
+    // ordinary navigation eviction never runs. Keep one extra speculative slot.
+    if (this.hoverChat) this.dropHover(this.hoverChat);
+    const loading = this.ensureChat(id);
+    const chat = this.chats[id];
+    if (!chat) return;
+    this.hoverChat = chat;
+    void loading.then(() => {
+      if (!chat.ready && this.hoverChat === chat) this.dropHover(chat);
+    });
+  }
+
+  private dropHover(chat: ChatState) {
+    this.hoverChat = undefined;
+    const id = chat.id;
+    if (this.chats[id] !== chat || chat.hasLocalInput || this.isSending(id) || this.visibleIds.includes(id)) return;
+    chat.dispose();
+    const { [id]: _old, ...rest } = this.chats;
+    this.chats = rest;
   }
 
   /** Keep the server's sidebar/tab activity aligned with what a session load or catch-up just read. */
@@ -3726,6 +3748,7 @@ class AppStore {
    */
   syncChats(ids: string[]) {
     const keep = new Set(ids);
+    if (this.hoverChat && (keep.has(this.hoverChat.id) || this.chats[this.hoverChat.id] !== this.hoverChat)) this.hoverChat = undefined;
     // Recently seen transcripts stay in memory (events keep applying to them), so switching back is instant.
     const now = Date.now();
     for (const id of ids) this.chatUsed.set(id, now);
@@ -3751,6 +3774,7 @@ class AppStore {
     if (stale.length) {
       const next = { ...this.chats };
       for (const id of stale) {
+        if (this.hoverChat === next[id]) this.hoverChat = undefined;
         next[id]?.dispose();
         delete next[id];
       }

@@ -496,7 +496,7 @@ export class ChatState {
 				if (this.loadingEarlier) {
 					this.earlierToken++;
 					this.loadingEarlier = false;
-					this.ahead = null;
+					this.clearAhead();
 				}
 				this.returnToLatest();
 				this.window = view;
@@ -506,7 +506,7 @@ export class ChatState {
 		// The ranges meet at a whole-turn boundary. Preserve live object identity and
 		// invalidate the previous head's in-flight prepend and prefetch.
 		this.earlierToken++;
-		this.ahead = null;
+		this.clearAhead();
 		this.loadingEarlier = this.earlierFailed = false;
 		this.firstSeq = view.firstSeq;
 		this.hasEarlier = view.hasEarlier;
@@ -519,13 +519,21 @@ export class ChatState {
 	}
 
 	/** The page before `firstSeq`, already on its way or arrived, so scrolling back never waits for the network. */
-	private ahead: { before: number; token: number; req: Promise<StoredMessage[]> } | null = null;
+	private ahead: { before: number; token: number; req: Promise<StoredMessage[]>; controller: AbortController } | null = null;
+
+	private clearAhead() {
+		this.ahead?.controller.abort();
+		this.ahead = null;
+	}
 
 	private fetchAhead(): Promise<StoredMessage[]> {
 		const before = this.firstSeq, token = this.earlierToken;
 		if (this.ahead && this.ahead.before === before && this.ahead.token === token) return this.ahead.req;
-		const req = this.api.tailMessages(this.id, EARLIER_PAGE, before);
-		const entry = { before, token, req };
+		this.clearAhead();
+		const controller = new AbortController();
+		const api = this.api.scoped?.(controller.signal) ?? this.api;
+		const req = api.tailMessages(this.id, EARLIER_PAGE, before);
+		const entry = { before, token, req, controller };
 		this.ahead = entry;
 		req.catch(() => { if (this.ahead === entry) this.ahead = null; }); // a failed prefetch is retried on demand
 		return req;
@@ -554,7 +562,7 @@ export class ChatState {
 		this.loading?.abort();
 		this.entriesLoad?.abort();
 		this.earlierToken++;
-		this.ahead = null;
+		this.clearAhead();
 		this.buffer = [];
 		this.supersededBuffer = [];
 	}
@@ -684,6 +692,7 @@ export class ChatState {
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
+		this.clearAhead();
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
 			this.supersededBuffer.push(...this.buffer);
@@ -781,7 +790,7 @@ export class ChatState {
 					: [];
 			this.ready = true;
 			this.loadedAt = Date.now();
-			this.ahead = null;
+			this.clearAhead();
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
 			// A run ending during this load already started a newer checkpoint read.
@@ -1166,8 +1175,8 @@ export class ChatState {
 		}
 		if (this.lastSeq >= fromSeq) this.lastSeq = fromSeq - 1;
 		// Invalidate earlier-page prefetch cache & in-flight pagination generation without invalidating `load()`'s token.
-		this.ahead = null;
 		this.earlierToken++;
+		this.clearAhead();
 		this.loadingEarlier = false;
 		this.earlierFailed = false;
 		let minSeq: number | null = null;
