@@ -572,7 +572,8 @@ export class ChatState {
 		try {
 			const msgs = await this.fetchAhead();
 			if (earlierToken !== this.earlierToken) return;
-			if (msgs.length && msgs.at(-1)!.seq !== this.firstSeq - 1) {
+			// Deleted or rewound messages can leave sparse sequence numbers. Reject overlap, not gaps.
+			if (msgs.length && msgs.at(-1)!.seq >= this.firstSeq) {
 				this.ahead = null;
 				this.earlierFailed = true;
 				return;
