@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick, untrack } from "svelte";
+	import { onDestroy, tick, untrack } from "svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Select from "../ui/Select.svelte";
 	import SearchField from "../ui/SearchField.svelte";
@@ -95,6 +95,7 @@
 		stopFocus = null;
 		app.settingsFocus = null;
 	};
+	onDestroy(dropFocus);
 	$effect(() => {
 		const root = layout;
 		const seq = app.settingsSeq;
@@ -114,7 +115,6 @@
 			canceled = true;
 			stopFocus?.();
 			stopFocus = null;
-			if (app.settingsSeq === seq) app.settingsFocus = null;
 		};
 	});
 	function go(next: TabId) {
