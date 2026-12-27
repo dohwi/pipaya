@@ -254,6 +254,61 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
             check_centered_input()
 
+        def shared_tooltips():
+            search = page.locator('.side .brandrow .iconbtn').first
+            tip = page.locator('#pipaya-tooltip[role="tooltip"]')
+            expect(search).to_have_accessible_name("대화 찾기")
+            assert search.get_attribute("title") is None
+            search.hover()
+            # Auto-scrolling replies are a sibling, not an ancestor of the trigger. Exercise both the dwell and open hint.
+            transcript = page.locator("main").first
+            transcript.dispatch_event("scroll")
+            expect(tip.locator("kbd")).to_have_text("Ctrl+K")
+            expect(tip.locator("span")).to_have_text("대화 찾기")
+            transcript.dispatch_event("scroll")
+            expect(search).to_have_attribute("aria-describedby", "pipaya-tooltip")
+            assert tip.bounding_box()["y"] >= search.bounding_box()["y"] + search.bounding_box()["height"]
+            page.keyboard.press("Escape")
+            expect(tip).to_have_count(0)
+            assert search.get_attribute("aria-describedby") is None
+            search.focus()
+            page.keyboard.press("Tab")
+            expect(tip.locator("span")).to_have_text("사이드바 접기")
+            page.locator(".side .brandrow").first.dispatch_event("scroll")
+            expect(tip).to_have_count(0)
+            search.click()
+            dialog = page.locator('[data-part="palette"]')
+            expect(dialog).to_be_visible()
+            page.mouse.move(0, 0)  # closing the scrim must not re-hover the search button during the touch check
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            composer().focus()
+            expect(tip).to_have_count(0)
+            # Replacing a trigger must not leave a floating label, or overwrite an existing accessible description.
+            page.evaluate("""() => {
+                const host = document.createElement('button');
+                host.id = 'tip-test'; host.dataset.tip = 'outer';
+                host.style.cssText = 'position:fixed;bottom:0;right:0;z-index:999';
+                const child = document.createElement('span');
+                child.dataset.tip = 'inner'; child.textContent = 'hint';
+                child.setAttribute('aria-describedby', 'existing');
+                host.append(child); document.body.append(host);
+            }""")
+            child = page.locator('#tip-test span')
+            try:
+                child.dispatch_event('pointerover', {'pointerType': 'touch'})
+                page.wait_for_timeout(500)
+                expect(tip).to_have_count(0)
+                child.hover()
+                expect(tip).to_have_text('inner')
+                expect(child).to_have_attribute('aria-describedby', 'existing')
+                child.evaluate("e => e.dataset.tip = 'updated'")
+                expect(tip).to_have_text('updated')
+                child.evaluate('e => e.remove()')
+                expect(tip).to_have_count(0)
+            finally:
+                page.locator('#tip-test').evaluate('e => e.remove()')
+
         def check_centered_input():
             pane = page.locator('.pane.centered')
             heading = pane.get_by_role("heading", name="무엇을 해볼까요?")
@@ -914,7 +969,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
             work_dialog = page.get_by_role("dialog", name="작업 현황")
             entry = page.get_by_role("button", name="작업 현황").first
-            expect(entry).to_have_attribute("title", re.compile(r"작업 현황 \(.+J\)"))
+            expect(entry).to_have_attribute("data-tip", re.compile(r"작업 현황 \(.+J\)"))
             for open_work in (lambda: page.keyboard.press("Control+Alt+j"), entry.click):
                 open_work()
                 expect(work_dialog.get_by_text("작업이 있는 대화")).to_be_visible()
@@ -1786,7 +1841,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             view = page.locator(f'[data-pane="{sid}"] [data-part="messages"]')
             for text in ("previous", "!long"):
                 api.call("POST", f"/sessions/{sid}/messages", {"text": text, "mode": "prompt"})
-                expect(tab).to_have_attribute("title", re.compile("작업 완료"))
+                expect(tab).to_have_attribute("data-tip", re.compile("작업 완료"))
                 tab.click()
                 expect(view.get_by_text("Paragraph 1" if text == "!long" else "Echo: previous", exact=True)).to_be_in_viewport()
                 if text == "previous":
@@ -2304,7 +2359,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
-            trigger = pane.locator('button[title="모델 선택"]')
+            trigger = pane.locator('button[data-tip="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.locator(".mname").click()
             initial_picker = page.get_by_role("dialog").last
@@ -2339,7 +2394,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(other_editor).to_be_focused()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
-            trigger = pane.locator('button[title="모델 선택"]')
+            trigger = pane.locator('button[data-tip="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.locator(".mname").click()
             picker = page.get_by_role("dialog").last
@@ -2642,9 +2697,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(second.locator(".suggestion").first.locator(".shortcut")).to_have_count(0)
             expect(row.locator(".shortcut")).to_have_text("Alt+7")
             expect(send).to_have_attribute("aria-keyshortcuts", "Alt+7")
-            expect(send).to_have_attribute("title", "바로 보내기: Show changes (Alt+7)")
+            expect(send).to_have_attribute("data-tip", "바로 보내기: Show changes (Alt+7)")
             expect(fill).to_have_attribute("aria-keyshortcuts", "Control+Enter")
-            expect(fill).to_have_attribute("title", "입력창에 채우기 (Ctrl+Enter)")
+            expect(fill).to_have_attribute("data-tip", "입력창에 채우기 (Ctrl+Enter)")
             draft = second.locator("[data-composer]")
             draft.fill("draft")
             for combo in ("Control+1", "Control+2", "Control+Shift+2"):
@@ -3001,6 +3056,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            if not a.webkit_lifecycle:  # run before reload so the lock test starts with a fresh focus history
+                step("a0t. shared hover and keyboard hints", shared_tooltips)
             step("a0. presence survives reload and the layout crosses phone widths", reload_and_resize)
             if a.webkit_lifecycle:
                 step("a2. thought scroll follows growth unless reading above", thought_scroll)

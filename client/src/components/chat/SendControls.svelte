@@ -79,6 +79,8 @@
 	const coarse = new MediaQuery("(pointer: coarse)");
 	const queuesOnHold = $derived(directQueue && (merged || coarse.current));
 	const holdHint = $derived(queuesOnHold ? t("길게 눌러 바로 대기열에 넣기") : t("길게 눌러 전송 메뉴 열기"));
+	const sendTitle = $derived(sendKey ? t("보내기 ({key})", { key: sendKey }) : t("보내기"));
+	const commandTitle = $derived(sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행"));
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
 		? t("끼워 넣으면 CLI가 현재 답변을 중단할 수 있습니다") + (steerKey ? ` (${steerKey})` : "")
@@ -207,17 +209,17 @@
 		<div class="set" in:chipIn out:chipOut>
 			{#if mode === "compacting"}
 				<span class="compacting" role="status" aria-label={t("압축 중")}><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> <span class="status-label">{t("압축 중")}</span></span>
-				<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("보내기")}>
+				<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("보내기")} data-tip={sendTitle}>
 					{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 				</button>
-				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} title={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
+				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} data-tip={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
 			{:else if mode === "running"}
 				<div class="stack" class:merged>
 					{#if isCommand}
-						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")}><Icon name="send" /></button>
+						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} data-tip={commandTitle}><Icon name="send" /></button>
 					{:else if hasInput}
 					<button class="mode secondary tap" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
-						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
+						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} data-tip={queueFirst ? steerTitle : queueTitle}>
 						<Icon name={queueFirst ? "bolt" : "list"} />
 					</button>
 					<div class="steerwrap">
@@ -270,14 +272,14 @@
 							}}
 							onclick={primaryClick}
 							aria-label={queueFirst ? t("대기열") : t("끼워 넣기")}
-							title={`${queueFirst ? queueTitle : steerTitle}\n${holdHint}`}
+							data-tip={merged ? holdHint : queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
 							{#if merged}<span class="hold-mark" aria-hidden="true"><Icon name={queueFirst ? "chevron-down" : "list"} /></span>{/if}
 						</button>
 					</div>
 					{/if}
-					<button class="send stop tap" onclick={onstop} aria-busy={stopping || undefined} aria-label={t("중지")} title={t("작업 중지")}>{#if stopping}<Spinner />{:else}<Icon name="stop" />{/if}</button>
+					<button class="send stop tap" onclick={onstop} aria-busy={stopping || undefined} aria-label={t("중지")} data-tip={t("작업 중지")}>{#if stopping}<Spinner />{:else}<Icon name="stop" />{/if}</button>
 				</div>
 			{:else}
 				<div class="slot" class:folded={fold} inert={fold}>
@@ -285,7 +287,7 @@
 					<button class="send tap" class:on={canSend} disabled={!canSend && !(onschedule && online && !sending)} aria-disabled={!canSend || undefined}
 						onpointerdown={pressStart} onpointerup={pressEnd} onpointerleave={pressEnd} onpointercancel={pressEnd}
 						oncontextmenu={scheduleContext} onclick={primaryClick}
-						aria-label={isCommand ? t("명령 실행") : t("보내기")} title={isCommand ? (sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")) : sendKey ? t("보내기 ({key})", { key: sendKey }) : undefined}>
+						aria-label={isCommand ? t("명령 실행") : t("보내기")} data-tip={isCommand ? commandTitle : sendTitle}>
 						{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 					</button>
 				</div>
@@ -353,9 +355,9 @@
 		background: var(--bg-active);
 		color: var(--text-faint);
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std),
-			transform var(--motion-fast) var(--ease);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std),
+			transform var(--motion-feedback) var(--ease);
 		flex: none;
 		-webkit-touch-callout: none;
 		user-select: none;
@@ -365,7 +367,7 @@
 		color: var(--accent-fg);
 	}
 	.send:active:not(:disabled) {
-		transform: scale(0.9);
+		transform: scale(0.96);
 	}
 	.send.stop {
 		background: var(--text);
@@ -453,10 +455,10 @@
 		user-select: none;
 		touch-action: manipulation;
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std),
-			opacity var(--motion-fast) var(--ease-std),
-			transform var(--motion-fast) var(--ease);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std),
+			opacity var(--motion-feedback) var(--ease-std),
+			transform var(--motion-feedback) var(--ease);
 	}
 	@media (hover: hover) {
 		.mode:hover:not(:disabled) {
@@ -465,7 +467,7 @@
 		}
 	}
 	.mode:active:not(:disabled) {
-		transform: scale(0.92);
+		transform: scale(0.96);
 	}
 	.mode:disabled {
 		color: var(--disabled-fg);
@@ -554,6 +556,7 @@
 		border-radius: max(0px, calc(var(--composer-radius, var(--radius)) - 4px));
 		line-height: 20px;
 		text-align: left;
+		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
 	.opt:active {
 		background: var(--bg-active);

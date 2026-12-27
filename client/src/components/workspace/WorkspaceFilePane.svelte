@@ -1102,8 +1102,8 @@
 		<div class="mbar" class:docked={!!workspaceViewer.splitEdge}>
 			{#if workspaceViewer.splitEdge}
 				<div class="split-title">
-					<span class="split-name" title={selectedPath}>{fileName}</span>
-					<IconButton icon="x" size="sm" label={t("닫기")} disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
+					<span class="split-name" data-tip={selectedPath}>{fileName}</span>
+					<IconButton icon="x" size="sm" label={t("닫기")} tip disabled={editing} onclick={() => workspaceViewer.deactivateFile()} />
 				</div>
 			{/if}
 			{#if editing}
@@ -1128,9 +1128,9 @@
 						/>
 						{#if workspaceViewer.viewMode === "diff" && selectedChange && changeAnchors.length > 1}
 							<div class="cnav">
-								<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} onclick={() => jumpToChange(activeChangeIdx - 1)} />
+								<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} tip onclick={() => jumpToChange(activeChangeIdx - 1)} />
 								<span class="cidx mono">{activeChangeIdx + 1}/{changeAnchors.length}</span>
-								<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} onclick={() => jumpToChange(activeChangeIdx + 1)} />
+								<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} tip onclick={() => jumpToChange(activeChangeIdx + 1)} />
 							</div>
 						{/if}
 					</div>
@@ -1291,7 +1291,7 @@
 										type="button"
 										class="lnbtn diff-ln"
 										aria-label={t("{line}번 줄에 코멘트 달기", { line: ln })}
-										title={t("{line}번 줄에 코멘트 달기", { line: ln })}
+										data-tip={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										onpointerdown={(e) => onLinePointerDown(e, "diff", idx)}
 										onkeydown={(e) => onLineKeyClick(e, "diff", idx)}
 									>
@@ -1337,7 +1337,7 @@
 								/>
 							</button>
 							{#if picScale > 1}
-								<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} title={t("맞춤")}>{Math.round(picScale * 100)}%</button>
+								<button type="button" class="pic-zoom tap" onclick={() => picZoom?.reset()} aria-label={t("원래 크기로")} data-tip={t("맞춤")}>{Math.round(picScale * 100)}%</button>
 							{/if}
 							</div>
 						</div>
@@ -1424,7 +1424,7 @@
 										type="button"
 										class="lnbtn"
 										aria-label={t("{line}번 줄에 코멘트 달기", { line: ln })}
-										title={t("{line}번 줄에 코멘트 달기", { line: ln })}
+										data-tip={t("{line}번 줄에 코멘트 달기", { line: ln })}
 										onpointerdown={(e) => onLinePointerDown(e, "file", idx)}
 										onkeydown={(e) => onLineKeyClick(e, "file", idx)}
 									>
@@ -1490,7 +1490,7 @@
 			>
 				<div class="fcard">
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
-					<div class="chead" onpointerdown={startPopoverDrag} title={t("드래그하여 이동")}>
+					<div class="chead" onpointerdown={startPopoverDrag} data-tip={t("드래그하여 이동")}>
 						<span class="cgrip" aria-hidden="true">
 							<svg viewBox="0 0 10 14" fill="currentColor">
 								<circle cx="2.5" cy="3" r="1.2" /><circle cx="7.5" cy="3" r="1.2" />
@@ -1498,10 +1498,10 @@
 								<circle cx="2.5" cy="11" r="1.2" /><circle cx="7.5" cy="11" r="1.2" />
 							</svg>
 						</span>
-						<span class="cloc mono" title="{commentParts.path}{commentParts.suffix}">
+						<span class="cloc mono" data-tip="{commentParts.path}{commentParts.suffix}">
 							<span class="cpath">{commentParts.path}</span>{#if commentParts.suffix}<span class="clines">{commentParts.suffix}</span>{/if}
 						</span>
-						<IconButton icon="x" size="sm" label={t("닫기")} onclick={clearSelection} />
+						<IconButton icon="x" size="sm" label={t("닫기")} tip onclick={clearSelection} />
 					</div>
 					<!-- svelte-ignore a11y_autofocus -->
 					<textarea

@@ -1,7 +1,7 @@
 /**
- * Touch screens have no hover, so what a mouse user reads in a tooltip (`title`) or learns by hovering never reaches a
+ * Touch screens have no hover, so what a mouse user reads in a tooltip or learns by hovering never reaches a
  * finger. Two small tools close that gap without changing how anything looks:
- *  - `tapTitle`: a tap on an element shows its `title` as a toast;
+ *  - `tapTitle`: a tap on an element shows its tooltip as a toast;
  *  - `hintOnce`: a gesture that is not visible (long-press) is explained once per device, the first time it would help.
  * Both do nothing with a mouse.
  */
@@ -20,7 +20,7 @@ export function hintOnce(key: string, text: string): void {
 }
 
 /**
- * `use:tapTitle`: on touch, a tap on this element shows its `title` (read at tap time, so it is always current). The tap
+ * `use:tapTitle`: on touch, a tap on this element shows its tooltip (read at tap time, so it is always current). The tap
  * still does whatever else it does (a message's tap still shows its buttons).
  */
 const told = new WeakSet<Event>();
@@ -28,7 +28,7 @@ export function tapTitle(node: HTMLElement) {
 	const onClick = (e: Event) => {
 		// nested titles (a time inside the stats line): the innermost one is what the finger was on
 		if (told.has(e)) return;
-		const title = node.getAttribute("title");
+		const title = node.dataset.tip ?? node.getAttribute("title");
 		if (!title || !isTouch()) return;
 		told.add(e);
 		app.toast(tipLine(title));

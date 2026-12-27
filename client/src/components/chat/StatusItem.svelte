@@ -46,12 +46,12 @@
 </script>
 
 {#if onclick}
-	<button class="b tap {level}" class:empty style:--reading={ink} onclick={onclick} aria-haspopup={popup} aria-expanded={expanded} aria-label={label} {title}>
+	<button class="b tap {level}" class:empty style:--reading={ink} onclick={onclick} aria-haspopup={popup} aria-expanded={expanded} aria-label={label} data-tip={title}>
 		{@render inner()}
 	</button>
 {:else}
 	<!-- touch has no hover: a tap shows the tooltip (context, cache, speed details) as a toast -->
-	<span class="b {level}" class:empty style:--reading={ink} role={label ? "group" : undefined} aria-label={label} {title} use:tapTitle>
+	<span class="b {level}" class:empty style:--reading={ink} role={label ? "group" : undefined} aria-label={label} data-tip={title} use:tapTitle>
 		{@render inner()}
 	</span>
 {/if}
@@ -71,7 +71,7 @@
 		color: var(--reading, inherit);
 		white-space: nowrap;
 		cursor: default;
-		transition: color var(--motion-fast) var(--ease);
+		transition: color var(--motion-feedback) var(--ease-std);
 	}
 	button.b {
 		cursor: pointer;
@@ -85,6 +85,7 @@
 	button.b:focus-visible {
 		outline: 2px solid var(--accent);
 		outline-offset: 2px;
+		color: var(--text); /* a focused item reads like a hovered one, so the ring is not the only cue */
 	}
 	/* no value yet: the dimmer token, not opacity (opacity .6 took the value to 2.3:1); --text-faint stays above 4.5:1 on the page */
 	.empty {

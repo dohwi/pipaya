@@ -918,14 +918,14 @@
 		<ExtensionPanels placement="sidebar" />
 		<ExtensionMount slot="sidebar.bottom" />
 		<!-- the work status takes a whole row: up to five states can count at once. The other three share the row under it -->
-		<button class="navbtn wide work {workFit}" bind:clientWidth={workW} onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+		<button class="navbtn wide work {workFit}" bind:clientWidth={workW} onclick={showWorkStatus} data-tip={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
 			<span class="sico"><Icon name="inbox" /></span> <span class="wname" bind:offsetWidth={workNameW}>{t("작업 현황")}</span>
 			<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first (the tooltip has them all) -->
 			<span class="wcounts">
 				{#each URGENCY as state (state)}
 					{@const count = app.workSummary.counts[state]}
 					{#if count}
-						<span class="wcount {ACTIVITY_TONE[state]}" title="{ACTIVITY_LABEL[state]} {count}">
+						<span class="wcount {ACTIVITY_TONE[state]}" data-tip="{ACTIVITY_LABEL[state]} {count}">
 							<Icon name={ACTIVITY_ICON[state]} /><span bind:offsetWidth={numberWidths[state]}>{count > 99 ? "99+" : count}</span>
 						</span>
 					{/if}
@@ -933,17 +933,17 @@
 			</span>
 		</button>
 		<div class="navrow" class:compact={navWidth > 0 && navWidth < navNeed} bind:clientWidth={navWidth}>
-			<button class="navbtn part wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
+			<button class="navbtn part wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} data-tip={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
 				<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
 			</button>
 			{#if schedulesShown}
-				<button class="navbtn part wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} title={schedulesTip} aria-label={schedulesLabel}>
+				<button class="navbtn part wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} data-tip={schedulesTip} aria-label={schedulesLabel}>
 					<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
 					{#if scheduled.count}<span class="cbadge" bind:offsetWidth={badgeWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
 				</button>
 			{/if}
 			<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
-			<button class="settings navbtn part wide" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} title={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
+			<button class="settings navbtn part wide" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} data-tip={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
 				<span class="sico"><Icon name="settings" />{#if settingsAlert}<Pin tone={alertTone} size="sm" />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
 			</button>
 		</div>
@@ -1299,13 +1299,19 @@
 		font-size: var(--fs-md);
 		line-height: 20px;
 		color: var(--text-dim);
-		transition: background var(--motion-fast) var(--ease-std);
+		transition:
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.navbtn:global([data-hovered]) {
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	.navbtn:active {
+		background: var(--bg-active);
+		color: var(--text);
 	}
 	.navbtn.on {
 		background: var(--bg-active);

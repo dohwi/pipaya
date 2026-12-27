@@ -152,7 +152,7 @@
 				<Markdown text={seg.text} streaming={live && n === segments.length - 1 && !runningBelow.length} sessionId={session?.id ?? null} mentions />
 				{#if segments[n + 1]?.kind === "work" && blockTs[seg.i]}
 					{@const ts = blockTs[seg.i]!}
-					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} title={fullTime(ts)}>{liveMessageTime(ts)}</time>
+					<time class="note-when" use:tapTitle datetime={new Date(ts).toISOString()} data-tip={fullTime(ts)}>{liveMessageTime(ts)}</time>
 				{/if}
 			{/if}
 		{/each}
@@ -219,11 +219,11 @@
 			<div class="foot" class:quiet={sameModel && !hasSpeed}>
 				<!-- the quiet line on the text's left line: who wrote it (at rest only on the last answer before the model changes), then what it cost
 				     and when, with the buttons -->
-				<span class="stats" class:same={sameModel && !hasSpeed} title={statsTitle || undefined} use:tapTitle>
+				<span class="stats" class:same={sameModel && !hasSpeed} data-tip={statsTitle || undefined} use:tapTitle>
 					{#if tail.model}<span class="slogo"><ModelLogo icon={tailModel?.icon} provider={tail.provider} model={tail.model} size={14} colored /></span>{/if}
 					<!-- at rest: model, thinking level, and non-default speed (dot-separated); tokens and duration come with the buttons (hover, focus, or a tap on touch) -->
 					{#if modelName || level || hasSpeed || statsMore}<span class="stext">{modelName}{#if level || hasSpeed}{modelName ? " · " : ""}{level}{#if level && hasSpeed}{" · "}{/if}{#if speed.kind === "fell"}<!-- a fallback stays slightly brighter: the reply was billed at a speed other than the one chosen --><span class="fell">{speed.label}</span>{:else if speed.kind === "tier"}{speed.label}{/if}{/if}{#if statsMore}<span class="more">{modelName || level || hasSpeed ? " · " : ""}{statsMore}</span>{/if}</span>{/if}
-					{#if tail.ts}<span class="when">{#if tail.model || level || hasSpeed || statsMore}<span class="sep" aria-hidden="true">·</span>{/if}<time use:tapTitle datetime={new Date(tail.ts).toISOString()} title={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time></span>{/if}
+					{#if tail.ts}<span class="when">{#if tail.model || level || hasSpeed || statsMore}<span class="sep" aria-hidden="true">·</span>{/if}<time use:tapTitle datetime={new Date(tail.ts).toISOString()} data-tip={fullTime(tail.ts)}>{liveMessageTime(tail.ts)}</time></span>{/if}
 				</span>
 				<span class="acts">
 					<IconButton icon={copied.done ? "check" : "copy"} label={t("답변 복사")} tip size="sm" onclick={() => void copied.copy(plainText)} disabled={!plainText} />
@@ -253,7 +253,7 @@
 	@keyframes rise {
 		from {
 			opacity: 0;
-			transform: translateY(8px);
+			transform: translateY(4px);
 		}
 	}
 	@media (max-width: 640px) {
@@ -335,6 +335,10 @@
 			color: var(--text);
 		}
 	}
+	/* keyboard focus reads like hover: the glyph brightens with the ring instead of only the row fading in */
+	.foot :global(.iconbtn:focus-visible) {
+		color: var(--text);
+	}
 	.acts {
 		display: flex;
 		flex: none;
@@ -344,7 +348,6 @@
 	   actions (UserMessage.svelte); they keep their room, so nothing moves when they appear */
 	.acts :global(.iconbtn) {
 		opacity: 0;
-		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.acts:has(:global(:focus-visible)) :global(.iconbtn) {
 		opacity: 1;
@@ -408,7 +411,7 @@
 	.note-when,
 	.stats.same {
 		opacity: 0;
-		transition: opacity var(--motion-fast) var(--ease-std);
+		transition: opacity var(--motion-feedback) var(--ease-std);
 	}
 	.foot:has(:global(:focus-visible)) :is(.when, .stats.same) {
 		opacity: 1;

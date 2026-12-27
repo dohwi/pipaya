@@ -49,7 +49,7 @@
 				class="add tap"
 				onclick={() => app.openScheduleNew()}
 				aria-label={t("예약 추가")}
-				title={t("새 예약 작업 추가")}><Icon name="plus" /></button
+				data-tip={t("새 예약 작업 추가")}><Icon name="plus" /></button
 			>
 		{:else}
 			<button
@@ -61,7 +61,7 @@
 				aria-label={t("새 대화 또는 터미널")}
 				aria-haspopup="menu"
 				aria-expanded={menuId === "new"}
-				title={t("이 폴더에서 새 대화 또는 터미널")}><Icon name="plus" /></button
+				data-tip={t("이 폴더에서 새 대화 또는 터미널")}><Icon name="plus" /></button
 			>
 		{/if}
 	{/if}
@@ -90,8 +90,8 @@
 		border-radius: var(--radius-sm);
 		color: var(--text-dim);
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	.add :global(svg) {
 		width: 16px;

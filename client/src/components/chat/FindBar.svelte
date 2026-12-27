@@ -246,18 +246,18 @@
 				autocomplete="off"
 			/>
 			{#if chat}
-				<button class="b tap" aria-expanded={archive} aria-label={t("전체 기록 검색")} title={t("전체 기록 검색")} onclick={() => { archive = !archive; input?.focus(); }}><Icon name="clock" /><span>{t("전체 기록 검색")}</span></button>
+				<button class="b tap" aria-expanded={archive} aria-label={t("전체 기록 검색")} data-tip={t("전체 기록 검색")} onclick={() => { archive = !archive; input?.focus(); }}><Icon name="clock" /><span>{t("전체 기록 검색")}</span></button>
 			{/if}
 			{#if !archive}
 			<span class="n mono" class:none={!!query.trim() && !ranges.length}>{query.trim() ? (ranges.length ? `${index + 1}/${count}` : "0") : ""}</span>
-			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} title={shortcutTitle(t("이전 결과"), "Shift+Enter")}>
+			<button class="b tap" onclick={() => step(-1)} disabled={!ranges.length} aria-label={t("이전 결과")} data-tip={shortcutTitle(t("이전 결과"), "Shift+Enter")}>
 				<Icon name="chevron-left" />
 			</button>
-			<button class="b tap" onclick={() => step(1)} disabled={!ranges.length} aria-label={t("다음 결과")} title={shortcutTitle(t("다음 결과"), "Enter")}>
+			<button class="b tap" onclick={() => step(1)} disabled={!ranges.length} aria-label={t("다음 결과")} data-tip={shortcutTitle(t("다음 결과"), "Enter")}>
 				<Icon name="chevron-right" />
 			</button>
 			{/if}
-			<button class="b tap" onclick={() => close()} aria-label={t("닫기")} title={shortcutTitle(t("닫기"), archive ? "" : "Escape")}><Icon name="x" /></button>
+			<button class="b tap" onclick={() => close()} aria-label={t("닫기")} data-tip={shortcutTitle(t("닫기"), archive ? "" : "Escape")}><Icon name="x" /></button>
 		</div>
 		{#if archive}
 			<div class="results">

@@ -1,6 +1,26 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { bezier, clipSlide, cssMs, dialogFrame, easeEnter, easeExit, folderFold, modalIn, modalOut, modalQuickIn, ms, surfaceFrame } from "../src/lib/motion";
+import {
+	bezier,
+	chipIn,
+	chipOut,
+	clipSlide,
+	cssMs,
+	dialogFrame,
+	easeEnter,
+	easeExit,
+	folderFold,
+	modalIn,
+	modalOut,
+	modalQuickIn,
+	ms,
+	paneIn,
+	reduced,
+	setReducedMotionOverride,
+	surfaceFrame,
+	surfaceIn,
+	surfaceOut,
+} from "../src/lib/motion";
 import { rippleSize } from "../src/lib/ripple";
 
 describe("bezier", () => {
@@ -28,19 +48,20 @@ describe("bezier", () => {
 });
 
 describe("frames", () => {
-	test("dialogs rise into place and never scale", () => {
+	test("dialogs rise into place from 4px and never scale", () => {
 		const into = dialogFrame(1, "in");
 		const out = dialogFrame(1, "out");
-		// u = 1 is fully away: the entrance starts below its place and the exit leaves downward, less far than it came
-		expect(into).toEqual({ opacity: 0, y: 16, scale: 1 });
-		expect(out).toEqual({ opacity: 0, y: 6, scale: 1 });
+		// u = 1 is fully away: the entrance starts below its place and the exit leaves downward, half as far
+		expect(into).toEqual({ opacity: 0, y: 4 });
+		expect(out).toEqual({ opacity: 0, y: 2 });
 		expect(out.y).toBeLessThan(into.y);
-		expect(dialogFrame(0, "in")).toEqual({ opacity: 1, y: 0, scale: 1 });
-		for (const dir of ["in", "out"] as const) for (const u of [0, 0.5, 1]) expect(dialogFrame(u, dir).scale).toBe(1);
+		expect(dialogFrame(0, "in")).toEqual({ opacity: 1, y: 0 });
+		for (const dir of ["in", "out"] as const) for (const u of [0, 0.5, 1]) expect("scale" in dialogFrame(u, dir)).toBe(false);
 		// a quick look comes in faster and from half as far
 		const node = {} as Element;
 		expect(modalQuickIn(node).duration).toBeLessThan(modalIn(node).duration);
-		expect(modalQuickIn(node).css!(0, 1)).toContain("translateY(8.00px)");
+		expect(modalQuickIn(node).css!(0, 1)).toContain("translateY(2.00px)");
+		expect(modalQuickIn(node).css!(0, 1)).toBe("opacity:0.000;transform:translateY(2.00px)");
 	});
 	test("on phones, only .sheet dialogs use the bottom-sheet slide while sheet={false} cards stay centred", () => {
 		const prev = globalThis.matchMedia;
@@ -57,35 +78,92 @@ describe("frames", () => {
 
 			expect(modalIn(sheetNode).css!(0, 1)).toContain("100%");
 			expect(modalOut(sheetNode).css!(0, 1)).toContain("100%");
-			expect(modalIn(cardNode).css!(0, 1)).toContain("translateY(16.00px)");
-			expect(modalOut(cardNode).css!(0, 1)).toContain("translateY(6.00px)");
+			expect(modalIn(cardNode).css!(0, 1)).toContain("translateY(4.00px)");
+			expect(modalOut(cardNode).css!(0, 1)).toContain("translateY(2.00px)");
 
 			// Off phones (> 640px), even a .sheet dialog uses the centered dialog transition
 			globalThis.matchMedia = (() => ({ matches: false })) as unknown as typeof matchMedia;
-			expect(modalIn(sheetNode).css!(0, 1)).toContain("translateY(16.00px)");
-			expect(modalOut(sheetNode).css!(0, 1)).toContain("translateY(6.00px)");
+			expect(modalIn(sheetNode).css!(0, 1)).toContain("translateY(4.00px)");
+			expect(modalOut(sheetNode).css!(0, 1)).toContain("translateY(2.00px)");
 		} finally {
 			globalThis.matchMedia = prev;
 		}
 	});
-	test("surfaces never scale (a large panel scaling wobbles every edge)", () => {
-		for (const dir of ["in", "out"] as const) for (const u of [0, 0.5, 1]) expect(surfaceFrame(u, 10, dir).scale).toBe(1);
+	test("surfaces never scale and travel at most 4px, keeping a smaller request and its sign", () => {
+		for (const dir of ["in", "out"] as const) for (const u of [0, 0.5, 1]) expect("scale" in surfaceFrame(u, 10, dir)).toBe(false);
+		// a request past the cap is brought in, both ways
+		expect(surfaceFrame(1, 8, "in").y).toBe(4);
+		expect(surfaceFrame(1, -8, "in").y).toBe(-4);
+		expect(surfaceFrame(0.5, 8, "in").y).toBe(2);
+		expect(surfaceFrame(0.5, -8, "in").y).toBe(-2);
+		// smaller requests keep their own size and direction, out travelling proportionally less
+		expect(surfaceFrame(1, 3, "in").y).toBe(3);
+		expect(surfaceFrame(1, -3, "in").y).toBe(-3);
+		expect(surfaceFrame(1, 3, "out").y).toBeCloseTo(3 * 0.45);
 		expect(Math.abs(surfaceFrame(1, 10, "out").y)).toBeLessThan(Math.abs(surfaceFrame(1, 10, "in").y));
+	});
+	test("surface transitions emit a capped translateY and no scale", () => {
+		const node = {} as Element;
+		for (const y of [8, -8, 12, -12]) expect(surfaceIn(node, { y }).css!(0, 1), `${y}`).toContain(`transform:translateY(${(y > 0 ? 4 : -4).toFixed(2)}px)`);
+		for (const y of [8, -8]) expect(surfaceOut(node, { y }).css!(0, 1), `${y}`).toContain(`transform:translateY(${(y > 0 ? 1.8 : -1.8).toFixed(2)}px)`);
+		expect(surfaceIn(node, { y: 8 }).css!(0, 1)).not.toContain("scale");
+		// at rest there is nothing to transform, and never a scale
+		const rest = surfaceIn(node, { y: 8 }).css!(1, 0);
+		expect(rest).not.toContain("transform");
+		expect(rest).not.toContain("scale");
+	});
+	test("tab panes slide at most 4px each way", () => {
+		const node = {} as Element;
+		expect(paneIn(node, { x: 18 }).css!(1, 1)).toContain("translateX(4.00px)");
+		expect(paneIn(node, { x: -18 }).css!(1, 1)).toContain("translateX(-4.00px)");
+		expect(paneIn(node, { x: 2 }).css!(1, 1)).toContain("translateX(2.00px)");
+		expect(paneIn(node, { x: -2 }).css!(0.5, 0.5)).toContain("translateX(-1.00px)");
+	});
+	test("chips move and fade without scaling their text", () => {
+		const node = {} as Element;
+		for (const transition of [chipIn(node), chipOut(node)]) {
+			expect(transition.css(0)).toBe("opacity:0.000;transform:translateY(2.00px)");
+			expect(transition.css(0.5)).toBe("opacity:0.500;transform:translateY(1.00px)");
+			expect(transition.css(1)).toBe("opacity:1.000");
+		}
+		expect(chipIn(node).duration).toBeGreaterThan(chipOut(node).duration);
 	});
 });
 
 describe("ms", () => {
-	test("falls back to the Material profile outside a browser", () => {
-		expect([ms("fast"), ms("normal"), ms("slow")]).toEqual([180, 360, 460]);
+	test("falls back to the app.css token values outside a browser", () => {
+		expect([ms("fast"), ms("normal"), ms("slow")]).toEqual([100, 140, 220]);
+	});
+});
+
+describe("reduced motion", () => {
+	test("the override forces reduced() and collapses every duration, then restores", () => {
+		const prev = globalThis.matchMedia;
+		try {
+			setReducedMotionOverride(true);
+			expect(reduced()).toBe(true);
+			expect([ms("fast"), ms("normal"), ms("slow")]).toEqual([0, 0, 0]);
+			setReducedMotionOverride(false);
+			globalThis.matchMedia = (() => ({ matches: false })) as unknown as typeof matchMedia;
+			expect(reduced()).toBe(false);
+			expect([ms("fast"), ms("normal"), ms("slow")]).toEqual([100, 140, 220]);
+			// the OS preference alone is honoured too
+			globalThis.matchMedia = ((q: string) => ({ matches: q.includes("prefers-reduced-motion") })) as typeof matchMedia;
+			expect(reduced()).toBe(true);
+			expect(ms("normal")).toBe(0);
+		} finally {
+			setReducedMotionOverride(false);
+			globalThis.matchMedia = prev;
+		}
 	});
 });
 
 describe("cssMs", () => {
-	test("reads ms and s (the minified build writes 360ms as .36s)", () => {
-		expect(cssMs("360ms")).toBe(360);
-		expect(cssMs(" .36s ")).toBeCloseTo(360);
-		expect(cssMs("0.18s")).toBeCloseTo(180);
-		expect(cssMs("460")).toBe(460);
+	test("reads ms and s (the minified build writes 140ms as .14s)", () => {
+		expect(cssMs("140ms")).toBe(140);
+		expect(cssMs(" .14s ")).toBeCloseTo(140);
+		expect(cssMs("0.1s")).toBeCloseTo(100);
+		expect(cssMs("220")).toBe(220);
 		expect(cssMs("")).toBeNaN();
 	});
 });

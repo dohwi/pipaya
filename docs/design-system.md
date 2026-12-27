@@ -93,7 +93,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   and notices, nor anywhere in dark mode: `--shadow`, `--shadow-soft`, `--shadow-sm`, `--shadow-up`, `--shadow-overlay` are all `none` there, and
   layers split by luminance steps (`--bg` #101012 → `--bg-side` #161619 → `--bg-elev` #1c1c21 → `--bg-active` #222227) plus crisp 1px borders
   (`--border` #2b2b30, `--border-strong` #3f3f46). The one exception is `--shadow-overlay` (a light-mode whisper) on a **non-modal** floating
-  layer over content: `Select`, `RowMenu`, `SlashMenu`, `SendControls`, `FindBar`, `ExtensionFloating`, `SkillPicker`. A hairline `inset 0 0 0 1px` ring is not elevation.
+  layer over content: `Select`, `RowMenu`, `SlashMenu`, `SendControls`, `FindBar`, `ExtensionFloating`, `SkillPicker`, `.app-tooltip`. A hairline `inset 0 0 0 1px` ring is not elevation.
   `ui-lint` flags `shadow` and `halo`.
 - **Focus is an outline, never a halo.** `:focus-visible { outline: 2px solid var(--accent) }`; `outline-offset: 2px` on buttons and switches,
   `-1px` on a bordered input, select, textarea or row (the ring sits on the border: no double border, never clipped by a scrolling parent).
@@ -112,7 +112,9 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   No blanket `opacity` on a `:disabled` / `.disabled` rule (`ui-lint` `disabled`): on dark it made controls vanish.
 - **Hairline tinted groups, no box-in-box.** `.set-group`, `SessionsPanel .group`, and dialog-level `ListItem` / `EmptyState.card` surfaces are tinted groups with a subtle outer `1px solid var(--border)` hairline (`--radius-sm` 8px; light `#e4e4e7`, dark `#2b2b30`), and sidebars carry a `1px solid var(--border)` boundary hairline. Inside a bordered `.set-group`, `--item-bg` (`var(--bg)`) and `--item-border: transparent` keep inner rows/cards (`ListItem`, `EmptyState`, `ModelPage .capsw`, `ExtensionView` cards/lists) borderless or separated by `1px` dividers only — never a bordered card inside another bordered card. A selected row is a Hairline Inset Fill (`--bg-active` + 1px `--border-strong`, `--radius-xs`/6px); inactive siblings carry `1px solid transparent` so selecting never moves the layout.
 - **Status is a Badge or a quieter name**, never a decorative leading dot (the settings nav's live state is a `Badge`, off is `--text-faint`).
-- **Motion is restrained.** `--motion-fast/normal/slow` = 120 / 160 / 220ms, `--ease` calm ease-out; no `--ease-spring`, no idle shake, no expanding
+- **Motion is restrained.** `--motion-feedback/fast/normal/slow` = 80 / 100 / 140 / 220ms for colour and press, exits, entrances and larger movements.
+  `lib/motion.ts` keeps centred dialogs, menus and pane changes within 4px without scaling text. Sheets and swipes follow the gesture.
+  Honour both reduced-motion preferences. Use `--ease` for a calm ease-out; no `--ease-spring`, no idle shake, no expanding
   ping ring, no `box-shadow` in a `transition`. "Working" is a steady tinted border (`.glow-working`, no loop) and the logo / pin opacity breath.
   `ui-lint` flags `motion`.
 
@@ -305,6 +307,12 @@ Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 /
 | `max-width: 860px` | sidebar becomes a drawer, groups show one session at a time (`lib/viewport.svelte.ts`) |
 | `max-width: 640px` | phone layout of dialogs and panels |
 | `pointer: coarse` | touch: action buttons are always visible, `.tap` adds an invisible 44px hit area |
+
+**Hints belong to the control.** Keep the accessible name or visible label; add `tip` or a more specific `title` on
+`IconButton`, `title` on `Button`, or `data-tip` on plain HTML. Don't add a second native `title`. `lib/tooltip.ts`
+shows one non-interactive text hint after 420ms (90ms for keyboard navigation or a neighbouring control), separates
+shortcut keys and flips at the viewport edge. Escape dismisses the hint first. Keep `use:tapTitle` for touch readouts
+and dedicated hover cards for rich content. Do not add hints to an already open popup trigger.
 
 **Hover tints only where a pointer hovers.** A `:hover` that only changes a colour (background, border, text) goes inside
 `@media (hover: hover)`. On a touch screen the browser keeps `:hover` on the last tapped element, so a bare `:hover` tint

@@ -63,7 +63,7 @@
 				aria-label={failure ? `${label}. ${t(FAILURE_TEXT[failure])}` : label}
 				aria-pressed={voice.recording}
 				aria-busy={pending}
-				title={hint}
+				data-tip={hint}
 				onpointerdown={down}
 				oncontextmenu={(e) => e.preventDefault()}
 				onkeydown={(e) => {
@@ -85,7 +85,7 @@
 				type="button"
 				class="mic tap blocked"
 				aria-label={`${t("설정에서 고치기")}. ${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")}`}
-				title={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
+				data-tip={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
 				onclick={() => app.openSettings("voice")}
 			>
 				<Icon name="mic" />
@@ -108,6 +108,9 @@
 		height: 38px;
 		border-radius: 50%;
 		color: var(--text-dim);
+		background: transparent;
+		/* the tint follows the pointer at once, like the send circle beside it */
+		transition: background-color var(--motion-feedback) var(--ease-std), color var(--motion-feedback) var(--ease-std);
 	}
 	/* a long press is push-to-talk: no callout, text selection or double-tap zoom on the way */
 	.mic:not(.blocked) {

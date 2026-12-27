@@ -121,7 +121,7 @@
 						class:done={doneImg === i}
 						disabled={savingImg !== null}
 						aria-label={t("저장")}
-						title={t("저장")}
+						data-tip={t("저장")}
 						onclick={(e) => void saveImage(e, img, i)}
 					>
 						<Icon name={doneImg === i ? "check" : "download"} />
@@ -158,7 +158,7 @@
 			<div class="header">
 				<Icon name="clock" />
 				{#if session}
-					<button type="button" class="header-link" title={t("예약 작업 보기")} onclick={() => app.openScheduleFor(session.id)}>{t("예약")}</button>
+					<button type="button" class="header-link" data-tip={t("예약 작업 보기")} onclick={() => app.openScheduleFor(session.id)}>{t("예약")}</button>
 				{:else}
 					<span>{t("예약")}</span>
 				{/if}
@@ -174,11 +174,11 @@
 			{@const call = item.note.call ?? ""}
 			<div class="tplnote">
 				{#if call.startsWith("/prompt:")}
-					<button type="button" class="notelink" title={t("프롬프트 {name} 보기", { name: call.slice(8).split(/\s/, 1)[0] ?? "" })} onclick={() => app.openTemplates(session?.id ?? null)}>{item.note.text}</button>
+					<button type="button" class="notelink" data-tip={t("프롬프트 {name} 보기", { name: call.slice(8).split(/\s/, 1)[0] ?? "" })} onclick={() => app.openTemplates(session?.id ?? null)}>{item.note.text}</button>
 				{:else if /^\/[a-z][a-z0-9-]*:/.test(call)}
-					<button type="button" class="notelink" title={t("확장 명령 보기")} onclick={() => app.openCommands(session?.id ?? null)}>{item.note.text}</button>
+					<button type="button" class="notelink" data-tip={t("확장 명령 보기")} onclick={() => app.openCommands(session?.id ?? null)}>{item.note.text}</button>
 				{:else}
-					<span title={call} use:tapTitle>{item.note.text}</span>
+					<span data-tip={call} use:tapTitle>{item.note.text}</span>
 				{/if}
 				{#if item.note.collapse && (item.text.length > 400 || item.text.split("\n").length > 8)}
 					<button class="more" onclick={() => (expanded = !expanded)}>{expanded ? t("접기") : t("더 보기")}</button>
@@ -193,7 +193,7 @@
 <div class="row user" data-part="message.user" class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
 	<ExtensionPart part="message.user.bubble" props={{ item, working, level, paneId: pane.id }} children={bubble} />
 	<div class="actions">
-		<IconButton icon={copied.done ? "check" : "copy"} label={t("메시지 복사")} size="sm" onclick={() => void copied.copy(item.text, item.images)} />
+		<IconButton icon={copied.done ? "check" : "copy"} label={t("메시지 복사")} tip size="sm" onclick={() => void copied.copy(item.text, item.images)} />
 		{#if !pane.readonly && header && !("server" in header && header.server)}
 			<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={() => onreply(header.body, header.from)} />
 		{/if}
@@ -208,13 +208,13 @@
 		{#if item.ts || elapsed}
 			<span class="meta">
 				{#if elapsed}
-					<span class="elapsed" use:tapTitle title={t("{when} 완료", { when: fullTime(elapsed.endedAt) })}>
+					<span class="elapsed" use:tapTitle data-tip={t("{when} 완료", { when: fullTime(elapsed.endedAt) })}>
 						{#if headed && item.ts}<span class="sep" aria-hidden="true">·</span>{/if}
 						{t("{time} 소요", { time: duration(elapsed.elapsedMs) })}
 						{#if !headed && item.ts}<span class="sep" aria-hidden="true">·</span>{/if}
 					</span>
 				{/if}
-				{#if item.ts}<time class="when" use:tapTitle datetime={new Date(item.ts).toISOString()} title={fullTime(item.ts)}>{liveMessageTime(item.ts)}</time>{/if}
+				{#if item.ts}<time class="when" use:tapTitle datetime={new Date(item.ts).toISOString()} data-tip={fullTime(item.ts)}>{liveMessageTime(item.ts)}</time>{/if}
 			</span>
 		{/if}
 	</div>
@@ -232,7 +232,7 @@
 	@keyframes rise {
 		from {
 			opacity: 0;
-			transform: translateY(8px);
+			transform: translateY(4px);
 		}
 	}
 	@media (max-width: 640px) {
@@ -413,7 +413,7 @@
 	.when,
 	.elapsed {
 		opacity: 0;
-		transition: opacity var(--motion-fast) var(--ease-std);
+		transition: opacity var(--motion-feedback) var(--ease-std);
 	}
 	/* a message from another session or a scheduled task sits on the left: the row mirrors the answer's foot, the time
 	   first on the bubble's left line and the buttons after it, so the hidden buttons no longer push the time inwards */
@@ -443,13 +443,16 @@
 			color: var(--text);
 		}
 	}
+	/* keyboard focus reads like hover: the glyph brightens with the ring, so Tab shows the same feedback as a pointer */
+	.actions :global(.iconbtn:focus-visible) {
+		color: var(--text);
+	}
 	/* same 28px pitch as the answer's foot: 32px boxes overlapping 2px, so the 16px glyphs do not read 20px apart */
 	.actions :global(.iconbtn) {
 		margin-inline: -2px;
 	}
 	.actions :global(.iconbtn) {
 		opacity: 0;
-		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	/* the buttons are IconButton's markup: `:global`, or the compiler drops the rule and Tab never reveals them */
 	.actions:has(:global(:focus-visible)) :global(.iconbtn),

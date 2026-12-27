@@ -550,7 +550,7 @@
 							<!-- A goal can start an empty session. Only seq 0 starts the conversation, not the first row of a page. -->
 							{@const start = u.item.seq === 0}
 							{@const label = start ? t("목표로 대화 시작 · {time}", { time: timeOfDay(u.item.ts, localeTag()) }) : t("목표를 이어서 진행")}
-							<div class="cont" role="separator" aria-label={label} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
+							<div class="cont" role="separator" aria-label={label} data-tip={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
 							{#if start}
 								<!-- The transcript stores only the automatic prompt. Never attribute a replacement goal to this turn. -->
 								{@const goal = app.goals.of(pane.server, chat.id)}
@@ -562,7 +562,7 @@
 							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
 							{@const sw = u.item.switched}
 							{@const why = sw.reason === "auth" ? t("로그아웃되어 다른 계정으로 전환했습니다.") : t("사용량 한도에 도달해 다른 계정으로 전환했습니다.")}
-							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} title={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
+							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} data-tip={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
 						{:else if u.kind === "user"}
 							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={row.span && promptDuration(row.span, id => view.tools[id]?.endedAt, row.open && view.running)} />
 						{:else}
@@ -626,11 +626,11 @@
 {:else if cameFrom}
 	<div class="seeking back" in:fadeIn out:fadeOut>
 		<button type="button" class="tap" onclick={backToGallery}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
-		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} title={t("닫기")}><Icon name="x" /></button>
+		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} data-tip={t("닫기")}><Icon name="x" /></button>
 	</div>
 {/if}
 {#if showJump || detached}
-	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")}>
+	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")} data-tip={t("최신 메시지로 이동")}>
 		<Icon name="arrow-down" />
 	</button>
 {/if}

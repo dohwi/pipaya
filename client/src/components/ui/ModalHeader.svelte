@@ -54,17 +54,17 @@
 
 <header class="mh" class:divider class:compact use:sheetPull={{ onclose: () => onclose?.(), disabled: !pull || !onclose || closeDisabled }}>
 	{#if detail || onback}
-		<IconButton icon="chevron-left" label={t("뒤로")} data-back data-detail-start={detail ? true : undefined} onclick={detail?.onback ?? onback} disabled={detail?.disabled} />
+		<IconButton icon="chevron-left" label={t("뒤로")} tip data-back data-detail-start={detail ? true : undefined} onclick={detail?.onback ?? onback} disabled={detail?.disabled} />
 	{/if}
 	{#if lead}<span class="mh-lead">{@render lead()}</span>{/if}
 	<div class="mh-title">
-		<h2 {id} class:detail={!!detail} title={detail?.title}>{detail?.title ?? title}{#if !detail}{@render titleExtra?.()}{/if}</h2>
+		<h2 {id} class:detail={!!detail} data-tip={detail?.title}>{detail?.title ?? title}{#if !detail}{@render titleExtra?.()}{/if}</h2>
 		{#if !detail && sub}<span class="mh-sub" class:mono={subMono}>{sub}</span>{/if}
 	</div>
 	{#if actions || onclose}
 		<div class="mh-acts">
 			{@render actions?.()}
-			{#if onclose}<IconButton icon="x" label={t("닫기")} onclick={onclose} disabled={closeDisabled} />{/if}
+			{#if onclose}<IconButton icon="x" label={t("닫기")} tip onclick={onclose} disabled={closeDisabled} />{/if}
 		</div>
 	{/if}
 </header>
