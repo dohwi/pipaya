@@ -35,13 +35,21 @@
 <section class="set-group">
 	<FormField group label={t("새 대화 기본 연결")}>
 		<Select label={t("새 대화 기본 연결")} describedby={id} {value} {options} onchange={change} />
-		<small class="hint" {id}>{t("이 기기의 이 서버에서 여는 새 대화에만 적용됩니다. 기존 대화와 다른 기기는 바뀌지 않습니다.")}</small>
-		<small class="hint">{t("이 기기에서 연결을 고르면 연결별 기본 모델이 우선합니다. 연결을 사용할 수 없으면 서버 기본 모델, 그마저 없으면 사용 가능한 모델로 시작합니다.")}</small>
-		<small class="hint" aria-live="polite">
+		<small class="result" aria-live="polite">
 			{#if link?.loadingLaunchProfiles}{t("불러오는 중…")}
 			{:else if modelLabel && connectionLabel}{t("현재 시작 설정: {model}", { model: modelLabel })}
 			{:else if modelLabel}{t("서버 설정에 따른 시작 결과: {model}", { model: modelLabel })}
 			{:else}{t("현재 새 대화에 사용할 수 있는 모델이 없습니다.")}{/if}
 		</small>
+		<small class="hint" {id}>{t("이 기기의 이 서버에서 여는 새 대화에만 적용됩니다. 기존 대화와 다른 기기는 바뀌지 않습니다.")}</small>
+		<small class="hint">{t("이 기기에서 연결을 고르면 연결별 기본 모델이 우선합니다. 연결을 사용할 수 없으면 서버 기본 모델, 그마저 없으면 사용 가능한 모델로 시작합니다.")}</small>
 	</FormField>
 </section>
+
+<style>
+	.result {
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		overflow-wrap: anywhere;
+	}
+</style>
