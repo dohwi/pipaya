@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { draftReadable, flushDrafts } from "../src/lib/composer/draft-flush";
+import { draftReadable, flushDrafts, verifyDraftWrite } from "../src/lib/composer/draft-flush";
 import { deleteMemoryDraft, setMemoryDraft } from "../src/lib/composer/memory-drafts";
 import { loadAttachments, saveAttachments, useAttachmentStore } from "../src/lib/composer/saved-attachments";
 import { K } from "../src/lib/persist";
@@ -315,4 +315,15 @@ test("folder drafts isolate text, reply, attachments and send acknowledgements; 
 	expect(consumeDraft(b, freshDraft(b)?.revision)).toBe(true);
 	expect(freshDraft(a)).toMatchObject({ text: "task", reply: { text: "reply" }, attachments: "|,f" });
 	expect(freshDraft(root)?.text).toBe("root");
+});
+
+
+test("a window handoff rejects a changed editor on either side of the disk read", async () => {
+	const blank = { key: "never-saved", revision: undefined, text: "", reply: null, signature: "|", files: Promise.resolve(true) };
+	expect(await verifyDraftWrite(blank, () => false)).toBe(false);
+	let calls = 0;
+	expect(await verifyDraftWrite(blank, () => ++calls === 1)).toBe(false);
+	expect(calls).toBe(2);
+	expect(await verifyDraftWrite({ ...blank, files: Promise.resolve(false) }, () => true)).toBe(false);
+	expect(await verifyDraftWrite(blank, () => true)).toBe(true);
 });
