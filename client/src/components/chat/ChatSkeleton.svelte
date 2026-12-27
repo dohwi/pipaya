@@ -9,7 +9,7 @@
 	let { fade = true }: { fade?: boolean } = $props();
 </script>
 
-<div class="skeleton" class:skeleton-in={fade} aria-busy="true" aria-label={t("불러오는 중…")}>
+<div class="skeleton" class:skeleton-in={fade} role="status" aria-busy="true" aria-label={t("불러오는 중…")}>
 	<i class="skeleton-bar ask"></i>
 	<i class="skeleton-bar line" style:--sk-i={1}></i>
 	<i class="skeleton-bar line short" style:--sk-i={2}></i>
@@ -22,6 +22,11 @@
 		gap: 12px;
 		padding-top: 32px; /* measured: the first bubble's top under the day heading (16px line + 8 + the unit's 8) */
 	}
+	/* Global reduced motion stops the sweep. Skip the delayed fade as well. */
+	@media (prefers-reduced-motion: reduce) {
+		.skeleton-in { animation: none; }
+	}
+	:global(html[data-reduced-motion="true"]) .skeleton-in { animation: none; }
 	/* the question: a short bubble, its corners and height (UserMessage .bubble: 8 + a 24px line + 8) */
 	.ask {
 		align-self: flex-end;

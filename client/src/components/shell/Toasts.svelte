@@ -96,7 +96,7 @@
 	class:bottom={overModal}
 	style:left={box && !overModal ? `${box.left}px` : null}
 	style:width={box && !overModal ? `${box.width}px` : null}
-	style:top={box && !overModal ? `${box.top}px` : null}
+	style:--tray-top={box && !overModal ? `${box.top}px` : null}
 	aria-live="polite"
 >
 	<div class="tray" class:bottom={overModal}>
@@ -110,7 +110,7 @@
 		z-index: var(--z-toast); /* above every dialog: a toast raised from inside one (Settings, a graph quick look) is seen */
 		left: 0;
 		right: 0;
-		top: var(--sat);
+		top: var(--tray-top, var(--sat));
 		display: flex;
 		flex-direction: column;
 		pointer-events: none;
@@ -125,6 +125,7 @@
 		flex-direction: column-reverse;
 	}
 	.tray {
+		--tray-room: calc(var(--dvh) - var(--tray-top, var(--sat)) - var(--sab) - 24px);
 		padding: 12px 16px 0;
 		pointer-events: none;
 	}
