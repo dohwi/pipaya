@@ -1733,6 +1733,7 @@ class AppStore {
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
         ready: (l, warm, reset) => {
           if (reset) {
+            this.invalidateBootstrap(l);
             const chats = l === this.link ? this.chats : this.parkedChats[l.id] ?? {};
             for (const chat of Object.values(chats)) invalidateChat(chat);
           }
@@ -2257,6 +2258,13 @@ class AppStore {
   /* ---------- events ---------- */
 
   private readonly draftLoads = new Map<ServerLink, ChatState>();
+
+  private invalidateBootstrap(link: ServerLink) {
+    const chat = this.draftLoads.get(link);
+    if (!chat) return;
+    this.draftLoads.delete(link);
+    chat.dispose();
+  }
 
   private handle(e: PipayaEvent) {
     const link = this.link;
@@ -3934,12 +3942,12 @@ class AppStore {
         this.draftLoads.set(link, fresh);
         try {
           await fresh.load({ firstPrompt: true });
-          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
+          if (this.draftLoads.get(link) !== fresh || tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
           if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
           this.chats = { ...this.chats, [s.id]: fresh };
           this.syncChatStatus(fresh, "load");
         } finally {
-          this.draftLoads.delete(link);
+          if (this.draftLoads.get(link) === fresh) this.draftLoads.delete(link);
           if (this.chats[s.id] !== fresh) fresh.dispose();
         }
         if (!fresh.running && !fresh.compacting) {

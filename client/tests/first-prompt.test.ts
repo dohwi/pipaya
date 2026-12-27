@@ -181,12 +181,13 @@ test("a first POST waits for the transcript, not display-only records; late entr
 	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
 });
 
-for (const cause of ["cancel", "navigate", "delete", "folder"] as const) {
+for (const cause of ["cancel", "navigate", "delete", "folder", "replay reset"] as const) {
 	test(`${cause} during bootstrap never posts or changes focus`, async () => {
 		const { ctx, snapshot, loading, calls, loadingChat } = setup();
 		const sending = ctx.send("keep this draft");
 		await loading.promise;
 		if (cause === "cancel") ctx.cancelSend(null);
+		if (cause === "replay reset") (ctx as any).invalidateBootstrap(ctx.link);
 		if (cause === "navigate") ctx.activeId = "other";
 		if (cause === "delete") ctx.sessions.splice(0);
 		if (cause === "folder") ctx.workdir = "another";
