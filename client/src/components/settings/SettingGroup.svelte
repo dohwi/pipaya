@@ -36,7 +36,7 @@
 	summary::-webkit-details-marker { display: none; }
 	summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	.section-label { color: var(--text); font-size: var(--fs-sm); line-height: 20px; overflow-wrap: anywhere; }
-	.hint { margin-left: auto; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
+	.hint { margin-left: auto; flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; }
 	summary :global(svg) { width: 16px; height: 16px; color: var(--text-dim); }
 	details[open] { padding-bottom: var(--dlg-gap); }
 	details[open] summary :global(svg) { transform: rotate(180deg); }
