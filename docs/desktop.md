@@ -2,6 +2,8 @@
 
 The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It carries its own copy of the server, the **sidecar**, so it works without a separate install. Mobile builds have no sidecar.
 
+Windows builds keep the executable and installer names stable. Native Bun builds embed the channel icon and `Pipaya Server` or `Pipaya Canary Server` in the sidecar, including when it runs as a helper. Tauri windows use the channel’s 32px PNG independently of the executable’s multi-size ICO. Task Manager controls grouping; the server and WebView2 may appear separately.
+
 ## Files
 
 | File | Role |

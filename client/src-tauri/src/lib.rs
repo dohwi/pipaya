@@ -136,7 +136,7 @@ mod local_server {
     use tauri::Manager;
 
     /// Bundle identifier of canary builds (`client/scripts/release-config.ts`).
-    const CANARY_ID: &str = "work.pipaya.app.canary";
+    pub(super) const CANARY_ID: &str = "work.pipaya.app.canary";
     /// Bundle identifier of stable builds (`tauri.conf.json`).
     const STABLE_ID: &str = "work.pipaya.app";
 
@@ -853,6 +853,16 @@ pub fn run() {
     #[cfg(any(windows, target_os = "macos"))]
     let context = {
         let mut context = context;
+        #[cfg(windows)]
+        {
+            // Use a small, pre-rendered window icon instead of the largest frame in the EXE's ICO.
+            let icon = if context.config().identifier == local_server::CANARY_ID {
+                tauri::include_image!("icons-canary/32x32.png")
+            } else {
+                tauri::include_image!("icons/32x32.png")
+            };
+            context.set_default_window_icon(Some(icon));
+        }
         if background {
             for window in &mut context.config_mut().app.windows {
                 if window.label == "main" {
