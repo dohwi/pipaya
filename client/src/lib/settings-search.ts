@@ -30,10 +30,10 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 export const DEVICE_SECTIONS = [
-	{ id: "display", label: msg("화면") },
-	{ id: "input", label: msg("입력") },
-	{ id: "notifications", label: msg("알림") },
-	{ id: "advanced", label: msg("고급") },
+	{ id: "display", icon: "monitor", label: msg("화면") },
+	{ id: "input", icon: "cursor", label: msg("입력") },
+	{ id: "notifications", icon: "bell", label: msg("알림") },
+	{ id: "advanced", icon: "settings", label: msg("고급") },
 ] as const;
 export type DeviceSection = (typeof DEVICE_SECTIONS)[number]["id"];
 export function deviceSection(value: string | undefined): DeviceSection {
@@ -190,14 +190,14 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	if (!words.length) return [];
 	const out: Hit[] = [];
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
-	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${tabName(tab)} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
+	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${t("이 기기")} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
 	for (const x of SETTINGS_TABS) {
 		if (x.server && !opts.hasServer) continue;
 		if (opts.serverOnline === false && needsOnlineServer(x.id)) continue;
 		if (matches(words, `${t(x.label)} ${x.label} ${x.id === "general" ? "" : t(x.sub)}`)) out.push({ key: `tab:${x.id}`, title: t(x.label), where: x.sub ? t(x.sub) : t("설정"), target: { tab: x.id } });
 	}
 	for (const x of DEVICE_SECTIONS) {
-		if (matches(words, `${t(x.label)} ${x.label} ${x.id}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: tabName("general"), target: { tab: "general", sub: x.id } });
+		if (matches(words, `${t(x.label)} ${x.label} ${x.id} ${t("이 기기")}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: t("이 기기"), target: { tab: "general", sub: x.id } });
 	}
 	for (const x of SETTINGS_ITEMS) {
 		const isServer = SETTINGS_TABS.find((tab) => tab.id === x.tab)?.server;
@@ -212,8 +212,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
 			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
 				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
-				if (words.length === 1 && words[0] === norm(name)) out.unshift(hit);
-				else out.push(hit);
+				out.push(hit);
 			}
 		}
 	}
@@ -221,5 +220,12 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 		if (matches(words, `${t(a.label)} ${a.label} ${a.hint ? t(a.hint) : ""} ${a.combo} ${a.shown}`))
 			out.push({ key: `key:${a.id}`, title: t(a.label), where: tabName("keys"), combo: a.shown, target: { tab: "keys", keyFilter: t(a.label) } });
 	}
-	return out;
+	// Stable within a tier, including aliases that match only a hint.
+	const query = words.join(" ");
+	function rank(h: Hit) {
+		if (h.target.tool && norm(h.target.tool) === query) return 0;
+		if (norm(h.title) === query) return 1;
+		return matches(words, h.title) ? 2 : 3;
+	}
+	return out.sort((a, b) => rank(a) - rank(b));
 }

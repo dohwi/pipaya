@@ -73,7 +73,7 @@ SEED = {"pipaya.servers": json.dumps([{"id": "dev", "name": "dev", "baseUrl": ba
 
 # The screens and how to reach each one. A step is a selector to click; "key:<Key>" presses a key, "open:<text>" opens a
 # conversation from the sidebar (through the drawer on a narrow window). Settings panes are listed by their nav label.
-SETTINGS = ["내 설정", "단축키", "백업", "대화 관리", "예약 작업", "모델", "에이전트 도구", "MCP", "서버 확장", "서버 연결"]
+SETTINGS = ["화면", "입력", "알림", "고급", "단축키", "백업", "대화 관리", "예약 작업", "모델", "에이전트 도구", "MCP", "서버 확장", "서버 연결"]
 
 def settings(label):
     return ["button.settings", f'.nav [role="tab"]:has(.nl:text-is("{label}"))']

@@ -11,8 +11,8 @@
 	{#each hits as h (h.key)}
 		<li role="presentation"><button type="button" class="wide" role="option" tabindex={-1} id={hitId(h)} aria-selected={h.key === activeKey} onclick={() => onpick(h)}>
 			<span class="ht">{h.title}</span>
-			<span class="hw">{h.where}</span>
 			{#if h.combo}<span class="hc">{h.combo}</span>{/if}
+			<span class="hw">{h.where}</span>
 		</button></li>
 	{/each}
 </ul>
@@ -52,7 +52,9 @@
 		line-height: 20px;
 	}
 	.hw {
-		flex: 1;
+		margin-left: auto;
+		max-width: 46%;
+		text-align: right;
 		min-width: 0;
 		font-size: var(--fs-xs);
 		line-height: 16px;
@@ -62,7 +64,7 @@
 		white-space: nowrap;
 	}
 	.hc {
-		flex: none;
+		overflow-wrap: anywhere;
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
 		line-height: 16px;

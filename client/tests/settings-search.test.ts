@@ -140,7 +140,7 @@ describe("tabs and tool labels", () => {
 		expect(SETTINGS_TABS.filter((x) => !x.server).map((x) => x.id)).toEqual(["general", "keys", "backup"]);
 	});
 	test("settings and shortcut hits land on common sections whatever server is chosen", () => {
-		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정 · 화면");
+		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("이 기기 · 화면");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
 	test("tool names are short and full descriptions remain in tooltips", () => {
@@ -259,6 +259,12 @@ test("device settings do not advertise a built-in sync server", () => {
 	for (const query of ["공유 서버", "기기 설정 동기화", "sync server", "sync preferences"]) {
 		expect(find(query).some(hit => hit.target.tab === "general")).toBe(false);
 	}
+});
+
+test("visible settings titles outrank matches in descriptions", () => {
+	const hits = find("알림", true);
+	expect(hits[0]?.key).toBe("sub:general:notifications");
+	expect(hits.findIndex(h => h.title === "알림음")).toBeLessThan(hits.findIndex(h => h.key === "tab:sessions"));
 });
 
 test("search and deep links select the same device section", () => {
