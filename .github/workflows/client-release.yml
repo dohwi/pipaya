@@ -125,7 +125,7 @@ jobs:
         run: bun install --frozen-lockfile
         working-directory: client
       - if: steps.gate.outputs.should_release == 'true'
-        run: bun run check && bun run test && bun run build
+        run: bun run check && bash scripts/test-ci.sh && bun run build
         working-directory: client
       - name: Verify checked-in app icon exports
         if: steps.gate.outputs.should_release == 'true'
@@ -172,7 +172,7 @@ jobs:
         run: |
           set -euo pipefail
           icons=icons
-          if [[ "$VITE_PIPAYA_CHANNEL" == canary ]]; then icons=icons-canary; fi
+          if [[ "$VITE_PIPAYA_CHANNEL" == canary ]]; then icons="icons-canary"; fi
           python scripts/check-windows-sidecar.py "src-tauri/binaries/$PRODUCT-server-x86_64-pc-windows-msvc.exe"
           python scripts/check-windows-icons.py "src-tauri/target/release/$PRODUCT.exe" "src-tauri/$icons/icon.ico"
           installers=(src-tauri/target/release/bundle/nsis/*.exe)
