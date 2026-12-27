@@ -4,6 +4,8 @@ import { DEFAULT_FOOTER, FOOTER_ITEMS, moveFooterItem, sanitizeFooter, visibleFo
 describe("footer preferences", () => {
 	test("nothing stored gives the default", () => {
 		expect(sanitizeFooter(null)).toEqual(DEFAULT_FOOTER);
+		expect(sanitizeFooter(null).align).toBe("start");
+		expect(sanitizeFooter({ align: "center" }).align).toBe("center");
 		expect(sanitizeFooter([])).toEqual(DEFAULT_FOOTER);
 	});
 	test("drops unknown and repeated ids, and appends items added later", () => {

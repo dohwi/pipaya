@@ -765,11 +765,12 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
             # The counts are listed by name behind one button, at every width of the pane and of the window.
-            setup = page.get_by_role("button", name="이 대화의 구성", exact=True)
+            setup = page.locator(".statusline").get_by_role("button", name="기타", exact=True)
             role_count = page.get_by_role("menuitem", name="서브에이전트 역할 1개", exact=True)
             for width, height in [(1280, 800), (390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
                 expect(setup).to_be_visible()
+                assert setup.evaluate("b => Math.abs(b.getBoundingClientRect().right - b.closest('.statusline').getBoundingClientRect().right) < 1")
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()
