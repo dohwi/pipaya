@@ -213,13 +213,13 @@
 				onchange={(id) => (tab = id)}
 				options={groups.map((g) => ({ id: g.scope, label: `${scopeText(g.scope)} ${g.items.length}` }))}
 			/>
-			<ListGroup title={scopeText(current.scope)} count={t("{n}개", { n: current.items.length })} path={current.path}>
+			<ListGroup title={scopeText(current.scope)} path={current.path}>
 				<ul class="list">
 					{#each current.items as tpl (`${tpl.scope}/${tpl.name}:${tpl.path}`)}
 						<li animate:reflow in:rowIn out:rowOut data-template={tpl.name}>
 							<ListItem off={tpl.overridden}>
 								{#snippet title()}
-									<span class="name mono">/prompt:{tpl.name}</span>
+									<span class="name mono" title={tpl.path}>/prompt:{tpl.name}</span>
 									{#if tpl.overridden}<Badge size="sm" tone="warn">{t("다른 템플릿이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet actions()}
@@ -227,7 +227,7 @@
 									<ConfirmButton size="sm" danger confirmLabel={t("정말 삭제")} onconfirm={() => remove(tpl)} disabled={busy}>{t("삭제")}</ConfirmButton>
 								{/snippet}
 								{#if tpl.description}<p class="desc">{tpl.description}</p>{/if}
-								<p class="meta mono">{tilde(tpl.path)}</p>
+								{#if tpl.path !== `${tpl.scope === "project" ? list.projectDir : list.globalDir}/${tpl.name}.md`}<p class="meta mono">{tilde(tpl.path)}</p>{/if}
 							</ListItem>
 						</li>
 					{:else}
