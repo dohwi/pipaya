@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resultLinks } from "@shared/result-links";
 	import IconButton from "../ui/IconButton.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import { localeTag, t } from "../../lib/i18n";
@@ -228,6 +229,9 @@
 				<span class="acts">
 					<IconButton icon={copied.done ? "check" : "copy"} label={t("답변 복사")} tip size="sm" onclick={() => void copied.copy(plainText)} disabled={!plainText} />
 					{#if !pane.readonly}
+						{#if paneId && !app.chatPeek && !resultLinks(plainText).next().done}
+							<IconButton icon="folder" label={t("결과물 모아보기")} tip size="sm" onclick={() => app.openResults(paneId!)} />
+						{/if}
 						<IconButton icon="reply" label={t("답장")} tip size="sm" onclick={reply} disabled={!plainText} />
 						{#if tail.seq !== null && session && (tail.stopReason === "stop" || tail.stopReason === "length")}
 							{@const state = app.forkState(session.id, tail.seq)}

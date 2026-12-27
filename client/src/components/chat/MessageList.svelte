@@ -368,11 +368,17 @@
 	function backToGallery() {
 		const at = cameFrom;
 		cameFrom = null;
-		if (at) app.openChatMedia(chat.id, pane.server ?? app.serverId, at);
+		if (at?.results) app.openResults(chat.id, at);
+		else if (at) app.openChatMedia(chat.id, pane.server ?? app.serverId, at);
 	}
 	backSteps(() => (cameFrom ? 1 : 0), backToGallery);
 	/** The picture or player drawn for this file, else the message. Asked again every frame: a placeholder is swapped for its picture. */
 	function mediaIn(row: HTMLElement, to: MessageTarget): HTMLElement {
+		if (to.results && to.path) {
+			const links = row.querySelectorAll<HTMLElement>(`.wd-file[data-file="${CSS.escape(to.path)}"]`);
+			const exact = [...links].find(el => (Number(el.dataset.line) || undefined) === to.line && (Number(el.dataset.endLine) || undefined) === to.endLine);
+			if (exact) return exact;
+		}
 		const el = to.image !== undefined
 			? row.querySelectorAll<HTMLElement>(".imgs > .imgwrap")[to.image]
 			: to.path !== undefined ? row.querySelector<HTMLElement>(`[data-wd-src="${CSS.escape(to.path)}"]`) : null;
@@ -393,7 +399,7 @@
 		if (held || chat !== target) return;
 		const row = content && rowOfSeq(content, to.seq);
 		if (!found || !row) return app.toast(t("메시지 위치를 찾지 못했습니다"), "error");
-		if (to.gallery) cameFrom = to;
+		if (to.gallery || to.results) cameFrom = to;
 		let marked: Element | null = null;
 		// Pictures above and in the message still load after the first scroll: keep it centred until they settle.
 		holdAt(

@@ -700,6 +700,9 @@ class AppStore {
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
+  openResults(id: string, at?: MessageTarget) {
+    if (this.serverId && this.activeId === id && !this.chatPeek) this.ui.resultsDialog = { id, serverId: this.serverId, at };
+  }
   openChatMedia(id: string, serverId = this.serverId, at?: MessageTarget) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id, at };
   }

@@ -526,19 +526,36 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(dialog).to_have_count(0)
 
         def b_chat_paths():
+            import zipfile
             out = work / "data/workspace/nested/결과 폴더"
             out.mkdir()
             (out / "report.txt").write_text("one\ntwo\nthree")
             (out / "README").write_text("extensionless text")
             (out / "bundle.zip").write_bytes(b"PK\x03\x04binary")
+            (out / "mixed.bin").write_bytes(b"a" * 5000 + b"\x00\xff")
             path = "nested/결과%20폴더"
             external = work / "other.vue"
             external.write_text("one\nother worktree")
             composer().fill(f"[결과]({path}/) [보고서]({path}/report.txt#L2) [압축]({path}/bundle.zip) "
-                            f"[설명]({path}/README) [외부](<{external.as_posix()}#L2>) [폴더]({path})")
+                            f"[설명]({path}/README) [외부](<{external.as_posix()}#L2>) [혼합]({path}/mixed.bin)\n\n[폴더]({path})")
             page.get_by_role("button", name="보내기", exact=True).click()
             links = page.locator('[data-part="message.assistant"] .wd-file')
-            expect(links).to_have_count(6)
+            expect(links).to_have_count(7)
+            expect(links.last.locator(".result-path")).to_have_text("nested/결과 폴더")
+            results = page.get_by_role("button", name="결과물 모아보기", exact=True).last
+            results.click()
+            dialog = page.get_by_role("dialog", name="결과물 모아보기")
+            expect(dialog.locator("[data-list-key]")).to_have_count(7)
+            dialog.locator('[data-list-key$="report.txt:2"]').click()
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_contain_text("two")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            results.click()
+            dialog.get_by_role("button", name="원본 메시지로 이동").first.click()
+            page.get_by_role("button", name="모아보기로 돌아가기").click()
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
             tree = page.locator('[data-part="workspace-tree"]')
             folder = tree.locator('[data-file="nested/결과 폴더"].on')
             links.first.click()
@@ -558,6 +575,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(folder).to_be_focused()
             tree.get_by_role("button", name="파일 뷰어 접기").click()
             composer().fill("existing")
+            links.last.click(button="right")
+            expect(item("시스템 탐색기에서 보기")).to_have_count(0)
+            with page.expect_download() as folder_saved:
+                item("폴더 ZIP 다운로드").click()
+            assert folder_saved.value.suggested_filename == "결과 폴더.zip"
+            with zipfile.ZipFile(folder_saved.value.path()) as archive:
+                assert archive.read("결과 폴더/report.txt") == (out / "report.txt").read_bytes()
             links.last.click(button="right")
             expect(item("폴더 열기")).to_be_visible()
             expect(item("미리보기")).to_have_count(0)
@@ -591,6 +615,16 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.keyboard.press("Escape")
             expect(page.get_by_role("dialog")).to_have_count(0)
 
+            links.nth(5).click()
+            expect(item("파일 다운로드")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+            links.nth(4).click(button="right")
+            expect(item("절대 경로 복사")).to_be_visible()
+            expect(item("파일 위치 열기")).to_have_count(0)
+            item("입력창에 넣기").click()
+            expect(composer()).to_have_attribute("data-value", re.compile(re.escape(external.as_posix())))
+            composer().fill("")
             links.nth(4).click()
             expect(page.locator('.file-preview .hl[data-ln="2"]')).to_contain_text("other worktree")
             page.keyboard.press("Escape")
@@ -2042,6 +2076,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.locator(f'[data-tab="{sid}"]').click()
             pane = page.locator(f'[data-pane="{sid}"]')
             expect(pane.get_by_role("textbox")).to_be_visible()
+            page.locator('[data-part="header.title"]').click(button="right")
+            page.get_by_role("menuitem", name="결과물 모아보기").click()
+            expect(page.get_by_text("아직 답변에 연결된 파일이나 폴더가 없습니다.", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
             history = pane.locator('[data-part="messages"]')
             start = history.get_by_role("separator", name=re.compile("^목표로 대화 시작 · "))
             path = f"/sessions/{sid}/goal"

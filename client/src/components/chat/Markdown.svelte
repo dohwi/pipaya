@@ -112,7 +112,7 @@
 	import { markdownFrames } from "../../lib/markdown-frames";
 	import { copyText } from "../../lib/clipboard";
 	import { ICON_PATHS } from "../../lib/icons";
-	import { errorText } from "../../lib/api";
+	import { ApiError, errorText } from "../../lib/api";
 	import { saveFile, sourceBlob } from "../../lib/save-file";
 	import { openExternal } from "../../lib/tauri";
 	import { sharedMedia, type MediaLoader } from "../../lib/media-urls";
@@ -182,7 +182,8 @@
 		const hasSkill = raw.includes("/skill:");
 		const hasPrompt = raw.includes("/prompt:");
 		const hasFiles = !!sessionId && paneServer === app.serverId && (raw.includes("<code>") || /(?:^|[\s>])#[^\s#&]/.test(raw));
-		if (!sig && !hasSkill && !hasPrompt && !hasFiles) return rendered;
+		const cards = !streaming && raw.includes('class="wd-file"');
+		if (!sig && !hasSkill && !hasPrompt && !hasFiles && !cards) return rendered;
 		const lang = getLang(); // re-apply tooltips when the UI language switches
 		const mentionMode = app.prefs.mentionClick;
 		const index = untrack(() => mentionIdx);
@@ -199,8 +200,20 @@
 		};
 		return {
 			...rendered,
-			decorationKey: JSON.stringify([lang, sig, mentionMode, selfId, selfServerId, hasSkill, hasPrompt, hasFiles]),
-			decorate: (frag) => decorateMarkdownTokens(frag, { index, selfId, selfServerId, skills: hasSkill, prompts: hasPrompt, files: hasFiles, labels }),
+			decorationKey: JSON.stringify([lang, sig, mentionMode, selfId, selfServerId, hasSkill, hasPrompt, hasFiles, cards]),
+			decorate: (frag) => {
+				decorateMarkdownTokens(frag, { index, selfId, selfServerId, skills: hasSkill, prompts: hasPrompt, files: hasFiles, labels });
+				// A link alone in its own paragraph is a handoff. Keep prose, lists and source citations compact.
+				if (cards) for (const a of frag.querySelectorAll<HTMLAnchorElement>("p > a.wd-file:only-child[data-file]:not([data-line])")) {
+					const path = a.dataset.file!;
+					if (a.parentNode?.childNodes.length !== 1 || !path || !a.textContent || a.textContent === path) continue;
+					a.classList.add("result-card");
+					const sub = a.ownerDocument.createElement("span");
+					sub.className = "result-path mono";
+					sub.textContent = path;
+					a.appendChild(sub);
+				}
+			},
 			after: (node) => {
 				// Apply initial activity dots synchronously before paint, then nudge the reactive effect outside the render pass.
 				untrack(() => syncActivityDots(node));
@@ -553,13 +566,16 @@
 		void sharedMedia.get(key, loadSlotChecked(owner, kind, path), signal).then((src) => {
 			if (signal?.aborted || !slot.isConnected) return;
 			applyLoadedSlot(slot, kind, src);
-		}).catch(() => {
+		}).catch((error) => {
 			if (signal?.aborted || !slot.isConnected) return;
 			slot.classList.remove("loading");
 			slot.classList.add("missing");
 			slot.setAttribute("role", "button");
 			slot.setAttribute("tabindex", "0");
-			slot.title = t("이미지를 불러오지 못했습니다 · 눌러서 다시 시도");
+			if (error instanceof ApiError && error.status === 413) {
+				slot.title = t("50 MB를 초과한 파일은 미리보거나 다운로드할 수 없습니다.");
+				slot.textContent = `${baseName(path)} · ${slot.title}`;
+			} else slot.title = t("미디어를 불러오지 못했습니다 · 눌러서 다시 시도");
 		});
 	}
 	/** More than four pictures: the fourth cell shows how many more there are (the rest are hidden until opened). */
@@ -641,9 +657,10 @@
 	}
 
 	function pathMenus(host: HTMLElement) {
-		const selector = "a.wd-file[data-file], .wd-file[role=button][data-file], img.wd-pic[data-wd-src]";
+		const selector = "a.wd-file[data-file], .wd-file[role=button][data-file], img.wd-pic[data-wd-src], .wd-audio-wrap[data-wd-src], .wd-video-wrap[data-wd-src], .missing[data-wd-src]";
 		return delegatePressMenu(host, (target) => {
 			if (!mentions || !sessionId || pane.readonly || paneServer !== app.serverId || app.chatPeek) return;
+			if (target.closest("input, button, select, [role=slider]")) return;
 			const node = target.closest<HTMLElement>(selector);
 			const sid = sessionId;
 			if (node) return (pt: Point) => { void chatPath(node, pane, sid, pt, true); };
@@ -1011,7 +1028,7 @@
 		cursor: pointer;
 		transition: none; /* instant hover tint avoids GPU background-color layer promotion snapping inline chips by 1px */
 	}
-	.md :global(.wd-file), .md :global(img.wd-pic[data-wd-src]) {
+	.md :global(.wd-file), .md :global([data-wd-src]) {
 		-webkit-touch-callout: none;
 	}
 	.md :global(:is(a, span).wd-file::before) {
@@ -1028,6 +1045,40 @@
 	}
 	.md :global(:is(a, span).wd-file[data-file$="/"]::before) {
 		mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linejoin='round'%3E%3Cpath d='M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2z'/%3E%3C/svg%3E");
+	}
+	.md :global(a.wd-file.result-card) {
+		display: grid;
+		grid-template-columns: 20px minmax(0, 1fr);
+		align-items: center;
+		gap: 4px 12px;
+		width: min(100%, 400px);
+		top: 0;
+		padding: 12px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		box-shadow: none;
+		background: var(--bg-group);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-weight: 500;
+	}
+	.md :global(a.wd-file.result-card::before) {
+		grid-row: 1 / 3;
+		width: 20px;
+		height: 20px;
+		margin: 0;
+		top: 0;
+	}
+	.md :global(.result-card > span) {
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+	}
+	.md :global(.result-card .result-path) {
+		color: var(--text-dim);
+		font-weight: 400;
+		font-size: var(--fs-2xs);
+		line-height: 16px;
 	}
 	.md :global(:is(a, span).wd-file .wd-dir) {
 		opacity: 0.68;

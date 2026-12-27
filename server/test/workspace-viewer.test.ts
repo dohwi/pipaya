@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, linkSync, lstatSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
+import { folderZip } from "../src/folder-zip.ts";
 import { moveFile } from "../src/routes/workspace-entry.ts";
 import { openDb } from "../src/db.ts";
 import { SessionStore } from "../src/store.ts";
@@ -671,5 +672,44 @@ test("workspace move: a failed copy or unlink keeps the original, and retry can 
 		moveFile(from, to, await version(), { linkSync: external, copyFileSync, unlinkSync });
 		expect(await Bun.file(to).text()).toBe("original text");
 		expect(existsSync(from)).toBe(false);
+	} finally { await app.close(); db.close(); }
+});
+
+test("folder ZIP is complete, scoped, versioned, and rejects links, Git metadata and excessive size", async () => {
+	const { unzipSync } = await import("fflate");
+	const workDir = mkTempDir("pipaya-zip-");
+	const { app, db } = await setupServer(workDir);
+	const folder = "결과 폴더";
+	const dir = join(workDir, folder);
+	const stat = async () => (await app.inject({ method: "POST", url: "/sessions/s1/workspace/entry", payload: { action: "stat", workDir, path: folder } })).json();
+	const download = (version: string, path = folder, root = workDir) => app.inject({
+		method: "POST", url: "/sessions/s1/workspace/folder.zip", payload: { path, workDir: root, version },
+	});
+	try {
+		mkdirSync(join(dir, "empty"), { recursive: true });
+		const data = Buffer.from(Array.from({ length: 270_000 }, (_, i) => (i >> 4) % 251));
+		writeFileSync(join(dir, "a.bin"), data);
+		let checks = 0;
+		await expect(folderZip(dir, () => ++checks > 2)).rejects.toThrow("entry changed");
+		const info = await stat();
+		expect(info.zip).toBe(true);
+		const res = await download(info.version);
+		expect(res.statusCode).toBe(200);
+		expect(res.headers["content-type"]).toBe("application/zip");
+		const entries = unzipSync(new Uint8Array(res.rawPayload));
+		expect(Object.keys(entries).sort()).toEqual([`${folder}/`, `${folder}/a.bin`, `${folder}/empty/`]);
+		expect(Buffer.from(entries[`${folder}/a.bin`]!).equals(data)).toBe(true);
+		for (const path of ["", ".", "..", "../out", ".git", dir, `${folder}/../x`]) expect((await download(info.version, path)).statusCode).toBe(400);
+		expect((await download("stale")).statusCode).toBe(409);
+		expect((await download(info.version, folder, "elsewhere")).statusCode).toBe(409);
+		const link = join(dir, "link");
+		symlinkSync(join(dir, "a.bin"), link);
+		expect((await download((await stat()).version)).statusCode).toBe(409);
+		unlinkSync(link);
+		writeFileSync(join(dir, ".git"), "metadata");
+		expect((await download((await stat()).version)).statusCode).toBe(409);
+		unlinkSync(join(dir, ".git"));
+		fs.truncateSync(join(dir, "a.bin"), 51 * 1024 * 1024);
+		expect((await download((await stat()).version)).statusCode).toBe(413);
 	} finally { await app.close(); db.close(); }
 });

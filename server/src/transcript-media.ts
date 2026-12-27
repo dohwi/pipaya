@@ -1,3 +1,4 @@
+import { localPath, resultLinks, targetsOf } from "./shared/result-links.ts";
 import type { SessionStore } from "./store.ts";
 import { FILES_OPEN, mimeOf } from "./uploads.ts";
 
@@ -14,6 +15,13 @@ export interface TranscriptMedia {
 	image?: number;
 }
 
+export interface TranscriptResult {
+	seq: number;
+	ts: number;
+	/** The link target as the reply wrote it: `./a.md`, `a%20b.ts#L42`, `/tmp/x.log` or `docs/`. The client parses the rest. */
+	href: string;
+}
+
 type Block = { type?: string; text?: unknown; data?: unknown; mimeType?: unknown };
 const PAGE_ITEMS = 60;
 
@@ -21,22 +29,11 @@ const kindOf = (mimeType: string): "image" | "video" | null =>
 	mimeType.startsWith("image/") ? "image" : mimeType.startsWith("video/") ? "video" : null;
 const nameOf = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
-/** Same rule as the client's `filePathOf`: no scheme, query or fragment, decoded. Null for anything that is not a server file. */
-function localPath(href: string): string | null {
-	let bare = href.replace(/^file:\/\/(?=\/)/i, "").replace(/[?#].*$/, "").replace(/^\.\//, "");
-	if (/^\/[a-z]:[\\/]/i.test(bare)) bare = bare.slice(1);
-	const drive = /^[a-z]:[\\/]/i.test(bare);
-	if (!bare || bare.startsWith("//") || (!drive && /^[a-z][a-z0-9+.-]*:/i.test(bare))) return null;
-	if (!drive && !bare.startsWith("/") && bare.split("/").includes("..")) return null;
-	try { return decodeURIComponent(bare); } catch { return bare; }
-}
-
 /** Pictures and videos a reply shows inline: Markdown images and links to server files, outside code. */
 export function linkedMedia(text: string): string[] {
-	const prose = text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|$(?![\s\S]))/gm, "").replace(/(`+)(?!`)[^\n]*?[^`\n]\1(?!`)/g, "");
 	const out = new Set<string>();
-	for (const m of prose.matchAll(/\]\(\s*(?:<([^<>\n]+)>|((?:[^\s()\\]|\\.|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g)) {
-		const path = localPath(m[1] ?? m[2]!.replace(/\\([()])/g, "$1"));
+	for (const href of targetsOf(text)) {
+		const path = localPath(href);
 		if (path && kindOf(mimeOf(path))) out.add(path);
 	}
 	return [...out];
@@ -77,14 +74,14 @@ export function mediaOf(row: { seq: number; role: string; message: unknown }): T
 }
 
 /** Newest message first. A message is never split over two pages, and a page reads a bounded number of rows. */
-export async function transcriptMedia(store: SessionStore, id: string, before?: number, cancelled = () => false) {
-	const items: TranscriptMedia[] = [];
+async function pageTranscript<T>(store: SessionStore, id: string, before: number | undefined, itemsOf: (row: { seq: number; role: string; message: unknown }) => T[], cancelled: () => boolean) {
+	const items: T[] = [];
 	let cursor = before;
 	for (let page = 0; page < 32 && !cancelled(); page++) {
 		const rows = store.messages(id, { tail: 16, before: cursor });
 		for (const row of rows.reverse()) {
 			cursor = row.seq;
-			items.push(...mediaOf(row));
+			items.push(...itemsOf(row));
 			if (items.length >= PAGE_ITEMS) return { items, before: cursor || null };
 		}
 		if (rows.length < 16 || !cursor) return { items, before: null };
@@ -92,6 +89,35 @@ export async function transcriptMedia(store: SessionStore, id: string, before?: 
 	}
 	return { items, before: cursor ?? null };
 }
+
+/** The pictures and videos a conversation shows, newest message first. */
+export const transcriptMedia = (store: SessionStore, id: string, before?: number, cancelled = () => false) =>
+	pageTranscript<TranscriptMedia>(store, id, before, mediaOf, cancelled);
+
+/** The files and folders one reply links to, in display order. Nothing is read from disk. */
+export function resultsOf(row: { seq: number; role: string; message: unknown }): TranscriptResult[] {
+	if (row.role !== "assistant") return [];
+	const msg = row.message as { content?: unknown; timestamp?: unknown };
+	const blocks: Block[] = Array.isArray(msg.content) ? msg.content : [{ type: "text", text: msg.content }];
+	const seq = row.seq;
+	const ts = typeof msg.timestamp === "number" ? msg.timestamp : 0;
+	const out: TranscriptResult[] = [];
+	const seen = new Set<string>();
+	for (const b of blocks) {
+		// Pipaya's own notes (attachment cards, system hints) are metadata, not links the reply wrote.
+		if (b?.type !== "text" || typeof b.text !== "string" || b.text.startsWith("<pipaya-")) continue;
+		for (const href of resultLinks(b.text)) {
+			if (seen.has(href)) continue;
+			seen.add(href);
+			out.push({ seq, ts, href });
+		}
+	}
+	return out;
+}
+
+/** The files and folders a conversation links to, newest message first, paged like `transcriptMedia`. */
+export const transcriptResults = (store: SessionStore, id: string, before?: number, cancelled = () => false) =>
+	pageTranscript<TranscriptResult>(store, id, before, resultsOf, cancelled);
 
 /** Bytes of the `index`-th inline image of a user message. */
 export function transcriptImage(store: SessionStore, id: string, seq: number, index: number): { bytes: Buffer; mimeType: string } | null {

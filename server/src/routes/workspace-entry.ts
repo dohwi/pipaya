@@ -4,6 +4,8 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { badRequest, conflict } from "../errors.ts";
+import { clientGone } from "../client-gone.ts";
+import { folderZip } from "../folder-zip.ts";
 import { isInside, withPathLock } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
@@ -208,6 +210,36 @@ function record(bin: string, id: string) {
 }
 
 export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id: string) => string, dataDir: string, rewinding?: (id: string) => boolean) {
+	// Only an explicit, versioned subfolder of this session. Never archive the entire working directory.
+	let exporting = false;
+	server.withTypeProvider<TypeBoxProvider>().post("/sessions/:id/workspace/folder.zip", {
+		schema: {
+			params: Type.Object({ id: Type.String() }),
+			body: Type.Object({ workDir: Type.String(), path: Type.String({ maxLength: 4096 }), version: Type.String() }),
+		},
+	}, async (req, reply) => {
+		const { params: { id }, body: { workDir, path, version } } = req;
+		if (workDirFor(id) !== workDir) throw conflict("workspace changed");
+		const root = realpathSync(workDir);
+		const abs = target(root, path);
+		const verify = () => {
+			if (rewinding?.(id) || workDirFor(id) !== workDir || realpathSync(workDir) !== root) throw conflict("workspace changed");
+			const entry = inspect(target(root, path));
+			if (!entry.dir || entry.version !== version) throw conflict("entry changed");
+		};
+		if (exporting) throw conflict("folder export in progress");
+		exporting = true;
+		try {
+			const gone = clientGone(req, reply);
+			const data = await withPathLock(abs, async () => {
+				verify();
+				const zip = await folderZip(abs, () => gone.aborted || reply.raw.destroyed);
+				verify();
+				return zip;
+			});
+			return reply.header("cache-control", "no-store").header("content-disposition", "attachment").type("application/zip").send(data);
+		} finally { exporting = false; }
+	});
 	server.withTypeProvider<TypeBoxProvider>().post("/sessions/:id/workspace/entry", {
 		bodyLimit: 23 * 1024 * 1024,
 		schema: {
@@ -231,7 +263,10 @@ export function registerWorkspaceEntry(server: FastifyInstance, workDirFor: (id:
 			return { entries: entries.sort((a, b) => b.time - a.time) };
 		}
 		const abs = target(root, path);
-		if (action === "stat") return inspect(abs);
+		if (action === "stat") {
+			const entry = inspect(abs);
+			return entry.dir ? { ...entry, zip: true } : entry;
+		}
 		if (action === "rename" && (!name || !valid(name))) throw invalid();
 		const dest = action === "rename" ? join(dirname(abs), name!)
 			: action === "move" || action === "copy" ? target(root, name ?? "") : abs;

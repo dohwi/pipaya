@@ -49,6 +49,9 @@ export interface MessageTarget {
   image?: number;
   /** Chosen in the media gallery with this filter: offer the way back to it. */
   gallery?: MediaFilter;
+  results?: boolean;
+  line?: number;
+  endLine?: number;
 }
 
 export type SettingsTargetTab = SettingsTabId | SettingsSectionAlias;
@@ -126,6 +129,7 @@ export class UiOverlayState {
   skillsDialog = $state<{ cwd: string; sessionId: string | null; skill?: string } | null>(null);
   mcpDialog = $state(false);
   sessionSettings = $state<{ serverId: string; id: string } | null>(null);
+  resultsDialog = $state.raw<{ id: string; serverId: string; at?: MessageTarget } | null>(null);
   /** The conversation whose pictures and videos are listed; `at`: the one to come back to. */
   mediaDialog = $state.raw<{ serverId: string; id: string; at?: MessageTarget } | null>(null);
   /** One-shot: the message list showing this conversation takes it and scrolls there. */
@@ -193,6 +197,7 @@ export class UiOverlayState {
     this.templatesDialog = null;
     this.sessionSettings = null;
     this.mediaDialog = null;
+    this.resultsDialog = null;
     this.goalDialog = null;
     this.dirPicker = false;
     this.customDirPicker = null;

@@ -14,6 +14,10 @@ export interface FileDraft extends UploadFile {
 
 export type PreviewKind = "asset" | "image" | "pdf" | "audio" | "video" | "markdown" | "html" | "table" | "text" | "other";
 
+// The probe must cover exactly the bytes FilePreview decodes, including one lookahead byte for a split character.
+export const PREVIEW_TEXT_LIMIT = 400_000;
+export const previewPrefixBytes = (limit: number) => 4 * (limit + 1) + 3;
+
 const TEXT_EXT = /\.(txt|md|markdown|json|csv|tsv|log|ya?ml|toml|ini|xml|html?|css|[cm]?[jt]sx?|svelte|py|rb|go|rs|java|kt|swift|c|h|cpp|hpp|sh|bash|zsh|fish|cmd|bat|ps1|psm1|psd1|sql|diff|patch|env)$/i;
 
 export function previewKind(name: string, mimeType = ""): PreviewKind {
@@ -31,7 +35,7 @@ export function previewKind(name: string, mimeType = ""): PreviewKind {
 
 /** Decode only a bounded prefix. Unknown formats must look like plain text, never active markup. */
 export async function previewText(blob: Blob, limit: number, unknown: boolean): Promise<string | null> {
-	const bytes = new Uint8Array(await blob.slice(0, 4 * (limit + 1) + 3).arrayBuffer());
+	const bytes = new Uint8Array(await blob.slice(0, previewPrefixBytes(limit)).arrayBuffer());
 	const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
 		: bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
 	let text: string;

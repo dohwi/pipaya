@@ -4,6 +4,8 @@ The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It
 
 Windows builds keep the executable and installer names stable. Native Bun builds embed the channel icon and `Pipaya Server` or `Pipaya Canary Server` in the sidecar, including when it runs as a helper. Tauri windows use the channel’s 32px PNG independently of the executable’s multi-size ICO. Task Manager controls grouping; the server and WebView2 may appear separately.
 
+The chat file menu can reveal a verified item in the system file manager only in a desktop window using its own bundled server. A remote connection never supplies paths to the OS opener.
+
 ## Files
 
 | File | Role |

@@ -49,6 +49,8 @@ Use a direct interactive user turn. A home change follows the server owner appro
 
 In replies, link a directory inside the current working directory as `[Results](out/)` to expand it in the file explorer. For individual files use `[Report](out/report.pdf)` or `[Source](src/app.ts#L42)`. Encode spaces as `%20`. Right-click or long-press a path to copy it, show its location or add it to the draft. Files the viewer can display open directly; for unsupported files use the download action. Links do not switch the session’s working directory.
 
+A standalone labeled file or folder link becomes a card. Choose **Conversation results** from the session title menu or the folder button under a reply to browse linked files and folders, newest first. The message button returns to the original reply. Right-click or hold a working subfolder for **Download folder as ZIP** (up to 2,000 entries and 50 MB; links and `.git` are refused). **Show in file manager** requires the desktop app’s bundled server.
+
 ## Settings links in chat
 
 When the user wants to do it themselves, give them a clickable Markdown link **instead of making a change**. Otherwise do the requested work first; include a link if it helps verify the result or finish a manual step. Translate the label, not the destination. Example: `[Keyboard shortcuts](pipaya://settings/keys)`. In the main chat window this opens Settings for that pane, never changes a value. Include a short menu path when known for older clients.
