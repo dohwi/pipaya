@@ -10,8 +10,8 @@
 <!-- |global: the {#if} that shows this badge is the composer's, not this component's (see tests/motion.test.ts) -->
 <div class="reply-badge" in:surfaceIn|global={{ y: 8 }} out:surfaceOut|global={{ y: 8 }}>
 	<Icon name="reply" />
-	<span class="rwho">{who ?? t("답장")}</span>
-	<span class="rtext">{text}</span>
+	<span class="rwho" title={who}>{who ?? t("답장")}</span>
+	<span class="rtext" title={text}>{text}</span>
 	<button class="rx tap" onclick={oncancel} aria-label={t("답장 취소")} title={t("답장 취소")}><Icon name="x" /></button>
 </div>
 
@@ -32,8 +32,9 @@
 		color: var(--text-dim);
 	}
 	.reply-badge :global(svg) { width: 14px; height: 14px; flex: none; stroke-width: 1.8; }
-	.rwho { font-weight: 600; color: var(--text); flex: none; }
-	.rtext { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.rwho { font-weight: 600; color: var(--text); flex: 0 1 auto; }
+	.rwho, .rtext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.rtext { flex: 1 0 40%; }
 	.rx { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; padding: 0; color: inherit; }
 	.rx :global(svg) { width: 14px; height: 14px; stroke-width: 2; }
 	@media (hover: hover) {
@@ -41,7 +42,24 @@
 	}
 	@container (max-width: 420px) {
 		.reply-badge {
-			margin-left: 12px;
+			display: grid;
+			grid-template-columns: 14px minmax(0, 1fr) 22px;
+			row-gap: 0;
+			margin-inline: 12px 4px; /* keep the close glyph on the queue's 12px line */
+			border-radius: var(--radius);
+		}
+		.rwho, .rtext {
+			grid-column: 2;
+			max-width: none;
+		}
+		@media (pointer: coarse) {
+			.rx::after {
+				left: calc(50% - 4px); /* keep the 44px target inside the box's right edge */
+			}
+		}
+		.rx {
+			grid-column: 3;
+			grid-row: 1 / 3;
 		}
 	}
 </style>
