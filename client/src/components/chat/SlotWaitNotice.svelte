@@ -17,17 +17,15 @@
 	const pane = getPane();
 	const eff = $derived(app.effectiveOf(pane.id));
 	const who = $derived(waiting.scope === "model" ? modelDisplayName(app.models, eff.provider, eff.model) : providerDisplayName(app.providers, eff.provider));
-	const head = $derived(
-		[
-			who ? t("{who}의 동시 요청이 가득 차서 차례를 기다리는 중", { who }) : t("동시 요청이 가득 차서 차례를 기다리는 중"),
-			...(waiting.limit ? [t("동시 요청 {n}개 제한", { n: waiting.limit })] : []),
-		].join(" · "),
-	);
 </script>
 
 <div class="wait">
-	<Notice tone="info" role="status" size="sm">
-		<div class="line">{head}</div>
+	<Notice tone="info" icon="clock" role="status" size="sm">
+		<div class="line">
+			<strong>{t("요청 순서 대기 중")}</strong>
+			<span>{waiting.limit ? t("동시 요청 {n}개 제한", { n: waiting.limit }) : t("동시 요청 한도 도달")}</span>
+		</div>
+		{#if who}<div class="detail">{waiting.scope === "model" ? t("모델: {who}", { who }) : t("연결: {who}", { who })}</div>{/if}
 		{#snippet action()}
 			<span class="acts">
 				<Button size="sm" onclick={() => app.abort(pane.id)}>{t("중지")}</Button>
@@ -38,14 +36,35 @@
 </div>
 
 <style>
-	.wait { margin-bottom: 8px; }
-	.line { line-height: 20px; }
+	.wait { margin-bottom: 8px; container-type: inline-size; }
+	.wait :global(.notice) {
+		align-items: flex-start;
+		padding: 8px 12px;
+		color: var(--text);
+		word-break: keep-all;
+		background: var(--info-soft);
+	}
+	.wait :global(.notice > svg) {
+		margin-top: 2px; /* centre 16px icon on the first 20px line */
+		color: var(--info);
+	}
+	.line {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 8px;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
+	}
+	strong { color: var(--info); font-weight: 600; }
+	.detail { line-height: 20px; }
 	.acts { display: inline-flex; gap: 8px; }
-	@media (max-width: 600px) {
-		.wait :global(.notice) { flex-wrap: wrap; padding: 8px 12px; }
-		.wait :global(.text) { flex: 1 1 0; } /* keeps the icon on the text line; only the buttons wrap */
+	.wait :global(.action) { align-self: center; }
+	@container (max-width: 520px) {
+		.wait :global(.notice) { flex-wrap: wrap; }
+		.wait :global(.text) { flex: 1 1 0; }
 		.wait :global(.action) { flex-basis: 100%; }
 		.acts { width: 100%; }
-		.acts :global(.btn) { flex: 1; }
+		.acts :global(.btn) { flex: 1 1 auto; min-height: 36px; }
 	}
 </style>

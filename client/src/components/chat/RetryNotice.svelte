@@ -29,18 +29,21 @@
 		return () => clearInterval(id);
 	});
 	const left = $derived(secondsLeft(retrying, now));
-	const head = $derived(
-		retrying.offline ? t("서버의 인터넷 연결을 기다리는 중") : [
-			who ? t("{who} 모델이 응답하지 않아 다시 시도 중", { who }) : t("모델이 응답하지 않아 다시 시도 중"),
-			`${retrying.attempt}/${retrying.maxRetries}`,
-			...(retrying.delayMs ? [left > 0 ? t("{n}초 뒤 다시 시도", { n: left }) : t("지금 다시 시도")] : []),
-		].join(" · "),
-	);
 </script>
 
 <div class="retry">
-	<Notice tone="warn" role="status" size="sm">
-		<div class="line">{head}</div>
+	<Notice tone="warn" icon={retrying.offline ? "wifi-off" : "retry"} role="status" size="sm">
+		<div class="line">
+			{#if retrying.offline}
+				<strong>{t("서버의 인터넷 연결을 기다리는 중")}</strong>
+			{:else}
+				<strong>{t("다시 시도 중")} {retrying.attempt}/{retrying.maxRetries}</strong>
+				{#if retrying.delayMs}
+					<span aria-live="off">{left > 0 ? t("{n}초 남음", { n: left }) : t("지금 다시 시도")}</span>
+				{/if}
+			{/if}
+		</div>
+		{#if !retrying.offline}<div class="detail">{who ? t("모델 응답 없음: {who}", { who }) : t("모델 응답 없음")}</div>{/if}
 		{#if retrying.reason}<div class="reason">{retrying.reason}</div>{/if}
 		{#snippet action()}
 			<span class="acts">
@@ -52,15 +55,35 @@
 </div>
 
 <style>
-	.retry { margin-bottom: 8px; }
-	.line { line-height: 20px; }
-	.reason { line-height: 16px; font-size: var(--fs-xs); opacity: 0.85; word-break: break-all; }
+	.retry { margin-bottom: 8px; container-type: inline-size; }
+	.retry :global(.notice) {
+		align-items: flex-start;
+		padding: 8px 12px;
+		color: var(--text);
+		word-break: keep-all;
+	}
+	.retry :global(.notice > svg) {
+		margin-top: 2px; /* centre 16px icon on the first 20px line */
+		color: var(--warn);
+	}
+	.line {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0 8px;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-variant-numeric: tabular-nums;
+	}
+	strong { color: var(--warn); font-weight: 600; }
+	.detail { line-height: 20px; }
+	.reason { margin-top: 4px; color: var(--text-dim); line-height: 16px; word-break: normal; }
 	.acts { display: inline-flex; gap: 8px; }
-	@media (max-width: 600px) {
-		.retry :global(.notice) { flex-wrap: wrap; padding: 8px 12px; }
-		.retry :global(.text) { flex: 1 1 0; } /* keeps the icon on the text line; only the buttons wrap */
+	.retry :global(.action) { align-self: center; }
+	@container (max-width: 520px) {
+		.retry :global(.notice) { flex-wrap: wrap; }
+		.retry :global(.text) { flex: 1 1 0; }
 		.retry :global(.action) { flex-basis: 100%; }
 		.acts { width: 100%; }
-		.acts :global(.btn) { flex: 1; }
+		.acts :global(.btn) { flex: 1 1 auto; min-height: 36px; }
 	}
 </style>

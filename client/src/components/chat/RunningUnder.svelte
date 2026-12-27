@@ -27,17 +27,16 @@
 	});
 	const elapsed = $derived(startedAt ? clock(now - startedAt) : "");
 	const label = $derived(
-		[t("실행 중"), what, calls.length > 1 ? t("외 {n}개", { n: calls.length - 1 }) : "", elapsed].filter(Boolean).join(" · "),
+		[t("실행 중"), what, calls.length > 1 ? t("외 {n}개", { n: calls.length - 1 }) : ""].filter(Boolean).join(" · "),
 	);
 </script>
 
-<div class="running" role="status" aria-label={label} title={label}>
+<div class="running" role="status" aria-label={label} title={elapsed ? `${label} · ${elapsed}` : label}>
 	<ToolMark id={first.id} name={first.name} args={first.args} />
-	<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span>
 	<span class="lbl">{t("실행 중")}</span>
 	<span class="what mono">{what}</span>
 	{#if calls.length > 1}<span class="more">{t("외 {n}개", { n: calls.length - 1 })}</span>{/if}
-	{#if elapsed}<span class="time mono">{elapsed}</span>{/if}
+	{#if elapsed}<span class="time mono" aria-live="off">{elapsed}</span>{/if}
 </div>
 
 <style>
@@ -58,10 +57,11 @@
 		width: 16px;
 		height: 16px;
 		stroke-width: 1.8;
-		color: var(--text-faint);
+		color: var(--info);
 	}
-	.dots {
-		color: var(--text-faint);
+	.lbl {
+		font-weight: 600;
+		color: var(--info);
 	}
 	.lbl,
 	.more {

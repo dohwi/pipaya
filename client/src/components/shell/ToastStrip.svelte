@@ -25,10 +25,9 @@
 	/**
 	 * Floating rounded toast deck, shared by the global tray (Toasts) and a pane's own (SessionToasts).
 	 * Renders both standard toasts and agent completion/failure notices in one unified stack.
-	 * Each card is at least as wide as the chat composer (`--content-w`, clamped to the pane/device width) and grows
-	 * up to the available width for longer messages. Multiple items stack into a compact deck with 8px peeks; hovering
-	 * (desktop), tapping the cards behind (touch), or focusing expands the deck, reveals clamped multi-line text in full, and pauses
-	 * auto-dismiss countdowns while reading.
+	 * Each card follows the width of the chat composer (`--content-w`, clamped to the pane/device width).
+	 * Multiple items stack into a compact deck with 8px peeks; hovering (desktop), tapping the cards behind (touch),
+	 * or focusing expands the deck, reveals clamped text and pauses auto-dismiss while reading.
 	 */
 	let {
 		toasts,
@@ -138,6 +137,17 @@
 				ro.disconnect();
 			},
 		};
+	}
+
+	/** Give keyboard users a scroll stop only for messages longer than the expanded card. */
+	function scrollMessage(node: HTMLElement) {
+		const update = () => {
+			if (!node.classList.contains("clamped") && node.scrollHeight > node.clientHeight + 1) node.tabIndex = 0;
+			else node.removeAttribute("tabindex");
+		};
+		const ro = new ResizeObserver(update);
+		ro.observe(node);
+		return { destroy: () => ro.disconnect() };
 	}
 
 	function rankOf(e: DeckEntry): number {
@@ -280,117 +290,142 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
-	class="toast-stack"
-	class:empty={ordered.length === 0}
+	class="deck"
 	class:bottom={from === "bottom"}
-	class:expanded
-	class:stacked={ordered.length > 1 && !expanded}
+	class:reading={revealFull}
 	bind:this={stackEl}
-	style:height="{layout.height}px"
 	onpointerenter={onPointerEnter}
 	onpointerleave={onPointerLeave}
 	onfocusin={() => (focused = true)}
 	onfocusout={onFocusOut}
 >
-	{#if expanded || ordered.length > 1}
-		<!-- the edges of the cards behind: a tap there unfolds the deck -->
-		<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-		<div class="hit" onclick={() => { if (!expanded) pinned = true; }} style:width={stackW ? `${stackW}px` : null} aria-hidden="true"></div>
-	{/if}
-	{#each ordered as entry (entry.item.id)}
-		{@const slot = slotById.get(entry.item.id)}
-		{@const tone = entry.kind === "toast" ? entry.item.tone : noticeCardTone(entry.item.tone)}
-		{@const dragX = drag?.id === entry.item.id ? drag.dx : null}
-		{#if slot}
-			<div
-				class="slot"
-				class:hidden={slot.hidden}
-				class:behind={slot.behind}
-				style:z-index={slot.z}
-				style:opacity={slot.opacity}
-				style:transform="translate3d(0, {slot.y}px, 0) scale({slot.scale})"
-			>
-				<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
-				<div
-					class="card {tone}"
-					class:compact
-					class:fit
-					class:behind={slot.behind}
-					class:clickable={entry.kind === "notice" && !slot.behind}
-					class:expandable={ordered.length > 1 && !expanded && !slot.behind}
-					class:dragging={dragX !== null}
-					role={tone === "error" ? "alert" : "status"}
-					data-own-swipe
-					style:width={slot.behind && frontW ? `${frontW}px` : null}
-					style:min-width={slot.behind && frontW ? "0" : null}
-					style:height={slot.behind && frontH ? `${frontH}px` : null}
-					style:transform={dragX !== null ? `translateX(${dragX}px)` : null}
-					style:opacity={dragX !== null ? swipeOpacity(dragX, widths[entry.item.id] ?? 0) : null}
-					in:surfaceIn|global={{ y: dyIn }}
-					out:leave|global={entry.item.id}
-					onpointerdown={(e) => onSwipeDown(entry, e)}
-					onpointermove={onSwipeMove}
-					onpointerup={(e) => onSwipeEnd(entry, e)}
-					onpointercancel={(e) => onSwipeEnd(entry, e)}
-					onclickcapture={onClickCapture}
-					onclick={onCardClick}
-				>
-					{#if entry.kind === "toast"}
-						{@const item = entry.item}
-						{@const act = toastAction(item)}
-						<div class="inner" use:measureCard={item.id}>
-							<span class="tone-ic" aria-hidden="true">
-								<Icon name={item.icon ?? TONE_ICON[item.tone]} />
-							</span>
-							<div class="body">
-								<span class="msg" class:clamped={!revealFull}>{item.text}</span>
-								{#if (item.count ?? 1) > 1}
-									<!-- keyed on the count: each repeat lands with the same short drop as a new card, no shake -->
-									{#key item.count}
-										<span class="count" in:surfaceIn={{ y: -4 }}>
-											<Badge size="sm" mono tone={item.tone === "error" ? "danger" : item.tone} title={t("같은 알림 {n}번", { n: item.count ?? 1 })}>×{item.count}</Badge>
-										</span>
-									{/key}
-								{/if}
-								{#if act}
-									<button
-										type="button"
-										class="act"
-										onclick={() => {
-											act.run();
-											app.feedback.dismissToast(item.id);
-										}}
-									>
-										{act.label}
-									</button>
-								{/if}
-							</div>
-							<!-- a repeat restarts the time left, so the ring starts over with it -->
-							{#key item.rank}
-								<CountdownClose ms={item.ms} {paused} onclick={() => app.feedback.dismissToast(item.id)} />
-							{/key}
-						</div>
-					{:else}
-						{@const notice = entry.item}
-						<div class="inner notice-inner" use:measureCard={notice.id}>
-							<button type="button" class="go wide" onclick={(e) => onNoticeClick(notice, e)}>
-								<span class="badge-ic" aria-hidden="true">
-									<AgentBadge id={notice.sid} state={noticeBadgeState(notice.tone)} size={18} server={notice.server} />
-								</span>
-								<span class="notice-title">{noticeTitle(notice)}</span>
-								<span class="verdict">{noticeVerdict(notice.tone)}</span>
-							</button>
-							<CountdownClose ms={notice.ms} {paused} onclick={() => app.feedback.dismissNotice(notice.id)} />
-						</div>
-					{/if}
-				</div>
-			</div>
+	<div
+		class="toast-stack"
+		class:empty={ordered.length === 0}
+		class:bottom={from === "bottom"}
+		class:expanded
+		class:stacked={ordered.length > 1 && !expanded}
+		style:height="{layout.height}px"
+	>
+		{#if expanded || ordered.length > 1}
+			<!-- the edges of the cards behind: a tap there unfolds the deck -->
+			<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
+			<div class="hit" onclick={() => { if (!expanded) pinned = true; }} style:width={stackW ? `${stackW}px` : null} aria-hidden="true"></div>
 		{/if}
-	{/each}
+		{#each ordered as entry (entry.item.id)}
+			{@const slot = slotById.get(entry.item.id)}
+			{@const tone = entry.kind === "toast" ? entry.item.tone : noticeCardTone(entry.item.tone)}
+			{@const dragX = drag?.id === entry.item.id ? drag.dx : null}
+			{#if slot}
+				<div
+					class="slot"
+					inert={slot.behind}
+					class:hidden={slot.hidden}
+					class:behind={slot.behind}
+					style:z-index={slot.z}
+					style:opacity={slot.opacity}
+					style:transform="translate3d(0, {slot.y}px, 0) scale({slot.scale})"
+				>
+					<!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+					<div
+						class="card {tone}"
+						class:compact
+						class:fit
+						class:behind={slot.behind}
+						class:clickable={entry.kind === "notice" && !slot.behind}
+						class:expandable={ordered.length > 1 && !expanded && !slot.behind}
+						class:dragging={dragX !== null}
+						role={tone === "error" ? "alert" : "status"}
+						data-own-swipe
+						style:width={slot.behind && frontW ? `${frontW}px` : null}
+						style:min-width={slot.behind && frontW ? "0" : null}
+						style:height={slot.behind && frontH ? `${frontH}px` : null}
+						style:transform={dragX !== null ? `translateX(${dragX}px)` : null}
+						style:opacity={dragX !== null ? swipeOpacity(dragX, widths[entry.item.id] ?? 0) : null}
+						in:surfaceIn|global={{ y: dyIn }}
+						out:leave|global={entry.item.id}
+						onpointerdown={(e) => onSwipeDown(entry, e)}
+						onpointermove={onSwipeMove}
+						onpointerup={(e) => onSwipeEnd(entry, e)}
+						onpointercancel={(e) => onSwipeEnd(entry, e)}
+						onclickcapture={onClickCapture}
+						onclick={onCardClick}
+					>
+						{#if entry.kind === "toast"}
+							{@const item = entry.item}
+							{@const act = toastAction(item)}
+							<div class="inner" use:measureCard={item.id}>
+								<span class="tone-ic" aria-hidden="true">
+									<Icon name={item.icon ?? TONE_ICON[item.tone]} />
+								</span>
+								<div class="body">
+									<span class="msg" class:clamped={!revealFull} use:scrollMessage>{item.text}</span>
+									{#if (item.count ?? 1) > 1}
+										<!-- keyed on the count: each repeat lands with the same short drop as a new card, no shake -->
+										{#key item.count}
+											<span class="count" in:surfaceIn={{ y: -4 }}>
+												<Badge size="sm" mono tone={item.tone === "error" ? "danger" : item.tone} title={t("같은 알림 {n}번", { n: item.count ?? 1 })}>×{item.count}</Badge>
+											</span>
+										{/key}
+									{/if}
+									{#if act}
+										<button
+											type="button"
+											class="act"
+											onclick={() => {
+												act.run();
+												app.feedback.dismissToast(item.id);
+											}}
+										>
+											{act.label}
+										</button>
+									{/if}
+								</div>
+								<!-- a repeat restarts the time left, so the ring starts over with it -->
+								{#key item.rank}
+									<CountdownClose ms={item.ms} {paused} onclick={() => app.feedback.dismissToast(item.id)} />
+								{/key}
+							</div>
+						{:else}
+							{@const notice = entry.item}
+							<div class="inner notice-inner" use:measureCard={notice.id}>
+								<button type="button" class="go wide" title={noticeTitle(notice)} onclick={(e) => onNoticeClick(notice, e)}>
+									<span class="badge-ic" aria-hidden="true">
+										<AgentBadge id={notice.sid} state={noticeBadgeState(notice.tone)} size={18} server={notice.server} />
+									</span>
+									<span class="notice-title">{noticeTitle(notice)}</span>
+									<span class="verdict">{noticeVerdict(notice.tone)}</span>
+								</button>
+								<CountdownClose ms={notice.ms} {paused} onclick={() => app.feedback.dismissNotice(notice.id)} />
+							</div>
+						{/if}
+					</div>
+				</div>
+			{/if}
+		{/each}
+	</div>
 </div>
 
 <style>
+	/* The measured stack keeps its full height. Scroll its viewport from the newest end,
+	   including when the tray grows upwards over a modal. */
+	.deck {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		container-type: inline-size;
+		pointer-events: none;
+	}
+	.deck.bottom { flex-direction: column-reverse; }
+	.deck.reading {
+		max-height: min(var(--tray-room, var(--dvh)), calc(var(--dvh) * 0.6));
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		scroll-padding-block: 8px;
+	}
 	.toast-stack {
+		flex: none;
 		position: relative;
 		width: 100%;
 		margin-inline: auto;
@@ -433,9 +468,8 @@
 	.card {
 		--tone: var(--text-faint);
 		pointer-events: auto;
-		/* At least composer width (--content-w) when space allows, growing up to the viewport/pane width for long messages. */
-		width: fit-content;
-		min-width: min(var(--content-w), 100%);
+		/* Keep lines readable and all close targets aligned with the composer. */
+		width: min(var(--content-w), 100%);
 		max-width: 100%;
 		border-radius: var(--radius-panel);
 		/* elevated rounded card tinted subtly with its tone */
@@ -466,6 +500,7 @@
 	/* Over a modal there is no composer to align to: stay compact for short notices (still full-width inside phone gutters)
 	   and cap at --content-w so long errors never stretch edge-to-edge across wide viewports. */
 	.card.fit {
+		width: fit-content;
 		min-width: min(var(--modal-w-xs), 100%);
 		max-width: min(var(--content-w), 100%);
 	}
@@ -478,6 +513,9 @@
 	}
 	.card.behind .inner {
 		opacity: 0;
+	}
+	.card.info {
+		--tone: var(--info);
 	}
 	.card.ok {
 		--tone: var(--ok);
@@ -496,6 +534,11 @@
 		padding: 4px 4px 4px 16px;
 		max-width: 100%;
 		transition: opacity var(--motion-fast) var(--ease);
+	}
+	.inner:not(.notice-inner) { align-items: flex-start; }
+	.inner :global(.close:focus-visible) {
+		border-radius: var(--radius-control);
+		outline-offset: -2px;
 	}
 	.card.compact .inner {
 		min-height: 40px;
@@ -519,6 +562,7 @@
 		line-height: 20px;
 		cursor: pointer;
 	}
+	.go:focus-visible { outline-offset: -2px; }
 	.card.compact .go {
 		min-height: 32px;
 	}
@@ -538,6 +582,10 @@
 		font-weight: 600;
 		line-height: 20px;
 	}
+	.reading .notice-title {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
 	.verdict {
 		flex: none;
 		font-size: var(--fs-xs);
@@ -548,6 +596,7 @@
 	}
 	.tone-ic {
 		flex: none;
+		margin-top: 10px; /* 16px icon centred on the text and the 36px close target */
 		display: grid;
 		place-items: center;
 		width: 16px;
@@ -564,13 +613,19 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 4px 0;
+		padding: 8px 0;
 	}
 	.msg {
 		flex: 1;
 		min-width: 0;
 		overflow-wrap: anywhere;
 		word-break: keep-all;
+	}
+	.msg:not(.clamped) {
+		max-height: min(200px, calc(var(--dvh) * 0.32));
+		max-height: min(200px, round(down, calc(var(--dvh) * 0.32), 20px));
+		overflow-y: auto;
+		white-space: pre-wrap;
 	}
 	.msg.clamped {
 		display: -webkit-box;
@@ -581,12 +636,14 @@
 	}
 	.act {
 		flex: none;
+		max-width: 40%;
+		overflow-wrap: anywhere;
+		margin-block: -4px; /* use the body's padding to enlarge the touch target */
 		padding: 4px 8px;
 		border-radius: var(--radius-control);
 		color: var(--text);
 		font-weight: 600;
 		line-height: 20px;
-		white-space: nowrap;
 		text-decoration: underline;
 		text-underline-offset: 2px;
 	}
@@ -598,14 +655,26 @@
 			border-color: color-mix(in srgb, var(--tone) 48%, var(--border-strong));
 		}
 	}
-	@media (max-width: 640px) {
+	@container (max-width: 560px) {
+		.reading .go {
+			display: grid;
+			grid-template-columns: 18px minmax(0, 1fr); /* matches AgentBadge */
+			gap: 4px 8px;
+			padding-block: 8px;
+		}
+		.reading .badge-ic { align-self: start; }
+		.reading .verdict { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
+		.reading .notice-inner { align-items: flex-start; }
 		.body {
-			flex-direction: column;
-			align-items: flex-start;
-			gap: 4px;
+			flex-wrap: wrap;
+			gap: 8px;
 		}
 		.act {
-			padding: 0;
+			flex-basis: 100%;
+			max-width: 100%;
+			text-align: left;
+			padding-inline: 0;
+			min-height: 32px;
 		}
 	}
 	@media (prefers-reduced-motion: reduce) {
