@@ -15,10 +15,10 @@
 	/**
 	 * One scheduled task as a row of the queue above the input (QueuedList puts these after the waiting messages).
 	 * Only switched-on tasks are listed. The row opens the task in Settings > Scheduled tasks; ✕ asks whether to pause it
-	 * (it leaves the queue and stays in Settings, off) or delete it. `n`: its place among the conversation's tasks, soonest first.
+	 * (it leaves the queue and stays in Settings, off) or delete it. `n`: its place among the conversation's tasks, soonest first; null when alone.
 	 * `blocked`: the press was a drag of the list, not a click.
 	 */
-	let { s, n, serverId, sessionId, blocked = () => false }: { s: Schedule; n: number; serverId: string; sessionId: string; blocked?: () => boolean } = $props();
+	let { s, n, serverId, sessionId, blocked = () => false }: { s: Schedule; n: number | null; serverId: string; sessionId: string; blocked?: () => boolean } = $props();
 
 	const tone = $derived(lastRunTone(s));
 	let asking = $state(false);
@@ -76,7 +76,11 @@
 </script>
 
 <button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip}>
-	<span class="sb"><Badge size="sm" mono minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="clock" /><span class="n">{n}</span></span></Badge></span>
+	{#if n === null}
+		<span class="single"><Icon name="clock" /></span>
+	{:else}
+		<span class="sb"><Badge size="sm" mono minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="clock" /><span class="n">{n}</span></span></Badge></span>
+	{/if}
 	<span class="st"><span class="name">{labelOf(s)}</span><span class="cad">{` · ${cadence(s)}`}</span></span>
 	{#if tone}<StatusDot {tone} size={6} />{/if}
 	{#if s.nextRunAt}<time class="when {tone ?? ''}" datetime={new Date(s.nextRunAt).toISOString()}>{liveNext(s.nextRunAt)}</time>{/if}
@@ -117,9 +121,17 @@
 		background-color: transparent;
 	}
 	@media (hover: hover) {
-		.so:hover .name {
-			color: var(--text);
+		.so:hover .cad, .so:hover .when:not(.warn, .danger) {
+			color: var(--text-dim);
 		}
+	}
+	.single {
+		display: inline-flex;
+		color: var(--text-dim);
+	}
+	.single :global(svg) {
+		width: 16px;
+		height: 16px;
 	}
 	.sb {
 		display: inline-flex;
@@ -146,9 +158,19 @@
 		min-width: 0;
 		white-space: nowrap;
 		overflow: hidden;
+		/* Truncate only the title, keeping the cadence visible on phones. */
+		display: flex;
+		color: var(--text);
+	}
+	.name, .cad {
+		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	/* the name reads like a queued message's text (same colour); the cadence after it is a step quieter */
+	.cad {
+		flex: none;
+		max-width: 50%;
+		white-space: pre;
+	}
 	.cad,
 	.when {
 		color: var(--text-faint);

@@ -1110,6 +1110,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
             # Hold the list until the intermediate state is observable: no provisional, writable blank pane.
             sid = page.locator(".pane[data-pane]").first.get_attribute("data-pane")
+            lock_mark = page.locator(f'[data-tab="{sid}"] .tlock')
+            expect(lock_mark).to_be_visible()
+            expect(page.locator('[data-tab] .tlock')).to_have_count(1)
             held = []
             def delay_list(route):
                 if route.request.method == "GET" and not held:
@@ -1132,7 +1135,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(page.locator(f'[data-pane="{sid}"] [data-composer]')).to_have_attribute("aria-readonly", "true")
             expect(page.locator("[data-composer]")).to_have_attribute("data-value", "kept across a reload")
             expect(page.get_by_role("button", name="보내기", exact=True)).to_be_disabled()
+            expect(lock_mark).to_be_visible()
             page.get_by_role("button", name="잠금 해제", exact=True).click()
+            expect(lock_mark).to_have_count(0)
             composer().fill("")
             expect(composer()).to_have_attribute("data-value", "")
 

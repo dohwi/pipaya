@@ -15,6 +15,7 @@
 	import { getSidebarCtx, type SidebarNode } from "../../../lib/sidebar-ctx";
 	import type { Session } from "../../../lib/types";
 	import { app } from "../../../lib/store.svelte";
+	import { sendLocked } from "../../../lib/composer/send-lock.svelte";
 	import { hasDraft } from "../../../lib/composer/draft-state.svelte";
 	import { workspaceViewer } from "../../../lib/workspace-viewer.svelte";
 	import DraftMark from "../../ui/DraftMark.svelte";
@@ -43,8 +44,9 @@
 	const goal = $derived(app.goals.of(n.server.id, x.id));
 	/** Unsent composer input in a conversation that is not the one on screen (the open one shows its own composer). */
 	const active = $derived(!app.graphOpen && !workspaceViewer.activeFile && n.current && x.id === app.activeId);
+	const locked = $derived(sendLocked(n.server.id, x.id));
 	const drafting = $derived(!active && hasDraft(x.id, n.server.id));
-	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : ""].filter(Boolean).join(" · "));
+	const tip = $derived([label?.title ?? "", sessionTitle(x.title), x.scheduled ? tilde(workDir(x), n.home) : "", st !== "idle" ? ACTIVITY_LABEL[st] : "", goal ? `${t("목표")} ${goalLabel(goal.status)} · ${goalUsage(goal)}` : "", parent?.title ?? (x.parentId ? t("분기된 대화") : ""), place?.title ?? "", drafting ? t("작성 중") : "", locked ? t("입력창 잠김") : ""].filter(Boolean).join(" · "));
 	/** Switched-on scheduled tasks of this conversation (kept current for every live server). */
 	const sched = $derived(app.schedules.of(n.server.id, x.id));
 	const schedTip = $derived(sched.next === null ? t("예약 {n}개", { n: sched.count }) : `${t("예약 {n}개", { n: sched.count })} · ${t("다음 실행 {when}", { when: liveNext(sched.next) })}`);
@@ -55,8 +57,9 @@
 	{#if label}<Handle text={label.text} state={st} />{/if}
 	<RowTitle text={sessionTitle(x.title)} />
 	{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
-	{#if drafting || sched.count}<span class="marks">
+	{#if drafting || locked || sched.count}<span class="marks">
 		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
+		{#if locked}<span class="lock" role="img" aria-label={t("입력창 잠김")} title={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
 		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
 	</span>{/if}
 	{#if folded}<span class="cbadge tint {ACTIVITY_TONE[kidState]}" title={t("{n}개", { n: kids.length }) + (kidState !== "idle" ? ` · ${ACTIVITY_LABEL[kidState]}` : "")}>{kids.length}</span>{/if}
@@ -73,8 +76,7 @@
 		flex: none;
 		margin-right: -8px; /* the open button's right padding: the last 20px box ends where the "⋯" button ends */
 	}
-	.draft,
-	.clock {
+	.marks > span {
 		display: grid;
 		place-items: center;
 		flex: none;
@@ -84,11 +86,10 @@
 	.draft {
 		color: var(--text-dim);
 	}
-	.clock {
+	.lock, .clock {
 		color: var(--text-faint);
 	}
-	.draft :global(svg),
-	.clock :global(svg) {
+	.marks :global(svg) {
 		width: 14px;
 		height: 14px;
 		stroke-width: 2;
