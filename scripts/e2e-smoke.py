@@ -809,7 +809,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             ext["tools"] = ["diagnostic_tool"]
             ext["settings"] = [{"key": "mode", "label": "Demo mode", "type": "select", "default": "off",
                                 "options": [{"value": "off", "label": "Off"}, {"value": "on", "label": "On"}]},
-                               {"key": "extra", "label": "Demo extra", "type": "boolean", "tab": "General", "when": {"key": "mode", "equals": "on"}},
+                               {"key": "extra", "label": "Demo extra", "description": "Help for this option", "type": "boolean", "tab": "General", "when": {"key": "mode", "equals": "on"}},
                                {"key": "title", "label": "Demo title", "type": "string", "tab": "General"},
                                {"key": "note", "label": "Demo note", "type": "string", "tab": "Options"}]
             ext["ui"] = {"components": ["Demo"], "mounts": [], "replaces": {"extension.settings": "Demo"}}
@@ -859,6 +859,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     page.get_by_role("option", name="On", exact=True).click()
                     expect(detail.get_by_role("switch", name="Demo extra")).to_be_visible()
                     tabs = detail.get_by_role("tablist", name="확장 설정")
+                    # Control edges and title centres share a grid even with help text below the switch.
+                    assert tabs.evaluate("""bar => {
+                        const form = bar.closest('form'), bounds = form.getBoundingClientRect();
+                        const rect = el => el.getBoundingClientRect();
+                        const last = rect(form.querySelector('button[type=submit]'));
+                        const choices = [...form.querySelectorAll('.choice')];
+                        return choices.length === 2 && Math.abs(last.right - bounds.right) < 1 &&
+                            Math.abs(last.bottom - bounds.bottom) < 1 && choices.every(row => {
+                                const label = rect(row.firstElementChild), control = rect(row.lastElementChild);
+                                return Math.abs(label.left - bounds.left) < 1 && Math.abs(control.right - bounds.right) < 1 &&
+                                    Math.abs((label.top + label.bottom) - (control.top + control.bottom)) < 2;
+                            });
+                    }""")
                     detail.get_by_label("Demo title").fill("draft")
                     tabs.get_by_role("tab", name="General").press("ArrowRight")
                     expect(tabs.get_by_role("tab", name="Options")).to_have_attribute("aria-selected", "true")
