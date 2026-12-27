@@ -157,7 +157,7 @@
 						]} title={source.manualOnly ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
 					</div>
 				</div>
-				<span class="path mono" title={source.path}>{home(source.path)}</span>
+				<span class="path mono" data-tip={source.path}>{home(source.path)}</span>
 				{#if source.description}<p class="desc">{source.description}</p>{/if}
 			</section>
 

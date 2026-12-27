@@ -449,7 +449,7 @@
 		{/if}
 		{#if scrolledUp}
 			<!-- pointerdown is cancelled so the terminal keeps its focus, and a phone its keyboard -->
-			<button class="jump tap" onpointerdown={(e) => e.preventDefault()} onclick={() => toBottom?.()} in:fadeIn out:fadeOut aria-label={t("맨 아래로")} title={t("맨 아래로")}>
+			<button class="jump tap" onpointerdown={(e) => e.preventDefault()} onclick={() => toBottom?.()} in:fadeIn out:fadeOut aria-label={t("맨 아래로")} data-tip={t("맨 아래로")}>
 				<Icon name="arrow-down" />
 			</button>
 		{/if}

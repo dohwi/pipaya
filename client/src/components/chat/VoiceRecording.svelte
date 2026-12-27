@@ -113,7 +113,7 @@
 </script>
 
 <div class="rec-row" data-part="composer.recording" role="group" aria-label={t("음성 녹음")}>
-	<button type="button" class="cancel tap" onclick={voice.recording ? cancel : cancelTranscribe} title={cancelLabel} aria-label={cancelLabel}>
+	<button type="button" class="cancel tap" onclick={voice.recording ? cancel : cancelTranscribe} data-tip={cancelLabel} aria-label={cancelLabel}>
 		<Icon name="x" />
 		<span>{t("취소")}</span>
 	</button>
@@ -121,14 +121,14 @@
 		{#if voice.recording}<span class="dot"></span>{:else}<Spinner size={14} />{/if}
 	</span>
 	<span class="meta">
-		<span class="label" class:waiting={voice.transcribing} role="status" title={status}>{status}</span>
+		<span class="label" class:waiting={voice.transcribing} role="status" data-tip={status}>{status}</span>
 		<span class="time" role="timer" aria-label={voice.recording ? t("녹음 중 {time}", { time: formatTime(voice.elapsed) }) : undefined}>
 			{formatTime(voice.recording ? voice.elapsed : waited)}
 		</span>
 	</span>
 	{#if voice.recording}
 		<canvas bind:this={canvas} class="wave" aria-hidden="true"></canvas>
-		<button type="button" class="done tap" onclick={stop} title={t("녹음 끝내기")} aria-label={t("녹음 끝내기")}>
+		<button type="button" class="done tap" onclick={stop} data-tip={t("녹음 끝내기")} aria-label={t("녹음 끝내기")}>
 			<Icon name="check" />
 		</button>
 	{/if}

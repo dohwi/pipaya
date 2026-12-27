@@ -17,7 +17,7 @@
 <div class="review">
 	<div class="rhead">
 		<Icon name="file" />
-		<span class="rname" title={filename}>{filename}</span>
+		<span class="rname" data-tip={filename}>{filename}</span>
 		<button type="button" class="textlink" onclick={oncancel}>{t("다른 파일")}</button>
 	</div>
 

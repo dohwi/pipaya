@@ -429,7 +429,7 @@
 		btn.append(iconSvg("download"));
 		const text = t("저장");
 		btn.setAttribute("aria-label", text);
-		btn.title = text;
+		btn.dataset.tip = text;
 		let saving = false;
 		let resetTimer: ReturnType<typeof setTimeout> | undefined;
 		btn.addEventListener("click", async (e) => {
@@ -562,7 +562,7 @@
 		slot.classList.add("loading");
 		slot.removeAttribute("role");
 		slot.removeAttribute("tabindex");
-		slot.removeAttribute("title");
+		delete slot.dataset.tip;
 		void sharedMedia.get(key, loadSlotChecked(owner, kind, path), signal).then((src) => {
 			if (signal?.aborted || !slot.isConnected) return;
 			applyLoadedSlot(slot, kind, src);
@@ -573,9 +573,9 @@
 			slot.setAttribute("role", "button");
 			slot.setAttribute("tabindex", "0");
 			if (error instanceof ApiError && error.status === 413) {
-				slot.title = t("50 MB를 초과한 파일은 미리보거나 다운로드할 수 없습니다.");
-				slot.textContent = `${baseName(path)} · ${slot.title}`;
-			} else slot.title = t("미디어를 불러오지 못했습니다 · 눌러서 다시 시도");
+				slot.dataset.tip = t("50 MB를 초과한 파일은 미리보거나 다운로드할 수 없습니다.");
+				slot.textContent = `${baseName(path)} · ${slot.dataset.tip}`;
+			} else slot.dataset.tip = t("미디어를 불러오지 못했습니다 · 눌러서 다시 시도");
 		});
 	}
 	/** More than four pictures: the fourth cell shows how many more there are (the rest are hidden until opened). */

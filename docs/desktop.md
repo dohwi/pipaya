@@ -64,6 +64,18 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).
 
+## Microphone access
+
+Voice input and audio attachments open the microphone only on a recording action. Settings → Input reads
+`navigator.permissions` without opening a stream and refreshes when focus returns. It never grants permission.
+The installed Windows app handles a WebView2 microphone request from the focused bundled main or conversation
+window with a native pipaya dialog. Only explicit approval can allow access. WebView2 stores a remembered
+decision in the current profile, not in synced settings. When the dialog takes focus from a held microphone
+button or shortcut, explicit approval starts a toggle recording instead; unrelated focus loss still cancels the hold.
+Ask again clears only this origin's microphone decision
+for future recordings; it does not stop an active stream. OS privacy controls still apply. Development servers,
+other platforms and runtimes without the required request metadata keep their platform prompt.
+
 ## Canary
 
 Canary has its own identifier, data folder, port, link scheme and update feed, and on Windows its own sidecar name (`pipaya-canary-server.exe`). When you change a sidecar name or path, check `lib.rs`, `build-sidecar.ts`, `release-config.ts` and the installer hooks together. See [canary.md](canary.md).

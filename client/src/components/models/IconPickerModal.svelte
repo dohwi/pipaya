@@ -68,24 +68,24 @@
 		{#if listFailed && !q}<Notice tone="warn" size="sm" role="status">{t("올린 이미지 목록을 불러오지 못했습니다")}</Notice>{/if}
 		<div class="grid" role="group" aria-label={forConnection ? t("연결 로고") : t("아이콘")}>
 			{#if showAuto}
-				<button type="button" class="pk-opt cell" aria-pressed={!value} title={autoLabel} onclick={() => onpick(undefined)}>
+				<button type="button" class="pk-opt cell" aria-pressed={!value} data-tip={autoLabel} onclick={() => onpick(undefined)}>
 					<ModelLogo icon={forConnection ? PIPAYA_ICON : undefined} {provider} {model} size={26} colored /><span>{autoLabel}</span>
 				</button>
 			{/if}
 			{#each hits as k (k)}
 				{@const label = ICON_LABEL[k]}
-				<button type="button" class="pk-opt cell" aria-pressed={value === k} title={label} onclick={() => onpick(k)}>
+				<button type="button" class="pk-opt cell" aria-pressed={value === k} data-tip={label} onclick={() => onpick(k)}>
 					<ModelLogo icon={k} size={26} colored /><span>{label}</span>
 				</button>
 			{/each}
 			{#if !q}
 				{#each uploaded as u (u)}
-					<button type="button" class="pk-opt cell" aria-pressed={value === u} title={t("올린 이미지")} onclick={() => onpick(u)}>
+					<button type="button" class="pk-opt cell" aria-pressed={value === u} data-tip={t("올린 이미지")} onclick={() => onpick(u)}>
 						<ModelLogo conn={api?.connection} icon={u} size={26} /><span>{t("올린 이미지")}</span>
 					</button>
 				{/each}
 				{#if api}
-					<button type="button" class="pk-opt cell plus" disabled={uploading} title={t("이미지 추가")} onclick={() => file?.click()}>
+					<button type="button" class="pk-opt cell plus" disabled={uploading} data-tip={t("이미지 추가")} onclick={() => file?.click()}>
 						<Icon name="plus" /><span>{uploading ? t("올리는 중…") : t("이미지 추가")}</span>
 					</button>
 				{/if}

@@ -55,7 +55,7 @@
 		<DialogBody gap {busy}>
 			<div class="identity">
 				<h3>{source.name}</h3>
-				<span class="path mono" title={source.path}>{home(source.path)}</span>
+				<span class="path mono" data-tip={source.path}>{home(source.path)}</span>
 			</div>
 			<FormField label={t("설명")} hint={t("에이전트가 이 스킬을 언제 쓸지 판단하는 근거입니다. 무엇을 하고 언제 쓰는지 적으세요.")}>
 				<textarea class="field area" bind:value={description} rows="3" maxlength="1024" required></textarea>

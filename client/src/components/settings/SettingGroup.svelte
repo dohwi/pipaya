@@ -15,7 +15,7 @@
 <details class="set-group" bind:this={group}>
 	<summary>
 		<span class="section-label">{label}</span>
-		<span class="hint" role="status" title={value}>{value ?? ""}</span>
+		<span class="hint" role="status" data-tip={value}>{value ?? ""}</span>
 		<Icon name="chevron-down" />
 	</summary>
 	{@render children()}

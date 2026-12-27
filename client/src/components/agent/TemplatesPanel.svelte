@@ -219,7 +219,7 @@
 						<li animate:reflow in:rowIn out:rowOut data-template={tpl.name}>
 							<ListItem off={tpl.overridden}>
 								{#snippet title()}
-									<span class="name mono" title={tpl.path}>/prompt:{tpl.name}</span>
+									<span class="name mono" data-tip={tpl.path}>/prompt:{tpl.name}</span>
 									{#if tpl.overridden}<Badge size="sm" tone="warn">{t("다른 템플릿이 우선")}</Badge>{/if}
 								{/snippet}
 								{#snippet actions()}

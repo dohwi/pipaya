@@ -98,7 +98,7 @@
 </script>
 
 {#snippet key(k: BarKey)}
-	<button class="k" class:icon={k.icon} title={k.title} aria-label={k.title} aria-disabled={off || undefined} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={(e) => press(e, k)}>
+	<button class="k" class:icon={k.icon} data-tip={k.title} aria-label={k.title} aria-disabled={off || undefined} onpointerdown={(e) => down(e, k)} onpointerup={() => up(k)} onpointercancel={stop} onpointerleave={stop} onclick={(e) => press(e, k)}>
 		{#if k.icon}<Icon name={k.icon as IconName} />{:else}{k.label}{/if}
 	</button>
 {/snippet}
@@ -110,7 +110,7 @@
 				{#if k.gap}<span class="sep" aria-hidden="true"></span>{/if}
 				{#if k.mod}
 					{@const on = mods[k.mod]}
-					<button class="k mod" class:on aria-pressed={on} aria-disabled={off || undefined} title={k.title} onpointerdown={noFocus} onclick={() => off || (mods = { ...mods, [k.mod!]: !on })}>{k.label}</button>
+					<button class="k mod" class:on aria-pressed={on} aria-disabled={off || undefined} data-tip={k.title} onpointerdown={noFocus} onclick={() => off || (mods = { ...mods, [k.mod!]: !on })}>{k.label}</button>
 				{:else}
 					{@render key(k)}
 				{/if}
@@ -122,7 +122,7 @@
 		{@render key(k)}
 	{/each}
 	<span class="sep solid" aria-hidden="true"></span>
-	<button class="k icon" aria-label={t("키보드 접기/펴기")} title={t("키보드 접기/펴기")} onpointerdown={noFocus} onclick={onkeyboard}><Icon name="keyboard" /></button>
+	<button class="k icon" aria-label={t("키보드 접기/펴기")} data-tip={t("키보드 접기/펴기")} onpointerdown={noFocus} onclick={onkeyboard}><Icon name="keyboard" /></button>
 </div>
 
 <style>

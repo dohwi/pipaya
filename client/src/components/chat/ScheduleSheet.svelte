@@ -149,7 +149,7 @@
 		<div class="head">
 			<div class="heading">
 				<h2>{t("예약 전송")}</h2>
-				<span class="zone" title={fmt(localeTag(), {}).resolvedOptions().timeZone}>{zone}</span>
+				<span class="zone" data-tip={fmt(localeTag(), {}).resolvedOptions().timeZone}>{zone}</span>
 			</div>
 			<Segmented size="toolbar" full={false} label={t("반복")} value={kind} options={[{ id: "once", label: t("한 번") }, { id: "interval", label: t("반복") }]}
 				onchange={(k) => { kind = k; failed = null; }} />

@@ -265,7 +265,7 @@
 						<div class="identity">
 							<strong class="name">{entry.name}</strong>
 							{#if pairOf(entry)}{@const other = pairOf(entry)}
-								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
+								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} data-tip={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 							{/if}
 							{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
 							{#if have && !newer}<Badge tone="info">{t("설치됨")}</Badge>{/if}
@@ -280,8 +280,8 @@
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
 							{#if entry.license}<span>{entry.license}</span>{/if}
-							{#if star !== undefined}<span class="star" title={t("GitHub 스타")}><Icon name="star" />{formatStars(star)}</span>{/if}
-							{#if page}<a class="page" href={page} target="_blank" rel="noopener noreferrer" title={page} onclick={(e) => openPage(e, page)}><Icon name={onGithub ? "repo" : "globe"} />{onGithub ? "GitHub" : t("홈페이지")}</a>{/if}
+							{#if star !== undefined}<span class="star" data-tip={t("GitHub 스타")}><Icon name="star" />{formatStars(star)}</span>{/if}
+							{#if page}<a class="page" href={page} target="_blank" rel="noopener noreferrer" data-tip={page} onclick={(e) => openPage(e, page)}><Icon name={onGithub ? "repo" : "globe"} />{onGithub ? "GitHub" : t("홈페이지")}</a>{/if}
 						</p>
 						{#if entry.kind === "client"}
 							<div class="acts">

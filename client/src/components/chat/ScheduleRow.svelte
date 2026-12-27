@@ -84,7 +84,7 @@
 	);
 </script>
 
-<button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip} aria-label={tip}>
+<button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} data-tip={tip} aria-label={tip}>
 	{#if n === null}
 		<span class="single"><Icon name={interval ? "retry" : "clock"} /></span>
 	{:else}
@@ -98,7 +98,7 @@
 	{/if}
 	{#if s.nextRunAt}<time class="when" datetime={new Date(s.nextRunAt).toISOString()}>{liveNext(s.nextRunAt)}</time>{/if}
 </button>
-<button type="button" class="sx" onclick={() => (asking = true)} disabled={busy} aria-label={t("{name} 멈추기", { name: labelOf(s) })} title={t("일시정지 또는 삭제")}><Icon name="x" /></button>
+<button type="button" class="sx" onclick={() => (asking = true)} disabled={busy} aria-label={t("{name} 멈추기", { name: labelOf(s) })} data-tip={t("일시정지 또는 삭제")}><Icon name="x" /></button>
 
 {#if asking}
 	<ConfirmDialog

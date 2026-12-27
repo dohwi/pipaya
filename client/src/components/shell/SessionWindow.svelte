@@ -63,7 +63,7 @@
 	<header>
 		{#if session}<AgentBadge id={route.session} {state} size={18} />{/if}
 		{#if session?.name}<Handle text="@{session.name}" {state} />{/if}
-		<strong title={session?.name ? `@${session.name} · ${title}` : title}>{title}</strong>
+		<strong data-tip={session?.name ? `@${session.name} · ${title}` : title}>{title}</strong>
 		<IconButton icon="arrow-left" tip label={t("메인 창으로 가져오기")} disabled={app.sending} onclick={dock} />
 		{#if !osDrawsClose()}<IconButton icon="x" tip label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />{/if}
 	</header>

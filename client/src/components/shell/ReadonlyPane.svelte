@@ -59,7 +59,7 @@
 			<Icon name={closed ? "clock" : "server"} />
 			<span class="details">
 				<strong>{t("읽기 전용")}</strong>
-				<span class="source" title={closed ? undefined : serverName}>{closed ? t("닫힘") : serverName}</span>
+				<span class="source" data-tip={closed ? undefined : serverName}>{closed ? t("닫힘") : serverName}</span>
 			</span>
 		</span>
 		<Button size="sm" variant="primary" onclick={onopen}>

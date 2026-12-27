@@ -318,7 +318,7 @@
 			{id}
 			type="button"
 			class="trigger"
-			title={indicator?.label}
+			data-tip={indicator?.label}
 			role="combobox"
 			aria-haspopup="listbox"
 			aria-expanded={open}

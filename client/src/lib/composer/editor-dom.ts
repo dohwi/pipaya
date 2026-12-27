@@ -1161,11 +1161,11 @@ function makeChip(doc: Document, kind: Exclude<ComposerPart["kind"], "text">, to
 		chip.appendChild(logo);
 	}
 	if (kind === "model") {
-		chip.title = token.slice(2, -1);
+		chip.dataset.tip = token.slice(2, -1);
 		if (modelLabel) chip.dataset.label = modelLabel;
 		const label = doc.createElement("span");
 		label.className = "tlabel";
-		label.textContent = modelLabel ?? chip.title;
+		label.textContent = modelLabel ?? chip.dataset.tip;
 		chip.appendChild(label);
 	} else if (kind === "image" || kind === "attachment") {
 		chip.appendChild(makeIconSvg(doc, kind === "image" ? "image" : "attach"));

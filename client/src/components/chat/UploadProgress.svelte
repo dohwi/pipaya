@@ -12,10 +12,10 @@
 </script>
 
 <div class="up-row" role="group" aria-label={t("파일 업로드")}>
-	<button type="button" class="cancel tap" onclick={oncancel} title={t("업로드 취소")} aria-label={t("업로드 취소")}>
+	<button type="button" class="cancel tap" onclick={oncancel} data-tip={t("업로드 취소")} aria-label={t("업로드 취소")}>
 		<Icon name="x" />
 	</button>
-	<span class="label" role="status" title={phase}>{phase}</span>
+	<span class="label" role="status" data-tip={phase}>{phase}</span>
 	{#if pct !== null}
 		<span class="pct">{pct}%</span>
 	{/if}

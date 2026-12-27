@@ -162,7 +162,7 @@
 					{@const locateLabel = t("대화에서 보기: {name}", { name: m.name })}
 					<li use:lazyThumb={m}>
 						<button
-							type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} title={m.name}
+							type="button" class="open" data-key={keyOf(m)} onclick={() => locate(m)} data-tip={m.name}
 							aria-label={thumb === null ? `${locateLabel} · ${t("불러오지 못함")}` : locateLabel}
 						>
 							{#if thumb}
@@ -179,7 +179,7 @@
 								</span>
 							{/if}
 						</button>
-						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("{name} 크게 보기", { name: m.name })} title={t("크게 보기")}><Icon name="expand" /></button>
+						<button type="button" class="wd-media-dl tap" onclick={() => open(m)} aria-label={t("{name} 크게 보기", { name: m.name })} data-tip={t("크게 보기")}><Icon name="expand" /></button>
 					</li>
 				{/each}
 			</ul>

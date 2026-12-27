@@ -19,7 +19,7 @@
 
 <div class="lrows" class:wide class:off>
 	{#each rows as row, i}
-		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
+		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} data-tip={row.pool}>{row.pool}</div>{/if}
 		{@const when = resetText(row)}
 		<div class="row-wrap">
 			<div
@@ -32,7 +32,7 @@
 				aria-valuenow={row.remaining ?? undefined}
 				aria-valuetext={row.remaining === null ? undefined : `${t("잔량")} ${pct(row.remaining)}`}
 			>
-				<span class="label" title={row.label}>{row.label}</span>
+				<span class="label" data-tip={row.label}>{row.label}</span>
 				{#if row.remaining === null}
 					<span class="sr-only">{t("잔량 정보 없음")}</span>
 				{:else if wide}
@@ -49,8 +49,8 @@
 			</div>
 			{#if when || row.amount}
 				<div class="sub">
-					{#if when}<span class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>{/if}
-					{#if row.amount}<span class="amount" title={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
+					{#if when}<span class="reset" data-tip={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>{/if}
+					{#if row.amount}<span class="amount" data-tip={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
 				</div>
 			{/if}
 		</div>

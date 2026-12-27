@@ -10,9 +10,9 @@
 <!-- |global: the {#if} that shows this badge is the composer's, not this component's (see tests/motion.test.ts) -->
 <div class="reply-badge" in:surfaceIn|global={{ y: 8 }} out:surfaceOut|global={{ y: 8 }}>
 	<Icon name="reply" />
-	<span class="rwho" title={who}>{who ?? t("답장")}</span>
-	<span class="rtext" title={text}>{text}</span>
-	<button class="rx tap" onclick={oncancel} aria-label={t("답장 취소")} title={t("답장 취소")}><Icon name="x" /></button>
+	<span class="rwho" data-tip={who}>{who ?? t("답장")}</span>
+	<span class="rtext" data-tip={text}>{text}</span>
+	<button class="rx tap" onclick={oncancel} aria-label={t("답장 취소")} data-tip={t("답장 취소")}><Icon name="x" /></button>
 </div>
 
 <style>

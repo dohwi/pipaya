@@ -5,7 +5,7 @@
 </script>
 
 {#if text}
-	<span class="inline-facts" {title}>{text}</span>
+	<span class="inline-facts" data-tip={title}>{text}</span>
 {/if}
 
 <style>

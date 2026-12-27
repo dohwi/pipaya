@@ -128,7 +128,7 @@
 		<div class="colors" use:rovingKeys={{ item: "button" }}>
 			<button type="button" class="swatch auto" tabindex={!color ? 0 : -1} aria-pressed={!color} onclick={() => (color = undefined)}>{t("자동")}</button>
 			{#each ICON_COLOR_NAMES as c (c)}
-				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} tabindex={color === c ? 0 : -1} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} title={t(COLOR_LABEL[c])} onclick={() => (color = c)}>
+				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} tabindex={color === c ? 0 : -1} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} data-tip={t(COLOR_LABEL[c])} onclick={() => (color = c)}>
 					{#if color === c}<Icon name="check" />{/if}
 				</button>
 			{/each}
@@ -138,7 +138,7 @@
 
 <Modal {onclose} title={t("아이콘 바꾸기")} sub={title} width="s" layer={4} portal safeArea dismissible={busy !== "save"}>
 	{#snippet headerLead()}
-		<span class="preview" title={title}>
+		<span class="preview" data-tip={title}>
 			{#if choice?.kind === "image"}<img src="data:image/png;base64,{choice.picture}" alt="" />
 			{:else if choice && choice.kind !== "auto"}<IconTile tile={choice.tile} size={40} />
 			{:else}{@render current(kind === "auto" ? "auto" : "saved")}{/if}
@@ -156,7 +156,7 @@
 				}} />
 				<div class="grid" bind:this={grid} role="group" aria-label={t("기본 아이콘")}>
 					{#each shapes as [id, g] (id)}
-						<button type="button" class="cell" onkeydown={gridKeys} tabindex={glyphStop === id ? 0 : -1} onfocus={() => (focusedGlyph = id)} onblur={() => (focusedGlyph = undefined)} aria-pressed={glyph === id} aria-label={t(g.label)} title={t(g.label)} onclick={() => (glyph = id)}>
+						<button type="button" class="cell" onkeydown={gridKeys} tabindex={glyphStop === id ? 0 : -1} onfocus={() => (focusedGlyph = id)} onblur={() => (focusedGlyph = undefined)} aria-pressed={glyph === id} aria-label={t(g.label)} data-tip={t(g.label)} onclick={() => (glyph = id)}>
 							<svg viewBox="0 0 24 24" aria-hidden="true"><path d={g.path} /></svg>
 						</button>
 					{:else}

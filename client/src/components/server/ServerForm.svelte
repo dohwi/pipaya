@@ -287,7 +287,7 @@
 	{:else}
 			<div class="wd">
 				<Icon name="folder" />
-				<span class="mono wdpath" title={shownWd?.effective}>{shownWd?.effective ?? "…"}</span>
+				<span class="mono wdpath" data-tip={shownWd?.effective}>{shownWd?.effective ?? "…"}</span>
 				<Button size="sm" disabled={!shownWd} onclick={() => (pickDir = true)}>{t("변경")}</Button>
 			</div>
 			<p class="hint">{t("새 대화가 시작되는 폴더입니다. 바꾸면 바로 저장됩니다.")}</p>

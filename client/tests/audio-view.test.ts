@@ -65,7 +65,8 @@ describe("audioPlayer", () => {
 		expect([vol.min, vol.max, vol.step, vol.type]).toEqual(["0", "1", "0.05", "range"]);
 		expect(vol.getAttribute("aria-orientation")).toBe("vertical");
 		expect(vol.getAttribute("aria-label")).toBeTruthy();
-		expect(vol.title).toBeTruthy();
+		expect(vol.dataset.tip).toBeTruthy();
+		expect(vol.hasAttribute("title")).toBe(false);
 		expect(vol.getAttribute("aria-valuetext")).toBe("100%");
 		const seek = q<HTMLInputElement>(w, ".wd-audio-seek")!;
 		expect([seek.min, seek.max, seek.step, seek.type]).toEqual(["0", "1000", "1", "range"]);

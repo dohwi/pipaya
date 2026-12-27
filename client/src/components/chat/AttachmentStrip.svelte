@@ -28,7 +28,7 @@
 <ComposerStrip reveal={attachments.at(-1)?.id}>
 	{#each attachments as a (a.id)}
 		<div class="thumb" class:dense={attachments.length > 4} animate:reflow in:chipIn out:chipOut>
-			<button type="button" class="open" title={a.name} onclick={() => open(a.id)} aria-label={t("{name} 크게 보기", { name: a.name })}>
+			<button type="button" class="open" data-tip={a.name} onclick={() => open(a.id)} aria-label={t("{name} 크게 보기", { name: a.name })}>
 				<img src={a.preview} alt={a.name} />
 			</button>
 			<RemoveBadge label={t("{name} 제거", { name: a.name })} onclick={() => onremove(a.id)} />

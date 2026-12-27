@@ -112,7 +112,7 @@
 						<div class="result" use:pressMenu={(pt) => open(m, pt, true)}>
 							<ListItem listKey={rowKey(m)} onopen={() => open(m, contextPointForRow(), false)}>
 								{#snippet lead()}<Icon name={m.path.endsWith("/") ? "folder" : "file"} />{/snippet}
-								{#snippet title()}<span class="name" title={display}><span class="stem">{name.slice(0, name.length - suffix.length)}</span><span class="suffix">{suffix}</span></span>{/snippet}
+								{#snippet title()}<span class="name" data-tip={display}><span class="stem">{name.slice(0, name.length - suffix.length)}</span><span class="suffix">{suffix}</span></span>{/snippet}
 								{#snippet sub()}{m.ts ? `${timeOfDay(m.ts)} · ` : ""}{display}{/snippet}
 								{#snippet trail()}<IconButton icon="chat" label={t("원본 메시지로 이동")} tip onclick={() => locate(m)} />{/snippet}
 							</ListItem>

@@ -6,7 +6,7 @@
 	let { from, to }: { from: string; to: string } = $props();
 </script>
 
-<span class="bump" title={t("새 버전 v{version}", { version: to })}><span>v{from}</span> <b><Icon name="arrow-up" /> v{to}</b></span>
+<span class="bump" data-tip={t("새 버전 v{version}", { version: to })}><span>v{from}</span> <b><Icon name="arrow-up" /> v{to}</b></span>
 
 <style>
 	.bump, .bump b { display: inline-flex; align-items: center; gap: 4px; }

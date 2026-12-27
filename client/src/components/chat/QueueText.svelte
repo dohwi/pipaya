@@ -61,9 +61,9 @@
 	<p class="full"><TokenText text={body} sessionId={app.queueDialog} /></p>
 {:else}
 	<span class="line">
-		{#if head}<span class="from" title={head.from}><Icon name={server ? "server" : "chat"} /><span class="who">{head.from}</span></span>{/if}
+		{#if head}<span class="from" data-tip={head.from}><Icon name={server ? "server" : "chat"} /><span class="who">{head.from}</span></span>{/if}
 		{#if file}
-			<span class="qt file-preview" title={body}><span class="dir">#{file.dir}</span><span class="tail">{body.slice(file.dir.length + 1)}</span></span>
+			<span class="qt file-preview" data-tip={body}><span class="dir">#{file.dir}</span><span class="tail">{body.slice(file.dir.length + 1)}</span></span>
 		{:else}
 			<span class="qt">{body}</span>
 		{/if}

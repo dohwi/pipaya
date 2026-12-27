@@ -331,7 +331,7 @@
 						<button class="fold" onclick={() => (folded[g.cwd] = !folded[g.cwd])} disabled={!!query.trim()} aria-expanded={!!query.trim() || !folded[g.cwd]}>
 							<Icon name={!query.trim() && folded[g.cwd] ? "chevron-right" : "chevron-down"} />
 							<Icon name="folder" />
-							<span class="mono path" title={g.cwd} use:tailKeepLast={folderHeading(g.cwd)}></span>
+							<span class="mono path" data-tip={g.cwd} use:tailKeepLast={folderHeading(g.cwd)}></span>
 							{#if groups.length > 1}<span class="n">{g.list.length}</span>{/if}
 						</button>
 						{#if nIn(g.list)}
@@ -349,11 +349,11 @@
 								<li use:observeRow={s.id} class:on={picked[s.id]} animate:reflow in:rowIn out:rowOut>
 									<label class="pick">
 										<input type="checkbox" checked={!!picked[s.id]} onchange={() => toggleOne(s.id)} />
-										<span class="name" title={who?.title}>
+										<span class="name" data-tip={who?.title}>
 											{#if who}<Handle text={who.text} />{/if}
 											<span class="title">{s.title ? sessionTitle(s.title) : t("제목 없음")}</span>
 										</span>
-										<span class="age" title={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
+										<span class="age" data-tip={fullTime(s.updatedAt)}>{livePast(s.updatedAt, { time: false })}</span>
 										{#if expanded !== s.id && preview?.text}
 											<span class="snippet" aria-hidden="true">{preview.text}</span>
 										{/if}

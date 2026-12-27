@@ -868,5 +868,5 @@ test("model chip shows a label but keeps the full connection, id and trailing pa
 	expect(readEditorText(root)).toBe(raw);
 	expect(domMatchesParts(root, parts)).toBe(true);
 	expect(root.querySelectorAll(".tok.model > .model-logo")).toHaveLength(2);
-	expect([...root.querySelectorAll<HTMLElement>(".tok.model")].map(c => [c.textContent, c.title])).toEqual([["Fast", "router/a/model"], ["Fast", "api/model"]]);
+	expect([...root.querySelectorAll<HTMLElement>(".tok.model")].map(c => [c.textContent, c.dataset.tip])).toEqual([["Fast", "router/a/model"], ["Fast", "api/model"]]);
 });

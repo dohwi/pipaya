@@ -105,14 +105,14 @@
 			{#if session}
 				<div class="identity">
 					<FormField label={t("대화 제목")}>
-						<input class="field" bind:value={title} {title} maxlength="200" required disabled={busy} />
+						<input class="field" bind:value={title} data-tip={title} maxlength="200" required disabled={busy} />
 					</FormField>
 					<FormField label={t("대화 @이름")}>
-						<input class="field mono" bind:value={name} title={name} maxlength="30" required disabled={!supported || busy} autocapitalize="none" spellcheck="false" />
+						<input class="field mono" bind:value={name} data-tip={name} maxlength="30" required disabled={!supported || busy} autocapitalize="none" spellcheck="false" />
 					</FormField>
 				</div>
 				<FormField label={t("대화 역할")}>
-					<input class="field" bind:value={purpose} title={purpose} maxlength="200" disabled={busy} />
+					<input class="field" bind:value={purpose} data-tip={purpose} maxlength="200" disabled={busy} />
 				</FormField>
 				<FormField label={t("개인 메모 · 이 기기에만 저장")}>
 					<textarea class="field" rows="3" maxlength="4000" bind:value={note} disabled={busy}></textarea>
@@ -146,7 +146,7 @@
 							<h4>{t(group.label)}</h4>
 							{#each group.rows as row (row.name)}
 								{@const value = overrides[row.name]}
-								<div class="choice" title={toolTooltip(row.name)}>
+								<div class="choice" data-tip={toolTooltip(row.name)}>
 									<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
 										<Segmented size="sm" scale full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
 											options={[

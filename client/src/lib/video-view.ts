@@ -166,7 +166,7 @@ function button(className: string, name: Glyph, onpress: () => void): HTMLButton
 
 function label(el: HTMLElement, text: string) {
 	el.setAttribute("aria-label", text);
-	el.title = text;
+	el.dataset.tip = text;
 }
 
 /** The speeds the speed button steps through, one tap at a time. */
@@ -441,7 +441,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		const title = document.createElement("span");
 		title.className = "wd-video-title";
 		title.textContent = opts?.filename ?? "";
-		if (opts?.filename) title.title = opts.filename;
+		if (opts?.filename) title.dataset.tip = opts.filename;
 		top.append(title);
 		if (canCopy) {
 			topCopyBtn = button("wd-video-top-btn wd-video-top-copy", "copy", () => void runCopy());
@@ -476,7 +476,7 @@ export function videoPlayer(src: string, opts?: VideoPlayerOptions): HTMLDivElem
 		zoomBtn.className = "wd-video-zoom tap";
 		zoomBtn.hidden = true;
 		zoomBtn.setAttribute("aria-label", t("원래 크기로"));
-		zoomBtn.title = t("맞춤");
+		zoomBtn.dataset.tip = t("맞춤");
 		zoomBtn.addEventListener("click", () => zoom?.reset());
 		wrap.append(zoomBtn);
 		const badge = zoomBtn;

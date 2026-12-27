@@ -143,7 +143,7 @@ function buildFileButton(doc: Document, ref: ParsedFileRef, label: (name: string
 	btn.dataset.file = ref.path;
 	if (ref.line) btn.dataset.line = String(ref.line);
 	if (ref.endLine) btn.dataset.endLine = String(ref.endLine);
-	btn.title = label(display);
+	btn.dataset.tip = label(display);
 	const fp = splitFilePath(ref.path);
 	if (fp) {
 		const pathWrap = doc.createElement("span");
@@ -180,7 +180,7 @@ function buildMentionNode(
 		el = doc.createElement("span");
 		el.className = "wd-mention wd-self";
 		el.dataset.mentionSelf = "1";
-		el.title = labels.selfSession ?? text;
+		el.dataset.tip = labels.selfSession ?? text;
 	} else {
 		const btn = doc.createElement("button");
 		btn.type = "button";
@@ -287,7 +287,7 @@ export function decorateMarkdownTokens(
 					btn.type = "button";
 					btn.className = "wd-skill";
 					btn.dataset.skill = p.name;
-					btn.title = opts.labels.openSkill(p.name);
+					btn.dataset.tip = opts.labels.openSkill(p.name);
 					const span = doc.createElement("span");
 					span.className = "wd-lbl";
 					span.textContent = p.text;
@@ -299,7 +299,7 @@ export function decorateMarkdownTokens(
 					btn.type = "button";
 					btn.className = "wd-prompt";
 					btn.dataset.prompt = p.name;
-					btn.title = opts.labels.openPrompt(p.name);
+					btn.dataset.tip = opts.labels.openPrompt(p.name);
 					const span = doc.createElement("span");
 					span.className = "wd-lbl";
 					span.textContent = p.text;

@@ -284,6 +284,7 @@ describe("VoiceStore media ducking lifecycle", () => {
 		cancel: () => void;
 		load: (api: unknown, key: string) => Promise<void>;
 	};
+	let keyPress: { down(): void; up(): void; blur(): void; active: boolean };
 	let duckLog: string[];
 	let appStub: { prefs: { soundOn: boolean; voiceDuckMedia: boolean; voiceDuckLevel: number; cue: (c: string) => void } };
 	let dir: string;
@@ -305,6 +306,12 @@ describe("VoiceStore media ducking lifecycle", () => {
 								activeId: null, liveText: null, insertIntoComposer() {}, toast() {}, openSettings() {}
 							};`,
 							loader: "js",
+						}));
+						builder.onResolve({ filter: /^\.\/microphone$/ }, () => ({ path: "prompt-stub", namespace: "stub" }));
+						builder.onLoad({ filter: /^prompt-stub$/, namespace: "stub" }, () => ({
+							contents: `export const windowsMicrophone = () => globalThis.__nativePrompt !== undefined;
+							export const microphonePromptOpen = async () => globalThis.__nativePrompt;
+							export const restoredMicFocus = async () => globalThis.__restoreFocus?.() ?? document.hasFocus();`, loader: "js",
 						}));
 						builder.onResolve({ filter: /^\.\/media-duck$/ }, () => ({ path: "duck-stub", namespace: "stub" }));
 						builder.onLoad({ filter: /^duck-stub$/, namespace: "stub" }, () => ({
@@ -330,6 +337,7 @@ describe("VoiceStore media ducking lifecycle", () => {
 		await writeFile(file, await build.outputs[0]!.text());
 		const mod = await import(file);
 		voice = mod.voice;
+		keyPress = mod.voiceKeyPress;
 		appStub = (globalThis as unknown as { __appStub?: typeof appStub }).__appStub ?? ({
 			prefs: { soundOn: false, voiceDuckMedia: true, voiceDuckLevel: 25, cue() {} },
 		});
@@ -402,6 +410,77 @@ describe("VoiceStore media ducking lifecycle", () => {
 			} as unknown as MediaStream,
 		};
 	}
+
+	test("a cancelled or switched-server permission prompt never starts recording or ducking", async () => {
+		const original = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+		try {
+			for (const cancel of [() => voice.cancel(), () => voice.stop(), () => voice.load(null, "new-server")]) {
+				const wait = Promise.withResolvers<MediaStream>();
+				const stream = fakeStream();
+				Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: { getUserMedia: () => wait.promise } } });
+				const pending = voice.start("p1");
+				await cancel();
+				wait.resolve(stream.stream);
+				expect(await pending).toBeNull();
+				expect(stream.track.stopped).toBe(true);
+				expect(voice.recording).toBe(false);
+			}
+		} finally {
+			if (original) Object.defineProperty(globalThis, "navigator", original);
+			else Reflect.deleteProperty(globalThis, "navigator");
+		}
+	});
+
+	test("key down → blur → grant continues only for the native prompt, focused and not cancelled", async () => {
+		const keys = ["navigator", "document", "MediaRecorder", "__nativePrompt", "__restoreFocus"];
+		const descriptors = keys.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+		const replace = (key: string, value: unknown) => Object.defineProperty(globalThis, key, { configurable: true, value });
+		try {
+			replace("MediaRecorder", class {
+				static isTypeSupported() { return true; }
+				start() {}
+				stop() {}
+			});
+			for (const result of ["grant", "cancel", "background", "ordinary blur", "tap", "direct"]) {
+				const wait = Promise.withResolvers<MediaStream>();
+				const stream = fakeStream();
+				replace("navigator", { mediaDevices: { getUserMedia: () => wait.promise } });
+				const delayed = result === "tap" || result === "direct";
+				let focused = !delayed && result !== "background";
+				const focus = Promise.withResolvers<boolean>();
+				replace("document", { hasFocus: () => focused });
+				replace("__restoreFocus", delayed ? () => focus.promise : undefined);
+				replace("__nativePrompt", result !== "ordinary blur");
+				if (result === "direct") void voice.start("p1");
+				else {
+					keyPress.down();
+					if (result === "tap") keyPress.up();
+					keyPress.blur();
+				}
+				expect(keyPress.active).toBe(false);
+				if (result === "cancel") voice.cancel();
+				wait.resolve(stream.stream);
+				await Bun.sleep(1);
+				if (delayed) {
+					expect(voice.recording).toBe(false);
+					expect(stream.track.stopped).toBe(false);
+					focused = true;
+					focus.resolve(true);
+					await Bun.sleep(1);
+				}
+				expect(voice.recording).toBe(delayed || result === "grant");
+				expect(stream.track.stopped).toBe(!delayed && result !== "grant");
+				voice.cancel();
+			}
+		} finally {
+			voice.cancel();
+			keys.forEach((key, i) => {
+				const old = descriptors[i];
+				if (old) Object.defineProperty(globalThis, key, old);
+				else Reflect.deleteProperty(globalThis, key);
+			});
+		}
+	});
 
 	/** The microphone tap of the realtime mode: `say(n)` is one frame of samples whose first value tells it apart. */
 	function fakeCapture() {

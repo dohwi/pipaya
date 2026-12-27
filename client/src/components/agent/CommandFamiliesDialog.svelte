@@ -77,7 +77,7 @@
 
 	<DialogBody gap busy={loading}>
 		<ExtrasIntro what={t("입력창에 /접두어:이름을 입력하면 서버가 명령을 실행합니다.")}>
-			<span class="path mono" title={data?.cwd ?? target.cwd}>{home(data?.cwd ?? target.cwd)}</span>
+			<span class="path mono" data-tip={data?.cwd ?? target.cwd}>{home(data?.cwd ?? target.cwd)}</span>
 		</ExtrasIntro>
 		{#if error}
 			<Notice tone="warn" onretry={() => refresh++}>{error}</Notice>

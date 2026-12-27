@@ -1085,6 +1085,6 @@ export function resetKeyboard() {
   navChain.clear();
   resetMouseNav();
   endExtensionHold("blur");
-  // The keyup of a held voice recording will not arrive either: stop it rather than leave the microphone open.
-  voiceKeyPress.cancel();
+  // The keyup may not arrive. Only a confirmed native microphone prompt can take over this hold.
+  voiceKeyPress.blur();
 }

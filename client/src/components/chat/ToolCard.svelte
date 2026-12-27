@@ -271,12 +271,12 @@
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
 		<span class="kind"><ToolMark {id} {name} {args} /></span>
-		<span class="name" class:mono={!native} class:shimmer={working} title={heading}>{query && !open ? heading.replace(/^mcp_[^_]+_/, "") : heading}</span>
+		<span class="name" class:mono={!native} class:shimmer={working} data-tip={heading}>{query && !open ? heading.replace(/^mcp_[^_]+_/, "") : heading}</span>
 		{#if summary && !(showBody && (statsInBody || name === "bash" || name === "delegate" || asked))}
 			{#if fileParts && fileTarget && summary.startsWith(fileTarget.path)}
-				<span class="sum mono jpath" title={summary}><span class="jdir">{fileParts.dir}</span><span class="jbase">{fileParts.base}{summary.slice(fileTarget.path.length)}</span></span>
+				<span class="sum mono jpath" data-tip={summary}><span class="jdir">{fileParts.dir}</span><span class="jbase">{fileParts.base}{summary.slice(fileTarget.path.length)}</span></span>
 			{:else}
-				<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{query || summary}</span>
+				<span class="sum" class:mono={!native} data-tip={native ? str(args.task) : fullLine}>{query || summary}</span>
 			{/if}
 		{/if}
 		<span class="meta">
@@ -302,7 +302,7 @@
 			{:else if awaiting}<span class="need">{label}</span>
 			{:else if failed || run.state === "skipped"}<span class="note">{label}</span>{/if}
 			{#if run.durationMs != null && !working}
-				{#if run.endedAt}<time class="dur" datetime={new Date(run.endedAt).toISOString()} title={t("{when} 완료", { when: fullTime(run.endedAt) })}>{duration(run.durationMs)}</time>
+				{#if run.endedAt}<time class="dur" datetime={new Date(run.endedAt).toISOString()} data-tip={t("{when} 완료", { when: fullTime(run.endedAt) })}>{duration(run.durationMs)}</time>
 				{:else}<span class="dur">{duration(run.durationMs)}</span>{/if}
 			{/if}
 			<span class="chev" class:open><Icon name="chevron-right" /></span>
@@ -321,7 +321,7 @@
 					<button
 						type="button"
 						class="jump-tok skill"
-						title={t("스킬 {name} 보기", { name: skillName })}
+						data-tip={t("스킬 {name} 보기", { name: skillName })}
 						onclick={() => app.openSkills(pane.id, skillName)}
 					><ToolMark {name} {args} fallback="skill" /><span class="jlabel">/skill:{skillName}</span></button>
 				</div>
@@ -332,7 +332,7 @@
 					<button
 						type="button"
 						class="jump-tok file"
-						title={t("{name} 미리 보기", { name: `${fileTarget.path}${suffix}` })}
+						data-tip={t("{name} 미리 보기", { name: `${fileTarget.path}${suffix}` })}
 						onclick={() => app.openFile(pane.id!, { path: fileTarget.path, name: baseName(fileTarget.path), ...(fileTarget.line ? { line: fileTarget.line } : {}) })}
 					>
 						<Icon name="file" />
@@ -346,7 +346,7 @@
 			{:else if peerResolved && !genericView}
 				<div class="jump">
 					{#if peerIsSelf}
-						<span class="jump-tok mention self" title={t("현재 대화")}><span class="jlabel">@{peerResolved.handle}</span></span>
+						<span class="jump-tok mention self" data-tip={t("현재 대화")}><span class="jlabel">@{peerResolved.handle}</span></span>
 					{:else}
 						<button
 							type="button"
@@ -365,7 +365,7 @@
 					<button
 						type="button"
 						class="jump-tok file"
-						title={t("서브에이전트 역할 보기")}
+						data-tip={t("서브에이전트 역할 보기")}
 						onclick={() => app.openSubagents(pane.id)}
 					><ToolMark {id} {name} {args} fallback="bot" /><span class="jlabel">{delegateRole}</span></button>
 				</div>
@@ -374,7 +374,7 @@
 					<button
 						type="button"
 						class="jump-tok file"
-						title={t("예약 작업 보기")}
+						data-tip={t("예약 작업 보기")}
 						onclick={() => (scheduleId ? app.openScheduleEdit(scheduleId) : app.openScheduleFor(localPaneId!))}
 					><Icon name="clock" /><span class="jlabel">{t("예약 작업")}</span></button>
 				</div>
@@ -383,7 +383,7 @@
 					<button
 						type="button"
 						class="jump-tok file"
-						title={t("목표 보기")}
+						data-tip={t("목표 보기")}
 						onclick={() => app.openGoal(localPaneId)}
 					><Icon name="target" /><span class="jlabel">{t("목표")}</span></button>
 				</div>
@@ -398,7 +398,7 @@
 					<div class="codescroll mono">
 						{#each editDiffs as entry, ei (ei)}
 							{#if entry.item.path}
-								<div class="codebar"><span class="codebar-title mono"><Icon name="file" /><span class="jlabel" title={entry.item.path}>{entry.item.path}</span></span></div>
+								<div class="codebar"><span class="codebar-title mono"><Icon name="file" /><span class="jlabel" data-tip={entry.item.path}>{entry.item.path}</span></span></div>
 							{:else if ei > 0}
 								<div class="diff-skip">⋯</div>
 							{/if}
@@ -479,7 +479,7 @@
 											<button
 												type="button"
 												class="grep-path"
-												title={t("{name} 미리 보기", { name: g.path })}
+												data-tip={t("{name} 미리 보기", { name: g.path })}
 												onclick={() => app.openFile(localPaneId!, { path: g.path, name: baseName(g.path) })}
 											>
 												<Icon name="file" />
@@ -543,7 +543,7 @@
 									<button
 										type="button"
 										class="ls-entry"
-										title={t("{name} 미리 보기", { name: e.fullPath })}
+										data-tip={t("{name} 미리 보기", { name: e.fullPath })}
 										onclick={() => app.openFile(localPaneId!, { path: e.fullPath, name: e.name })}
 									>
 										<Icon name="file" />
@@ -563,7 +563,7 @@
 				<div class="codeframe">
 					<div class="codebar">
 						{#if delegateRole && pane.id}
-							<button type="button" class="codebar-file mono" title={t("서브에이전트 역할 보기")} onclick={() => app.openSubagents(pane.id)}>
+							<button type="button" class="codebar-file mono" data-tip={t("서브에이전트 역할 보기")} onclick={() => app.openSubagents(pane.id)}>
 								<ToolMark {id} {name} {args} fallback="bot" />
 								<span class="jlabel">{delegateRole}</span>
 							</button>
@@ -575,7 +575,7 @@
 								{#if delegateModel}
 									<span class="delegate-model stat-range">
 										<RoleModelLogo model={delegateRef} />
-										<span class="jlabel" title={delegateHint || delegateModel}>{delegateModel}</span>
+										<span class="jlabel" data-tip={delegateHint || delegateModel}>{delegateModel}</span>
 									</span>
 								{/if}
 								{#if delegateTurns != null}<span class="stat-range">{t("{n}턴", { n: delegateTurns })}</span>{/if}
@@ -599,7 +599,7 @@
 					{#if peerResolved}
 						<div class="codebar">
 							{#if peerIsSelf}
-								<span class="codebar-file mention self mono" title={t("현재 대화")}><Icon name="chat" /><span class="jlabel">@{peerResolved.handle}</span></span>
+								<span class="codebar-file mention self mono" data-tip={t("현재 대화")}><Icon name="chat" /><span class="jlabel">@{peerResolved.handle}</span></span>
 							{:else}
 								<button
 									type="button"
@@ -618,7 +618,7 @@
 							<button
 								type="button"
 								class="codebar-file mono"
-								title={t("예약 작업 보기")}
+								data-tip={t("예약 작업 보기")}
 								onclick={() => (scheduleId ? app.openScheduleEdit(scheduleId) : app.openScheduleFor(localPaneId!))}
 							><Icon name="clock" /><span class="jlabel">{t("예약 작업")}</span></button>
 						</div>
@@ -627,7 +627,7 @@
 							<button
 								type="button"
 								class="codebar-file mono"
-								title={t("목표 보기")}
+								data-tip={t("목표 보기")}
 								onclick={() => app.openGoal(localPaneId)}
 							><Icon name="target" /><span class="jlabel">{t("목표")}</span></button>
 						</div>
@@ -693,7 +693,7 @@
 			<button
 				type="button"
 				class="codebar-file mono"
-				title={t("{name} 미리 보기", { name: `${fileTarget.path}${suffix}` })}
+				data-tip={t("{name} 미리 보기", { name: `${fileTarget.path}${suffix}` })}
 				onclick={() => app.openFile(pane.id!, { path: fileTarget.path, name: baseName(fileTarget.path), ...(fileTarget.line ? { line: fileTarget.line } : {}) })}
 			>
 				<Icon name="file" />

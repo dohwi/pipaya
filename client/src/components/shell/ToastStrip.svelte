@@ -389,7 +389,7 @@
 						{:else}
 							{@const notice = entry.item}
 							<div class="inner notice-inner" use:measureCard={notice.id}>
-								<button type="button" class="go wide" title={noticeTitle(notice)} onclick={(e) => onNoticeClick(notice, e)}>
+								<button type="button" class="go wide" data-tip={noticeTitle(notice)} onclick={(e) => onNoticeClick(notice, e)}>
 									<span class="badge-ic" aria-hidden="true">
 										<AgentBadge id={notice.sid} state={noticeBadgeState(notice.tone)} size={18} server={notice.server} />
 									</span>
