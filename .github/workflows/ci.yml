@@ -210,4 +210,13 @@ jobs:
             const age = Date.now() - Date.parse(release.updated_at);
             if (head.repo.full_name !== context.payload.repository.full_name || head.sha !== ref.object.sha ||
                 !release.prerelease || release.draft || !(release.body || '').split(/\r?\n/).includes(`Commit: ${head.sha}`) ||
-                !(age >= 24 * 3600_000)) core.setFailed('The PR head is not a verified 24-hour Canary candidate.');
+                !(age >= 24 * 3600_000)) throw Error('The PR head is not a verified 24-hour Canary candidate.');
+            // The PR check runs against GitHub's synthetic merge. A squash changes the
+            // commit id, not the tree. Reject untested base changes or a stale merge ref.
+            const get = async commit_sha => (await github.rest.git.getCommit({ ...context.repo, commit_sha })).data;
+            const tip = async branch => (await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` })).data.object.sha;
+            const [tested, merge, dev, main] = await Promise.all([get(head.sha), get(context.sha), tip('dev'), tip('main')]);
+            if (dev !== head.sha || main !== context.payload.pull_request.base.sha ||
+                merge.parents.length !== 2 || merge.parents[0].sha !== main ||
+                merge.parents[1].sha !== head.sha || !tested.tree.sha || tested.tree.sha !== merge.tree.sha)
+              throw Error('Promotion would include files outside the tested Canary tree. Update dev and retest.');

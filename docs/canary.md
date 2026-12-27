@@ -35,16 +35,15 @@ Notes:
 - Enable **Use preview releases** separately for each extension on its Marketplace card or its page in Extensions. This choice stays on this device across servers. It changes available installs and updates, not installed versions. Turning it off or losing a preview falls back to stable without downgrading. The switch stays available to opt out. A newer stable version is offered through the normal update flow.
 - `X.Y.Z-canary.N` sorts below stable `X.Y.Z` (semver). That is harmless: each app only reads its own channel's feed.
 - Connection links: a canary app shows `pipaya-canary://` links, and either app accepts both schemes when a link is pasted or scanned.
-- Canary runs are accepted only from `dev` or `main` and are signed with the release keys.
+- Canary runs are accepted only from `dev` and are signed with the release keys.
 
 ## Branch flow
 
 1. Feature branch from `origin/dev` → PR into `dev` (CI must pass) → squash merge.
 2. Canary build from `dev`; use it.
-3. After at least 24 hours on this exact Canary commit, verify reconnect, navigation, updates and restart on the supported clients. Promote only on request: PR `dev` → `main` titled `chore(release): promote dev to main` (squash, CI must pass).
+3. After at least 24 hours on this exact Canary commit, verify reconnect, navigation, updates and restart on the supported clients. Promote only on request: PR `dev` → `main` titled `chore(release): promote dev to main` (squash, CI must pass). The proposed merge tree must equal the tested Canary tree. If it differs, integrate `main` into `dev` and test a new Canary first.
 4. Right after the promotion, merge `origin/main` back into `dev` (`git merge origin/main`, push). Without it the next promotion conflicts with the squashed commit.
 5. Urgent fixes may go straight to `main`; merge `main` back into `dev` afterwards.
-
 
 ## Release gates and recovery
 
