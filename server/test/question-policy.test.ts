@@ -32,6 +32,7 @@ test("a missing ask_user tool is not an opt-out and schedules and goals never ta
 	expect(guidance).not.toContain("Proceed without asking again");
 	const peer = questionPolicy("peer", true, false);
 	expect(peer).toContain("within existing authority");
+	expect(peer).toContain("Defer unclear or unauthorized destructive or irreversible actions");
 	expect(peer).not.toContain("Use built-in server approval flows directly");
 	expect(questionPolicy("peer", false, false)).toBe(questionPolicy("peer", false, true));
 	for (const origin of ["schedule", "goal"] as const) {

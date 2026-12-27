@@ -505,6 +505,34 @@ describe("automatic account switching in a chat", () => {
 		expect(user).not.toContain("This is a peer run");
 	});
 
+	test("Off does not grant a queued peer a one-time CLI permission across account failover", async () => {
+		const id = await chat();
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			spend("c1", "slow");
+			expect((await api("POST", `${path}/messages`, { text: "say hello", interactive: true })).status).toBeLessThan(300);
+			const sent = await app.sessions.send(id, { text: "ask permission", mode: "follow_up", origin: "peer" });
+			expect(sent.accepted).toBe("follow_up");
+			for (let i = 0; i < 250; i++) {
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				if (q) {
+					expect(app.sessions.get(id).model).toBe("c2");
+					expect(q.permission).toBe(true);
+					expect((await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+					await untilIdle(id);
+					return;
+				}
+				await Bun.sleep(20);
+			}
+			throw new Error("no peer permission request after failover");
+		} finally {
+			unspend("c1");
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
 	test("messages queued behind the failed turn go over to the next account; nothing is dropped", async () => {
 		const id = await chat();
 		spend("c1", "slow");
