@@ -31,7 +31,16 @@ export function serverFields(ext: Pick<ServerExt, "settings"> & { translations?:
 			? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([k]) => SETTING_FIELD_KEYS.includes(k)))
 			: raw;
 		try {
-			fields.push(parseSettingField(known, index, earlier));
+			const field = parseSettingField(known, index, earlier);
+			if (raw && typeof raw === "object" && Object.hasOwn(raw, "picker") && (raw as Record<string, unknown>).picker === "paired-devices" &&
+				field.type === "string" && !field.secret && !field.component && !field.readonly && !field.format && !field.device) {
+				field.picker = "paired-devices";
+			}
+			if (raw && typeof raw === "object" && Object.hasOwn(raw, "section")) {
+				const section = (raw as Record<string, unknown>).section;
+				if (typeof section === "string" && section.trim() && section.length <= 60) field.section = section.trim();
+			}
+			fields.push(field);
 		} catch (cause) {
 			problem ??= cause instanceof Error && cause.message.startsWith("settings[") ? cause.message : `settings[${index}]: ${cause instanceof Error ? cause.message : String(cause)}`;
 		}

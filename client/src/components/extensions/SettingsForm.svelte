@@ -11,8 +11,11 @@
 	import { displayValue } from "../../lib/extensions/translations";
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { extensionDrafts } from "../../lib/extensions/form-draft";
+	import type { Api } from "../../lib/api";
+	import { pairedRows, pairedSelection } from "../../lib/paired-devices";
 
 	interface Props {
+		api?: Api | null;
 		id: string;
 		draftKey: string;
 		fields: SettingField[];
@@ -32,7 +35,7 @@
 		/** Secret keys already stored on the server (masked as `""` in `value`); leaving them blank preserves the stored secret. */
 		configuredSecrets?: readonly string[];
 	}
-	let { id, draftKey, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents, configuredSecrets = [] }: Props = $props();
+	let { api, id, draftKey, fields, value, disabled = false, saveLabel, onsave, componentOwners = [], ownComponents, configuredSecrets = [] }: Props = $props();
 
 	/** What the extension holds now, with defaults: a `readonly` field shows this, so a value it just wrote appears at once. */
 	const saved = $derived(fillSettingDefaults(fields, value));
@@ -63,6 +66,25 @@
 	const resolved = $derived(resolveSettings(effectiveFields, clean));
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
+	const sections = $derived([...new Set(shown.flatMap(field => field.section ? [field.section] : []))]);
+
+	let expanded = $state<string[]>([]);
+	const needsDevices = $derived(shown.some(field => field.picker && (!field.section || expanded.includes(field.section))));
+	let refresh = $state(0);
+	let devices = $state.raw<{ id: string; name: string }[] | null | undefined>(undefined);
+	$effect(() => {
+		const server = api;
+		void refresh;
+		devices = undefined;
+		if (!needsDevices) return;
+		if (!server) { devices = null; return; }
+		let current = true;
+		void server.deviceTokens().then(({ tokens }) => {
+			if (!current) return;
+			devices = pairedRows(tokens, []).map(({ id, name }) => ({ id, name: name! }));
+		}).catch(() => { if (current) devices = null; });
+		return () => { current = false; };
+	});
 
 	$effect(() => extensionDrafts.followSaved(draftKey, clean, savedForm));
 
@@ -100,7 +122,38 @@
 		<p class="readonly-value" class:empty={!shown} id={fieldId(field.key)}>{shown || t("아직 없음")}</p>
 		{#if field.description}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
 	{:else}
-		{#if field.type === "boolean"}
+		{#if field.picker === "paired-devices"}
+			{@const selected = pairedSelection(draft[field.key])}
+			<div class="field-row" role="group" aria-labelledby={fieldId(field.key)}>
+				<div class="swrow">
+					<span class="name" id={fieldId(field.key)}>{field.label}</span>
+					<Button type="button" size="sm" disabled={disabled || devices === undefined} onclick={() => refresh++}>{t("목록 새로고침")}</Button>
+				</div>
+				{#if selected === null}
+					<p class="hint danger">{t("기존 기기 목록의 형식이 잘못되었습니다.")}</p>
+					<Button type="button" size="sm" {disabled} onclick={() => edit(field.key, "")}>{t("기기 선택 초기화")}</Button>
+				{:else if devices === undefined}
+					<p class="hint" role="status">{t("불러오는 중…")}</p>
+				{:else}
+					{#if !devices}<p class="hint danger" role="status">{t("목록을 불러오지 못했습니다")}</p>{/if}
+					{#each pairedRows(devices ?? [], selected) as row (row.id)}
+						{@const name = !devices ? t("기존 선택") : row.name ?? t("페어링 해제됨")}
+						<div class="swrow recipient">
+							<span class="swtext"><bdi class="name">{name}</bdi><span class="hint" dir="ltr">{row.id}</span></span>
+							<Switch
+								label={`${name} · ${row.id}`}
+								checked={row.checked}
+								describedby={describedBy(field)}
+								disabled={disabled || (!row.checked && selected.length >= 64)}
+								onchange={on => edit(field.key, (on ? [...selected, row.id] : selected.filter(id => id !== row.id)).join(","))}
+							/>
+						</div>
+					{:else}
+						{#if devices}<p class="hint">{t("연결된 기기가 없습니다")}</p>{/if}
+					{/each}
+				{/if}
+			</div>
+		{:else if field.type === "boolean"}
 			<!-- on / off is a Switch (DESIGN.md rule 8): label and description on the left, the switch on the right -->
 			<div class="swrow">
 				<span class="swtext">
@@ -136,8 +189,8 @@
 	{/if}
 {/snippet}
 
-<form class="settings" novalidate onsubmit={saveForm}>
-	{#each shown as field (field.key)}
+{#snippet rows(items: SettingField[])}
+	{#each items as field (field.key)}
 		{@const error = resolved.errors[field.key]}
 		{@const own = field.component && ownComponents && Object.hasOwn(ownComponents, field.component) ? ownComponents[field.component] : undefined}
 		{@const custom = own ? { owner: id, component: own } : field.component ? extensions.fieldComponent(componentOwners, field.component) : undefined}
@@ -162,6 +215,24 @@
 			{/if}
 		</div>
 	{/each}
+{/snippet}
+
+<form class="settings" novalidate onsubmit={saveForm}>
+	{@render rows(shown.filter(field => !field.section))}
+	{#if sections.length}
+		<div>
+			{#each sections as title (title)}
+				{@const items = shown.filter(field => field.section === title)}
+				<Accordion open={expanded.includes(title)} onchange={open => { expanded = open ? [...expanded, title] : expanded.filter(name => name !== title); }}>
+					{#snippet head()}
+						{title}
+						{#if items.some(field => resolved.errors[field.key])}<span class="danger">{t("입력값을 확인하세요.")}</span>{/if}
+					{/snippet}
+					<div class="settings">{@render rows(items)}</div>
+				</Accordion>
+			{/each}
+		</div>
+	{/if}
 	<div class="btn-row">
 		<Button size="sm" type="submit" disabled={disabled || !resolved.ok}>{saveLabel}</Button>
 		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
@@ -196,6 +267,8 @@
 	.swrow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
 	.swtext { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 	.swtext .name { line-height: 20px; }
+	.recipient { padding-block: 4px; }
+	.recipient .swtext { gap: 0; }
 	input[type="text"], input[type="password"], input[type="number"], textarea {
 		display: block; width: 100%; min-width: 0; box-sizing: border-box; padding: 0 12px; height: var(--control-h);
 		border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-code); color: var(--text);

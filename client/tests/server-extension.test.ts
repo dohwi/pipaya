@@ -56,3 +56,55 @@ describe("server extension helpers", () => {
 		expect(r.problem!.length).toBeGreaterThan(0);
 	});
 });
+
+describe("server-only picker hint", () => {
+	/** The one parsed field of a raw server form; `picker` is read whether or not this client knows the hint. */
+	function parsed(raw: Record<string, unknown>): Record<string, unknown> {
+		const r = serverFields({ settings: [raw] });
+		expect(r.problem).toBeUndefined();
+		expect(r.fields).toHaveLength(1);
+		return r.fields![0] as unknown as Record<string, unknown>;
+	}
+
+	test("a field naming a built-in picker keeps the hint", () => {
+		const field = parsed({ key: "targets", label: "Targets", type: "string", picker: "paired-devices" });
+		expect(field.picker).toBe("paired-devices");
+		expect(field).toMatchObject({ key: "targets", label: "Targets", type: "string" });
+	});
+
+	test("the hint belongs to no extension: any key or label may name the same picker", () => {
+		// The client knows a picker by its name, never by an extension id or a field key, so two unrelated forms share one.
+		const other = parsed({ key: "peers", label: "Peers", type: "string", picker: "paired-devices" });
+		expect(other.picker).toBe("paired-devices");
+		expect(other.key).toBe("peers");
+	});
+
+	test("the hint is ignored where another control owns the field", () => {
+		// A secret is never listed, a read-only field is written by the extension, a boolean has no list to pick from,
+		// and a component draws the field itself: the picker changes nothing there.
+		const cases = [
+			{ key: "token", label: "Token", type: "string", secret: true, picker: "paired-devices" },
+			{ key: "status", label: "Status", type: "string", readonly: true, picker: "paired-devices" },
+			{ key: "on", label: "On", type: "boolean", picker: "paired-devices" },
+			{ key: "sliderValue", label: "Slider", type: "string", component: "Thing", picker: "paired-devices" },
+		];
+		for (const raw of cases) {
+			const field = parsed(raw);
+			expect(field.picker).toBeUndefined();
+			expect(field.key).toBe(raw.key);
+		}
+	});
+
+	test("a picker this client does not know is dropped and the field still shows", () => {
+		const field = parsed({ key: "targets", label: "Targets", type: "string", picker: "no-such-picker" });
+		expect(field.picker).toBeUndefined();
+		expect(field).toMatchObject({ key: "targets", label: "Targets", type: "string" });
+	});
+});
+
+test("server sections are presentation hints; invalid labels leave a plain field", () => {
+	const fields = serverFields({ settings: [" Access ", "Access", " ", 42, "x".repeat(61)].map((section, i) => ({
+		key: `f${i}`, type: "boolean", label: "Demo", section,
+	})) }).fields;
+	expect(fields?.map(field => field.section)).toEqual(["Access", "Access", undefined, undefined, undefined]);
+});
