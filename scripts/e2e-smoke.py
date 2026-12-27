@@ -373,9 +373,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             tree.get_by_role("button", name="파일 뷰어 펼치기").click()
             tree.locator('[data-file="nested"]').click(button="right")
             items = page.get_by_role("menuitem")
-            front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "삭제", "더 보기"]
+            front = ["새 파일", "새 폴더", "이름 바꾸기", "경로 복사", "더 보기", "삭제"]
             expect(items).to_have_text(front)
-            items.last.click()
+            page.get_by_role("menuitem", name="더 보기", exact=True).click()
             expect(items.first).to_have_text("뒤로")
             page.keyboard.press("ArrowUp")
             expect(items.last).to_be_focused()
@@ -392,7 +392,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(items.first).to_have_text("새 대화")
             add.click()
             expect(page.get_by_role("menu")).to_have_count(0)
-            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            tree.get_by_role("button", name="파일 뷰어 접기").press("Enter")
+            expect(tree.get_by_role("button", name="파일 뷰어 펼치기")).to_be_focused()
 
         def b_fork_once():
             original = page.locator('[data-part="pane"][data-pane]').first.get_attribute('data-pane')
