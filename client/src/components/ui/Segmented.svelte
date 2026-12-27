@@ -31,7 +31,7 @@
 		autofocus = false,
 		option,
 	}: {
-		options: { id: T; label: string; disabled?: boolean; lang?: string; tone?: "danger" | "warn"; level?: string; /** the button's DOM id */ domId?: string; /** tabs: the id of the panel it shows */ controls?: string; title?: string }[];
+		options: { id: T; label: string; disabled?: boolean; lang?: string; tone?: "danger" | "warn" | "info" | "ok"; level?: string; /** the button's DOM id */ domId?: string; /** tabs: the id of the panel it shows */ controls?: string; title?: string }[];
 		value: T | readonly T[] | null;
 		/** Dense, ordered choices share the model picker’s sizing and wrap in narrow panels. */
 		scale?: boolean;
@@ -133,6 +133,8 @@
 		font-size: var(--fs-sm);
 	}
 	.seg.scale > button.on[data-level]:not(:disabled) { color: var(--lv); }
+	.seg.scale > button.on[data-tone="info"]:not(:disabled) { color: var(--info); }
+	.seg.scale > button.on[data-tone="ok"]:not(:disabled) { color: var(--ok); }
 	.seg.scale > button.on[data-tone="warn"]:not(:disabled) { color: var(--warn); }
 	/* Two adjacent toggles can both be on: keep a boundary between their fills. */
 	.seg.multi > button.on + button.on::before { opacity: 1; background: var(--border-strong); }

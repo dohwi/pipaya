@@ -38,8 +38,13 @@
 	const own = $derived(!!offered?.length);
 	const proxy = $derived(viaProxy || own);
 	const choices = $derived<ServiceTier[]>(own ? ORDER.filter(id => id === "default" || offered!.includes(id)) : lookup ? ORDER.filter(id => id === "default" || tiers.includes(id)) : []);
-	/** The tiers that may cost extra carry the warn colour when chosen; the rest the text colour. */
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
+	const selected = $derived<ServiceTier | "auto">(value ?? "auto");
+	const options = $derived([
+		{ id: "auto" as const, label: t("자동"), tone: "info" as const },
+		...choices.map(id => ({ id, label: tierLabel(id), tone: id === "flex" ? "ok" as const : paid(id) ? "warn" as const : undefined })),
+		...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true, tone: undefined }] : []),
+	]);
 	/** what auto, standard and fast mean here (under the bar; in the picker's panel, the name's tooltip) */
 	const hint = $derived((cli ? t("fast는 CLI의 고속 모드를 켜고 표준은 끕니다. 자동은 CLI 설정을 그대로 둡니다.") : proxy ? t("자동은 속도를 보내지 않아 프록시 기본을 따르고, 표준은 가속을 끕니다.") : t("자동은 OpenRouter 설정을 따르고, 표준은 가속을 끕니다.")) + (cli ? " " + t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : choices.some(paid) ? " " + t("고속 등급은 추가 요금이 들 수 있습니다.") : ""));
 	$effect(() => {
@@ -54,18 +59,17 @@
 </script>
 
 {#snippet bar()}
-	<Segmented scale size="sm" {label} {disabled} value={value ?? "auto"} autofocus={autoopen}
-		options={[{ id: "auto" as const, label: t("자동") }, ...choices.map(id => ({ id, label: tierLabel(id), tone: paid(id) ? "warn" as const : undefined })), ...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true }] : [])]}
+	<Segmented scale size="sm" {label} {disabled} value={selected} autofocus={autoopen} {options}
 		onchange={id => onchange?.(id === "auto" ? null : id)} />
 {/snippet}
 
 <!-- Even without extra catalog speeds, standard explicitly disables acceleration; keep the Auto tag usable. -->
 {#if onchange && (lookup || proxy || value)}
 	{#if cell}
-		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={value ?? "auto"}
-			options={[{ value: "auto", label: t("자동") }, ...choices.map(id => ({ value: id as string, label: tierLabel(id), color: paid(id) ? "var(--warn)" : undefined })), ...(value && !choices.includes(value) ? [{ value: value as string, label: tierLabel(value), disabled: true }] : [])]}
+		<Select cell size="sm" prefix={t("속도")} {label} {disabled} value={selected}
+			options={options.map(({ id, tone, ...option }) => ({ ...option, value: id, color: !disabled && id === selected && tone ? `var(--${tone})` : undefined }))}
 			note={hint} {autoopen} {anchor} {onclose}
-			onchange={id => onchange?.(id === "auto" ? null : (id as ServiceTier))} />
+			onchange={id => onchange?.(id === "auto" ? null : id)} />
 	{:else if inline}
 		<span class="opt-label" title={hint}>{label}</span>
 		{@render bar()}
