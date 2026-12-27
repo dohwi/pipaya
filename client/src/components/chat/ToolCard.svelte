@@ -1121,10 +1121,6 @@
 		color: var(--danger);
 		font-weight: 600;
 	}
-	.diff-del .lno {
-		color: var(--danger);
-		opacity: 0.7;
-	}
 	.diff-add {
 		background: var(--ok-soft);
 	}
