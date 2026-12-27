@@ -10,10 +10,12 @@ const release = (over: Record<string, unknown> = {}) => ({
 });
 
 describe("version comparison", () => {
-	test("parses plain and v-prefixed versions only", () => {
+	test("parses plain, v-prefixed and beta/canary versions, and nothing else", () => {
 		expect(parseVersion("0.1.12")).toEqual([0, 1, 12]);
 		expect(parseVersion(" v1.2.3 ")).toEqual([1, 2, 3]);
-		for (const bad of ["", "1.2", "1.2.3-beta", "a.b.c", "1.2.3.4"]) expect(parseVersion(bad)).toBeNull();
+		expect(parseVersion("1.2.3-canary.4")).toEqual([1, 2, 3, 4]);
+		expect(parseVersion("1.2.3-beta.4")).toEqual([1, 2, 3, 4]);
+		for (const bad of ["", "1.2", "1.2.3-rc.1", "1.2.3-beta", "1.2.3-beta.01", "a.b.c", "1.2.3.4"]) expect(parseVersion(bad)).toBeNull();
 	});
 	test("compares numerically, not as text", () => {
 		expect(isNewer("0.1.10", "0.1.9")).toBe(true);
@@ -33,9 +35,25 @@ describe("version comparison", () => {
 		const wrong = DOWNLOAD_PREFIX.replace(`/${tag}/`, canary ? "/latest/" : "/canary/") + APK_NAME;
 		expect(parseRelease({ body: "Version: 1.2.3-canary.10", assets: [{ name: APK_NAME, browser_download_url: wrong }] })).toEqual({ version: "1.2.3-canary.10", apkUrl: null });
 	});
+	test("orders beta builds below canary builds and both below stable", () => {
+		expect(isNewer("1.2.3-canary.1", "1.2.3-beta.9")).toBe(true);
+		expect(isNewer("1.2.3-beta.9", "1.2.3-canary.1")).toBe(false);
+		expect(isNewer("1.2.3-beta.2", "1.2.3-beta.1")).toBe(true);
+		expect(isNewer("1.2.3-beta.1", "1.2.3-beta.1")).toBe(false);
+		expect(isNewer("1.2.3-beta.1", "1.2.3")).toBe(false);
+		expect(isNewer("1.2.3", "1.2.3-canary.1")).toBe(true);
+		expect(isNewer("1.2.4-beta.1", "1.2.3-canary.9")).toBe(true); // a new base beats any run of the old one
+	});
+	test("an Android release body names a beta version like any other", () => {
+		const beta = "Version: 1.2.3-beta.4\nBuild: [actions](https://example.test)";
+		expect(parseRelease(release({ body: beta }))).toEqual({ version: "1.2.3-beta.4", apkUrl: `${DOWNLOAD_PREFIX}${APK_NAME}` });
+		expect(parseRelease({ body: "Version: 1.2.3-beta" })).toBeNull();
+		expect(parseRelease({ body: "Version: 1.2.3-beta.04" })).toBeNull();
+	});
 	test("an unreadable version never counts as an update", () => {
 		expect(isNewer("garbage", "0.1.0")).toBe(false);
 		expect(isNewer("0.1.1", "")).toBe(false);
+		expect(isNewer("1.2.3-beta.x", "1.2.3-beta.1")).toBe(false);
 	});
 });
 
