@@ -1936,7 +1936,7 @@ export function modelList(ids: readonly string[], speed?: (provider: string, id:
 }
 
 const speedOption = (scope: string) => Type.Optional(stringEnum(["auto", "default", "flex", "priority", "ultrafast"], {
-	description: `${scope} Omit unless the user explicitly requests a speed for this target. Requires owner confirmation. auto = no override sent, default = standard, priority = fast. May cost extra.`,
+	description: `${scope} Omit unless the user explicitly requests a speed for this target. Follows the server owner approval policy. auto = no override sent, default = standard, priority = fast. May cost extra.`,
 }));
 const toolTier = (tier?: ServiceTier | "auto") => tier === "auto" ? null : tier;
 

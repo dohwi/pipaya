@@ -45,6 +45,8 @@ A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whethe
 
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
 
+`SessionManager` checks the owner’s approval mode at execution time. Off applies only to a direct owner turn that started with that preference. CLI Deny and explicit Ask take precedence over Off; only a plain one-time grant is eligible. On reconnect the agent clears a one-time grant back to Ask, retaining explicit restrictions. Unattended schedules have their own policy.
+
 ## The bridge
 
 The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an MCP server.
