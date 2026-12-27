@@ -28,10 +28,11 @@
 	>
 		{#snippet mark()}
 			{#if link.state === "working"}<PipayaMark size={34} />
+			{:else if link.state === "confirm"}<Icon name="server" />
 			{:else if link.state === "done"}<Icon name="check" />
 			{:else}<Icon name="alert" />{/if}
 		{/snippet}
-		<p class="who"><b>{link.name}</b><span class="mono">{link.baseUrl}</span></p>
+		<p class="who"><b dir="auto">{link.name}</b><span class="mono" dir="ltr">{link.baseUrl}</span></p>
 		{#if link.state === "confirm"}
 			{#if isPlainHttpOnOpenNetwork(link.baseUrl)}<Notice tone="warn">{t("암호화되지 않은 http 주소입니다. Tailscale 주소나 https를 권장합니다.")}</Notice>{/if}
 			<Notice tone="warn">{t("링크를 보낸 사람이 믿을 수 있는지, 위 주소가 내 서버가 맞는지 확인하세요. 연결하면 이 서버가 목록에 추가됩니다.")}</Notice>
@@ -47,21 +48,30 @@
 {/if}
 
 <style>
+	/* Allow the entire confirmation to scroll on short screens, not just the address. */
+	:global(.card):has(> .who) {
+		overflow-y: auto;
+	}
+	:global(.card):has(> .who) > :global(*) {
+		flex-shrink: 0;
+	}
 	.who {
 		margin: 0;
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
 		max-width: 100%;
+		overflow-wrap: anywhere;
+		line-height: 20px;
+		user-select: text;
 	}
 	.who b {
 		font-size: var(--fs-md);
 	}
 	.who .mono {
 		font-size: var(--fs-xs);
-		color: var(--text-faint);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		color: var(--text-dim);
+		word-break: break-all;
+		text-wrap: balance;
 	}
 </style>
