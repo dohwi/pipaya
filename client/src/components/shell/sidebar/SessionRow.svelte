@@ -53,7 +53,7 @@
 {#snippet body(pinned: boolean)}
 	<span class="lead"><AgentBadge id={x.id} server={n.server.id} state={st} size={16} />{#if pinned && !goal}<PinMark tone={ACTIVITY_TONE[st]} />{/if}</span>
 	<span class="copy" class:identified={!!label}>
-		{#if label}<Handle text={label.text} state={st} />{/if}
+		{#if label}<span class="handle"><Handle text={label.text} state={st} /></span>{/if}
 		<span class="details">
 			<span class="name"><RowTitle text={sessionTitle(x.title)} /></span>
 			{#if from}<span class="from mono" class:place><Icon name={place?.icon ?? "fork"} /><span class="fn">{place ? middleCut(place.text, 9) : from.text}</span></span>{/if}
@@ -109,8 +109,19 @@
 		min-width: 0;
 		gap: 4px;
 	}
-	.copy :global(.who) {
-		flex-shrink: 1;
+	.handle {
+		display: flex;
+		min-width: 0;
+		max-width: var(--handle-max);
+	}
+	.handle :global(.who) {
+		max-width: 100%;
+	}
+	/* The 4px metadata gap and both 8px end paddings are empty when only
+	   the handle fits. Borrow them for its ink, not its layout: shorter
+	   handles, metadata and the left edge stay put as actions appear. */
+	.identified:last-child .handle :global(.who) {
+		max-width: min(var(--handle-max), calc(100% + var(--row-end-room)));
 	}
 	.details {
 		container: row-details / inline-size;
@@ -133,7 +144,7 @@
 		.marks:not(:last-child) .draft:not(:only-child) { display: none; }
 	}
 	/* Inline rename owns the entire text area, even if the title was hidden. */
-	.copy:has(:global(.inline-rename)) :global(.who),
+	.copy:has(:global(.inline-rename)) .handle,
 	.copy:has(:global(.inline-rename)) .from {
 		display: none;
 	}

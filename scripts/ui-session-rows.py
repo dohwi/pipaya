@@ -14,8 +14,8 @@ SEED = """async () => {
     const link = new ServerLink(server, {});
     link.net = 'online';
     link.listed = true;
-    link.data.sessions = ['pipaya-정리', 'stable-J1', 'AQ1', 'long-running-session-한글'].map((name,i) => ({
-        name, id:'x'+i, cwd:i ? '/repo'+i : '/repo', listedUnder:i === 3 ? 'x2' : i ? 'x0' : undefined,
+    link.data.sessions = ['pipaya-정리', 'stable-J1', 'AQ1', 'long-running-session-한글', 'canary-version'].map((name,i) => ({
+        name, id:'x'+i, cwd:i && i < 4 ? '/repo'+i : '/repo', listedUnder:i === 3 ? 'x2' : i && i < 4 ? 'x0' : undefined,
         title:'모델별 조건부 지침 기능을 설계하고 구현하는 작업', createdAt:i, updatedAt:i,
     }));
     link.repos = Object.fromEntries(link.data.sessions.map(({cwd}) =>
@@ -61,17 +61,27 @@ with sync_playwright() as pw:
         page.goto(f'http://127.0.0.1:{PORT}', wait_until='networkidle')
         page.evaluate(SEED)
         rows = page.locator('.srv .item.tab')
-        rows.nth(3).wait_for()
+        rows.nth(4).wait_for()
         assert page.locator('.item.member').count() == 3
         assert page.locator('.item .draft').count() == 1
         page.evaluate('document.fonts.ready')
+        handles = rows.locator('.who')
         for width in ([220, 240, 288, 560] if viewport == 1440 else [None]):
             for scale in (100, 150, 200):
                 page.evaluate('([w,s]) => {demo.sidebar.width=w; demo.prefs.setUiScale(s)}', [width, scale])
                 page.evaluate('() => Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(()=>{})))')
                 for hover in (False, True):
                     rows.evaluate_all('(rows,v)=>rows.forEach(r=>r.toggleAttribute("data-hovered",v))', hover)
-                    assert rows.count() == 4 and page.locator('.item .clock').count() == 2
+                    assert rows.count() == 5 and page.locator('.item .clock').count() == 2
+                    positions = handles.evaluate_all('els => els.map(e => e.getBoundingClientRect().left)')
+                    if not hover:
+                        resting = positions
+                        if width == 220 and scale == 100:
+                            for name in ('@canary-version', '@stable-J1'):
+                                who = handles.filter(has_text=name)
+                                assert who.evaluate('e => e.scrollWidth <= e.clientWidth'), name
+                    else:
+                        assert positions == resting, (positions, resting)
                     errors = rows.evaluate_all(CHECK)
                     assert not errors, (viewport, width, scale, hover, errors)
                     if width == 560:
