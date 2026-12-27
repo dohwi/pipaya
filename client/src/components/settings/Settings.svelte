@@ -115,8 +115,8 @@
 		dir = tabs.findIndex((x) => x.id === next) > tabs.findIndex((x) => x.id === tab) ? 1 : -1;
 		tab = next;
 	}
-	const title = $derived(t(tab === "general" ? DEVICE_SECTIONS.find(x => x.id === generalSub)!.label : current.label));
 	const current = $derived(tabs.find((x) => x.id === tab) ?? tabs[0]);
+	const title = $derived(t(tab === "general" ? DEVICE_SECTIONS.find(x => x.id === generalSub)!.label : current.label));
 	/**
 	 * The server whose sections are shown. Picking one here only changes what this window shows: it never switches the
 	 * open server, and nothing in here touches the open chat.
