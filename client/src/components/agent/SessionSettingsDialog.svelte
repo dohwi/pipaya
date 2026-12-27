@@ -141,7 +141,7 @@
 							{#each group.rows as row (row.name)}
 								{@const value = overrides[row.name]}
 								<div class="choice" title={toolTooltip(row.name)}>
-									<SettingRow label={toolLabel(row.name)}>
+									<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
 										<Segmented size="sm" full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
 											options={[
 												{ id: "inherit", label: row.on ? t("기본값 · 켜짐") : t("기본값 · 꺼짐"), disabled: busy },

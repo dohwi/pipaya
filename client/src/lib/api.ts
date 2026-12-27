@@ -719,7 +719,7 @@ export class Api {
 		const m = method.toUpperCase();
 		const cleanPath = normalizeClientRoutePath(path);
 		if (cleanPath === null || isExtensionForbiddenClientPath(m, path)) {
-			return { status: 403, body: { error: { code: "extension_forbidden", message: "this endpoint cannot be called through server-api" } } };
+			return { status: 403, body: { error: { code: "extension_forbidden", message: "Fixed extension policy: this endpoint cannot be called through server-api, even with chat approval. Use the app directly." } } };
 		}
 		if (m === "POST" && cleanPath === "/sessions") {
 			if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body))) {
@@ -1540,6 +1540,8 @@ export function errorText(e: unknown, fallback?: string): string {
 		if (e.data?.reason === "profiles_changed") return t("그사이 계정 목록이 바뀌어 저장하지 않았습니다. 목록을 확인하고 다시 시도하세요.");
 		if (e.data?.reason === "session_budget") return t("대화 토큰 예산에 도달했습니다. /budget으로 예산을 늘리거나 /budget off로 해제하세요.");
 		if (e.status === 0) return t("서버에 연결할 수 없습니다");
+		if (e.status === 403 && e.code === "admin_only") return t("페어링 기기에서는 서버 정책상 이 작업을 할 수 없습니다. 채팅 승인으로는 풀 수 없으며 서버 소유자가 직접 실행해야 합니다.");
+		if (e.status === 403 && e.code === "extension_forbidden") return t("서버 정책상 확장에서는 이 작업을 할 수 없습니다. 앱에서 직접 실행하세요.");
 		if (e.status === 401 || e.status === 403) return t("토큰이 거부되었습니다");
 		if (e.code === "auth_throttled") return t("잘못된 토큰이 여러 번 들어와 잠시 막혔습니다. 1분 뒤 다시 시도하세요");
 		if (isUnsupportedRoute(e)) return t("이 서버는 아직 이 기능을 지원하지 않습니다. 서버를 업데이트하세요");
@@ -1583,6 +1585,7 @@ export function describeConnectError(e: unknown, baseUrl: string): string {
 }
 
 export interface StableSeedPreview {
+	reason?: "unset" | "missing_folder" | "missing_db" | "same_dir";
 	available: boolean;
 	source?: string;
 	counts?: {

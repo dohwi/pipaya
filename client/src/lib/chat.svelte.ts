@@ -1447,7 +1447,7 @@ export class ChatState {
 					...this.tools[d.toolCallId],
 					output: "",
 					state: "awaiting_input",
-					question: { requestedAt: d.requestedAt, question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}) },
+					question: { requestedAt: d.requestedAt, question: d.question, options: d.options, recommended: d.recommended, scale: d.scale, multiple: d.multiple, descriptions: d.descriptions, allowFreeText: d.allowFreeText, items: d.items, ...(d.permission ? { permission: true } : {}), ...(d.independentApproval ? { independentApproval: true } : {}) },
 				};
 				break;
 

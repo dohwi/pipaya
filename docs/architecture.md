@@ -62,7 +62,7 @@ To add an event, add its name to `server/src/shared/events.ts`. `EventSource` de
 | Sessions, runs, queue, recovery | `sessions.ts` |
 | Reading and writing sessions and messages | `store.ts` |
 | Schema and migrations | `db.ts` ([database.md](database.md)) |
-| Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts` |
+| Built-in tools | `tools.ts`; permissions and blocked commands in `guard.ts`. Refusals identify the matching rule; admin handoff has fixed checks independent of the user’s bash switches. `sessions.ts` distinguishes session overrides from server defaults. The optional `independentApproval` question hint describes a server confirmation independent of `ask_user`; only server-side question policy authorizes answers. |
 | Attached files and images | `uploads.ts`; serving files in `routes/file-routes.ts` |
 | Workspace tree and trash | `routes/workspace-viewer-routes.ts` pages directory listings for the tree and folder preview. `routes/workspace-entry.ts` stages bounded folder copies before publishing, refusing links and `.git` rather than skipping content. Trash requires confirmation of the contents and uses a single rename to preserve the whole tree for undo. Separate mounts (as in `compose.yaml`) prevent that move. |
 | Searching a transcript, listing its pictures and videos | `transcript-search.ts`, `transcript-media.ts` |

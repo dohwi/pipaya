@@ -20,6 +20,11 @@ describe("errorText", () => {
 		expect(text).not.toMatch(/too many/);
 		expect(text).not.toBe(errorText(new ApiError(401, "unauthorized", "x")));
 	});
+	test("fixed 403 policies are distinct from rejected credentials and do not echo raw errors", () => {
+		const texts = ["admin_only", "extension_forbidden", "forbidden"].map(code => errorText(new ApiError(403, code, "private details")));
+		expect(new Set(texts).size).toBe(3);
+		expect(texts.join(" ")).not.toContain("private details");
+	});
 	test("an unreachable server and a refused token have their own words", () => {
 		expect(errorText(new ApiError(0, "network", "x"))).not.toBe("x");
 		expect(errorText(new ApiError(401, "unauthorized", "x"))).not.toBe("x");

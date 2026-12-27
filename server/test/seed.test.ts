@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import Fastify from "fastify";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { openDb } from "../src/db.ts";
+import { HttpError } from "../src/errors.ts";
+import { EventBus } from "../src/events.ts";
 import { ExtensionPolicies } from "../src/extensions/policy.ts";
 import { ConnectionKeys } from "../src/connection-keys.ts";
 import { SqliteCredentialStore } from "../src/credential-store.ts";
-import { importFromStable, inspectSeedSource, pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
+import { findSeedSource, importFromStable, inspectSeedSource, pickSeedSource, SEED_MARKER, seedFromStable } from "../src/seed.ts";
+import { registerSeedRoutes } from "../src/routes/seed-routes.ts";
 import { isAdminOnlyRoute, isExtensionForbiddenRoute } from "../src/auth-policy.ts";
+import { makeSerializerCompiler, validatorCompiler } from "../src/typebox-provider.ts";
 
 let root: string;
 let stable: string;
@@ -64,6 +69,27 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 const run = (sources: string | undefined) => seedFromStable({ dataDir: canary, dbPath: join(canary, "pipaya.db"), sources });
+
+/** The seed routes on a bare server, with response schemas enforced like the real one in tests. */
+function seedApp(sources: string | undefined) {
+	const db = openDb(":memory:");
+	const server = Fastify();
+	server.setValidatorCompiler(validatorCompiler);
+	server.setSerializerCompiler(makeSerializerCompiler(true));
+	server.setErrorHandler((error, _req, reply) => {
+		if (error instanceof HttpError) return reply.status(error.status).send({ error: { code: error.code, message: error.message } });
+		throw error;
+	});
+	registerSeedRoutes(server, { dataDir: canary, db, bus: new EventBus(db), sources: () => sources });
+	return { server, db };
+}
+
+/** A folder that exists but holds no server database yet. */
+const emptyDir = () => {
+	const dir = join(root, "empty");
+	mkdirSync(dir, { recursive: true });
+	return dir;
+};
 
 describe("seedFromStable", () => {
 	test("copies configuration, keeps per-server state out", () => {
@@ -181,7 +207,7 @@ describe("seedFromStable", () => {
 	});
 
 	test("inspectSeedSource previews counts, skipped OAuth and lastImportedAt without modifying anything", () => {
-		expect(inspectSeedSource({ dataDir: canary, sources: undefined })).toEqual({ available: false });
+		expect(inspectSeedSource({ dataDir: canary, sources: undefined })).toEqual({ available: false, reason: "unset" });
 		const preview = inspectSeedSource({ dataDir: canary, sources: stable });
 		expect(preview.available).toBe(true);
 		expect(preview.source).toBe(stable);
@@ -265,5 +291,106 @@ describe("seedFromStable", () => {
 		expect(isAdminOnlyRoute("POST", "/server/import-stable")).toBe(true);
 		expect(isExtensionForbiddenRoute("GET", "/server/import-stable")).toBe(true);
 		expect(isExtensionForbiddenRoute("POST", "/server/import-stable")).toBe(true);
+	});
+
+	test("an unusable source reports its cause: unset, missing folder, missing database, or this same folder", () => {
+		const empty = emptyDir();
+		const reason = (sources: string | undefined) => inspectSeedSource({ dataDir: canary, sources }).reason;
+		expect(reason(undefined)).toBe("unset");
+		expect(reason("")).toBe("unset");
+		expect(reason(join(root, "nope"))).toBe("missing_folder");
+		expect(reason(empty)).toBe("missing_db");
+		expect(reason(canary)).toBe("same_dir");
+		// The preview of an unavailable source never carries a path.
+		expect(inspectSeedSource({ dataDir: canary, sources: join(root, "nope") }).source).toBeUndefined();
+		// A working candidate anywhere in the list still wins.
+		expect(reason(stable)).toBeUndefined();
+	});
+
+	test("the most specific cause wins when several candidates fail", () => {
+		const empty = emptyDir();
+		const list = [join(root, "nope"), canary, empty].join(delimiter);
+		expect(findSeedSource(list, canary).reason).toBe("missing_db");
+		expect(findSeedSource([join(root, "nope"), canary].join(delimiter), canary).reason).toBe("same_dir");
+		expect(findSeedSource(join(root, "nope"), canary).reason).toBe("missing_folder");
+		expect(findSeedSource(stable, canary)).toEqual({ source: stable });
+	});
+
+	test("importFromStable names the cause in its error instead of a path", () => {
+		const db = openDb(":memory:");
+		try {
+			for (const [sources, hint] of [
+				[undefined, "PIPAYA_SEED_FROM"],
+				[join(root, "nope"), "does not exist"],
+				[emptyDir(), "pipaya.db"],
+				[canary, "own data folder"],
+			] as const) {
+				let message = "";
+				try {
+					importFromStable({ dataDir: canary, db, sources });
+				} catch (e) {
+					message = (e as Error).message;
+				}
+				expect(message).toContain(hint);
+				expect(message).not.toContain(root);
+			}
+		} finally {
+			db.close();
+		}
+	});
+
+	test("GET /server/import-stable returns each cause in a validated response, without a path", async () => {
+		for (const [sources, expected] of [
+			[undefined, "unset"],
+			[join(root, "nope"), "missing_folder"],
+			[emptyDir(), "missing_db"],
+			[canary, "same_dir"],
+		] as const) {
+			const { server, db } = seedApp(sources);
+			try {
+				const res = await server.inject({ method: "GET", url: "/server/import-stable" });
+				expect(res.statusCode).toBe(200);
+				expect(res.json()).toEqual({ available: false, reason: expected });
+				expect(res.body).not.toContain(root);
+			} finally {
+				await server.close();
+				db.close();
+			}
+		}
+	});
+
+	test("POST /server/import-stable explains which cause failed the 404, and imports a good source", async () => {
+		for (const [sources, hint] of [
+			[undefined, "PIPAYA_SEED_FROM"],
+			[join(root, "nope"), "does not exist"],
+			[emptyDir(), "pipaya.db"],
+			[canary, "own data folder"],
+		] as const) {
+			const { server, db } = seedApp(sources);
+			try {
+				const res = await server.inject({ method: "POST", url: "/server/import-stable", payload: {} });
+				expect(res.statusCode).toBe(404);
+				const body = res.json() as { error: { code: string; message: string } };
+				expect(body.error.code).toBe("not_found");
+				expect(body.error.message).toContain(hint);
+				expect(body.error.message).not.toContain(root);
+			} finally {
+				await server.close();
+				db.close();
+			}
+		}
+
+		const { server, db } = seedApp(stable);
+		try {
+			const preview = await server.inject({ method: "GET", url: "/server/import-stable" });
+			expect(preview.json()).toMatchObject({ available: true, source: stable, counts: { settings: 2, credentials: 1 } });
+			const imported = await server.inject({ method: "POST", url: "/server/import-stable", payload: { mode: "merge" } });
+			expect(imported.statusCode).toBe(200);
+			expect(imported.json()).toMatchObject({ source: stable, settings: 3, credentials: 1, restartRecommended: true });
+			expect(db.query("SELECT COUNT(*) AS n FROM settings WHERE key = 'default_model'").get()).toEqual({ n: 1 });
+		} finally {
+			await server.close();
+			db.close();
+		}
 	});
 });

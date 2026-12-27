@@ -1001,6 +1001,8 @@ export interface Question {
 	items?: { question: string; options?: string[]; recommended?: string; scale?: boolean; multiple?: boolean; descriptions?: string[]; allowFreeText: boolean }[];
 	/** An agent CLI asks before it runs a tool: only its own options answer it, so nothing can be left to the agent. */
 	permission?: boolean;
+	/** Display only: the server asks independently of the ask_user switch. */
+	independentApproval?: boolean;
 	requestedAt: number;
 }
 
@@ -1129,7 +1131,7 @@ export interface ToolRun {
 	/** When the call finished (epoch ms): the result message's timestamp, or the moment the live end event came in. */
 	endedAt?: number;
 	/** Set while a call using ctx.ask waits for the user (state is "awaiting_input"). */
-	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission"> & Partial<Pick<Question, "requestedAt">>;
+	question?: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "permission" | "independentApproval"> & Partial<Pick<Question, "requestedAt">>;
 }
 
 export interface UserItem {

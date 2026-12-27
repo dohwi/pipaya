@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { parseSettingsBackup, readSettingsBackup, type BackupImport } from "./backup-format";
-	import { onMount } from "svelte";
 	import { app } from "../../lib/store.svelte";
-	import { errorText, type StableSeedImportResult, type StableSeedPreview } from "../../lib/api";
+	import { ApiError, errorText, type StableSeedImportResult, type StableSeedPreview } from "../../lib/api";
 	import {
 		hasTransferBackup,
 		parseClientTransfer,
@@ -27,6 +26,7 @@
 
 	type ImportMode = "merge" | "overwrite";
 
+	let previewError = $state("");
 	let serverPreview = $state<StableSeedPreview | null>(null);
 	let stableClientBundle = $state<ClientTransferBundle | null>(null);
 	let loadingStable = $state(false);
@@ -61,25 +61,41 @@
 	const isCanaryServer = $derived(Boolean(app.serverVersions?.version?.includes("-canary")));
 	const hasServerSource = $derived(serverPreview?.available === true);
 	const hasClientSource = $derived(stableClientBundle !== null);
-	const showCanaryBlock = $derived(IS_CANARY || hasServerSource || hasClientSource);
+	const showCanaryBlock = $derived(IS_CANARY || isCanaryServer || hasServerSource || hasClientSource);
 
 	const modeOptions = $derived<{ id: ImportMode; label: string }[]>([
 		{ id: "merge", label: t("빠진 것만 채우기") },
 		{ id: "overwrite", label: t("똑같이 덮어쓰기") },
 	]);
 
+	function sourceHint(reason: StableSeedPreview["reason"]) {
+		switch (reason) {
+			case "unset": return t("PIPAYA_SEED_FROM이 비어 있습니다. 서버 관리자가 카나리 시작 환경에 메인 데이터 폴더를 지정하고 서버를 다시 시작해야 합니다.");
+			case "missing_folder": return t("PIPAYA_SEED_FROM에 지정한 폴더를 찾을 수 없습니다. 서버 관리자에게 경로 확인을 요청하세요.");
+			case "missing_db": return t("PIPAYA_SEED_FROM에 지정한 폴더에 pipaya.db가 없습니다. 메인 서버를 한 번 실행하거나 데이터 폴더를 확인하세요.");
+			case "same_dir": return t("PIPAYA_SEED_FROM이 카나리 자체를 가리킵니다. 서버 관리자가 다른 메인 데이터 폴더를 지정해야 합니다.");
+			default: return t("메인 앱을 한 번 실행했거나 아래 설정 내보내기·가져오기를 이용하세요.");
+		}
+	}
+
 	function refreshBackupState() {
 		backupPresent = hasTransferBackup();
 		backupTime = transferBackupAt();
 	}
 
+	let previewSeq = 0;
 	async function loadStableSources() {
+		const seq = ++previewSeq;
+		let failure = "";
 		loadingStable = true;
+		previewError = "";
 		try {
 			const [srv, rawClient] = await Promise.all([
-				app.api && (IS_CANARY || isCanaryServer) ? app.api.stableImportPreview().catch(() => null) : Promise.resolve(null),
+				app.api && (IS_CANARY || isCanaryServer) ? app.api.stableImportPreview().catch((e) => { failure = errorText(e); return null; }) : Promise.resolve(null),
 				IS_CANARY ? readStableClientState() : Promise.resolve(null),
 			]);
+			if (seq !== previewSeq) return;
+			previewError = failure;
 			serverPreview = srv;
 			if (rawClient) {
 				try {
@@ -91,12 +107,16 @@
 				stableClientBundle = null;
 			}
 		} finally {
-			loadingStable = false;
+			if (seq === previewSeq) loadingStable = false;
 		}
 	}
 
-	onMount(() => {
-		if (IS_CANARY || isCanaryServer) void loadStableSources();
+	$effect(() => {
+		const canary = isCanaryServer;
+		serverPreview = null;
+		previewError = "";
+		if (IS_CANARY || canary) void loadStableSources();
+		return () => { previewSeq++; };
 	});
 
 	function openStableModal() {
@@ -146,6 +166,9 @@
 			app.toast(t("메인 설정을 가져왔습니다."), "ok");
 			void loadStableSources();
 		} catch (e) {
+			if (e instanceof ApiError && e.status === 404 && e.code === "not_found" && !outcome.server) {
+				await loadStableSources();
+			}
 			stableError = errorText(e, t("설정을 가져오지 못했습니다."));
 		} finally {
 			stableBusy = false;
@@ -283,9 +306,15 @@
 					{#if serverPreview?.lastImportedAt}
 						<span class="sub">{t("마지막 가져오기: {time}", { time: formatTime(serverPreview.lastImportedAt) })}</span>
 					{/if}
+				{:else if loadingStable}
+					<span class="title">{t("확인하는 중…")}</span>
 				{:else}
-					<span class="title">{t("이 기기에서 메인 설정 폴더를 찾지 못했습니다")}</span>
-					<span class="sub">{t("메인 앱을 한 번 실행했거나 아래 설정 내보내기·가져오기를 이용하세요.")}</span>
+					<span class="title">{t("메인 서버 설정을 가져올 수 없습니다")}</span>
+				{/if}
+				{#if !loadingStable && !hasServerSource}
+					<span class="sub">{previewError || (serverPreview && (isCanaryServer || !serverPreview.reason) ? sourceHint(serverPreview.reason) : t("메인 서버 설정을 확인하려면 카나리 서버에 연결하세요."))}</span>
+				{:else if hasServerSource}
+					<span class="sub">{t("서버 설정은 소유자가 여기서 직접 가져와야 합니다. 채팅 승인으로 에이전트에 위임할 수 없습니다.")}</span>
 				{/if}
 			</div>
 			<div class="actions">
@@ -374,6 +403,9 @@
 				</Notice>
 			{/if}
 
+			{#if !loadingStable && !hasServerSource && (previewError || (isCanaryServer && serverPreview?.reason))}
+				<Notice tone={hasClientSource ? "warn" : "danger"} size="sm">{previewError || sourceHint(serverPreview?.reason)}</Notice>
+			{/if}
 			{#if stableError}
 				<Notice tone="danger" size="sm">{stableError}</Notice>
 			{/if}

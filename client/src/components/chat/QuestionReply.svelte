@@ -7,7 +7,7 @@
 	import { THINKING_LEVELS, type Question } from "../../lib/types";
 	import { unique } from "../../lib/unique";
 
-	let { id, paneId, question }: { id: string; paneId: string | null; question: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items"> & { requestedAt?: number } } = $props();
+	let { id, paneId, question }: { id: string; paneId: string | null; question: Pick<Question, "question" | "options" | "recommended" | "scale" | "multiple" | "descriptions" | "allowFreeText" | "items" | "independentApproval"> & { requestedAt?: number } } = $props();
 
 	let typed = $state("");
 
@@ -127,6 +127,7 @@
 <div class="reply" inert={submitting} aria-busy={submitting}>
 	{#if items}{@render stepper()}{/if}
 	<div class="q">{cur.question}</div>
+	{#if question.independentApproval}<p class="how">{t("서버 소유자의 승인이 필요한 변경입니다. 질문 도구(ask_user)를 꺼도 이 승인은 필요합니다.")}</p>{/if}
 	{#if cur.multiple && options.length}<p class="how">{t("여러 개를 고를 수 있습니다")}</p>{/if}
 	{#if scale}
 		<Segmented scale size="sm" manual label={cur.question}

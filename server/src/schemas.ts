@@ -445,6 +445,7 @@ export const QuestionRequest = Type.Object({
 	descriptions: Type.Optional(Type.Array(Type.String(), { description: "One line per option, same order as `options`" })),
 	allowFreeText: Type.Boolean(),
 	items: Type.Optional(Type.Array(QuestionItem, { description: "Present when several questions were asked at once" })),
+	independentApproval: Type.Optional(Type.Boolean()),
 	permission: Type.Optional(Type.Boolean({ description: "An agent CLI asks before it runs a tool: answer with one of its options (a null answer refuses)" })),
 	requestedAt: Type.Integer(),
 });

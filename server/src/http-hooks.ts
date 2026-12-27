@@ -65,7 +65,7 @@ export function registerHttpHooks(server: FastifyInstance, deps: HttpHooksDeps):
 					throw new HttpError(400, "bad_request", "invalid extension caller header");
 				}
 				if (isExtensionForbiddenRoute(req.method, matchedPath)) {
-					throw new HttpError(403, "extension_forbidden", "this endpoint cannot be called through server-api");
+					throw new HttpError(403, "extension_forbidden", "Fixed extension policy: this endpoint cannot be called through server-api, even with chat approval. Use the app directly.");
 				}
 				extensionCallerOf.set(req.raw, extHeader);
 			}
@@ -184,7 +184,8 @@ export function registerHttpHooks(server: FastifyInstance, deps: HttpHooksDeps):
 		// No match (undefined) ends in a 404 anyway; the raw path is the safe stand-in for it.
 		if (device !== null) {
 			if (isAdminOnlyRoute(req.method, matched)) {
-				throw new HttpError(403, "admin_only", "this needs the server's admin token, not a paired device's");
+				throw new HttpError(403, "admin_only", "Fixed server policy: paired devices cannot perform this action. Use the server owner's connection; chat approval and OS elevation cannot grant access." +
+					(matched === "/server/import-stable" ? " No agent import tool exists. The owner must use [Backup](pipaya://settings/backup) → Import from stable." : ""));
 			}
 			deviceTokens.track(device, req.raw.socket);
 			deviceOf.set(req.raw, device);
