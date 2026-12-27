@@ -262,8 +262,8 @@
 		if (id === "commands" && tplNames?.length) return { icon: "list", label: t("확장 명령 {n}개", { n: tplNames.length }), title: tplTip, run: () => app.openCommands(pane.id) };
 		return null;
 	};
-	const setup = $derived(visible.flatMap((id) => { const item = setupOf(id); return item ? [{ id, item }] : []; }));
-	const setupTip = $derived(setup.map((s) => s.item.label).join("\n"));
+	const setup = $derived(visible.flatMap((id) => { const item = setupOf(id); return item ? [item] : []; }));
+	const setupTip = $derived(setup.map((s) => s.label).join("\n"));
 	let menu: ReturnType<typeof RowMenu> | undefined = $state();
 	let menuId = $state<string | null>(null);
 
@@ -367,11 +367,11 @@
 			{:else if id === "speed" && (!emptyChat || speedText)}
 				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 			{/if}
-			{#if id === setup[0]?.id}
-				<StatusItem icon="widgets" popup="menu" expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup.map((s) => s.item))} label={t("이 대화의 구성")} title={setupTip}>{t("구성")}</StatusItem>
-			{/if}
 		{/each}
 	</div>
+	{#if setup.length}
+		<StatusItem icon="more" popup="menu" expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup)} label={t("기타")} title={setupTip}>{t("기타")}</StatusItem>
+	{/if}
 </div>
 <RowMenu bind:this={menu} bind:open={menuId} />
 
@@ -385,13 +385,10 @@
 	/* Plain text and icons under the input: no pills. Only the context ring turns amber/red as it fills. Items are StatusItem. */
 	.statusline {
 		display: flex;
-		justify-content: center;
 		align-items: center;
 		column-gap: 12px;
-		row-gap: 4px;
 		min-height: 26px;
-		flex-wrap: wrap;
-		padding: 8px 16px 0; /* the same 16px column as the messages and the composer */
+		padding-top: 8px; /* Composer already provides both horizontal gutters. */
 		font-size: var(--fs-xs); /* 12px: 11px was unreadable on a phone */
 		line-height: 16px;
 		font-variant-numeric: tabular-nums;
@@ -416,12 +413,15 @@
 		stroke-linecap: round;
 		transition: stroke-dashoffset var(--motion-slow) var(--ease);
 	}
-	.statusline[data-align="start"] {
-		justify-content: flex-start;
+	.statusline[data-align="center"] .metrics {
+		justify-content: safe center;
 	}
 	/* Only the metrics scroll, never the pane. */
 	.metrics {
-		display: contents;
+		display: flex;
+		flex: 1;
+		flex-wrap: wrap;
+		row-gap: 4px;
 		min-width: 0;
 		align-items: center;
 		column-gap: inherit;
@@ -431,17 +431,15 @@
 		overflow-y: hidden;
 		scrollbar-width: none;
 	}
-	.statusline[data-layout="scroll"] { flex-wrap: nowrap; }
-	.statusline[data-layout="scroll"] .metrics { display: flex; }
+	.statusline[data-layout="scroll"] .metrics { flex-wrap: nowrap; }
 	.metrics::-webkit-scrollbar { display: none; }
 	.metrics > :global(*) { flex: none; }
 	@container (max-width: 420px) {
 		.statusline {
 			column-gap: 8px;
-			padding: 4px 16px 0;
+			padding-top: 4px;
 		}
-		.statusline[data-layout="auto"] { flex-wrap: nowrap; }
-		.statusline[data-layout="auto"] .metrics { display: flex; }
+		.statusline[data-layout="auto"] .metrics { flex-wrap: nowrap; }
 		.statusline :global(.ring) {
 			width: 10px;
 			height: 10px;

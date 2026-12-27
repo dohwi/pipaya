@@ -21,7 +21,7 @@ export interface FooterPrefs {
   speed: FooterSpeed;
 }
 
-export const DEFAULT_FOOTER: FooterPrefs = { order: [...FOOTER_ITEMS], hidden: [], layout: "auto", align: "center", speed: "latest" };
+export const DEFAULT_FOOTER: FooterPrefs = { order: [...FOOTER_ITEMS], hidden: [], layout: "auto", align: "start", speed: "latest" };
 
 const isItem = (v: unknown): v is FooterItemId => typeof v === "string" && (FOOTER_ITEMS as readonly string[]).includes(v);
 
