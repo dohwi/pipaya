@@ -782,7 +782,7 @@
 	/** The server, provider, model or subagent card whose details are open. */
 	let detail = $state<string | null>(null);
 	/** Back walks through the cards looked at in the details, and from a chat opened there back to them. */
-	backTrail({
+	const trail = backTrail({
 		place: () => detail,
 		key: (p) => p,
 		restore: (p) => showDetail(p),
@@ -1520,6 +1520,7 @@
 		{allRoles}
 		id={detail}
 		onpick={showDetail}
+		onback={trail.depth ? trail.back : undefined}
 		onopen={(server, session, mod) => { openSessionFromGraph(server, session, mod); if (!app.graphPeek) detail = null; }}
 		onclose={() => (detail = null)}
 	/>
