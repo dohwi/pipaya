@@ -23,10 +23,12 @@ export interface LinkHooks {
 	mobile?: boolean;
 	/** Fetch live-only state for visible chats before filling the connection pool with background reads. */
 	catchUpChats?(link: ServerLink): void;
+	/** A verified catalog arrived independently of the session snapshot. */
+	catalog?(link: ServerLink): void;
 	/** An event arrived on this server's stream. */
 	event(link: ServerLink, e: PipayaEvent): void;
 	/**
-	 * Everything was (re)loaded and the stream is open. `warm` is true for a reconnect that only had to catch up: the
+	 * Sessions are loaded and the stream is open. The catalog may still be loading. `warm` is true for a reconnect that only had to catch up: the
 	 * lists were already there and the events since the last cursor were replayed, so nothing has to be reloaded.
 	 */
 	ready(link: ServerLink, warm: boolean, reset?: boolean): void;
@@ -78,6 +80,11 @@ const STABLE_STREAM_MS = 5_000;
 /** Consecutive reopen failures before falling back to a full sync (which advances the cursor past a broken replay). */
 const MAX_REOPEN_FAILS = 2;
 
+function optionalConfiguration(e: unknown): null {
+	if (isUnsupportedRoute(e)) return null;
+	throw e;
+}
+
 function withDeadline<T>(p: Promise<T>, ms: number, fail: () => Error): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const timer = setTimeout(() => reject(fail()), ms);
@@ -100,9 +107,9 @@ export class ServerLink {
 	itemIconsTick = $state(0);
 	/** What the server said about its version on connect (`/health`), or null before that. */
 	versions = $state<ServerVersions | null>(null);
-	/** True once the lists below were read at least once. */
+	/** Session snapshot available, independently of the model catalog. */
 	loaded = $state(false);
-	/** True once what the sidebar draws (sessions, groups, terminals, workspace, activity) was read; comes before `loaded`. */
+	/** The sidebar lists are no longer just cached placeholders. */
 	listed = $state(false);
 	/** True when the last `listSessions` response returned every active session (`!hasMore`). */
 	sessionsComplete = false;
@@ -137,7 +144,19 @@ export class ServerLink {
 	private publishedCatalog = 0;
 	/** Keep cached labels on failure, but don't use an unverified catalog to validate a saved choice. */
 	catalogStale = $state(false);
+	private catalogRetry?: ReturnType<typeof setTimeout>;
+	private catalogAttempt?: AbortController;
 	private catalogStatusRead = 0;
+	get catalogReady(): boolean { return this.loaded && !this.catalogStale && !this.stopped && this.net !== "unauthorized" && this.net !== "incompatible"; }
+
+	async waitForCatalog(ms = 4_000): Promise<boolean> {
+		const end = Date.now() + ms;
+		while (!this.catalogReady && !this.stopped && this.net !== "unauthorized" && this.net !== "incompatible" && Date.now() < end) {
+			await new Promise(resolve => setTimeout(resolve, 50));
+		}
+		return this.catalogReady;
+	}
+
 	private catalogStatus(read: number, stale: boolean) {
 		if (read < this.catalogStatusRead) return;
 		this.catalogStatusRead = read;
@@ -196,11 +215,7 @@ export class ServerLink {
 		} finally { clearTimeout(timer); }
 	}
 
-	/**
-	 * Resolves once the first full load is in, or after `ms` (an unreachable server must not hang the caller). A send that
-	 * arrives in the second between the composer appearing and the model list being read waits for it here instead of being
-	 * refused as "no model".
-	 */
+	/** Bound the wait for the first session list, independently of model availability. */
 	async waitForLoaded(ms = 4_000): Promise<boolean> {
 		const end = Date.now() + ms;
 		while (!this.loaded && !this.stopped && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -231,7 +246,7 @@ export class ServerLink {
 	fallbackModel = $state<FallbackModelSettings | null>(null);
 	/** Settings of this server that no longer work. Empty until the lists were read. */
 	problems: SettingsProblem[] = $derived(
-		this.loaded ? settingsProblems({ defaults: this.serverDefault, compaction: this.compaction, system: this.systemModel, fallback: this.fallbackModel, models: this.models, providers: this.providers }) : [],
+		this.catalogReady ? settingsProblems({ defaults: this.serverDefault, compaction: this.compaction, system: this.systemModel, fallback: this.fallbackModel, models: this.models, providers: this.providers }) : [],
 	);
 
 	private unsubscribe: EventSubscription | null = null;
@@ -427,6 +442,7 @@ export class ServerLink {
 
 	stop(): void {
 		this.stopped = true;
+		this.cancelCatalog();
 		this.iconsRead++;
 		this.initialSync = undefined;
 		this.reposGen++;
@@ -717,6 +733,7 @@ export class ServerLink {
 			return;
 		}
 		const token = ++this.token;
+		this.cancelCatalog();
 		this.disarmStable();
 		clearTimeout(this.offlineTimer);
 		this.warmRetry = false;
@@ -750,6 +767,7 @@ export class ServerLink {
 					this.net = "online";
 					this.netError = "";
 					this.armStable(token, () => { stable = true; });
+					if (this.catalogStale) void this.loadCatalog(token);
 					if (this.needsFullReady) {
 						// A prior full `sync()` advanced `this.cursor` past missed events but its initial stream open failed;
 						// refresh non-persisted live state (`catchUp`) AND deliver a full `ready(this, false)` so settings/repos pull completely.
@@ -802,6 +820,7 @@ export class ServerLink {
 
 	private async loadSnapshot(fromRetry: boolean): Promise<void> {
 		const token = ++this.token;
+		this.cancelCatalog();
 		this.disarmStable();
 		clearTimeout(this.offlineTimer);
 		this.warmRetry = false;
@@ -820,7 +839,7 @@ export class ServerLink {
 		this.attempt?.abort();
 		const attempt = (this.attempt = new AbortController());
 		const api = this.api.scoped(attempt.signal);
-		let pendingCatalog: number | undefined;
+		this.catalogStatus(++this.modelRead, true);
 		try {
 			const startListed = () => {
 				// Older servers return only a cursor. Read activity *after* it, never before the replay boundary.
@@ -875,35 +894,6 @@ export class ServerLink {
 			this.cached = false;
 			this.followLists();
 
-			// Wave 2: model/provider catalog (4 requests, cleanly within HTTP/1.1's socket budget and its own deadline).
-			const read = ++this.modelRead;
-			pendingCatalog = read;
-			const catalogReq = Promise.all([
-				api.models(),
-				api.providers(),
-				api.tools(),
-				api.configuration().catch(() => null), // servers from before model configuration existed
-			]);
-			catalogReq.catch(() => {});
-			const [models, providers, tools, config] = await withDeadline(
-				catalogReq,
-				CATALOG_TIMEOUT_MS,
-				() => new ApiError(0, "network", t("서버에 연결할 수 없습니다")),
-			);
-			if (token !== this.token) return;
-			this.publishModels(read, models);
-			this.catalogStatus(read, false);
-			pendingCatalog = undefined;
-			this.tools = tools.tools;
-			if (read > this.publishedCatalog) {
-				this.publishedCatalog = read;
-				this.providers = providers;
-				this.serverDefault = config?.effectiveDefaults ?? null;
-				this.endpointDefaults = config?.endpointDefaults;
-				this.customProviders = config?.providers ?? [];
-				this.workdirInfo = config?.workdir ?? null;
-				this.toolsInfo = config?.tools ?? null;
-			}
 			this.loaded = true;
 			// Where a reopened stream resumes from: the newest event id the server has, so a wake does not replay the
 			// whole history (it did: 1.7s of re-rendering in one frame).
@@ -934,6 +924,7 @@ export class ServerLink {
 						}
 						this.armStable(token, () => { stable = true; });
 						if (first) this.fullReady(false);
+						if (this.catalogStale && !this.catalogAttempt && !this.catalogRetry) this.retryCatalog(token);
 					},
 					onError: () => {
 						if (token === this.token) this.streamDropped(stable);
@@ -941,23 +932,83 @@ export class ServerLink {
 				},
 				cursor,
 			);
+			// Reserve the stream socket before starting the independent catalog batch.
+			if (token === this.token) void this.loadCatalog(token);
 		} catch (e) {
 			if (token !== this.token) return;
-			if (pendingCatalog !== undefined) this.catalogStatus(pendingCatalog, true);
-			attempt.abort(); // what is still out (the catalog after a health failure, the rest after a deadline) stops here
-			if (e instanceof ApiError && isClientTooOld(e.status, e.code)) {
-				this.net = "incompatible";
-				this.netError = t("이 서버는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요");
-				return;
-			}
-			if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-				this.net = "unauthorized";
-				this.netError = t("토큰이 거부되었습니다");
-				return;
-			}
+			attempt.abort();
+			if (this.blockConnection(e)) return;
 			this.net = "offline";
 			this.netError = errorText(e);
 			this.scheduleRetry();
+		}
+	}
+
+	private blockConnection(e: unknown): boolean {
+		if (!(e instanceof ApiError)) return false;
+		if (isClientTooOld(e.status, e.code)) {
+			this.net = "incompatible";
+			this.netError = t("이 서버는 더 새로운 앱이 필요합니다. 앱을 업데이트하세요");
+		} else if (e.status === 401 || e.status === 403) {
+			this.net = "unauthorized";
+			this.netError = t("토큰이 거부되었습니다");
+		} else return false;
+		// A background read can be denied after the socket opened. Invalidate even queued callbacks.
+		this.token++;
+		this.cancelCatalog();
+		this.disarmStable();
+		clearTimeout(this.retryTimer);
+		clearTimeout(this.offlineTimer);
+		this.unsubscribe?.();
+		this.unsubscribe = null;
+		return true;
+	}
+
+	private cancelCatalog() {
+		clearTimeout(this.catalogRetry);
+		this.catalogRetry = undefined;
+		this.catalogAttempt?.abort();
+		this.catalogAttempt = undefined;
+	}
+
+	private retryCatalog(token: number, delay = 2000) {
+		clearTimeout(this.catalogRetry);
+		this.catalogRetry = setTimeout(() => {
+			this.catalogRetry = undefined;
+			if (token === this.token && this.catalogStale && this.online) void this.loadCatalog(token, Math.min(30_000, delay * 2));
+		}, delay);
+	}
+
+	private async loadCatalog(token: number, delay = 2000): Promise<void> {
+		this.cancelCatalog();
+		const attempt = this.catalogAttempt = new AbortController();
+		const read = ++this.modelRead;
+		try {
+			const api = this.api.scoped(attempt.signal);
+			const [models, providers, tools, config] = await withDeadline(Promise.all([
+				api.models(), api.providers(), api.tools(), api.configuration().catch(optionalConfiguration),
+			]), CATALOG_TIMEOUT_MS, () => new ApiError(0, "network", t("서버에 연결할 수 없습니다")));
+			if (token !== this.token) return;
+			this.tools = tools.tools;
+			if (read < this.catalogStatusRead) return;
+			this.publishModels(read, models);
+			this.publishedCatalog = read;
+			this.providers = providers;
+			this.serverDefault = config?.effectiveDefaults ?? null;
+			this.endpointDefaults = config?.endpointDefaults;
+			this.customProviders = config?.providers ?? [];
+			this.workdirInfo = config?.workdir ?? null;
+			this.toolsInfo = config?.tools ?? null;
+			this.catalogStatus(read, false);
+			this.hooks.catalog?.(this);
+		} catch (e) {
+			if (token !== this.token || read < this.catalogStatusRead) return;
+			this.catalogStatus(read, true);
+			if (this.blockConnection(e)) return;
+			this.retryCatalog(token, delay);
+		} finally {
+			attempt.abort();
+			if (this.catalogAttempt === attempt) this.catalogAttempt = undefined;
 		}
 	}
 
@@ -977,7 +1028,7 @@ export class ServerLink {
 		const token = this.token, read = ++this.modelRead;
 		const api = this.boundedApi(10_000);
 		try {
-			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(() => null)]);
+			const [providers, models, config] = await Promise.all([api.providers(), api.models(), api.configuration().catch(optionalConfiguration)]);
 			if (token !== this.token || read <= this.publishedCatalog) return false;
 			this.publishedCatalog = read;
 			this.catalogStatus(read, false);
@@ -989,21 +1040,26 @@ export class ServerLink {
 			if (config?.workdir) this.workdirInfo = config.workdir;
 			if (config?.tools) this.toolsInfo = config.tools;
 			void this.refreshModelSettings();
-			return true;
-		} catch {
-			if (token === this.token) this.catalogStatus(read, true);
-			return false; // the next sync retries
+			return !this.catalogStale;
+		} catch (e) {
+			if (token === this.token && read >= this.catalogStatusRead) {
+				this.catalogStatus(read, true);
+				if (!this.blockConnection(e) && this.online) this.retryCatalog(token);
+			}
+			return false;
 		}
 	}
 
 	/** Reread which models compaction, system jobs and fallback use. A server without them keeps null (no problem to flag). */
 	async refreshModelSettings(): Promise<void> {
+		const token = this.token;
 		const api = this.boundedApi(10_000);
 		const [c, s, f] = await Promise.all([
 			api.compactionSettings().catch(() => null),
 			api.systemModelSettings().catch(() => null),
 			api.fallbackModelSettings?.().catch(() => null) ?? null,
 		]);
+		if (token !== this.token) return;
 		this.compaction = c?.settings ?? null;
 		this.systemModel = s?.settings ?? null;
 		this.fallbackModel = f?.settings ?? null;

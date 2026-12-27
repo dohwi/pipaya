@@ -1723,6 +1723,11 @@ class AppStore {
         catchUpChats: (l) => {
           if (l === this.link) for (const id of this.visibleIds) void (this.recoverVisible(id) ?? this.chats[id]?.catchUp());
         },
+        catalog: (l) => {
+          if (this.links[l.id] !== l) return;
+          void l.refreshLaunchProfiles();
+          if (this.link === l) this.ensureDraftModel();
+        },
         event: (l, e) => this.onLinkEvent(l, e),
         // Pushed pages, scheduled tasks and goals use ephemeral events (never replayed by SSE): refresh them on every
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
@@ -1731,7 +1736,7 @@ class AppStore {
             const chats = l === this.link ? this.chats : this.parkedChats[l.id] ?? {};
             for (const chat of Object.values(chats)) invalidateChat(chat);
           }
-          void l.refreshLaunchProfiles();
+          if (warm && l.catalogReady) void l.refreshLaunchProfiles();
           this.serverExtensionFeed.onEvent(l.id, "extensions_updated", {});
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
@@ -2147,7 +2152,7 @@ class AppStore {
     }
     void this.refreshServerExtensions(undefined, { skipTools: !warm });
     void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
-    this.ensureDraftModel();
+    if (link.catalogReady) this.ensureDraftModel();
     await Promise.all([restoring, this.attachSettings(link, token, warm)]);
     if (link.id !== this.serverId || token !== this.attachToken) return;
     if (this.pendingTerminal !== null) {
@@ -3346,7 +3351,7 @@ class AppStore {
   /** A launch menu opened or typing began in a session-less draft. Never wait for this hint. */
   prepareChat(serverId: string | null, cwd: string, source: "chat" | "menu" | "draft" = "chat") {
     const link = serverId && this.links[serverId];
-    if (!link || !link.online || !link.loaded) return;
+    if (!link || !link.online || !link.loaded || link.catalogStale) return;
     const draft = source === "draft";
     if (!draft && this.waitingForLaunch(link)) return;
     const choice = draft ? this.draft : resolveLaunch(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
@@ -3383,10 +3388,16 @@ class AppStore {
     task.allowReclaim(true);
     try {
       this.preparingChat = undefined;
+      if (link.catalogReady === false) {
+        const verified = await link.waitForCatalog();
+        if (!current()) return;
+        if (!verified) return this.toast(t("목록을 불러오지 못했습니다"), "error");
+      }
       if (!selection && this.waitingForLaunch(link)) {
         await link.waitForLaunchProfiles();
         if (!current()) return;
       }
+      if (link.catalogReady === false) return;
       const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
       if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
       if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
@@ -3864,6 +3875,19 @@ class AppStore {
     let destination: string | undefined;
     let seeded = false;
     try {
+      // Existing sessions may flush held input after a successful status read without making a model choice.
+      // A new session or handoff must also wait for the first catalog, even with a saved model in the draft.
+      if (link.catalogStale || ((!to || pending || !link.online) && link.catalogReady === false)) {
+        const focus = this.activeId, cwd = this.workdir;
+        const verified = await link.waitForCatalog();
+        if (tx.abort.signal.aborted || this.link !== link || (!to && (focus !== this.activeId || cwd !== this.workdir))) return false;
+        if (!verified) {
+          this.toast(t("목록을 불러오지 못했습니다"), "error", to);
+          return false;
+        }
+        if (pending?.requestId !== this.nextConnection(sourceId)?.requestId || !this.canSendMarkedMedia(files, to)) return false;
+        if (!to) this.ensureDraftModel();
+      }
       if (sourceId && pending) {
         const { session, kind } = pending.destination
           ? { session: await api.getSession(pending.destination), kind: "handedOff" }
@@ -3890,14 +3914,6 @@ class AppStore {
       if (!to) {
         const focus = this.activeId, cwd = this.workdir;
         const stillHere = () => this.activeId === focus && this.workdir === cwd;
-        // The composer is usable a moment before the server's model list is read: a message typed and sent in that window
-        // used to be refused as "no model". Wait for the first load (bounded), then let the draft resolve from it.
-        if (!this.draft.model && !this.sessionsLoaded) {
-          await this.link?.waitForLoaded();
-          if (tx.abort.signal.aborted || this.link !== link) return false;
-          if (!stillHere()) return false;
-          this.ensureDraftModel();
-        }
         const d = this.draft;
         if (!d.model) {
           this.toastNoModel();
@@ -4056,6 +4072,7 @@ class AppStore {
     const api = link?.api;
     text = promptInputText(text, verbatim);
     if (!api || !link || !chat || (!text && !images.length && !files.length)) return false;
+    if (link.catalogStale && (!(await link.waitForCatalog()) || this.link !== link || this.chatOf(to) !== chat)) return false;
     if (!this.canSendMarkedMedia(files, to)) return false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;

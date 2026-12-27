@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
+import { ApiError } from "../src/lib/api";
 import { chatRecovered, invalidateChat, recoverChat } from "../src/lib/chat-recovery";
 import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
 import type { ServerLink as ServerLinkType } from "../src/lib/server-link.svelte";
@@ -22,6 +23,7 @@ beforeAll(async () => {
 			{
 				name: "runes",
 				setup(builder) {
+					builder.onResolve({ filter: /\/src\/lib\/api$/ }, ({ path }) => ({ path: `${path}.ts`, external: true }));
 					builder.onLoad({ filter: /(?:server-link|chat)\.svelte\.ts$/ }, async ({ path }) => {
 						const raw = await Bun.file(path).text();
 						const rewritten = raw.replace(/from "(\.\/[^"]+)"/g, (_, rel) => `from ${JSON.stringify(resolve("src/lib", rel))}`);
@@ -242,21 +244,72 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
-	test("reconnecting with an unreadable catalog keeps the last models but marks them unverified", async () => {
-		const { link, api } = setup();
+	function boot() {
+		const fixture = setup();
+		const { state, api } = fixture;
+		state.net = "connecting";
+		state.loaded = false;
+		state.refreshModelSettings = async () => {};
 		Object.assign(api, {
 			scoped: () => api, health: async () => ({}), listSessions: async () => ({ sessions: [] }),
 			workspace: async () => null, groups: async () => [], providers: async () => [],
-			configuration: async () => null, tools: async () => ({}),
-			models: async () => { throw new Error("catalog offline"); },
+			configuration: async () => null, tools: async () => ({ tools: [] }), models: async () => [],
 		});
-		link.loaded = true;
+		return fixture;
+	}
+
+	test("a catalog failure leaves the transcript online, then a catalog-only retry verifies a send", async () => {
+		const { link, api, streams, ready } = boot();
+		let reads = 0;
+		Object.assign(api, { models: async () => {
+			if (!reads++) throw new Error("catalog offline");
+			return [{ id: "new" }];
+		} });
 		link.models = [{ id: "old" }] as typeof link.models;
 		try {
 			await link.sync();
-			expect(link.netError).toContain("catalog offline");
+			streams[0]!.onOpen!();
+			await Bun.sleep(0);
+			expect(ready).toEqual([false]);
+			expect(link.online).toBe(true);
+			expect(link.netError).toBe("");
+			expect(link.catalogReady).toBe(false);
 			expect(link.models[0]?.id).toBe("old");
 			expect(link.catalogStale).toBe(true);
+			expect(await link.waitForCatalog()).toBe(true);
+			expect(link.models[0]?.id).toBe("new");
+			expect(streams).toHaveLength(1);
+		} finally { link.stop(); }
+	});
+
+	for (const status of [401, 403, 426]) test(`catalog ${status} closes an open stream and blocks queued callbacks`, async () => {
+		const { link, api, streams, ready } = boot();
+		const gate = Promise.withResolvers<never>();
+		Object.assign(api, { configuration: () => gate.promise });
+		try {
+			await link.sync();
+			streams[0]!.onOpen!();
+			gate.reject(new ApiError(status, status === 426 ? "client_too_old" : "denied", "denied"));
+			await Bun.sleep(0);
+			streams[0]!.onOpen!();
+			streams[0]!.onError!();
+			expect(link.net).toBe(status === 426 ? "incompatible" : "unauthorized");
+			expect(await link.waitForCatalog()).toBe(false);
+			expect(ready).toEqual([false]);
+		} finally { link.stop(); }
+	});
+
+	test("a denied snapshot never subscribes; missing configuration on an older server is optional", async () => {
+		const { link, api, streams } = boot();
+		Object.assign(api, { eventHead: async () => { throw new ApiError(401, "denied", "denied"); } });
+		try {
+			await link.sync();
+			expect(streams).toHaveLength(0);
+			expect(link.net).toBe("unauthorized");
+			Object.assign(api, { eventHead: async () => ({ latestId: 1 }), configuration: async () => { throw new ApiError(404, "not_found", "route not found"); } });
+			await link.sync();
+			streams[0]!.onOpen!();
+			expect(await link.waitForCatalog()).toBe(true);
 		} finally { link.stop(); }
 	});
 
@@ -1021,10 +1074,11 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		link.stop();
 	});
 
-	test("sync stages catalog after sidebar lists and waits for SSE onOpen before marking online", async () => {
+	test("session snapshot and stream open independently of a stalled catalog; obsolete opens are ignored", async () => {
 		const order: string[] = [];
 		let openStream: (() => void) | undefined;
 		let readyCount = 0;
+		const catalogs: PromiseWithResolvers<{ id: string }[]>[] = [];
 		const link = new ServerLink(
 			{ id: "srv10", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
 			{ event: () => {}, ready: () => { readyCount++; } },
@@ -1039,7 +1093,12 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
 			eventHead: async () => ({ latestId: 5 }),
-			models: async () => { order.push("models"); return []; },
+			models: () => {
+				order.push("models");
+				const gate = Promise.withResolvers<{ id: string }[]>();
+				catalogs.push(gate);
+				return gate.promise;
+			},
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
 			configuration: async () => null,
@@ -1047,6 +1106,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			systemModelSettings: async () => null,
 			repos: async () => ({ repos: {} }),
 			subscribe: (handlers: { onOpen?: () => void }) => {
+				order.push("subscribe");
 				openStream = handlers.onOpen;
 				return () => {};
 			},
@@ -1058,7 +1118,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		await Promise.all([link.ensureConnected(), link.resume(true)]);
 		// The initial EventSource handshake is still pending. Don't tear it down for a focus event.
 		await link.resume(false);
-		expect(order).toEqual(["listSessions", "models"]);
+		expect(order).toEqual(["listSessions", "subscribe", "models"]);
 		expect(link.listed).toBe(true);
 		expect(link.loaded).toBe(true);
 		const first = openStream;
@@ -1068,7 +1128,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		await link.sync();
 		first?.();
 		second?.();
-		expect(order).toEqual(["listSessions", "models", "listSessions", "models", "listSessions", "models"]);
+		expect(order).toEqual(["listSessions", "subscribe", "models", "listSessions", "subscribe", "models", "listSessions", "subscribe", "models"]);
 		// Must not claim "online" or fire ready() before EventSource opens.
 		expect(link.online).toBe(false);
 		expect(readyCount).toBe(0);
@@ -1076,6 +1136,16 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		openStream?.();
 		expect(link.online).toBe(true);
 		expect(readyCount).toBe(1);
+		expect(link.catalogReady).toBe(false);
+		expect(await link.waitForCatalog(0)).toBe(false);
+		const sending = link.waitForCatalog(1000);
+		catalogs[2]!.resolve([{ id: "current" }]);
+		expect(await sending).toBe(true);
+		catalogs[1]!.resolve([{ id: "old" }]);
+		catalogs[0]!.reject(new ApiError(401, "unauthorized", "old"));
+		await Bun.sleep(0);
+		expect(link.models[0]?.id).toBe("current");
+		expect(link.online).toBe(true);
 		link.stop();
 	});
 
