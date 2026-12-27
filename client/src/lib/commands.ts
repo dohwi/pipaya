@@ -4,6 +4,7 @@ import { isAcpChat, isAcpProvider } from "./agent-family";
 import { modelArgument, modelDisplayName, providerDisplayName } from "./model-name";
 import { ACTIVITY_LABEL, activityOf } from "./activity";
 import { workDir } from "./nav";
+import { relativeToRoot } from "./workdir-path";
 import type { PaletteItem, PaletteSpec } from "./store-model";
 import { cliValue } from "./acp-auto";
 import { sessionTitle } from "./session-title";
@@ -82,6 +83,7 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 	const model = modelDisplayName(link?.models ?? [], s.provider, s.model);
 	const folder = workDir(s);
 	const project = app.projectNameOfFolder(server, folder);
+	const relative = relativeToRoot(folder, link?.workspace?.root);
 	const statusOf = () => {
 		if (link?.closedSessionById.has(s.id) || (s.closed && !link?.sessionById.has(s.id))) return "closed";
 		return link ? activityOf(link.data, s.id, server) : "idle";
@@ -89,7 +91,7 @@ function chatPaletteItem(server: string, s: Session, when = s.updatedAt): Palett
 	return {
 		id: `${server}:${s.id}`,
 		title: sessionTitle(s.title),
-		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? folder, model].filter(Boolean).join(" · "),
+		sub: [s.name && `@${s.name}`, serverName, project, app.sidebar.dirName(server, folder) ?? (relative === "." ? t("서버 기본 폴더") : relative), model].filter(Boolean).join(" · "),
 		keywords: [s.purpose, folder, s.cwd, s.provider, providerDisplayName(link?.providers ?? [], s.provider), s.model].filter(Boolean).join(" "),
 		when,
 		get status() { return statusOf(); },
