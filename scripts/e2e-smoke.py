@@ -2637,17 +2637,23 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             }""" % icon.removeprefix("img:"))
             page.reload()
             mark = page.locator('[data-block="project:manual:pair"] .projtoggle .dicon')
+            # Both views stay mounted. The rail must share the fallback, recovered picture and live edits.
+            rail = page.locator('[data-part="rail"] .agent[aria-label^="QA pair,"]')
             page.wait_for_function("window.pictureReads === 2")
+            expect(rail.locator(".tile")).to_have_text("Q")
             expect(mark).to_have_text("Q")
             page.evaluate("window.stream.dispatchEvent(new Event('error'))")
             expect(mark.locator("img")).to_have_js_property("complete", True)
             assert mark.locator("img").evaluate("img => img.naturalWidth > 0")
+            expect(rail.locator("img")).to_have_attribute("src", mark.locator("img").get_attribute("src"))
             choose({"text": "P"})
+            expect(rail.locator(".tile")).to_have_text("P")
             expect(mark).to_have_text("P")
             choose({"image": icon})
             expect(mark.locator("img")).to_be_visible()
             assert page.evaluate("window.pictureReads") == 3  # reuses the recovered blob
             choose(None)
+            expect(rail.locator(".tile")).to_have_text("Q")
             expect(mark).to_have_text("Q")
 
         def phone_composer_fit():

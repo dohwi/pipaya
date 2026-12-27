@@ -84,6 +84,10 @@ describe("labels", () => {
 		]);
 		expect(new Set(shown.map((l) => l.initial)).size).toBe(shown.length);
 	});
+	test("manual siblings with the same prefix stay distinct", () => {
+		const initials = ["shop-web", "shop-api"].map(name => memberLabel(`/r/${name}`, HOME, { git: false, repos: {} }).initial);
+		expect(initials).toEqual(["SW", "SA"]);
+	});
 	test("custom dir name beats the branch; manual members use leaf", () => {
 		const repos: RepoMap = { "/r": { root: "/r", top: "/r", branch: "dev" } };
 		expect(memberLabel("/r", HOME, { git: true, repos, customName: "Main" })).toEqual({ name: "Main", initial: "M" });
