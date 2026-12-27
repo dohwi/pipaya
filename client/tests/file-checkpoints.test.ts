@@ -1,43 +1,8 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { compileModule } from "svelte/compiler";
-import ts from "typescript";
-import type * as ChatModule from "../src/lib/chat.svelte";
+import { describe, expect, test } from "bun:test";
+import { loadRunes } from "./compile-runes";
 import type { Api } from "../src/lib/api";
 
-let ChatState: typeof ChatModule.ChatState;
-let dir: string;
-
-beforeAll(async () => {
-	dir = await mkdtemp(join(tmpdir(), "pipaya-chat-ckpt-"));
-	const build = await Bun.build({
-		entrypoints: [resolve("src/lib/chat.svelte.ts")],
-		target: "bun",
-		plugins: [
-			{
-				name: "runes",
-				setup(builder) {
-					builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
-						const source = ts.transpileModule(await Bun.file(path).text(), {
-							compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-						}).outputText;
-						return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
-					});
-				},
-			},
-		],
-	});
-	if (!build.success) throw new Error(build.logs.join("\n"));
-	const file = join(dir, "chat.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
-	({ ChatState } = await import(file));
-});
-
-afterAll(async () => {
-	if (dir) await rm(dir, { recursive: true, force: true });
-});
+const { ChatState } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte");
 
 describe("ChatState file checkpoints & rewind", () => {
 	test("loadCheckpoints indexes turns by turnSeq and session_rewound truncates transcript", async () => {
