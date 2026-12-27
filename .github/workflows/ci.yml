@@ -73,7 +73,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
-  server:
+  server-checks:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -94,6 +94,20 @@ jobs:
         run: bun audit --audit-level=high
       - name: App and server carry the same version
         run: bun ../scripts/check-versions.ts
+
+  # main requires the exact context "server". A skipped required job counts as
+  # passing, so explicitly reject anything other than two successful dependencies.
+  server:
+    needs: [server-checks, server-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require static checks and all test shards
+        env:
+          CHECKS: ${{ needs.server-checks.result }}
+          TESTS: ${{ needs.server-tests.result }}
+        run: test "$CHECKS" = success && test "$TESTS" = success
 
   client:
     runs-on: ubuntu-24.04
