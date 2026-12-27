@@ -64,6 +64,7 @@ export function localizeFields(fields: readonly SettingField[], table: Translati
 	return fields.map((f) => ({
 		...f,
 		label: l(f.label),
+		...(f.section ? { section: l(f.section) } : {}),
 		...(f.description !== undefined ? { description: l(f.description) } : {}),
 		...(f.placeholder !== undefined ? { placeholder: l(f.placeholder) } : {}),
 		...(f.options ? { options: f.options.map((o) => ({ ...o, label: l(o.label) })) } : {}),

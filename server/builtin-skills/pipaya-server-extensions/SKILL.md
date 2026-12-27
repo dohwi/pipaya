@@ -13,6 +13,10 @@ For new marketplace IDs, use lowercase ASCII letters and digits with single hyph
 
 A folder extension can describe itself in `package.json` so Settings shows a page like a client extension's: `version`, `description`, and under `"pipaya"`: `title`, `descriptions` (`{ "en": "...", "ko": "..." }`) and `settings`, a list of fields (`key`, `type` string/number/boolean/select, `label`, `description`, `placeholder`, `default`, `required`, `secret`, `device`, `format`, `min`, `max`, `options`, `readonly`, `component` (a `ui-components` component of the companion client extension that draws this one field), `when` (show a field only for some values of an earlier one, e.g. `{ "key": "mode", "equals": "advanced" }`), max 20; same shape as a client manifest's `settings`). The form edits the object behind `pi.settings`.
 
+Optional server field `section` (a label up to 60 characters, translated like `label`) groups related controls in a collapsed section below the main fields. This changes presentation only: `when`, validation and saving still apply. Older clients render a flat form.
+
+For a server-only editable plain string, `"picker": "paired-devices"` offers a multi-select list from the selected server's admin-only paired devices. Only the selected IDs are stored (up to 64 lowercase 16-hex IDs separated by commas, empty string for none). Older clients show a text field. Always validate IDs and permissions on the server; this is a presentation hint, not authorization.
+
 Korean and English are both required for anything a person reads (rule book: `docs/i18n.md` in the app repository):
 write `title`, `description` and the form in one language, then add `pipaya.descriptions` (`{ "en": "...", "ko": "..." }`)
 and `pipaya.translations` (`{ "ko": { "<text as written>": "<translation>" } }`) for the title, every `label`,
