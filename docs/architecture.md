@@ -51,7 +51,8 @@ This belongs with common instructions: `before_agent_start` can replace or appen
 
 - **Persisted** events have an increasing `id` and are replayed after a reconnect (`?after=` or `Last-Event-ID`). They are kept for 24 hours; messages are stored separately.
 - **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
-- On first load the client reads a snapshot, then subscribes from the event id that came with it. After a drop it resumes from its last id and calls `catchUp()` for what a replay cannot carry.
+- The client reads the event boundary **before** listing sessions, then opens the stream from that boundary. Catalog reads run independently: conversations can open while a model list is slow, but a send cannot rely on stale choices. Authentication and compatibility failures still block the link.
+- A reconnect normally replays from the last delivered id and calls `catchUp()` for live state. Clients opt into a retention floor in the activity snapshot and a `replay_reset` control frame on the stream. An expired or rewound cursor triggers a fresh snapshot; `lib/chat-recovery.ts` refreshes visible transcripts, retries failures, and defers hidden ones until opened. Numeric gaps alone are not evidence of expiration: filters and session deletion also skip ids.
 
 For a new chat or fork, `EventBus.commit()` stores the session, any copied history and the replay events in one synchronous transaction. It delivers `session_created` and then (for a branch) `session_forked` only after commit. A listener can read the branch immediately; a failed copy exposes neither a row nor an event.
 
@@ -127,7 +128,10 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | App state and actions | `lib/store.svelte.ts`, `lib/store/` |
 | Lists and badges after an event | `lib/store/event-handler.ts` |
 | The open transcript | `lib/chat.svelte.ts` |
-| Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
+| Going to one message of it | `jumpToMessage` → `lib/chat-history.ts` → `ChatState.readAt`: a distant hit uses a separate reading window around the target. Messages and sends keep updating the live tail. The ranges join only when they meet. |
+| Searching open conversations | `lib/open-chat-search.ts` retains both session and message cursors across bounded batches. The palette submits only to the active server and lets the reader resume a partial search. |
+| Streaming replies | `lib/markdown-split.ts`, `markdown.ts`, `patch-html.ts`: keep the formatted beginning of a large, simple list or table and escape its growing remainder as plain text. Complete replies always use the normal sanitized renderer. |
+| Delegate graph | `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. |
 | Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. Effort cycling wraps through the active model’s supported levels from `lib/thinking.ts`. Speed cycling follows the picker’s order from Auto, using explicit model tiers or a catalog lookup. The action queue reads the latest effort or speed after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
