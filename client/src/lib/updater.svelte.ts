@@ -21,6 +21,8 @@ type Phase = "idle" | "checking" | "available" | "downloading" | "ready" | "read
 
 const AUTO = "pipaya.update.auto"; // "0" turns the startup check off
 
+const NOTIFY = "pipaya.update.notify";
+
 type Mode = "desktop" | "android" | "none";
 function mode(): Mode {
 	if (!isTauri()) return "none";
@@ -34,9 +36,10 @@ class Updater {
 	current = $state("");
 	progress = $state(0); // 0..1, 0 while the size is unknown
 	error = $state("");
-	/** Hidden by "later" until the app is started again (not remembered), so every launch reminds the user. */
-	dismissed = $state("");
+	/** Silent startup checks and “later” leave the offer available in settings. */
+	private dismissed = $state("");
 	auto = $state(localStorage.getItem(AUTO) !== "0");
+	notify = $state(localStorage.getItem(NOTIFY) !== "0");
 	supported = mode() !== "none";
 
 	/** Gives the open server connection; set by the app so this file need not import the store. */
@@ -67,13 +70,22 @@ class Updater {
 		localStorage.setItem(AUTO, on ? "1" : "0");
 	}
 
+	setNotify(on: boolean) {
+		this.notify = on;
+		localStorage.setItem(NOTIFY, on ? "1" : "0");
+	}
+
+	showOffer() {
+		if (this.phase === "available") this.dismissed = "";
+	}
+
 	dismiss() {
 		this.dismissed = this.version;
 	}
 
-	/** Called at every launch: respects the setting; a newer version opens the update dialog. */
+	/** Called at every launch: respects the setting; a newer version can be offered silently. */
 	autoCheck() {
-		if (!this.supported || !this.auto) return;
+		if (!this.supported || !this.auto || this.phase !== "idle") return;
 		void this.check(false);
 	}
 
@@ -90,12 +102,12 @@ class Updater {
 				const { check } = await import("@tauri-apps/plugin-updater");
 				const found = await check({ timeout: 15000 });
 				this.update = found;
-				if (found) this.found(found.version);
+				if (found) this.found(found.version, manual);
 				else this.none();
 			} else {
 				const info = await fetchLatestRelease();
 				this.apkUrl = info.apkUrl;
-				if (isNewer(info.version, this.current)) this.found(info.version);
+				if (isNewer(info.version, this.current)) this.found(info.version, manual);
 				else this.none();
 			}
 		} catch (e) {
@@ -106,7 +118,8 @@ class Updater {
 		}
 	}
 
-	private found(version: string) {
+	private found(version: string, manual: boolean) {
+		this.dismissed = manual || (this.auto && this.notify) ? "" : version;
 		this.version = version;
 		this.phase = "available";
 	}

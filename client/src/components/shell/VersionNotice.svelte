@@ -34,9 +34,7 @@
 	const updateServer = () => app.updateServerSoftware();
 	const cancelUpdate = () => app.cancelServerUpdate();
 	function updateApp() {
-		void updater.check(true).then(() => {
-			if (updater.phase === "available") updater.dismissed = "";
-		});
+		void updater.check(true);
 	}
 </script>
 

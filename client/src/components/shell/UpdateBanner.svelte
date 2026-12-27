@@ -25,30 +25,32 @@
 </script>
 
 {#if updater.visible}
-	<StatusCard onclose={() => updater.dismiss()} dismissible={closable} label={t("업데이트")} tone="ok" {title}>
+	<StatusCard onclose={() => updater.dismiss()} dismissible={closable} label={t("업데이트")} tone="ok" roundMark {title}>
 		{#snippet mark()}<Icon name="download" />{/snippet}
-		<p class="ver">
-			{#if updater.current}<span class="mono">{updater.current}</span><span class="arrow" aria-hidden="true">→</span>{/if}
-			<b class="mono">{updater.version}</b>
-		</p>
+		<div class="ver">
+			{#if updater.current}<span class="mono"><span class="sr-only">{t("현재 버전")} </span>v{updater.current}</span><span class="arrow" aria-hidden="true">→</span>{/if}
+			<b class="mono"><span class="sr-only">{t("새 버전")} </span>v{updater.version}</b>
+		</div>
 		{#if allowing}
 			<p class="note">{t("설정에서 이 앱의 설치를 허용하고 돌아오면 업데이트가 이어집니다.")}</p>
-			<div class="actions"><Button onclick={() => updater.dismiss()}>{t("나중에")}</Button></div>
+			<div class="actions"><Button variant="ghost" onclick={() => updater.dismiss()}>{t("나중에")}</Button></div>
 		{:else if downloading}
 			<progress class="bar" max="100" value={updater.progress ? percent : undefined} aria-label={t("업데이트 진행률")}></progress>
 			{#if updater.phase === "downloading" && updater.progress}<p class="pct">{percent}%</p>{/if}
 		{:else}
+			<p class="note">{android ? t("앱에서 업데이트를 내려받아 설치합니다. Android에서 확인을 요청하면 안내에 따라 주세요.") : t("업데이트는 서명을 확인한 뒤 설치하고 앱을 다시 시작합니다.")}</p>
 			{#if updater.serverOffer}
 				<div class="with-server">
-					<span>{t("서버도 함께 업데이트")}</span>
-					<Switch checked={serverUpdater.withApp} label={t("서버도 함께 업데이트")} onchange={(on) => serverUpdater.setWithApp(on)} />
+					<div>
+						{t("서버도 함께 업데이트")}
+						{#if serverUpdater.withApp}<p id="server-update-hint">{t("대화 중이면 서버는 대화가 끝난 뒤 업데이트합니다.")}</p>{/if}
+					</div>
+					<Switch checked={serverUpdater.withApp} describedby={serverUpdater.withApp ? "server-update-hint" : undefined} label={t("서버도 함께 업데이트")} onchange={(on) => serverUpdater.setWithApp(on)} />
 				</div>
-				<p class="note">{t("서버를 먼저 업데이트한 뒤 앱을 업데이트합니다. 실행 중인 대화가 있으면 끝난 뒤 서버를 자동으로 업데이트합니다.")}</p>
 			{/if}
 			{#if updater.serverStep === "failed" && serverUpdater.error}<p class="note warn" role="alert">{serverUpdater.error}</p>{/if}
-			<p class="note">{android ? t("앱에서 업데이트를 내려받아 설치합니다. Android에서 확인을 요청하면 안내에 따라 주세요.") : t("업데이트는 서명을 확인한 뒤 설치하고 앱을 다시 시작합니다.")}</p>
 			<div class="actions">
-				<Button onclick={() => updater.dismiss()}>{t("나중에")}</Button>
+				<Button variant="ghost" onclick={() => updater.dismiss()}>{t("나중에")}</Button>
 				<Button variant="update" onclick={() => updater.install()}>{t("업데이트")}</Button>
 			</div>
 		{/if}
@@ -61,9 +63,13 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: var(--fs-md);
+		font-size: var(--fs-sm);
 		line-height: 20px;
 		color: var(--text-dim);
+	}
+	.ver .mono {
+		font-size: var(--fs-md);
+		overflow-wrap: anywhere;
 	}
 	.ver b {
 		color: var(--text);
@@ -74,13 +80,24 @@
 	.with-server {
 		align-self: stretch;
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		justify-content: space-between;
+		text-align: left;
+		padding: 16px 0;
+		border-top: 1px solid var(--border);
 		gap: 12px;
-		margin-top: 4px;
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		color: var(--text);
+	}
+	.with-server p {
+		margin: 4px 0 0;
+		color: var(--text-dim);
+		word-break: keep-all;
+	}
+	.actions :global(.btn) {
+		border-radius: var(--radius-pill);
+		padding-inline: 24px;
 	}
 	.warn {
 		color: var(--danger);

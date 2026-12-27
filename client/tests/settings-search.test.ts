@@ -262,7 +262,7 @@ test("device settings do not advertise a built-in sync server", () => {
 });
 
 test("search and deep links select the same device section", () => {
-	for (const [query, section] of [["zoom", "display"], ["terminal", "input"], ["알림음", "notifications"], ["안전 모드", "advanced"]] as const) {
+	for (const [query, section] of [["zoom", "display"], ["terminal", "input"], ["알림음", "notifications"], ["안전 모드", "advanced"], ["업데이트 알림", "advanced"]] as const) {
 		const hit = find(query, false).find(h => h.key.startsWith("item:"));
 		expect(hit?.target).toEqual({ tab: "general", sub: section });
 		expect(resolveSettingsTab(section)).toEqual(hit!.target);

@@ -145,19 +145,40 @@ describe("in-app Android update wiring", () => {
 	});
 });
 
-describe("Android install results", () => {
+describe("update offers and Android install results", () => {
 	// Exercise the updater without starting a webview or changing global Tauri mocks.
-	function fixture() {
+	function fixture(storage = new Map<string, string>()) {
 		const ts = readFileSync(new URL("../src/lib/updater.svelte.ts", import.meta.url), "utf8")
 			.replace(/^import .*$/gm, "").replace("export const updater", "const updater");
 		const js = new Bun.Transpiler({ loader: "ts" }).transformSync(ts);
 		const events = new EventTarget();
 		const doc = Object.assign(events, { visibilityState: "visible" });
 		const create = new Function("$state", "isTauri", "localStorage", "document", "t", `${js}\nreturn updater;`);
-		const app = create((v: unknown) => v, () => false, { getItem: () => null }, doc, (s: string) => s);
+		const app = create((v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s);
 		app.phase = "downloading";
 		return { app, doc };
 	}
+
+	test("silent launch checks keep an offer for settings, without suppressing manual checks", () => {
+		const storage = new Map<string, string>();
+		const first = fixture(storage).app;
+		first.found("2.0.0", false);
+		expect(first.visible).toBe(true);
+		first.setNotify(false);
+		const { app } = fixture(storage);
+		expect(app.auto).toBe(true);
+		app.found("2.0.0", false);
+		expect(app.visible).toBe(false);
+		expect(app.phase).toBe("available");
+		app.showOffer();
+		expect(app.visible).toBe(true);
+		app.dismiss();
+		expect(app.visible).toBe(false);
+		app.found("2.0.0", true);
+		expect(app.visible).toBe(true);
+		app.setNotify(true);
+		expect(fixture(storage).app.notify).toBe(true);
+	});
 
 	test("a failed install allows retry, while cancellation is not an error", async () => {
 		for (const failed of [true, false]) {

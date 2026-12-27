@@ -23,6 +23,9 @@
 	<SettingRow label={t("시작할 때 새 버전 확인")}>
 		<Switch checked={updater.auto} label={t("시작할 때 새 버전 확인")} onchange={(on) => updater.setAuto(on)} />
 	</SettingRow>
+	<SettingRow label={t("새 버전 알림")} hint={t("자동 확인으로 새 버전을 찾으면 업데이트 창을 표시합니다.")} dim={!updater.auto}>
+		<Switch checked={updater.notify} disabled={!updater.auto} label={t("새 버전 알림")} onchange={(on) => updater.setNotify(on)} />
+	</SettingRow>
 	<div class="card">
 		<div class="item">
 			<div class="meta">
@@ -39,7 +42,7 @@
 			</div>
 			<div class="actions">
 				{#if updater.phase === "available"}
-					<Button size="sm" variant="update" onclick={() => updater.install()}>{t("업데이트")}</Button>
+					<Button size="sm" variant="update" onclick={() => updater.showOffer()}>{t("업데이트")}</Button>
 				{:else if !downloading}
 					<Button size="sm" disabled={checking} onclick={checkAll}>
 						<svg class:spin={checking} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7" /><path d="M21 3v6h-6" /></svg>

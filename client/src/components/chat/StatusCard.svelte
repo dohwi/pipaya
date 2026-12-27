@@ -14,6 +14,7 @@
 		onclose,
 		label,
 		tone = "neutral",
+		roundMark = false,
 		title,
 		dismissible = true,
 		mark,
@@ -21,6 +22,7 @@
 	}: {
 		onclose: () => void;
 		label: string;
+		roundMark?: boolean;
 		tone?: "neutral" | "ok" | "bad";
 		title: string;
 		dismissible?: boolean;
@@ -31,7 +33,7 @@
 
 <Modal {onclose} {dismissible} {label} live="polite" width="xs" gutter="32px" layer={4} sheet={false}>
 	<div class="card">
-		<div class="mark {tone}">{@render mark()}</div>
+		<div class="mark {tone}" class:round={roundMark}>{@render mark()}</div>
 		<h2>{title}</h2>
 		{@render children?.()}
 	</div>
@@ -41,6 +43,8 @@
 	.card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px var(--dlg-px); text-align: center; }
 	.mark { width: 64px; height: 64px; display: grid; place-items: center; border-radius: var(--radius); border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); }
 	.mark.ok { color: var(--ok); border-color: var(--ok); }
+	.mark.round { width: 48px; height: 48px; border: none; border-radius: 50%; }
+	.mark.round.ok { background: var(--ok-soft); }
 	.mark.bad { color: var(--danger); border-color: var(--danger); }
 	.mark :global(svg:not(.logo)) { width: 28px; height: 28px; stroke-width: 2; }
 	h2 { margin: 4px 0 0; font-size: var(--fs-xl); }
