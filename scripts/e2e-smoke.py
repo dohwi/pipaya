@@ -547,6 +547,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     edit = settings.locator('[data-provider="seer"]').get_by_role("button", name="수정", exact=True)
                     edit.click()
                     editor = page.get_by_role("dialog", name="연결 수정")
+                    info_tab = editor.get_by_role("tab", name="연결 정보", exact=True)
+                    keys_tab = editor.get_by_role("tab", name="API 키와 프록시", exact=True)
+                    models_tab = editor.get_by_role("tab", name="모델 (1)", exact=True)
+                    expect(info_tab).to_have_attribute("aria-selected", "true")
+                    keys_tab.click()
+                    expect(editor.get_by_role("tabpanel", name="API 키와 프록시")).to_be_visible()
+                    models_tab.click()
+                    expect(models_tab).to_have_attribute("aria-selected", "true")
                     expect(editor.locator(".mname")).to_have_text("Seer")
                     provider_path = "/configuration/providers/seer"
                     replacement = {"name": "Seer upstream", "api": "openai-completions", "baseUrl": DEAD_URL,
@@ -564,6 +572,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                         editor.get_by_role("button", name="취소", exact=True).click()
                         expect(editor).to_have_count(0)
                         edit.click()
+                        expect(info_tab).to_have_attribute("aria-selected", "true")
+                        models_tab.click()
                         expect(editor.locator(".mname")).to_have_text("Replacement")
                         with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(provider_path) and r.status == 200):
                             save.click()

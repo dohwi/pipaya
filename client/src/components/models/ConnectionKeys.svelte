@@ -58,11 +58,10 @@
 {/snippet}
 
 <section class="fsec">
-	<div class="section-label">{t("API 키와 프록시")}</div>
-	<FormField label={t("프록시")} hint={t("이 연결의 모든 요청이 이 주소를 거쳐 나갑니다. API 연결은 http:// 와 https:// 프록시만 쓸 수 있습니다. 비워 두면 서버에서 바로 나갑니다.")}>
+	<FormField label={t("프록시")} hint={t("HTTP 또는 HTTPS 프록시 주소입니다. 비워 두면 서버에서 직접 연결합니다.")}>
 		<div class="inline">
 			<input class="field mono" bind:value={form.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
-			<Button size="sm" disabled={busy || checks.conn === "running"} onclick={() => check("conn")}>{t("IP 확인")}</Button>
+			<Button disabled={busy || checks.conn === "running"} onclick={() => check("conn")}>{t("IP 확인")}</Button>
 		</div>
 	</FormField>
 	{@render checkLine("conn")}
@@ -75,7 +74,7 @@
 		</FormField>
 	{/if}
 	{#if form.keys.length}
-		<p class="hint note">{t("각 키의 동시 요청 수를 비워 두면 연결과 모델의 한도만 적용합니다. 응답 전에 한도 초과나 키 거부가 발생하면 다음 키로 재시도합니다.")}</p>
+		<p class="hint note">{t("키 한도를 비우면 연결과 모델 한도만 적용됩니다. 응답 전에 키가 거부되거나 한도를 넘으면 다음 키로 재시도합니다.")}</p>
 		<ul class="keys">
 			{#each form.keys as k, i (k.uid)}
 				{@const until = cooling(k)}
@@ -111,7 +110,7 @@
 					<FormField label={t("이 키의 프록시")} hint={t("비워 두면 연결의 프록시를 씁니다.")}>
 						<div class="inline">
 							<input class="field mono" bind:value={k.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
-							<Button size="sm" disabled={busy || checks[String(k.uid)] === "running"} onclick={() => check(String(k.uid), k)}>{t("IP 확인")}</Button>
+							<Button disabled={busy || checks[String(k.uid)] === "running"} onclick={() => check(String(k.uid), k)}>{t("IP 확인")}</Button>
 						</div>
 					</FormField>
 					{@render checkLine(String(k.uid))}
