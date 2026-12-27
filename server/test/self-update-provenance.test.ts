@@ -141,4 +141,19 @@ describe.skipIf(!hasGit)("self-update against a real shallow checkout", () => {
 		expect(bad.exitCode).not.toBe(0);
 		expect(bad.stderr.toString()).toContain("not on main");
 	}, 60_000);
+	test.skipIf(process.platform === "win32")("Canary checks dev, not the remote default, unless a trusted branch was specified", () => {
+		const installer = join(import.meta.dir, "..", "..", "install.sh");
+		git(remote, "update-ref", "refs/heads/dev", offBranch);
+		git(remote, "update-ref", "refs/tags/canary", main[699]!);
+		for (const branch of ["dev", "elsewhere"]) {
+			const p = Bun.spawnSync(["bash", installer, "server", "--no-service", "--channel", "canary", "--dir", join(dir, `canary-${branch}`),
+				...(branch === "dev" ? [] : ["--branch", branch])], {
+				windowsHide: true, stdout: "pipe", stderr: "pipe",
+				env: { ...process.env, ...quiet, HOME: dir, PIPAYA_RELEASE_BRANCH: "", PIPAYA_REPO: `file://${remote}` },
+			});
+			expect(p.exitCode).not.toBe(0);
+			expect(p.stderr.toString()).toContain(`not on ${branch}`);
+		}
+	}, 60_000);
+
 });

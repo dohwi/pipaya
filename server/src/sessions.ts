@@ -25,7 +25,8 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
+import { DelegateGraph } from "./delegate-graph.ts";
+import { THINKING_LEVELS, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, REMOTE_PEER_HELP, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
@@ -129,8 +130,7 @@ function modelHints(text: string): string[] {
 	return [`${HINT_OPEN}$[provider/model] identifies an exact model, not a command. Only when the user asks to delegate to it, pass the entire bracket contents (without brackets) as delegate.model. If policy requires a role's own model, omit model only for a matching role. Respect tool and model restrictions. If unavailable or denied, report it; do not substitute another model.</pipaya-hint>`];
 }
 
-/** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
-export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
+export type { DelegateRun } from "./delegate-graph.ts";
 
 // A JSON message body cannot tag itself as a server-generated notice.
 // Only PeerHost can mark a delivery. Remote work carries hop depth, but has no local inbox access.
@@ -3079,30 +3079,12 @@ export class SessionManager {
 		return finished.length;
 	}
 
-	/**
-	 * The `delegate` calls of the active sessions, for the graph view. Each says whether its role has a file (a free role
-	 * has none) and the model it ran on; for a call still running (no result yet) that is the model it would get by the same
-	 * rule as `delegate`: the `model` argument when the policy takes one, else the role file's, else the session's own.
-	 */
-	async delegateRuns(): Promise<DelegateRun[]> {
-		const pol = this.delegatePolicy();
-		const disabled = this.disabledSubagents();
-		const roles = new Map<string, Map<string, SubagentDef>>(); // per cwd, read once per request
-		const configured = new Map<string, Promise<boolean | undefined>>();
-		return Promise.all(this.store.delegateCalls().map(async ({ cwd, provider, sessionModel, ...c }) => {
-			let defs = roles.get(cwd);
-			if (!defs) roles.set(cwd, (defs = loadSubagents(cwd, this.home, disabled)));
-			const def = defs.get(c.role);
-			const running = c.doneAt === null && (this.live.get(c.sessionId)?.agent.state.pendingToolCalls.has(c.callId) ?? false);
-			let model = c.model;
-			if (!model) {
-				const asked = c.asked && pol.policy !== "defined" ? c.asked : undefined;
-				const spec = asked ?? def?.model;
-				const target = await this.delegateTarget(provider, sessionModel, spec, !!asked && pol.policy === "any", configured);
-				model = `${target.provider}/${target.model}`;
-			}
-			return { ...c, free: !def, running, model };
-		}));
+	private graph = new DelegateGraph();
+
+	delegateRuns(since?: string) {
+		return this.graph.read(this.store.delegateCalls(), this.home, this.disabledSubagents(), this.delegatePolicy().policy,
+			(id, call) => this.live.get(id)?.agent.state.pendingToolCalls.has(call) ?? false,
+			this.delegateTarget.bind(this), since);
 	}
 
 	/** Live state of every session that is running or waiting on the user (idle sessions are omitted). */

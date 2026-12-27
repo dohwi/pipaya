@@ -1669,6 +1669,9 @@ export const en: Record<string, string> = {
 	"그룹 해제": "Ungroup",
 	"그룹 해제 (대화는 그대로 남습니다)": "Ungroup (the chats stay)",
 	"검색 결과가 없습니다": "No results",
+	"아직 일치하는 메시지를 찾지 못했습니다": "No matches found so far",
+	"검색 결과가 일부만 표시됩니다": "Search results are partial",
+	"계속 검색": "Continue searching",
 
 	/* ---- skills ---- */
 	"서버가 스킬 기능을 지원하지 않습니다. 서버를 최신 버전으로 재시작한 뒤 다시 시도하세요.": "The server doesn't support skills. Restart it on the latest version and try again.",

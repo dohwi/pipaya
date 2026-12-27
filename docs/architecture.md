@@ -53,7 +53,8 @@ Keep the chat's stable instructions and tool schemas small. Put detailed option 
 
 - **Persisted** events have an increasing `id` and are replayed after a reconnect (`?after=` or `Last-Event-ID`). They are kept for 24 hours; messages are stored separately.
 - **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
-- On first load the client reads a snapshot, then subscribes from the event id that came with it. After a drop it resumes from its last id and calls `catchUp()` for what a replay cannot carry.
+- The client reads the event boundary **before** listing sessions, then opens the stream from that boundary. Catalog reads run independently: conversations can open while a model list is slow, but a send cannot rely on stale choices. Authentication and compatibility failures still block the link.
+- A reconnect normally replays from the last delivered id and calls `catchUp()` for live state. Clients opt into a retention floor in the activity snapshot and a `replay_reset` control frame on the stream. An expired or rewound cursor triggers a fresh snapshot; `lib/chat-recovery.ts` refreshes visible transcripts, retries failures, and defers hidden ones until opened. Numeric gaps alone are not evidence of expiration: filters and session deletion also skip ids.
 
 For a new chat or fork, `EventBus.commit()` stores the session, any copied history and the replay events in one synchronous transaction. It delivers `session_created` and then (for a branch) `session_forked` only after commit. A listener can read the branch immediately; a failed copy exposes neither a row nor an event.
 
@@ -145,6 +146,14 @@ Put new logic that can stand alone in its own module and call it from here, as `
 On a cold server switch or reload, `openServer` captures the saved pane once. Until `attach` resolves it, `Pane` does not mount a session-less composer: a blank draft and its send lock belong to the folder, not the restored conversation. Explicit navigation supersedes the restore. With no saved pane a new chat remains usable during connection.
 
 Rules without UI state go in plain `.ts` files with their own tests. Folder roles: [client/README.md](../client/README.md#layout). Look and spacing: [design-system.md](design-system.md). Text: [i18n.md](i18n.md).
+
+### Transcript and graph lifetime
+
+- A hover keeps one speculative transcript beyond the recent chat cache. A different hover cancels the previous requests unless the chat is visible or owns unsent input. Opening it promotes the same transcript. Evicting it also aborts the older-page prefetch.
+- For a distant hit, `lib/chat-history.ts` calls `ChatState.readAt` to read a window around the target rather than loading the gap. The latest transcript continues receiving messages; the ranges join only when they meet.
+- `lib/open-chat-search.ts` keeps session and message cursors across bounded batches. It includes unseen arrivals from the active server before declaring completion. Continue a partial search from the palette.
+- `markdown-split.ts`, `markdown.ts` and `patch-html.ts` keep settled blocks intact while the end grows. For a large, simple list or table, the overflow is escaped text. Finished replies always use the normal sanitized renderer.
+- `lib/graph-runs.svelte.ts` polls `server/src/delegate-graph.ts`. Reuse only resolved history; check role files and live state separately. A new subscription cancels the old one. Backfill at most four missing queue snapshots per server at once.
 
 ## Module boundaries
 

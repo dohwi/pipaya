@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import { badRequest } from "../src/errors.ts";
-import { maintainDb, MIGRATIONS, openDb } from "../src/db.ts";
+import { maintainDb, openDb } from "../src/db.ts";
 import type { PeerNetworkRequest, PeerOperation, PeerOptions, PeerRejection } from "../src/extensions/types.ts";
 import { PEER_OPTIONS, type OutboundPeer, type PeerHost } from "../src/peers.ts";
 import { askQuestion, builtinAsk, type QuestionManager } from "../src/questions.ts";
@@ -437,7 +437,7 @@ test("migration preserves pre-existing sessions without inventing ownership, and
 	const original = { id: "old", name: "A1", cwd, title: "old", purpose: "", provider: "echo", model: ECHO_MODEL.id,
 		thinkingLevel: "off" as const, systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 };
 	new SessionStore(db).create(original);
-	db.exec(`DROP TABLE peer_origin; PRAGMA user_version = ${MIGRATIONS.length - 1}`);
+	db.exec("DROP TABLE peer_origin; PRAGMA user_version = 66"); // before the ownership migration
 	db.close();
 	db = openDb(path);
 	try {

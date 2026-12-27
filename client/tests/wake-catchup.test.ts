@@ -1,42 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { compileModule } from "svelte/compiler";
-import ts from "typescript";
+import { describe, expect, test } from "bun:test";
 import type { Api } from "../src/lib/api";
-import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
+import { loadRunes } from "./compile-runes";
 import { setLang } from "../src/lib/i18n";
 
-let ChatState: typeof ChatStateType;
-let formatRunError: (error: string | undefined | null) => string;
-let dir: string;
-beforeAll(async () => {
-	// The real rune module, compiled with Svelte (same approach as stream-retry.test.ts).
-	dir = await mkdtemp(join(tmpdir(), "pipaya-wake-catchup-"));
-	const build = await Bun.build({
-		entrypoints: [resolve("src/lib/chat.svelte.ts")], target: "bun",
-		plugins: [{ name: "runes", setup(builder) {
-			builder.onResolve({ filter: /\/src\/lib\/(api|i18n)\.ts$/ }, ({ path }) => ({ path, external: true }));
-			builder.onLoad({ filter: /chat\.svelte\.ts$/ }, async ({ path }) => {
-				const source = ts.transpileModule(await Bun.file(path).text(), {
-					compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-				}).outputText;
-				const linked = source
-					.replace('from "./api"', `from ${JSON.stringify(resolve("src/lib/api.ts"))}`)
-					.replace('from "./i18n"', `from ${JSON.stringify(resolve("src/lib/i18n.ts"))}`);
-				return { contents: compileModule(linked, { filename: path, generate: "client" }).js.code, loader: "js" };
-			});
-		} }],
-	});
-	if (!build.success) throw new Error(build.logs.join("\n"));
-	const file = join(dir, "chat.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
-	const mod = await import(file);
-	ChatState = mod.ChatState;
-	formatRunError = mod.formatRunError;
-});
-afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+const { ChatState, formatRunError } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte", ["api", "i18n"]);
 
 const assistant = (text: string, stopReason = "pending") => ({ role: "assistant", content: [{ type: "text", text }], stopReason, timestamp: Date.now() });
 

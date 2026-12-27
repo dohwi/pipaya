@@ -58,8 +58,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async () => ({ sessions: sessions.activity(), unread: unread.list() }),
 	});
 	app.get("/delegates", {
-		schema: { response: { 200: S.DelegateRuns, ...S.errors(401) } },
-		handler: async () => ({ runs: await sessions.delegateRuns() }),
+		schema: { querystring: Type.Object({ since: Type.Optional(Type.String({ maxLength: 64 })) }), response: { 200: S.DelegateRuns, ...S.errors(401) } },
+		handler: async req => sessions.delegateRuns(req.query.since),
 	});
 	app.post("/sessions/:id/read", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ ok: Type.Boolean() }), ...S.errors(401) } },
@@ -473,18 +473,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req) => {
 			sessions.get(req.params.id);
 			const { after, limit, tail, before, turn, omitToolImages, deferToolText } = req.query;
-			const rows = store.messages(req.params.id, tail ? { after, tail, before, wholeTurn: turn === true } : { after, limit: limit ?? 1000 });
-			return { messages: omitToolImages || deferToolText ? rows.map((r) => {
+			const rows = store.messages(req.params.id, { after, limit: limit ?? 1000, tail, before, wholeTurn: turn === true, deferToolText });
+			return { messages: omitToolImages ? rows.map((r) => {
 				const msg = r.message;
-				// Only project ordinary, single-block text results. Test before stripping images:
-				// mixed content, ACP render hints and special tool payloads keep their normal semantics.
-				if (deferToolText && msg.role === "toolResult" && ["read", "bash", "grep"].includes(msg.toolName)
-					&& !(msg.details && typeof msg.details === "object" && ("acp" in msg.details || "image" in msg.details))
-					&& Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string") {
-					const bytes = Buffer.byteLength(msg.content[0].text);
-					if (bytes > 4096) return { ...r, deferredTextBytes: bytes, message: { ...msg, content: [] } };
-				}
-				if (!omitToolImages) return r;
 				// ACP can return in-memory images without a corresponding workspace file.
 				const acp = msg.role === "toolResult" && msg.details && typeof msg.details === "object" && "acp" in msg.details;
 				return { ...r, message: acp ? stripOversizedToolResultImages(msg) : stripToolMessageImages(msg) };

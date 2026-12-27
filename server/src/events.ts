@@ -200,9 +200,24 @@ export class EventBus {
 		}
 	}
 
+	/** Missing prefix at database open, then the highest cursor lost to retention. Never infer gaps from a filtered stream. */
+	prunedThrough(): number {
+		const row = this.db.query("SELECT data FROM settings WHERE key = 'events_pruned_through'").get() as { data: string } | null;
+		return Number(row?.data ?? 0);
+	}
+
 	/** Drop persisted events older than `maxAgeMs`; messages are stored separately and unaffected. */
 	prune(maxAgeMs: number): number {
-		return this.db.query("DELETE FROM events WHERE ts < $cutoff").run({ cutoff: Date.now() - maxAgeMs }).changes;
+		const cutoff = Date.now() - maxAgeMs;
+		return this.db.transaction(() => {
+			// Use the covering timestamp index even for a no-op prune; MAX(id) can scan the whole table backwards.
+			const { last } = this.db.query("SELECT MAX(+id) AS last FROM events WHERE ts < ?").get(cutoff) as { last: number | null };
+			if (last === null) return 0;
+			if (last > this.prunedThrough()) {
+				this.db.query("INSERT INTO settings (key, data) VALUES ('events_pruned_through', ?) ON CONFLICT(key) DO UPDATE SET data = excluded.data").run(String(last));
+			}
+			return this.db.query("DELETE FROM events WHERE ts < ?").run(cutoff).changes;
+		})();
 	}
 
 	latestId(): number {

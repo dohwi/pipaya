@@ -99,10 +99,14 @@ export function streamSplit(src: string): number {
 	let end = tokens.length - 1;
 	while (end >= 0 && tokens[end]!.type === "space") end--;
 	if (end <= 0) return 0;
+	// Check each raw slice in place instead of joining a second copy of the prefix.
 	let at = 0;
-	for (let i = 0; i < end; i++) at += tokens[i]!.raw.length;
-	// The lexer's raw pieces add up to the input; if they ever do not, do not guess.
-	return src.startsWith(tokens.slice(0, end).map((t) => t.raw).join("")) ? at : 0;
+	for (let i = 0; i < end; i++) {
+		const raw = tokens[i]!.raw;
+		if (!src.startsWith(raw, at)) return 0;
+		at += raw.length;
+	}
+	return at;
 }
 
 /**
@@ -137,6 +141,52 @@ export function hideMarkerTail(src: string): string {
 	const last = lastBlock(src);
 	if (!last || last.type === "code") return src;
 	return src.slice(0, m.index);
+}
+
+const PREVIEW_CHARS = 12_000;
+const FORMATTED_CHARS = 8_000;
+const BULLET = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
+
+/**
+ * A very long, still-growing table or list. Even finding its end with a full lex can cost multiple frames.
+ * Let marked decide whether the opening lines really start a top-level block (not a fence, a loose list
+ * continuation, or an invalid table). Only accept unambiguous same-block rows from there to the cursor.
+ * Keep a fixed prefix of complete rows formatted (the existing settled cache and DOM boundary reuse it),
+ * then show the overflow as text. Anything else, including a new block or a reference definition, goes
+ * through the normal splitter.
+ */
+export function largeRowTail(src: string): number | undefined {
+	if (src.length < PREVIEW_CHARS) return;
+	const blank = src.lastIndexOf("\n\n");
+	const start = blank < 0 ? 0 : blank + 2;
+	if (src.length - start < PREVIEW_CHARS) return;
+	const tail = src.slice(start);
+	const table = tail.startsWith("|");
+	const bullet = table ? undefined : BULLET.exec(tail)?.[0].at(-1);
+	if (!table && !bullet) return;
+	// A definition can also sit inside a list item and resolve a link in the head.
+	if (src.includes("\r") || src.includes("]:")) return;
+
+	const rows = tail.split("\n");
+	const header = table ? 2 : 1;
+	if (rows.length <= header) return;
+	const opening = rows.slice(0, header).join("\n");
+	if (opening.length > 1024) return;
+	const last = lex(src.slice(0, start + opening.length)).at(-1);
+	if (last?.type !== (table ? "table" : "list") || last.raw !== opening) return;
+	let cut = opening.length + 1;
+	for (let i = header; i < rows.length; i++) {
+		const row = rows[i]!;
+		// A numeric list marker may arrive one digit at a time. Only the growing last
+		// line can be incomplete; a finished line must still match the original marker.
+		if (i === rows.length - 1 && (!row || ((bullet === "." || bullet === ")") && /^\d{1,9}$/.test(row)))) break;
+		if (table) {
+			if (!row.startsWith("|")) return;
+		} else if (BULLET.exec(row)?.[0].at(-1) !== bullet || /^([-*])(?:[ \t]*\1){2,}[ \t]*$/.test(row)) return;
+		if (cut < FORMATTED_CHARS) cut += row.length + 1;
+	}
+	// Do not cut through a single very long row.
+	return start + (cut < PREVIEW_CHARS ? cut : 0);
 }
 
 /** The last block that is drawn: inside an indented block, its own last block (it is drawn as those blocks). */

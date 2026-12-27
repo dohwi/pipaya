@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import { modalLayer } from "../../lib/dialog";
 	import { backTrail } from "../../lib/back-steps.svelte";
@@ -217,7 +218,10 @@
 		</div>
 		</div>
 		{#if spec.loading && items.length || spec.incomplete}
-			<div class="feedback" role="status">{spec.loading ? t("목록을 불러오는 중…") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}</div>
+			<div class="feedback" role="status">
+				{spec.loading ? t("목록을 불러오는 중…") : spec.onquery ? t("검색 결과가 일부만 표시됩니다") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}
+				{#if spec.more}<Button size="sm" variant="ghost" onclick={spec.more}>{t("계속 검색")}</Button>{/if}
+			</div>
 		{/if}
 		<div class="foot mono"><span>↑↓ {t("이동")}</span><span>Enter {t("선택")}</span><span>Esc {t("닫기")}</span></div>
 	</div>
@@ -378,12 +382,23 @@
 	}
 	.feedback {
 		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
 		margin: 0 16px 8px;
-	}
-	.feedback {
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-faint);
+	}
+	/* Give the ghost button its own gutter, so the label aligns with the field. */
+	.feedback:has(:global(button)) {
+		margin-inline-end: 4px;
+	}
+	@media (pointer: coarse) {
+		.feedback :global(.btn.sm) {
+			min-height: 44px;
+		}
 	}
 	.listwrap {
 		flex: 0 1 auto;

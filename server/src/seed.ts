@@ -27,7 +27,7 @@ import { openDb } from "./db.ts";
 export const SEED_MARKER = "seeded-from.json";
 
 /** Rows that belong to one installation, or are run state rather than configuration. */
-const SKIPPED_SETTINGS = new Set(["approval_mode", "device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
+const SKIPPED_SETTINGS = new Set(["approval_mode", "device_id", "events_pruned_through", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
 /** Configuration tables copied row by row. */
 const TABLES = ["custom_providers", "client_settings", "model_icons", "connection_keys", "connection_proxies"] as const;
 const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);

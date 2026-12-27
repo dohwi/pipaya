@@ -181,12 +181,13 @@ test("a first POST waits for the transcript, not display-only records; late entr
 	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
 });
 
-for (const cause of ["cancel", "navigate", "delete", "folder"] as const) {
+for (const cause of ["cancel", "navigate", "delete", "folder", "replay reset"] as const) {
 	test(`${cause} during bootstrap never posts or changes focus`, async () => {
 		const { ctx, snapshot, loading, calls, loadingChat } = setup();
 		const sending = ctx.send("keep this draft");
 		await loading.promise;
 		if (cause === "cancel") ctx.cancelSend(null);
+		if (cause === "replay reset") (ctx as any).invalidateBootstrap(ctx.link);
 		if (cause === "navigate") ctx.activeId = "other";
 		if (cause === "delete") ctx.sessions.splice(0);
 		if (cause === "folder") ctx.workdir = "another";
@@ -350,7 +351,6 @@ test("continue with another model after a spent limit only prepares the composer
 	// nothing was sent and the server was never called
 	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
 });
-
 
 test("opening the launch menu and typing share one CLI hint, not a chat or a prompt", async () => {
 	const { ctx, calls } = setup();
@@ -516,7 +516,6 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 	await ctx.startChat();
 	expect(calls).toEqual(["hint", "create", "wait", "create"]);
 });
-
 
 test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
 	for (const cause of ["navigation", "failure", "edit", "empty"] as const) {
@@ -849,4 +848,57 @@ test("a delayed clear replaces the active source before close without cancelling
 		expect(ctx.activeId).toBe(next === "create" ? "made" : next === "other" ? "other" : "replacement");
 		expect(ctx.chatPeek?.session).toBe(next === "preview" ? "preview" : undefined);
 	}
+});
+
+test("an unverified catalog leaves a queued draft unsent and reports why", async () => {
+	const { ctx, calls } = setup();
+	const messages: string[] = [];
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: async () => false });
+	Object.assign(ctx, { chatOf: () => chat, toast: (msg: string) => messages.push(msg) });
+	const chat = { id: "s" };
+	expect(await (ctx as any).during("follow_up", "keep", [], "failed", "s", [])).toBe(false);
+	expect(messages).toHaveLength(1);
+	expect(calls).toEqual([]);
+});
+
+test("500 hover intents without navigation keep one speculative read and protect visible and unsent chats", async () => {
+	const { ctx, api, snapshot } = setup();
+	const seed = await api.createSession();
+	const signals: AbortSignal[] = [];
+	Object.assign(api, { scoped: (signal: AbortSignal) => { signals.push(signal); return api; } });
+	Object.assign(ctx, { chatUsed: new Map(), lastVisible: new Set(["visible"]) });
+	Object.defineProperty(ctx, "visibleIds", { value: ["visible"] });
+	const opening = ctx.ensureChat("visible");
+	const visible = ctx.chats.visible;
+	for (let i = 0; i < 500; i++) {
+		const id = `hover-${i}`;
+		ctx.sessions.push({ ...seed, id });
+		ctx.prefetchChat("test", id);
+		if (i === 0) ctx.chats[id]!.held.push({ text: "keep", files: [], images: [] });
+	}
+	expect(Object.keys(ctx.chats).sort()).toEqual(["hover-0", "hover-499", "visible"]);
+	expect(signals.filter(s => !s.aborted)).toHaveLength(3);
+	expect(ctx.chats.visible).toBe(visible);
+	const last = ctx.chats["hover-499"];
+	ctx.syncChats(["hover-499"]);
+	snapshot.resolve();
+	await opening;
+	expect(ctx.chats["hover-499"]).toBe(last);
+	expect(last?.ready).toBe(true);
+	expect(ctx.chats["hover-0"]?.held[0]?.text).toBe("keep");
+});
+
+test("an unsuccessful hover is not the final result of opening a conversation", async () => {
+	const { ctx, api, snapshot } = setup();
+	const s = await api.createSession();
+	ctx.sessions.push(s);
+	const detail = api.getSession;
+	let reads = 0;
+	api.getSession = async () => { if (++reads === 1) throw Error("offline"); return detail(); };
+	ctx.prefetchChat("test", s.id);
+	await Bun.sleep(0);
+	snapshot.resolve();
+	await ctx.ensureChat(s.id);
+	expect(reads).toBe(2);
+	expect(ctx.chats[s.id]?.ready).toBe(true);
 });

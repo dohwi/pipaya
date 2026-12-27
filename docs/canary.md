@@ -11,10 +11,10 @@ Download the `pipaya-canary-*` installer, DMG or APK from the rolling [canary pr
 For a standalone server on Linux or macOS, run the installer from the trusted checkout:
 
 ```sh
-bash install.sh server --channel canary --branch dev
+bash install.sh server --channel canary
 ```
 
-The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. Use `--channel canary` for `update`, `status` and `uninstall` too. It follows the `canary` tag and verifies its commit belongs to the configured branch. A source install reports the checked-in base version, not the CI-only build number. Only choose a branch whose code you trust.
+The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. Use `--channel canary` for `update`, `status` and `uninstall` too. It follows the `canary` tag and verifies its commit belongs to `dev` by default. An explicit `--branch` or a saved override takes priority. A source install reports the checked-in base version, not the CI-only build number. Only choose a branch whose code you trust.
 
 For the macOS client use `bash install.sh client --channel canary`; for Windows use `.\install.ps1 --channel canary` (client only; use WSL for a separate server). Omitting the channel keeps the stable defaults.
 
@@ -36,12 +36,22 @@ Notes:
 - Enable **Use preview releases** separately for each extension on its Marketplace card or its page in Extensions. This choice stays on this device across servers. It changes available installs and updates, not installed versions. Turning it off or losing a preview falls back to stable without downgrading. The switch stays available to opt out. A newer stable version is offered through the normal update flow.
 - Keep the published channel and the in-app version identical (`X.Y.Z-canary.N`). The shared parser also accepts `-beta.N` for compatibility, but that is not the release channel. At the same base version SemVer orders `beta` below `canary` below stable, so changing a running Canary series to `beta` would look like a downgrade. Each app reads only its own feed.
 - Connection links: a canary app shows `pipaya-canary://` links, and either app accepts both schemes when a link is pasted or scanned.
-- Canary runs are accepted only from `dev` or `main` and are signed with the release keys.
+- Canary runs are accepted only from `dev` and are signed with the release keys.
 
 ## Branch flow
 
 1. Feature branch from `origin/dev` → PR into `dev` (CI must pass) → squash merge.
 2. Canary build from `dev`; use it.
-3. Promote: PR `dev` → `main` titled `chore(release): promote dev to main` (squash, CI must pass).
+3. After at least 24 hours on this exact Canary commit, verify reconnect, navigation, updates and restart on the supported clients. Promote only on request: PR `dev` → `main` titled `chore(release): promote dev to main` (squash, CI must pass). The proposed merge tree must equal the tested Canary tree. If it differs, integrate `main` into `dev` and test a new Canary first.
 4. Right after the promotion, merge `origin/main` back into `dev` (`git merge origin/main`, push). Without it the next promotion conflicts with the squashed commit.
 5. Urgent fixes may go straight to `main`; merge `main` back into `dev` afterwards.
+
+## Release gates and recovery
+
+Require `server`, `client` and `ci-gate` on both branches. On `main`, also require `promotion-gate` from GitHub Actions and an up-to-date base. Only PRs into `main` produce that check name: a green push cannot substitute for promotion validation. The tree comparison applies to `dev` promotions, not version bumps or emergency fixes. The aggregate gate rejects skipped or failed server, client, Windows CLI, browser smoke or Rust audit jobs. Keep the existing checks enabled while adding the gate, after the first green run. Do not enforce PR-only `dev` until maintainers have a restricted path for the ordinary merge-back above. Dependency update PRs target `dev`; handle urgent security updates against the default branch as hotfixes.
+
+Only the `main` tip can publish `latest`; only the `dev` tip can publish `canary`. Signing waits for this repository's exact branch commit in `ci.yml` (push or dispatch) and its successful aggregate gate. Publication checks again and refuses an older base, a non-increasing build number, a divergent commit or an ambiguous previous release. A retry of an identical published set is a no-op. A version alone is not proof that two builds match.
+
+The `recovery-` artifact preserves the signed files and manifest per SHA and attempt for 90 days on Stable or 7 days on Canary, subject to repository limits. The rolling addresses are retained for installed Android and desktop clients. The workflow stages verified files, keeps the previous set by ID, switches the feed last, then verifies the release and downloads before removing backups. The hosting API cannot atomically swap a set of URLs; clients can briefly see a missing or mismatched file.
+
+If a replacement fails, the workflow tries to restore the previous files, tag and metadata. If recovery, cleanup or the runner itself fails, stop dispatching. Inspect both sets by ID and digest against the last verified recovery artifact, branch history and release body before any manual repair. Never mix attempts. Recheck the public files, feed and tag afterward. Ship a higher corrective version to clients that already installed a bad build; do not downgrade an existing database.

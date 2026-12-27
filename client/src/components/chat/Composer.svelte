@@ -81,7 +81,7 @@
 	import { mediaAttachments } from "../../lib/composer/media-attachments";
 	import { K } from "../../lib/persist";
 	import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
-	import { draftReadable, registerDraftWriter } from "../../lib/composer/draft-flush";
+	import { verifyDraftWrite, registerDraftWriter } from "../../lib/composer/draft-flush";
 	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
 	import { attachmentsSignature, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
 
@@ -267,8 +267,7 @@
 			const scope = draftScope, snapshot = lastSaved, sig = attachSaved, files = fileWrite;
 			const unchanged = () => scope === draftScope && fileWrite === files && signature() === snapshot &&
 				attachmentsSignature(attached.images, attached.files) === sig && !busy();
-			if (!await files || !unchanged()) return false;
-			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
+			return verifyDraftWrite({ key: storageKey, revision, text, reply, signature: sig, files }, unchanged);
 		});
 		const leaving = () => void saveNow();
 		window.addEventListener("pagehide", leaving);

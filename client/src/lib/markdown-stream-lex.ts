@@ -30,14 +30,10 @@ export function createStreamLexer(lex: (src: string) => Token[], capacity = 8): 
 	const entries: Entry[] = [];
 
 	const remember = (src: string, tokens: Token[]) => {
-		// offsets of every token; marked normalises \r\n, so if the raws do not add up to the input, keep nothing
-		const starts: number[] = [];
-		let pos = 0;
-		for (const t of tokens) {
-			starts.push(pos);
-			pos += t.raw.length;
-		}
-		if (pos !== src.length) return;
+		// Marked normalises \r\n, so if the raws do not add up to the input, keep nothing
+		let size = 0;
+		for (const token of tokens) size += token.raw.length;
+		if (size !== src.length) return;
 		const real = (i: number) => tokens[i]!.type !== "space";
 		let e = tokens.length - 1;
 		while (e >= 0 && !real(e)) e--;
@@ -48,9 +44,16 @@ export function createStreamLexer(lex: (src: string) => Token[], capacity = 8): 
 		let k = d;
 		while (k > 0 && real(k - 1)) k--;
 		if (k === 0) return;
-		const entry: Entry = { anchor: src.slice(0, starts[e]), at: starts[k]!, tokens: tokens.slice(0, k) };
-		const same = entries.findIndex((x) => x.anchor === entry.anchor);
-		if (same >= 0) entries.splice(same, 1);
+		let end = size;
+		for (let i = tokens.length - 1; i >= e; i--) end -= tokens[i]!.raw.length;
+		const anchor = src.slice(0, end);
+		// While typing in one block, avoid copying every earlier token on every frame.
+		const same = entries.findIndex(x => x.anchor === anchor);
+		if (same === 0) return;
+		if (same > 0) { entries.unshift(...entries.splice(same, 1)); return; }
+		let at = end;
+		for (let i = e - 1; i >= k; i--) at -= tokens[i]!.raw.length;
+		const entry: Entry = { anchor, at, tokens: tokens.slice(0, k) };
 		entries.unshift(entry);
 		entries.length = Math.min(entries.length, capacity);
 	};

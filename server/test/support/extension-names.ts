@@ -41,8 +41,9 @@ const KNOWN: Known[] = [
 	// that warns about an old copy or retired.ts names the id.
 ];
 
-/** Setting keys that are part of a documented SDK contract (the `http-write` permission), not one extension's. */
-const CONTRACT_KEYS = new Set(["httpOrigin", "httpToken"]);
+/** Documented SDK fields, not extension-specific vocabulary. peerManage is the host's
+ * optional peer bridge capability in ExtensionAPI, not a read of an extension setting. */
+const CONTRACT_KEYS = new Set(["httpOrigin", "httpToken", "peerManage"]);
 
 /** A one-word key (`role`, `language`) is an ordinary word; only a camelCase key is distinctive enough to look for. */
 const distinctive = (key: string) => /^[a-z]+[A-Z]/.test(key) && !CONTRACT_KEYS.has(key);

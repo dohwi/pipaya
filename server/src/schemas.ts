@@ -111,6 +111,7 @@ export const CompactResult = Type.Object({
 });
 
 export const DelegateRuns = Type.Object({
+	revision: Type.Optional(Type.String()),
 	runs: Type.Array(
 		Type.Object({
 			sessionId: Type.String(),
@@ -588,7 +589,9 @@ export const PipayaEventSchema = Type.Object(
 	{ description: "Event envelope" },
 );
 
+const recovery = Type.Optional(Type.String({ description: "Set to '1' to return prunedThrough in the activity view or signal replay_reset on SSE when the cursor needs a new snapshot" }));
 export const StreamQuery = Type.Object({
+	recovery,
 	after: Type.Optional(Type.Integer({ minimum: 0, description: "Replay persisted events with id > after, then go live. Same as the Last-Event-ID header." })),
 	types: Type.Optional(Type.String({ description: "Comma-separated event types to receive" })),
 	token: Type.Optional(Type.String({ description: "Auth token, for EventSource which cannot set headers" })),
@@ -596,12 +599,13 @@ export const StreamQuery = Type.Object({
 	probe: Type.Optional(Type.String({ description: "With ping=1 on /events, set to '1' to request stream_id and enable POST /events/probe" })),
 });
 export const HistoryQuery = Type.Object({
+	recovery,
 	view: Type.Optional(Type.Literal("activity", { description: "Return the cursor and live activity instead of historical events" })),
 	sessionId: Type.Optional(Type.String()),
 	after: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, default: 200 })),
 });
-export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer(), activity: Type.Optional(ActivityInfo) });
+export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer(), prunedThrough: Type.Optional(Type.Integer()), activity: Type.Optional(ActivityInfo) });
 
 const Message = Type.Unknown({ description: "pi-agent-core AgentMessage" });
 const ToolRef = { toolCallId: Type.String(), toolName: Type.String() };

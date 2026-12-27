@@ -41,7 +41,7 @@ Server options
                    Use 0.0.0.0 only behind a firewall or a private network.
   --port N         Listen port (default 8787, canary 8789)
   --channel NAME   stable (default) or canary; also selects a separate server service and data directory
-  --branch BRANCH    Trusted release branch (default: remote default branch)
+  --branch BRANCH    Trusted release branch (default: dev for Canary, remote default for Stable)
   --ref REF        Git branch or tag to install (default: the selected rolling release tag)
   --dir PATH       Install location (default ~/.local/share/pipaya)
   --no-service     Install only; do not register or start a service
@@ -135,6 +135,8 @@ verify_provenance() {
 }
 
 fetch_code() {
+	# Read a saved override before applying the channel default on updates.
+	if [ "$CHANNEL" = canary ]; then RELEASE_BRANCH="${RELEASE_BRANCH:-dev}"; fi
 	# The default follows the `latest` release tag but stays on a branch, so the server can still update itself.
 	local branch="$REF" want="$REF" sha=""
 	if [ "$REF" = "$RELEASE_TAG" ]; then branch="${RELEASE_BRANCH:-main}"; want="refs/tags/$RELEASE_TAG"; fi

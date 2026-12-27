@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,6 +123,79 @@ describe("SessionStore transactional writes & usage pre-filter", () => {
 			expect(store.usage("cli").totalTokens).toBe(0);
 			store.appendMessage("cli", 2, { role: "toolResult", toolName: "delegate", toolCallId: "d", details: { usage: { input: 20, output: 2, totalTokens: 22 } }, content: [], timestamp: 5, isError: false });
 			expect(store.usage("cli").totalTokens).toBe(22);
+		} finally { db.close(); }
+	});
+
+	test("replacing only a tool call's arguments keeps usage without rescanning the whole transcript", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		try {
+			store.create(makeSession("s1"));
+			const assistant = (task: string) => ({
+				role: "assistant",
+				api: "acp",
+				usage: { input: 100, output: 50, cacheRead: 10, cacheWrite: 5, totalTokens: 165, cost: { total: 0.01 } },
+				content: [{ type: "text", text: "delegating" }, { type: "toolCall", id: "c1", name: "delegate", arguments: { role: "helper", task } }],
+				timestamp: 2,
+			} as unknown as AgentMessage);
+			store.appendMessage("s1", 0, { role: "user", content: "go", timestamp: 1 } as AgentMessage);
+			store.appendMessage("s1", 1, assistant("old task"));
+			store.appendMessage("s1", 2, {
+				role: "toolResult", toolName: "delegate", toolCallId: "c1",
+				details: { usage: { input: 20, output: 10, totalTokens: 33, cost: 0.002 } }, content: [], isError: false, timestamp: 3,
+			} as unknown as AgentMessage);
+			const before = store.usage("s1"); // warm the committed prefix
+			expect(before).toMatchObject({ turns: 1, totalTokens: 198 });
+
+			const sum = spyOn(store as unknown as { sumUsage(id: string, after: number): unknown }, "sumUsage");
+			try {
+				// Same role, api and usage; only the tool call's arguments change, so nothing billable moved.
+				store.replaceMessage("s1", 1, assistant("new task"));
+				expect(store.usage("s1")).toEqual(before);
+				expect(store.messages("s1")[1]!.message).toEqual(assistant("new task"));
+				// A full rescan starts at -1; only the (empty) suffix may be read.
+				expect(sum.mock.calls.filter(([, after]) => after === -1)).toHaveLength(0);
+			} finally { sum.mockRestore(); }
+		} finally { db.close(); }
+	});
+
+	test("api, usage and delegate result edits plus an outer rollback all match a full recomputation", () => {
+		const db = openDb(":memory:");
+		const store = new SessionStore(db);
+		try {
+			store.create(makeSession("s1"));
+			// A fresh store has no cached prefix: its usage() is the full recomputation to compare against.
+			const full = () => new SessionStore(db).usage("s1");
+			const legacy = { role: "assistant", api: "acp", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 8000 }, content: [], timestamp: 1 } as unknown as AgentMessage;
+			const billable = (n: number) => ({ role: "assistant", api: "acp", usage: { input: n, output: n, totalTokens: 2 * n, cost: { total: n / 100 } }, content: [], timestamp: 2 } as unknown as AgentMessage);
+			const result = (n: number) => ({ role: "toolResult", toolName: "delegate", toolCallId: "c1", details: { usage: { input: n, output: n, totalTokens: 2 * n, cost: { total: n / 100 } } }, content: [], isError: false, timestamp: 3 } as unknown as AgentMessage);
+			store.appendMessage("s1", 0, legacy);
+			store.appendMessage("s1", 1, billable(10));
+			store.appendMessage("s1", 2, result(5));
+			expect(store.usage("s1").totalTokens).toBe(30); // the legacy acp gauge is an anchor, not a cost; this also warms the prefix
+
+			// Same message, billable now: the api change alone must re-add its 8000 tokens.
+			store.replaceMessage("s1", 0, { ...legacy, api: "openai-completions" } as unknown as AgentMessage);
+			expect(store.usage("s1")).toEqual(full());
+			expect(store.usage("s1").totalTokens).toBe(8030);
+
+			store.replaceMessage("s1", 1, billable(40));
+			expect(store.usage("s1")).toEqual(full());
+			expect(store.usage("s1")).toMatchObject({ input: 45, output: 45, totalTokens: 8090, turns: 2 });
+
+			store.replaceMessage("s1", 2, result(50));
+			expect(store.usage("s1")).toEqual(full());
+			expect(store.usage("s1")).toMatchObject({ input: 90, output: 90, totalTokens: 8180, turns: 2 });
+
+			// An outer rollback must not leave the in-transaction snapshot behind.
+			expect(() => db.transaction(() => {
+				store.replaceMessage("s1", 1, billable(1000));
+				store.appendMessage("s1", 3, billable(1));
+				expect(store.usage("s1")).toMatchObject({ turns: 3, totalTokens: 10102 }); // uncommitted, so a full sum: 8000 + 2000 + 100 + 2
+				throw Error("rollback");
+			})()).toThrow("rollback");
+			expect(store.usage("s1")).toEqual(full());
+			expect(store.usage("s1").totalTokens).toBe(8180);
 		} finally { db.close(); }
 	});
 
