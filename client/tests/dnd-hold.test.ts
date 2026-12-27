@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
+import { swallowClick } from "../src/lib/press-menu";
 import type { SourceOpts } from "../src/lib/dnd.svelte";
 
 // the module's one rune is the drag's own state, which these presses never reach: a plain value stands in for it
@@ -59,6 +60,17 @@ function tab(opts: Partial<SourceOpts>) {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 describe("tab context menu", () => {
+	test("a drop suppresses only its own click, never a new press in the same frame", () => {
+		const { node } = tab({});
+		swallowClick();
+		expect(node.dispatchEvent(ptr("click"))).toBe(false);
+		for (const event of ["pointerdown", "keydown"]) {
+			swallowClick();
+			node.dispatchEvent(ptr(event));
+			expect(node.dispatchEvent(ptr("click"))).toBe(true);
+		}
+	});
+
 	test("a right click still opens the menu", () => {
 		const { node, calls } = tab({});
 		const ev = new win.MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 30, clientY: 20 });

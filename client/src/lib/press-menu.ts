@@ -52,10 +52,23 @@ export const buzz = () => navigator.vibrate?.(12);
 
 /** Turns the click that ends a long press into nothing (it is not a tap on the element). */
 export function swallowClick() {
-	const stop = (ev: Event) => (ev.stopPropagation(), ev.preventDefault());
-	const win = window; // the timer may outlive a test’s stubbed window
-	win.addEventListener("click", stop, { capture: true, once: true });
-	setTimeout(() => win.removeEventListener("click", stop, true), 120);
+	const win = window;
+	const clear = () => {
+		win.removeEventListener("click", stop, true);
+		win.removeEventListener("pointerdown", clear, true);
+		win.removeEventListener("keydown", clear, true);
+		clearTimeout(timer);
+	};
+	function stop(ev: Event) {
+		clear();
+		ev.stopPropagation();
+		ev.preventDefault();
+	}
+	// A drop may produce no click. Never swallow a fresh gesture during the fallback timeout.
+	const timer = setTimeout(clear, 120);
+	win.addEventListener("click", stop, true);
+	win.addEventListener("pointerdown", clear, true);
+	win.addEventListener("keydown", clear, true);
 }
 
 /** `use:pressMenu={open}`: right click and long press open a menu for an element that is not dragged. */

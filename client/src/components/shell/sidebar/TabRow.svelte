@@ -61,7 +61,7 @@
 >
 	{#if foldKey}<RowFold {foldKey} />{/if}
 	{#if member || under}<span class="branch" aria-hidden="true"></span>{/if}
-	<RowOpen renaming={interactive && sb.rename.is(x.id)} onopen={() => app.openIn(n.server.id, { session: x.id })} onintent={() => app.prefetchChat(n.server.id, x.id)} title={tip}>
+	<RowOpen renaming={interactive && sb.rename.is(x.id)} onopen={() => app.openSidebarTab(n.server.id, x.id)} onintent={() => app.prefetchChat(n.server.id, x.id)} title={tip}>
 		{@render body(pinned)}
 	</RowOpen>
 </RowShell>

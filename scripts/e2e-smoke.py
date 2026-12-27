@@ -2545,6 +2545,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(empty.locator(".dirblock")).to_have_count(1)
             assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
 
+            # A sidebar row is a more specific selection than the project, even for the already-open chat.
+            for name, path in zip(("alpha", "beta"), paths):
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA " + name, "cwd": path})
+            alpha, beta = [pair.locator(".item.tab").filter(has_text="QA " + name) for name in ("alpha", "beta")]
+            expect(beta).to_be_visible()
+            project = pair.locator(".projtoggle")
+            alpha.locator(".open").click()
+            project.click()
+            expect(project).to_have_attribute("aria-current", "true")
+            beta.locator(".open").click()
+            expect(beta).to_have_class(re.compile(r"\bactive\b"))
+            expect(pair.locator(".proj.shown")).to_have_count(0, timeout=1000)
+            project.click()
+            beta.locator(".open").click()
+            expect(pair.locator(".proj.shown")).to_have_count(0, timeout=1000)
+            project.click()
+            pair.locator(f'[data-block="dir:{paths[0]}"] .dirtoggle').click()
+            expect(alpha).to_have_class(re.compile(r"\bactive\b"))
+            expect(pair.locator(".proj.shown")).to_have_count(0)
+
         def recover_project_picture():
             # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.
             png = page.evaluate("() => document.createElement('canvas').toDataURL().split(',')[1]")

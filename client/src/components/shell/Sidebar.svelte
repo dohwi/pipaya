@@ -163,6 +163,7 @@
 		void app.activeId;
 		void app.sidebar.folded;
 		void app.sidebar.openDirs;
+		void app.tabProject;
 		void app.activeTab;
 		const host = listEl;
 		if (!host) return;
@@ -186,6 +187,10 @@
 		const ends = ["introend", "outroend"] as const;
 		const hands = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
 		const off = () => {
+			// A new press must not have the previous selection scrolled under it before pointerup.
+			clearTimeout(settled);
+			cancelAnimationFrame(frame);
+			unschedule(host);
 			for (const e of ends) host.removeEventListener(e, later, { capture: true });
 			for (const e of hands) host.removeEventListener(e, off, { capture: true });
 		};
@@ -193,11 +198,8 @@
 		for (const e of hands) host.addEventListener(e, off, { capture: true, passive: true });
 		const stop = setTimeout(off, 3000);
 		return () => {
-			clearTimeout(settled);
 			clearTimeout(stop);
-			cancelAnimationFrame(frame);
 			off();
-			unschedule(host);
 		};
 	});
 
