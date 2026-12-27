@@ -638,6 +638,9 @@ export class ChatState {
 		if (e.id > 0) this.queueCursor = e.id;
 		this.queued = applyQueueEvent(this.queued, type, data);
 	}
+	/** A run can change while disconnected without a visible idle transition. Older servers omit this. */
+	runId?: string;
+	private lastCatchUpRevision = 0;
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
 	get runRevision(): number { return this.runRev; }
@@ -779,6 +782,7 @@ export class ChatState {
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
 			this.earlierFailed = false;
 			this.running = st.running;
+			this.runId = st.running ? st.runId : undefined;
 			if (st.running) this.stopped = false;
 			else this.stopping = false;
 			this.settled = !st.running;
@@ -843,10 +847,9 @@ export class ChatState {
 	}
 
 	/**
-	 * The window was in the background and the stream replayed what it missed. Two things a replay cannot carry are read
-	 * here, and only when they are actually out of step, so a wake never rebuilds the transcript:
+	 * A wake reconciles two things without rebuilding the transcript:
 	 *
-	 *  - a run that started or finished while we were away (its `run_started`/`run_finished` were not persisted), which
+	 *  - a run that started or finished while we were away (replay can be late or expired), which
 	 *    would otherwise leave the typing indicator, the running outline and the stop button on a run that is over;
 	 *  - a reply that streamed while we were away: `message_update` is live-only, so the bubble would sit at the text it
 	 *    had when the window went to the background. The server keeps the partial message, so it is taken from there.
@@ -869,13 +872,16 @@ export class ChatState {
 		} catch {
 			return; // offline again: the next wake tries
 		}
-		if (token !== this.token || !this.ready) return;
+		// Overlapping wakes can finish out of order. Only a successful newer read supersedes this one.
+		if (token !== this.token || !this.ready || usageRevision < this.lastCatchUpRevision) return;
+		this.lastCatchUpRevision = usageRevision;
 		const st = detail.status;
 		this.selection = detail;
 		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
 		if (this.runRev === startRunRev) {
+			this.runId = st.running ? st.runId : undefined;
 			this.settled = !st.running;
 			if (st.running !== this.running) {
 				this.running = st.running;
@@ -913,6 +919,7 @@ export class ChatState {
 		if (this.runRev === startRunRev && wasRunning && !st.running && typeof api.messagesAfter === "function") {
 			try {
 				const missed = await api.messagesAfter(this.id, this.lastSeq, 100);
+				// A later idle wake has no running → idle transition, so it won't re-read these rows.
 				if (token !== this.token || !this.ready) return;
 				for (const row of missed) {
 					this.reduce({ id: 0, sessionId: this.id, type: "message_end", ts: row.createdAt, data: { seq: row.seq, message: row.message } });
@@ -1378,6 +1385,7 @@ export class ChatState {
 				break;
 
 			case "run_started":
+				this.runId = d.runId;
 				this.runRev++;
 				this.retrying = null;
 				this.waitingSlot = null;
@@ -1405,6 +1413,7 @@ export class ChatState {
 				break;
 
 			case "run_finished": {
+				this.runId = undefined;
 				this.contextRevision++;
 				this.usageRevision++;
 				if (d.usage) this.usage = d.usage;

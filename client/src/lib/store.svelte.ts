@@ -3879,6 +3879,11 @@ class AppStore {
     return true;
   }
 
+  private runChanged(id: string): false {
+    this.toast(t("진행 중인 작업이 바뀌어 보내지 않았습니다. 내용을 확인하고 다시 보내세요."), "error", id);
+    return false;
+  }
+
   /** `to`: the session to send to (a pane's own); omitted = the focused one. null starts a new chat. */
   async send(
     text: string,
@@ -3912,6 +3917,7 @@ class AppStore {
     const tx = this.beginSend(link.id, to, hasAttachments, estimatedTotal);
     const sourceId = to;
     const pending = this.nextConnection(to);
+    const expectedRunId = !pending && to ? this.chatOf(to)?.runId : undefined;
     let destination: string | undefined;
     let seeded = false;
     try {
@@ -3994,6 +4000,11 @@ class AppStore {
       }
       const chat = this.chatOf(to);
       if (!chat || !this.canSendMarkedMedia(files, to)) return false;
+      if (expectedRunId && chat.running && chat.runId !== expectedRunId) return this.runChanged(chat.id);
+      if (expectedRunId && (chat.stopped || chat.stopping)) {
+        this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id);
+        return false;
+      }
       // A short-lived window cannot acknowledge a send by putting it in a memory-only queue.
       if (pending && !this.canSendFromWindow(sourceId)) return false;
       if (this.conversation && chat.compacting) {
@@ -4020,6 +4031,7 @@ class AppStore {
       try {
         await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
           ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
+          ...(mode === "follow_up" && chat.runId ? { expectedRunId: chat.runId } : {}),
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
@@ -4054,6 +4066,7 @@ class AppStore {
       return true;
     } catch (e) {
       if (tx.abort.signal.aborted && (e as Error)?.name === "AbortError") return false;
+      if (to && e instanceof ApiError && e.data?.reason === "run_changed") return this.runChanged(to);
       this.probeIfNetwork(link, e);
       this.fail(e, t("보내지 못했습니다"), sourceId ?? to);
       return false;
@@ -4121,12 +4134,15 @@ class AppStore {
     const tx = this.beginSend(link.id, chat.id, hasAttachments, estimatedTotal);
     // Never put unverified input in `mine`: only a message actually submitted can be returned by a stop.
     const own: Outgoing = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
+    const expectedRunId = chat.runId;
+    const replaced = () => !!expectedRunId && chat.running && chat.runId !== expectedRunId;
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
       if (link.catalogStale) {
         const run = chat.runRevision;
         const verified = await tx.verify(link);
         if (tx.abort.signal.aborted || this.link !== link || this.chatOf(to) !== chat || this.nextConnection(to)) return false;
+        if (replaced()) return this.runChanged(chat.id);
         // A normal finish still takes the existing 409 → prompt path. Never join a replacement run.
         if (chat.stopping || chat.stopped || (chat.runRevision !== run && (chat.running || chat.runRevision !== run + 1))) return notSent();
         if (!this.canSendFromWindow(to)) return false;
@@ -4140,6 +4156,7 @@ class AppStore {
       chat.mine.push(own);
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
         ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
+        ...(expectedRunId ? { expectedRunId } : {}),
         signal: tx.abort.signal,
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
@@ -4159,12 +4176,14 @@ class AppStore {
       // The run was stopped: it takes nothing more, and starting a new run with this text is not what was asked.
       // The caller keeps the text (this returns false), to send again on purpose.
       if (e instanceof ApiError && e.data?.reason === "session_budget") return void this.toast(errorText(e), "error", chat.id), false;
+      if (e instanceof ApiError && e.status === 409 && (e.data?.reason === "run_changed" || replaced())) return this.runChanged(chat.id);
       if (e instanceof ApiError && e.status === 409 && (e.data?.reason === "stopped" || chat.stopped)) return notSent();
       if (e instanceof ApiError && e.status === 409) {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
         if (this.link !== link || this.chatOf(to) !== chat) return false;
+        if (replaced()) return this.runChanged(chat.id);
         return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
@@ -4298,9 +4317,10 @@ class AppStore {
     if (chat.ready && !chat.loadError && chat.running && !chat.compacting) {
       const label = customInstructions?.trim() ? `/compact ${customInstructions.trim()}` : "/compact";
       try {
-        await api.queueCommand(chat.id, label, customInstructions);
+        await api.queueCommand(chat.id, label, customInstructions, chat.runId);
         return true;
       } catch (e) {
+        if (e instanceof ApiError && e.data?.reason === "run_changed") return this.runChanged(chat.id);
         // The run ended a moment ago: nothing to wait for, compact right away.
         if (!(e instanceof ApiError && e.status === 409)) {
           this.fail(e, t("대기열에 추가하지 못했습니다"), chat.id);

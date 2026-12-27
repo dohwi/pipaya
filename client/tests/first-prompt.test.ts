@@ -9,6 +9,7 @@ import type { app as store } from "../src/lib/store.svelte";
 import type { PipayaEvent, Session } from "../src/lib/types";
 
 let app: typeof store;
+let ApiError: typeof import("../src/lib/api").ApiError;
 let dir: string;
 const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 beforeAll(async () => {
@@ -18,7 +19,9 @@ beforeAll(async () => {
 	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "document.visibilityState": '"hidden"', "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
 		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
 			const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
-			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+			const compiled = compileModule(source, { filename: path, generate: "client" }).js.code;
+			// Use the same error constructor as the bundled store for instanceof checks.
+			return { contents: compiled + (path.endsWith("store.svelte.ts") ? '\nexport { ApiError } from "./api";' : ""), loader: "js" };
 		});
 	} }] });
 	if (!build.success) throw new Error(build.logs.join("\n"));
@@ -27,7 +30,7 @@ beforeAll(async () => {
 	const previous = [Object.getOwnPropertyDescriptor(globalThis, "localStorage"), Object.getOwnPropertyDescriptor(globalThis, "sessionStorage")];
 	try {
 		for (const key of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, key, { configurable: true, value: storage });
-		({ app } = await import(file));
+		({ app, ApiError } = await import(file));
 	} finally {
 		for (const [i, key] of ["localStorage", "sessionStorage"].entries()) {
 			if (previous[i]) Object.defineProperty(globalThis, key, previous[i]!); else Reflect.deleteProperty(globalThis, key);
@@ -892,6 +895,50 @@ for (const action of ["send", "cancel", "stop", "restart", "handoff", "finish", 
 	if (action === "remote stop" || action === "restart") expect(notices).toHaveLength(1);
 	expect(calls).toEqual(submitted ? ["follow_up:keep"] : []);
 	expect(chat.mine).toHaveLength(calls.length);
+	expect(ctx.isSending("s")).toBe(false);
+});
+
+for (const refresh of ["load", "catchUp"] as const) for (const mode of ["send", "queue"] as const) {
+	test(`${mode} never crosses a replacement run visible only in ${refresh}`, async () => {
+		const { ctx, api, snapshot, calls } = setup();
+		snapshot.resolve();
+		await ctx.ensureChat("s");
+		const chat = ctx.chats.s!;
+		chat.apply(event("run_started", { runId: "first" }));
+		const wait = gate<boolean>();
+		Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: () => wait.promise });
+		const pending = mode === "send" ? ctx.send("keep", [], "s") : (ctx as any).during("follow_up", "keep", [], "failed", "s");
+		Object.assign(api, { getSession: async () => ({ status: { running: true, runId: "replacement", pendingToolCalls: [], pendingQuestions: 0 } }) });
+		await chat[refresh]();
+		ctx.link!.catalogStale = false;
+		wait.resolve(true);
+		expect(await pending).toBe(false);
+		expect(calls).toEqual([]);
+		expect(chat.mine).toEqual([]);
+		expect(ctx.isSending("s")).toBe(false);
+	});
+}
+
+for (const outcome of ["same", "run_changed", "idle", "new-before-retry", "legacy"] as const) test(`run guard keeps a queued draft or safely retries: ${outcome}`, async () => {
+	const { ctx, api, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	const runId = outcome === "legacy" ? undefined : "first";
+	chat.apply(event("run_started", { runId }));
+	const calls: unknown[] = [];
+	Object.assign(api, { send: async (_id: string, _text: string, mode: string, _images: unknown, _files: unknown, opts: { expectedRunId?: string }) => {
+		calls.push([mode, opts.expectedRunId]);
+		if (calls.length !== 1 || outcome === "same" || outcome === "legacy") return;
+		if (outcome === "run_changed") throw new ApiError(409, "conflict", "different run", { reason: "run_changed" });
+		chat.apply(event("run_finished", { status: "ok" }));
+		if (outcome === "new-before-retry") chat.apply(event("run_started", { runId: "second" }));
+		throw new ApiError(409, "conflict", "idle");
+	} });
+	const result = await (ctx as any).during("steer", "keep", [], "failed", "s");
+	expect(result).toBe(outcome !== "run_changed" && outcome !== "new-before-retry");
+	expect(calls).toEqual([["steer", runId], ...(outcome === "idle" ? [["prompt", undefined]] : [])]);
+	if (!result) expect(chat.mine).toEqual([]);
 	expect(ctx.isSending("s")).toBe(false);
 });
 

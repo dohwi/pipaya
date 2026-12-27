@@ -65,6 +65,7 @@ export interface CreateSessionInput {
 export interface SessionStatus {
 	acp?: AcpState;
 	running: boolean;
+	runId?: string;
 	pendingToolCalls: string[];
 	pendingQuestions: number;
 	/** Partial assistant message for late-joining clients. */
@@ -129,6 +130,7 @@ export interface Live {
 	/** Exact model references delivered during this run, independent of context compaction. */
 	delegateRefs?: Set<string>;
 	running: boolean;
+	runId?: string;
 	runStartedAt: number;
 	/** Who the current run is for. */
 	origin: RunOrigin;

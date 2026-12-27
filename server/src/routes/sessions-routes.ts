@@ -313,6 +313,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return reply.status(202).send(await sessions.send(req.params.id, {
 				text, mode, command, images, files, clientRequestId,
 				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+				expectedRunId: req.body.expectedRunId,
 			}));
 		},
 	});
