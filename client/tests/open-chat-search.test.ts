@@ -89,3 +89,16 @@ test("stops at 200 hits and reports a partial failure", async () => {
 	expect(seen).toEqual([["b", 199], ["c", 1]]);
 	expect(result).toEqual({ incomplete: true, more: false });
 });
+
+test("the live directory fills sessions moved ahead of a pagination cursor", async () => {
+	const seen: string[] = [];
+	let latest = [session("first")];
+	const api = deps(async id => { seen.push(id); return page([]); }, async (_limit, _closed, before) => {
+		if (before === undefined) return { sessions: latest, nextBefore: 20, nextBeforeId: "first" };
+		latest = [session("moved"), ...latest, { ...session("closed"), closed: true }];
+		return { sessions: [], nextBefore: null };
+	});
+	const read = openChatSearch(api, latest, false, "x", new AbortController().signal, () => latest);
+	expect(await read(() => {})).toEqual({ incomplete: false, more: false });
+	expect(seen).toEqual(["first", "moved"]);
+});

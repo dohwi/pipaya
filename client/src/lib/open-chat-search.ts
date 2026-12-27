@@ -7,7 +7,7 @@ type Entry = { session: Session; before?: number };
 
 /** One submitted search of one server. Keep both cursors between bounded batches:
  * a transcript page can be empty and still have more history to search. */
-export function openChatSearch(api: SearchApi, sessions: readonly Session[], complete: boolean, query: string, signal: AbortSignal) {
+export function openChatSearch(api: SearchApi, sessions: readonly Session[], complete: boolean, query: string, signal: AbortSignal, current = () => sessions) {
 	const seen = new Set<string>();
 	const hits = new Set<string>();
 	const queue: Entry[] = [];
@@ -27,8 +27,12 @@ export function openChatSearch(api: SearchApi, sessions: readonly Session[], com
 			if (signal.aborted) return;
 			add(page.sessions);
 			const next = page.nextBefore, id = page.nextBeforeId ?? undefined;
-			if (next == null) complete = true;
-			else if (!Number.isFinite(next) || (before !== undefined && (next > before || (next === before && (!id || !beforeId || id >= beforeId))))) {
+			if (next == null) {
+				// A session updated during pagination may have moved ahead of our cursor.
+				// Merge the latest SSE-backed directory, not just the array from submit time.
+				add(current());
+				complete = true;
+			} else if (!Number.isFinite(next) || (before !== undefined && (next > before || (next === before && (!id || !beforeId || id >= beforeId))))) {
 				complete = true;
 				failed = true;
 			} else { before = next; beforeId = id; }

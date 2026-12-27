@@ -31,7 +31,7 @@ export function searchMessages() {
       };
       update(submit);
       if (!submit || !current()) return;
-      const search = openChatSearch(link.api.scoped(ctrl.signal), link.data.sessions, link.sessionsComplete, query, ctrl.signal);
+      const search = openChatSearch(link.api.scoped(ctrl.signal), link.data.sessions, link.sessionsComplete, query, ctrl.signal, () => link.data.sessions);
       let busy = false;
       async function read() {
         if (!current() || busy) return;
