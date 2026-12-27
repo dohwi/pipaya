@@ -249,14 +249,12 @@
 <svelte:window onkeydowncapture={onKey} onkeyupcapture={onKeyUp} onblur={stop} />
 
 <section>
-	<span class="hint">
-		<span class="how">{t("키 버튼을 누르고 새 조합을 입력한 뒤 ✓로 저장합니다.")}</span>
-		<!-- each key with its meaning is one unit, so a narrow window breaks between the units, never inside one or after a lone "·" -->
-		<span class="keys">
-			<span class="unit"><kbd>Esc</kbd>{t("취소")}</span>
-			<span class="unit"><kbd>Backspace</kbd>{t("한 키 지우기")}</span>
-		</span>
-	</span>
+	<div class="tools">
+		<SearchField label={t("단축키 검색")} bind:value={filter} />
+		<Button size="sm" onclick={() => { stop(); searching = true; view = "all"; app.prefs.recordingKey = true; }}>{searching ? t("키를 누르세요…") : t("키로 찾기")}</Button>
+		{#if undo}<Button size="sm" onclick={() => { if (undo) app.prefs.replaceBindings(undo); undo = null; }}>{t("실행 취소")}</Button>{/if}
+	</div>
+	<Segmented label={t("단축키")} value={view} options={[{id:"all",label:t("전체")},{id:"changed",label:t("변경됨")},{id:"empty",label:t("미지정")},{id:"used",label:t("사용 기록")}]} onchange={id => view = id} />
 
 	<section class="set-group">
 		<SettingRow label={t("입력창 기본 편집 단축키 우선")} hint={nativeInputHint}>
@@ -267,12 +265,15 @@
 		</SettingRow>
 	</section>
 
-	<div class="tools">
-		<SearchField label={t("단축키 검색")} bind:value={filter} />
-		<Button size="sm" onclick={() => { stop(); searching = true; view = "all"; app.prefs.recordingKey = true; }}>{searching ? t("키를 누르세요…") : t("키로 찾기")}</Button>
-		{#if undo}<Button size="sm" onclick={() => { if (undo) app.prefs.replaceBindings(undo); undo = null; }}>{t("실행 취소")}</Button>{/if}
-	</div>
-	<Segmented label={t("단축키")} value={view} options={[{id:"all",label:t("전체")},{id:"changed",label:t("변경됨")},{id:"empty",label:t("미지정")},{id:"used",label:t("사용 기록")}]} onchange={id => view = id} />
+	<span class="hint">
+		<span class="how">{t("키 버튼을 누르고 새 조합을 입력한 뒤 ✓로 저장합니다.")}</span>
+		<!-- each key with its meaning is one unit, so a narrow window breaks between the units, never inside one or after a lone "·" -->
+		<span class="keys">
+			<span class="unit"><kbd>Esc</kbd>{t("취소")}</span>
+			<span class="unit"><kbd>Backspace</kbd>{t("한 키 지우기")}</span>
+		</span>
+	</span>
+
 	{#if pending}
 		<div bind:this={conflict} class="set-group tools conflict" role="alert">
 			<span>{pending.description}</span>
