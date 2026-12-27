@@ -352,7 +352,6 @@ test("continue with another model after a spent limit only prepares the composer
 	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
 });
 
-
 test("opening the launch menu and typing share one CLI hint, not a chat or a prompt", async () => {
 	const { ctx, calls } = setup();
 	const choice = { provider: "acp-claude", model: "claude1" };
@@ -517,7 +516,6 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 	await ctx.startChat();
 	expect(calls).toEqual(["hint", "create", "wait", "create"]);
 });
-
 
 test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
 	for (const cause of ["navigation", "failure", "edit", "empty"] as const) {
@@ -850,4 +848,15 @@ test("a delayed clear replaces the active source before close without cancelling
 		expect(ctx.activeId).toBe(next === "create" ? "made" : next === "other" ? "other" : "replacement");
 		expect(ctx.chatPeek?.session).toBe(next === "preview" ? "preview" : undefined);
 	}
+});
+
+test("an unverified catalog leaves a queued draft unsent and reports why", async () => {
+	const { ctx, calls } = setup();
+	const messages: string[] = [];
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: async () => false });
+	Object.assign(ctx, { chatOf: () => chat, toast: (msg: string) => messages.push(msg) });
+	const chat = { id: "s" };
+	expect(await (ctx as any).during("follow_up", "keep", [], "failed", "s", [])).toBe(false);
+	expect(messages).toHaveLength(1);
+	expect(calls).toEqual([]);
 });

@@ -4080,7 +4080,14 @@ class AppStore {
     const api = link?.api;
     text = promptInputText(text, verbatim);
     if (!api || !link || !chat || (!text && !images.length && !files.length)) return false;
-    if (link.catalogStale && (!(await link.waitForCatalog()) || this.link !== link || this.chatOf(to) !== chat)) return false;
+    if (link.catalogStale) {
+      const verified = await link.waitForCatalog();
+      if (this.link !== link || this.chatOf(to) !== chat) return false;
+      if (!verified) {
+        this.toast(t("목록을 불러오지 못했습니다"), "error", to);
+        return false;
+      }
+    }
     if (!this.canSendMarkedMedia(files, to)) return false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;
