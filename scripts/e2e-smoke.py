@@ -717,6 +717,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(reload_ext).to_be_enabled()
             expect(demo).to_have_count(0)
             assert not fixture.exists()
+            # Server-only picker metadata is optional. A folded section must not fetch devices;
+            # reopening or refreshing it must not reset an unsaved choice or select a new device.
+            ext["settings"] = [{"key": "targets", "type": "string", "label": "Recipients", "section": "Delivery",
+                                "picker": "paired-devices", "required": True}]
+            devices_url = api_base + "/devices/tokens"
+            device_reads = []
+            def mock_devices(route):
+                device_reads.append(route.request.method)
+                devices = [{"id": "1234567890abcdef", "name": "Test phone"}]
+                if len(device_reads) > 1:
+                    devices.append({"id": "abcdef1234567890", "name": "Test tablet"})
+                route.fulfill(json={"tokens": devices})
+            page.route(devices_url, mock_devices)
             page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
             reload_ext.click()
             opener = settings.get_by_role("article", name=ext["title"]).locator(".expand")
@@ -735,6 +748,29 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const t = h.getBoundingClientRect();
                     return b.right <= t.left && Math.abs(b.top + b.bottom - t.top - t.bottom) < 1;
                 }"""), "extension Back must sit beside the detail title"
+                if not from_search:
+                    fold = settings.get_by_role("button", name=re.compile("^Delivery"))
+                    expect(fold).to_have_attribute("aria-expanded", "false")
+                    assert not device_reads
+                    fold.click()
+                    recipients = settings.get_by_role("group", name="Recipients (필수)", exact=True)
+                    phone = recipients.get_by_role("switch", name=re.compile("^Test phone"))
+                    expect(phone).not_to_be_checked()
+                    phone.click()
+                    expect(phone).to_be_checked()
+                    recipients.get_by_role("button", name="목록 새로고침").click()
+                    tablet = recipients.get_by_role("switch", name=re.compile("^Test tablet"))
+                    expect(tablet).to_be_visible()
+                    expect(tablet).not_to_be_checked()
+                    expect(phone).to_be_checked()
+                    fold.click()
+                    expect(recipients).to_have_count(0)
+                    fold.click()
+                    expect(phone).to_be_checked()
+                    assert device_reads == ["GET"] * 3
+                    phone.click()  # restore the original draft before leaving the page
+                    expect(phone).not_to_be_checked()
+                    page.unroute(devices_url, mock_devices)
                 back.click()
                 expect(opener).to_be_focused()
                 expect(settings.locator(".phead h3")).to_have_text("서버 확장")
@@ -770,7 +806,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             for width, height in [(1280, 800), (390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
                 expect(setup).to_be_visible()
-                assert setup.evaluate("b => Math.abs(b.getBoundingClientRect().right - b.closest('.statusline').getBoundingClientRect().right) < 1")
+                assert setup.evaluate("""b => {
+                    const line = b.closest('.statusline');
+                    const metrics = line.querySelector('.metrics');
+                    const bounds = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
+                    // Check the content edge, not the scroller's extra focus-ring gutter.
+                    const first = metrics.firstElementChild?.getBoundingClientRect();
+                    return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
+                        && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
+                }"""), "only metrics may scroll, and the More button must stay clear of them"
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()

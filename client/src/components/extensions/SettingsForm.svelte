@@ -126,7 +126,7 @@
 			{@const selected = pairedSelection(draft[field.key])}
 			<div class="field-row" role="group" aria-labelledby={fieldId(field.key)}>
 				<div class="swrow">
-					<span class="name" id={fieldId(field.key)}>{field.label}</span>
+					<span class="name" id={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</span>
 					<Button type="button" size="sm" disabled={disabled || devices === undefined} onclick={() => refresh++}>{t("목록 새로고침")}</Button>
 				</div>
 				{#if selected === null}
