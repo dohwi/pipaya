@@ -76,7 +76,7 @@ import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
 import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
-import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
+import { escapeHandoffHints, HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { isElevatedMode } from "./acp/agent.ts";
 import { AcpStandby } from "./acp/standby.ts";
 import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
@@ -1330,7 +1330,7 @@ export class SessionManager {
 				envContext,
 				renderedMcpGuides,
 			) + policy,
-			// baseDir is an internal read allow-list entry, not part of the API.
+			// baseDir is internal metadata, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
@@ -1364,7 +1364,7 @@ export class SessionManager {
 			state: "preview",
 			capturedAt: null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(),
+			systemPrompts: this.systemPromptList(selection?.provider, selection?.model),
 			readFiles: [],
 			breakdown: buildContextBreakdown({
 				systemPrompt: base.systemPrompt + policy,
@@ -4222,7 +4222,7 @@ export class SessionManager {
 			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 			acp.handoffOnNextPrompt = (delivered) => {
 				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
-				return `${HINT_OPEN}${delivered === retry ? carried : withoutRetry}</pipaya-hint>`;
+				return `${HINT_OPEN}${escapeHandoffHints(delivered === retry ? carried : withoutRetry)}</pipaya-hint>`;
 			};
 			try { await live.agent.prompt(retry ?? prompt); }
 			catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
@@ -4398,7 +4398,7 @@ export class SessionManager {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
 		const sm = this.systemModel?.get();
-		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
+		return systemPromptEntries(provider ? { provider, api: m?.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
 			anthropicOAuth,

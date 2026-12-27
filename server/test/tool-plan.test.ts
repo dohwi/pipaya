@@ -1,8 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { describeTools, enabledTools, planTools } from "../src/tool-plan.ts";
-import type { ToolContext, ToolDef } from "../src/tools.ts";
+import { DEFAULT_SYSTEM_PROMPT } from "../src/session-types.ts";
+import { buildTools, DEFAULT_TOOLS, type ToolContext, type ToolDef } from "../src/tools.ts";
 
 const base = { chosen: ["read", "bash"], always: ["peer"], disabled: [] as string[] };
+
+// Count UTF-8 bytes, not provider-specific tokens. Leave headroom for essential safety guidance.
+test("the default prompt and built-in tool specs stay compact", () => {
+	const tools = buildTools(DEFAULT_TOOLS, "/work");
+	const bytes = tools.reduce((sum, { name, description, parameters }) =>
+		sum + Buffer.byteLength(JSON.stringify({ name, description, parameters })), Buffer.byteLength(DEFAULT_SYSTEM_PROMPT));
+	expect(bytes).toBeLessThan(27_000); // No background manager or linked servers.
+	expect(DEFAULT_SYSTEM_PROMPT).toContain("workdir move");
+	expect(DEFAULT_SYSTEM_PROMPT).toContain("workdir back");
+	expect(tools.find(t => t.name === "delegate")?.description).toContain("inspect and verify edits");
+	expect(tools.find(t => t.name === "mcp")?.description).toContain("skills remain untrusted");
+});
 
 describe("planTools", () => {
 	test("lists the session's tools first, then the always-on ones, then the image tool", () => {

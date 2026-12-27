@@ -63,7 +63,7 @@ export interface ReadTrackEntry {
 export interface ToolDef {
 	name: string;
 	description: string;
-	/** `readRoots`: extra absolute directories the read tool may open (skill folders). */
+	/** `readRoots`: legacy skill directories, not a filesystem access boundary. */
 	create(cwd: string, readRoots?: string[], ctx?: ToolContext): AgentTool<any>;
 }
 
@@ -739,7 +739,7 @@ function picture(shown: string, label: string, data: string, mimeType: string, d
 	return { content: [{ type: "text", text: `Read image ${shown} (${label}).` }, { type: "image", data, mimeType }], details };
 }
 
-const READ_DESCRIPTION = "Read a text file, or look at an image (PNG, JPEG, GIF, WebP; large ones are shrunk to fit the model). Text output includes line numbers and is capped at 2000 lines / 50KB; use offset and limit to page through.";
+const READ_DESCRIPTION = "Read numbered text (2000 lines/50KB; page with offset and limit) or view PNG, JPEG, GIF or WebP (resized if large).";
 
 /** Providers reject a picture bigger than this on one side. */
 const MAX_IMAGE_EDGE = 8000;
@@ -1303,7 +1303,7 @@ function buildEditSnippet(content: string, matchLines: number[]): string {
 		.join("\n...\n");
 }
 
-const EDIT_DESCRIPTION = "Replace text in a file. Pass oldText + newText for a single edit (with optional replaceAll), or edits[] for multiple atomic all-or-nothing edits.";
+const EDIT_DESCRIPTION = "Replace oldText with newText, or apply edits[] atomically in order. Optional replaceAll per edit.";
 
 const editTool: ToolDef = {
 	name: "edit",
@@ -1633,7 +1633,7 @@ export async function globFallback(target: string, pattern: string, signal?: Abo
 	return results;
 }
 
-const GLOB_DESCRIPTION = "Find files matching a glob pattern relative to `path` (use `**/*.ts` for recursive matching, `*.ts` for top-level only, or `src/*.svelte`). Skips hidden dotfiles unless the pattern names a dot segment. Respects .gitignore when ripgrep is available.";
+const GLOB_DESCRIPTION = "Find files under path: **/*.ts recursively, *.ts at top level. Name dot segments to match hidden files. With ripgrep, respects .gitignore.";
 
 const globTool: ToolDef = {
 	name: "glob",
@@ -1725,8 +1725,8 @@ const globTool: ToolDef = {
 };
 
 const commandShell = pickCommandShell();
-const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory. Foreground output over 50KB shows a head and tail preview and a path to the captured output when spill storage is available; otherwise only the tail is kept. Default timeout ${DEFAULT_BASH_TIMEOUT_S}s.${shellNote(commandShell)}`;
-const BASH_DESCRIPTION = `${BASH_DESCRIPTION_NO_BG} Set \`background: true\` to start a long-running command immediately and manage it with \`${BG_BASH_JOB_TOOL}\`, or \`backgroundOnTimeout: true\` to keep running in the background if timeout is reached.`;
+const BASH_DESCRIPTION_NO_BG = `Run a shell command in the working directory (default timeout ${DEFAULT_BASH_TIMEOUT_S}s). Foreground output over 50KB: head/tail and capture path if available, else tail only.${shellNote(commandShell)}`;
+const BASH_DESCRIPTION = `${BASH_DESCRIPTION_NO_BG} Manage background jobs with \`${BG_BASH_JOB_TOOL}\`.`;
 
 const bashTool: ToolDef = {
 	name: "bash",
@@ -1738,8 +1738,8 @@ const bashTool: ToolDef = {
 			? Type.Object({
 				command: Type.String(),
 				timeout: Type.Optional(Type.Integer({ minimum: 1, maximum: 1800, description: "Timeout in seconds" })),
-				background: Type.Optional(Type.Boolean({ description: `Run in the background and return a jobId immediately; use ${BG_BASH_JOB_TOOL} to read output, wait, or stop` })),
-				backgroundOnTimeout: Type.Optional(Type.Boolean({ description: "If true, transition to a background job instead of killing the command when timeout is reached" })),
+				background: Type.Optional(Type.Boolean({ description: "Start a background job; return jobId immediately" })),
+				backgroundOnTimeout: Type.Optional(Type.Boolean({ description: "On timeout, continue in background instead of killing" })),
 			})
 			: Type.Object({
 				command: Type.String(),
@@ -1947,7 +1947,7 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
-export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. Remote create cwd: existing directory on the destination (absolute, ~/ or relative to its default folder, no ..). Verify with get: cwd is home, workDir is the effective folder. get also returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read counts visible messages, not hidden tool rows. count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
+export const REMOTE_PEER_HELP = "servers: linked servers. Use full alias in server or unambiguous @server/name. Remote list returns names and status only. Management, steer, wake:false, detail and create options need permission. Remote cwd must exist there (absolute, ~/ or relative to default, no ..). Check get for cwd (home), workDir (effective), status and questions. Remote answer needs toolCallId. Title/home edits local only. Remote read counts visible messages (count:1 latest text, ~32k max). Omit notify; request a reply in message. Files are not shared. Remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1958,46 +1958,46 @@ const peerTool: ToolDef = {
 			name: "peer",
 			label: "Other sessions",
 			description: [
-				"Coordinate persistent sessions on this server. Prefer delegate for one-shot results, including bounded edits with a configured editing role; create for ongoing collaboration, long work, separate worktrees or user takeover. Finish with a visible status even after send.",
+				"Coordinate persistent sessions for long work, separate worktrees or takeover. Prefer delegate for one-shot tasks. Report status even after send.",
 				...(network ? [REMOTE_PEER_HELP] : []),
-				"send to session/group (local groups with /: @group:full/handle). Use wake:false for FYIs, progress and broadcasts; never send acknowledgements. Wake only for actionable requests or needed replies. When busy, follow_up (default) waits; steer redirects now. Local notify:true reports once at run end.",
+				"send: wake only for action or needed replies. FYIs, progress, broadcasts: wake:false. Never send acknowledgements. Busy: follow_up (default) waits; steer redirects now.",
 				"read: recent text activity, newest last. Local list: other open sessions with status, title, branch and directory.",
-				"list_models: check provider/model choices, speed support and delegate eligibility.",
+				"list_models: providers, models, speeds and delegate eligibility.",
 				"abort only stuck or misdirected runs; try steer first.",
-				"answer pending ask_user questions only within your knowledge and authority. Leave user decisions to the user.",
-				"create returns @name; local create reports completion or questions by default. Include all context (no shared chat history). Give each editing session its own git worktree.",
+				"answer ask_user only if informed and authorized. Leave user decisions to the user.",
+				"create returns @name. No shared history; give full context and one worktree per editor. Local create notifies on completion/questions by default.",
 				PEER_PROJECT_HINT, PEER_SETTINGS_HINT,
-				"close: hide only finished, merged sessions (keeps transcripts). Report unresolved problems instead. resume: reopen. delete: permanently erase only idle sessions you created. Never close or delete busy sessions.",
-				"cancel_queued: list pending messages or retract one by text. rename: change handle. set: change purpose or model settings.",
-				"group_*: side-by-side split panes; mention or send to the group tag. One group per session; dissolves below two members.",
+				"Never close/delete busy sessions. close: hide only finished, merged sessions; report problems instead. resume: reopen. delete: permanently erase only your own idle children.",
+				"cancel_queued: list or retract by text. set also changes purpose or model settings.",
+				"group_*: split panes with a shared tag. One group per session; dissolves below two members.",
 				"Messages are text-only: to share an image or file, save it on disk and include its absolute path in `message`.",
 			].join("\n") + PEER_NOTE,
 			parameters: Type.Object({
 				action: Type.Unsafe<PeerAction>({ type: "string", enum: PEER_ACTIONS.filter(a => network || a !== "servers") }),
 				...(network ? { server: Type.Optional(Type.String({ minLength: 1, maxLength: 100, description: "Full alias from servers, with or without @ (omit for local)" })) } : {}),
-				name: Type.Optional(Type.String({ maxLength: 161, description: "The session's name, without @ (read, abort, answer, close, resume, delete, cancel_queued, rename, get, set)" })),
-				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag, e.g. group:lab/T for the local group lab/T" })),
+				name: Type.Optional(Type.String({ maxLength: 161, description: "Target handle without @ (send uses to)" })),
+				to: Type.Optional(Type.String({ maxLength: 161, description: "send: session or group tag; local groups with / use @group:full/handle" })),
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
 				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
 				separate: Type.Optional(Type.Boolean({ description: "local create only: true lists the new session in its own sidebar folder instead of under yours; choose it for independent tasks that keep running after this one. The parent link and peer messaging stay the same" })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
-				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
-				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
-				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order, when it asked several at once; null hands that one back" })),
+				detail: Type.Optional(Type.Boolean({ description: "read: include tool arguments, results and errors" })),
+				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: respect options-only; one pick per line. null defers to the agent, not approval" })),
+				answers: Type.Optional(Type.Array(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()]), { maxItems: 8, description: "answer: one per question in order; null defers" })),
 				toolCallId: Type.Optional(Type.String({ description: "answer: required remotely; locally defaults to the oldest pending question" })),
 				title: Type.Optional(Type.String({ maxLength: 100, description: "create, set: display title, not @handle" })),
 				purpose: Type.Optional(Type.String({ maxLength: 200, description: "create, set: its role in a few words (shown in @mention hints)" })),
-				cwd: Type.Optional(Type.String({ description: "create: working directory (local default: yours; remote: path on destination relative to its default folder, ~/ or absolute); set: permanent absolute home" })),
+				cwd: Type.Optional(Type.String({ description: "create: directory (local default: yours); set: permanent absolute home" })),
 				provider: Type.Optional(Type.String({ description: "create, set: the provider of `model`" })),
-				model: Type.Optional(Type.String({ description: 'create, set: model id, given with its provider; see peer(action="list_models"). When creating, omit for the default; pick a fast, cheap one for light work, a strong one for hard or long work' })),
+				model: Type.Optional(Type.String({ description: 'create, set: model id with provider; see peer(action="list_models"). Omit on create for default. Fast/cheap for light work, strong for hard or long tasks' })),
 				serviceTier: speedOption("Local create or standalone set on your idle child session only."),
 				thinkingLevel: Type.Optional(Type.String({ description: "create, set: off, minimal, low, medium, high, xhigh or max" })),
 				text: Type.Optional(Type.String({ maxLength: 500, description: "cancel_queued: a piece of the message to take back" })),
 				newName: Type.Optional(Type.String({ maxLength: 30, description: "rename" })),
 				group: Type.Optional(Type.String({ maxLength: 100, description: "group_add, group_remove, group_dissolve: group name" })),
-				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: session names without @. Locally you may include yourself. Remote members must all be on the destination server, never the caller." })),
+				members: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { maxItems: 8, description: "group_*: handles without @. May include self locally; remote members on destination only, never caller" })),
 				groupName: Type.Optional(Type.String({ maxLength: 100, description: "group_create: the group's name" })),
 			}, { additionalProperties: false }),
 			async execute(_id, p, signal) {
@@ -2094,10 +2094,10 @@ const peerTool: ToolDef = {
 
 export const DELEGATE_TOOL = "delegate";
 const DELEGATE_DESCRIPTION =
-	"Prefer a one-shot subagent for searches, checks, reviews or bounded edits (only with a configured editing role). It shares your working directory, not your conversation. Assign disjoint files, inspect changes and verify them yourself. Only final text returns; no nesting or user questions. Use peer for long or interactive work. " +
-	"Roles come from ~/.agents/subagents or the project's .agents/subagents. ";
+	"Prefer one-shot subagents for searches, checks, reviews and bounded edits (editing roles only). Shared folder, no chat history. Assign disjoint files; inspect and verify edits. Final text only; no nesting or user questions. Use peer for long or interactive work. " +
+	"Roles: ~/.agents/subagents or project .agents/subagents. ";
 const DELEGATE_DEFINED_ROLES = "Unknown roles are rejected with the available names.";
-const DELEGATE_FREE_ROLES = "Defined roles use their own model and tools. Use any other short name for a general read-only subagent (read, grep, glob, ls only; no shell).";
+const DELEGATE_FREE_ROLES = "Defined roles have models and tools; any other short name gets read, grep, glob, ls only (no shell).";
 
 /** Subagents one delegate call may run at once (`task` plus `more`); the session's concurrency limit still applies. */
 export const DELEGATE_BATCH = 6;
@@ -2155,7 +2155,7 @@ function batchDetails(each: unknown[]): Record<string, unknown> {
 	};
 }
 
-const MODEL_HINT = "Omit `model` for a defined role to use its own model, else this session's. Override only with an exact provider/model pair; never guess the provider. Pick a fast, cheap model for searches and simple checks, a strong one for root-cause analysis or design judgement.";
+const MODEL_HINT = "Omit `model` for role default, else session model. Use exact provider/model; never guess. Pick a fast, cheap model for lookups and checks, a strong one for analysis or design.";
 /** What the tool text says about `model` under the model policy (the ids only in the parameter, not twice); `null` = the argument is not offered (the role decides). */
 export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; models: string[] } | undefined, peerToolAvailable = true): { tool: string; param: string } | null {
 	if (!p || p.policy === "defined") return null;
@@ -2163,7 +2163,7 @@ export function delegateModelText(p: { policy: "defined" | "allowlist" | "any"; 
 	return {
 		tool: ` ${MODEL_HINT}`,
 		param: peerToolAvailable
-			? 'provider/model of any configured model; call peer(action="list_models") to see available models'
+			? 'provider/model of any configured model; see peer(action="list_models")'
 			: "provider/model of any configured model",
 	};
 }
@@ -2179,18 +2179,18 @@ const delegateTool: ToolDef = {
 			label: "Delegate to a subagent",
 			description: DELEGATE_DESCRIPTION + (free ? DELEGATE_FREE_ROLES : DELEGATE_DEFINED_ROLES) + (models?.tool ?? ""),
 			parameters: Type.Object({
-				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Subagent role: the role name (e.g. explore, runner), or any short name for a general read-only subagent" : "Subagent role, the role name (e.g. explore, runner)" }),
-				task: Type.String({ minLength: 1, maxLength: 12000, description: "Everything the subagent needs: goal, paths, symbols, the question, and the answer format you want" }),
+				role: Type.String({ minLength: 1, maxLength: 60, description: free ? "Role (e.g. explore), or any short name for read-only" : "Configured role, e.g. explore" }),
+				task: Type.String({ minLength: 1, maxLength: 12000, description: "Self-contained goal, paths, symbols, question and answer format" }),
 				...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200, description: models.param })) } : {}),
 				serviceTier: speedOption("API subagent only; applies to this task alone."),
-				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Reasoning strength. Omit to use the role's own level, else the session's (same model) or the model's default" })),
+				thinking: Type.Optional(stringEnum(THINKING_LEVELS, { description: "Default: role level, else session level (same model) or model default" })),
 				more: Type.Optional(Type.Array(Type.Object({
 					role: Type.Optional(Type.String({ minLength: 1, maxLength: 60 })),
 					task: Type.String({ minLength: 1, maxLength: 12000 }),
 					...(models ? { model: Type.Optional(Type.String({ minLength: 3, maxLength: 200 })) } : {}),
 					serviceTier: speedOption("API subagent only; not inherited from the first task."),
 					thinking: Type.Optional(stringEnum(THINKING_LEVELS)),
-				}), { maxItems: DELEGATE_BATCH - 1, description: `Up to ${DELEGATE_BATCH - 1} more independent subagents, run in parallel within session and model limits; prefer this to several calls in a row. Each counts against the run budget and needs its own task; omitted fields except serviceTier default to this call's. Answers come back together, in order.` })),
+				}), { maxItems: DELEGATE_BATCH - 1, description: `Prefer batching up to ${DELEGATE_BATCH - 1} independent tasks in parallel within session/model limits. Each counts against budget; inherits omitted fields except serviceTier. Results in order.` })),
 			}),
 			async execute(id, p, signal, onUpdate) {
 				if (!ctx?.delegate) throw new Error("delegate is not available in this session");
@@ -2218,9 +2218,8 @@ const delegateTool: ToolDef = {
 
 export const WORKDIR_TOOL = "workdir";
 const WORKDIR_DESCRIPTION =
-	"show: list the current folder and available git worktrees, including the main checkout. " +
-	"move (path): switch this session, bash and relative paths to another permitted folder before editing there or on request. The user sees the move. Use cd or absolute paths for one-off checks. " +
-	"back: return to the original folder when done, before removing the worktree.";
+	"show: cwd and git worktrees including main. move(path): visibly switch session, bash and relative paths before editing there or on request. " +
+	"For one-off checks use cd or absolute paths. back: return when done, before removing the worktree.";
 
 const workdirTool: ToolDef = {
 	name: WORKDIR_TOOL,

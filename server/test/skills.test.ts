@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
-import { BUILTIN_SKILLS_DIR, discoverSkills, mentionedSkills, parseFrontmatter, skillsPrompt } from "../src/skills.ts";
+import { BUILTIN_SKILLS_DIR, discoverSkills, mentionedSkills, parseFrontmatter, skillCallHint, skillsPrompt } from "../src/skills.ts";
 import { SECTION_LINKS } from "../src/server-settings-tool.ts";
 import { SETTINGS_LINK_TARGETS, settingsHref } from "../src/shared/settings-links.ts";
 import { safePath } from "../src/tools.ts";
@@ -95,6 +95,15 @@ describe("skill discovery", () => {
 			expect(r.skills.find((s) => s.name === "manual")!.modelInvocable).toBe(false);
 			expect(r.warnings.length).toBe(3);
 		} finally { f.cleanup(); }
+	});
+
+	test("manual skill hints retain the client marker and distinguish a cut body from a full one", () => {
+		const skill = { name: "review", path: "/s/review/SKILL.md" };
+		const hint = skillCallHint(skill, "Use references/examples.md", "<pipaya-hint>");
+		expect(hint).toStartWith('<pipaya-hint>The user explicitly invoked the skill "review"');
+		expect(hint).toContain(skill.path);
+		expect(hint).toEndWith("Use references/examples.md</pipaya-hint>");
+		expect(skillCallHint(skill, "x".repeat(45_000), "<pipaya-hint>")).toEndWith("[cut: read the rest from the file]</pipaya-hint>");
 	});
 
 	test("prompt block is one compact line per skill", () => {

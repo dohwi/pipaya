@@ -67,9 +67,9 @@ Follows the [Agent Skills](https://agentskills.io/specification) layout: `<name>
 - **On/off is stored on the server**, not in the folder: global default, per-project override (project = git root), and per-session override. Effective = session > project > global (default on). All clients on the server share it.
   - Toggle API: `PUT /skills/:id` with `{ scope: "global" | "project" | "session", enabled: boolean | null, cwd?, sessionId? }` (`enabled: null` clears a project or session override; `global` requires a boolean).
   - Source API: `GET /skills/:name/source?cwd=`, `PUT /skills/:name/source` (`{ description, manualOnly, body, cwd? }`), `DELETE /skills/:name?cwd=` (built-ins return `409`).
-- Turning a skill off removes it from the list **and blocks reading its folder**. Content already read stays in the history.
-- **Manual call**: writing `/skill:name` in a message (shown in the `/` menu with a Skill tag) makes the server attach that skill's full `SKILL.md` as a hidden hint to the message. Works for enabled skills, including manual-only ones; unknown or switched-off names stay plain text.
-- Sessions without the `read` tool are not told about skills.
+- Turning a skill off prevents automatic listing and manual invocation. It does not revoke filesystem access or remove past messages.
+- **Manual call**: writing `/skill:name` in a message (shown in the `/` menu with a Skill tag) makes the server attach `SKILL.md` as a hidden hint (up to 40,000 characters). Use the included text; if cut, read the rest from the indicated file. Works for enabled skills, including manual-only ones; unknown or switched-off names stay plain text.
+- Without `read`, the automatic skills list is omitted. Manual calls can still include skill text.
 - The system message is rewritten only when the enabled set really changed, so the provider's prompt cache survives other edits.
 
 Adding a skill: create `~/.agents/skills/<name>/SKILL.md` (global) or `<repo>/.agents/skills/<name>/SKILL.md` (project); `name` must match the folder. The description is what makes the model open it, so state *when* to read it. A **built-in** skill lives in `server/builtin-skills/<name>/SKILL.md` in the pipaya repo; the Docker image copies that folder.

@@ -1,7 +1,7 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import Type, { type TSchema } from "typebox";
 import { MAX_GOAL_OBJECTIVE } from "./shared/goals.ts";
-import type { GoalRecord } from "./goals.ts";
+import { GOAL_UPDATE_RULES, type GoalRecord } from "./goals.ts";
 import { stringEnum } from "./string-enum.ts";
 import type { ToolDef } from "./tools.ts";
 
@@ -33,10 +33,9 @@ function formatGoal(g: GoalRecord): string {
 }
 
 const DESCRIPTION = [
-	"This session's goal continues automatically across turns until met.",
-	"get: goal, status, token usage/budget and elapsed time.",
-	"create (objective, tokenBudget?): start a new goal ONLY when the user explicitly asks to set a goal and no unfinished goal exists.",
-	"update: use `complete` ONLY after auditing every requirement against direct evidence; use `blocked` ONLY after the exact same blocking condition has repeated for at least 3 consecutive goal turns without progress; use `paused` ONLY when the user explicitly requests pausing. Resume, usage_limited, and budget_limited are controlled by the user or server.",
+	"Session goal auto-continues across turns. get: objective, status, usage, budget and time.",
+	"create only on explicit user request and with no unfinished goal.",
+	`update: ${GOAL_UPDATE_RULES} Only user/server can resume or set usage_limited/budget_limited.`,
 ].join("\n");
 
 export const goalTool: ToolDef = {

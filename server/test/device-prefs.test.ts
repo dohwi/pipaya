@@ -188,13 +188,23 @@ describe("tool", () => {
 		expect(await run({ action: "devices" })).toContain("No device");
 		await expect(tool.execute("c", { action: "show" } as never)).rejects.toThrow("open pipaya");
 		s.report("d1", report());
-		expect(await run({ action: "devices" })).toContain("d1 (MacBook · macOS)");
+		// The schema travels on every request. Detailed set syntax only belongs in the show result.
+		expect(Buffer.byteLength(tool.description)).toBeLessThan(500);
+		expect(tool.description).toContain("show before set");
+		expect(tool.description).not.toContain("KeyboardEvent.code");
+		const devices = await run({ action: "devices" });
+		expect(devices).toContain("d1 (MacBook · macOS)");
+		expect(devices).not.toContain("set values");
 		const shown = await run({ action: "show" });
 		expect(shown).toContain("theme: \"system\"");
 		expect(shown).toContain("newChat: Mod+N [Mod+N] — New chat");
 		expect(shown).toContain("stop: Escape [Escape] fixed");
+		for (const hint of ["true/false: sound", "uiScale 50-200", "fontSize 8-32", "speed latest|average|both", "launchDefault", "KeyboardEvent.code", '"" unbinds, null restores']) {
+			expect(shown).toContain(hint);
+		}
 		const set = await run({ action: "set", values: { theme: "dark" }, keybindings: { newChat: "Mod+Shift+K" } });
 		expect(set).toContain("applied: theme");
+		expect(set).not.toContain("set values");
 		expect(set).toContain("skipped keybindings.newChat: test");
 		await expect(tool.execute("c", { action: "set", values: { theme: "blue" } } as never)).rejects.toThrow("theme must be one of");
 		await expect(tool.execute("c", { action: "show", device: "zz" } as never)).rejects.toThrow("no device \"zz\"");

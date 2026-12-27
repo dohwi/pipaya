@@ -1,6 +1,7 @@
 import { isAcpProvider } from "./acp/profiles.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
 import { inBackground } from "./concurrency-gate.ts";
+import { userPromptParts } from "./session-helpers.ts";
 import type { SessionStore } from "./store.ts";
 import {
 	followUpMaxTokens,
@@ -29,25 +30,6 @@ export interface SessionSuggesterDeps {
 	isSessionIdle: (id: string) => boolean;
 	hasPendingQuestions: (id: string) => boolean;
 	publish: (sessionId: string, payload: FollowUpSuggestionsPayload) => void;
-}
-
-function extractUserText(message: unknown): string {
-	if (!message || typeof message !== "object") return "";
-	const c = (message as { content?: unknown }).content;
-	if (typeof c === "string") {
-		const cleaned = c.replace(/<pipaya-hint>[\s\S]*?<\/pipaya-hint>/g, "").trim();
-		return cleaned && !cleaned.startsWith("<pipaya-") ? cleaned : "";
-	}
-	if (!Array.isArray(c)) return "";
-	const parts: string[] = [];
-	for (const part of c as { type?: string; text?: string }[]) {
-		if (part.type !== "text" || !part.text) continue;
-		const trimmed = part.text.trim();
-		if (!trimmed || trimmed.startsWith("<pipaya-")) continue;
-		const cleaned = trimmed.replace(/<pipaya-hint>[\s\S]*?<\/pipaya-hint>/g, "").trim();
-		if (cleaned) parts.push(cleaned);
-	}
-	return parts.join("\n").trim();
 }
 
 function extractAssistantText(message: unknown): string {
@@ -86,7 +68,7 @@ export class SessionSuggester {
 	}
 
 	/**
-	 * Asks the system model for 2-3 likely follow-up prompts based on the latest user prompt and assistant reply.
+	 * Asks the system model for the configured number of follow-up prompts based on the latest user prompt and assistant reply.
 	 * Never throws or fails the session; stale or aborted runs are silently discarded.
 	 */
 	generate(id: string, afterSeq: number): Promise<void> | undefined {
@@ -237,8 +219,9 @@ export class SessionSuggester {
 		for (let i = assistantIdx - 1; i >= 0; i--) {
 			const msg = rows[i]!.message as { role?: string };
 			if (msg.role === "user") {
-				userPrompt = extractUserText(msg);
-				if (userPrompt) break;
+				userPrompt = [...userPromptParts(msg)].join("\n");
+				// An image-only turn has no text. Don't pair the reply with a previous request.
+				break;
 			}
 		}
 		return { userPrompt, assistantReply };

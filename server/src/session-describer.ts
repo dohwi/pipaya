@@ -3,6 +3,7 @@ import { codenamePrefixOf } from "./member-names.ts";
 import type { ModelChoiceValue } from "./model-choice.ts";
 import { reasoningOption, type ModelRegistry } from "./models.ts";
 import { inBackground } from "./concurrency-gate.ts";
+import { userPromptParts } from "./session-helpers.ts";
 import type { SessionDescribeState, SessionPatch, SessionRecord, SessionStore } from "./store.ts";
 import {
 	autoTitle,
@@ -44,17 +45,7 @@ interface DoneFlags {
 const isAutomaticTitle = (record: SessionRecord, firstText: string, shortTitle?: string): boolean =>
 	!record.titlePinned && (record.title === "New session" || record.title === autoTitle(firstText) || (shortTitle !== undefined && record.title === shortTitle));
 
-function userMessageText(message: unknown): string | null {
-	if (!message || typeof message !== "object") return null;
-	const c = (message as { content?: unknown }).content;
-	if (typeof c === "string") {
-		const trimmed = c.trim();
-		return trimmed && !trimmed.startsWith("<pipaya-") ? c : null;
-	}
-	if (!Array.isArray(c)) return null;
-	const part = (c as { type: string; text?: string }[]).find((p) => p.type === "text" && p.text && !p.text.startsWith("<pipaya-"));
-	return part?.text?.trim() ? part.text : null;
-}
+const userMessageText = (message: unknown): string | null => userPromptParts(message).next().value ?? null;
 
 /**
  * Background title, purpose, and `@name` generator using the configured system model.
@@ -261,7 +252,9 @@ export class SessionDescriber {
 	): Promise<void> {
 		const startTitle = record.title;
 		const startPurpose = record.purpose;
-		const recent = this.recentUserTexts(id, REFRESH_RECENT_LIMIT, pendingLatest);
+		// The first message already has its own (longer) slot. Exclude that row, not later repeats of its text.
+		const storedCount = currentUserCount - (pendingLatest === undefined ? 0 : 1);
+		const recent = this.recentUserTexts(id, storedCount, pendingLatest);
 		const controller = new AbortController();
 		this.describing.set(id, controller);
 		const job = (async () => {
@@ -429,14 +422,14 @@ export class SessionDescriber {
 		return first ? userMessageText(first.message) : null;
 	}
 
-	/** Up to `limit` newest user message texts (oldest first), appending an unsaved prompt if provided. */
-	private recentUserTexts(id: string, limit: number, pendingLatest?: string): string[] {
+	/** Newest user texts after the first, oldest first, including the pending prompt when present. */
+	private recentUserTexts(id: string, storedCount: number, pendingLatest?: string): string[] {
 		const texts = this.deps.store
-			.recentUserMessages(id, limit)
+			.recentUserMessages(id, Math.min(REFRESH_RECENT_LIMIT, Math.max(0, storedCount - 1)))
 			.map((r) => userMessageText(r.message))
 			.filter((t): t is string => t !== null);
 		const latest = pendingLatest?.trim();
 		if (latest && texts[texts.length - 1]?.trim() !== latest) texts.push(latest);
-		return texts.slice(-limit);
+		return texts.slice(-REFRESH_RECENT_LIMIT);
 	}
 }

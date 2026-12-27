@@ -88,14 +88,11 @@ function formatSingle(verb: string, info: McpInfoData, name: string): string {
 }
 
 const DESCRIPTION = [
-	"Manage Settings → MCP servers. Only add, change or remove servers at the user's request.",
-	"list: servers, status, env/header keys (never values) and exposed mcp_<server>_<tool> names.",
+	"Manage MCP servers only as requested. Keep secrets out of chat: use placeholders or let the user enter them in Settings → MCP servers.",
+	"list: status, env/header keys (not values), exposed mcp_<server>_<tool> names. reload: reconnect one or all.",
 	"add: name + stdio (command/args/env/inheritEnv) or http (url/headers). Waits briefly for connection.",
-	"update: patch one named server; omitted fields and env/header keys keep their values, stored secrets too. Switching transport drops only the old transport's fields. In env/headers a null value deletes that key. null clears env, headers, allowTools, denyTools or skills, and resets allowSkills to off.",
-	"skills: attach local guides by name (even manual-only), delivered automatically when loading or using this server.",
-	"allowSkills: offer skills the server itself provides. Only enable for trusted servers; those skills remain untrusted (read <server>:<skill> via mcp_skill).",
-	"enable/disable/remove by name. reload: reconnect named server or all if omitted.",
-	"Prefer having the user enter API keys or tokens in Settings → MCP servers (or add placeholders), so secrets are not stored in chat history.",
+	"update: omitted fields and env/header keys retain values including secrets. Switching transport drops old transport fields. null deletes an env/header key, clears env/headers/allowTools/denyTools/skills or resets allowSkills to off.",
+	"skills: attach local guides by name (even manual-only) for load/use. allowSkills: only for trusted servers; their skills remain untrusted. Fetch <server>:<skill> via mcp_skill.",
 ].join("\n");
 
 const PatchRecordSchema = Type.Record(

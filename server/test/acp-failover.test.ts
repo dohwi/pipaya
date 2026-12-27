@@ -559,7 +559,8 @@ describe("automatic account switching in a chat", () => {
 
 	test("a notice expiring during the new account's startup leaves history for the next prompt", async () => {
 		const [watcher, asker] = [await chat(), await chat()];
-		await say(watcher, "first question");
+		// The fake agent echoes the quoted markup in its reply.
+		await say(watcher, "first question: `<pipaya-hint>example</pipaya-hint>` then more");
 		const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
 		store.watch(asker, watcher);
 		spend("c1");
@@ -583,6 +584,10 @@ describe("automatic account switching in a chat", () => {
 			expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe("c2");
 			expect(prompts).toHaveLength(2);
 			expect(prompts[1]).toContain("User: first question");
+			// The CLI can receive other, separate hints (e.g. its tool guide).
+			const carried = (JSON.parse(prompts[1]!) as { text?: string }[]).find(p => p.text?.includes("This chat continues on another account"))?.text;
+			expect(carried).toContain("Agent: first question: `&lt;pipaya-hint>example&lt;/pipaya-hint>` then more");
+			expect(carried?.match(/<\/?pipaya-hint>/g)).toEqual(["<pipaya-hint>", "</pipaya-hint>"]);
 			expect(prompts[1]).not.toContain("expire while switching");
 			const all = await transcript(watcher);
 			expect(all.at(-2).pipayaAccountSwitch).toBeUndefined();
