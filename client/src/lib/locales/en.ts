@@ -1018,6 +1018,8 @@ export const en: Record<string, string> = {
 	"{name} 삭제": "Delete {name}",
 	"아이콘": "Icon",
 	"아이콘 검색": "Search icons",
+	"글자나 이모지를 하나만 입력하세요": "Enter just one letter or emoji",
+	"올린 이미지 목록을 불러오지 못했습니다": "Could not load uploaded images",
 	"올린 이미지": "Uploaded images",
 	"이미지 추가": "Add image",
 	"올리는 중…": "Uploading…",
