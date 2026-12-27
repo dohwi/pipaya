@@ -121,6 +121,9 @@
 		background-color: transparent;
 	}
 	@media (hover: hover) {
+		.so:hover .name {
+			color: var(--text);
+		}
 		.so:hover .cad, .so:hover .when:not(.warn, .danger) {
 			color: var(--text-dim);
 		}
@@ -160,7 +163,7 @@
 		overflow: hidden;
 		/* Truncate only the title, keeping the cadence visible on phones. */
 		display: flex;
-		color: var(--text);
+		color: var(--text-dim);
 	}
 	.name, .cad {
 		overflow: hidden;

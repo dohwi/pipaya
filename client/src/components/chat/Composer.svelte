@@ -1835,7 +1835,7 @@
 			<Button variant="ghost" class="wide" aria-label={t("잠금 해제")} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock}>
 				<span class="lock-status">
 					<Icon name="lock" />
-					<span>{t("입력창 잠김")}</span>
+					<span class="lock-label">{t("입력창 잠김")}</span>
 					<span class="lock-action">{t("잠금 해제")}</span>
 				</span>
 			</Button>
@@ -1952,14 +1952,14 @@
 	}
 	.locked:not(.stacked) .bar {
 		padding-block: 0;
-		min-height: 56px;
+		min-height: 48px;
 	}
-	/* Reserve the trailing stop target without shifting the centered unlock action. */
+	/* Leave 8px between the outlined action and the live stop button. */
 	.locked.stoppable:not(.stacked) .unlock {
-		right: 52px;
+		right: calc(var(--stop-inset, 8px) + 38px + 8px);
 	}
 	.locked.stoppable:not(.stacked) .unlock :global(.btn.ghost) {
-		padding-inline: 52px 0;
+		padding-right: 0;
 	}
 	/* Upload and compaction show progress too; give them the full width. */
 	.locked.stacked .field-wrap {
@@ -2011,25 +2011,37 @@
 	}
 	.lock-status {
 		display: flex;
+		width: 100%;
+		min-width: 0;
 		align-items: center;
 		gap: 8px;
 		font-size: var(--fs-sm);
 		line-height: 20px;
 	}
+	.lock-label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.lock-status :global(svg) {
+		flex: none;
 		width: 16px;
 		height: 16px;
 	}
 	.lock-action {
-		margin-left: 4px;
-		padding: 4px 8px;
+		margin-left: auto;
+		display: inline-flex;
+		align-items: center;
+		height: 28px;
+		padding: 0 8px;
+		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
-		background: var(--bg-hover);
 		color: var(--text);
 		font-weight: 600;
 	}
 	.unlock :global(.btn.ghost) {
 		width: 100%;
+		border: 0;
+		padding-inline: var(--composer-line);
 		height: 100%;
 		color: var(--text-dim);
 		border-radius: inherit;
@@ -2097,13 +2109,16 @@
 		flex: 1;
 		min-width: 0;
 	}
-	@container (max-width: 340px) {
-		.locked.stoppable .lock-status > span:first-of-type {
+	@container (max-width: 260px) {
+		.locked.stoppable .lock-label {
 			display: none;
 		}
 	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
+		.input-surface {
+			--stop-inset: 4px;
+		}
 		.wrap {
 			padding: 0 16px max(16px, calc(10px + var(--sab))); /* safe bottom spacing on mobile so statusline never clips */
 		}
