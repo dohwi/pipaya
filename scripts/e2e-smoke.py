@@ -2030,6 +2030,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             back.tap()
             pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="입력", exact=True).tap()
+            terminal.locator("summary").tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")
             font.fill("Smoke Mono")
