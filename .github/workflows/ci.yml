@@ -199,12 +199,20 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: jq -e 'length == 5 and all(.[]; .result == "success")' <<< "$RESULTS"
+
+  # Keep this PR-only check distinct from successful push and manual runs on the same SHA.
+  promotion:
+    name: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && 'promotion-gate' || 'not-a-promotion' }}
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
       - name: Promote only the tested Canary commit after a full day
-        if: github.event_name == 'pull_request' && github.base_ref == 'main' && github.head_ref == 'dev'
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         with:
           script: |
             const { head } = context.payload.pull_request;
+            if (head.ref !== 'dev') return; // Version bump or hotfix: no Canary promotion.
             const { data: ref } = await github.rest.git.getRef({ ...context.repo, ref: 'tags/canary' });
             const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: 'canary' });
             const age = Date.now() - Date.parse(release.updated_at);

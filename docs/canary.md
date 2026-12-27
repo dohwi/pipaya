@@ -47,7 +47,7 @@ Notes:
 
 ## Release gates and recovery
 
-Require `server`, `client` and `ci-gate` on both branches. The aggregate gate rejects skipped or failed server, client, Windows CLI, browser smoke or Rust audit jobs. Keep the existing checks enabled while adding the gate, after the first green run. Do not enforce PR-only `dev` until maintainers have a restricted path for the ordinary merge-back above. Dependency update PRs target `dev`; handle urgent security updates against the default branch as hotfixes.
+Require `server`, `client` and `ci-gate` on both branches. On `main`, also require `promotion-gate` from GitHub Actions and an up-to-date base. Only PRs into `main` produce that check name: a green push cannot substitute for promotion validation. The tree comparison applies to `dev` promotions, not version bumps or emergency fixes. The aggregate gate rejects skipped or failed server, client, Windows CLI, browser smoke or Rust audit jobs. Keep the existing checks enabled while adding the gate, after the first green run. Do not enforce PR-only `dev` until maintainers have a restricted path for the ordinary merge-back above. Dependency update PRs target `dev`; handle urgent security updates against the default branch as hotfixes.
 
 Only the `main` tip can publish `latest`; only the `dev` tip can publish `canary`. Signing waits for this repository's exact branch commit in `ci.yml` (push or dispatch) and its successful aggregate gate. Publication checks again and refuses an older base, a non-increasing build number, a divergent commit or an ambiguous previous release. A retry of an identical published set is a no-op. A version alone is not proof that two builds match.
 
