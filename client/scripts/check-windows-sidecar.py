@@ -8,6 +8,16 @@ import sys
 import tempfile
 
 
+def version_info(exe):
+    # Read the same PE strings as Explorer without launching the image.
+    script = ('(Get-Item -LiteralPath $env:SIDECAR_EXE).VersionInfo | '
+              'Select-Object FileDescription, ProductName | ConvertTo-Json -Compress')
+    result = subprocess.check_output(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+                                     env={**os.environ, 'SIDECAR_EXE': str(exe)}, timeout=30,
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+    return json.loads(result)
+
+
 def verify(exe):
     # Read only the PE header, not the whole Bun image. GUI subsystem prevents automatic console allocation.
     with exe.open('rb') as image:
@@ -24,6 +34,11 @@ def verify(exe):
             raise ValueError(f'{exe.name}: expected windowless subsystem (2), found {subsystem}')
     if sys.platform != 'win32':
         return
+    expected = 'Pipaya Canary Server' if exe.name.startswith('pipaya-canary-') else 'Pipaya Server'
+    info = version_info(exe)
+    if (info.get('FileDescription'), info.get('ProductName')) != (expected, expected):
+        raise ValueError(
+            f'{exe.name}: expected FileDescription and ProductName {expected!r}, found {info!r}')
     folder = Path(__file__).resolve().parents[2] / 'tmp'
     folder.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder) as temp:
