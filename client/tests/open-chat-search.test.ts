@@ -102,3 +102,96 @@ test("the live directory fills sessions moved ahead of a pagination cursor", asy
 	expect(await read(() => {})).toEqual({ incomplete: false, more: false });
 	expect(seen).toEqual(["first", "moved"]);
 });
+
+test("a session that arrives on SSE during the pass is searched once, right before completion", async () => {
+	let latest = [session("a")];
+	const searched: string[] = [];
+	const api = deps(async id => {
+		searched.push(id);
+		if (id === "a") latest = [session("arrived", 9), ...latest];
+		return page([]);
+	});
+	const result = await openChatSearch(api, [session("a")], true, "q", new AbortController().signal, () => latest)(() => {});
+	expect(searched).toEqual(["a", "arrived"]);
+	expect(result).toEqual({ incomplete: false, more: false });
+});
+
+test("a directory that fails falls back to the newest live sessions and reports the gap", async () => {
+	const rows = [session("old", 1), session("newest", 30), session("mid", 20), { ...session("closed", 40), closed: true }];
+	const seen: string[] = [];
+	const api = deps(async id => { seen.push(id); return page([]); }, async () => { throw new Error("down"); });
+	const result = await openChatSearch(api, rows, false, "q", new AbortController().signal, () => rows)(() => {});
+	expect(seen).toEqual(["newest", "mid", "old"]);
+	expect(result).toEqual({ incomplete: true, more: false });
+});
+
+test("sessions added to the live list mid-pass are merged without duplicates", async () => {
+	let latest = [session("a")];
+	const seen: string[] = [];
+	const api = deps(async id => {
+		seen.push(id);
+		if (id === "a") latest = [session("new"), ...latest, session("a", 5)];
+		return page([]);
+	}, async () => ({ sessions: [session("a")], nextBefore: null }));
+	const result = await openChatSearch(api, [], false, "q", new AbortController().signal, () => latest)(() => {});
+	expect(seen).toEqual(["a", "new"]);
+	expect(result).toEqual({ incomplete: false, more: false });
+});
+
+test("a directory that keeps growing still ends a budgeted pass and a resume picks up the rest", async () => {
+	let latest = [session("seed")];
+	const searched: string[] = [];
+	const api = deps(async id => {
+		searched.push(id);
+		latest = [session(`n${searched.length}`), ...latest];
+		return page([]);
+	});
+	const search = openChatSearch(api, latest, true, "q", new AbortController().signal, () => latest);
+	const read = () => search(() => {}, 4);
+	// Every search appends a chat to the live list, so the merge never settles: the budget still ends the pass.
+	expect(await read()).toEqual({ incomplete: true, more: true });
+	expect(searched).toEqual(["seed", "n1", "n2", "n3"]);
+	expect(await read()).toEqual({ incomplete: true, more: true });
+	expect(searched).toHaveLength(8);
+	expect(searched).toContain("seed");
+	expect(new Set(searched).size).toBe(searched.length);
+});
+
+test("a budget that runs out exactly as the queue drains still offers the live additions", async () => {
+	let latest = [session("a")];
+	const searched: string[] = [];
+	const api = deps(async id => {
+		searched.push(id);
+		if (id === "a") latest = [session("b"), ...latest];
+		return page([]);
+	});
+	const read = openChatSearch(api, latest, true, "q", new AbortController().signal, () => latest);
+	expect(await read(() => {}, 1)).toEqual({ incomplete: true, more: true });
+	expect(await read(() => {}, 1)).toEqual({ incomplete: false, more: false });
+	expect(searched).toEqual(["a", "b"]);
+});
+
+test("thousands of live sessions are searched newest first, two at a time, and capped at 200 hits", async () => {
+	const rows = Array.from({ length: 3_000 }, (_, i) => session(`s${i}`, i));
+	let active = 0, peak = 0;
+	const searched: string[] = [];
+	const api = deps(async id => {
+		active++;
+		peak = Math.max(peak, active);
+		await Promise.resolve();
+		active--;
+		searched.push(id);
+		return page([1]);
+	});
+	let delivered = 0;
+	const result = await openChatSearch(api, [], false, "q", new AbortController().signal, () => rows)(
+		(_s, fresh) => { delivered += fresh.length; },
+	);
+	expect(peak).toBe(2);
+	expect(new Set(searched).size).toBe(searched.length);
+	expect(searched).toHaveLength(200);
+	expect(new Set(searched)).toEqual(new Set(Array.from({ length: 200 }, (_, i) => `s${2_999 - i}`)));
+	expect(delivered).toBe(200);
+	// The cap ends the pass with thousands of chats still queued, so it is reported as partial.
+	expect(result).toEqual({ incomplete: true, more: false });
+});
