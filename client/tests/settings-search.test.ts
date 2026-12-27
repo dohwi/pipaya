@@ -56,6 +56,8 @@ describe("settings search", () => {
 			["멘션 미리 보기 카드", ["호버", "hover preview", "미리보기 카드"]],
 			["보내기 키", ["보내기 키", "ctrl+enter", "send key"]],
 			["실행 중 보내기", ["실행 중", "running enter", "steer queue"]],
+			["새 채팅 효과", ["배경 효과", "seasonal"]],
+			["출력 속도 표시", ["output speed", "푸터 평균"]],
 			["동작 줄이기", ["동작 줄이기", "reduced motion", "애니메이션"]],
 		];
 		for (const [title, queries] of cases) {

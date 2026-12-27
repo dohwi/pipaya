@@ -50,7 +50,7 @@
 	const sections: Record<Exclude<ProblemRole, "default"> | ProblemRole, HTMLElement | undefined> = $state({ default: undefined, compaction: undefined, system: undefined, fallback: undefined });
 	function goto(role: ProblemRole) {
 		const el = sections[role];
-		if (el) flash(el);
+		if (el) flash(el.querySelector<HTMLElement>("details.set-group") ?? el);
 	}
 
 	let cfg = $state<ConfigurationInfo | null>(null);
@@ -347,7 +347,7 @@
 		{#if showDefaults}
 		<section class="set-group" bind:this={sections.default} data-focus="defaults">
 			<div class="section-label">{t("새 대화 기본 모델")}</div>
-			<p class="hint note">{t("이 서버에서 시작하는 새 대화에만 적용됩니다. 직접 고른 연결이나 이 기기의 기본 연결이 있으면 그 연결의 기본 모델이 우선합니다.")}</p>
+			<p class="hint note">{t("직접 고른 연결이나 이 기기의 기본 연결이 있으면 그 연결의 모델이 우선합니다.")}</p>
 			{#if link && !link.loadingLaunchProfiles && !busy}
 				<p class="hint note" aria-live="polite">{defaultResult ? t("서버 설정에 따른 시작 결과: {model}", { model: launchPreview(defaultResult, link.models, link.launchChoices) }) : t("현재 새 대화에 사용할 수 있는 모델이 없습니다.")}</p>
 			{/if}
@@ -366,21 +366,21 @@
 				label={t("새 대화 기본 모델")}
 				onpick={pickDefault}
 			/>
-			<p class="hint note">
-				{#if shownNoKey || (shownInfo && !shownInfo.configured)}
-					<span class="bad">{t("이 모델의 연결에 키가 없어 새 대화를 시작하지 못합니다. 키를 설정하거나 다른 모델을 고르세요.")}</span>
-				{:else if shownModel && !shownInfo}
-					<span class="bad">{t("이 모델을 찾을 수 없어 새 대화를 시작하지 못합니다. 연결이나 모델이 바뀌었는지 확인하고 다른 모델을 고르세요.")}</span>
-				{:else if !saved}
-					{t("서버 기본값을 씁니다.")}{#if cfg.effectiveDefaults} ({modelDisplayName(models, cfg.effectiveDefaults.provider, cfg.effectiveDefaults.model)}){/if}
-				{:else if shownInfo && !shownInfo.reasoning}
-					{t("이 모델은 추론을 지원하지 않아 추론 강도는 쓰이지 않습니다.")}
-				{:else if saved.thinkingLevel}
-					{t("새 대화는 추론 강도 {level}로 시작합니다.", { level: saved.thinkingLevel })}
-				{:else}
-					{t("추론 강도를 지정하지 않아 새 대화는 이 기기의 마지막 설정으로 시작합니다.")}
-				{/if}
-			</p>
+			{#if saved || shownNoKey || (shownModel && !shownInfo?.configured)}
+				<p class="hint note">
+					{#if shownNoKey || (shownInfo && !shownInfo.configured)}
+						<span class="bad">{t("이 모델의 연결에 키가 없어 새 대화를 시작하지 못합니다. 키를 설정하거나 다른 모델을 고르세요.")}</span>
+					{:else if shownModel && !shownInfo}
+						<span class="bad">{t("이 모델을 찾을 수 없어 새 대화를 시작하지 못합니다. 연결이나 모델이 바뀌었는지 확인하고 다른 모델을 고르세요.")}</span>
+					{:else if saved && shownInfo && !shownInfo.reasoning}
+						{t("이 모델은 추론을 지원하지 않아 추론 강도는 쓰이지 않습니다.")}
+					{:else if saved?.thinkingLevel}
+						{t("새 대화는 추론 강도 {level}로 시작합니다.", { level: saved.thinkingLevel })}
+					{:else if saved}
+						{t("추론 강도를 지정하지 않아 새 대화는 이 기기의 마지막 설정으로 시작합니다.")}
+					{/if}
+				</p>
+			{/if}
 			{#if takesTier(shownInfo)}
 				<p class="hint note">{cfg?.effectiveDefaults?.serviceTier ? t("새 대화는 {tier} 속도로 시작합니다.", { tier: tierLabel(cfg.effectiveDefaults.serviceTier) }) : shownInfo?.openRouterTiers ? t("새 대화의 응답 속도는 OpenRouter 설정을 따릅니다.") : t("새 대화는 속도를 지정하지 않고 시작합니다.")}</p>
 				{#if saved && saved.serviceTier !== undefined}

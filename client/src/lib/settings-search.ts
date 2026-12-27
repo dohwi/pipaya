@@ -105,6 +105,8 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "display", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("작업 내역 펼쳐 두기"), words: "tool calls work expand collapse verbose ctrl+o 도구 호출 작업 내역 펼치기 접기 자세히" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("새 채팅 효과"), words: "seasonal new chat background effect 배경 효과" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("출력 속도 표시"), words: "footer output speed average 요청별 평균 푸터" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("동작 줄이기"), words: "reduced motion animation spark transition 동작 줄이기 애니메이션 모션 효과" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", device: "tray", label: msg("트레이 아이콘"), words: "tray menu bar menubar icon status background close window 트레이 메뉴 막대 메뉴바 아이콘 상태 표시 백그라운드 창 닫기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 세션 대화 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
@@ -149,7 +151,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "sessions", sub: "voice", label: msg("음성 입력"), words: "voice stt speech transcribe whisper dictation mic microphone 음성 마이크 받아쓰기 변환 서버 주소 경로 모델 언어 키" }, // i18n-ok: search words in either language
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar 화면 하단 상태 아이콘 푸터" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar alignment wrap layout 화면 하단 상태 아이콘 푸터 정렬 줄바꿈 항목" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("잔량 부족 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("자동 삭제 범위"), words: "retention delete closed open scope 열린 대화 포함 닫은 대화만 자동 삭제 범위" }, // i18n-ok: search words in either language
 ];

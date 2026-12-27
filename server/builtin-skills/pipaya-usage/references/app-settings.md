@@ -20,6 +20,8 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 
 ## `values`
 
+Display → Chat appearance / Footer and Input → Open chat / Terminal start collapsed. Search for the setting or use a direct link such as [Terminal](pipaya://settings/terminal) to expand it.
+
 | Key | Values |
 |---|---|
 | `theme` | `"system"`, `"dark"`, `"light"` |

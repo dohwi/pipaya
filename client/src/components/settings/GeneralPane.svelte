@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "./SettingGroup.svelte";
 	import type { DeviceSection } from "../../lib/settings-search";
 	import { app, type ThemePref } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -117,12 +118,6 @@
 		</div>
 		<RangeField label="" ariaLabel={t("화면 배율")} min={50} max={200} step={10} value={app.prefs.uiScale} oninput={(v) => app.prefs.setUiScale(v)} />
 	</div>
-	<SettingRow label={t("작업 내역 펼쳐 두기")} hint={workHint}>
-		<Switch checked={app.prefs.expandWork} label={t("작업 내역 펼쳐 두기")} onchange={(on) => app.prefs.setExpandWork(on)} />
-	</SettingRow>
-	<SettingRow label={t("새 채팅 효과")} hint={t("새 대화 화면에 배경 효과를 보여 줍니다")}>
-		<Switch checked={app.prefs.seasonal} label={t("새 채팅 효과")} onchange={(on) => app.prefs.setSeasonal(on)} />
-	</SettingRow>
 	<SettingRow label={t("동작 줄이기")} hint={t("그래프 흐름 애니메이션과 화면 전환 효과를 줄입니다")}>
 		<Segmented size="sm" full={false} label={t("동작 줄이기")} value={app.prefs.reducedMotion} onchange={(id) => app.prefs.setReducedMotion(id)} options={reducedMotionOptions} />
 	</SettingRow>
@@ -132,7 +127,17 @@
 		</SettingRow>
 	{/if}
 </section>
-<section class="set-group"><FooterSettings /></section>
+<SettingGroup label={t("대화 표시")}>
+<section>
+	<SettingRow label={t("작업 내역 펼쳐 두기")} hint={workHint}>
+		<Switch checked={app.prefs.expandWork} label={t("작업 내역 펼쳐 두기")} onchange={(on) => app.prefs.setExpandWork(on)} />
+	</SettingRow>
+	<SettingRow label={t("새 채팅 효과")}>
+		<Switch checked={app.prefs.seasonal} label={t("새 채팅 효과")} onchange={(on) => app.prefs.setSeasonal(on)} />
+	</SettingRow>
+</section>
+</SettingGroup>
+<FooterSettings />
 {:else if section === "input"}
 <section class="set-group">
 	{#if desktopSend}
@@ -152,8 +157,8 @@
 		</SettingRow>
 	{/if}
 </section>
-<section class="set-group">
-	<div class="section-label">{t("대화 열기")}</div>
+<SettingGroup label={t("대화 열기")}>
+<section>
 	<SettingRow label={t("@멘션 클릭")} hint={t("대화 속 @대화 태그를 눌렀을 때 동작입니다. 반대 동작은 {mod}+클릭, 닫은 대화는 항상 기록 미리 보기로 열립니다", { mod })}>
 		<Segmented size="sm" full={false} label={t("@멘션 클릭")} value={app.prefs.mentionClick} onchange={(id) => app.prefs.setMentionClick(id)} options={sessionOpenOptions} />
 	</SettingRow>
@@ -166,8 +171,9 @@
 		</SettingRow>
 	{/if}
 </section>
+</SettingGroup>
 {#if canVoiceDuck}<section class="set-group"><VoiceDuckSettings capability={device.voiceDuck} /></section>{/if}
-<section class="set-group"><TerminalSettings /></section>
+<TerminalSettings />
 {:else if section === "notifications"}
 <section class="set-group">
 	<NotificationSettings />
@@ -181,7 +187,9 @@
 	<SettingRow label={t("소리 재생")} hint={t("작업 완료 · 확인 필요 · 실패, 음성 녹음 시작·종료 때. 보고 있는 대화는 승인 요청만 울립니다")}>
 		<Switch checked={app.prefs.soundOn} label={t("알림음")} onchange={(on) => app.prefs.setSound(on)} />
 	</SettingRow>
-	<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} disabled={!app.prefs.soundOn} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} />
+	{#if app.prefs.soundOn}
+		<RangeField label={t("크기")} ariaLabel={t("알림음 크기")} min={0} max={200} step={5} value={app.prefs.soundVolume} oninput={(v) => app.prefs.setSoundVolume(v)} onchange={() => app.prefs.previewSound()} />
+	{/if}
 </section>
 <LimitSettings />
 {:else}
@@ -243,14 +251,10 @@
 		display: none;
 	}
 	/* every block's title line is as tall as the ones that carry a button (34px), so the first row starts at the same distance in every card */
-	section > :global(.section-label),
-	section > :global(.head) {
+	section > :global(.section-label) {
 		display: flex;
 		align-items: center;
 		min-height: var(--control-h-sm);
-	}
-	section > :global(.head) {
-		justify-content: space-between;
 	}
 	.ext-safe-hint {
 		margin: 0;

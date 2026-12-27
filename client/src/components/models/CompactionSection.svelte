@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -135,8 +136,12 @@
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("컨텍스트 압축 모델")}</div>
+	<SettingGroup
+		label={t("컨텍스트 압축 모델")}
+		value={setting.busy ? t("저장 중…") : promptDirty ? t("저장 전") : s.auto ? t("자동 압축 {percent}%", { percent: s.thresholdPercent }) : t("수동 압축")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<div class="crow">
 			<div class="cfield">
 				<ServerModelField
@@ -315,6 +320,7 @@
 		{/if}
 		{#if setting.error}<p class="hint note bad" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>

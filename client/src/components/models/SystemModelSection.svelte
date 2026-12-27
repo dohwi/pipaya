@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -333,8 +334,12 @@
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("시스템 모델")}<span class="hint" role="status">{setting.busy ? t("저장 중…") : ""}</span></div>
+	<SettingGroup
+		label={t("시스템 모델")}
+		value={setting.busy ? t("저장 중…") : textDirty ? t("저장 전") : info?.name ?? s.model?.model ?? t("사용 안 함")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<ServerModelField
 			{serverId}
 			{models}
@@ -770,6 +775,7 @@
 		{/if}
 		{#if setting.error && !promptsOpen}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>
@@ -777,11 +783,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-	.section-label {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
 	}
 	section > :global(.trigger.field) {
 		height: auto;

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
@@ -24,8 +25,12 @@
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("폴백 모델")}<span class="hint" role="status">{setting.busy ? t("저장 중…") : ""}</span></div>
+	<SettingGroup
+		label={t("폴백 모델")}
+		value={setting.busy ? t("저장 중…") : info?.name ?? s.model?.model ?? t("사용 안 함")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<ServerModelField
 			{serverId}
 			{models}
@@ -52,6 +57,7 @@
 		</p>
 		{#if setting.error}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>
@@ -59,11 +65,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-	.section-label {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
 	}
 	section > :global(.trigger.field) {
 		height: auto;

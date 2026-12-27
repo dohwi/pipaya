@@ -32,7 +32,7 @@
 			onchange={(on) => app.prefs.setVoiceDuckMedia(on)}
 		/>
 	</SettingRow>
-	{#if hasLevel}
+	{#if hasLevel && app.prefs.voiceDuckMedia}
 		<RangeField
 			label={t("크기")}
 			ariaLabel={t("녹음 중 미디어 소리 크기")}
@@ -40,7 +40,6 @@
 			max={MAX_VOICE_DUCK_LEVEL}
 			step={5}
 			value={app.prefs.voiceDuckLevel}
-			disabled={!app.prefs.voiceDuckMedia}
 			oninput={(v) => app.prefs.setVoiceDuckLevel(v)}
 			onchange={() => app.prefs.applyVoiceDuckLevel()}
 		/>

@@ -97,14 +97,25 @@
 	};
 	$effect(() => {
 		const root = layout;
+		const seq = app.settingsSeq;
 		const f = untrack(() => app.settingsFocus);
 		if (!root || !f) return;
-		stopFocus = watchTarget(root, f, (el) => {
-			stopFocus = null;
-			if (el) void afterMotion(root).then(() => el.isConnected && flash(el));
-			app.settingsFocus = null;
+		// A second deep link can arrive while the window is open. Wait for its new pane, not the old one.
+		let canceled = false;
+		void tick().then(() => {
+			if (canceled || seq !== app.settingsSeq || app.settingsFocus !== f) return;
+			stopFocus = watchTarget(root, f, (el) => {
+				stopFocus = null;
+				if (el) void afterMotion(root).then(() => !canceled && el.isConnected && flash(el));
+				app.settingsFocus = null;
+			});
 		});
-		return dropFocus;
+		return () => {
+			canceled = true;
+			stopFocus?.();
+			stopFocus = null;
+			if (app.settingsSeq === seq) app.settingsFocus = null;
+		};
 	});
 	function go(next: TabId) {
 		if (next !== tab) {
@@ -200,6 +211,7 @@
 		seenSeq = seq;
 		const want = resolveSettingsTab(untrack(() => app.settingsTab));
 		untrack(() => {
+			const focus = app.settingsFocus;
 			const target = app.settingsServer;
 			if (target && target !== "new" && app.servers.some((s) => s.id === target)) showServer(target);
 			if (want.tab === "models" && isModelsSub(want.sub)) {
@@ -213,6 +225,9 @@
 			if (want.tab === "tools") toolsSub = want.sub === "guard" ? "guard" : "tools";
 			if (want.tab === "sessions") sessionsSub = want.sub === "templates" || want.sub === "voice" ? want.sub : "sessions";
 			go(want.tab);
+			app.settingsFocus = focus;
+			query = "";
+			previousSearch = null;
 			step = "detail";
 		});
 	});

@@ -73,6 +73,29 @@ describe("findByLabel", () => {
 });
 
 describe("flash", () => {
+	test("jumping to a folded group or one of its rows opens only that group before scrolling", () => {
+		const win = new Window();
+		const before = globalThis.window;
+		Object.assign(globalThis, { window: win });
+		try {
+			const root = win.document.body as unknown as HTMLElement;
+			root.innerHTML = `<details class="set-group"><summary><span class="section-label">터미널</span></summary>
+				<div class="row"><div class="text"><span>앱 단축키 우선</span></div></div></details>
+				<details class="set-group"><summary>Other</summary></details>`;
+			const [group, other] = root.querySelectorAll("details");
+			for (const label of ["터미널", "앱 단축키 우선"]) {
+				group.open = false;
+				const el = findByLabel(root, label)!;
+				expect(group.open).toBe(false);
+				el.scrollIntoView = () => expect(group.open).toBe(true);
+				flash(el);
+				win.dispatchEvent(new win.Event("wheel"));
+				expect(other.open).toBe(false);
+			}
+		} finally {
+			Object.assign(globalThis, { window: before });
+		}
+	});
 	test("a scroll cut short is finished once the row rests, and the user's own scroll ends it", async () => {
 		const win = new Window();
 		const before = globalThis.window;
