@@ -1,10 +1,12 @@
 <script lang="ts">
+	import { MediaQuery } from "svelte/reactivity";
 	import { composerPopup } from "../../lib/composer/popup-anchor";
 	import { t } from "../../lib/i18n";
 	import { typingOnTouch } from "../../lib/focus";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { createSendHoldController, isHoldPointer } from "../../lib/send-hold";
 	import { chipIn, chipOut, surfaceIn, surfaceOut } from "../../lib/motion";
+	import Badge from "../ui/Badge.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Spinner from "../ui/Spinner.svelte";
 
@@ -74,7 +76,9 @@
 	// Never turn a hold into an interrupt when the user chose queue as the primary action.
 	const directQueue = $derived(!queueFirst && (merged || holdToQueue));
 	const hintId = $props.id();
-	const holdHint = $derived(queueFirst ? t("길게 눌러 전송 메뉴 열기") : t("길게 눌러 바로 대기열에 넣기"));
+	const coarse = new MediaQuery("(pointer: coarse)");
+	const queuesOnHold = $derived(directQueue && (merged || coarse.current));
+	const holdHint = $derived(queuesOnHold ? t("길게 눌러 바로 대기열에 넣기") : t("길게 눌러 전송 메뉴 열기"));
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
 		? t("끼워 넣으면 CLI가 현재 답변을 중단할 수 있습니다") + (steerKey ? ` (${steerKey})` : "")
@@ -82,10 +86,9 @@
 	let menu = $state(false);
 	let menuEl = $state<HTMLDivElement | null>(null);
 	let primaryBtn = $state<HTMLButtonElement | null>(null);
-	const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const hold = createSendHoldController({
 		canHold: () => online && !sending && (mode === "running" ? hasInput : mode === "idle" && !!onschedule),
-		holdToQueue: () => mode === "running" && directQueue && (merged || coarse()),
+		holdToQueue: () => mode === "running" && queuesOnHold,
 		vibrate: () => navigator.vibrate?.(10),
 		onOpenMenu: () => {
 			if (mode === "idle") onschedule?.();
@@ -166,7 +169,7 @@
 		const first = menuEl?.querySelector<HTMLElement>('[role="menuitem"]');
 		if (first && !typingOnTouch()) first.focus(); // moving the focus would close the on-screen keyboard
 		const close = (e: PointerEvent) => {
-			if (e.button <= 2) closeMenu(); // the mouse Back button takes the menu's own step
+			if (e.button <= 2 && !menuEl?.contains(e.target as Node)) closeMenu(); // the mouse Back button takes the menu's own step
 		};
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
@@ -175,10 +178,15 @@
 				closeMenu(true);
 			}
 		};
+		const onFocus = (e: FocusEvent) => {
+			if (!menuEl?.contains(e.target as Node)) closeMenu();
+		};
+		addEventListener("focusin", onFocus);
 		const id = setTimeout(() => addEventListener("pointerdown", close), 0);
 		addEventListener("keydown", onKey, true);
 		return () => {
 			clearTimeout(id);
+			removeEventListener("focusin", onFocus);
 			removeEventListener("pointerdown", close);
 			removeEventListener("keydown", onKey, true);
 		};
@@ -208,25 +216,37 @@
 					{#if isCommand}
 						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")}><Icon name="send" /></button>
 					{:else if hasInput}
-					<button class="mode secondary" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
+					<button class="mode secondary tap" class:bolt={queueFirst} onclick={queueFirst ? onsteer : onqueue} disabled={!online || sending}
 						aria-label={queueFirst ? t("끼워 넣기") : t("대기열")} title={queueFirst ? steerTitle : queueTitle}>
 						<Icon name={queueFirst ? "bolt" : "list"} />
 					</button>
 					<div class="steerwrap">
-						{#if merged}<span id={hintId} hidden>{holdHint}</span>{/if}
+						<span id={hintId} hidden>{holdHint}</span>
 						{#if menu}
 							<!-- The menu container only routes arrow/Esc keys to its menuitem buttons. -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
-							<div class="menu" role="menu" tabindex="-1" bind:this={menuEl} use:composerPopup={{ anchor: "bar", want: 150 }} onkeydown={menuKey} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
+							<div class="menu" role="menu" tabindex="-1" bind:this={menuEl} use:composerPopup={{ anchor: "bar", want: 0 }} onkeydown={menuKey} in:surfaceIn={{ y: 8 }} out:surfaceOut={{ y: 8 }}>
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onsteer)}>
-									<span class="ico bolt"><Icon name="bolt" /></span><span class="lbl">{t("끼워 넣기")}</span><span class="desc">{acpChat ? t("현재 답변이 중단될 수 있음") : t("지금 답변 중에 전달")}</span>
+									<span class="ico bolt"><Icon name="bolt" /></span>
+									<span class="copy">
+										<span class="lbl">{t("끼워 넣기")}{#if !queueFirst}<Badge size="sm" tone="accent">{t("기본")}</Badge>{/if}</span>
+										<span class="desc">{acpChat ? t("현재 답변이 중단될 수 있음") : t("지금 답변 중에 전달")}</span>
+									</span>
 								</button>
 								<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onqueue)}>
-									<span class="ico"><Icon name="list" /></span><span class="lbl">{t("대기열")}</span><span class="desc">{t("작업이 끝난 뒤 실행")}</span>
+									<span class="ico"><Icon name="list" /></span>
+									<span class="copy">
+										<span class="lbl">{t("대기열")}{#if queueFirst}<Badge size="sm" tone="accent">{t("기본")}</Badge>{/if}</span>
+										<span class="desc">{t("작업이 끝난 뒤 실행")}</span>
+									</span>
 								</button>
 								{#if onschedule}
 									<button class="opt" role="menuitem" onpointerdown={(e) => e.stopPropagation()} onclick={() => pick(onschedule)}>
-										<span class="ico"><Icon name="clock" /></span><span class="lbl">{t("예약하기")}</span><span class="desc">{t("정한 시각에 실행")}</span>
+										<span class="ico"><Icon name="clock" /></span>
+										<span class="copy">
+											<span class="lbl">{t("예약하기")}</span>
+											<span class="desc">{t("정한 시각에 실행")}</span>
+										</span>
 									</button>
 								{/if}
 							</div>
@@ -235,9 +255,9 @@
 							bind:this={primaryBtn}
 							class="mode primary tap" class:bolt={!queueFirst}
 							disabled={!online || sending}
-							aria-haspopup={merged || !directQueue ? "menu" : undefined}
-							aria-describedby={merged ? hintId : undefined}
-							aria-expanded={merged || !directQueue ? menu : undefined}
+							aria-haspopup={merged || !queuesOnHold ? "menu" : undefined}
+							aria-describedby={hintId}
+							aria-expanded={merged || !queuesOnHold ? menu : undefined}
 							onkeydown={runningKey}
 							onpointermove={checkDrag}
 							onpointerdown={pressStart}
@@ -245,15 +265,15 @@
 							onpointerleave={() => { if (hold.pending) hold.discard(); }}
 							onpointercancel={hold.discard}
 							oncontextmenu={(e) => {
-								if (merged || coarse()) e.preventDefault();
+								if (merged || coarse.current) e.preventDefault();
 								if (merged && e.button === 2 && lastPointer === "mouse") menu = true;
 							}}
 							onclick={primaryClick}
 							aria-label={queueFirst ? t("대기열") : t("끼워 넣기")}
-							title={merged ? holdHint : queueFirst ? queueTitle : steerTitle}
+							title={`${queueFirst ? queueTitle : steerTitle}\n${holdHint}`}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
-							{#if merged}<span class="hold-mark" aria-hidden="true"><Icon name={queueFirst ? "bolt" : "list"} /></span>{/if}
+							{#if merged}<span class="hold-mark" aria-hidden="true"><Icon name={queueFirst ? "chevron-down" : "list"} /></span>{/if}
 						</button>
 					</div>
 					{/if}
@@ -409,8 +429,6 @@
 		color: var(--text-faint);
 	}
 	.stack .send.stop {
-		width: 38px;
-		height: 38px;
 		background: var(--danger-soft);
 		color: var(--danger);
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
@@ -523,16 +541,17 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--composer-radius, var(--radius));
 		box-shadow: var(--shadow-overlay);
-		padding: 4px 0;
+		padding: 4px;
 		z-index: var(--z-popover);
 	}
 	.opt {
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		gap: 8px;
 		width: 100%;
-		min-height: 40px;
-		padding: 4px var(--composer-line, 16px);
+		min-height: 44px;
+		padding: 4px calc(var(--composer-line, 16px) - 4px); /* the menu owns the first 4px */
+		border-radius: max(0px, calc(var(--composer-radius, var(--radius)) - 4px));
 		line-height: 20px;
 		text-align: left;
 	}
@@ -558,20 +577,35 @@
 		height: 18px;
 		stroke-width: 2;
 	}
+	.opt .copy {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		column-gap: 12px;
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
 	.opt .lbl {
-		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
 		font-size: var(--fs-sm);
 		font-weight: 600;
 		color: var(--text);
-		white-space: nowrap;
 	}
 	.opt .desc {
 		min-width: 0;
 		font-size: var(--fs-xs);
 		color: var(--text-dim);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+	}
+	@container (max-width: 420px) {
+		.opt .copy {
+			flex-direction: column;
+			align-items: flex-start;
+		}
+		.opt .desc {
+			line-height: 16px;
+		}
 	}
 	/* Keep the animated status and both actions even with a microphone on a small phone. */
 	@container (max-width: 420px) {
@@ -586,14 +620,21 @@
 		.slot {
 			--slot-w: 32px; /* the narrow send circle below */
 		}
-		.send {
-			width: 32px;
-			height: 32px;
-		}
-		.mode,
+		.send,
 		.stack .mode {
 			width: 32px;
 			height: 32px;
+		}
+	}
+	/* Adjacent 44px hit areas must not share pixels with Stop, even in a 32px stack. */
+	@media (pointer: coarse) {
+		.stack, .set {
+			gap: 8px;
+		}
+		@container (max-width: 340px) {
+			.stack, .set {
+				gap: 12px;
+			}
 		}
 	}
 </style>
