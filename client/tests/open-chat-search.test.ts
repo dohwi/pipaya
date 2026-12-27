@@ -195,3 +195,16 @@ test("thousands of live sessions are searched newest first, two at a time, and c
 	// The cap ends the pass with thousands of chats still queued, so it is reported as partial.
 	expect(result).toEqual({ incomplete: true, more: false });
 });
+
+test("the last page at exactly 200 hits cannot hide an unsearched live arrival", async () => {
+	let latest = [session("a")];
+	const api = deps(async (_id, _q, _role, before = 200) => {
+		const next = Math.max(0, before - 30);
+		if (!next) latest = [session("b"), ...latest];
+		return page(Array.from({ length: before - next }, (_, i) => before - i - 1), next || null);
+	});
+	const read = openChatSearch(api, latest, true, "q", new AbortController().signal, () => latest);
+	let count = 0;
+	expect(await read((_, hits) => { count += hits.length; })).toEqual({ incomplete: true, more: false });
+	expect(count).toBe(200);
+});

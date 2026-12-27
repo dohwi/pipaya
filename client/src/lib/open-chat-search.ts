@@ -91,9 +91,9 @@ export function openChatSearch(api: SearchApi, sessions: readonly Session[], com
 				else queue.push({ session, before: page.before });
 			}));
 		}
-		// The pass can end exactly as the queue drains (budget spent or deadline hit); fold the live
-		// directory in anyway so the caller is offered that work instead of a stale complete.
-		if (complete && !queued() && hits.size < HITS && !signal.aborted && (budget <= 0 || performance.now() >= deadline)) add(current(), true);
+		// The last page can exhaust the hit cap, request budget or deadline exactly as the
+		// queue drains. Unseen arrivals still make the result partial, even at the hit cap.
+		if (complete && !queued() && !signal.aborted && (hits.size === HITS || budget <= 0 || performance.now() >= deadline)) add(current(), true);
 		const pending = !complete || queued() > 0;
 		return { incomplete: failed || pending, more: pending && hits.size < HITS && !signal.aborted };
 	};
