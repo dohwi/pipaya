@@ -163,8 +163,6 @@
 	const noModels = $derived(concreteOnly && !options.length);
 	const hasAccount = $derived(!!auto && accountChoices.length > 0);
 	const hasLevel = $derived(!!reasoning && !!sel);
-	const multiple = $derived(Number(hasAccount) + Number(hasLevel) + Number(showsTier) > 1);
-	const paid = $derived(selectedTier === "priority" || selectedTier === "ultrafast");
 
 	// The server can deliver favourites after the catalogue. Follow the opening selection
 	// until the user starts navigating, without stealing focus from the search field.
@@ -172,7 +170,8 @@
 	$effect(() => {
 		const list = marker?.closest(".pk-list");
 		if (!list || browsing || filter) return;
-		starred; shown;
+		void starred;
+		void shown;
 		const stop = () => { browsing = true; };
 		const events = ["pointerdown", "wheel", "keydown", "touchstart"];
 		for (const event of events) list.addEventListener(event, stop, { passive: true });
@@ -219,6 +218,8 @@
 	const selectedTier = $derived(spd !== undefined ? spd : sameValue ? tier : (info?.defaultServiceTier ?? null));
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
+	const multiple = $derived(Number(hasAccount) + Number(hasLevel) + Number(showsTier) > 1);
+	const paid = $derived(selectedTier === "priority" || selectedTier === "ultrafast");
 	/**
 	 * Saves go out one by one, in order: a choice made while the previous one is still saving (a strength
 	 * right after a model) waits its turn instead of being dropped. When the last one is done and any of them failed, the
@@ -434,13 +435,14 @@
 		.summary {
 			display: flex;
 			align-items: center;
-			gap: 12px;
+			gap: 8px;
 			flex: none;
 			min-height: 44px;
 			font-size: var(--fs-sm);
 			color: var(--text);
 			border-top: 1px solid var(--border);
 		}
+		.summary span { white-space: nowrap; }
 		.summary .account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 		.summary :global(svg) { margin-left: auto; flex: none; width: 16px; height: 16px; }
 		.summary.expanded :global(svg) { rotate: 180deg; }
