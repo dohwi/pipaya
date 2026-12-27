@@ -1828,7 +1828,6 @@ export const en: Record<string, string> = {
 	"오류: {names}": "Error: {names}",
 	"확장 화면": "Extension screens",
 	"켜진 확장 화면이 없습니다.": "No active extension screens.",
-	"확장에서 제공하는 별도 화면입니다.": "A separate screen provided by an extension.",
 	"확장 화면 선택": "Choose extension screen",
 	"이전 화면 보기": "Previous screens",
 	"다음 화면 보기": "Next screens",
