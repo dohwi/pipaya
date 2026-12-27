@@ -340,13 +340,13 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "raiseThinking",
     label: msg("추론 강도 올리기"),
-    hint: msg("모델이 지원하는 한 단계 높은 강도로 바꿉니다. 가장 높은 강도에서 멈춥니다"),
+    hint: msg("모델이 지원하는 범위에서 한 단계 올립니다. 최고 강도에서는 최저 강도로 돌아갑니다"),
     default: "Mod+Shift+Period",
   },
   {
     id: "lowerThinking",
     label: msg("추론 강도 내리기"),
-    hint: msg("모델이 지원하는 한 단계 낮은 강도로 바꿉니다. 가장 낮은 강도에서 멈춥니다"),
+    hint: msg("모델이 지원하는 범위에서 한 단계 내립니다. 최저 강도에서는 최고 강도로 돌아갑니다"),
     default: "Mod+Shift+Comma",
   },
   {
