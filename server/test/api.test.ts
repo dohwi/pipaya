@@ -832,6 +832,11 @@ describe("tools", () => {
 			const mode = "follow_up";
 			for (const text of ["one", "two"]) await api("POST", `${path}/messages`, { text, mode });
 			const change = async (text: string, patch: object) => (await api("POST", `${path}/queue/change`, { text, mode, ...patch })).json.changed;
+			const pair = await api("POST", "/pairing");
+			const device = await api("POST", "/pairing/redeem", { code: pair.json.code }, {});
+			expect(device.status).toBe(200);
+			const pairedEdit = await api("POST", `${path}/queue/change`, { text: "one", mode, replacement: "three" }, { authorization: `Bearer ${device.json.token}` });
+			expect(pairedEdit.json.changed).toBe(false);
 			expect(await change("one", { replacement: "three" })).toBe(true);
 			expect(await change("one", { swap: "two" })).toBe(false);
 			const before = (await api("GET", `${path}/status`)).json.queueCursor;

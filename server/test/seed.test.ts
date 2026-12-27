@@ -28,6 +28,7 @@ function makeStable(): void {
 	setting(db, "default_model", { provider: "x", id: "y" });
 	setting(db, "mcp_servers", [{ name: "search" }]);
 	setting(db, "device_id", "stable-device");
+	setting(db, "approval_mode", "off");
 	setting(db, "retention_state", { at: 1 });
 	setting(db, "acp_profiles", [
 		{ id: "claude-1", label: "Claude", agent: "claude", enabled: true },
@@ -99,6 +100,7 @@ describe("seedFromStable", () => {
 		const keys = (db.query("SELECT key FROM settings ORDER BY key").all() as { key: string }[]).map((k) => k.key);
 		expect(keys).toEqual(expect.arrayContaining(["default_model", "mcp_servers", "acp_profiles"]));
 		expect(keys).not.toContain("device_id");
+		expect(keys).not.toContain("approval_mode");
 		expect(keys).not.toContain("retention_state");
 		expect(db.query("SELECT provider_id FROM credentials").all()).toEqual([{ provider_id: "openai" }]);
 		expect(r?.skippedOAuth).toEqual(["anthropic"]);

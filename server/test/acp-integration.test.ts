@@ -155,6 +155,7 @@ describe("agent profiles", () => {
 		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });
 		const phone = redeemed.json().token as string;
 		expect((await api("GET", "/acp/profiles", undefined, phone)).status).toBe(200);
+		expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/profiles", { profiles: [] }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
@@ -1006,6 +1007,30 @@ describe("agent CLI sessions", () => {
 			await api("POST", `${path}/questions/${second.toolCallId}`, { answer: "Allow" });
 			await untilIdle(id);
 		} finally { await api("DELETE", path); }
+	});
+
+	test("owner opt-in auto-approves one-time CLI permissions but never persistent grants or explicit denial", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			for (const [text, expected, policy] of [["ask permission", "yes"], ["ask permanent", "cancelled"], ["ask permission", "cancelled", "deny"]]) {
+				if (policy) expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				await api("POST", `${path}/messages`, { text, interactive: true });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(expected);
+			}
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "ask" })).json.policy).toBe("ask");
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q.permission).toBe(true);
+			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
 	});
 
 	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {

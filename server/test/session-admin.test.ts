@@ -145,7 +145,7 @@ describe("local session settings", () => {
 		const events: unknown[] = [];
 		const off = app.bus.subscribe(e => { if (e.type === "session_updated" && e.sessionId === id) events.push(e.data); });
 		const q = await change("peer", { action: "set", name, title: name, cwd });
-		expect(q.independentApproval).toBe(false);
+		expect(q.independentApproval).toBe(true);
 		expect(q.question).toContain(cwd);
 		expect(q.question).toContain(old);
 		expect(() => app.sessions.peers.answer(id, "manager", { answer: "변경 승인" })).toThrow();
@@ -261,12 +261,14 @@ describe("local session settings", () => {
 		try { expect(await call("sidebar", tab)).toContain("split pane"); } finally { app.sessions.setGroupSource(() => []); }
 	});
 
-	test("title and tab changes need no question; disabled questions block home and combined edits", async () => {
+	test("title and tab changes need no question; denying independent home approval prevents combined edits", async () => {
 		const { name, id } = await create("manual");
 		app.sessions.update(boss, { toolOverrides: { ask_user: false } });
 		try {
 			const edit = { action: "set", name, title: "explicit" };
-			expect(await call("peer", { ...edit, cwd })).toContain("Session settings → Agent tools");
+			const q = await change("peer", { ...edit, cwd });
+			expect(q.independentApproval).toBe(true);
+			await answer(q, "거절");
 			expect(app.sessions.get(id)).toMatchObject({ cwd: old, title: "Harness Watch" });
 			expect(await call("peer", edit, true)).toContain("interactive run");
 			expect(JSON.parse(await call("peer", edit))).toMatchObject({ name, title: "explicit", titlePinned: true });
@@ -274,21 +276,87 @@ describe("local session settings", () => {
 		} finally { app.sessions.update(boss, { toolOverrides: {} }); }
 	});
 
-	test("server defaults point to Agent tools, not a session override", async () => {
+	test("owner opt-in approves direct home changes only; legacy and automated writes cannot opt in", async () => {
+		const { name, id } = await create("auto-home");
+		const route = "/configuration/tools";
+		const off = { disabled: ["ask_user"], approvalMode: "off" };
+		try {
+			expect((await api("PUT", route, { disabled: ["ask_user"] })).json().approvalMode).toBe("smart");
+			expect((await api("PUT", route, { ...off, disabled: [] })).statusCode).toBe(400);
+			expect((await api("PUT", route, off, true)).statusCode).toBe(403);
+			expect((await app.server.inject({ method: "PUT", url: route, headers: { authorization: "Bearer fixture", "x-pipaya-automated": "1" }, payload: off })).statusCode).toBe(403);
+			expect((await api("PUT", route, off)).json().approvalMode).toBe("off");
+			expect((await api("PUT", route, { disabled: ["ask_user", "delegate"] })).json().approvalMode).toBe("off");
+			const edit = { action: "set", name, cwd };
+			await answer(await change("peer", edit), "거절");
+			expect(app.sessions.get(id).cwd).toBe(old);
+			expect((await api("POST", `/sessions/${boss}/messages`, { text: `!peer ${JSON.stringify(edit)}`, interactive: true })).statusCode).toBe(202);
+			await idle(boss);
+			expect(app.sessions.get(id).cwd).toBe(cwd);
+			expect((await api("GET", `/questions?sessionId=${boss}`)).json().questions).toEqual([]);
+			expect((await api("PUT", route, { disabled: [] })).json().approvalMode).toBe("smart");
+		} finally { await api("PUT", route, { disabled: [], approvalMode: "smart" }); }
+	});
+
+	test("a tool list overwritten by import cannot reactivate Off through a session override or legacy save", async () => {
+		const route = "/configuration/tools";
+		const { name, id } = await create("imported-tools");
+		try {
+			expect((await api("PUT", route, { disabled: ["ask_user"], approvalMode: "off" })).statusCode).toBe(200);
+			// Overwrite import replaces disabled_tools, but skips the server-local approval_mode.
+			store().database.exec("UPDATE settings SET data = '[]' WHERE key = 'disabled_tools'");
+			app.sessions.update(boss, { toolOverrides: { ask_user: false } });
+			expect((await api("GET", "/configuration")).json().tools.approvalMode).toBe("smart");
+			const text = `!peer ${JSON.stringify({ action: "set", name, cwd })}`;
+			expect((await api("POST", `/sessions/${boss}/messages`, { text, interactive: true })).statusCode).toBe(202);
+			for (let i = 0; i < 300 && app.sessions.isRunning(boss); i++) {
+				const q = (await api("GET", `/questions?sessionId=${boss}`)).json().questions[0];
+				if (q) { await answer(q, "거절"); break; }
+				await Bun.sleep(10);
+			}
+			expect(app.sessions.isRunning(boss)).toBe(false);
+			expect(result(boss)).toContain("approval declined");
+			expect(app.sessions.get(id).cwd).toBe(old);
+			expect((await api("PUT", route, { disabled: ["ask_user"] })).json().approvalMode).toBe("smart");
+		} finally {
+			app.sessions.update(boss, { toolOverrides: {} });
+			await api("PUT", route, { disabled: [], approvalMode: "smart" });
+		}
+	});
+
+	test("always asks before a tool runs; refusal does not edit the title", async () => {
+		const { name, id } = await create("every-call");
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "always" })).json().approvalMode).toBe("always");
+			const edit = { action: "set", name, title: "new" };
+			const q = await change("peer", edit);
+			expect(q.question).toContain("peer");
+			expect(q.question).toContain('action: "set"');
+			await answer(q, "거절");
+			expect(app.sessions.get(id).title).toBe("Harness Watch");
+			await answer(await change("peer", edit), "실행 승인");
+			expect(app.sessions.get(id).title).toBe("new");
+		} finally { await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" }); }
+	});
+
+	test("home moves use owner approval even with questions disabled server-wide", async () => {
 		const { name, id } = await create("server-off");
 		expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).statusCode).toBe(200);
 		try {
-			expect(await call("peer", { action: "set", name, cwd })).toContain("pipaya://settings/tools");
+			const q = await change("peer", { action: "set", name, cwd });
+			expect(q.independentApproval).toBe(true);
 			expect(app.sessions.get(id).cwd).toBe(old);
+			await answer(q);
+			expect(app.sessions.get(id).cwd).toBe(cwd);
 		} finally { await api("PUT", "/configuration/tools", { disabled: [] }); }
 	});
 
-	test("an unavailable question tool cannot be bypassed by peer set", async () => {
+	test("owner approval works independently of the caller tool list", async () => {
 		const { name, id } = await create("restricted");
 		const caller = await app.sessions.create({ cwd: old, tools: ["read"] });
-		await send(caller.id, `!peer ${JSON.stringify({ action: "set", name, cwd })}`);
-		await idle(caller.id);
-		expect(result(caller.id)).toContain("missing from this run");
+		const q = await change("peer", { action: "set", name, cwd }, caller.id);
+		expect(q.independentApproval).toBe(true);
+		await answer(q, null);
 		expect(app.sessions.get(id).cwd).toBe(old);
 	});
 

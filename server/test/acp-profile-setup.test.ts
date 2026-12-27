@@ -249,7 +249,8 @@ describe("skills and instructions in each profile's folder", () => {
 			const cached = (name: string) => app.sessions.callBridgeTool(id, "cached", name, {}, new AbortController().signal);
 			await expect(cached("ask_user")).rejects.toThrow("Session settings → Agent tools");
 			await expect(cached("unknown")).rejects.toThrow("Tool is not available in this session");
-			expect(hint).toContain("unambiguous direct user reply");
+			expect(hint).toContain("Proceed without asking again");
+			expect(hint).not.toContain("direct user reply");
 			expect(app.sessions.bridgeTools(id).map(t => t.name)).not.toContain("ask_user");
 			expect(await turn("ask agy bridge question")).toBe("cancelled");
 			expect(await turn('call pipaya ask_user {"question":"Continue?"}')).toMatch(/^ERROR /);
@@ -325,13 +326,10 @@ describe("skills and instructions in each profile's folder", () => {
 			const title = app.sessions.get(target.id).title;
 			const text = `call pipaya peer ${JSON.stringify({ action: "set", name: target.name, cwd: folder, title: "Moved CLI" })}`;
 			await api("POST", `/sessions/${boss.id}/messages`, { text });
-			await until(() => !app.sessions.isRunning(boss.id), "disabled questions block the move");
-			expect(app.sessions.get(target.id)).toMatchObject({ cwd: own, title });
-			app.sessions.update(boss.id, { toolOverrides: { ask_user: true } });
-			await api("POST", `/sessions/${boss.id}/messages`, { text });
 			const q = await until(async () => (await api("GET", `/questions?sessionId=${boss.id}`)).json.questions[0], "client confirmation");
+			expect(q.independentApproval).toBe(true);
 			expect(q.question).toContain(folder);
-			expect(app.sessions.get(target.id).cwd).toBe(own);
+			expect(app.sessions.get(target.id)).toMatchObject({ cwd: own, title });
 			expect((await api("POST", `/sessions/${boss.id}/questions/${q.toolCallId}`, { answer: "변경 승인" })).status).toBe(200);
 			await until(() => !app.sessions.isRunning(boss.id), "bridge return");
 			expect(app.sessions.get(target.id)).toMatchObject({ cwd: folder, title: "Moved CLI", activeDir: null });

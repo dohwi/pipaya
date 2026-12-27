@@ -56,7 +56,7 @@ const CatalogResult = Type.Object({
 });
 
 /** Authenticated configuration API for any client. No assets or frontend build. */
-export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir(), logins?: ProviderLogins): void {
+export function registerConfigurationRoutes(server: FastifyInstance, config: Configuration, bus: EventBus, home: string = homedir(), logins?: ProviderLogins, owner: (raw: object) => boolean = () => false): void {
 	const app = server.withTypeProvider<TypeBoxProvider>();
 	app.get("/configuration", {
 		schema: { response: { 200: ConfigurationResult, ...errors(401) } },
@@ -238,9 +238,14 @@ export function registerConfigurationRoutes(server: FastifyInstance, config: Con
 		},
 	});
 	app.put("/configuration/tools", {
-		schema: { body: ToolsBody, response: { 200: ToolsInfo, ...errors(400, 401) } },
+		schema: { body: ToolsBody, response: { 200: ToolsInfo, ...errors(400, 401, 403) } },
 		handler: async (req) => {
-			const tools = config.setDisabledTools(req.body.disabled);
+			// The approval mode decides whether the owner is asked before a tool runs, so only the owner's own token may set it:
+			// never a paired device, a sandboxed extension, or an agent's own automated API call.
+			const changesPolicy = req.body.approvalMode !== undefined || (config.approvalMode() !== "smart" && req.body.disabled.includes("ask_user") !== config.disabledTools().includes("ask_user"));
+			if (changesPolicy && (!owner(req.raw) || req.headers["x-pipaya-automated"] !== undefined))
+				throw new HttpError(403, "admin_only", "only the owner can change the approval mode");
+			const tools = config.setDisabledTools(req.body.disabled, req.body.approvalMode);
 			bus.publish(null, "configuration_updated", { scope: "tools", ...tools });
 			return tools;
 		},

@@ -146,9 +146,12 @@ export const interactivePromptKey = Symbol("interactivePrompt");
 
 /** Only the authenticated interactive transports set this, not extensions, schedules, or peer deliveries. */
 export const clientPromptKey = Symbol("clientPrompt");
+/** Authenticated owner composer send only. Never copied from a JSON body. */
+export const ownerPromptKey = Symbol("ownerPrompt");
 
 type SendInput = {
 	[clientPromptKey]?: boolean;
+	[ownerPromptKey]?: boolean;
 	text: string;
 	images?: ImageContent[];
 	files?: Upload[];
@@ -189,6 +192,7 @@ export class SessionManager {
 	private editableQueue = new WeakSet<AgentMessage>();
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
 	private readonly userPrompts = new WeakSet<AgentMessage>();
+	private readonly automaticTurns = new WeakSet<Live>();
 	private readonly userCliTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
@@ -255,7 +259,7 @@ export class SessionManager {
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
 		/** Server defaults; a session may override switchable tools only. */
-		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys">>,
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys" | "approvalMode">>,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -475,30 +479,23 @@ export class SessionManager {
 		return live;
 	}
 
-	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
-	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal, requireAsk = false) {
+	/** Only the owner can preauthorize a direct turn. Recheck immediately before committing. */
+	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal) {
 		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
-		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
 			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
 				throw conflict("The user run or loaded extensions changed. The previous approval is no longer valid; do not reuse it.");
 			}
-			if (!requireAsk) return;
-			if (this.disabledTools(self).includes(ASK_USER_TOOL)) {
-				throw conflict(`Home changes require enabled questions. ${this.disabledToolReason(self, ASK_USER_TOOL)} Chat consent cannot replace ask_user.`);
-			}
-			if (this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]) {
-				throw conflict("Home changes require enabled questions from the built-in ask_user, not an extension replacement. Chat consent cannot override this.");
-			}
-			if (!(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
-				throw conflict("Home changes require enabled questions: built-in ask_user is missing from this run's tool list, not switched off. Chat consent cannot override this.");
-			}
+		};
+		if (this.automatic(self, live)) return () => {
+			check();
+			if (!this.automatic(self, live)) throw conflict("Automatic approval no longer applies");
 		};
 		if (!q) throw conflict("Server approval service unavailable; chat consent cannot authorize this change.");
 		const allow = "변경 승인";
 		return withAskLock(self, signal, async () => {
 			check();
-			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true, independentApproval: !requireAsk,
+			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true, independentApproval: true,
 				question, options: ["거절", allow], allowFreeText: false, permission: true }, signal);
 			if (outcome.status !== "answered" || outcome.answer !== allow) {
 				if (live.settled === run) live.clientPrompt = false;
@@ -565,7 +562,7 @@ export class SessionManager {
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmOwnerChange(self, "peer", question, signal, true);
+			const check = await this.confirmOwnerChange(self, "peer", question, signal);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -751,11 +748,22 @@ export class SessionManager {
 		return { disabled: [...off], pinned };
 	}
 
+	private approvalMode(id?: string) {
+		const mode = this.toolSettings?.approvalMode?.() ?? "smart";
+		if (mode === "off" && !this.disabledTools(id).includes(ASK_USER_TOOL)) return "smart";
+		return mode;
+	}
+
+	private automatic(id: string, live: Live) {
+		return live.running && live.clientPrompt && live.origin === "user" && !live.unattended && !live.stopCause
+			&& this.automaticTurns.has(live) && this.approvalMode(id) === "off";
+	}
+
 	private questionGuidance(id: string | undefined, available: boolean): string {
 		const live = id ? this.live.get(id) : undefined;
 		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
 		const hint = disabled && id && id !== "preview" ? ` ${this.disabledToolReason(id, ASK_USER_TOOL)} Chat consent cannot enable a tool or replace mandatory server approvals.` : "";
-		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", disabled, available) + hint;
+		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always") + hint;
 	}
 
 	private disabledToolReason(id: string, name: string): string {
@@ -1374,7 +1382,13 @@ export class SessionManager {
 		const live = this.live.get(id);
 		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
 		if (change) live.acp.setCliApproval(change);
-		return { policy: live.acp.cliApproval };
+		const mode = this.approvalMode(id);
+		const policy = live.acp.cliApproval;
+		if (policy !== "deny") {
+			if (mode === "always") return { policy: "ask" as const };
+			if (mode === "off" && !live.acp.explicitAsk) return { policy: "once" as const };
+		}
+		return { policy };
 	}
 
 	async setAcpMode(id: string, modeId: string): Promise<void> {
@@ -2602,6 +2616,7 @@ export class SessionManager {
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
 			if (!input[clientPromptKey]) live.clientPrompt = false;
+			if (!input[ownerPromptKey]) this.automaticTurns.delete(live);
 			sentText.set(message, input.text);
 			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX) && !rawText.includes(TEMPLATE_CALL_PREFIX)) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
@@ -2677,6 +2692,7 @@ export class SessionManager {
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
 		live.clientPrompt = input[clientPromptKey] === true;
+		if (input[ownerPromptKey] && live.clientPrompt && origin === "user" && this.approvalMode(id) === "off") this.automaticTurns.add(live);
 		return { accepted: "prompt" };
 	}
 
@@ -3209,6 +3225,7 @@ export class SessionManager {
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
 		this.userCliTurns.delete(live);
+		this.automaticTurns.delete(live);
 		live.origin = origin;
 		live.unattended = false;
 		live.clientPrompt = false;
@@ -4045,7 +4062,11 @@ export class SessionManager {
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Disabling conversational questions must never grant execution rights.
 				denyRequests: () => acp?.cliApproval === "deny",
-				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && this.userCliTurns.has(live)),
+				autoAllowOnce: () => {
+					if (live.unattended) return true;
+					if (!this.userCliTurns.has(live) || acp?.explicitAsk) return false;
+					return this.automatic(record.id, live) || (acp?.cliApproval === "once" && this.approvalMode(record.id) !== "always");
+				},
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -4746,7 +4767,7 @@ export class SessionManager {
 				repeatCount = !read ? 0 : read === lastRead ? repeatCount + 1 : 1;
 				lastRead = read;
 			},
-			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
+			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate, role: def.name }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		const report = (activity = "") => {
@@ -4922,7 +4943,7 @@ export class SessionManager {
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
-	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState } = {}): Promise<{ block: true; reason: string } | undefined> {
+	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState; role?: string } = {}): Promise<{ block: true; reason: string } | undefined> {
 		// Never let an unloaded policy hook turn an in-flight decision into an implicit approval.
 		const revision = this.ext?.generation;
 		const changing = { block: true as const, reason: "Server extensions are changing; retry the tool call" };
@@ -4934,6 +4955,24 @@ export class SessionManager {
 			}, signal);
 			if (blocked) return blocked;
 			if (this.ext.changing || revision !== this.ext.generation) return changing;
+		}
+		const live = this.live.get(sessionId);
+		if (live?.running && live.origin === "user" && toolCall.name !== ASK_USER_TOOL && this.approvalMode(sessionId) === "always") {
+			const run = live.settled;
+			const fields = args && typeof args === "object" ? args as Record<string, unknown> : {};
+			// Never copy arbitrary arguments (file contents, credentials, etc.) into notifications.
+			const summary = ["action", "path", "cwd", "section"].flatMap(key => {
+				const value = fields[key];
+				return typeof value === "string" ? [`\n${key}: ${quoted(value.slice(0, 180))}${value.length > 180 ? "…" : ""}`] : [];
+			}).join("");
+			const allowed = await withAskLock(sessionId, signal, async () => {
+				if (!this.questions || live.settled !== run || live.stopCause) return false;
+				const result = await this.questions.ask({ sessionId, toolCallId: `tool-approval-${randomUUID()}`, sessionChange: true,
+					question: `${opts.role ? `${quoted(opts.role)} · ` : ""}${quoted(toolCall.name)} 도구를 실행할까요?\n${quoted(toolCall.id.slice(0, 80))}${summary}`, options: ["거절", "실행 승인"], allowFreeText: false, permission: true }, signal);
+				return result.status === "answered" && result.answer === "실행 승인";
+			});
+			if (!allowed || live.settled !== run || live.stopCause || signal?.aborted) return { block: true, reason: "Tool approval declined or expired; do not retry" };
+			if (this.ext?.changing || revision !== this.ext?.generation) return changing;
 		}
 		// A prior model request can still contain a tool just switched off here or on the server.
 		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: this.disabledToolReason(sessionId, toolCall.name) };

@@ -964,6 +964,7 @@ export interface SubagentInput {
 }
 
 export interface ToolsInfo {
+	approvalMode?: "off" | "smart" | "always";
 	delegate?: DelegatePolicy;
 	toggleable: string[];
 	acp?: string[];

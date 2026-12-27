@@ -53,7 +53,7 @@
 </script>
 
 {#if value}
-	<FormField group label={t("CLI 실행 요청")} hint={t("현재 CLI 연결에 즉시 적용되며 재연결 시 초기화됩니다.")}>
+	<FormField group label={t("CLI 실행 요청")} hint={t("현재 CLI에 즉시 적용됩니다. 재연결하면 일회성 자동 허용은 매번 확인으로 바뀝니다.")}>
 		<Select label={t("CLI 실행 요청")} {value} disabled={busy} options={[
 			{ value: "ask" as const, label: t("매번 확인") },
 			{ value: "deny" as const, label: t("자동 거절") },

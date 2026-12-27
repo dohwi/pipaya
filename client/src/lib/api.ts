@@ -884,7 +884,7 @@ export class Api {
 		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model: choice?.model ?? null, ...(choice?.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}), ...(choice?.serviceTier ? { serviceTier: choice.serviceTier } : {})});
 	setDefaultModel = (sel: DefaultModelSelection | null) =>
 		this.req<Pick<ConfigurationInfo, "defaults" | "effectiveDefaults">>("PUT", "/configuration/defaults", sel);
-	setDisabledTools = (disabled: string[]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled });
+	setDisabledTools = (disabled: string[], approvalMode?: ToolsInfo["approvalMode"]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled, approvalMode });
 	/** `cwd` = the folder whose `.agents/subagents` is the project scope; the server's default working folder when left out. */
 	subagents = (cwd?: string, signal?: AbortSignal) => this.req<SubagentList>("GET", `/configuration/subagents${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
 	createSubagent = (name: string, scope: "global" | "project", b: SubagentInput, cwd?: string) => this.req<SubagentList>("POST", `/configuration/subagents${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, { name, scope, ...b });

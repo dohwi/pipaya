@@ -200,8 +200,9 @@ export class AcpAgent {
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
 	/** Owner preference belongs to a single RPC connection, never to the long-lived chat. */
-	private approval: "ask" | "deny" | "once" = "ask";
-	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval : "ask"; }
+	private approval?: "ask" | "deny" | "once";
+	get explicitAsk() { return this.approval === "ask"; }
+	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval ?? "ask" : "ask"; }
 	setCliApproval(value: "ask" | "deny" | "once") {
 		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
 		this.approval = value;
@@ -763,7 +764,8 @@ export class AcpAgent {
 		return fresh;
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
-		this.approval = "ask";
+		// Reconnect may drop a grant, never an explicit restriction back to automatic.
+		if (this.approval === "once") this.approval = "ask";
 		// The run this start belongs to: it may be stopped, and another one begin, while the start is still being torn down.
 		const run = this.controller?.signal;
 		// A failed/cancelled connection can have a subprocess still winding down.

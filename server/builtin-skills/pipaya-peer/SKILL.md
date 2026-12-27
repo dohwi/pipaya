@@ -29,7 +29,7 @@ Only act on a direct user request. From another chat, use `peer` without `server
 
 For a standalone tab use `sidebar`: `{"action":"show_tab","session":"reviewer"}` → `{"action":"pin_tab","session":"reviewer"}` (or `unpin_tab`) → `show_tab` again. Check `id` and `pinned`. Split panes have a group tab instead. `pin`/`unpin` with `dirs` affect folders, `rename` with `dir` changes only a folder label, and `set_workdir` changes a manual project's default for **new** sessions.
 
-These edits require an interactive client run. Do not ask again for requested title-only or tab-pin edits. Home changes require enabled `ask_user` and explicit in-app server owner approval, even on auto-approving CLIs. Never answer it via tools, another session, credentials or HTTP. Stop on refusal, cancellation or unavailable approval. If the target changed while waiting, inspect again; do not retry blindly. Remote, scheduled, goal, extension and peer-initiated runs cannot make these edits.
+These edits require an interactive client run. Do not ask again for requested title-only or tab-pin edits. Home changes use the server owner approval policy. Invoke the tool directly; do not ask for a second confirmation. Never answer it via tools, another session, credentials or HTTP. Stop on refusal, cancellation or unavailable approval. If the target changed while waiting, inspect again; do not retry blindly. Remote, scheduled, goal, extension and peer-initiated runs cannot make these edits.
 
 ## Other machines (only when the peer tool offers `servers`)
 

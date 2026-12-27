@@ -12,7 +12,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import { clientPromptKey, interactivePromptKey, type SessionManager } from "../sessions.ts";
+import { clientPromptKey, interactivePromptKey, ownerPromptKey, type SessionManager } from "../sessions.ts";
 import { SessionRequests } from "../session-requests.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
@@ -263,7 +263,11 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			replacement: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000_000 })), swap: Type.Optional(Type.String({ maxLength: 1_000_000 })),
 			target: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("follow_up")])),
 		}), response: { 200: Type.Object({ changed: Type.Boolean() }), ...S.errors(400, 401, 404) } },
-		handler: async ({ params, body, headers }) => ({ changed: !headers["x-pipaya-automated"] && sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
+		handler: async ({ params, body, headers, raw }) => ({
+			// In-place replacement must not transfer the original sender's approval to another device.
+			changed: headers["x-pipaya-automated"] === undefined && (body.replacement === undefined || deps.owner(raw))
+				&& sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target),
+		}),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
@@ -309,9 +313,10 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			const client = !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"];
+			const client = !extensionCallerOf?.has(req.raw) && req.headers["x-pipaya-automated"] === undefined;
 			return reply.status(202).send(await sessions.send(req.params.id, {
 				text, mode, command, images, files, clientRequestId,
+				[ownerPromptKey]: client && req.body.interactive === true && deps.owner(req.raw),
 				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
 			}));
 		},

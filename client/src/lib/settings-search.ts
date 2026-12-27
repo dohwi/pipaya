@@ -210,7 +210,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	if (opts.hasServer && opts.serverOnline !== false) {
 		const names = opts.tools ? new Set([...opts.tools.toggleable, ...opts.tools.locked]) : builtInToolNames;
 		for (const name of names) {
-			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
+			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : name === "ask_user" ? "approval auto 승인 자동 모두 묻기" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
 			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
 				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
 				out.push(hit);
