@@ -617,6 +617,8 @@ export const en: Record<string, string> = {
 	"‘{name}’을 삭제할까요?": "Delete “{name}”?",
 	"설정값은 남겨 두고, 같은 확장을 다시 설치하면 이어서 씁니다.": "Its settings are kept, so installing it again picks up where you left off.",
 	"설정값도 함께 삭제": "Also delete its settings",
+	"확장과 설정값을 함께 삭제합니다. 되돌릴 수 없습니다.": "This removes the extension and its settings. This can’t be undone.",
+	"확장과 설정값 삭제": "Delete extension and settings",
 	"권한과 실행 안내": "Permissions and notes",
 	"확장 설정": "Extension settings",
 	"이 서버에서 {name} 사용": "Enable {name} on this server",
