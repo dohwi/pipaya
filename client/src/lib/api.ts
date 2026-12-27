@@ -1,3 +1,4 @@
+import { PREVIEW_TEXT_LIMIT, previewPrefixBytes } from "./files";
 import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
 import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
@@ -396,7 +397,23 @@ export type CheckedFileResult =
 	| { status: "ok"; blob: Blob; etag: string | null; localPath?: string };
 
 export interface TrashEntry { id: string; path: string; dir: boolean; time: number }
-export interface EntryInfo { version: string; dir: boolean; size: number; modified: number }
+export interface ChatResult { seq: number; ts: number; href: string }
+export interface EntryInfo { zip?: boolean; version: string; dir: boolean; size: number; modified: number }
+
+/** Local OS actions must never receive a network share, device namespace or relative path. */
+export function localDiskPath(path: string): boolean {
+	return /^(?:\/(?![\/\\])|[a-z]:[\\/])/i.test(path) && !/[\x00-\x1f\x7f]/.test(path);
+}
+function fileLocation(res: Response) {
+	const location = !res.redirected && res.headers.get("x-pipaya-file-path");
+	if (location) {
+		try {
+			const path = decodeURIComponent(location);
+			if (localDiskPath(path)) return path;
+		} catch { /* malformed optional header must not break the preview */ }
+	}
+	return undefined;
+}
 
 export class Api {
 	constructor(
@@ -1085,6 +1102,8 @@ export class Api {
 		this.req<RewindResult>("POST", `/sessions/${encodeURIComponent(id)}/rewind`, body);
 	usage = (id: string) => this.req<Usage>("GET", `/sessions/${id}/usage`);
 
+	chatResults = (id: string, before: number | undefined, signal: AbortSignal) =>
+		this.req<{ items: ChatResult[]; before: number | null }>("GET", `/sessions/${encodeURIComponent(id)}/results${before === undefined ? "" : `?before=${before}`}`, undefined, signal);
 	/** Pictures and videos of a conversation, newest message first; `before` continues from the last page. */
 	chatMedia = (id: string, before: number | undefined, signal: AbortSignal) =>
 		this.req<{ items: ChatMedia[]; before: number | null }>("GET", `/sessions/${encodeURIComponent(id)}/media${before !== undefined ? `?before=${before}` : ""}`, undefined, signal);
@@ -1163,15 +1182,32 @@ export class Api {
 	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
-	/** For unknown chat links only. Cancel the body if an older server ignores the byte range. */
-	async fileSample(id: string, path: string, signal: AbortSignal): Promise<Blob | null> {
-		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${new URLSearchParams({ path })}`, {
-			signal: this.signalFor(this.deadline(signal)), headers: this.authHeaders({ Range: "bytes=0-4103" }), cache: "no-store",
+	async downloadFolder(id: string, workDir: string, path: string, version: string) {
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/workspace/folder.zip`, {
+			method: "POST", headers: this.authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ workDir, path, version }), signal: this.signalFor(this.defaultTimeout(120_000)),
 		});
-		if (res.status === 206) return res.blob();
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		if (res.headers.get("content-type")?.split(";")[0] !== "application/zip") throw new Error(t("저장하지 못했습니다"));
+		return res.blob();
+	}
+	/** No full-file fallback on servers without range support. Request a single byte when checking only existence/location. */
+	async fileSample(id: string, path: string, signal: AbortSignal, text = true, location = false) {
+		const params = new URLSearchParams({ path });
+		if (location) params.set("location", "1");
+		const end = text ? previewPrefixBytes(PREVIEW_TEXT_LIMIT) : 0;
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${params}`, {
+			signal: this.signalFor(this.deadline(signal)), headers: this.authHeaders({ Range: `bytes=0-${end}` }), cache: "no-store",
+		});
+		const localPath = location ? fileLocation(res) : undefined;
+		if (res.status === 413) {
+			await res.body?.cancel();
+			return { blob: null, localPath, tooLarge: true };
+		}
+		if (res.status === 206 && text) return { blob: await res.blob(), localPath };
 		if (res.ok || res.status === 416) {
 			await res.body?.cancel();
-			return null;
+			return { blob: null, localPath };
 		}
 		throw this.toApiError(res, await res.json().catch(() => undefined));
 	}
@@ -1211,15 +1247,7 @@ export class Api {
 			const json = await res.json().catch(() => undefined);
 			throw this.toApiError(res, json);
 		}
-		const location = opts?.location && !res.redirected && res.headers.get("x-pipaya-file-path");
-		let localPath: string | undefined;
-		if (location) {
-			try {
-				const path = decodeURIComponent(location);
-				// Reject network shares, device names and relative paths.
-				if (/^(?:\/(?![\/\\])|[a-z]:[\\/])/i.test(path) && !path.includes("\0")) localPath = path;
-			} catch { /* malformed optional header must not break the preview */ }
-		}
+		const localPath = opts?.location ? fileLocation(res) : undefined;
 		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag"), ...(localPath ? { localPath } : {}) };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);

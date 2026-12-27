@@ -1,5 +1,5 @@
 import { searchTranscript } from "../transcript-search.ts";
-import { transcriptImage, transcriptMedia } from "../transcript-media.ts";
+import { transcriptImage, transcriptMedia, transcriptResults } from "../transcript-media.ts";
 import { previewImage } from "../image-resize.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
@@ -440,6 +440,23 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req, reply) => {
 			sessions.get(req.params.id);
 			return transcriptMedia(store, req.params.id, req.query.before, () => reply.raw.destroyed);
+		},
+	});
+	app.get("/sessions/:id/results", {
+		schema: {
+			params: S.IdParams,
+			querystring: Type.Object({ before: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			response: {
+				200: Type.Object({
+					items: Type.Array(Type.Object({ seq: Type.Integer(), ts: Type.Number(), href: Type.String() })),
+					before: Type.Union([Type.Integer(), Type.Null()]),
+				}),
+				...S.errors(400, 401, 404),
+			},
+		},
+		handler: async (req, reply) => {
+			sessions.get(req.params.id);
+			return transcriptResults(store, req.params.id, req.query.before, () => reply.raw.destroyed);
 		},
 	});
 	app.get("/sessions/:id/messages/:seq/images/:index", {

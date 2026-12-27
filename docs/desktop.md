@@ -2,6 +2,8 @@
 
 The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It carries its own copy of the server, the **sidecar**, so it works without a separate install. Mobile builds have no sidecar.
 
+The chat file menu can reveal a verified item in the system file manager only in a desktop window using its own bundled server. A remote connection never supplies paths to the OS opener.
+
 ## Files
 
 | File | Role |

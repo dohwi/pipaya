@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { resultLinks } from "../src/shared/result-links.ts";
 import type { SessionStore } from "../src/store.ts";
-import { linkedMedia, mediaOf, transcriptImage, transcriptMedia } from "../src/transcript-media.ts";
+import { linkedMedia, mediaOf, resultsOf, transcriptImage, transcriptMedia, transcriptResults } from "../src/transcript-media.ts";
 
 const user = (seq: number, content: unknown) => ({ seq, role: "user", message: { content, timestamp: seq } });
+const reply = (seq: number, content: unknown) => ({ seq, role: "assistant", message: { content, timestamp: seq } });
 const storeOf = (rows: { seq: number; role: string; message: unknown }[]) => ({
 	messages(_id: string, o: { tail?: number; before?: number; after?: number; limit?: number }) {
 		if (o.tail) return rows.filter((r) => r.seq < (o.before ?? Infinity)).slice(-o.tail);
@@ -48,6 +50,64 @@ test("pages cover every message once, newest first, across stretches without med
 		before = page.before;
 	}
 	expect(seen).toEqual([...Array.from({ length: 99 }, (_, i) => 699 - i), 1, 0]);
+});
+
+test("replies list local files and folders once, never code, remote or escapes", () => {
+	const text = [
+		"[doc](./notes.md) ![pic](out/a.png) [dir](docs/) [here](./)",
+		"[enc](out/b%20c.ts#L12) [abs](/tmp/x.log) [kor](./한글%20문서.md) [line](./src/a.ts#L42-L50)",
+		"[remote](https://example.com/x.png) [mail](mailto:a@b.c) [cdn](//host/x.png) [data](data:text/plain,hi) [anchor](#section) [up](../secret.md)",
+		"`[span](./code.md)`",
+		"```md\n[fence](./fenced.md)\n```",
+		"[pic2](<out/with space.png>) [paren](out/x(1).png) [titled](./t.md \"title\") [q](./q.md 'title')",
+	].join("\n");
+	expect([...resultLinks(text)]).toEqual([
+		"./notes.md", "out/a.png", "docs/", "./", "out/b%20c.ts#L12", "/tmp/x.log", "./한글%20문서.md", "./src/a.ts#L42-L50",
+		"out/with space.png", "out/x(1).png", "./t.md", "./q.md",
+	]);
+	// the media contract keeps its decoded paths and its pictures-only rule
+	expect(linkedMedia(text)).toEqual(["out/a.png", "out/with space.png", "out/x(1).png"]);
+	expect([...resultLinks("```\n[x](./open.md)")]).toEqual([]);
+	expect([...resultLinks("no links")]).toEqual([]);
+});
+
+test("nested labels and linked thumbnails retain both original media and result targets", () => {
+	const text = "[app/[id]/page.tsx](app/[id]/page.tsx) [Report [v2]](out/r.pdf) ![chart [v2]](out/a.png) [![thumb](a.png)](clip.mp4)";
+	expect([...resultLinks(text)]).toEqual(["app/[id]/page.tsx", "out/r.pdf", "out/a.png", "a.png", "clip.mp4"]);
+	expect(linkedMedia(text)).toEqual(["out/a.png", "a.png", "clip.mp4"]);
+});
+
+test("results keep replies only: no prompts, tools, pipaya notes or repeated links", () => {
+	expect(resultsOf(user(1, "[a](./u.md)"))).toEqual([]);
+	expect(resultsOf({ seq: 2, role: "toolResult", message: { content: "[t](./t.md)" } })).toEqual([]);
+	expect(resultsOf(reply(3, [
+		{ type: "text", text: `<pipaya-files>${JSON.stringify([{ path: "a.md", name: "a.md" }])}</pipaya-files>` },
+		{ type: "text", text: "<pipaya-system>hidden</pipaya-system>" },
+		{ type: "image", data: "AAAA", mimeType: "image/png" },
+	]))).toEqual([]);
+	const items = resultsOf(reply(7, [
+		{ type: "text", text: "[a](./a.md) ![a](./a.md) [b](./b.md)" },
+		{ type: "text", text: "FindME [b](./b.md) [c](docs/)" },
+	]));
+	expect(items).toEqual([
+		{ seq: 7, ts: 7, href: "./a.md" },
+		{ seq: 7, ts: 7, href: "./b.md" },
+		{ seq: 7, ts: 7, href: "docs/" },
+	]);
+	expect(resultsOf({ seq: 9, role: "assistant", message: { content: "[x](./x.md)" } })).toEqual([{ seq: 9, ts: 0, href: "./x.md" }]);
+});
+
+test("results page newest first and continue from before", async () => {
+	const rows = Array.from({ length: 130 }, (_, seq) => reply(seq, `[r](p${seq}.md)`));
+	const first = await transcriptResults(storeOf(rows), "s");
+	const second = await transcriptResults(storeOf(rows), "s", first.before!);
+	const last = await transcriptResults(storeOf(rows), "s", second.before!);
+	expect(last.items).toHaveLength(10);
+	expect(last.before).toBeNull();
+	expect(first.items.length).toBe(60);
+	expect(first.items[0]).toEqual({ seq: 129, ts: 129, href: "p129.md" });
+	expect(first.before).toBe(70);
+	expect(second.items.map((i) => i.seq)).toEqual(Array.from({ length: 60 }, (_, i) => 69 - i));
 });
 
 test("an inline image is read by its message and position only", () => {

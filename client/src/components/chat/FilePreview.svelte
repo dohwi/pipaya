@@ -17,7 +17,7 @@
 	import { topLayer } from "../../lib/dialog";
 	import { mergeEntries } from "../../lib/tree-actions";
 	import { backTrail } from "../../lib/back-steps.svelte";
-	import { formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
+	import { PREVIEW_TEXT_LIMIT as MAX_TEXT, formatFileLine, parseTable, previewKind, previewText, sizeLabel } from "../../lib/files";
 	import { isDesktopTauri } from "../../lib/tauri";
 	import Markdown from "./Markdown.svelte";
 	import Modal from "../ui/Modal.svelte";
@@ -57,7 +57,6 @@
 		app.openFile(open.sessionId, { name: entry.name, path: entry.path + (entry.dir ? "/" : "") });
 	}
 
-	const MAX_TEXT = 400_000;
 	const FILE_PREVIEW_IMAGE_MAX = 1600;
 	let url = $state<string | null>(null);
 	let text = $state<string | null>(null);

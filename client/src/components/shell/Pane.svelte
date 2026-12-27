@@ -40,6 +40,7 @@
 	import { viewport } from "../../lib/viewport.svelte";
 	import { holdPrevious } from "../../lib/hold-previous.svelte";
 
+	const loadResults = () => import("../chat/ChatResultsDialog.svelte");
 	const loadTerminal = () => import("../terminal/TerminalView.svelte");
 
 	/**
@@ -51,6 +52,13 @@
 
 	const focused = $derived(peek ? true : (!app.chatPeek && (!grouped || id === app.activeId)));
 	setPane(() => ({ id, focused }));
+	const results = $derived(app.ui.resultsDialog);
+	const showingResults = $derived(!peek && focused && results && results.id === id && results.serverId === app.serverId);
+	$effect(() => {
+		if (!showingResults) return;
+		const target = results;
+		return () => { if (app.ui.resultsDialog === target) app.ui.resultsDialog = null; };
+	});
 
 	// Track mounted panes per session so `/btw` is discarded only when the last pane leaves that session.
 	$effect(() => {
@@ -128,6 +136,9 @@
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+	{#if results && showingResults}
+		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
+	{/if}
 	<!-- zoomed: the session strip above carries the title, path and shrink button, so this bar would only repeat it -->
 	{#if grouped && id && (!zoomed || viewport.narrow)}
 		<header
