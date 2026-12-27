@@ -200,10 +200,11 @@ export class SelfUpdater {
 		return this.run(["git", ...args], this.o.root, timeoutMs);
 	}
 
-	/** The branch releases are cut from: the remote's default branch, or `PIPAYA_RELEASE_BRANCH` for a fork that releases from another. */
+	/** Explicit overrides win. Older Canary installations may not have saved the installer’s dev default. */
 	private async releaseBranch(): Promise<string | null> {
 		const wanted = this.env.PIPAYA_RELEASE_BRANCH?.trim();
 		if (wanted) return REF_PATTERN.test(wanted) && !wanted.startsWith("-") ? wanted : null;
+		if (this.releaseTag === "canary") return "dev";
 		const head = await this.git(["ls-remote", "--symref", "origin", "HEAD"], 30_000);
 		const name = head.code === 0 ? /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(head.out)?.[1] : undefined;
 		return name && REF_PATTERN.test(name) && !name.startsWith("-") ? name : null;

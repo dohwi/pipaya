@@ -14,7 +14,7 @@ For a standalone server on Linux or macOS, run the installer from the trusted ch
 bash install.sh server --channel canary
 ```
 
-The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. Use `--channel canary` for `update`, `status` and `uninstall` too. It follows the `canary` tag and verifies its commit belongs to `dev` by default. An explicit `--branch` or a saved override takes priority. A source install reports the checked-in base version, not the CI-only build number. Only choose a branch whose code you trust.
+The canary service uses port 8789, `~/.pipaya-canary` and a separate checkout. Use `--channel canary` for `update`, `status` and `uninstall` too. It follows the `canary` tag and verifies its commit belongs to `dev` by default. The in-app server updater uses the same default even on older installs with no saved branch. An explicit `--branch` or a saved override takes priority. A source install reports the checked-in base version, not the CI-only build number. Only choose a branch whose code you trust.
 
 For the macOS client use `bash install.sh client --channel canary`; for Windows use `.\install.ps1 --channel canary` (client only; use WSL for a separate server). Omitting the channel keeps the stable defaults.
 
