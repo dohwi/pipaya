@@ -1,10 +1,11 @@
 import { guardRuleMatch, GUARD_GROUP_LABELS } from "./guard.ts";
+import { ADMIN_BOUNDARY } from "./question-policy.ts";
 
-export const ADMIN_HELP = "When OS elevation is necessary and no unprivileged alternative works, use ask_user with only question (reason) and adminCommand (one exact, secret-free, self-contained line with absolute paths; sudo -k on Linux, PowerShell on Windows). Never request credentials or bypass OS prompts. This only asks the person to run it; verify separately.";
+export const ADMIN_HELP = `${ADMIN_BOUNDARY} If elevation is unavoidable and ask_user is available, use it with only question (reason) and adminCommand (one exact, secret-free, self-contained line with absolute paths; sudo -k on Linux, PowerShell on Windows). Never request credentials or bypass OS prompts. Verify the result separately.`;
 
 export function privilegeHint(output: string): string {
-	return /sudo:.*(?:password|terminal|tty)|requires? elevation|administrator privileges|access is denied|관리자 권한|액세스가 거부/i.test(output)
-		? "\n[Possible privilege issue. Check ordinary permissions first. If ask_user is unavailable, report the blocker. " + ADMIN_HELP + "]" : "";
+	return /sudo:.*(?:password|terminal|tty)|requires? elevation|administrator privileges|access is denied|registry access is not allowed|관리자 권한|액세스가 거부|레지스트리 액세스가 허용되지/i.test(output)
+		? "\n[Possible privilege issue. Check ordinary permissions first. If ask_user is unavailable, report the blocker and stop the privileged step. " + ADMIN_HELP + "]" : "";
 }
 
 const done = "실행 완료";
