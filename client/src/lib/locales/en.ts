@@ -1639,7 +1639,7 @@ export const en: Record<string, string> = {
 	"그룹 해제 (대화는 그대로 남습니다)": "Ungroup (the chats stay)",
 	"검색 결과가 없습니다": "No results",
 	"아직 일치하는 메시지를 찾지 못했습니다": "No matches found so far",
-	"일부 대화만 검색했습니다": "Search results are partial",
+	"검색 결과가 일부만 표시됩니다": "Search results are partial",
 	"계속 검색": "Continue searching",
 
 	/* ---- skills ---- */

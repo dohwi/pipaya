@@ -219,7 +219,7 @@
 		</div>
 		{#if spec.loading && items.length || spec.incomplete}
 			<div class="feedback" role="status">
-				{spec.loading ? t("목록을 불러오는 중…") : spec.onquery ? t("일부 대화만 검색했습니다") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}
+				{spec.loading ? t("목록을 불러오는 중…") : spec.onquery ? t("검색 결과가 일부만 표시됩니다") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}
 				{#if spec.more}<Button size="sm" variant="ghost" onclick={spec.more}>{t("계속 검색")}</Button>{/if}
 			</div>
 		{/if}
@@ -390,6 +390,15 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-faint);
+	}
+	/* Bleed the ghost button into the gutter, so its label aligns with the field. */
+	.feedback :global(.btn.sm) {
+		margin-inline-end: -12px;
+	}
+	@media (pointer: coarse) {
+		.feedback :global(.btn.sm) {
+			min-height: 44px;
+		}
 	}
 	.listwrap {
 		flex: 0 1 auto;
