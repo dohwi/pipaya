@@ -41,7 +41,7 @@
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
 	const selected = $derived<ServiceTier | "auto">(value ?? "auto");
 	const options = $derived([
-		{ id: "auto" as const, label: t("자동"), tone: "info" as const },
+		{ id: "auto" as const, label: t("자동"), tone: "text-dim" as const },
 		...choices.map(id => ({ id, label: tierLabel(id), tone: id === "flex" ? "ok" as const : paid(id) ? "warn" as const : undefined })),
 		...(value && !choices.includes(value) ? [{ id: value, label: tierLabel(value), disabled: true, tone: undefined }] : []),
 	]);

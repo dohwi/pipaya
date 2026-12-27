@@ -236,7 +236,7 @@ def main():
             continue
         if f.name == "Segmented.svelte":
             # Inactive or unavailable speed choices must not look selected.
-            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:info|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
+            for selector in re.findall(r'\.seg\.scale[^{}]*?\[data-tone="(?:text-dim|ok|warn)"\][^{}]*?(?=\{)', f.read_text()):
                 if '.on' not in selector or ':not(:disabled)' not in selector:
                     hits.append((str(f.relative_to(ROOT)), "picker", "Colour only enabled, selected speed choices"))
         text = re.sub(r"<style[^>]*>.*?</style>", lambda m: "\n" * m.group(0).count("\n"), f.read_text(encoding="utf-8"), flags=re.S)
