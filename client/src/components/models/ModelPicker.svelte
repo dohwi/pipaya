@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import { t } from "../../lib/i18n";
+	import Lazy from "../ui/Lazy.svelte";
+	import { localPresets } from "../../lib/connection-form";
 	import ModelField from "./ModelField.svelte";
 	import { app } from "../../lib/store.svelte";
 	import { modelConnectionTab } from "../../lib/settings-search";
@@ -12,6 +14,18 @@
 	/** The composer's model button: the shared ModelField, wired to this chat's model and the open-picker shortcut. */
 	let { locked }: { locked: boolean } = $props();
 	let open = $state(false);
+	let adding = $state<{ serverId: string; taken: Set<string> } | null>(null);
+	const loadConnect = () => import("../server/ConnectModal.svelte");
+	async function addConnection() {
+		const serverId = app.serverId;
+		if (!serverId || !link) return;
+		try {
+			const config = await link.api.configuration();
+			if (link === app.link) adding = { serverId, taken: new Set(config.providers.map(p => p.id)) };
+		} catch {
+			if (link === app.link) app.openSettings("api");
+		}
+	}
 
 	// Composer keys this picker by link and session. Queued saves can outlive the component.
 	const link = app.link;
@@ -73,11 +87,17 @@
 		label={t("모델 선택")}
 		onfav={(p, id) => app.toggleFavModel(p, id)}
 		onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
+		onadd={addConnection}
 		onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers), null, null, () => (open = true))}
 		onpick={pick}
 		onoption={pick}
 	/>
 </div>
+
+{#if adding && adding.serverId === app.serverId}
+	<Lazy load={loadConnect} serverId={adding.serverId} locals={localPresets} taken={adding.taken}
+		onclose={() => (adding = null)} onsaved={() => { adding = null; void app.refreshProviders(); }} />
+{/if}
 
 <style>
 	/* Query the room left after attach, voice, lock and the current send actions, not the pane. */

@@ -312,6 +312,9 @@
 				<span class="section-label">{t("연결")}</span>
 				{#if cfg.providers.some((p) => p.configured)}<Button size="sm" variant="ghost" disabled={busy || refreshingId !== null} title={t("업스트림에서 다시 불러오면 삭제한 모델도 다시 추가됩니다.")} onclick={refreshAll}><span class="spinwrap" class:spin={refreshingId === ALL}><Icon name="retry" /></span> {refreshingId === ALL ? t("불러오는 중…") : t("모든 연결 새로고침")}</Button>{/if}
 			</div>
+			{#if !form}
+				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("API 연결 추가")}</Button>
+			{/if}
 			<ProviderAccounts {serverId} refresh={accountsTick} onchange={() => void load(serverId)} />
 			{#if cfg.providers.length}
 				<div class="plist">
@@ -337,10 +340,6 @@
 						</div>
 					{/each}
 				</div>
-			{/if}
-
-			{#if !form}
-				<Button variant="dashed" onclick={() => (picking = true)}><Icon name="plus" /> {t("API 연결 추가")}</Button>
 			{/if}
 		</section>
 		{/if}

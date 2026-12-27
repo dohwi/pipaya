@@ -49,7 +49,7 @@
 	<DialogBody gap>
 		<section class="fsec">
 			<div class="meta">
-				<span class="cli">{cliName}</span>
+				{#if options.name && options.name !== cliName}<span class="cli">{cliName}</span>{/if}
 				<code class="value">{value}</code>
 			</div>
 			{#if description}<p class="hint">{description}</p>{/if}
@@ -66,10 +66,7 @@
 				<Segmented scale size="sm" label={t("새 대화 기본 강도")} disabled={busy}
 					options={[{ id: "auto" as const, label: t("자동") }, ...caps.levels.map((l) => ({ id: l, label: l, level: l }))]}
 					value={level} onchange={(l) => (level = l)} />
-				<small class="hint">
-					{t("CLI가 이 모델에 주는 강도만 고를 수 있습니다: {list}.", { list: caps.levels.join(" · ") })}
-					{#if !caps.known}{" "}{t("이 모델을 아직 읽지 않아 계정 전체 목록을 보여 줍니다. 새로고침하면 정확해집니다.")}{/if}
-				</small>
+				{#if !caps.known}<small class="hint">{t("이 모델을 아직 읽지 않아 계정 전체 목록을 보여 줍니다. 새로고침하면 정확해집니다.")}</small>{/if}
 			{:else}
 				<p class="hint">{t("이 모델은 CLI에서 추론 강도를 고를 수 없습니다.")}</p>
 			{/if}

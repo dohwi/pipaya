@@ -3,10 +3,11 @@
 	import { ariaShortcut, shortcutTitle, type ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
 	import TierOptions from "./TierOptions.svelte";
-	import { takesTier } from "../../lib/service-tier";
+	import { takesTier, tierLabel } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
 	import { tick } from "svelte";
 	import { localeTag, t } from "../../lib/i18n";
+	import Button from "../ui/Button.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import PickerModal from "../ui/PickerModal.svelte";
@@ -48,7 +49,7 @@
 		onpick,
 		onfav,
 		onmove,
-		onmanage,
+		onmanage, onadd,
 		conn = null,
 		closeShortcut,
 		onclose,
@@ -73,6 +74,7 @@
 		onfav?: (provider: string, id: string) => void;
 		/** Move a starred model up (`-1`) or down (`1`) past the next shown favorite (`visibleKeys`); omit to hide the arrows */
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
+		onadd?: () => void;
 		onmanage?: (provider?: string) => void;
 		conn?: { baseUrl: string; token: string } | null;
 		closeShortcut?: ActionId;
@@ -148,6 +150,42 @@
 	const moveUpKey = favoriteMoveKey("Up");
 	const moveDownKey = favoriteMoveKey("Down");
 	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
+	let editing = $state(false);
+	// svelte-ignore state_referenced_locally
+	let expanded = $state(!!focus);
+	let marker = $state<HTMLElement>();
+	async function toggleOptions() {
+		expanded = !expanded;
+		await tick();
+		const body = marker?.closest(".pk-body");
+		if (body) body.scrollTop = expanded ? body.scrollHeight : 0;
+	}
+	const noModels = $derived(concreteOnly && !options.length);
+	const hasAccount = $derived(!!auto && accountChoices.length > 0);
+	const hasLevel = $derived(!!reasoning && !!sel);
+
+	// The server can deliver favourites after the catalogue. Follow the opening selection
+	// until the user starts navigating, without stealing focus from the search field.
+	let browsing = false;
+	$effect(() => {
+		const list = marker?.closest(".pk-list");
+		if (!list || browsing || filter) return;
+		void starred;
+		void shown;
+		const stop = () => { browsing = true; };
+		const events = ["pointerdown", "wheel", "keydown", "touchstart"];
+		for (const event of events) list.addEventListener(event, stop, { passive: true });
+		const frame = requestAnimationFrame(() => {
+			const row = list.querySelector(".pk-row.sel");
+			if (!row || browsing) return;
+			const top = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+			if (top < 48 || top + row.clientHeight > list.clientHeight - 48) list.scrollTop += top - (list.clientHeight - row.clientHeight) / 2;
+		});
+		return () => {
+			cancelAnimationFrame(frame);
+			for (const event of events) list.removeEventListener(event, stop);
+		};
+	});
 	let favEl = $state<HTMLElement | null>(null);
 
 	/** Swap a favorite with its shown neighbour; `refocus` (the keyboard path) keeps the focus on the moved row. */
@@ -180,6 +218,8 @@
 	const selectedTier = $derived(spd !== undefined ? spd : sameValue ? tier : (info?.defaultServiceTier ?? null));
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
+	const multiple = $derived(Number(hasAccount) + Number(hasLevel) + Number(showsTier) > 1);
+	const paid = $derived(selectedTier === "priority" || selectedTier === "ultrafast");
 	/**
 	 * Saves go out one by one, in order: a choice made while the previous one is still saving (a strength
 	 * right after a model) waits its turn instead of being dropped. When the last one is done and any of them failed, the
@@ -261,10 +301,10 @@
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} title={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
+				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} title={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
 					<Icon name="arrow-up" />
 				</button>
-				<button type="button" class="mv tap" tabindex="-1" disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} title={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
+				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} title={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
 					<Icon name="arrow-down" />
 				</button>
 			{/if}
@@ -279,8 +319,15 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" doneLabel={t("완료")} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!starred.length && !shown.length ? concreteOnly && !filter ? t("선택할 모델이 없습니다. 연결 관리에서 모델 목록을 확인하세요.") : t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width="l" maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
+		<span class="picker-marker" class:empty={noModels} bind:this={marker} hidden></span>
+		{#if noModels}
+			<div class="no-models">
+				<p class="section-label">{t("선택할 모델이 없습니다.")}</p>
+				{#if onadd}<Button size="sm" variant="primary" onclick={() => { onclose(); onadd?.(); }}><Icon name="plus" /> {t("연결 추가")}</Button>{/if}
+			</div>
+		{/if}
 		{#if allowUnset}
 			<PickerOption selected={!sel} onclick={unset}>
 				{#snippet name()}{unsetLabel ?? t("지정 안 함")}{/snippet}
@@ -289,7 +336,10 @@
 			</PickerOption>
 		{/if}
 		{#if starred.length}
-			<div class="pk-group">{t("즐겨찾기")}</div>
+			<div class="pk-group">
+				{t("즐겨찾기")}
+				{#if movable}<button class="order" type="button" aria-pressed={editing} onclick={() => (editing = !editing)}>{editing ? t("완료") : t("순서 편집")}</button>{/if}
+			</div>
 			<!-- display: contents, so the rows stay direct items of the list; the wrapper only catches Alt+arrows -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="favs" bind:this={favEl} onkeydown={favKeys}>
@@ -308,12 +358,23 @@
 		{#if failed}<p class="section-label" role="alert">{t("모델 변경을 저장하지 못했습니다. 다시 선택하세요.")}</p>
 		{:else if nextConnection}<p class="section-label">{t("다음 메시지는 선택한 연결에서 이전 대화를 이어갑니다.")}</p>
 		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
-		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>
-		{:else}<p class="section-label">{t("변경 사항은 선택하는 즉시 저장됩니다. 완료는 창만 닫습니다.")}</p>{/if}
-		{#if (reasoning && sel) || showsTier || (auto && accountChoices.length)}
+		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
+		{#if hasLevel || showsTier || hasAccount}
+		{#if multiple}
+			<button class="summary" class:expanded type="button" aria-expanded={expanded} onclick={toggleOptions}>
+				{#if expanded}{t("모델 옵션")}
+				{:else}
+					{#if hasAccount}<span class="account">{pin && info ? `${t("계정 고정")} · ${accountLabel(info)}` : `${t("계정")} ${t("자동")}`}</span>{/if}
+					{#if hasLevel}<span><span class="strength-label">{t("추론")} </span>{shownLvl}</span>{/if}
+					{#if showsTier}<span>{t("속도")} {selectedTier ? tierLabel(selectedTier) : t("자동")}</span>{/if}
+				{/if}
+				<Icon name="chevron-down" />
+			</button>
+			{#if !expanded && showsTier && paid}<small class="hint price">{info?.api === "acp" ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
+		{/if}
 		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
 		     as matching choice bars, one tap away; accounts as a dropdown) -->
-		<div class="opts" role="group" aria-label={t("모델 옵션")}>
+		<div class="opts" class:folded={multiple && !expanded} role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
 				<span class="opt-label" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
 				<div class="acct">
@@ -339,6 +400,59 @@
 </PickerModal>
 
 <style>
+	/* Only this picker: keep the search field still as matches come and go. */
+	:global(.modal):has(.picker-marker:not(.empty)) { height: var(--modal-max-h); }
+	@media (max-width: 640px) {
+		:global(.modal.sheet):has(.picker-marker:not(.empty)) { height: var(--sheet-max); }
+	}
+	:global(.pk-body):has(.picker-marker.empty) :global(.pk-search-wrap),
+	:global(.pk-body):has(.picker-marker) + :global(footer > button:last-child),
+	:global(.pk-body):has(.picker-marker) + :global(footer:not(:has(.manage))) { display: none; }
+	:global(.pk-items):has(> .picker-marker) > :global(.pk-group:nth-child(2)) {
+		margin-top: 0;
+		padding-top: 4px;
+		border-top: none;
+	}
+	.no-models {
+		display: grid;
+		justify-items: center;
+		gap: 12px;
+		padding-block: 24px;
+	}
+	@media (max-width: 360px) {
+		.summary .strength-label { display: none; }
+	}
+	.order, .summary, .price { display: none; }
+	@media (pointer: coarse) {
+		.order {
+			display: block;
+			margin-left: auto;
+			min-height: 40px;
+			min-width: 44px;
+			padding-inline: 8px;
+			color: var(--text);
+		}
+	}
+	@media (max-width: 640px), (max-height: 560px) {
+		.opts.folded { display: none; }
+		.summary {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			flex: none;
+			min-height: 44px;
+			font-size: var(--fs-sm);
+			color: var(--text);
+			border-top: 1px solid var(--border);
+		}
+		.summary span { white-space: nowrap; }
+		.summary .account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+		.summary :global(svg) { margin-left: auto; flex: none; width: 16px; height: 16px; }
+		.summary.expanded :global(svg) { rotate: 180deg; }
+		.summary + .opts { padding-top: 0; border-top: none; }
+		.price { display: block; }
+	}
+
 	.favslot {
 		flex: none;
 		width: 34px;
@@ -411,9 +525,8 @@
 		opacity: 1;
 	}
 	@media (pointer: coarse) {
-		.mv {
-			opacity: 1;
-		}
+		.mv { display: none; }
+		.mv.editing { display: grid; width: 44px; height: 44px; opacity: 1; }
 	}
 	@media (hover: hover) {
 		.mv:hover:not(:disabled) {
