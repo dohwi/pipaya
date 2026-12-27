@@ -1387,9 +1387,12 @@ export const en: Record<string, string> = {
 	"서버 설정": "Server settings",
 
 	/* ---- session context ---- */
-	"전역 AGENTS.md": "Global AGENTS.md",
-	"상위 폴더 AGENTS.md": "Parent folder AGENTS.md",
-	"프로젝트 AGENTS.md": "Project AGENTS.md",
+	"지침 (적용 순서)": "Instructions (in order applied)",
+	"모델별 지침": "Model instructions",
+	"적용된 지침 파일이 없습니다.": "No instruction files applied.",
+	"이 범위에 적용된 지침 파일이 없습니다.": "No instruction files apply in this scope.",
+	"적용된 지침 파일 {n}개": "{n} instruction {n#file|files} applied",
+	"AGENTS.md 및 모델별 지침 {n}개": "AGENTS.md and model instructions: {n} {n#file|files}",
 	"서버가 이 기능을 지원하지 않습니다. 서버를 최신 버전으로 재시작한 뒤 다시 시도하세요.": "The server doesn't support this feature. Restart it on the latest version and try again.",
 	"적용된 컨텍스트": "Applied context",
 	"이 대화에 적용 중": "Applied to this chat",
@@ -1403,9 +1406,7 @@ export const en: Record<string, string> = {
 	"이 대화 기본": "This chat's default",
 	"새 대화 기본": "New chat default",
 	"기본 프롬프트": "Default prompts",
-	"AGENTS.md (적용 순서)": "AGENTS.md (in order applied)",
 	"{n}개 주입 중": "{n} injected",
-	"적용된 AGENTS.md가 없습니다. (전역·상위 폴더·프로젝트 모두 없음)": "No AGENTS.md applied (none global, in a parent folder, or in the project).",
 	"{name} 그룹의 대화": "Chats in group {name}",
 
 	/* ---- settings ---- */
@@ -1631,7 +1632,6 @@ export const en: Record<string, string> = {
 	"이 프로젝트": "This project",
 	"적용 범위": "Scope",
 	"전체": "All",
-	"이 범위에 적용된 AGENTS.md가 없습니다.": "No AGENTS.md applies in this scope.",
 	"이 프로젝트에서 쓰는 스킬 {n}개": "{n} {n#skill|skills} used in this project",
 	"모든 프로젝트": "All projects",
 	"스킬 검색": "Search skills",
@@ -1669,8 +1669,6 @@ export const en: Record<string, string> = {
 	"폴더": "Folder",
 	"현재": "Current",
 	"외 {n}개": "and {n} more",
-	"적용된 AGENTS.md {n}개": "{n} AGENTS.md {n#file|files} applied",
-	"적용된 AGENTS.md가 없습니다": "No AGENTS.md applied",
 	"눌러서 시스템 프롬프트와 함께 보기": "Click to view with the system prompt",
 	"켜진 스킬이 없습니다": "No skills are on",
 	"눌러서 켜기/끄기": "Click to turn on/off",
@@ -1713,7 +1711,6 @@ export const en: Record<string, string> = {
 	"부가 항목 더보기": "Show more items",
 	"부가 항목 접기": "Hide extra items",
 	"다음 키를 기다리는 중": "Waiting for the next key",
-	"AGENTS.md {n}개": "{n} AGENTS.md {n#file|files}",
 	"스킬 {n}개": "{n} {n#skill|skills}",
 
 	/* ---- tool cards, work box ---- */

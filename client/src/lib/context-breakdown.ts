@@ -58,7 +58,7 @@ export function computeContextBreakdown(data: SessionContext): BreakdownSummary 
 
 	const raw: { id: BreakdownCategoryId; labelKey: string; bytes: number; tone: BreakdownTone }[] = [
 		{ id: "systemPrompt", labelKey: msg("시스템 프롬프트"), bytes: systemPromptBytes, tone: "info" },
-		{ id: "instructions", labelKey: msg("AGENTS.md"), bytes: instructionsBytes, tone: "ok" },
+		{ id: "instructions", labelKey: msg("지침"), bytes: instructionsBytes, tone: "ok" },
 		{ id: "builtinTools", labelKey: msg("기본 도구"), bytes: builtinToolsBytes, tone: "warn" },
 		{ id: "mcpTools", labelKey: msg("MCP 도구"), bytes: mcpToolsBytes, tone: "accent" },
 		...(hasServerBreakdown

@@ -32,6 +32,23 @@ Writing the global file:
 
 **Subtree `AGENTS.md` (tool-time):** Successful native `read`, `write`, `edit`, `ls`, `grep`, and `glob` calls targeting a path inside the session's original `cwd` append matching subtree `AGENTS.md` files to the tool output once per run as untrusted guidance, leaving the system prompt prefix unchanged. This requires the built-in `read` tool. When tool-call or tool-result hooks are installed, only paths are suggested: use `read` to apply the usual guards. Parent rules win over nested files, symlink aliases are skipped, and discovery is capped at the first **16** directory levels, **128** probes per run, **8 KiB** per file, and **16 KiB** total rendered.
 
+## Model instructions
+
+For a rule that only applies to certain API models, keep common `AGENTS.md` unchanged. Check **Context → Instructions** for exact provider and model IDs. Choose the server's `~/.agents/models/` for global or `<session home cwd>/.agents/models/` for project scope. Inspect an existing file before editing it; for a new one create the directory if needed and use a descriptive filename such as `10-coding.md`:
+
+```markdown
+---
+models: ["deepseek-*", "deepseek/deepseek-*"]
+providers: ["openrouter", "deepseek"]
+excludeModels: ["*-preview"]
+---
+Run a targeted test before reporting success.
+```
+
+Only `models` (required), `providers`, `excludeModels`, `excludeProviders` are accepted: nonempty arrays of nonblank strings, at most 64 patterns combined. Match whole case-sensitive IDs; only `*` is special (zero or more characters including `/`). OR within fields, AND between inclusions, exclusions win. Omit `providers` for all. Never add secrets. Edit the header to retarget, or the Markdown body to change guidance; verify the next run's paths, body sizes and warnings in Context.
+
+Global first, then root to the session's home cwd (not temporary workdir); each scope's `AGENTS.md` precedes matching direct `.md` files sorted by filename. Same names accumulate, real paths deduplicate. First 256 candidates only; 64 KiB/file including YAML, 256 KiB total with common files first and only matched bodies charged. Invalid files are skipped. API peers and fallback use their own models. Matching API delegates add common and matched instructions to their role. No helper prompts, ACP or external CLIs. Compatible file synchronization extensions on both sides handles regular global files only; exclude `models/10-coding.md` or `models/**` via syncignore.
+
 ## Skills
 
 Follows the [Agent Skills](https://agentskills.io/specification) layout: `<name>/SKILL.md` with `name` and `description` frontmatter (`name`: lowercase letters, digits, single hyphens, max 64 chars; `description`: max 1024 chars).

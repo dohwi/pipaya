@@ -1,6 +1,6 @@
 ---
 name: pipaya-usage
-description: Read when inspecting or configuring pipaya — session titles, home folders and tab pins, AGENTS.md, skills, subagents, prompt templates, MCP servers, icons, models, connection concurrency, CLI accounts and model visibility (Claude Code, Codex, Antigravity), tools, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal). Not for source edits or extension development.
+description: Read when inspecting or configuring pipaya — session titles, home folders and tab pins, AGENTS.md, model instructions, skills, subagents, prompt templates, MCP servers, icons, models, connection concurrency, CLI accounts and model visibility (Claude Code, Codex, Antigravity), tools, compaction, execution guard, retention, notifications, voice input, server extension setup or device settings (theme, language, zoom, sounds, shortcuts, terminal). Not for source edits or extension development.
 ---
 
 # Using and configuring pipaya
@@ -11,7 +11,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 
 | Topic | Read |
 |---|---|
-| `AGENTS.md`, skills, subagent roles (`subagents/`), prompt templates (`templates/`) | `references/agents-md.md` |
+| `AGENTS.md`, model instructions (`models/*.md`), skills, subagent roles (`subagents/`), prompt templates (`templates/`) | `references/agents-md.md` |
 | MCP servers: adding, updating, removing, troubleshooting stdio/http | `references/mcp.md` |
 | Add, replace or troubleshoot icons for sidebar folders and projects, skills, MCP servers, subagents, extensions and built-in tools | `references/icons.md` |
 | `server_settings`: model selection, custom model metadata, system prompt, tools, delegate policy, compaction, guard, retention, notifications, shared app settings, extensions | `references/server-settings.md` |
@@ -34,7 +34,7 @@ Use a direct interactive user turn. A home change requires enabled questions and
 ## Rules
 
 1. **Pick the lightest channel that fits.**
-   - **Plain files**: `AGENTS.md`, `skills/<name>/SKILL.md`, `subagents/<name>/SUBAGENT.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
+   - **Plain files**: `AGENTS.md`, `models/*.md`, `skills/<name>/SKILL.md`, `subagents/<name>/SUBAGENT.md`, and `templates/<name>.md` live on disk — read and edit them directly (no token or port needed).
    - **Built-in tools**: use `mcp` for MCP servers, `schedule` for scheduled tasks (once or repeating; `newChat: true` sends to a new dedicated chat; the user does the same by holding the send button or with Ctrl/⌘+Shift+Enter, text only), `goal` for session goals, `sidebar` to arrange the sidebar (group folders into projects, ungroup, rename, set icons, pin, order), and `app_settings` for what the app keeps on each device (theme, language, zoom, sounds, keyboard shortcuts, terminal, footer).
    - **Server settings**: start with `server_settings` → `show`, not a token or an HTTP request. For the internal helper model use `system`; for new chats use `defaults`. Use `models` to add, edit (including ID), delete or explicitly refresh custom API models. Each write opens its own owner permission even with `ask_user` off; never ask twice. Other sections cover CLI model visibility, compaction and account switching, subagent limits, skill and role switches, icons of MCP servers, skills and roles, notifications, retention, task history, voice input and the default folder. `tools` is read-only. Weakening the command guard or deleting more is refused: give the user the link. See `references/server-settings.md` for formats and limits.
 2. **Never request or expose credentials.** Do not read token files or paste keys into tool arguments. For sign-in, secrets, disabled tools or unsupported settings, respect access controls and provide a direct Settings link instead of requesting an admin token.

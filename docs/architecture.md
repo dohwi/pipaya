@@ -39,6 +39,12 @@ A server that died during a run finalizes it at the next start (`recoverInterrup
 
 Account limits are memory-only. Ordinary reads join any refresh already running; extension polls may use a cached snapshot while it runs. A pi subscription reading received from a chat takes precedence over an outstanding endpoint request. Both usage routes assemble the response from current cache entries after all accounts finish, so a slow sibling cannot restore a discarded reading.
 
+### Model instructions
+
+`context.ts` discovers common and [model-specific instructions](model-instructions.md) together. It reserves the common budget before interleaving matches, using the same bounded reader and canonical paths. `model-instructions.ts` validates YAML nodes and compares literal ID segments. `SessionManager` binds the resolved API target at run boundaries and retries on another model; live context diagnostics reuse that set. The prompt fingerprint covers only rendered paths and bodies, never selectors or diagnostics. The stored snapshot still supplies the base prompt, tools and home cwd, not model choices or a rule database.
+
+This belongs with common instructions: `before_agent_start` can replace or append a prompt but does not run at every fallback or delegate and cannot interleave scopes or account for the shared budget. A new extension hook would duplicate that lifecycle for a single consumer. File transport stays in extensions, outside the core.
+
 ## Events
 
 `EventBus.publish()` (`server/src/events.ts`) is the only way to tell clients something.

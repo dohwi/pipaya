@@ -84,7 +84,7 @@ beforeAll(async () => {
 	};
 	app = await buildApp(cfg, { strictResponses: true });
 	base = await app.server.listen({ port: 0, host: "127.0.0.1" });
-	expect((await api("PUT", "/configuration/providers/echo", echoProviderBody(upstream.baseUrl))).status).toBe(200);
+	expect((await api("PUT", "/configuration/providers/echo", { ...echoProviderBody(upstream.baseUrl), models: [ECHO_MODEL, { ...ECHO_MODEL, id: "echo-alt" }] })).status).toBe(200);
 	expect((await api("PUT", "/configuration/defaults", { provider: "echo", model: ECHO_MODEL.id })).status).toBe(200);
 });
 
@@ -179,6 +179,7 @@ describe("POST /sessions/:id/btw", () => {
 			await Bun.sleep(25);
 		}
 
+		app.sessions["live"].get(id)!.runSystem = { replace: "idle override", append: " + appendix" };
 		const beforeSession = (await api("GET", `/sessions/${id}`)).json;
 		const beforeMessages = (await api("GET", `/sessions/${id}/messages`)).json.messages;
 		const beforeUsage = (await api("GET", `/sessions/${id}/usage`)).json;
@@ -224,7 +225,7 @@ describe("POST /sessions/:id/btw", () => {
 		// Verify tool-free context with existing conversation prefix preserved.
 		expect(capturedContext).toBeDefined();
 		expect(capturedContext!.tools).toBeUndefined();
-		expect(capturedContext!.systemPrompt).toBeTruthy();
+		expect(capturedContext!.systemPrompt).toBe("idle override + appendix");
 		expect(capturedContext!.messages.length).toBe(beforeMessages.length + 1);
 		const lastMsg = capturedContext!.messages[capturedContext!.messages.length - 1]!;
 		expect(lastMsg.role).toBe("user");
@@ -258,6 +259,7 @@ describe("POST /sessions/:id/btw", () => {
 			const isBtw = last?.role === "user" && String(last.content).includes("<btw-side-question>");
 			const s = createAssistantMessageEventStream();
 			if (isBtw) {
+				expect(ctx.systemPrompt).toBe("busy override + appendix");
 				queueMicrotask(() => {
 					const msg = fakeAssistant("side answer while busy");
 					s.push({ type: "start", partial: { ...msg, content: [] } });
@@ -285,7 +287,9 @@ describe("POST /sessions/:id/btw", () => {
 			await mainStarted;
 			expect((await api("GET", `/sessions/${id}/status`)).json.running).toBe(true);
 
-			// Issue /btw while main run is still running.
+			// A new selection must not discard the extension replacement or appendix.
+			app.sessions["live"].get(id)!.runSystem = { replace: "busy override", append: " + appendix" };
+			expect((await api("PATCH", `/sessions/${id}`, { model: "echo-alt" })).status).toBe(200);
 			const btwRes = await fetch(`${base}/sessions/${id}/btw`, {
 				method: "POST",
 				headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },

@@ -43,7 +43,9 @@
 		app.skillsTick;
 		const cwd = id ? "" : app.workdirAbs;
 		if (!api) return;
-		return abortable((signal) => api.instructionPaths(id, cwd, signal), {
+		const model = app.effectiveModelOf(id);
+		const target = model ? { provider: model.provider, model: model.id } : undefined;
+		return abortable((signal) => api.instructionPaths(id, cwd, signal, target), {
 			delay: 100, // coalesce workspace selection and startup events
 			ok: (r) => (loaded = { key, files: r.instructions.map(i => i.path) }),
 			fail: () => { if (loaded?.key === key) loaded = null; },
@@ -177,7 +179,7 @@
 	const filesTip = $derived(
 		here
 			? [
-					here.files.length ? t("적용된 AGENTS.md {n}개", { n: here.files.length }) : t("적용된 AGENTS.md가 없습니다"),
+					here.files.length ? t("적용된 지침 파일 {n}개", { n: here.files.length }) : t("적용된 지침 파일이 없습니다."),
 					...here.files.slice(0, 6).map(f => `· ${base(f)}`),
 					here.files.length > 6 ? `· ${t("외 {n}개", { n: here.files.length - 6 })}` : "",
 					t("눌러서 시스템 프롬프트와 함께 보기"),
@@ -339,7 +341,7 @@
 				{/if}
 			{:else if id === "agents"}
 				{#if ctxFiles}
-					<StatusItem more icon="prompt" empty={ctxFiles === 0} onclick={() => (openKey = ctxKey)} label={t("AGENTS.md {n}개", { n: ctxFiles })} title={filesTip}>{t("{n}개", { n: ctxFiles })}</StatusItem>
+					<StatusItem more icon="prompt" empty={ctxFiles === 0} onclick={() => (openKey = ctxKey)} label={t("AGENTS.md 및 모델별 지침 {n}개", { n: ctxFiles })} title={filesTip}>{t("{n}개", { n: ctxFiles })}</StatusItem>
 				{/if}
 			{:else if id === "skills"}
 				{#if skillCount}

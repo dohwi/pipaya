@@ -986,14 +986,16 @@ export class Api {
 			signal,
 		);
 	/** The footer needs paths, not prompt bodies. An older server's full response is also readable. */
-	instructionPaths = (id: string | null, cwd: string, signal?: AbortSignal) => {
+	instructionPaths = (id: string | null, cwd: string, signal?: AbortSignal, target?: { provider: string; model: string }) => {
 		const url = id ? `/sessions/${encodeURIComponent(id)}/context?breakdown=0&view=paths`
-			: `/context?${new URLSearchParams({ view: "paths", ...(cwd ? { cwd } : {}) })}`;
+			: `/context?${new URLSearchParams({ view: "paths", ...(cwd ? { cwd } : {}), ...target })}`;
 		return this.req<{ instructions: { path: string }[] }>("GET", url, undefined, signal);
 	};
 	/** What a new conversation in `cwd` would start with (no session yet). */
-	previewContext = (cwd?: string, signal?: AbortSignal) =>
-		this.req<SessionContext>("GET", `/context${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
+	previewContext = (cwd?: string, signal?: AbortSignal, target?: { provider: string; model: string }) => {
+		const q = new URLSearchParams({ ...(cwd ? { cwd } : {}), ...target });
+		return this.req<SessionContext>("GET", `/context${q.size ? `?${q}` : ""}`, undefined, signal);
+	};
 	skills = (cwd?: string, signal?: AbortSignal, sessionId?: string | null) => {
 		const q = new URLSearchParams();
 		if (cwd) q.set("cwd", cwd);

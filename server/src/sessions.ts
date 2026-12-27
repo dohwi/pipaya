@@ -550,7 +550,7 @@ export class SessionManager {
 			assertUnchanged(before, prepare());
 		}
 		const frozen = moving && this.store.context(id);
-		const snapshot = frozen && cwd ? { ...previewContext({ ...target, cwd, activeDir: null, systemPrompt: frozen.systemPrompt, tools: frozen.tools }, this.skills?.active(cwd, id)), capturedAt: Date.now() } : undefined;
+		const snapshot = frozen && cwd ? { ...previewContext({ ...target, cwd, activeDir: null, systemPrompt: frozen.systemPrompt, tools: frozen.tools }, this.skills?.active(cwd, id), this.home), capturedAt: Date.now() } : undefined;
 		const updated = this.store.database.transaction(() => {
 			assertUnchanged(before, prepare());
 			if (moving) {
@@ -1215,9 +1215,16 @@ export class SessionManager {
 		return this.view(s);
 	}
 
-	/** AGENTS.md files are re-read from disk on every use, like skills: edits apply from the next run. */
-	private currentInstructions(snapshot: Pick<ContextSnapshot, "cwd">) {
-		return discoverInstructions(snapshot.cwd);
+	/** Resolve the preview through the same catalog as the agent; CLI profiles are not API targets. */
+	private instructionTarget(selection?: { provider?: string; model?: string }) {
+		if (!selection?.provider || !selection.model || isAcpProvider(selection.provider)) return;
+		const model = this.registry.models.getModel(selection.provider, selection.model);
+		return model && { provider: model.provider, id: model.id };
+	}
+
+	private currentInstructions(cwd: string, model: { provider: string; id: string }) {
+		const target = { provider: model.provider, id: model.id };
+		return { target, ...discoverInstructions(cwd, { home: this.home, target }) };
 	}
 
 	/** Skills always follow the current on/off settings. */
@@ -1234,19 +1241,26 @@ export class SessionManager {
 	}
 
 	/** Same discovery and limits as the dialog, without building tools, reading history or sending file contents. */
-	instructionPaths(target: { id: string } | { cwd?: string }) {
-		const cwd = "id" in target ? this.get(target.id).cwd : this.previewCwd(target.cwd);
-		const { instructions } = this.currentInstructions({ cwd });
+	instructionPaths(input: { id?: string; cwd?: string; provider?: string; model?: string }) {
+		const cwd = input.id ? this.get(input.id).cwd : this.previewCwd(input.cwd);
+		const live = input.id ? this.live.get(input.id) : undefined;
+		const target = this.instructionTarget(input.id ? this.get(input.id) : input);
+		if (live?.running && live.runSystem?.replace !== undefined) return { instructions: [] };
+		const { instructions } = (live?.running && live.instructionSet) || discoverInstructions(cwd, { home: this.home, target });
 		return { instructions: instructions.map(({ path }) => ({ path })) };
 	}
 
 	context(id: string, opts: { anthropicOAuth?: boolean; includeBreakdown?: boolean } = {}): SessionContext {
 		const record = this.get(id);
 		const snapshot = this.store.context(id);
-		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), undefined);
+		const live = this.live.get(id);
+		const active = live?.running ? live.instructionSet : undefined;
+		const target = active?.target ?? this.instructionTarget(record);
+		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), this.home, target);
 		const skills = snapshot ? this.currentSkills(id, snapshot) : (base.skills ?? []);
-		const { instructions, warnings } = snapshot ? this.currentInstructions(snapshot) : base;
-		const cacheStats = this.live.get(id)?.cacheStats;
+		const { instructions: files, warnings } = active ?? (snapshot ? discoverInstructions(snapshot.cwd, { home: this.home, target }) : base);
+		const instructions = live?.running && live.runSystem?.replace !== undefined ? [] : files;
+		const cacheStats = live?.cacheStats;
 		const envContext = buildEnvContext(snapshot ? snapshot.cwd : base.cwd);
 		const sysPrompt = snapshot ? snapshot.systemPrompt : base.systemPrompt;
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
@@ -1267,6 +1281,7 @@ export class SessionManager {
 			: undefined;
 		return {
 			...base,
+			...(target && { instructionTarget: target }),
 			instructions,
 			warnings,
 			skillsPrompt: combinedSkillsPrompt,
@@ -1290,10 +1305,11 @@ export class SessionManager {
 	}
 
 	/** What a new conversation in `cwd` would start with, before any session exists (the composer of a new chat). */
-	previewContext(cwdInput?: string): SessionContext {
+	previewContext(cwdInput?: string, selection?: { provider?: string; model?: string }): SessionContext {
+		const target = this.instructionTarget(selection);
 		const cwd = this.previewCwd(cwdInput);
 		const tools = this.ext?.defaultTools() ?? DEFAULT_TOOLS;
-		const base = previewContext({ cwd, tools, systemPrompt: this.defaultSystemPrompt() } as SessionRecord, this.skills?.active(cwd), undefined);
+		const base = previewContext({ cwd, tools, systemPrompt: this.defaultSystemPrompt() } as SessionRecord, this.skills?.active(cwd), this.home, target);
 		const skills = base.skills ?? [];
 		const envContext = buildEnvContext(cwd);
 		const renderedSkillsPrompt = skills.length ? skillsPrompt(skills) : "";
@@ -1303,6 +1319,7 @@ export class SessionManager {
 		const policy = this.questionGuidance(undefined, toolSpecs.some(t => t.name === ASK_USER_TOOL && t.enabled));
 		return {
 			...base,
+			...(target && { instructionTarget: target }),
 			effectiveSystemPrompt: buildSystemPrompt(base.systemPrompt, base.instructions, skills, envContext, renderedMcpGuides) + policy,
 			skillsPrompt: combinedSkillsPrompt,
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
@@ -1476,21 +1493,19 @@ export class SessionManager {
 			}
 			// Read-only snapshot: never call ensureLive() or store.captureContext(), and never mutate live state.
 			const live = this.live.get(id);
-			let systemPrompt: string;
-			let rawMessages: AgentMessage[];
-			if (live) {
-				const basePrompt = live.agent.state.systemPrompt;
-				const sys = live.runSystem;
-				systemPrompt = sys ? `${sys.replace ?? basePrompt}${sys.append ?? ""}` : basePrompt;
-				rawMessages = [...live.agent.state.messages];
+			let basePrompt: string;
+			if (live?.running && live.instructionSet?.target.id === model.id && live.instructionSet.target.provider === model.provider) {
+				basePrompt = live.agent.state.systemPrompt;
 			} else {
-				const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), undefined);
+				const snapshot = this.store.context(id) ?? previewContext(record, this.skills?.active(record.cwd, record.id), this.home);
 				const skills = this.currentSkills(record.id, snapshot);
-				const { instructions } = this.currentInstructions(snapshot);
+				const { instructions } = this.currentInstructions(snapshot.cwd, model);
 				const mcpGuides = this.currentMcpGuides(record.id, snapshot);
-				systemPrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
-				rawMessages = this.projectedMessages(id);
+				basePrompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
 			}
+			const sys = live?.runSystem;
+			const systemPrompt = `${sys?.replace ?? basePrompt}${sys?.append ?? ""}`;
+			const rawMessages = live ? [...live.agent.state.messages] : this.projectedMessages(id);
 
 			const omitted = live?.omittedImages;
 			const cleaned = snapshotBtwMessages(omitted ? omitImages(rawMessages, omitted) : rawMessages);
@@ -2626,7 +2641,7 @@ export class SessionManager {
 				else await hook;
 				if (live.acp ? live.stopCause : live.stopCause === "user" && live.recallCandidate) return;
 			}
-			await this.startPrompt(live, message);
+			await this.startPrompt(id, live, message);
 		}, question ? undefined : message, undefined, recallCandidate);
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
@@ -2697,10 +2712,11 @@ export class SessionManager {
 	 * had no request to abort then: it is aborted here before one is sent, so it ends like a stop during the first
 	 * request, with the message in the transcript. The budget has its own check before each request.
 	 */
-	private async startPrompt(live: Live, message: AgentMessage): Promise<void> {
+	private async startPrompt(id: string, live: Live, message: AgentMessage): Promise<void> {
 		if (live.forceStopped) return; // cut loose: the run has already ended
 		const next = this.promptOrNextQueued(live, message);
 		if (!next) return;
+		this.syncChangedTarget(id, live);
 		const done = live.agent.prompt(next);
 		if (live.stopCause && live.stopCause !== "budget") live.agent.abort();
 		await done;
@@ -3208,7 +3224,7 @@ export class SessionManager {
 				// The provider rejected the request because the context is too big: compact once and carry on.
 				if (ownLoop && !error && !live.forceStopped && !live.stopCause && (await this.recoverFromOverflow(id, live))) {
 					try {
-						await live.agent.continue();
+						await this.continueAgent(id, live);
 					} catch (e) {
 						error = e instanceof Error ? e.message : String(e);
 					}
@@ -3226,7 +3242,7 @@ export class SessionManager {
 				if (ownLoop && (!error || fallbackZeroOutput) && !interrupted && !live.forceStopped && !live.stopCause && (await this.recoverFromZeroOutput(id, live))) {
 					error = null;
 					try {
-						await live.agent.continue();
+						await this.continueAgent(id, live);
 						// Don't compact twice, but still honor a selection made during this final request.
 						const last = live.agent.state.messages.at(-1);
 						if (last?.role === "assistant" && last.stopReason === "error" && this.shouldSwitchRetry(live, last)) {
@@ -3447,11 +3463,12 @@ export class SessionManager {
 					console.error(`[sessions] deferred onStart hook failed for ${id}:`, e);
 				}
 			}
+			if (!live.acp) this.syncPrompt(id, live);
 			this.run(id, live, "prompt", origin, async () => {
 				for (const r of rest) if (!skipQuestionNotice(r.message)) live.agent.followUp(r.message);
 				await this.autoCompact(id, batch.map((m) => m.message).filter((m) => !skipQuestionNotice(m)));
 				if (live.stopCause === "user" && live.recallCandidate) return;
-				await this.startPrompt(live, first.message);
+				await this.startPrompt(id, live, first.message);
 			}, questionNotices.has(first.message) ? undefined : first.message, undefined, deferredRecall);
 			return;
 		}
@@ -3521,7 +3538,7 @@ export class SessionManager {
 			this.dropLastReply(id, live);
 			tried = true;
 			try {
-				await live.agent.continue();
+				await this.continueAgent(id, live);
 			} catch (e) {
 				error = e instanceof Error ? e.message : String(e);
 				break;
@@ -3557,6 +3574,19 @@ export class SessionManager {
 		} finally {
 			live.retryWait = undefined;
 		}
+	}
+
+	/** The SDK fixes its model for one loop. A selection made during preparation or recovery
+	 * takes effect only when the next loop starts, never halfway through its tool steps. */
+	private syncChangedTarget(id: string, live: Live): void {
+		const target = live.instructionSet?.target;
+		const model = live.agent.state.model;
+		if (target && (target.provider !== model.provider || target.id !== model.id)) this.syncPrompt(id, live);
+	}
+
+	private continueAgent(id: string, live: Live) {
+		this.syncChangedTarget(id, live);
+		return live.agent.continue();
 	}
 
 	/** pi polls steering at the very start of continue(). Keep the failed request intact, then put
@@ -3596,6 +3626,7 @@ export class SessionManager {
 				this.dropLastReply(id, live);
 				this.bus.publish(id, "run_model_switched", { provider: last.provider, model: last.model, target }, { ephemeral: true });
 				try {
+					this.syncPrompt(id, live);
 					await this.retrySelectedModel(live);
 				} catch (e) {
 					return { error: e instanceof Error ? e.message : String(e) };
@@ -3607,7 +3638,7 @@ export class SessionManager {
 				shouldStop: () => live.forceStopped || !!live.stopCause || switching(),
 				sleep: (delayMs) => this.waitForRetry(live, delayMs),
 				dropLastReply: () => this.dropLastReply(id, live),
-				continueRun: () => live.agent.continue(),
+				continueRun: () => this.continueAgent(id, live),
 				onRetry: (notice) => this.bus.publish(id, "run_retrying", { ...notice, pendingDrop: true }, { ephemeral: true }),
 				catchErrors: true,
 			});
@@ -3649,11 +3680,12 @@ export class SessionManager {
 				live.agent.state.model = fbModel;
 				live.agent.state.thinkingLevel = clampThinkingLevel(fb.thinkingLevel ?? this.defaultThinkingLevel(fb.provider, fb.model), fbModel);
 				try {
-					await live.agent.continue();
+					await this.continueAgent(id, live);
 				} finally {
 					const latest = this.store.get(id);
 					const restoredModel = (latest && this.registry.models.getModel(latest.provider, latest.model)) ?? prevModel;
 					live.agent.state.model = restoredModel;
+					this.syncPrompt(id, live);
 					live.agent.state.thinkingLevel = clampThinkingLevel(latest?.thinkingLevel ?? prevThinking, restoredModel);
 				}
 			},
@@ -3781,7 +3813,7 @@ export class SessionManager {
 				const model = this.registry.models.getModel(record.provider, record.model);
 				if (!model) throw badRequest(`unknown model ${record.provider}/${record.model}`);
 				existing.agent.state.model = model;
-				this.syncSkills(record.id, existing);
+				this.syncPrompt(record.id, existing);
 				const snap = this.store.context(record.id);
 				if (snap) {
 					existing.toolsDir = workDirOf(record);
@@ -3800,10 +3832,11 @@ export class SessionManager {
 
 		const history = this.projectedMessages(record.id);
 		const snapshot = this.store.context(record.id) ?? this.store.captureContext(record.id, {
-			...previewContext(record, this.skills?.active(record.cwd, record.id), undefined), capturedAt: Date.now(),
+			...previewContext(record, this.skills?.active(record.cwd, record.id), this.home), capturedAt: Date.now(),
 		});
 		const skills = this.currentSkills(record.id, snapshot);
-		const { instructions } = this.currentInstructions(snapshot);
+		const instructionSet = this.currentInstructions(snapshot.cwd, model);
+		const { instructions } = instructionSet;
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(record.id, snapshot, rendered);
 		const readTracker = new Map<string, ReadTrackEntry>();
@@ -3905,6 +3938,7 @@ export class SessionManager {
 			lastActive: Date.now(),
 			unsubscribe: () => {},
 			tokenBudget: record.tokenBudget,
+			instructionSet,
 			promptKey: promptKey(skills, instructions, mcpGuides),
 			directoryHints: new DirectoryHints(snapshot.cwd, instructions),
 			promptInstructionKeys: rendered.instructionKeys,
@@ -4182,18 +4216,20 @@ export class SessionManager {
 	}
 
 	/**
-	 * Applies skill on/off and AGENTS.md changes to an idle session before its next run: rewrites the leading system
+	 * Applies skills and instructions at run boundaries and when retrying with another model: rewrites the leading system
 	 * message (which backs `agent.state.systemPrompt`). Nothing happens (and the provider's prompt cache is untouched)
 	 * unless the enabled skills or the instruction files actually changed.
 	 */
-	private syncSkills(id: string, live: Live): void {
+	private syncPrompt(id: string, live: Live): void {
 		const snapshot = this.store.context(id);
 		if (!snapshot) return;
 		const skills = this.currentSkills(id, snapshot);
-		const { instructions } = this.currentInstructions(snapshot);
+		live.instructionSet = this.currentInstructions(snapshot.cwd, live.agent.state.model);
+		const { instructions } = live.instructionSet;
 		const rendered: { instructionKeys?: ReadonlySet<string> } = {};
 		const mcpGuides = this.currentMcpGuides(id, snapshot, rendered);
-		live.directoryHints = new DirectoryHints(snapshot.cwd, instructions);
+		// A retry is part of the same run: preserve seen paths and remaining probe/byte budgets.
+		if (!live.running) live.directoryHints = new DirectoryHints(snapshot.cwd, instructions);
 		const key = promptKey(skills, instructions, mcpGuides);
 		if (key === live.promptKey) return;
 		const prompt = buildSystemPrompt(snapshot.systemPrompt, instructions, skills, buildEnvContext(snapshot.cwd), mcpGuides);
@@ -4617,7 +4653,14 @@ export class SessionManager {
 		// Keep one provider cache key across every step/retry of this task, separate from the parent and siblings.
 		const delegateId = cli ? undefined : randomUUID();
 		const pendingId = autoCli && this.distributes(provider) ? randomUUID() : undefined;
-		const systemPrompt = subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : "");
+		const rolePrompt = subagentSystem(def, workDirOf(rec)) + (oneCall ? `\n\n${SUBAGENT_WRAP_UP}` : "");
+		const delegatePrompt = (target: typeof model) => {
+			if (cli) return rolePrompt;
+			const { instructions } = this.currentInstructions(rec.cwd, target);
+			// Without matching files retain the historical role-only delegate prompt.
+			return instructions.some(i => i.modelSpecific) ? buildSystemPrompt(rolePrompt, instructions, []) : rolePrompt;
+		};
+		let systemPrompt = delegatePrompt(model);
 		const contextUsed = (messages: AgentMessage[]) => cli ? cliContextTokens(messages as Message[], systemPrompt.length) : contextTokens(messages, systemPrompt.length) ?? 0;
 		const agent = new Agent({
 			sessionId: delegateId,
@@ -4714,6 +4757,9 @@ export class SessionManager {
 							},
 							runWithFallback: async ({ fb, fbModel }) => {
 								agent.state.model = fbModel;
+								systemPrompt = delegatePrompt(fbModel);
+								const [head, ...rest] = agent.state.messages;
+								if (head?.role === "system") agent.state.messages = [{ ...head, content: systemPrompt } as AgentMessage, ...rest];
 								report();
 								agent.state.thinkingLevel = callThinkingLevel(fb.thinkingLevel ?? this.subagentThinking(rec, requestedThinking, def.thinking, fb.provider, fb.model), fbModel);
 								await agent.continue();
