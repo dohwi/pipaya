@@ -37,15 +37,15 @@
 {#if status || version}
 	<div class="section-label head">{t("서버 버전")}</div>
 	<div class="item" class:multi>
-		<div class="meta">
+		<div class="meta" role="status">
 			{#if shown.from}
-				<span class="ver">{shown.from}{#if isNew && shown.to} → {shown.to}{/if}</span>
+				<span class="ver"><span>{shown.from}</span>{#if isNew && shown.to}<span>→ {shown.to}</span>{/if}</span>
 			{/if}
 			{#if serverUpdater.progressLabel}
 				<Badge tone="warn">{serverUpdater.progressLabel}</Badge>
 			{:else if !isNew && release === "older"}
 				<Badge tone="warn">{t("앱보다 오래된 버전입니다")}</Badge>
-			{:else if !isNew && (status || release === "current")}
+			{:else if !isNew && !busy && !serverUpdater.error && (status || release === "current")}
 				<Badge>{t("최신 버전입니다")}</Badge>
 			{/if}
 		</div>
@@ -71,7 +71,7 @@
 	{#if pending}
 		<p class="hint note" in:collapseIn out:collapseOut>{t("실행 중인 대화가 끝나면 자동으로 업데이트하고 서버를 다시 시작합니다.")}</p>
 	{:else if release === "older" && !isNew && !busy}
-		<p class="hint note" in:collapseIn out:collapseOut>{t("서버가 앱보다 오래된 버전입니다. 서버에서 업데이트를 실행하세요 (install.sh update)")}</p>
+		<p class="hint note" in:collapseIn out:collapseOut>{t("서버에서 업데이트를 실행하세요 (install.sh update)")}</p>
 	{/if}
 	{#if serverUpdater.error}<div class="err-gap" in:collapseIn out:collapseOut><Notice tone="danger" size="sm" raised>{serverUpdater.error}</Notice></div>{/if}
 {/if}
@@ -81,6 +81,7 @@
 	/* borderless page-tinted surface inside .set-group (no box-in-box, matching ListItem) */
 	.item {
 		display: flex;
+		container-type: inline-size;
 		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px 12px;
@@ -88,33 +89,39 @@
 		background: var(--item-bg, var(--bg));
 		border-radius: var(--radius-sm);
 	}
-	/* version and status badge share one line and wrap only when narrow; 120px fits "0.10.5 → 0.10.6" beside the button on phones */
-	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 120px; min-width: 0; }
-	.ver { max-width: 100%; font-size: var(--fs-sm); line-height: 20px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
-	.actions :global(.btn) { flex: none; white-space: nowrap; }
+	.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; flex: 1 1 auto; min-width: 0; }
+	.ver {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: 4px;
+		max-width: 100%;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		color: var(--text);
+		font-variant-numeric: tabular-nums;
+		overflow-wrap: anywhere;
+	}
+	.meta :global(.badge) { height: auto; min-height: 22px; white-space: normal; overflow-wrap: anywhere; }
+	.actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; max-width: 100%; }
+	.actions :global(.btn) {
+		height: auto;
+		min-height: var(--control-h-sm);
+		max-width: 100%;
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
 	.actions :global(.btn svg) { width: 14px; height: 14px; }
-	/* phones: when two actions stack under the meta block, stretch them edge-to-edge under a hairline instead of floating right */
-	@media (max-width: 640px) {
-		.item.multi {
-			flex-direction: column;
-			align-items: stretch;
-			gap: 12px;
-		}
-		.item.multi .meta {
-			flex: none;
-		}
-		.item.multi .actions {
-			display: grid;
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			width: 100%;
-			margin-left: 0;
-			padding-top: 12px;
-			border-top: 1px solid var(--border);
-		}
-		.item.multi .actions :global(.btn) {
-			width: 100%;
-		}
+	/* Fit the pair to the form width, including split panes and longer translated labels. */
+	.multi .actions {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		width: 100%;
+		padding-top: 12px;
+		border-top: 1px solid var(--border);
+	}
+	/* Keep the confirm target fixed when its label changes, even in a narrow split pane. */
+	@container (max-width: 299px) {
+		.multi .actions { grid-template-columns: 1fr; }
 	}
 	.note { line-height: 20px; margin: 8px 0 0; }
 	.err-gap { padding-top: 8px; }
