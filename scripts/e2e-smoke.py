@@ -1912,7 +1912,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             installs = []
             pp.on("response", check_owner_preview)
             pp.on("console", lambda m: m.type == "error" and not (
-                (m.location["url"] in owner_previews or (installs == ["sample"] and m.location["url"] == api_base + "/server-extensions/install")) and "403 (Forbidden)" in m.text
+                (m.location["url"] in owner_previews or (installs == ["sample", "sample"] and m.location["url"] == api_base + "/server-extensions/install")) and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
@@ -1924,10 +1924,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # to exercise a previously allowed update that is denied by the server at click time.
             access = {"extensions": [ext, other], "commands": [], "canManage": False}
             pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json=access))
-            def deny_install(route):
+            def mock_install(route):
                 installs.append(route.request.post_data_json["id"])
+                if len(installs) == 1:
+                    # Transport success isn't a successful update if the reloaded entry errored.
+                    ext["error"] = "Demo failed to load"
+                    route.fulfill(json={"extensions": [ext, other]})
+                    return
                 route.fulfill(status=403, json={"error": {"code": "admin_only", "message": "fixture owner only"}})
-            pp.route(api_base + "/server-extensions/install", deny_install)
+            pp.route(api_base + "/server-extensions/install", mock_install)
             stable = {**update, "version": "1.0.0"}
             second = {**stable, "id": "other", "name": "Other"}
             catalog = {"name": "Demo", "extensions": [stable, second],
@@ -2034,9 +2039,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             settings.get_by_role("button", name="목록 새로고침", exact=True).tap()
             expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_be_visible()
             card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트").tap()
-            denied = pp.get_by_role("dialog", name="업데이트하지 못했습니다", exact=True)
+            expect(settings.get_by_text("서버 확장 1개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.")).to_be_visible()
+            expect(pp.get_by_text(re.compile("Sample.*업데이트했습니다"))).to_have_count(0)
+            ext.pop("error")
+            card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트").tap()
+            denied = pp.get_by_role("alertdialog", name="업데이트하지 못했습니다", exact=True)
             expect(denied.get_by_text(re.compile("페어링 기기에서는 서버 정책상"))).to_be_visible()
-            assert installs == ["sample"]
+            expect(pp.get_by_text("서버 확장 목록을 새로고쳤습니다.", exact=True)).to_have_count(0)
+            assert installs == ["sample", "sample"]
             denied.get_by_role("button", name="확인", exact=True).tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_disabled()
             expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)

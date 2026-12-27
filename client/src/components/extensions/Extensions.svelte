@@ -130,7 +130,7 @@
 			}
 			const failed = entries.filter((ext) => ext.error).length;
 			if (failed) tasks.notice = t("서버 확장 {n}개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.", { n: failed });
-			else app.toast(reload ? t("서버 확장을 다시 불러왔습니다.") : t("서버 확장 목록을 새로고쳤습니다."), "ok");
+			else tasks.success = reload ? t("서버 확장을 다시 불러왔습니다.") : t("서버 확장 목록을 새로고쳤습니다.");
 		});
 	}
 
@@ -221,7 +221,9 @@
 	async function installServerEntry(entry: MarketEntry) {
 		const target = serverSettings;
 		const api = srvApi;
-		if (!alive || !mayInstall || !api || entry.source.type !== "git") throw new LocalizedError(adminHint);
+		if (!alive || !api || owner !== target) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
+		if (!mayInstall) throw new LocalizedError(readProblem || adminHint);
+		if (entry.source.type !== "git") throw new LocalizedError(t("이 확장은 앱에서 설치할 수 없습니다."));
 		const { repo, dir, ref, commit } = entry.source;
 		try {
 			await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
@@ -250,6 +252,7 @@
 				const [entries, refreshed] = await reloadServer();
 				if (!alive || target !== serverSettings || !entries || readProblem) return;
 				if (!refreshed) tasks.notice = t("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.");
+				else if (!entries.some(e => e.name === entry.id && !e.error)) tasks.notice = t("서버 확장 {n}개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.", { n: 1 });
 				else tasks.success = t("{name}을(를) v{version}(으)로 업데이트했습니다.", { name: entry.name, version: entry.version });
 			} catch (cause) {
 				if (alive && target === serverSettings) throw cause;
@@ -274,6 +277,7 @@
 		void run("$all", async () => {
 			let done = 0, needsConsent = 0, failed = 0;
 			let denied = false;
+			const updatedServers = new Set<string>();
 			for (const entry of pending) {
 				if (!alive || serverSettings !== targetServer) break;
 				try {
@@ -293,16 +297,23 @@
 						}
 					} else {
 						await installServerEntry(entry);
+						updatedServers.add(entry.id);
 					}
 					done++;
 				} catch {
 					failed++;
-					if (entry.kind === "server" && !mayInstall) denied = true;
+					if (entry.kind === "server" && canManage === false) denied = true;
 				}
 			}
 			if (!alive || serverSettings !== targetServer) return;
-			const refreshed = denied || (await reloadServer())[1];
+			const [entries, refreshed] = denied ? [undefined, true] as const : await reloadServer();
 			if (!alive || serverSettings !== targetServer) return;
+			// A completed install can still fail to load; count only the extensions we updated.
+			if (entries) {
+				for (const ext of entries) if (!ext.error) updatedServers.delete(ext.name);
+				failed += updatedServers.size;
+				done -= updatedServers.size;
+			}
 			const summary = [
 				t("{n}개를 업데이트했습니다.", { n: done }),
 				needsConsent ? t("새 권한이 필요한 {n}개는 각각 확인해 주세요.", { n: needsConsent }) : "",
@@ -614,7 +625,7 @@
 
 <div class="extensions" use:listDetail={openEntry || openServer ? `extension-${selected}` : null}>
 	<div class="feedback" aria-live="polite" aria-atomic="true">
-		{#if tasks.success && !tasks.result && !tasks.error && !tasks.notice}<Notice tone="ok">{tasks.success}</Notice>{/if}
+		{#if tasks.success && !tasks.result && !tasks.error && !tasks.notice && !readProblem}<Notice tone="ok">{tasks.success}</Notice>{/if}
 		{#if tasks.error}<Notice tone="danger" animated>{tasks.error}</Notice>{/if}
 		{#if tasks.notice}<Notice tone="warn" animated>{tasks.notice}</Notice>{/if}
 	</div>

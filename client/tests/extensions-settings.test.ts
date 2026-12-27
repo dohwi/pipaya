@@ -1227,12 +1227,15 @@ describe("components", () => {
 		expect(navbar).toContain("gap: 4px"); // spacing scale 4 / 8 / 12 / 16 / 24 (docs/design-system.md)
 	});
 
-	test("extension completions use toasts and pane-level notices stay md-sized", async () => {
+	test("extension completions are scoped to the pane and yield to failures", async () => {
 		const ext = await Bun.file("src/components/extensions/Extensions.svelte").text();
-		expect(ext).toContain('app.toast(t("{name}을(를) v{version}(으)로 업데이트했습니다."');
-		expect(ext).toContain("if (needsConsent || failed) tasks.notice = summary;");
-		expect(ext).toContain('else if (done) app.toast(summary, "ok");');
+		expect(ext).toContain('tasks.success = t("{name}을(를) v{version}(으)로 업데이트했습니다."');
+		expect(ext).not.toContain('app.toast(t("{name}을(를) v{version}(으)로 업데이트했습니다."');
+		expect(ext).toContain("if (needsConsent || failed || !refreshed) tasks.notice = summary;");
+		expect(ext).toContain('else if (done && !readProblem) tasks.success = summary;');
 		const feedback = ext.match(/<div class="feedback"[\s\S]*?<\/div>/)?.[0] ?? "";
+		expect(feedback).toContain("tasks.success && !tasks.result && !tasks.error && !tasks.notice && !readProblem");
+		expect(feedback).toContain('<Notice tone="ok">{tasks.success}</Notice>');
 		expect(feedback).toContain('<Notice tone="danger" animated>{tasks.error}</Notice>');
 		expect(feedback).toContain('<Notice tone="warn" animated>{tasks.notice}</Notice>');
 		expect(feedback).not.toContain('size="sm"');
