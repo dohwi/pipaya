@@ -398,12 +398,7 @@
 <div class="body" class:schedule-editor={!!form} aria-busy={loading} use:listDetail={form ? (form.original ? `edit:${form.original.id}` : "add") : null}>
 	{#if error}<Notice tone="warn">{error}</Notice>{/if}
 	{#if !form}
-		<ExtrasIntro
-			what={t("정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.")}
-			how={historyDays > 0
-				? t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.", { days: historyDays })
-				: t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지며 자동으로 지워지지 않습니다.")}
-		/>
+		<ExtrasIntro what={t("정해진 때나 일정한 간격으로 대화에 프롬프트를 자동으로 보냅니다. 새 예약 전용 대화로 만들면 일반 작업 폴더 목록과 섞이지 않습니다.")} />
 	{/if}
 
 	{#if form}
@@ -489,6 +484,9 @@
 		{:else}
 			<Button variant="dashed" data-list-key="add" onclick={() => add()}><Icon name="plus" /> {t("예약 추가")}</Button>
 		{/if}
+		<p class="hint">{historyDays > 0
+				? t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지고 {days}일 뒤 지워집니다.", { days: historyDays })
+				: t("대화가 그때 실행 중이거나 닫혀 있으면 보내지 않고 건너뜁니다. 서버가 꺼져 있던 동안 놓친 반복은 한 번만 실행하고, 하루 넘게 지난 한 번짜리는 실행하지 않습니다. 연속 5번 실패하면 꺼집니다. 실행을 마친 한 번짜리는 지난 작업으로 옮겨지며 자동으로 지워지지 않습니다.")}</p>
 		<section class="set-group">
 			<SettingRow label={t("지난 작업 자동 삭제")} hint={t("실행을 마친 한 번짜리 작업의 보관 기간입니다.")}>
 				<div class="keep-select">
