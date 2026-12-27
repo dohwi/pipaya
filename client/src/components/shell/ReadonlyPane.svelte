@@ -51,18 +51,15 @@
 				<MessageList {chat} />
 			</div>
 		{:else}
-			<p class="note">{t("불러오는 중…")}</p>
+			<p class="note" role="status">{t("불러오는 중…")}</p>
 		{/if}
 	</div>
 	<div class="robar">
 		<span class="roinfo">
 			<Icon name={closed ? "clock" : "server"} />
-			<span>
-				{#if closed}
-					{t("닫은 대화입니다 · 읽기 전용으로 보고 있습니다")}
-				{:else}
-					{t("{server} 서버의 대화 · 읽기 전용으로 보고 있습니다", { server: serverName })}
-				{/if}
+			<span class="details">
+				<strong>{t("읽기 전용")}</strong>
+				<span class="source" title={closed ? undefined : serverName}>{closed ? t("닫힘") : serverName}</span>
 			</span>
 		</span>
 		<Button size="sm" variant="primary" onclick={onopen}>
@@ -96,7 +93,7 @@
 	}
 	.note {
 		margin: auto;
-		color: var(--text-faint);
+		color: var(--text-dim);
 		font-size: var(--fs-sm);
 	}
 	.robar {
@@ -115,12 +112,29 @@
 		gap: 8px;
 		min-width: 0;
 		font-size: var(--fs-xs);
-		line-height: 18px;
+		line-height: 16px;
 		color: var(--text-dim);
 	}
 	.roinfo :global(.ic) {
-		flex: none;
 		font-size: 16px;
-		color: var(--text-faint);
+		color: var(--info);
+	}
+	.details {
+		display: flex;
+		flex-direction: column;
+		gap: 4px;
+		min-width: 0;
+	}
+	strong {
+		color: var(--info);
+		font-weight: 600;
+	}
+	.source {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.robar :global(.btn) {
+		flex: none;
 	}
 </style>
