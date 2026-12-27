@@ -33,10 +33,16 @@ For GPT except 4o, use `models: ["gpt-*"]` and `excludeModels: ["gpt-4o*"]` on s
 - After the base prompt and environment: global `AGENTS.md`, global matches, then for each directory from filesystem root through the session home working directory, its `AGENTS.md` followed by its matches. Temporary `workdir` moves, siblings and descendants do not change this chain. Files directly under each `models/` ending in lowercase `.md` sort by filename (code unit order; try `00-common`, `10-family`, `90-exception`). Names are not conditions. All matches accumulate; later files do not replace earlier files, even with identical names. One real path is included once, including worktree symlinks. Avoid conflicting rules.
 - The first 256 model file candidates are inspected; at most 64 patterns per file. Each file including its header must fit 64 KiB. Common instructions reserve their share of 256 KiB first; only matching bodies consume the remaining bytes. Invalid, unreadable, nonregular or oversized files are skipped whole with warnings in Context. Paths, scopes, body sizes and estimated token totals are shown there. Treat project files and symlinks as trusted prompt sources, like `AGENTS.md`.
 
-## Execution and sync
+## Execution
 
 The server includes only source headings and matching Markdown bodies, not YAML or diagnostic metadata. A run keeps its instructions through tool calls. Edits, renames, deletions and switches apply on the next run, including retry, restore and after compaction. Unmatched edits do not change the prompt prefix or rewrite history. A fallback or manual retry on another model uses its own set. Peers use their own session and directory. API delegates with matches get the common and matching files alongside their role, not the parent's model rules. Without a match they keep the original role-only prompt. Tool permissions do not change.
 
 Internal title, summary and search helpers do not opt in. External CLIs (including ACP and CLI delegates) manage prompts themselves; a profile/default or downstream alias is not a verified backend ID. Pipaya does not guess or inject via user messages. Extensions replacing the system prompt still replace its instruction section. Context shows Pipaya's own instructions, not later arbitrary extension rewrites or provider-internal routing.
 
-With compatible file synchronization extensions on **both** servers, each regular global file is a separate `models/<filename>.md` item. Exclude one with `models/10-coding.md` or all with `models/**` in syncignore. Both sides must allow sync. Project files are not synced; share them with the project.
+## Sharing global files
+
+Both servers need compatible file synchronization extensions and must allow the file. Only regular UTF-8 files directly in `~/.agents/models/` can sync. Each is a separate `models/<filename>.md` item with the usual two-way updates, tracked deletions, backups and restore. Project files stay with the project.
+
+In `syncignore`, use `/` even on Windows. Exclude one file with `models/deepseek.md`, or exclude all with `models/**`. To share only one, follow `models/**` with `!models/deepseek.md` on the next line.
+
+Sync accepts up to 512 KiB per file. Names must start with an ASCII letter or digit and contain only ASCII letters, digits, spaces, `.`, `_` or `-` (100 characters including lowercase `.md`). Hidden files, links, Windows device names and subdirectories are excluded. These are transport rules: a synced file over 64 KiB still cannot enter the prompt.
