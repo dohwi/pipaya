@@ -78,7 +78,6 @@
 	);
 	const projectEnabled = (s: SkillInfo) => s.override ?? s.globalEnabled;
 	const effective = (s: SkillInfo, mode: Mode) => (mode === "project" ? projectEnabled(s) : s.globalEnabled);
-	const onCount = $derived((data?.skills ?? []).filter(s => s.enabled).length);
 	const injected = $derived(new Set(session?.skills.map(s => s.name)));
 	const loaded = $derived.by(() => {
 		const out = new Set<string>();
@@ -204,7 +203,7 @@
 {/snippet}
 
 {#if !directOnly}
-<Modal roomy closeShortcut="skills" {onclose} title={t("스킬")} sub={data ? `${t("{total}개 중 {on}개 사용", { total: data.skills.length, on: onCount })} · ${home(data.project)}` : null} width="xl" maxHeight="760px" safeArea>
+<Modal roomy closeShortcut="skills" {onclose} title={t("스킬")} sub={data ? home(data.project) : null} width="xl" maxHeight="760px" safeArea>
 	{#snippet headerActions()}
 		<IconButton icon="retry" label={t("새로고침")} tip onclick={() => refresh++} disabled={loading} />
 	{/snippet}
@@ -242,11 +241,11 @@
 				]}
 			/>
 			{#if tab === "project"}
-				<ListGroup title={t("이 프로젝트")} count={t("{on}/{total}개 사용", { on: projOn, total: data.skills.length })} path={home(data.project)} hint={t("이 프로젝트에서만 켜고 끕니다. 기본값과 같게 돌리면 기본값을 따릅니다.")}>
+				<ListGroup title={t("이 프로젝트")} hint={t("이 프로젝트에서만 켜고 끕니다. 기본값과 같게 돌리면 기본값을 따릅니다.")}>
 					{@render list("project")}
 				</ListGroup>
 			{:else}
-				<ListGroup title={t("모든 프로젝트")} count={t("{on}/{total}개 사용", { on: globOn, total: data.skills.length })} hint={t("모든 프로젝트의 기본값입니다. 프로젝트에서 따로 정한 스킬은 그대로 유지됩니다.")}>
+				<ListGroup title={t("모든 프로젝트")} hint={t("모든 프로젝트의 기본값입니다. 프로젝트에서 따로 정한 스킬은 그대로 유지됩니다.")}>
 					{@render list("global")}
 				</ListGroup>
 			{/if}

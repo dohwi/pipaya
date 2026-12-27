@@ -197,7 +197,7 @@
 					{#each data.instructions as instruction, i (instruction.path)}
 						{#if inPart(instruction)}
 						<div class="source">
-							{@render foldHead(instruction.path, `${i + 1}.\u00a0${instruction.path}`, `${t(scope[instruction.scope])} · ${instruction.modelSpecific ? t("모델별 지침") : "AGENTS.md"} · ${bytes(instruction.bytes)}`, true)}
+							{@render foldHead(instruction.path, `${i + 1}.\u00a0${instruction.path}`, `${t(scope[instruction.scope])} · ${instruction.modelSpecific ? t("모델별 지침") + " · " : ""}${bytes(instruction.bytes)}`, true)}
 							{#if opened[instruction.path]}<pre in:collapseIn out:collapseOut>{instruction.content}</pre>{/if}
 						</div>
 						{/if}
@@ -281,7 +281,7 @@
 	.stat + .stat { border-left: 1px solid var(--border); }
 	.stat dt, .stat-note { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.stat dd { margin: 0; }
-	.stat .stat-value { margin: 4px 0; font-size: var(--fs-2xl); font-weight: 600; line-height: 24px; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+	.stat .stat-value { margin: 4px 0; font-size: var(--fs-2xl); font-weight: 600; line-height: 24px; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 	.stat .stat-value.warn { color: var(--warn); }
 	.stat .stat-value.danger { color: var(--danger); }
 	.stat .stat-value.none { color: var(--text-faint); }
@@ -331,11 +331,11 @@
 	.bar { display: flex; height: 8px; border-radius: var(--radius-xs); overflow: hidden; background: var(--bg-active); margin-bottom: 12px; }
 	.bar-seg { height: 100%; min-width: 4px; }
 	.bar-seg + .bar-seg { border-left: 1px solid var(--bg-side); }
-	.tone-info { background: var(--info); }
-	.tone-ok { background: var(--ok); }
-	.tone-warn { background: var(--warn); }
-	.tone-accent { background: var(--accent); }
-	.tone-muted { background: var(--text-faint); }
+	.tone-info { background: var(--text); }
+	.tone-ok { background: var(--text-dim); }
+	.tone-warn { background: var(--text-faint); }
+	.tone-accent { background: var(--border-strong); }
+	.tone-muted { background: var(--border); }
 	.bd-list { display: flex; flex-direction: column; gap: 4px; }
 	.bd-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-xs); line-height: 20px; color: var(--text); }
 	.bd-row.empty { color: var(--text-faint); }

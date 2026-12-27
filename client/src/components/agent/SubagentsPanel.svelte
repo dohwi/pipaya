@@ -280,7 +280,7 @@
 		/>
 		{/if}
 		{#each [current] as g (g.scope)}
-			<ListGroup title={scopeText(g.scope)} count={t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length })} path={g.path}>
+			<ListGroup title={scopeText(g.scope)} count={globalOnly ? t("{on}/{total}개 사용", { on: g.items.filter((r) => r.enabled).length, total: g.items.length }) : undefined} path={g.path}>
 				<ul class="list">
 					{#each g.items as r (`${r.scope}/${r.name}`)}
 						{@const model = preview(r.model)}

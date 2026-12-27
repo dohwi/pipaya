@@ -7,7 +7,7 @@
 	import type { Goal } from "../../lib/types";
 	import type { Schedule } from "../../lib/types";
 	import Icon from "../ui/Icon.svelte";
-	import { keyedQueued, queuedLabel, queuedShown, queuedTone } from "../../lib/queue";
+	import { keyedQueued, queuedShown } from "../../lib/queue";
 	import { rowIn, rowOut } from "../../lib/motion";
 	import { scheduleWrite, unscheduleWrite } from "../../lib/frame";
 	import { released } from "../../lib/pointer";
@@ -202,10 +202,10 @@
 {/if}
 {#if thumb || canGrow}
 	<p class="count" role="status" aria-label={t("{n}개 대기 중", { n: total })}>
-		{#if goalRow}<span class="c" title={t("목표")}><Icon name="target" />1</span>{/if}
-		{#if steerN}<span class="c {queuedTone("steer")}" title={queuedLabel({ mode: "steer", text: "", n: steerN })}><Icon name="bolt" />{steerN}</span>{/if}
-		{#if followN}<span class="c {queuedTone("follow_up")}" title={queuedLabel({ mode: "follow_up", text: "", n: followN })}><Icon name="list" />{followN}</span>{/if}
-		{#if tasks.length}<span class="c" title={t("예약 {n}개", { n: tasks.length })}><Icon name="clock" />{tasks.length}</span>{/if}
+		{#if goalRow}<span>{t("목표")}</span>{/if}
+		{#if steerN}<span>{t("끼워 넣기")} {steerN}</span>{/if}
+		{#if followN}<span>{t("작업 후")} {followN}</span>{/if}
+		{#if tasks.length}<span>{t("예약 {n}개", { n: tasks.length })}</span>{/if}
 	</p>
 {/if}
 <!-- The rows are a flex column, and the ones below move by exactly the height that opens or closes: `in:rowIn`/`out:rowOut`
@@ -300,6 +300,7 @@
 	   rather than as a column that has to line up with the badges. */
 	.count {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		justify-content: center;
 		gap: 8px;
@@ -309,22 +310,8 @@
 		color: var(--text-faint);
 		font-variant-numeric: tabular-nums;
 	}
-	.c {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-	}
-	.c.warn {
-		color: var(--warn);
-	}
-	.c.info {
-		color: var(--info);
-	}
-	.count :global(svg) {
-		width: 12px;
-		height: 12px;
-		stroke-width: 2.2;
-	}
+	.count span { white-space: nowrap; }
+	.count span + span::before { content: "·"; margin-right: 8px; }
 	.scroll {
 		position: relative;
 	}
