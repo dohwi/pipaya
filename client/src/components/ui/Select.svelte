@@ -1,6 +1,7 @@
 <script lang="ts" generics="T extends string | number">
 	import { tick, untrack } from "svelte";
-	import Icon from "./Icon.svelte";
+	import StatusDot from "./StatusDot.svelte";
+	import Icon, { type IconName } from "./Icon.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { portal } from "../../lib/dialog";
 	import { backSteps } from "../../lib/back-steps.svelte";
@@ -36,6 +37,8 @@
 		mono = false,
 		cell = false,
 		prefix,
+		indicator,
+		leadingIcon,
 		note,
 		autoopen = false,
 		anchor,
@@ -69,6 +72,10 @@
 		cell?: boolean;
 		/** cell: the setting's name before the choice ("계정") */
 		prefix?: string;
+		/** Identifies the selection on the standard trigger. */
+		leadingIcon?: IconName;
+		/** Notice about the choices, not the selected value. Shown beside the standard trigger's arrow. */
+		indicator?: { tone: "ok" | "danger"; label: string };
 		/** a line at the bottom of the open list (what the choices mean, a cost) */
 		note?: string;
 		/** open (and focus) on mount: a click on a part of another control that stands for this choice */
@@ -311,6 +318,7 @@
 			{id}
 			type="button"
 			class="trigger"
+			title={indicator?.label}
 			role="combobox"
 			aria-haspopup="listbox"
 			aria-expanded={open}
@@ -319,7 +327,7 @@
 			aria-label={label}
 			aria-invalid={invalid ? "true" : undefined}
 			aria-required={required ? "true" : undefined}
-			aria-describedby={describedby}
+			aria-describedby={indicator ? [describedby, `${uid}-notice`].filter(Boolean).join(" ") : describedby}
 			{disabled}
 			bind:this={trigger}
 			onclick={() => (open ? hide() : show())}
@@ -330,10 +338,13 @@
 				{#if prefix}<span class="pre">{prefix}</span>{/if}
 				<span class="text val" data-level={tint?.level} style:--lv={tint?.color}>{tint?.short ?? (shown || placeholder)}</span>
 			{:else}
+				{#if leadingIcon}<span class="lead"><Icon name={leadingIcon} /></span>{/if}
 				<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+				{#if indicator}<StatusDot size={6} tone={indicator.tone} />{/if}
 			{/if}
 			<span class="chev"><Icon name="chevron-down" /></span>
 		</button>
+		{#if indicator}<span hidden id="{uid}-notice">{indicator.label}</span>{/if}
 	{/if}
 </div>
 {/if}
@@ -516,6 +527,11 @@
 		color: inherit;
 		font: inherit;
 		outline: none;
+	}
+	.lead {
+		flex: none;
+		color: var(--sel-icon, var(--text-dim));
+		font-size: 16px;
 	}
 	.chev {
 		flex: none;

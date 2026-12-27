@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { tick, untrack } from "svelte";
+	import Badge from "../ui/Badge.svelte";
 	import Select from "../ui/Select.svelte";
 	import SearchField from "../ui/SearchField.svelte";
 	import { fadeIn, paneIn } from "../../lib/motion";
@@ -156,6 +157,16 @@
 		const others = chips.filter(({ s }) => s.id !== server?.id);
 		return (others.find(({ s }) => app.issueCount(s.id)) ?? others.find(({ s }) => serverHint(s.id)))?.s;
 	});
+	// The open server supplies the initial choice; switching settings scope does not switch the chat.
+	const scopeIcon = $derived(server?.local ? "monitor" : "server");
+	const serverOptions = $derived(chips.map(({ s, state }) => ({
+		value: s.id,
+		label: app.serverLabel(s),
+		hint: [
+			s.id === app.serverId ? t("현재 서버") : undefined,
+			serverHint(s.id) ?? (unreachable(state) ? t("서버에 연결되어 있지 않습니다") : undefined),
+		].filter(Boolean).join(" · "),
+	})));
 	const serverOnline = $derived(!server || app.links[server.id]?.net === "online");
 	/** The agent CLIs the server can run (empty hides the CLI tab on older servers). */
 	let cliAgents = $state<{ server: string; list: { id: string; name: string }[] } | null>(null);
@@ -419,10 +430,10 @@
 			<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
 		{:else}
 			{#if chips.length > 1}
-				<div class="target">
+				<div class="target" class:external={server && !server.local}>
 					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
-						options={chips.map(({ s, state }) => ({ value: s.id, label: app.serverLabel(s), hint: serverHint(s.id) ?? (unreachable(state) ? t("서버에 연결되어 있지 않습니다") : undefined) }))} />
-					{#if attention}<Pin tone={app.issueCount(attention.id) ? "danger" : "ok"} label={`${app.serverLabel(attention)} · ${serverHint(attention.id)}`} />{/if}
+						indicator={attention ? { tone: app.issueCount(attention.id) ? "danger" : "ok", label: `${app.serverLabel(attention)} · ${serverHint(attention.id)}` } : undefined}
+						leadingIcon={scopeIcon} options={serverOptions} />
 				</div>
 			{:else if server}
 				<span class="srvname" title={app.serverLabel(server)}>{app.serverLabel(server)}</span>
@@ -435,6 +446,14 @@
 <Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
 	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined}>
 		{#snippet actions()}
+			{#if server && chips.length > 1 && current.server && !listing && !words.length}
+				{@const name = app.serverLabel(server)}
+				<span class="scope">
+					<Badge tone={server.local ? "neutral" : "info"} title={t("설정 대상: {name}", { name })}>
+						<Icon name={scopeIcon} /><span class="scope-name">{name}</span>
+					</Badge>
+				</span>
+			{/if}
 			{#if !viewport.phone}{@render search()}{/if}
 		{/snippet}
 	</ModalHeader>
@@ -573,11 +592,21 @@
 </Modal>
 
 <style>
+	.scope {
+		display: flex;
+		max-width: clamp(80px, 50vw - 248px, 200px); /* reserve the title and search field on narrow tablets */
+		margin-right: 8px;
+	}
+	.scope-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.searchbar {
 		width: min(440px, 50vw);
 		margin-right: 8px;
 	}
 	@media (max-width: 600px) {
+		.scope { max-width: 32vw; margin-right: 0; }
 		.searchbar {
 			width: auto;
 			margin: 0 var(--dlg-px) var(--dlg-foot-t);
@@ -590,7 +619,8 @@
 		min-width: 0;
 	}
 	.pane > .srvbar { width: min(100%, 240px); }
-	.target, .subopt { position: relative; --pin-ring: var(--bg); }
+	.target.external { --sel-icon: var(--info); }
+	.subopt { position: relative; --pin-ring: var(--bg); }
 	.target, .srvname { flex: 1; min-width: 0; }
 	.srvname {
 		padding-left: 12px;

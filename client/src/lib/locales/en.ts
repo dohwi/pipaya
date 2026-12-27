@@ -1435,6 +1435,7 @@ export const en: Record<string, string> = {
 	"내 설정": "My settings",
 	"화면": "Display",
 	"설정 범위": "Settings scope",
+	"설정 대상: {name}": "Settings target: {name}",
 	"에이전트 도구": "Agent tools",
 	"이 서버의 기본값입니다. 대화나 탭을 우클릭해 세션 설정에서 따로 바꿀 수 있습니다.": "Defaults for this server. Right-click a chat or tab and choose Session settings to override them.",
 	"세션 설정": "Session settings",
