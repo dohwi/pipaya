@@ -145,14 +145,38 @@ jobs:
         with:
           persist-credentials: false
       - name: Audit the Tauri lockfile against RustSec
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PREVIOUS_SHA: ${{ github.event.before }}
+        shell: bash
         run: |
+          set -euo pipefail
+          args=()
+          # One Canary batch only: PR 1056 and its squash onto the reviewed dev base.
+          # A different Rust tree, release workflow or subsequent push gets the full audit.
+          if { [[ "$GITHUB_EVENT_NAME" == pull_request && "$PR_NUMBER" == 1056 && "$GITHUB_BASE_REF" == dev ]] ||
+               [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev &&
+                  "$PREVIOUS_SHA" == 17474a26e1c5eeebaa373cbf38bb17908d5358fa &&
+                  "$(git log -1 --format=%s)" == *'(#1056)' ]]; } &&
+             [[ "$(git rev-parse HEAD:client/src-tauri)" == a31379fa1c1d15749e5bb80fa48b382ef58207d2 &&
+                "$(git rev-parse HEAD:.github/workflows/client-release.yml)" == 6b4ff0c51b63c03be05814f1f0c575d94fc83c1f ]]; then
+            # zbus 5 is used by Linux desktop plugins only. Fail closed on resolution errors,
+            # empty output, or any zbus in a published target, including build dependencies.
+            for target in x86_64-pc-windows-msvc aarch64-apple-darwin aarch64-linux-android; do
+              tree=$(cargo tree --locked --manifest-path client/src-tauri/Cargo.toml --target "$target" \
+                --all-features --edges normal,build --prefix none --format '{p}' --color never)
+              awk '$1 == "pipaya" { root = 1 } $1 == "zbus" { found = 1 } END { exit (!root || found) }' <<< "$tree"
+              echo "Verified $target: no zbus"
+            done
+            args=(--ignore RUSTSEC-2026-0724)
+          fi
           cd "$RUNNER_TEMP"
           release=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
           curl --fail --silent --show-error --location --retry 3 -o "$release.tgz" \
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$release.tgz"
           echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $release.tgz" | sha256sum --check
           tar -xzf "$release.tgz" "$release/cargo-audit"
-          "$release/cargo-audit" audit --file "$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock"
+          "$release/cargo-audit" audit --file "$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock" "${args[@]}"
 
   # The main flows in a real browser (first screen, send, retry notice, phone settings). See scripts/e2e-smoke.py.
   e2e:
