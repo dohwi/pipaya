@@ -67,13 +67,44 @@
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
 
-	// Keep the ordinary select for malformed stored values so it can still be corrected.
-	const section = $derived(shown.find(f => f.presentation === "tabs" && !resolved.errors[f.key]
-		&& f.options?.some(o => o.value === resolved.values[f.key])));
-	const tabId = `${advancedId}-sections`;
-	const tabs = $derived(section?.options?.map((option, i) => ({
-		id: option.value, label: option.label, domId: `${tabId}-tab-${i}`, controls: `${tabId}-panel-${i}`,
-	})) ?? []);
+	// Navigation is local: visiting a tab must never change a draft or write a setting.
+	let selected = $state("");
+	const grouped = $derived(fields.some(f => f.tab));
+	const changed = (f: SettingField) => {
+		if (f.readonly) return false;
+		const before = savedForm[f.key], after = clean[f.key];
+		// As in resolveSettings, empty text and no value both mean unset.
+		return f.type === "string" || f.type === "select" ? (before ?? "") !== (after ?? "") : before !== after;
+	};
+	// An inactive tab still saves, but a change hidden by a dependency must not silently take effect.
+	const hiddenEdits = $derived(grouped ? fields.filter(f => !shown.includes(f) && changed(f)) : []);
+	function revertHidden() {
+		const next = { ...draft };
+		for (const f of hiddenEdits) {
+			if (Object.hasOwn(savedForm, f.key)) next[f.key] = savedForm[f.key];
+			else delete next[f.key];
+		}
+		extensionDrafts.edit(draftKey, { fields: next });
+	}
+
+	const tabs = $derived.by(() => {
+		const groups = new Map<string, SettingField[]>();
+		for (const f of shown) {
+			if (!f.tab) continue;
+			const items = groups.get(f.tab) ?? [];
+			items.push(f);
+			groups.set(f.tab, items);
+		}
+		return Array.from(groups, ([label, items], i) => {
+			const error = items.some(f => resolved.errors[f.key]);
+			const edited = items.some(changed);
+			return {
+				id: label, label, items, error, edited,
+				domId: `${advancedId}-tab-${i}`, controls: `${advancedId}-panel-${i}`,
+			};
+		});
+	});
+	const current = $derived(tabs.find(tab => tab.id === selected) ?? tabs[0]);
 
 	// Keep a restored tab visible without scrolling the surrounding settings dialog.
 	function tabStrip(node: HTMLElement, _selected: string) {
@@ -111,7 +142,7 @@
 
 	function saveForm(event: SubmitEvent) {
 		event.preventDefault();
-		if (disabled || !resolved.ok) return;
+		if (disabled || !resolved.ok || hiddenEdits.length) return;
 		onsave({ ...clean });
 	}
 	function saveJson() {
@@ -202,28 +233,39 @@
 {/snippet}
 
 <form class="settings" novalidate onsubmit={saveForm}>
-	{#if section}
-		{@const current = String(resolved.values[section.key])}
-		{@render rows(shown.filter(f => f !== section && f.when?.key !== section.key))}
-		<div class="section-tabs" use:tabStrip={current}>
-			<Segmented tabs variant="underline" full={false} label={section.label} options={tabs} value={current}
-				{disabled} onchange={next => edit(section.key, next)} />
+	{#if current && tabs.length > 1}
+		{@render rows(shown.filter(f => !f.tab))}
+		<div class="section-tabs" use:tabStrip={current.id}>
+			<Segmented tabs variant="underline" full={false} label={t("확장 설정")} options={tabs} value={current.id}
+				{disabled} onchange={next => selected = next}>
+				{#snippet option(o)}
+					{@const tab = tabs.find(item => item.id === o.id)!}
+					{o.label}
+					{#if tab.error || tab.edited}
+						<span class="mark" class:danger={tab.error} aria-hidden="true"></span>
+						<span class="sr-only">{tab.error ? t("입력값을 확인하세요.") : t("변경됨")}</span>
+					{/if}
+				{/snippet}
+			</Segmented>
 		</div>
 		{#each tabs as tab (tab.id)}
-			<div role="tabpanel" id={tab.controls} aria-labelledby={tab.domId} hidden={tab.id !== current}>
-				{#if tab.id === current}
-					<div class="tab-fields">
-						{@render rows(shown.filter(f => f.when?.key === section.key))}
-						{#if section.description}<p class="hint">{section.description}</p>{/if}
-					</div>
+			<div role="tabpanel" id={tab.controls} aria-labelledby={tab.domId} hidden={tab !== current}>
+				{#if tab === current}
+					<div class="tab-fields">{@render rows(tab.items)}</div>
 				{/if}
 			</div>
 		{/each}
 	{:else}
 		{@render rows(shown)}
 	{/if}
+	{#if hiddenEdits.length}
+		<div class="btn-row">
+			<span class="hint" role="status">{t("현재 조건에서 숨겨진 변경 사항: {fields}", { fields: hiddenEdits.map(f => f.label).join(", ") })}</span>
+			<Button size="sm" {disabled} onclick={revertHidden}>{t("숨겨진 변경 취소")}</Button>
+		</div>
+	{/if}
 	<div class="btn-row">
-		<Button size="sm" type="submit" disabled={disabled || !resolved.ok}>{saveLabel}</Button>
+		<Button size="sm" type="submit" disabled={disabled || !resolved.ok || !!hiddenEdits.length}>{saveLabel}</Button>
 		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
 		<Button size="sm" variant="ghost" class="end json-toggle" aria-expanded={advanced} aria-controls={advanced ? advancedId : undefined} title={t("고급: JSON 직접 편집")} onclick={() => advanced = !advanced}>
 			{jsonDraft === null ? t("고급") : `${t("고급")} · ${t("변경됨")}`}
@@ -269,6 +311,8 @@
 	input:disabled, textarea:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); }
 	.btn-row :global(.json-toggle) { flex: none; color: var(--text-dim); }
 	.section-tabs { min-width: 0; }
+	.mark { width: 6px; height: 6px; position: absolute; inset-inline-end: 3px; border-radius: 50%; background: currentColor; }
+	.mark.danger { background: var(--danger); }
 	.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 	.choice .name { min-width: 0; }
 	.choice :global(.sel) { flex: none; }

@@ -711,11 +711,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             ext["tools"] = ["diagnostic_tool"]
             ext["settings"] = [{"key": "mode", "label": "Demo mode", "type": "select", "default": "off",
                                 "options": [{"value": "off", "label": "Off"}, {"value": "on", "label": "On"}]},
-                               {"key": "extra", "label": "Demo extra", "type": "boolean", "when": {"key": "mode", "equals": "on"}},
-                               {"key": "view", "label": "Demo sections", "type": "select", "default": "main", "presentation": "tabs",
-                                "options": [{"value": "main", "label": "General"}, {"value": "more", "label": "Options"}]},
-                               {"key": "title", "label": "Demo title", "type": "string", "when": {"key": "view", "equals": "main"}},
-                               {"key": "note", "label": "Demo note", "type": "string", "when": {"key": "view", "equals": "more"}}]
+                               {"key": "extra", "label": "Demo extra", "type": "boolean", "tab": "General", "when": {"key": "mode", "equals": "on"}},
+                               {"key": "title", "label": "Demo title", "type": "string", "tab": "General"},
+                               {"key": "note", "label": "Demo note", "type": "string", "tab": "Options"}]
             ext["ui"] = {"components": ["Demo"], "mounts": [], "replaces": {"extension.settings": "Demo"}}
             ui_path = endpoint + "/demo/ui"
             demo_sources = {**ext["ui"], "components": {"Demo": "<p>Demo view</p>"}}
@@ -762,12 +760,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     detail.get_by_role("combobox", name="Demo mode").click()
                     page.get_by_role("option", name="On", exact=True).click()
                     expect(detail.get_by_role("switch", name="Demo extra")).to_be_visible()
-                    tabs = detail.get_by_role("tablist", name="Demo sections")
+                    tabs = detail.get_by_role("tablist", name="확장 설정")
                     detail.get_by_label("Demo title").fill("draft")
                     tabs.get_by_role("tab", name="General").press("ArrowRight")
                     expect(tabs.get_by_role("tab", name="Options")).to_have_attribute("aria-selected", "true")
                     expect(detail.get_by_label("Demo note")).to_be_visible()
                     tabs.get_by_role("tab", name="General").click()
+                    expect(detail.get_by_label("Demo title")).to_have_value("draft")
+                    detail.get_by_role("switch", name="Demo extra").click()
+                    detail.get_by_role("combobox", name="Demo mode").click()
+                    page.get_by_role("option", name="Off", exact=True).click()
+                    submit = detail.get_by_role("button", name="설정 저장", exact=True)
+                    expect(submit).to_be_disabled()
+                    detail.get_by_role("button", name="숨겨진 변경 취소").click()
+                    expect(submit).to_be_enabled()
                     expect(detail.get_by_label("Demo title")).to_have_value("draft")
                     advanced = detail.get_by_role("button", name=re.compile("^고급"))
                     advanced.click()

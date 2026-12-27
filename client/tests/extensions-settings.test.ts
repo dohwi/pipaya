@@ -1211,7 +1211,7 @@ describe("components", () => {
 			expect(() => compile(source, { filename: `${f}.svelte`, generate: "client" }), f).not.toThrow();
 		}
 		const form = await Bun.file("src/components/extensions/SettingsForm.svelte").text();
-		for (const needle of ["aria-invalid", "aria-describedby", "고급: JSON 직접 편집", "aria-expanded={advanced}", "aria-controls={advanced ? advancedId : undefined}", "{#if advanced}", "disabled={disabled || !resolved.ok}"]) expect(form).toContain(needle);
+		for (const needle of ["aria-invalid", "aria-describedby", "고급: JSON 직접 편집", "aria-expanded={advanced}", "aria-controls={advanced ? advancedId : undefined}", "{#if advanced}", "disabled={disabled || !resolved.ok || !!hiddenEdits.length}"]) expect(form).toContain(needle);
 		// the page is split into the list and its cards (Extensions, extensions/InstalledDetail, UnreadableCard, RemoveExtensionConfirm, ...): check them together
 		const parts = ["extensions/Extensions", "extensions/InstalledDetail", "extensions/UnreadableCard", "extensions/RemoveExtensionConfirm", "extensions/ExtensionRow", "extensions/ServerDetail"];
 		const page = (await Promise.all(parts.map((f) => Bun.file(`src/components/${f}.svelte`).text()))).join("\n");

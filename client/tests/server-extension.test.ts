@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getLang } from "../src/lib/i18n";
 import { removalHint, flagVariable, serverFields, serverProvides, srvKey } from "../src/lib/server-extension";
 
 describe("server extension helpers", () => {
@@ -49,40 +50,33 @@ describe("server extension helpers", () => {
 		const later = serverFields({ settings: [{ key: "url", type: "string", label: "주소", when: { key: "role", equals: "b" } }, role] } as never);
 		expect(later.problem).toMatch(/^settings\[0\]\.when\.key/);
 	});
-	test("a select with a valid default and a dependent choice may be drawn as tabs", () => {
-		// Two choices, each with a field of its own: the shape a tab bar needs.
-		const r = serverFields({
-			settings: [
-				{ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options: [{ value: "one", label: "One" }, { value: "two", label: "Two" }] },
-				{ key: "first", type: "string", label: "First", when: { key: "mode", equals: "one" } },
-				{ key: "second", type: "string", label: "Second", when: { key: "mode", equals: "two" } },
-			],
-		} as never);
-		expect(r.problem).toBeUndefined();
-		expect(r.fields!.map((f) => f.key)).toEqual(["mode", "first", "second"]);
-		expect(r.fields![0]!.presentation).toBe("tabs");
+	test("tab labels are translated and trimmed without changing conditions or defaults", () => {
+		const settings = [
+			{ key: "enabled", type: "boolean", label: "Enabled", default: false, tab: "  Basic  " },
+			{ key: "host", type: "string", label: "Host", tab: "Network", when: { key: "enabled", equals: true } },
+		];
+		const tabs = (Network: string) => serverFields({ settings, translations: { [getLang()]: { Basic: "General", Network } } }).fields!;
+		const fields = tabs("Connection");
+		expect(fields.map(f => f.tab)).toEqual(["General", "Connection"]);
+		expect(fields[0]!.default).toBe(false);
+		expect(fields[1]!.when).toEqual(settings[1]!.when);
+		for (const ambiguous of ["General", "y".repeat(41)]) expect(tabs(ambiguous).map(f => f.tab)).toEqual(["Basic", "Network"]);
 	});
-	test("a tab hint that cannot work falls back to the ordinary control, without a problem", () => {
-		const options = [{ value: "one", label: "One" }, { value: "two", label: "Two" }];
-		const dependent = { key: "detail", type: "string", label: "Detail", when: { key: "mode", equals: "one" } };
-		const presentationOf = (...settings: unknown[]) => {
-			const r = serverFields({ settings } as never);
-			expect(r.problem).toBeUndefined();
-			return r.fields![0]!.presentation;
+	test("unsupported tab hints leave a usable form; only 2–8 distinct labels form tabs", () => {
+		const tabs = (...labels: unknown[]) => {
+			const settings = labels.map((tab, i) => ({ key: `f${i}`, label: `Field ${i}`, type: "string", tab }));
+			const result = serverFields({ settings });
+			expect(result.problem).toBeUndefined();
+			expect(result.fields!.map(f => f.key)).toEqual(settings.map(f => f.key));
+			return result.fields!.map(f => f.tab);
 		};
-		// a hint this client does not know
-		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "carousel", options }, dependent)).toBeUndefined();
-		// only a select has choices to put in tabs
-		expect(presentationOf({ key: "mode", type: "string", label: "Mode", default: "one", presentation: "tabs" }, dependent)).toBeUndefined();
-		// a read-only field is never edited, so nothing can depend on it (that alone is the fallback)
-		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", readonly: true, options })).toBeUndefined();
-		// no default: there is no choice to open on
-		expect(presentationOf({ key: "mode", type: "select", label: "Mode", presentation: "tabs", options }, dependent)).toBeUndefined();
-		// no field depends on it: tabs with nothing to show
-		expect(presentationOf({ key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options })).toBeUndefined();
-		// A trailing unrelated row must keep its original position, not move above the tabs.
-		const selector = { key: "mode", type: "select", label: "Mode", default: "one", presentation: "tabs", options };
-		expect(presentationOf(selector, dependent, { key: "unrelated", type: "boolean", label: "Other" })).toBeUndefined();
+		const invalid = [null, 7, {}, "", "   ", "x".repeat(41)];
+		const valid = ["Basic", "Basic", "x".repeat(40)];
+		expect(tabs(...invalid, ...valid)).toEqual([...invalid.map(() => undefined), ...valid]);
+		expect(tabs("Only", "Only")).toEqual([undefined, undefined]);
+		const eight = Array.from({ length: 8 }, (_, i) => `Tab ${i}`);
+		expect(tabs(...eight)).toEqual(eight);
+		expect(tabs(...eight, "Extra")).toEqual(Array(9).fill(undefined));
 	});
 	test("a broken form is reported as text instead of throwing", () => {
 		const r = serverFields({ settings: [{ key: "x", type: "nope", label: "X" }] });
