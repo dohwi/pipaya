@@ -38,7 +38,7 @@ export class GraphRuns {
 	private again = new Set<string>();
 	private apis = new Map<string, Api>();
 	private revisions = new Map<string, string>();
-	private poll: ReturnType<typeof setInterval> | undefined;
+	private stop?: () => void;
 	private peerListeners = new Set<PeerPulseListener>();
 
 	/** Subscribe to live `peer_event` handoffs across all followed servers. */
@@ -50,29 +50,36 @@ export class GraphRuns {
 	}
 
 	/**
-	 * Start following `servers` (id → API and its live lists); returns the stop function. The queue and current tool of a
-	 * running session are only followed from the stream, so one read of each running session's status fills in what
+	 * Start following `servers` (id → API and its live lists); returns the stop function. The queues of running sessions
+	 * are only followed from the stream, so one read of each running session's status fills in what
 	 * happened before this device connected.
 	 */
 	follow(servers: Map<string, { api: Api; data: LinkData }>): () => void {
-		this.revisions.clear();
-		this.apis = new Map([...servers].map(([id, v]) => [id, v.api]));
-		for (const { api, data } of servers.values()) void seedLive(api, data);
+		this.stop?.();
+		const owner = new AbortController();
+		for (const [id, { api, data }] of servers) {
+			const scoped = api.scoped(owner.signal);
+			this.apis.set(id, scoped);
+			void seedLive(scoped, data, owner.signal);
+		}
 		for (const id of Object.keys(this.runs)) if (!servers.has(id)) delete this.runs[id];
-		for (const id of this.apis.keys()) void this.read(id);
-		clearInterval(this.poll);
-		// A hidden window skips the poll (events still pull changes in) and catches up once it is shown again.
 		const readAll = () => { for (const id of this.apis.keys()) void this.read(id); };
-		this.poll = setInterval(() => { if (!document.hidden) readAll(); }, POLL_MS);
+		readAll();
 		const shown = () => { if (!document.hidden) readAll(); };
+		const poll = setInterval(shown, POLL_MS);
 		document.addEventListener("visibilitychange", shown);
-		return () => {
-			clearInterval(this.poll);
-			this.poll = undefined;
+		return this.stop = () => {
+			if (owner.signal.aborted) return;
+			owner.abort();
+			this.stop = undefined;
+			clearInterval(poll);
 			document.removeEventListener("visibilitychange", shown);
 			for (const t of this.timers.values()) clearTimeout(t);
 			this.timers.clear();
-			this.apis = new Map();
+			this.apis.clear();
+			this.revisions.clear();
+			this.busy.clear();
+			this.again.clear();
 		};
 	}
 
@@ -107,6 +114,7 @@ export class GraphRuns {
 		try {
 			const since = this.revisions.get(server);
 			const { runs, revision } = await api.delegates(since);
+			// An answer asked for by a subscription that has ended (even with the same api object) never reaches the graph.
 			if (this.apis.get(server) !== api || (since && revision === since)) return;
 			if (revision) this.revisions.set(server, revision);
 			else this.revisions.delete(server);
@@ -114,23 +122,33 @@ export class GraphRuns {
 		} catch {
 			if (this.apis.get(server) === api && !(server in this.runs)) this.runs[server] = null;
 		} finally {
-			this.busy.delete(server);
-			if (this.again.delete(server)) void this.read(server);
+			if (this.apis.get(server) === api) {
+				this.busy.delete(server);
+				if (this.again.delete(server)) void this.read(server);
+			}
 		}
 	}
 }
 
-/** Fill a link's queue and current tool from the status of its running sessions (only where the stream has not yet). */
-async function seedLive(api: Api, d: LinkData): Promise<void> {
+/** Only backfill queues missing from the stream; leave capacity for the open chat on busy servers. */
+async function seedLive(api: Api, d: LinkData, signal: AbortSignal): Promise<void> {
 	const ids = Object.keys(d.running).filter((id) => d.running[id]);
-	await Promise.all(ids.map(async (id) => {
-		try {
-			const st = (await api.getSession(id)).status;
-			if (!d.queued[id] && st.queuedMessages?.length) d.queued[id] = st.queuedMessages.map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
-		} catch {
-			/* a session that just closed: nothing to show */
+	let next = 0;
+	async function worker() {
+		while (!signal.aborted && next < ids.length) {
+			const id = ids[next++]!;
+			if (!d.running[id] || d.queued[id]) continue;
+			try {
+				const st = (await api.getSession(id, "chat")).status;
+				// A late answer must not touch a link the view has already replaced, or a session that has since stopped.
+				if (signal.aborted || !d.running[id] || d.queued[id] || !st.queuedMessages?.length) continue;
+				d.queued[id] = st.queuedMessages.map((q) => ({ mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}) }));
+			} catch {
+				/* a session that just closed: nothing to show */
+			}
 		}
-	}));
+	}
+	await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
 }
 
 export const graphRuns = new GraphRuns();

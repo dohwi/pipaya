@@ -1,15 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { DelegateRun } from "../src/lib/graph";
 import { loadRunes } from "./compile-runes";
 
 interface Reply { runs: DelegateRun[]; revision?: string }
 type FakeApi = { delegates(since?: string): Promise<Reply> };
-/** The real class read through the two private fields and `read()`; `follow()` is never called (no timers, no document). */
+/** The real class read through its private fields, `read()` and `follow()` (the second suite fakes the document and the timers). */
 interface Feeding {
 	runs: Record<string, DelegateRun[] | null>;
 	apis: Map<string, FakeApi>;
 	revisions: Map<string, string>;
+	busy: Set<string>;
+	timers: Map<string, unknown>;
+	again: Set<string>;
 	read(server: string): Promise<void>;
+	follow(servers: Map<string, { api: unknown; data: unknown }>): () => void;
+	onEvent(server: string, type: string, data: unknown): void;
 }
 const { GraphRuns } = await loadRunes<{ GraphRuns: new () => Feeding }>("graph-runs.svelte");
 const run = (callId: string): DelegateRun => ({ sessionId: "s1", callId, role: "worker", free: false, asked: null, model: "p/m", at: 1, doneAt: 2, running: false, error: false, turns: 1, tokens: 1 });
@@ -67,5 +72,88 @@ describe("graph runs feed", () => {
 		await reading;
 		expect(g.runs.a).toBeUndefined(); // the replaced api's runs never reach the graph
 		expect(g.revisions.has("a")).toBe(false);
+	});
+});
+
+const link = (running: Record<string, boolean> = {}) => ({ running, queued: {} as Record<string, unknown> });
+const subscription = (api: FakeApi, data = link()) => {
+	const captured: AbortSignal[] = [];
+	const source = { scoped(signal: AbortSignal) { captured.push(signal); return { ...api }; } };
+	return { servers: new Map([["s", { api: source, data }]]), captured };
+};
+
+describe("graph subscription lifetime", () => {
+	const events = new EventTarget();
+	const tick = () => Bun.sleep(0);
+	let saved: PropertyDescriptor | undefined;
+	beforeEach(() => {
+		saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+		Object.defineProperty(globalThis, "document", { configurable: true, value: events });
+	});
+	afterEach(() => {
+		if (saved) Object.defineProperty(globalThis, "document", saved);
+		else Reflect.deleteProperty(globalThis, "document");
+	});
+
+	test("100 follow/stop cycles leave no live subscribers, timers or unfinished requests", async () => {
+		const graph = new GraphRuns();
+		const seen: (string | undefined)[] = [];
+		const { servers, captured } = subscription(feed(seen, () => ({ runs: [], revision: "r1" })));
+		let stale = () => {};
+		for (let i = 0; i < 100; i++) {
+			const stop = graph.follow(servers);
+			graph.onEvent("s", "run_finished", {});
+			stale();
+			stale = stop;
+		}
+		await tick();
+		expect(captured.filter(s => !s.aborted)).toHaveLength(1);
+		events.dispatchEvent(new Event("visibilitychange"));
+		await tick();
+		expect(seen).toHaveLength(101);
+		expect(seen.at(-1)).toBe("r1");
+		stale(); stale();
+		events.dispatchEvent(new Event("visibilitychange"));
+		expect(captured.every(s => s.aborted)).toBe(true);
+		expect(seen).toHaveLength(101);
+		expect(graph.busy.size + graph.again.size + graph.timers.size + graph.revisions.size).toBe(0);
+	});
+
+	test("a late read from the very same server cannot overwrite or block its replacement", async () => {
+		const old = Promise.withResolvers<Reply>();
+		const seen: (string | undefined)[] = [];
+		const { servers } = subscription(feed(seen, () => seen.length === 1 ? old.promise : { runs: [run("new")], revision: "r2" }));
+		const graph = new GraphRuns();
+		graph.follow(servers);
+		const stop = graph.follow(servers);
+		try {
+			await tick();
+			expect(graph.runs.s).toEqual([run("new")]);
+			old.resolve({ runs: [run("stale")], revision: "old" });
+			await tick();
+			expect(graph.revisions.get("s")).toBe("r2");
+			expect(graph.runs.s).toEqual([run("new")]);
+		} finally { stop(); }
+	});
+
+	test("status backfill limits concurrent reads, skips stopped sessions and cancels the backlog", async () => {
+		const data = link(Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`c${i}`, true])));
+		const reply = { status: { queuedMessages: [{ mode: "steer", text: "waiting" }] } };
+		const waits: ReturnType<typeof Promise.withResolvers<typeof reply>>[] = [];
+		const api = { delegates: async () => ({ runs: [] }), getSession: () => {
+			const r = Promise.withResolvers<typeof reply>(); waits.push(r); return r.promise;
+		} };
+		const stop = new GraphRuns().follow(subscription(api, data).servers);
+		try {
+			expect(waits).toHaveLength(4);
+			data.running.c1 = false;
+			waits[0]!.resolve(reply); waits[1]!.resolve(reply);
+			await tick();
+			expect(waits).toHaveLength(6);
+		} finally { stop(); }
+		for (const wait of waits) wait.resolve(reply);
+		await tick();
+		expect(data.queued).toEqual({ c0: reply.status.queuedMessages });
+		expect(waits).toHaveLength(6);
 	});
 });
