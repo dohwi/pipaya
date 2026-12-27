@@ -7,7 +7,7 @@
  *    across top-level blocks, inserting into a project at a specific slot, or pulling a folder out of its project)
  */
 import type { BlockDrop, BlockPlace } from "./drag-marks.svelte";
-import { cleanManualProjects, flattenBlocks, homeRepoRootOfDir, isMainCheckout, isMainRepoFolder, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, projectBlocks, rejoinGit, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
+import { cleanManualProjects, flattenBlocks, homeRepoRootOfDir, isMainCheckout, isMainRepoFolder, isManualRoot, joinProject, leaveProject, manualRoot, newProjectId, sidebarTree, rejoinGit, reorderProjectDir, type ProjectOverrides, type RepoMap, type SidebarBlock } from "./projects";
 import { edgeOf } from "./sidebar-model";
 
 export type { BlockDrop, BlockPlace };
@@ -160,7 +160,7 @@ function newlyJoinedPaths(
 	beforeMembers: readonly string[],
 ): string[] {
 	const before = new Set(beforeMembers);
-	const afterBlocks = projectBlocks(flattenBlocks(ctx.blocks), ctx.repos, overridesAfter);
+	const afterBlocks = sidebarTree(flattenBlocks(ctx.blocks), ctx.repos, overridesAfter);
 	const dst = afterBlocks.find((b) => b.kind === "project" && b.root === dstRoot);
 	if (!dst || dst.kind !== "project") return [];
 	return dst.dirs.map((d) => d.path).filter((p) => !before.has(p));
@@ -215,12 +215,29 @@ function isAdjacentInPlace(fromIdx: number, toIdx: number, edge: "before" | "aft
 	return fromIdx >= 0 && toIdx >= 0 && (edge === "before" ? toIdx === fromIdx + 1 : toIdx === fromIdx - 1);
 }
 
+/** Put closed members immediately after their visible siblings before setDirOrder merges
+ * hidden slots. Otherwise reopening a member of either side can undo a header move.
+ * Use the same ownership rules as the tree; unknown repos keep their saved slots. */
+export function includeClosedMembers(order: string[], source: string, targetId: string, saved: readonly string[], repos: RepoMap, over: ProjectOverrides): string[] {
+	const placed = new Set(order);
+	const folders = [...new Set([...saved, ...order])].filter((path) => !isManualRoot(path)).map((path) => ({ path, tabs: [] }));
+	const after = new Map<string, string[]>();
+	for (const b of sidebarTree(folders, repos, over)) {
+		if (b.kind !== "project" || (b.root !== source && `project:${b.root}` !== targetId)) continue;
+		const anchor = b.manual && placed.has(b.root) ? b.root : b.dirs.find((d) => placed.has(d.path))?.path;
+		if (!anchor) continue;
+		const hidden = b.dirs.filter((d) => !placed.has(d.path)).map((d) => d.path);
+		if (hidden.length) after.set(anchor, hidden);
+	}
+	return after.size ? order.flatMap((path) => [path, ...(after.get(path) ?? [])]) : order;
+}
+
 /** A project header only moves between top-level blocks, never into another project. */
-export function moveManualProject(blocks: readonly SidebarBlock[], dirOrder: readonly string[], root: string, drop: BlockDrop, members: readonly string[]): string[] | null {
+export function moveProjectBlock(blocks: readonly SidebarBlock[], dirOrder: readonly string[], root: string, drop: BlockDrop, members: readonly string[]): string[] | null {
 	if (drop.place === "over") return null;
 	const from = topBlockIndex(blocks, { kind: "project", root });
 	const source = blocks[from];
-	if (source?.kind !== "project" || !source.manual) return null;
+	if (source?.kind !== "project") return null;
 	const to = blocks.findIndex((b) => drop.id === (b.kind === "dir" ? `dir:${b.dir.path}` : `project:${b.root}`));
 	const target = blocks[to];
 	if (!target || from === to || isAdjacentInPlace(from, to, drop.place)) return null;
@@ -236,7 +253,7 @@ export function moveManualProject(blocks: readonly SidebarBlock[], dirOrder: rea
 	if (!moving.length || !anchor) return null;
 	// Move the slot and all saved members, not just the visible ones. Otherwise reopening a
 	// closed folder at its old slot can pull the entire project back across the drop target.
-	const run = new Set([root, ...moving, ...members]);
+	const run = source.manual ? new Set([root, ...moving, ...members]) : new Set([...moving, ...members]);
 	rest.splice(rest.indexOf(anchor) + Number(after), 0, ...run);
 	return rest;
 }
@@ -395,7 +412,7 @@ export function leaveToStandalone(
 ): Required<ProjectOverrides> {
 	const next = leaveProject(over, dragPath, !srcProj.manual);
 	if (srcProj.manual) {
-		const preview = projectBlocks(flattenBlocks(blocks), repos, next);
+		const preview = sidebarTree(flattenBlocks(blocks), repos, next);
 		const stillInProject = preview.some((b) => b.kind === "project" && b.dirs.some((d) => d.path === dragPath));
 		if (stillInProject && !next.ungrouped.includes(dragPath)) {
 			return { projects: next.projects, ungrouped: [...next.ungrouped, dragPath] };
@@ -427,7 +444,7 @@ function joinIntoProject(
 		const candidate = joinProject(ctx.overrides, dragPath, { root: dstProj.root, gitRoot: dragGitRoot });
 		// Verify that removing `dragPath` from its previous project leaves `dstProj.root` as an automatic git project
 		// holding `dragPath` (e.g. not dissolving contested ownership so another manual project swallows the repo).
-		const preview = projectBlocks(flattenBlocks(ctx.blocks), ctx.repos, candidate);
+		const preview = sidebarTree(flattenBlocks(ctx.blocks), ctx.repos, candidate);
 		const auto = preview.find((b) => b.kind === "project" && !b.manual && b.root === dstProj.root);
 		if (!auto || auto.kind !== "project" || !auto.dirs.some((d) => d.path === dragPath)) return null;
 		return { overrides: candidate };
@@ -450,7 +467,7 @@ function joinIntoProject(
 	const rootConfirmedNull = ctx.repos[dstProj.root] === null;
 	const rootVisibleOutside = !visibleMembers.includes(dstProj.root) && hasPath(ctx.blocks, dstProj.root);
 	const canIncludeRoot =
-		!hasMain && !isBare && !rootIsUngrouped && !rootInOtherManual && !rootConfirmedNull && !rootVisibleOutside;
+		!dstProj.parent && !hasMain && !isBare && !rootIsUngrouped && !rootInOtherManual && !rootConfirmedNull && !rootVisibleOutside;
 	const members = canIncludeRoot ? [dstProj.root, ...visibleMembers] : visibleMembers;
 	const overrides = joinProject(ctx.overrides, dragPath, {
 		root: dstProj.root,
@@ -552,7 +569,7 @@ export function applyDirDrop(given: DirDropContext, dragPath: string, drop: Bloc
 		const targetGit = !srcProj ? repoRootOf(targetPath, ctx.blocks, ctx.repos) : null;
 		if (dragGit && dragGit === targetGit) {
 			const candidate = rejoinGit(ctx.overrides, [dragPath, targetPath]);
-			const preview = projectBlocks(flattenBlocks(ctx.blocks), ctx.repos, candidate);
+			const preview = sidebarTree(flattenBlocks(ctx.blocks), ctx.repos, candidate);
 			const auto = preview.find((b) => b.kind === "project" && !b.manual && b.root === dragGit);
 			if (auto && auto.kind === "project" && auto.dirs.some((d) => d.path === dragPath) && auto.dirs.some((d) => d.path === targetPath)) {
 				const dirOrder = anchorOrderAfter(ctx.dirOrder, dragPath, targetPath);

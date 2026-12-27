@@ -159,6 +159,57 @@ describe("sidebar folders", () => {
 	});
 });
 
+describe("automatic sidebar headers", () => {
+	test("a fresh device does not treat synced folders as old standalone rows after reload", () => {
+		const prev = (globalThis as any).localStorage;
+		const bag: Record<string, string> = {};
+		(globalThis as any).localStorage = { getItem: (k: string) => bag[k] ?? null, setItem: (k: string, v: string) => { bag[k] = v; } };
+		try {
+			const sb = new SidebarState();
+			sb.applyShared("s", { dirOrder: ["/p/x"], pinnedDirs: ["/p/x"], pinnedTabs: ["t"] });
+			const next = new SidebarState();
+			next.carryTreeFolds("s", [{ path: "/p/x", tabs: [] }], { "/p/x": null });
+			expect(next.isDirFolded("s\u0000/p/x", true)).toBe(false);
+			expect(next.isPinned("s", "/p/x")).toBe(true);
+			expect(next.isTabPinned("s", "t")).toBe(true);
+		} finally {
+			(globalThis as any).localStorage = prev;
+		}
+	});
+
+	test("old standalone folds follow the folder once, without changing sync state or existing project folds", () => {
+		const prev = (globalThis as any).localStorage;
+		const bag: Record<string, string> = {
+			"pipaya.dirorder": JSON.stringify({ s: ["/p/closed", "/p/open", "/git", "/wt", "/other", "/later", "/m/a", "/m/b"] }),
+			"pipaya.opendirs": JSON.stringify(["s\u0000/p/open"]),
+			"pipaya.foldedprojdirs": JSON.stringify(["s\u0000/wt"]),
+			"pipaya.projects": JSON.stringify({ s: [{ id: "m", name: "manual", dirs: ["/m/a", "/m/b"] }] }),
+		};
+		(globalThis as any).localStorage = { getItem: (k: string) => bag[k] ?? null, setItem: (k: string, v: string) => { bag[k] = v; } };
+		try {
+			const sb = new SidebarState();
+			const dirs = [...sb.dirOrder.s!, "/p/new"].map((path) => ({ path, tabs: [] }));
+			const git = { root: "/git", top: "/git", branch: "main" };
+			const partial = { "/p/closed": null, "/p/open": null, "/p/new": null, "/git": git, "/m/a": null, "/m/b": null };
+			const before = sb.shared("s");
+			sb.onEdit = () => { throw new Error("device folds must not sync"); };
+			sb.carryTreeFolds("s", dirs, partial);
+			expect(sb.foldedProjectDirs).toEqual(["s\u0000/wt", "s\u0000/p/closed"]);
+			sb.toggleDir("s\u0000/p/closed", true);
+			const repos = { ...partial, "/wt": { ...git, top: "/wt" }, "/other": { ...git, root: "/other", top: "/other" }, "/later": null };
+			sb.carryTreeFolds("s", dirs.filter((d) => d.path !== "/later"), repos);
+			expect(sb.foldedProjectDirs).toEqual(["s\u0000/wt", "s\u0000/other"]);
+			expect(sb.shared("s")).toEqual(before);
+			const next = new SidebarState();
+			next.carryTreeFolds("s", dirs, repos);
+			expect(next.foldedProjectDirs).toEqual(["s\u0000/wt", "s\u0000/other", "s\u0000/later"]);
+			expect(next.isDirFolded("s\u0000/p/new", true)).toBe(false);
+		} finally {
+			(globalThis as any).localStorage = prev;
+		}
+	});
+});
+
 describe("sidebar fold all", () => {
 	const targets = (o: Partial<Record<"servers" | "projects" | "standaloneDirs" | "projectDirs" | "groups", string[]>> = {}) => ({ servers: [], projects: [], standaloneDirs: [], projectDirs: [], groups: [], ...o });
 	test("collapseAll folds projects, groups and project folders, closes standalone folders, keeps servers and unrelated keys", () => {

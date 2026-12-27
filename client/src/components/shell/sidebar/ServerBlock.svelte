@@ -78,7 +78,7 @@
 					{#if b.kind === "dir"}
 						<DirBlockView {n} d={b.dir} />
 					{:else}
-						<ProjectBlock {n} root={b.root} dirs={b.dirs} />
+						<ProjectBlock {n} root={b.root} dirs={b.dirs} parent={b.parent} />
 					{/if}
 				{/each}
 				{#if n.scheduled}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { applyDirDrop, leaveToStandalone, moveManualProject, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
+import { applyDirDrop, leaveToStandalone, moveProjectBlock, resolveDirDrop, resolveGapDrop, type DirDropContext, type TopBlockGeometry } from "../src/lib/dir-drop";
 import type { DirBlock } from "../src/lib/nav";
 import { isManualRoot, projectBlocks, withEmptyProjects, type ProjectOverrides, type RepoMap, type SidebarBlock } from "../src/lib/projects";
 
@@ -443,12 +443,11 @@ describe("applyDirDrop", () => {
 		const inserted = runDrop([dir("/w/logo"), dir("/w/studio-wt"), dir("/w/extra")], repos, init, "/w/extra", { id: "dir:/w/studio-wt", place: "before" });
 		expect(shape(inserted.blocks)).toEqual(["M:manual:dg[/w/logo,/w/extra,/w/studio-wt]"]);
 
-		// Pulling main checkout out of a 3-dir manual project leaves only the linked worktree in `dg`, so main stands
-		// alone cleanly without needing an `ungrouped` entry; pulling the worktree out while main stays in `dg` DOES mark it ungrouped.
+		// Even a lone checkout now gets a header. Pulling it out explicitly opts out of that automatic group.
 		const three: ProjectOverrides = { projects: [{ id: "dg", name: "duckgul", dirs: ["/w/logo", "/w/studio", "/w/studio-wt"] }] };
 		const pulledMain = runDrop([dir("/w/logo"), dir("/w/studio"), dir("/w/studio-wt"), dir("/w/extra")], repos, three, "/w/studio", { id: "dir:/w/extra", place: "after" });
 		expect(pulledMain.over.projects).toEqual([{ id: "dg", name: "duckgul", dirs: ["/w/logo", "/w/studio-wt"] }]);
-		expect(pulledMain.over.ungrouped).toEqual([]);
+		expect(pulledMain.over.ungrouped).toEqual(["/w/studio"]);
 		expect(shape(pulledMain.blocks)).toEqual(["M:manual:dg[/w/logo,/w/studio-wt]", "/w/extra", "/w/studio"]);
 
 		const pulledWt = runDrop([dir("/w/logo"), dir("/w/studio"), dir("/w/studio-wt"), dir("/w/extra")], repos, three, "/w/studio-wt", { id: "dir:/w/extra", place: "after" });
@@ -796,9 +795,9 @@ describe("empty hand-made projects", () => {
 	});
 });
 
-describe("moveManualProject", () => {
-	const move = (blocks: readonly SidebarBlock[], order: readonly string[], root: string, drop: Parameters<typeof moveManualProject>[3]) =>
-		moveManualProject(blocks, order, root, drop, []);
+describe("moveProjectBlock", () => {
+	const move = (blocks: readonly SidebarBlock[], order: readonly string[], root: string, drop: Parameters<typeof moveProjectBlock>[3]) =>
+		moveProjectBlock(blocks, order, root, drop, []);
 	/** Blocks as drawn for a raw `order`, which may also name an empty hand-made row the folder order itself never stores. */
 	const drawn = (over: ProjectOverrides, order: readonly string[]) =>
 		withEmptyProjects(projectBlocks(order.filter((p) => !isManualRoot(p)).map((p) => dir(p)), {}, over), over.projects ?? [], order);
@@ -864,7 +863,7 @@ describe("moveManualProject", () => {
 		const over = { projects: [project] };
 		for (const paths of [["/visible", "/x"], ["/x"]]) {
 			const blocks = drawn(over, ["manual:p", ...paths]);
-			const saved = moveManualProject(blocks, paths, "manual:p", { id: "dir:/x", place: "after" }, project.dirs)!;
+			const saved = moveProjectBlock(blocks, paths, "manual:p", { id: "dir:/x", place: "after" }, project.dirs)!;
 			expect(saved.slice(0, 2)).toEqual(["/x", "manual:p"]);
 			expect(shape(drawn(over, saved))).toEqual(["/x", "M:manual:p[/closed,/visible]"]);
 			expect(saved).toHaveLength(4);
@@ -886,11 +885,11 @@ describe("moveManualProject", () => {
 		expect(move(blocks, order, "manual:p1", { id: "project:manual:p1", place: "after" })).toBeNull();
 		// /c lives inside Q1, so it is no top-level block: a project is never dropped inside another.
 		expect(move(blocks, order, "manual:p1", { id: "dir:/c", place: "before" })).toBeNull();
-		// Git projects and plain folders have no movable header.
+		// Automatic headers move only the visible folders, never a synthetic root.
 		const repos: RepoMap = { "/r": repo("/r", "/r", "main"), "/r-1": repo("/r", "/r-1", "f1") };
 		const gitBlocks = projectBlocks([dir("/r"), dir("/r-1"), dir("/x")], repos);
 		expect(shape(gitBlocks)).toEqual(["G:/r[/r,/r-1]", "/x"]);
-		expect(move(gitBlocks, ["/r", "/r-1", "/x"], "/r", { id: "dir:/x", place: "after" })).toBeNull();
+		expect(move(gitBlocks, ["/r", "/r-1", "/x"], "/r", { id: "dir:/x", place: "after" })).toEqual(["/x", "/r", "/r-1"]);
 		expect(move(blocks, order, "/x", { id: "dir:/c", place: "after" })).toBeNull();
 		// A project no longer drawn (stale root) or a vanished target is a no-op.
 		expect(move(blocks, order, "manual:gone", { id: "dir:/x", place: "after" })).toBeNull();

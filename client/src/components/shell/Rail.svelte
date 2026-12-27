@@ -208,6 +208,7 @@
 		const entry = manual ? manualEntry(sec, b.root) : undefined;
 		const dir = projectHomeDir({
 			root: b.root,
+			parent: b.parent,
 			dirs: b.dirs,
 			repos: repos(sec),
 			manualDirs: entry?.dirs ?? [],
@@ -273,10 +274,10 @@
 	{@const cur = projectCur(sv, b.dirs)}
 	{@const folded = !projectExpandedInRail(sv, b.dirs)}
 	{@const manual = isManualRoot(b.root) || !!b.manual}
-	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
+	{@const lbl = projectLabel({ root: b.root, parent: b.parent, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
 	{@const face = manual ? { id: b.root, name: lbl.name, seed: lbl.name } : faceOf(sec, b.root, b.root)}
 	{#snippet projectIcon(size: number)}
-		<ProjectMark {...face} custom={app.links[sec.server.id]?.sidebarIcons?.[b.root]} server={sec.server.id} dirs={manual ? [] : b.dirs} fallback="repo" {size} />
+		<ProjectMark {...face} custom={app.links[sec.server.id]?.sidebarIcons?.[b.root]} server={sec.server.id} dirs={manual || b.parent ? [] : b.dirs} fallback="repo" {size} />
 	{/snippet}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
@@ -313,7 +314,7 @@
 				{@render projectIcon(20)}
 			</button>
 			{#each b.dirs as d (d.path)}
-				{@render dirBtn(sec, d, true, { git: !manual, shown })}
+				{@render dirBtn(sec, d, true, { git: !manual && !b.parent, shown })}
 			{/each}
 		</div>
 	{/if}

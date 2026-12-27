@@ -36,7 +36,7 @@
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
 	import { blockDrag, type DirSrc } from "../../lib/block-drag";
-	import { applyDirDrop, leaveToStandalone, moveManualProject, resolveDirDrop, resolveGapDrop, type BlockDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
+	import { applyDirDrop, leaveToStandalone, moveProjectBlock, includeClosedMembers, resolveDirDrop, resolveGapDrop, type BlockDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
@@ -116,6 +116,13 @@
 		});
 		// A server that is up rises above the ones still being checked, and both above the unreachable (shown only; the saved order is untouched).
 		return orderServers(list);
+	});
+
+	// Carry local folds before the newly wrapped rows paint, without editing shared settings.
+	$effect.pre(() => {
+		for (const n of nodes) {
+			if (n.loaded) untrack(() => app.sidebar.carryTreeFolds(n.server.id, n.dirs, n.repos));
+		}
 	});
 
 	/* Freeze the order as listed, so nothing jumps when tabs close or group. */
@@ -338,10 +345,12 @@
 		const sid = n.server.id;
 		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
 		if (kind === "project") {
-			const members = n.projectLabels.get(dragPath)?.manual?.dirs;
-			if (!members) return;
-			const order = moveManualProject(n.blocks, rawDirOrder, dragPath, drop, members);
-			if (order) app.sidebar.setDirOrder(sid, orderWithHomes(order, n.dirs));
+			const members = n.projectLabels.get(dragPath)?.manual?.dirs ?? [];
+			const order = moveProjectBlock(n.blocks, rawDirOrder, dragPath, drop, members);
+			if (order) {
+				const placed = includeClosedMembers(orderWithHomes(order, n.dirs), dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
+				app.sidebar.setDirOrder(sid, placed);
+			}
 			return;
 		}
 		const res = applyDirDrop(
@@ -687,7 +696,7 @@
 			pinned: app.sidebar.isPinned(n.server.id, path),
 			rename: () => dirRename.start(key, shortLabel(n, path)),
 			// a git project's folders show their branch, not an icon
-			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
+			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || proj.parent || manualProj)
 				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
 				: undefined,
 			copyPath: () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),

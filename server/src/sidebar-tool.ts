@@ -8,7 +8,6 @@ import {
 	dissolveProject,
 	isManualRoot,
 	joinProject,
-	leaveProject,
 	manualRoot,
 	newProjectId,
 	rejoinGit,
@@ -94,7 +93,7 @@ export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): st
 	for (const p of projects) lines.push(`- ${p.name} [id ${p.id}]${p.workdir ? ` · workdir ${p.workdir}` : ""}\n  ${p.dirs.join("\n  ")}`);
 	const names = Object.entries(v.projectNames ?? {});
 	if (names.length) lines.push(`Git project names:\n${names.map(([root, n]) => `- ${root} → ${n}`).join("\n")}`);
-	if (v.ungrouped?.length) lines.push(`Taken out of their git project:\n- ${v.ungrouped.join("\n- ")}`);
+	if (v.ungrouped?.length) lines.push(`Excluded from automatic grouping:\n- ${v.ungrouped.join("\n- ")}`);
 	if (v.pinnedDirs?.length) lines.push(`Pinned folders:\n- ${v.pinnedDirs.join("\n- ")}`);
 	const dirNames = Object.entries(v.dirNames ?? {});
 	if (dirNames.length) lines.push(`Folder names:\n${dirNames.map(([d, n]) => `- ${d} → ${n}`).join("\n")}`);
@@ -103,7 +102,7 @@ export function describeSidebar(v: SidebarValue, icons: SidebarIconMap = {}): st
 	if (order.length) lines.push(`Folder order (first ${Math.min(20, order.length)} of ${order.length}):\n- ${order.slice(0, 20).join("\n- ")}`);
 	const chosen = Object.entries(icons);
 	if (chosen.length) lines.push(`Chosen icons (others are automatic):\n${chosen.map(([k, i]) => `- ${k} → ${i.image ? "image" : [i.text, i.color].filter(Boolean).join(" ")}`).join("\n")}`);
-	lines.push("Folders in one git repository (its checkout and worktrees) are grouped automatically; hand-made projects win over that.");
+	lines.push("The sidebar groups git checkouts by repository and other folders by parent, even for one folder. Hand-made projects take precedence.");
 	return lines.join("\n");
 }
 
@@ -111,7 +110,7 @@ const DESCRIPTION = [
 	"Sidebar changes appear immediately on all clients. Paths: absolute, ~ or relative to cwd.",
 	"show: hand-made projects (name, id, folders, workdir), git project names, pins, folder labels, order and chosen icons.",
 	"group: move dirs from any previous projects into project (id/name) or create one (2+ dirs; name defaults to first folder).",
-	"ungroup: separate dirs, including from git grouping. rejoin: restore automatic git grouping. dissolve: undo a hand-made project (it stays listed when idle until then, and dissolves by itself below two folders).",
+	"ungroup: separate dirs, including from automatic grouping. rejoin: restore automatic grouping. dissolve: undo a hand-made project (it stays listed when idle until then, and dissolves by itself below two folders).",
 	"rename: target project (id/name or git root) or dir. Blank name resets git/folder labels.",
 	"set_workdir: starting path for a hand-made project's new chats/terminals; omit path to clear. pin/unpin: keep dirs visible when idle or undo. order: put dirs first in given order.",
 	"set_icon (project or dir): image; shape (color optional); or text and/or color. A text or color left out keeps its value. reset_icon: back to the automatic icon: the folder's .agents/icon.png (main checkout of a repository; saving that file is enough, no call needed), else its logo or initial. Folders listed inside a git project keep their branch icon.",
@@ -201,12 +200,13 @@ export const sidebarTool: ToolDef = {
 						return save({ ...v, projects, ungrouped: over.ungrouped.filter((d) => !set.has(d)) }, `Made project "${name}" [id ${id}].`);
 					}
 					case "ungroup": {
-						let next = over as { projects: readonly ManualProject[]; ungrouped: readonly string[] };
-						for (const d of dirsOf(false)) next = leaveProject(next, d, ops.repoRoot(d) !== null);
-						return save({ ...v, ...next }, "Taken out of their projects.");
+						const dirs = dirsOf(false);
+						const { projects } = rejoinGit(over, dirs);
+						const ungrouped = [...new Set([...over.ungrouped, ...dirs])];
+						return save({ ...v, projects, ungrouped }, "Taken out of their projects.");
 					}
 					case "rejoin":
-						return save({ ...v, ...rejoinGit(over, dirsOf(false)) }, "Returned to their git projects.");
+						return save({ ...v, ...rejoinGit(over, dirsOf(false)) }, "Restored automatic grouping.");
 					case "dissolve": {
 						const target = findProject(over.projects, needProject());
 						return save({ ...v, ...dissolveProject(over, target.id) }, `Dissolved project "${target.name}".`);
