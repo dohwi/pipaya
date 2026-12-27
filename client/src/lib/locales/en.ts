@@ -1892,6 +1892,8 @@ export const en: Record<string, string> = {
 	"선택 안 함": "None",
 	"아직 없음": "Not yet",
 	"선택하세요": "Select…",
+	"현재 조건에서 숨겨진 변경 사항: {fields}": "Changes hidden by current settings: {fields}",
+	"숨겨진 변경 취소": "Discard hidden changes",
 	"입력값을 확인하세요.": "Check the values.",
 	"고급: JSON 직접 편집": "Advanced: edit JSON directly",
 	"같은 스키마로 검증하며, 선언되지 않은 키는 저장되지 않습니다 (최대 16KB).": "Validated against the same schema; undeclared keys aren't saved (up to 16 KB).",

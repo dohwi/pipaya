@@ -115,7 +115,7 @@ export interface SettingField {
 	 */
 	when?: SettingCondition;
 	/** Optional server-form presentation, never part of the stored setting. */
-	presentation?: "tabs";
+	tab?: string;
 	format?: "origin";
 	min?: number;
 	max?: number;
