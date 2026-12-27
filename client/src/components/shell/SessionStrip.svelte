@@ -109,7 +109,8 @@
 		stroke-width: 1.9;
 	}
 	/* the chips sit edge to edge in a strip that clips: an outer ring lost its sides (scripts/ui-focus.py) */
-	.gchip:focus-visible {
+	.gchip:focus-visible,
+	.leave:focus-visible {
 		outline-offset: -2px;
 	}
 	.gitem {
@@ -151,6 +152,17 @@
 		background: var(--bg-active);
 		color: var(--text);
 		font-weight: 600;
+	}
+	/* Keep the tab bar's sliding fill; this stroke ties the selected chip to its pane and remains visible
+	   on phones where the grid and pane title bar aren't shown. */
+	.gchip.on::before {
+		content: "";
+		position: absolute;
+		inset-inline: 8px;
+		bottom: 0;
+		height: 2px;
+		border-radius: var(--radius-pill);
+		background: var(--info);
 	}
 	/* "그룹에서 빼기" at the chip's right end, shown while the pointer is on the chip (or the button has focus): over the end
 	   of the title, on a backing of the chip's own colour (--xbg, set by the tab bar) with a fade, so the chip keeps its

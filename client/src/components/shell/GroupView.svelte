@@ -277,6 +277,8 @@
 				if (!active) hover = null;
 			}}
 			role="separator"
+			aria-label={d.dir === "row" ? t("분할 창 너비 조절 (← →)") : t("분할 창 높이 조절 (↑ ↓)")}
+			aria-valuetext="{Math.round(d.ratio * 100)}%"
 			aria-orientation={d.dir === "row" ? "vertical" : "horizontal"}
 			aria-valuenow={Math.round(d.ratio * 100)}
 			aria-valuemin="10"
@@ -333,41 +335,65 @@
 		z-index: 20; /* local to the group: dividers above every cell, the zoomed one too */
 		touch-action: none;
 	}
+	/* The ends stop half a hit target short: the centre of a T belongs to the continuous line, not the branch. */
 	.div.row {
-		width: 9px;
-		margin-left: -4.5px; /* a 9px grab area centred on the 1px divider line */
+		width: 12px;
+		margin-left: -6px; /* half of the 12px hit target */
+		clip-path: inset(6px 0); /* half of the crossing target */
 		cursor: col-resize;
 	}
 	.div.col {
-		height: 9px;
-		margin-top: -4.5px; /* a 9px grab area centred on the 1px divider line */
+		height: 12px;
+		margin-top: -6px; /* half of the 12px hit target */
+		clip-path: inset(0 6px); /* half of the crossing target */
 		cursor: row-resize;
 	}
+	.div::before,
 	.div::after {
 		content: "";
 		position: absolute;
-		background: var(--accent);
+		inset: 0;
+		margin: auto;
+		border-radius: var(--radius-pill);
+	}
+	/* Keep the grip inside the 6px gutter. The longer preview still tracks only the segment being moved. */
+	.div::before {
+		background: var(--text-faint);
+	}
+	.div.row::before {
+		width: 4px;
+		height: min(40px, 50%);
+	}
+	.div.col::before {
+		width: min(40px, 50%);
+		height: 4px;
+	}
+	.div::after {
+		background: var(--info);
 		opacity: 0;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	.div.row::after {
 		top: var(--from, 0%);
 		bottom: var(--to, 0%);
-		left: 3.5px;
 		width: 2px;
 	}
 	.div.col::after {
 		left: var(--from, 0%);
 		right: var(--to, 0%);
-		top: 3.5px;
 		height: 2px;
 	}
-	.div.hot::after,
-	.div:focus-visible::after,
-	.div.on::after {
-		opacity: 0.55;
+	.div:is(.hot, .on, :focus-visible)::after {
+		opacity: 1;
+	}
+	.div:is(.hot, .on, :focus-visible)::before {
+		background: var(--info);
 	}
 	.div:focus-visible {
 		outline: none;
+	}
+	.div:focus-visible::before {
+		outline: 2px solid var(--accent);
+		outline-offset: 2px;
 	}
 </style>

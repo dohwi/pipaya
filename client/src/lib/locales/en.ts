@@ -392,8 +392,6 @@ export const en: Record<string, string> = {
 	"{server}에서 열기": "Open on {server}",
 	"이전 대화": "Previous chat",
 	"이전 대화 ({name})": "Previous chat ({name})",
-	"닫은 대화입니다 · 읽기 전용으로 보고 있습니다": "Closed chat · viewing read-only",
-	"{server} 서버의 대화 · 읽기 전용으로 보고 있습니다": "Chat on {server} · viewing read-only",
 	"클릭: 미리 보기 · {mod}+클릭: 이동 · 우클릭: 메뉴": "Click: peek · {mod}+Click: open · Right-click: menu",
 	"클릭: 기록 보기 · {mod}+클릭: 다시 열기 · 우클릭: 메뉴": "Click: preview · {mod}+Click: reopen · Right-click: menu",
 	"클릭: 그룹 열기 · 우클릭: 메뉴": "Click: open group · Right-click: menu",
@@ -671,6 +669,8 @@ export const en: Record<string, string> = {
 
 	/* ---- groups, header ---- */
 	"{name} 그룹": "Group {name}",
+	"분할 창 너비 조절 (← →)": "Resize pane width (← →)",
+	"분할 창 높이 조절 (↑ ↓)": "Resize pane height (↑ ↓)",
 	"끌어서 크기 조절 · Shift: 이어진 선 함께 · {mod}: 가이드에 맞춤 · 더블 클릭으로 반반": "Drag to resize · Shift: move the whole line · {mod}: snap to guides · double-click to split evenly",
 	"사이드바 열기": "Open sidebar",
 	"사이드바 닫기": "Close sidebar",
