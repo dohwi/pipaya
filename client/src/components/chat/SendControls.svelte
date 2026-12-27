@@ -272,7 +272,7 @@
 							}}
 							onclick={primaryClick}
 							aria-label={queueFirst ? t("대기열") : t("끼워 넣기")}
-							data-tip={merged ? holdHint : queueFirst ? queueTitle : steerTitle}
+							data-tip={`${queueFirst ? queueTitle : steerTitle}\n${holdHint}`}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
 							{#if merged}<span class="hold-mark" aria-hidden="true"><Icon name={queueFirst ? "chevron-down" : "list"} /></span>{/if}
