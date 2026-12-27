@@ -2,12 +2,11 @@
 	import Badge from "../ui/Badge.svelte";
 	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import Icon from "../ui/Icon.svelte";
-	import StatusDot from "../ui/StatusDot.svelte";
 	import { errorText } from "../../lib/api";
 	import { fullTime } from "../../lib/format";
-	import { t } from "../../lib/i18n";
+	import { t, tc } from "../../lib/i18n";
 	import { QUEUE_BADGE_W } from "../../lib/queue";
-	import { cadence, labelOf, lastRunTone, resultOf } from "../../lib/schedules";
+	import { cadence, labelOf, lastRunTone, resultOf, splitEvery } from "../../lib/schedules";
 	import { liveNext } from "../../lib/minute-clock.svelte";
 	import { app } from "../../lib/store.svelte";
 	import type { Schedule } from "../../lib/types";
@@ -21,6 +20,16 @@
 	let { s, n, serverId, sessionId, blocked = () => false }: { s: Schedule; n: number | null; serverId: string; sessionId: string; blocked?: () => boolean } = $props();
 
 	const tone = $derived(lastRunTone(s));
+	const result = $derived(resultOf(s));
+	// On narrow panes the repeat icon carries “every”; keep the actual interval beside it.
+	const interval = $derived.by(() => {
+		if (s.kind !== "interval" || !s.everyMs) return null;
+		const { amount, unit } = splitEvery(s.everyMs);
+		if (unit === "day") return tc("duration", "{n}일", { n: amount });
+		if (unit === "hour") return t("{h}시간", { h: amount });
+		if (amount > 60) return t("{h}시간 {m}분", { h: Math.floor(amount / 60), m: amount % 60 });
+		return t("{m}분", { m: amount });
+	});
 	let asking = $state(false);
 	let busy = $state(false);
 
@@ -71,19 +80,23 @@
 		});
 	}
 	const tip = $derived(
-		[labelOf(s, 200), cadence(s), s.nextRunAt ? t("다음 실행 {when}", { when: fullTime(s.nextRunAt) }) : null, resultOf(s)?.label].filter(Boolean).join(" · "),
+		[labelOf(s, 200), cadence(s), s.nextRunAt ? t("다음 실행 {when}", { when: fullTime(s.nextRunAt) }) : null, result?.label].filter(Boolean).join(" · "),
 	);
 </script>
 
-<button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip}>
+<button type="button" class="so wide" onclick={() => { if (!blocked()) app.openScheduleEdit(s.id); }} title={tip} aria-label={tip}>
 	{#if n === null}
-		<span class="single"><Icon name="clock" /></span>
+		<span class="single"><Icon name={interval ? "retry" : "clock"} /></span>
 	{:else}
-		<span class="sb"><Badge size="sm" mono minWidth={QUEUE_BADGE_W}><span class="in"><Icon name="clock" /><span class="n">{n}</span></span></Badge></span>
+		<span class="sb" style:--queue-badge="{QUEUE_BADGE_W}px"><Badge size="sm" mono><span class="in"><Icon name={interval ? "retry" : "clock"} /><span class="n">{n}</span></span></Badge></span>
 	{/if}
-	<span class="st"><span class="name">{labelOf(s)}</span><span class="cad">{` · ${cadence(s)}`}</span></span>
-	{#if tone}<StatusDot {tone} size={6} />{/if}
-	{#if s.nextRunAt}<time class="when {tone ?? ''}" datetime={new Date(s.nextRunAt).toISOString()}>{liveNext(s.nextRunAt)}</time>{/if}
+	<span class="name">{labelOf(s)}</span>
+	<span class="cad" class:repeats={!!interval}>{cadence(s)}</span>
+	{#if interval}<span class="short">{interval}</span>{/if}
+	{#if tone}
+		<span class="result {tone}"><Icon name={tone === "danger" ? "alert-circle" : "alert"} /><span>{result?.label}</span></span>
+	{/if}
+	{#if s.nextRunAt}<time class="when" datetime={new Date(s.nextRunAt).toISOString()}>{liveNext(s.nextRunAt)}</time>{/if}
 </button>
 <button type="button" class="sx" onclick={() => (asking = true)} disabled={busy} aria-label={t("{name} 멈추기", { name: labelOf(s) })} title={t("일시정지 또는 삭제")}><Icon name="x" /></button>
 
@@ -124,9 +137,6 @@
 		.so:hover .name {
 			color: var(--text);
 		}
-		.so:hover .cad, .so:hover .when:not(.warn, .danger) {
-			color: var(--text-dim);
-		}
 	}
 	.single {
 		display: inline-flex;
@@ -139,7 +149,9 @@
 	.sb {
 		display: inline-flex;
 		flex: none;
+		min-width: var(--queue-badge);
 	}
+	.sb :global(.badge) { flex: 1; }
 	.in {
 		display: inline-flex;
 		align-items: center;
@@ -156,37 +168,51 @@
 	.n {
 		font-variant-numeric: tabular-nums;
 	}
-	.st {
+	.name {
 		flex: 1;
-		min-width: 0;
+		min-width: 16%;
 		white-space: nowrap;
-		overflow: hidden;
-		/* Truncate only the title, keeping the cadence visible on phones. */
-		display: flex;
-		color: var(--text-dim);
-	}
-	.name, .cad {
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.cad {
-		flex: none;
-		max-width: 50%;
-		white-space: pre;
-	}
-	.cad,
-	.when {
-		color: var(--text-faint);
-	}
-	.when {
-		flex: none;
+	.cad, .short, .when, .result {
+		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 	}
-	.when.warn {
-		color: var(--warn);
+	.cad, .short {
+		color: var(--text-faint);
+		overflow: hidden;
+		text-overflow: ellipsis;
 	}
-	.when.danger {
-		color: var(--danger);
+	.when {
+		color: var(--info);
+		font-weight: 500;
+		flex-shrink: 0;
+		max-width: 48%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.result {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+	}
+	.result :global(svg) { width: 14px; height: 14px; }
+	.result.warn { color: var(--warn); }
+	.result.danger { color: var(--danger); }
+	.short { display: none; }
+	@container (max-width: 560px) {
+		.result span, .repeats { display: none; }
+		.short { display: inline; }
+		.so { gap: 4px; }
+		.sb, .single { margin-right: 4px; }
+	}
+	/* Keep both the title and the time on a 320px phone, even for “tomorrow 9:00 AM”. */
+	@container (max-width: 360px) {
+		.sb { min-width: 0; margin-right: 0; }
+		.sb :global(.badge) { padding-inline: 4px; }
+		.in { gap: 0; padding-inline: 0; }
+		.cad, .short, .when { font-size: var(--fs-2xs); font-variant-numeric: normal; }
 	}
 	/* the same 22px ✕ as a queue row (QueuedList .qx) */
 	.sx {
