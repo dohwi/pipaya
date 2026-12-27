@@ -99,10 +99,14 @@ export function streamSplit(src: string): number {
 	let end = tokens.length - 1;
 	while (end >= 0 && tokens[end]!.type === "space") end--;
 	if (end <= 0) return 0;
+	// Check each raw slice in place instead of joining a second copy of the prefix.
 	let at = 0;
-	for (let i = 0; i < end; i++) at += tokens[i]!.raw.length;
-	// The lexer's raw pieces add up to the input; if they ever do not, do not guess.
-	return src.startsWith(tokens.slice(0, end).map((t) => t.raw).join("")) ? at : 0;
+	for (let i = 0; i < end; i++) {
+		const raw = tokens[i]!.raw;
+		if (!src.startsWith(raw, at)) return 0;
+		at += raw.length;
+	}
+	return at;
 }
 
 /**

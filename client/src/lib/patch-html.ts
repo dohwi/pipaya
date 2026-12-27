@@ -20,6 +20,8 @@ export type PatchInput = string | {
 	after?: (node: HTMLElement) => void;
 };
 
+const BLOCK_OPEN = /^<(?:p|pre|h[1-6]|div|ul|ol|hr|blockquote)(?:[ >])/;
+
 export function patchHtml(node: HTMLElement, input: PatchInput) {
 	let prefix: { html: string; end: ChildNode; key?: string } | undefined;
 	function update(next: PatchInput) {
@@ -33,14 +35,20 @@ export function patchHtml(node: HTMLElement, input: PatchInput) {
 		// Raw HTML/text may join the preceding text node. Only split at a block opener,
 		// and never infer a safe cut from the common prefix of arbitrary HTML strings.
 		const tail = settled && (!decorate || decorationKey !== undefined) ? html.slice(settled.length) : "";
-		if (settled && /^<(?:p|pre|h[1-6]|div|ul|ol|hr|blockquote)(?:[ >])/.test(tail)) {
+		if (settled && BLOCK_OPEN.test(tail)) {
 			const key = decorate ? decorationKey : undefined;
-			if (prefix && prefix.html === settled && prefix.key === key && prefix.end.parentNode === node) {
-				merge(node, parse(tail), prefix.end);
+			// A new paragraph can promote the old tail into the settled region. Reparse only
+			// the newly settled blocks, never a partial tag or a changed decoration scope.
+			const prior = prefix && prefix.key === key && prefix.end.parentNode === node && settled.startsWith(prefix.html) ? prefix : undefined;
+			if (prior && prior.html === settled) {
+				merge(node, parse(tail), prior.end);
 			} else {
-				const head = parse(settled);
-				merge(node, head.concat(parse(tail)));
-				const end = node.childNodes[head.length - 1];
+				const extra = prior ? settled.slice(prior.html.length) : "";
+				const anchor = BLOCK_OPEN.test(extra) ? prior?.end : undefined;
+				const head = parse(anchor ? extra : settled);
+				merge(node, head.concat(parse(tail)), anchor);
+				let end: ChildNode | null = anchor ?? null;
+				for (let i = 0; i < head.length; i++) end = end ? end.nextSibling : node.firstChild;
 				prefix = end ? { html: settled, end, key } : undefined;
 			}
 		} else {
