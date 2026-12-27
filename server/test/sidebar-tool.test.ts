@@ -100,6 +100,9 @@ describe("sidebar tool", () => {
 		// ungroup down to one folder dissolves the project
 		await call(id, { action: "ungroup", dirs: [b, c] });
 		expect((await stored())!.projects).toEqual([]);
+		expect((await stored())!.ungrouped).toEqual([b, c]);
+		await call(id, { action: "rejoin", dirs: [b] });
+		expect((await stored())!.ungrouped).toEqual([c]);
 	});
 
 	test("rejects bad input without writing", async () => {

@@ -202,6 +202,7 @@
 		const entry = manual ? manualEntry(sec, b.root) : undefined;
 		const dir = projectHomeDir({
 			root: b.root,
+			parent: b.parent,
 			dirs: b.dirs,
 			repos: repos(sec),
 			manualDirs: entry?.dirs ?? [],
@@ -260,7 +261,7 @@
 	{@const cur = projectCur(sv, b.dirs)}
 	{@const folded = !projectExpandedInRail(sv, b.dirs)}
 	{@const manual = isManualRoot(b.root) || !!b.manual}
-	{@const lbl = projectLabel({ root: b.root, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
+	{@const lbl = projectLabel({ root: b.root, parent: b.parent, dirs: b.dirs, repos: repos(sec), home: home(sec), customName: app.sidebar.projectName(sec.server.id, b.root), manualName: manualEntry(sec, b.root)?.name })}
 	{@const total = dirsTotal(b.dirs)}
 	{@const st = dirsState(b.dirs, sec.state)}
 	{@const pcount = dirsCount(b.dirs, sec.state, st)}

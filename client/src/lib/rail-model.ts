@@ -56,14 +56,14 @@ export function memberLabel(path: string, home: string | undefined, o: { git: bo
 }
 
 /** A project's label: a git one by its (custom or short) repository name and folder initial, a manual one by its own name. */
-export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; home: string | undefined; customName?: string; manualName?: string }): RailLabel {
+export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; home: string | undefined; customName?: string; manualName?: string; parent?: boolean }): RailLabel {
 	if (isManualRoot(o.root)) {
 		const name = o.manualName?.trim() || (o.dirs[0] ? leafName(o.dirs[0].path, o.home) : "");
 		return label(name);
 	}
 	const shown = gitDisplayRoot(o.root, o.dirs, o.repos);
 	const custom = o.customName?.trim();
-	return custom ? label(custom) : label(shortName(shown, o.home), leafName(shown, o.home));
+	return custom ? label(custom) : label((o.parent ? leafName : shortName)(shown, o.home), leafName(shown, o.home));
 }
 
 type States = Readonly<Record<string, Activity>>;

@@ -16,13 +16,13 @@
 	import { markOf } from "../../../lib/project-icons.svelte";
 
 	/**
-	 * A project: a git repository with more than one folder listed (its main checkout and worktrees under one header, each
+	 * A project: a parent directory, a git repository (its main checkout and worktrees under one header, each
 	 * named by its branch), or folders the user put together by hand (`manual`, each under its own name). The header folds
 	 * the whole project; "+" starts something in the main checkout, or in a hand-made project's first folder. Right click
 	 * or a long press opens its menu (rename, undo a hand-made one). A hand-made project stays listed until it is undone:
 	 * with no folder to show it is a lone header, like an empty pinned folder.
 	 */
-	let { n, root, dirs }: { n: SidebarNode; root: string; dirs: Dir[] } = $props();
+	let { n, root, dirs, parent = false }: { n: SidebarNode; root: string; dirs: Dir[]; parent?: boolean } = $props();
 
 	const sb = getSidebarCtx();
 	const key = $derived(projectKey(n.server.id, root));
@@ -43,6 +43,7 @@
 	const home = $derived(
 		projectHomeDir({
 			root,
+			parent,
 			dirs,
 			repos: n.repos,
 			manualDirs,
@@ -69,7 +70,7 @@
 </script>
 
 <div class="projblock" data-block={`project:${root}`} data-server={n.server.id} data-folded={folded ? "1" : undefined} class:carried={mark.carried} class:before={mark.before} class:after={mark.after} class:over={mark.over} class:drop-in={dropIn}>
-	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: !manual || n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
+	<div class="dir proj grabbable" class:folded class:empty class:cur={cur && folded} class:shown use:sb.dirSource={{ kind: "project", serverId: n.server.id, path: root, paths: [], disabled: n.blocks.length < 2, menu: (pt) => sb.projectMenuAt(pt, n, root, key, workdir, home) }}>
 		{#if empty}
 			<span class="projfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
@@ -79,7 +80,7 @@
 		{/if}
 		{#if sb.projectRename.is(key)}
 			<div class="dirtoggle projtoggle">
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<InlineRenameField
 						variant="heading"
@@ -95,7 +96,7 @@
 			</div>
 		{:else}
 			<button class="dirtoggle projtoggle wide" onclick={() => (total ? app.openProject(n.server.id, root) : empty ? undefined : app.sidebar.toggleFolded(key))} aria-disabled={empty ? "true" : undefined} aria-current={shown ? "true" : undefined} title={manual ? (total ? `${sb.pretty(n, home)} · ${t("{name}의 탭 모두 보기", { name })}` : sb.pretty(n, home)) : total ? `${sb.pretty(n, root)} · ${t("탭 모두 보기")}` : sb.pretty(n, root)}>
-				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual ? [] : dirs} fallback="repo" /></span>
+				<span class="dicon"><ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={root} dirs={manual || parent ? [] : dirs} fallback="repo" /></span>
 				<span class="dlabel">
 					<span class="dname">{name}</span>
 					{#if above}
@@ -109,12 +110,14 @@
 				{#if folded && total}<span class="cbadge tint {ACTIVITY_TONE[pstate.state]}" title={pstate.label || t("{n}개", { n: total })} aria-label={pstate.label || undefined}>{pstate.count}</span>{/if}
 			</button>
 		{/if}
-		<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
+		{#if folded || dirs.length !== 1 || home !== dirs[0]?.path}
+			<NewButton {n} {workdir} key={key} name={name} tip={home && home !== "." ? t("이 프로젝트에서 새 대화 또는 터미널 ({path})", { path: sb.pretty(n, home) }) : t("이 프로젝트에서 새 대화 또는 터미널")} />
+		{/if}
 	</div>
 	{#if !folded}
 		<div class="fold projdirs" in:collapseIn out:collapseOut>
 			{#each dirs as d (d.path)}
-				<DirBlockView {n} {d} inProject={manual ? "manual" : "git"} />
+				<DirBlockView {n} {d} inProject={manual || parent ? "manual" : "git"} />
 			{/each}
 		</div>
 	{/if}

@@ -42,7 +42,7 @@ import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
+import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
 import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
@@ -2619,7 +2619,7 @@ class AppStore {
       const link = this.links[id];
       if (!link) continue;
       const over = this.sidebar.overrides(id);
-      out[id] = withEmptyProjects(projectBlocks(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
+      out[id] = withEmptyProjects(sidebarTree(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
     }
     return out;
   });
@@ -2646,7 +2646,7 @@ class AppStore {
     const blocks = this.blocksByServer[serverId] ?? [];
     const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
     if (block?.kind === "project") {
-      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+      return projectLabel({ root: block.root, parent: block.parent, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
         customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
     }
     const manual = overrides.projects?.find((p) => p.dirs.includes(path));
@@ -2790,7 +2790,7 @@ class AppStore {
 
   /**
    * The project whose folders' tabs the bar lists, or null: the one picked in the sidebar while it holds the open folder,
-   * and on a phone the whole project around the open folder even when none was picked.
+   * and on a phone its Git or manual project even when none was picked. Parent-only groups require an explicit pick.
    */
   get barProject(): { serverId: string; root: string } | null {
     const sid = this.serverId;
