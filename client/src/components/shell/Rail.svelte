@@ -40,11 +40,12 @@
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const scheduled = $derived(app.schedules.all(app.serverId));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
-	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : `${t("예약 작업")} · ${t("다음 실행: {when}", { when: liveNext(scheduled.next) })}`);
+	const schedulesLabel = $derived([t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" "));
+	const schedulesTip = $derived(scheduled.next === null ? schedulesLabel : `${schedulesLabel} · ${t("다음 실행: {when}", { when: liveNext(scheduled.next) })}`);
 	const problems = $derived(app.problemCount);
 	const alertTone = $derived(problems ? "danger" : app.compat === "ok" ? "ok" : "warn");
-	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : "");
-	const settingsTip = $derived(settingsAlert ? `${t("설정")} · ${settingsAlert}` : extensionUpdates.any ? `${t("설정")} · ${t("업데이트 있음")}` : t("설정"));
+	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : extensionUpdates.any ? t("업데이트 있음") : "");
+	const settingsTip = $derived(settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정"));
 
 	type Block = SidebarBlock;
 	interface Section {
@@ -351,7 +352,7 @@
 	</ul>
 
 	<div class="bottom">
-		<button class="nav tap" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} title={workTip}>
+		<button class="nav tap counted" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} title={workTip}>
 			<Icon name="inbox" />
 			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
 		</button>
@@ -359,14 +360,13 @@
 		<!-- the graph view is a place of its own: while it is open, its button is the selected one (no folder is) -->
 		<button class="nav tap" class:on={app.graphOpen} onclick={() => app.toggleGraph()} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined} title={graphTip}><Icon name="fork" /></button>
 		{#if schedulesShown}
-			<button class="nav tap" onclick={() => (app.schedulesDialog = true)} aria-label={t("예약 작업")} title={schedulesTip}>
+			<button class="nav tap counted" onclick={() => (app.schedulesDialog = true)} aria-label={schedulesLabel} title={schedulesTip}>
 				<Icon name="clock" />
-				{#if scheduled.count}<span class="cnt"><span class="cbadge">{scheduled.count}</span></span>{/if}
+				{#if scheduled.count}<Pin count={scheduled.count} />{/if}
 			</button>
 		{/if}
-		<button class="nav tap" onclick={() => app.openSettings()} aria-label={t("설정")} title={settingsTip}>
-			<Icon name="settings" />
-			{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}
+		<button class="nav tap" onclick={() => app.openSettings()} aria-label={settingsTip} title={settingsTip}>
+			<span class="gear"><Icon name="settings" />{#if settingsAlert}<Pin tone={alertTone} size="sm" />{/if}</span>
 		</button>
 	</div>
 </aside>
@@ -663,6 +663,7 @@
 			color: var(--text);
 		}
 	}
+	.nav:active,
 	.nav.on {
 		border-radius: var(--radius-sm);
 		background: var(--accent-soft);
@@ -678,12 +679,13 @@
 		border-radius: 0 2px 2px 0;
 		background: var(--text);
 	}
-	.cnt {
+	.counted {
+		--pin-right: -4px;
+		--pin-top: -4px; /* the count occupies the gap above, not the centre of the glyph */
+	}
+	.gear {
+		position: relative;
 		display: inline-flex;
-		position: absolute;
-		top: -4px;
-		right: -6px;
-		pointer-events: none;
 	}
 	.bottom {
 		display: flex;
