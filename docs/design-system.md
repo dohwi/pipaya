@@ -76,7 +76,8 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   - **`PickerModal`** keeps the rows and their keyboard focus ring on the search field's edges, with the scrollbar in
     the gutter. Use `verticalFade` on the list inside a `.vfade` host: fade only the ends hiding more results, never
     the search field or the options. Re-centre the dialog when filtering changes its height (phones stay bottom sheets).
-  - **In the model picker**, put the model options under one hairline. Use two `Segmented sm` bars for strength and
+  - **In the model picker**, keep search in place while filtering. Reveal the current model on open, not after the user scrolls. On touch, move favourites in reorder mode. On phones and short screens, summarise multiple options in one expandable row; keep cost warnings visible. Choices save immediately, so the header closes the picker.
+    Put the model options under one hairline. Use two `Segmented sm` bars for strength and
     speed and a `Select sm` for account. All controls share both edges, independent of choice count, 8px between rows.
     Centre the label (13px, `--text-dim`) beside the control, excluding hints; stack it above on the narrowest screens.
     Only the selected level and speed are coloured. Use muted gray for Auto, blue for standard, green for flex and amber for fast and ultrafast. Keep disabled options muted. Explain speed on the label's tooltip and show the price hint

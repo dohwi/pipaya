@@ -41,7 +41,7 @@
 		onpick,
 		onfav,
 		onmove,
-		onmanage,
+		onmanage, onadd,
 		onoption,
 		conn = null,
 		invalid = false,
@@ -69,6 +69,7 @@
 		onpick: (choice: { provider: string; model: string; thinkingLevel?: ThinkingLevel; serviceTier?: ServiceTier | null; accountPinned?: boolean } | null) => unknown;
 		onfav?: (provider: string, id: string) => void;
 		onmove?: (provider: string, id: string, dir: -1 | 1, visibleKeys: string[]) => void;
+		onadd?: () => void;
 		onmanage?: (provider?: string) => void;
 		/**
 		 * inline: change only the strength or the speed of the current model. Given, a click on that tag opens just its short
@@ -159,7 +160,7 @@
 		{onpick}
 		{onfav}
 		{onmove}
-		{onmanage}
+		{onmanage} {onadd}
 		{conn}
 		onclose={() => ((open = false), (focus = undefined))}
 	/>
