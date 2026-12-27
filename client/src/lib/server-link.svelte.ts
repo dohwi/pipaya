@@ -29,7 +29,7 @@ export interface LinkHooks {
 	 * Everything was (re)loaded and the stream is open. `warm` is true for a reconnect that only had to catch up: the
 	 * lists were already there and the events since the last cursor were replayed, so nothing has to be reloaded.
 	 */
-	ready(link: ServerLink, warm: boolean): void;
+	ready(link: ServerLink, warm: boolean, reset?: boolean): void;
 	/** Rows per top-level entry as the sidebar draws this server (the app owns that order), kept with the cached lists. */
 	shape?(link: ServerLink): number[];
 	/** Extra folder paths kept visible in the sidebar (e.g. pinned folders with no open sessions or terminals). */
@@ -252,6 +252,14 @@ export class ServerLink {
 	private offlineTimer?: ReturnType<typeof setTimeout>;
 	/** The newest event id that reached `hooks.event`: where a reopened stream resumes from. */
 	private cursor = 0;
+	private lastContact = Date.now();
+	private resetting = false;
+
+	private resetReplay(token: number): void {
+		if (token !== this.token || this.stopped) return;
+		this.resetting = true;
+		void this.sync();
+	}
 
 	/** Bound this link's API to a deadline (falls back cleanly for test doubles without `scoped`). */
 	private boundedApi(ms: number): Api {
@@ -484,7 +492,7 @@ export class ServerLink {
 	private scheduleRetry(quick = false): void {
 		clearTimeout(this.retryTimer);
 		if (this.stopped) return;
-		const useSync = !this.loaded || this.reopenFails >= MAX_REOPEN_FAILS;
+		const useSync = this.resetting || !this.loaded || this.reopenFails >= MAX_REOPEN_FAILS;
 		this.warmRetry = !useSync;
 		if (useSync) this.reopenFails = 0;
 		// Don't exhaust warm retries on a suspended radio and turn a simple return into a full catalog reload.
@@ -551,6 +559,7 @@ export class ServerLink {
 				const live = await stream.verify(probe.signal).catch(() => false);
 				if (this.verifying !== probe) return;
 				this.verifying = undefined;
+				if (live && this.unsubscribe === stream) this.lastContact = Date.now();
 				if (live || this.stopped || this.mobileHidden() || !this.online || this.unsubscribe !== stream) return;
 			} else if (!foreground && !longAway && this.stableTimer !== undefined) {
 				// The initial stream_id can land just after onopen, including on the first pageshow.
@@ -608,6 +617,8 @@ export class ServerLink {
 	}
 
 	private receive(e: PipayaEvent): void {
+		if (e.id && e.id <= this.cursor) return;
+		this.lastContact = Date.now();
 		if (e.type === "session_deleted") this.lookups.delete((e.data as { id: string }).id);
 		// A chat missing from the lists started working: list it now, so its row and its notice have a title.
 		else if (e.type === "run_started" && e.sessionId && this.listed) void this.findSession(e.sessionId);
@@ -651,27 +662,31 @@ export class ServerLink {
 		// A new chat can advance the live cursor while the snapshot is in flight.
 		// Only a rewind relative to the cursor at request time indicates a reset database.
 		const cursor = this.cursor;
+		// Before explicit retention boundaries the server kept one day of events.
+		const legacyRisk = Date.now() - this.lastContact >= 24 * 3600_000;
 		const api = this.boundedApi(8_000);
 		try {
-			let latestId: number | undefined;
+			let checked = false;
 			const [, , support] = await Promise.all([
 				this.readLive(async () => {
 					// The revision guard retries only activity, not the independent cursor check.
-					if (latestId !== undefined) return api.activity();
+					if (checked) return api.activity();
 					const head = await api.eventHead().catch(() => null);
-					latestId = head?.latestId;
+					checked = true;
+					if (token !== this.token) return null;
+					if ((head && head.latestId < cursor) || (head?.prunedThrough === undefined ? legacyRisk : cursor < head.prunedThrough)) {
+						this.resetReplay(token);
+						return null;
+					}
+					this.lastContact = Date.now();
 					return head?.activity ?? api.activity();
-				}, () => this.activityRevision, a => this.applyActivity(a)),
+				}, () => this.activityRevision, a => { if (a) this.applyActivity(a); }),
 				this.readLive(() => api.terminals(), () => this.terminalRevision, (rows) => {
 					if (!sameTerminals(this.data.terminals, rows)) this.data.terminals = rows;
 				}),
 				api.terminalSupport().catch(() => null),
 			]);
 			if (token !== this.token || this.net !== "online") return;
-			if (latestId !== undefined && latestId < cursor) {
-				void this.sync();
-				return;
-			}
 			if (support) this.terminalSupport = support;
 			void this.lookUpRepos(this.listedPaths(), true);
 		} catch {
@@ -697,7 +712,7 @@ export class ServerLink {
 	 * without rebuilding the lists or transcripts when nothing changed.
 	 */
 	private reopen(fastRetry = false): void {
-		if (this.stopped || !this.loaded) {
+		if (this.stopped || this.resetting || !this.loaded) {
 			void this.sync();
 			return;
 		}
@@ -720,6 +735,7 @@ export class ServerLink {
 		let stable = false;
 		this.unsubscribe = this.api.subscribe(
 			{
+				onReset: () => this.resetReplay(token),
 				onEvent: (e) => {
 					if (token !== this.token) return;
 					this.receive(e);
@@ -772,7 +788,9 @@ export class ServerLink {
 		this.reposUnsupported = false;
 		this.reposAsked.clear();
 		this.reposPendingRefresh.clear();
-		this.hooks.ready(this, false);
+		const reset = this.resetting;
+		this.resetting = false;
+		this.hooks.ready(this, false, reset);
 		if (this.stopped) return;
 		if (recovered) void this.catchUp(); // also refreshes repos
 		else void this.lookUpRepos(this.listedPaths(), true);
@@ -806,27 +824,25 @@ export class ServerLink {
 		try {
 			const startListed = () => {
 				// Older servers return only a cursor. Read activity *after* it, never before the replay boundary.
-				const head = api.eventHead().then(async ({ latestId, activity }) => ({
-					cursor: latestId, activity: activity ?? await api.activity().catch(() => null),
-				}));
+				const head = api.eventHead();
 				// Sidebar batch stays within HTTP/1.1's 6-connection-per-host budget; the heavier model/provider catalog waits
 				// for Wave 2 so it never blocks the conversation list or `/health` on slow or relayed links.
-				const req = Promise.all([
+				// Do not let a list captured before the cursor swallow a concurrent session change.
+				const req = head.then(({ latestId, activity }) => Promise.all([
 					api.listSessions(200, false),
 					api.workspace().catch(() => null), // servers from before workspaces existed
 					api.groups().catch(() => [] as Group[]), // servers from before session groups existed
 					api.terminals().catch(() => [] as TerminalInfo[]), // servers from before terminals existed
 					api.terminalSupport().catch(() => null),
-					head,
-				]);
+					Promise.resolve(activity ?? api.activity().catch(() => null)).then(activity => ({ cursor: latestId, activity })),
+				]));
 				req.catch(() => {});
 				const bounded = withDeadline(req, LISTS_TIMEOUT_MS, () => new ApiError(0, "network", t("서버에 연결할 수 없습니다")));
 				bounded.catch(() => {});
 				return bounded;
 			};
 
-			// Offline retries probe `/health` alone first so an unreachable server does not re-fire a burst of list requests
-			// every retry interval. Initial boot and foreground syncs pipeline `/health` + sidebar lists in one round trip.
+			// Offline retries probe `/health` alone first. Initial boot overlaps it with the replay boundary.
 			const gateOnHealth = fromRetry && !this.listed;
 			const healthReq = api.health(AbortSignal.timeout(HEALTH_SYNC_TIMEOUT_MS));
 			const listed = gateOnHealth ? null : startListed();
@@ -892,12 +908,14 @@ export class ServerLink {
 			// Where a reopened stream resumes from: the newest event id the server has, so a wake does not replay the
 			// whole history (it did: 1.7s of re-rendering in one frame).
 			this.cursor = cursor;
+			this.lastContact = Date.now();
 			this.needsFullReady = true;
 
 			let opened = false;
 			let stable = false;
 			this.unsubscribe = this.api.subscribe(
 				{
+					onReset: () => this.resetReplay(token),
 					onEvent: (e) => {
 						if (token !== this.token) return;
 						this.receive(e);

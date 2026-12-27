@@ -652,7 +652,7 @@ export class Api {
 		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, undefined, 60_000);
 
 	/** Older servers ignore the view: bound their history response and read activity separately. */
-	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
+	eventHead = () => this.req<{ latestId: number; prunedThrough?: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity&recovery=1");
 
 	tools = (signal?: AbortSignal) => this.req<{ tools: ToolInfo[]; defaults: string[] }>("GET", "/tools", undefined, signal);
 	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models);
@@ -1402,7 +1402,7 @@ export class Api {
 	 * because a dropped stream also loses live-only deltas and needs a full resync rather than a replay.
 	 */
 	subscribe(
-		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void },
+		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void; onReset?: () => void },
 		after: number,
 	): EventSubscription {
 		let dead = false;
@@ -1478,7 +1478,7 @@ export class Api {
 		};
 		void this.streamCredential(this.combineSignals(ctl.signal, AbortSignal.timeout(12_000))).then((credential) => {
 			if (dead) return;
-			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&probe=1&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
+			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&probe=1${handlers.onReset ? "&recovery=1" : ""}&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
 			if (openTimeoutMs > 0) openTimer = setTimeout(fail, openTimeoutMs);
 			es.onopen = () => {
 				if (dead) return;
@@ -1486,6 +1486,11 @@ export class Api {
 				handlers.onOpen?.();
 			};
 			es.onerror = fail;
+			if (handlers.onReset) es.addEventListener("replay_reset", () => {
+				if (dead) return;
+				stop();
+				handlers.onReset?.();
+			});
 			es.addEventListener("ping", onPing as EventListener);
 			es.addEventListener("stream_id", (e) => {
 				const stream = (e as MessageEvent<string>).data;

@@ -26,6 +26,7 @@ import {
 import { compat, compareVersions, type Compat, type ServerVersions } from "./protocol";
 import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
+import { chatRecovered, invalidateChat, recoverChat } from "./chat-recovery";
 import { ChatState, type Outgoing } from "./chat.svelte";
 import { ExtensionRequests } from "./extension-requests.svelte";
 import { backupServers, restoreServers } from "./server-backup";
@@ -1416,7 +1417,8 @@ class AppStore {
     this.activeId = id;
     this.serverPrefs.load(server);
     const link = unowned(() => new ServerLink(conn, {
-      ready: (l) => {
+      ready: (l, _warm, reset) => {
+        if (reset && this.chats[id]) invalidateChat(this.chats[id]);
         this.syncServerBooks(l, true);
         this.schedulesTick++;
         this.goalsTick++;
@@ -1719,12 +1721,16 @@ class AppStore {
       const link = unowned(() => new ServerLink(s, {
         mobile: ["android", "ios"].includes(notificationPlatform()),
         catchUpChats: (l) => {
-          if (l === this.link) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
+          if (l === this.link) for (const id of this.visibleIds) void (this.recoverVisible(id) ?? this.chats[id]?.catchUp());
         },
         event: (l, e) => this.onLinkEvent(l, e),
         // Pushed pages, scheduled tasks and goals use ephemeral events (never replayed by SSE): refresh them on every
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
-        ready: (l, warm) => {
+        ready: (l, warm, reset) => {
+          if (reset) {
+            const chats = l === this.link ? this.chats : this.parkedChats[l.id] ?? {};
+            for (const chat of Object.values(chats)) invalidateChat(chat);
+          }
           void l.refreshLaunchProfiles();
           this.serverExtensionFeed.onEvent(l.id, "extensions_updated", {});
           this.syncServerBooks(l, !warm);
@@ -1742,7 +1748,7 @@ class AppStore {
             if (existing) void existing.reconnect().catch(() => {});
             else this.startSidebarSync(l.api, l.id, l.versions?.version);
           }
-          void this.attach(l, warm);
+          void this.attach(l, warm, reset);
         },
         shape: (l) => this.sidebarShape(l.id),
         extraPaths: (l) => {
@@ -2080,7 +2086,7 @@ class AppStore {
    * so the lists and the open transcript are already current. Reloading them anyway re-rendered every message and every
    * sidebar row for nothing (that was the "wriggle" on coming back to the window, worst on Windows).
    */
-  private async attach(link: ServerLink, warm = false): Promise<void> {
+  private async attach(link: ServerLink, warm = false, reset = false): Promise<void> {
     if (link !== this.link) return;
     const token = ++this.attachToken;
     const api = link.api;
@@ -2114,13 +2120,19 @@ class AppStore {
     } else if (!creating) {
       this.restoreTarget = null;
       if (!launch && want && this.shows(want)) {
-        if (!warm || !this.activeId || !this.chats[want]) restoring = this.openSession(want, !warm, false);
+        if (reset && this.activeId === want && this.chats[want]) restoring = this.recoverVisible(want);
+        else if (!warm || !this.activeId || !this.chats[want]) restoring = this.openSession(want, !warm, false);
       } else if (!launch && !warm && this.activeId) this.newChat();
     }
     // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
     for (const id of had) {
       const chat = this.chats[id];
-      if (!chat || this.visibleIds.includes(id)) continue;
+      if (!chat) continue;
+      if (this.visibleIds.includes(id)) {
+        if (reset && id !== this.activeId) void this.recoverVisible(id);
+        continue;
+      }
+      if (reset && !chat.held.length) continue;
       if (!chat.hasLocalInput && !this.isSending(id)) {
         // Nothing of the user's is in it: drop it, so opening it reads the turns it missed.
         if (!warm && id !== this.liveChatPeekId) {
@@ -2144,7 +2156,7 @@ class AppStore {
       void this.openTerminal(dir);
     }
     // Warm panes already started catching up in catchUpChats(); a cold reconnect reloads them.
-    if (!warm) for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
+    if (!warm && !reset) for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
     const retry = () => this.links[link.id] === link && link.online;
     this.schedules.ensure(link.id, api, { retry });
     this.goals.ensure(link.id, api, { retry });
@@ -3631,6 +3643,7 @@ class AppStore {
     if (Boolean(link.data.running[chat.id]) !== active) link.data.running[chat.id] = active;
     if (!active) delete link.data.compacting[chat.id];
     if (kind === "load") {
+      chatRecovered(chat);
       const awaiting = Object.values(chat.tools).filter((t) => t.state === "awaiting_input").length;
       if ((link.data.awaiting[chat.id] ?? 0) !== awaiting) link.data.awaiting[chat.id] = awaiting;
     }
@@ -3642,12 +3655,22 @@ class AppStore {
     return new ChatState(id, api, (chat, kind) => this.syncChatStatus(chat, kind));
   }
 
+  private recoverVisible(id: string) {
+    const chat = this.chats[id], link = this.link;
+    if (!chat || !link) return;
+    return recoverChat(chat, () => this.link === link && link.online && this.chats[id] === chat &&
+      (this.visibleIds.includes(id) || !!chat.held.length), () => this.isSending(id));
+  }
+
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
   async ensureChat(id: string, fresh = false, created = false): Promise<void> {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
-    if (needsCliChatUpdate(this.session(id)) || (this.chats[id] && !fresh)) return;
+    if (needsCliChatUpdate(this.session(id))) return;
+    const recovery = this.recoverVisible(id);
+    if (recovery) return recovery;
+    if (this.chats[id] && !fresh) return;
     // Coming back to a conversation already on screen: reload it in place so the old transcript stays visible
     // (no skeleton) until the new one replaces it.
     const shown = this.chats[id];
@@ -3699,6 +3722,7 @@ class AppStore {
     for (const id of ids) {
       // One read moments ago (a prefetch on hover) is current: events have kept it so since.
       const chat = this.chats[id];
+      if (chat && !this.lastVisible.has(id) && this.recoverVisible(id)) continue;
       if (chat?.ready && !this.lastVisible.has(id) && !chat.fresh) {
         if (this.link?.online) void chat.catchUp();
         else void chat.load();
