@@ -15,7 +15,7 @@
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
-	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { MIN_ZOOM, isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import { frameGraph } from "./graph-framing";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -450,8 +450,9 @@
 		ro.observe(el);
 		return () => ro.disconnect();
 	});
-	const MIN_ZOOM = 0.3, MAX_ZOOM = 2;
-	const clampK = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
+	const MAX_ZOOM = 2;
+	// A full overview may be below the manual floor. Zoom back in one step at a time, without a jump.
+	const clampK = (k: number, from = view.k) => Math.min(MAX_ZOOM, Math.max(Math.min(MIN_ZOOM, from), k));
 	/** Zoom right now about a point (a pinch: the fingers lead, nothing may lag behind them). */
 	const zoomAt = (k: number, cx: number, cy: number) => {
 		touched = true;
@@ -464,7 +465,8 @@
 	function zoomStep(f: number, cx: number, cy: number) {
 		coast = null;
 		touched = true;
-		const nk = clampK((goal?.k ?? view.k) * f);
+		const from = goal?.k ?? view.k;
+		const nk = clampK(from * f, from);
 		const px = (cx - view.x) / view.k, py = (cy - view.y) / view.k;
 		if (!motion) return void (view = { k: nk, x: cx - px * nk, y: cy - py * nk });
 		goal = { k: nk, x: cx - px * nk, y: cy - py * nk, at: { cx, cy, px, py } };
@@ -1236,7 +1238,7 @@
 		style:background-size="{24 * view.k}px {24 * view.k}px"
 		style:background-position="{viewX}px {viewY}px"
 	>
-		<div class="world" style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
+		<div class="world" class:compact={graph.compact} style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
 			<svg class="edges" aria-hidden="true">
 				<defs>
 				</defs>
@@ -1358,7 +1360,12 @@
 					{:else if c.kind === "provider"}
 						<span class="lead"><Icon name="plug" /></span>
 						<span class="nm fl" title={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
-						<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
+						{#if graph.compact}
+							{@const counts = metaOf(c).parts.map((p) => p.text).join("·")}
+							<span class="meta fl counts" title={counts}>{@render flow(counts)}</span>
+						{:else}
+							<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
+						{/if}
 					{:else if c.kind === "model"}
 						<span class="lead"><ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored /></span>
 						{@const hint = modelRefHint(c.provider, c.label)}
@@ -1806,6 +1813,14 @@
 			opacity var(--motion-slow) var(--ease-std),
 			border-color var(--motion-slow) var(--ease-std);
 	}
+	.compact .card {
+		padding: 7px 8px; /* 8px vertical frame including the hairline, matching the compact graph heights */
+		column-gap: 8px;
+		grid-auto-rows: 32px;
+	}
+	.compact .meta i {
+		margin: 0 4px;
+	}
 	@media (hover: hover) {
 		.card:hover {
 			border-color: var(--text-faint);
@@ -1922,6 +1937,10 @@
 		font-size: var(--fs-xs);
 		line-height: 20px;
 		color: var(--text-faint);
+	}
+	.meta.counts {
+		display: block;
+		text-overflow: ellipsis;
 	}
 	.meta > * {
 		flex: none;

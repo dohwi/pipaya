@@ -1064,3 +1064,78 @@ describe("fitGraph widths", () => {
 		}
 	});
 });
+
+describe("fitting a mixed graph", () => {
+	// 34 chats across three servers, including forks, working chats and a running delegate.
+	const fixture = () => {
+		const leaves = (prefix: string, n: number) => Array.from({ length: n }, (_, i) => session(`${prefix}${i}`));
+		const roots = [1, 1, 4, 1].flatMap((n, i) => [
+			session(`root${i}`),
+			...Array.from({ length: n }, (_, j) => session(`child${i}-${j}`, { parentId: `root${i}` })),
+		]);
+		return [
+			server("alpha", [...roots, ...leaves("leaf", 11)], {
+				states: {
+					root0: "working", root1: "working", root2: "working", "child2-0": "working", "child2-1": "working",
+					"child3-0": "working", leaf0: "working", leaf1: "working", leaf2: "working", leaf3: "working",
+				},
+				runs: [run("root1", "runner", { running: true, doneAt: null })],
+			}),
+			server("beta", [
+				...leaves("b", 3), session("orch", { model: "m2" }), session("worker", { model: "m2", parentId: "orch" }), session("solo", { model: "m2" }),
+			], { states: { orch: "working" } }),
+			server("gamma", [...leaves("c", 3), ...leaves("d", 3).map((s) => ({ ...s, model: "m3" }))]),
+		];
+	};
+	for (const [w, h, min] of [[1440, 855, 0.65], [1120, 720, 0.55], [820, 1135, FIT_MIN]] as const) {
+		test(`fits all cards and routes at ${w} even with long names`, () => {
+			const g = fitGraph(fixture(), { widths: () => CARD_W_MAX }, w, h);
+			const v = fitView(g, w, h, undefined, focusCards(g));
+			expect(v.k).toBeGreaterThanOrEqual(min);
+			const cards = [...g.cards.values()];
+			expect(cards).toHaveLength(42);
+			expect(cards.filter((c) => c.kind === "session")).toHaveLength(34);
+			expect(g.cards.get(roleCardId("alpha", "runner", "p/m"))?.running).toBe(1);
+			for (const c of cards) {
+				expect(v.x + (c.x - c.w / 2) * v.k).toBeGreaterThanOrEqual(0);
+				expect(v.x + (c.x + c.w / 2) * v.k).toBeLessThanOrEqual(w);
+				expect(v.y + (c.y - c.h / 2) * v.k).toBeGreaterThanOrEqual(0);
+				expect(v.y + (c.y + c.h / 2) * v.k).toBeLessThanOrEqual(h);
+				const overlap = cards.find((b) => b !== c && Math.abs(c.x - b.x) < (c.w + b.w) / 2 && Math.abs(c.y - b.y) < (c.h + b.h) / 2);
+				expect(overlap, c.id).toBeUndefined();
+				if (c.bus) {
+					expect(v.y + (c.y + c.bus.dy) * v.k).toBeGreaterThanOrEqual(0);
+					expect(c.x + c.bus.sx).toBeGreaterThan(g.cols[c.col - 1]!.x + g.cols[c.col - 1]!.w);
+					expect(c.x + c.bus.sx).toBeLessThan(c.x - c.w / 2);
+				}
+				if (c.kind === "session") expect(g.edges.filter((e) => e.kind === "tree" && e.to === c.id)).toHaveLength(1);
+			}
+			expect(g.edges.filter((e) => e.kind === "spawn")).toHaveLength(8);
+			for (const e of g.edges) expect(g.cards.get(e.from)!.x, e.id).toBeLessThan(g.cards.get(e.to)!.x);
+		});
+	}
+
+	test("deep cross-model forks reuse existing columns even when 50% would be slightly too wide", () => {
+		const data = fixture();
+		data[0]!.sessions.push(session("nested", { parentId: "child2-0", model: "m2" }), session("deep", { parentId: "nested" }));
+		const g = fitGraph(data, {}, 1120, 720);
+		const plain = buildGraph(data);
+		expect(g.width).toBeLessThanOrEqual(plain.width);
+		expect(g.height).toBeLessThan(plain.height / 2);
+		const child = g.cards.get("s:alpha/child2-0")!, nested = g.cards.get("s:alpha/nested")!, deep = g.cards.get("s:alpha/deep")!;
+		expect(nested.parent).toBe(mid("p", "m2"));
+		expect([child.col, nested.col, deep.col]).toEqual([4, 5, 6]);
+	});
+
+	test("a pinned chat stays fixed when wrapping and narrowing, without its old bus", () => {
+		const id = "s:alpha/child2-0";
+		const pin = { x: 1080, y: 1320 };
+		const g = fitGraph(fixture(), { widths: () => CARD_W_MAX, pins: { [id]: pin } }, 1280, 835);
+		expect(g.compact).toBe(true);
+		expect(g.cards.get(id)).toMatchObject(pin);
+		const pinned = g.cards.get(id)!, model = g.cards.get(pinned.parent!)!;
+		expect(pinned.bus).toBeUndefined();
+		const spine = (model.x + model.w / 2 + g.cols[model.col + 1]!.x) / 2;
+		expect(edgePath(model, pinned, 1, "elbow")).toContain(`${spine} `);
+	});
+});

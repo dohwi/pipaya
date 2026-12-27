@@ -969,7 +969,7 @@
 		.gbox:first-child {
 			margin-left: 0;
 		}
-		/* the phone strip keeps its × after the title (shown on the front tab, under a mouse, always on touch) */
+		/* The active phone tab and all touch tabs keep a visible × after the title. */
 		.x {
 			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
 			right: auto;
@@ -998,6 +998,23 @@
 		.tail.over::before {
 			top: 4px;
 			bottom: 4px;
+		}
+	}
+
+	/* In a narrow mouse window, overlay the inactive × as on desktop. The phone strip has no hover fill. */
+	@media (max-width: 600px) and (pointer: fine) {
+		.tab:not(.on) {
+			--xbg: var(--bg);
+			padding-right: 8px;
+		}
+		.tab:not(.on) .x {
+			position: absolute;
+			top: 3px; /* centre 22px in the 28px pill */
+			right: 4px; /* 14px glyph ends 8px from the edge */
+			background-color: var(--xbg);
+		}
+		.tab:not(.on) .x::before {
+			display: block;
 		}
 	}
 

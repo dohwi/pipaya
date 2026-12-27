@@ -37,11 +37,18 @@ test("keep the desktop overview and a server without chats unchanged", () => {
 	expect(frameGraph(empty, 390, 844, true)).toEqual(fitView(empty, 390, 844));
 });
 
-test("the explicit phone overview keeps its original zoom floor and the chat in view", () => {
-	const graph = fixture(50, "chat36");
-	const chat = graph.cards.get("s:s/chat36")!;
-	const overview = frameGraph(graph, 390, 844, true, true);
-	expect(overview.k).toBeLessThan(frameGraph(graph, 390, 844, true).k);
-	expect(overview.x + chat.x * overview.k).toBeWithin(0, 390);
-	expect(overview.y + chat.y * overview.k).toBeWithin(0, 844);
-});
+for (const [width, height, phone] of [[390, 844, true], [1440, 855, false]] as const) {
+	test(`explicit overview fits every card at ${width}, without shrinking the default opening`, () => {
+		const graph = fixture(50, "chat36");
+		const v = frameGraph(graph, width, height, phone, true);
+		expect(v.k).toBeGreaterThan(0);
+		expect(v.k).toBeLessThan(0.5);
+		expect(frameGraph(graph, width, height, phone).k).toBeGreaterThanOrEqual(0.5);
+		for (const c of graph.cards.values()) {
+			expect(v.x + (c.x - c.w / 2) * v.k).toBeGreaterThanOrEqual(0);
+			expect(v.y + (c.y - c.h / 2) * v.k).toBeGreaterThanOrEqual(0);
+			expect(v.x + (c.x + c.w / 2) * v.k).toBeLessThanOrEqual(width);
+			expect(v.y + (c.y + c.h / 2) * v.k).toBeLessThanOrEqual(height);
+		}
+	});
+}

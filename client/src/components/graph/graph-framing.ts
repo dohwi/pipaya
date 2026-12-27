@@ -2,6 +2,8 @@ import { FIT_MIN, fitView, focusCards, isLive, type Card, type Graph } from "../
 
 /** Keep the overview on large displays. A narrow phone should open on a readable chat, not just its ancestors. */
 export function frameGraph(graph: Graph, width: number, height: number, phone: boolean, overview = false) {
+	// F is an explicit request for every card, even when that means going below the automatic zoom floor.
+	if (overview && width > 32 && height > 32) return fitView(graph, width, height, { x: 16, y: 16 }, [], 0);
 	const live = focusCards(graph);
 	if (!phone || !graph.cards.size) return fitView(graph, width, height, undefined, live);
 
@@ -14,7 +16,7 @@ export function frameGraph(graph: Graph, width: number, height: number, phone: b
 	// Keep related live columns together when possible. With one column, fit a card between 16px gutters.
 	const x = first.x;
 	const focus = live.length ? live : [first.id];
-	if (overview || live.some((id) => graph.cards.get(id)?.x !== x)) return fitView(graph, width, height, { x: 8, y: 16 }, focus);
+	if (live.some((id) => graph.cards.get(id)?.x !== x)) return fitView(graph, width, height, { x: 8, y: 16 }, focus);
 	const k = Math.min(1, Math.max(FIT_MIN, (width - 32) / first.w));
 	// Scale the fitting viewport so fitView still anchors the active rows and clamps to the ends of the graph.
 	const scale = k / FIT_MIN;
