@@ -717,6 +717,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(reload_ext).to_be_enabled()
             expect(demo).to_have_count(0)
             assert not fixture.exists()
+            # A generic server extension works with the built-in form before any optional page code runs.
+            ext["tools"] = ["diagnostic_tool"]
+            ext["settings"] = [{"key": "mode", "label": "Demo mode", "type": "select", "default": "off",
+                                "options": [{"value": "off", "label": "Off"}, {"value": "on", "label": "On"}]},
+                               {"key": "extra", "label": "Demo extra", "type": "boolean", "when": {"key": "mode", "equals": "on"}}]
+            ext["ui"] = {"components": ["Demo"], "mounts": [], "replaces": {"extension.settings": "Demo"}}
+            ui_path = endpoint + "/demo/ui"
+            demo_sources = {**ext["ui"], "components": {"Demo": "<p>Demo view</p>"}}
+            page.route(ui_path, lambda r: r.fulfill(json=demo_sources))
             page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
             reload_ext.click()
             opener = settings.get_by_role("article", name=ext["title"]).locator(".expand")
@@ -735,6 +744,44 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const t = h.getBoundingClientRect();
                     return b.right <= t.left && Math.abs(b.top + b.bottom - t.top - t.bottom) < 1;
                 }"""), "extension Back must sit beside the detail title"
+                detail = settings.locator('[id="extension-srv:demo"]')
+                expect(detail.get_by_text("diagnostic_tool", exact=True)).to_have_count(0)
+                expect(detail.locator("textarea")).to_have_count(0)
+                permission = detail.get_by_role("button", name=re.compile("^화면 권한"))
+                expect(permission).to_have_attribute("aria-expanded", "false")
+                expect(detail.get_by_role("button", name="이 기기에서 허용")).to_have_count(0)
+                if not from_search:
+                    # An inert fixture in this isolated browser. The next visit has different code.
+                    permission.click()
+                    expect(detail.get_by_text("Demo view", exact=True)).to_have_count(0)
+                    detail.get_by_role("button", name="이 기기에서 허용").click()
+                    expect(detail.get_by_text("Demo view", exact=True)).to_be_visible()
+                    demo_sources["components"]["Demo"] = "<p>Not approved</p>"
+                else:
+                    expect(permission).to_contain_text("코드 변경")
+                    permission.click()
+                    expect(detail.get_by_text(re.compile("서버 토큰"))).to_be_visible()
+                    expect(detail.get_by_role("button", name="이 기기에서 허용")).to_be_visible()
+                    expect(detail.get_by_text("Not approved")).to_have_count(0)
+                    detail.get_by_role("button", name=re.compile("^제공 기능")).click()
+                    expect(detail.get_by_text("diagnostic_tool", exact=True)).to_be_visible()
+                    detail.get_by_role("combobox", name="Demo mode").click()
+                    page.get_by_role("option", name="On", exact=True).click()
+                    expect(detail.get_by_role("switch", name="Demo extra")).to_be_visible()
+                    advanced = detail.get_by_role("button", name=re.compile("^고급"))
+                    advanced.click()
+                    detail.locator("textarea").fill("{")
+                    expect(detail.get_by_role("button", name="JSON 저장")).to_be_disabled()
+                    advanced.click()
+                    advanced.click()
+                    expect(detail.locator("textarea")).to_have_value("{")
+                    detail.locator("textarea").fill("{}")
+                    expect(detail.get_by_role("button", name="JSON 저장")).to_be_enabled()
+                    detail.get_by_role("button", name="이 기기에서 허용").click()
+                    expect(detail.get_by_text("Not approved", exact=True)).to_be_visible()
+                    detail.get_by_role("button", name="허용 취소").click()
+                    expect(permission).to_have_attribute("aria-expanded", "false")
+                    expect(detail.get_by_role("combobox", name="Demo mode")).to_be_visible()
                 back.click()
                 expect(opener).to_be_focused()
                 expect(settings.locator(".phead h3")).to_have_text("서버 확장")
@@ -743,6 +790,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(search).to_be_focused()
             search.fill("")
             page.unroute(endpoint)
+            page.unroute(ui_path)
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again

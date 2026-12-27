@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { untrack } from "svelte";
+	import Accordion from "../ui/Accordion.svelte";
 	import Button from "../ui/Button.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import RemoveExtensionConfirm from "./RemoveExtensionConfirm.svelte";
@@ -121,6 +122,11 @@
 		if (ext.ui && api && server) untrack(() => { void ownPageUis.ensure(server, api, name, id); });
 	});
 	const ownReady = $derived(own.status === "ready" ? own.ui : null);
+	// The source cache isn't reactive. Track the new review state even when the
+	// extension name and status are unchanged between two code revisions.
+	const review = $derived(own.status === "ask" || own.status === "changed"
+		? { ...own, fingerprint: ownPageUis.seenFingerprint(uiServer, ext.name) }
+		: null);
 	/** Only expose declared fields of this extension's schema (with `secret` values masked) to its Svelte components (`ext.settings` and `props.settings`). */
 	const projectedSettings = $derived.by(() => {
 		const raw = settings ?? {};
@@ -201,6 +207,9 @@
 	{/each}
 	{#if ext.error}<Notice tone="danger" animated role="status">{ext.error}</Notice>{/if}
 	{#if ext.enabled !== false}
+	{#if ext.ui}
+		<span class="sr-only" role="status">{own.status === "changed" ? t("코드 변경 · 재승인 필요") : ""}</span>
+	{/if}
 	<div class="notices">
 		{#if missingClient}
 			<Notice tone="warn" icon="clip" animated role="status">
@@ -221,16 +230,27 @@
 			</Notice>
 		{/if}
 
-		{#if own.status === "ask" || own.status === "changed"}
-			{@const shownFp = uiServer ? ownPageUis.seenFingerprint(uiServer, ext.name) : undefined}
-			<Notice tone="danger" icon="shield" animated role="status">
-				<span>
-					{own.status === "changed" ? t("이 확장이 화면 코드를 바꿨습니다.") : t("이 확장은 자기 설정 화면을 직접 그리는 코드를 가지고 있습니다.")}
-					{t("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 확장만 허용하세요.")}
-					<code>{own.names.join(", ")}</code>
-				</span>
-				{#snippet action()}<button type="button" disabled={busy} onclick={() => ownPageUis.allow(uiServer, ext.name, ext.settingsId, shownFp)}>{t("이 기기에서 허용")}</button>{/snippet}
-			</Notice>
+		{#if review}
+			{@const shownFp = review.fingerprint}
+			<!-- Keep review separate from consent. New code closes the disclosure and discards the old action. -->
+			{#key shownFp}
+				<Accordion>
+					{#snippet head()}
+						<span class="permission-label">{t("화면 권한")}</span>
+						<span class="summary">{review.status === "changed" ? t("코드 변경 · 재승인 필요") : t("기본 화면 사용 중")}</span>
+					{/snippet}
+					<Notice tone="danger" icon="shield" role="status">
+						<span>
+							{review.status === "changed" ? t("이 확장이 화면 코드를 바꿨습니다.") : t("이 확장은 자기 설정 화면을 직접 그리는 코드를 가지고 있습니다.")}
+							{t("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 확장만 허용하세요.")}
+							<code>{review.names.join(", ")}</code>
+						</span>
+						{#snippet action()}
+							<button type="button" disabled={busy || !shownFp} onclick={() => { if (shownFp) void ownPageUis.allow(uiServer, ext.name, ext.settingsId, shownFp); }}>{t("이 기기에서 허용")}</button>
+						{/snippet}
+					</Notice>
+				</Accordion>
+			{/key}
 		{:else if own.status === "ready"}
 			<Notice tone="info" icon="shield" animated role="status">
 				{t("이 기기에서 이 확장의 화면 코드를 실행 중입니다.")}
@@ -252,16 +272,6 @@
 		<Notice tone="warn" role="status">{t("확장이 보낸 화면을 표시하지 못했습니다.")}</Notice>
 	{/if}
 
-	{#if ext.tools.length || ext.commands.length || ext.flags.length}
-		<section class="block set-group">
-			<h3 class="section-label">{t("제공 기능")}</h3>
-			{#if provides.length}<p class="brief" title={provides.join(", ")}>{provides.join(", ")}</p>{/if}
-			{#each ext.flags as flag (flag.name)}
-				<p class="hint"><code>{flagVariable(flag.name)}</code>{flag.description ? ` — ${flag.description}` : ""}{flag.value !== undefined ? ` (${t("현재 값")}: ${String(flag.value)})` : ""}</p>
-			{/each}
-		</section>
-	{/if}
-
 	<section class="block set-group">
 		<h3 class="section-label">{t("확장 설정")}</h3>
 		{#if ownReady?.settings}
@@ -274,6 +284,20 @@
 			{@render settingsSection()}
 		{/if}
 	</section>
+
+	{#if provides.length || ext.flags.length}
+		<Accordion>
+			{#snippet head()}
+				<span>{t("제공 기능")}</span><span class="summary">{provides.length + ext.flags.length}</span>
+			{/snippet}
+			<div class="features">
+				{#each provides as name}<code>{name}</code>{/each}
+				{#each ext.flags as flag (flag.name)}
+					<p class="hint"><code>{flagVariable(flag.name)}</code>{flag.description ? ` — ${flag.description}` : ""}{flag.value !== undefined ? ` (${t("현재 값")}: ${String(flag.value)})` : ""}</p>
+				{/each}
+			</div>
+		</Accordion>
+	{/if}
 	{/if}
 </ExtensionPage>
 
@@ -281,7 +305,11 @@
 	.hint { overflow-wrap: anywhere; }
 	p { margin: 0; }
 	.description { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); }
-	.brief { font-size: var(--fs-xs); color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.permission-label { color: var(--text); }
+	.summary { margin-inline-start: auto; font-size: var(--fs-xs); color: var(--text-dim); }
+	.features { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-bottom: 8px; overflow-wrap: anywhere; }
+	.features > p { flex-basis: 100%; }
+	.features code { min-width: 0; font-size: var(--fs-xs); white-space: normal; }
 	section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 	.notices { display: flex; flex-direction: column; gap: 8px; }
 	.notices:not(:has(*)) { display: none; }

@@ -3,7 +3,6 @@
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import type { Component } from "svelte";
-	import Accordion from "../ui/Accordion.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { describeSettingErrors, fillSettingDefaults, resolveSettings, settingShown, type SettingField } from "../../lib/extensions/schema";
@@ -51,6 +50,8 @@
 	const kept = $derived(extensionDrafts.get(draftKey));
 	const draft = $derived(kept?.fields ?? savedForm);
 	const jsonDraft = $derived(kept?.json ?? null);
+	let advanced = $state(false);
+	const advancedId = $props.id();
 	function edit(key: string, next: unknown) {
 		extensionDrafts.edit(draftKey, { fields: { ...draft, [key]: next } });
 	}
@@ -110,25 +111,35 @@
 				<Switch checked={draft[field.key] === true} {disabled} label={field.label} describedby={describedBy(field)} onchange={(on) => { edit(field.key, on); }} />
 			</div>
 		{:else}
-			<label class="name" for={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</label>
+			{#snippet fieldLabel()}
+				<label class="name" for={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</label>
+			{/snippet}
 			{#if field.type === "select"}
-				<Select
-					id={fieldId(field.key)}
-					{disabled}
-					required={field.required}
-					invalid={!!error}
-					describedby={describedBy(field)}
-					value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""}
-					onchange={(value) => { edit(field.key, value); }}
-					options={[
-						...(!field.required && field.default === undefined ? [{ value: "", label: t("선택 안 함") }] : typeof draft[field.key] !== "string" || draft[field.key] === "" ? [{ value: "", label: t("선택하세요"), disabled: true }] : []),
-						...(field.options ?? []),
-					]}
-				/>
-			{:else if field.type === "number"}
-				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
+				<div class="choice">
+					{@render fieldLabel()}
+					<Select
+						size="sm"
+						width="min(52%, 240px)"
+						id={fieldId(field.key)}
+						{disabled}
+						required={field.required}
+						invalid={!!error}
+						describedby={describedBy(field)}
+						value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""}
+						onchange={(value) => edit(field.key, value)}
+						options={[
+							...(!field.required && field.default === undefined ? [{ value: "", label: t("선택 안 함") }] : typeof draft[field.key] !== "string" || draft[field.key] === "" ? [{ value: "", label: t("선택하세요"), disabled: true }] : []),
+							...(field.options ?? []),
+						]}
+					/>
+				</div>
 			{:else}
-				<input id={fieldId(field.key)} class:saved-secret={field.secret && configuredSecretSet.has(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? savedSecretMask() : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
+				{@render fieldLabel()}
+				{#if field.type === "number"}
+					<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
+				{:else}
+					<input id={fieldId(field.key)} class:saved-secret={field.secret && configuredSecretSet.has(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? savedSecretMask() : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
+				{/if}
 			{/if}
 		{/if}
 		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
@@ -165,13 +176,14 @@
 	<div class="btn-row">
 		<Button size="sm" type="submit" disabled={disabled || !resolved.ok}>{saveLabel}</Button>
 		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
+		<Button size="sm" variant="ghost" class="end json-toggle" aria-expanded={advanced} aria-controls={advanced ? advancedId : undefined} title={t("고급: JSON 직접 편집")} onclick={() => advanced = !advanced}>
+			{jsonDraft === null ? t("고급") : `${t("고급")} · ${t("변경됨")}`}
+		</Button>
 	</div>
 </form>
 
-<div class="advanced">
-<Accordion>
-	{#snippet head()}{t("고급: JSON 직접 편집")}{/snippet}
-	<div class="body">
+{#if advanced}
+	<div class="body" id={advancedId}>
 		<label class="name" for={fieldId("$json")}>{t("설정 JSON 객체")}</label>
 		<textarea id={fieldId("$json")} rows="6" spellcheck="false" value={jsonText} {disabled} aria-invalid={jsonProblem ? "true" : undefined} aria-describedby={jsonProblem ? `${fieldId("$json")}-error` : undefined} oninput={(event) => { extensionDrafts.edit(draftKey, { json: event.currentTarget.value }); }}></textarea>
 		{#if jsonProblem}<p class="hint danger" id="{fieldId("$json")}-error">{jsonProblem}</p>{/if}
@@ -180,8 +192,7 @@
 			<Button size="sm" disabled={disabled || jsonDraft === null || !!jsonProblem} onclick={saveJson}>{t("JSON 저장")}</Button>
 		</div>
 	</div>
-</Accordion>
-</div>
+{/if}
 
 <style>
 	.settings, .field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -207,6 +218,12 @@
 	input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 	.invalid input, textarea[aria-invalid="true"] { border-color: var(--danger); }
 	input:disabled, textarea:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); }
-	.advanced { margin-top: 0; }
+	.btn-row :global(.json-toggle) { flex: none; color: var(--text-dim); }
+	.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+	.choice .name { min-width: 0; }
+	.choice :global(.sel) { flex: none; }
+	@media (max-width: 480px) {
+		.choice :global(.sel) { width: 60%; }
+	}
 	.body { gap: 8px; }
 </style>

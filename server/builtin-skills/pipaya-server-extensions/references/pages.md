@@ -36,7 +36,7 @@ A pure server extension can carry Svelte for its own settings page, no client co
 ```json
 "pipaya": {
   "settings": [{ "key": "interval", "type": "number", "label": "Interval", "min": 1, "max": 60, "component": "Slider" }],
-  "components": { "Slider": "ui/Slider.svelte", "Banner": "ui/Banner.svelte" },
+  "components": { "Slider": "ui/Slider.svelte", "Banner": "ui/Banner.svelte", "Section": "ui/Section.svelte" },
   "mounts": [{ "slot": "extension.page.top", "component": "Banner" }],
   "replaces": { "extension.settings": "Section" }
 }
@@ -44,7 +44,7 @@ A pure server extension can carry Svelte for its own settings page, no client co
 
 `components` maps a PascalCase name to a `.svelte` file inside the folder (≤20, ≤64 KB each; a missing or oversized file is left out). The server lists the names and mounts as `ui` in `GET /server-extensions` and serves the sources at `GET /server-extensions/:extension/ui`. The reach is the extension's own page only: `mounts` accepts just the slot `extension.page.top`, `replaces` just the part `extension.settings`, and a settings field names a component with `"component"`; anything else is dropped by the server and refused by the client. Components are written like those of a client `ui-components` package (the `pipaya` kit, props `{ id, extension, serverId, settings, fields, panel, disabled, save(partial), call(method, params), fallback }`; a field component gets `{ field, value, onchange, disabled, settings, error, fallback }`; see `pipaya-client-extensions`, `references/trusted-ui.md`). `call` and `save` go to the server the page is shown for, even if another server is active. A runnable example is `examples/extensions/page-demo/`.
 
-It runs in the app itself with full access, so **nothing runs until the user allows it on that device**, for exactly this code (the agreement is the SHA-256 of the components, mounts and part; changed code asks again; one agreement per server and extension; "Revoke" withdraws consent; safe mode runs none of it). Until then, and when a component throws, the declarative page and the generic form are shown, so keep the essentials there. An older app ignores `pipaya.components` (the keys are unknown to it): detect nothing, just keep the declarative fallback.
+It runs in the app itself with full access, so **nothing runs until the user allows it on that device**, for exactly this code (the agreement is the SHA-256 of the components, mounts and part; changed code asks again; one agreement per server and extension; "Revoke" withdraws consent; safe mode runs none of it). Open **Page permissions** on the server extension’s page to review the warning and allow the code on this device. Opening the disclosure alone never grants access. Until then, and when a component throws, the declarative page and the generic form are shown, so keep the essentials there. An older app ignores `pipaya.components` (the keys are unknown to it): detect nothing, just keep the declarative fallback.
 
 ## A richer page: Svelte from the client half
 
