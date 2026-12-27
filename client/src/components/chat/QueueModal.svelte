@@ -201,7 +201,6 @@
 	{#if view && detail}
 		<DialogBody>
 			<p class="when">
-				<QueueBadge q={view} />
 				<span>{view.mode === "steer" ? t("지금 답변 중에 전달") : t("현재 작업이 모두 끝난 뒤 실행")}</span>
 			</p>
 			{#if editing !== null}
@@ -305,6 +304,7 @@
 		color: var(--text-dim);
 	}
 	@media (hover: hover) {
+		li:not(.on):not(:hover):not(:focus-within) .rm { visibility: hidden; }
 		.rm:hover {
 			color: var(--text);
 			background: var(--bg-hover);
