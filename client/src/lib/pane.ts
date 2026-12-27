@@ -25,6 +25,8 @@ export function paneModels(pane: PaneCtx) {
 const KEY = Symbol("pane");
 
 export function setPane(get: () => PaneCtx): void {
+	// A transcript range overrides chat, not the enclosing pane's live composer registration.
+	let insertPath: PaneCtx["insertPath"];
 	setContext<PaneCtx>(KEY, {
 		get id() {
 			return get().id;
@@ -37,6 +39,12 @@ export function setPane(get: () => PaneCtx): void {
 		},
 		get server() {
 			return get().server ?? app.serverId;
+		},
+		get insertPath() {
+			return insertPath ?? get().insertPath;
+		},
+		set insertPath(handler: PaneCtx["insertPath"]) {
+			insertPath = handler;
 		},
 		get chat() {
 			return get().chat ?? null;
