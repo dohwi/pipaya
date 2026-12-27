@@ -377,7 +377,7 @@ jobs:
     needs: [validate, windows, macos, android]
     if: needs.validate.outputs.should_release == 'true' && ((inputs.channel == 'canary' && github.ref == 'refs/heads/dev') || (inputs.channel != 'canary' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
       actions: read
@@ -399,6 +399,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           BASE: https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}
         run: |
+          # Re-running just the publish job must reproduce the exact manifest bytes.
+          COMMIT_EPOCH="$(git show -s --format=%ct HEAD)"
+          export COMMIT_EPOCH
           python3 - <<'PY'
           import json, os
           from datetime import datetime, timezone
@@ -414,7 +417,7 @@ jobs:
               "windows-x86_64": {"signature": sig(f"{product}-windows-x64-setup.exe"), "url": f"{base}/{product}-windows-x64-setup.exe"},
               "darwin-aarch64": {"signature": sig(f"{product}-macos-arm64.app.tar.gz"), "url": f"{base}/{product}-macos-arm64.app.tar.gz"},
           }
-          manifest = {"version": os.environ["VERSION"].removeprefix("v"), "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "platforms": platforms}
+          manifest = {"version": os.environ["VERSION"].removeprefix("v"), "pub_date": datetime.fromtimestamp(int(os.environ["COMMIT_EPOCH"]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "platforms": platforms}
           Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
       # Immutable per attempt; never included in the *-release download pattern.
