@@ -1594,6 +1594,7 @@ export interface StableSeedPreview {
 		settings: number;
 		credentials: number;
 		customProviders: number;
+		icons?: number;
 		extensions: number;
 		sharedLogins: number;
 	};
@@ -1612,6 +1613,7 @@ export interface StableSeedImportOptions {
 }
 
 export interface StableSeedImportResult {
+	icons?: { copied: number; skipped: number; errors: number };
 	source: string;
 	settings: number;
 	credentials: number;

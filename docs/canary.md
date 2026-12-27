@@ -24,10 +24,11 @@ On its first start, a canary server copies the configuration of the stable serve
 
 Settings → Backup → Import from stable checks the running canary server’s environment, not the chat shell. Only the owner can import server settings. A missing `PIPAYA_SEED_FROM`, a missing folder, a folder without `pipaya.db` or the canary’s own data folder are separate diagnostics. Correct the service environment and restart it if needed. Device settings may still be available separately.
 
-- **Copied**: settings (default and role models, MCP servers, skills, compaction, retention, tools), API keys, custom providers, extra connection keys, the client extension list and favourites, model icons, server extensions with their settings, extension data, and locale packs.
+- **Copied**: settings (default and role models, MCP servers, skills, compaction, retention, tools), API keys, custom providers, extra connection keys, the client extension list and favourites, model icons, [item icons](tool-icons.md), server extensions with their settings, and locale packs.
 - **Shared, not copied**: agent CLI accounts (Claude Code, Codex, Antigravity). They point at the stable server's login folders, so both servers use the same login and its token refreshes.
 - **Not copied**: conversations, the admin token, paired devices, push registrations, the installation id, extension data (`extension-data/`, each extension's own state of that server), and model-provider OAuth logins. Sign those in again on the canary: a refresh token copied to two servers can sign the other one out.
-- It runs once per data folder; `<data>/seeded-from.json` records what was imported. Delete that file and restart to import again. What the canary already has is kept; only missing rows, extensions and files are added.
+- It runs once per data folder; `<data>/seeded-from.json` records what was imported. To repair missing icons on an existing canary, use **Import from stable → Merge** with only **Server settings** selected. What the canary already has is kept; only missing rows, extensions and files are added.
+- Server settings include PNGs under `icons/mcp`, `icons/tools` and `icons/client` (up to 512×512 and 64 KiB each). Overwrite saves each replaced file at the same relative path in the pre-import backup. Neither mode removes icons absent from stable. A failed icon or folder is counted separately and does not stop other imports. Skill and role icons live beside their definitions outside this transfer; server extension artwork travels with the extension.
 - It reads a consistent snapshot of stable's database, even while stable is running, and never writes to stable.
 
 Notes:
