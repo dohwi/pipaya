@@ -88,17 +88,31 @@
 	}
 	/* ModelField's narrow rules now see the slot. Restore each optional item only when
 	   there is room for it alongside the logo and a readable stretch of model name. */
-	@container model-slot (min-width: 112px) {
+	@container model-slot (max-width: 187px) {
+		.model-slot > :global(.trigger.inline) {
+			gap: 2px;
+			padding-inline: 2px;
+		}
+		.model-slot > :global(.trigger.inline .tag) {
+			padding-inline: 4px;
+		}
+	}
+	@container model-slot (min-width: 138px) {
+		.model-slot > :global(.trigger.inline .tag.speed[data-tier="auto"]) {
+			display: inline-flex;
+		}
+	}
+	@container model-slot (min-width: 216px) {
 		.model-slot > :global(.trigger.inline .chev) {
 			display: grid;
 		}
 	}
-	@container model-slot (min-width: 168px) {
+	@container model-slot (min-width: 110px) {
 		.model-slot > :global(.trigger.inline .tag.think) {
 			display: inline-flex;
 		}
 	}
-	@container model-slot (min-width: 232px) {
+	@container model-slot (min-width: 188px) {
 		.model-slot > :global(.trigger.inline .tag.speed) {
 			display: inline-flex;
 		}

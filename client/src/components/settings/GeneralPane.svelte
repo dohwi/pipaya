@@ -148,7 +148,7 @@
 		<Segmented size="sm" full={false} label={t("CLI 실행 중 보내기")} value={app.prefs.cliRunningEnter} onchange={(id) => app.prefs.setCliRunningEnter(id)} options={runningEnterOptions} />
 	</SettingRow>
 	{#if touchHold}
-		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("끼워 넣기가 기본일 때만 길게 눌러 바로 대기열에 넣습니다. 그 외에는 두 동작 중 하나를 선택합니다")}>
+		<SettingRow label={t("길게 눌러 바로 대기열에 넣기")} hint={t("넓은 화면에서 끼워 넣기가 기본일 때 적용됩니다. 좁은 화면에서는 번개를 길게 누르면 항상 대기열에 넣습니다")}>
 			<Switch checked={app.prefs.holdToQueue} label={t("길게 눌러 바로 대기열에 넣기")} onchange={(on) => app.prefs.setHoldToQueue(on)} />
 		</SettingRow>
 	{/if}

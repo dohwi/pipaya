@@ -33,6 +33,7 @@
 		onsteer,
 		onstop,
 		folded = false,
+		merged = false,
 		holdToQueue = false,
 		isCommand = false,
 		onschedule,
@@ -60,6 +61,7 @@
 		folded?: boolean;
 		/** Touch: hold the running send button to queue directly instead of opening the steer/queue chooser. */
 		holdToQueue?: boolean;
+		merged?: boolean;
 		/** The draft is a slash command: the send button runs it. */
 		isCommand?: boolean;
 		/** Opens the schedule sheet (right-click or touch-hold the idle button, or the chooser's row mid-run); absent = this chat cannot schedule. */
@@ -69,8 +71,10 @@
 	const mode = $derived(compacting ? "compacting" : running ? "running" : "idle");
 	const fold = $derived(folded && mode === "idle");
 
-	// The primary circle follows the send key. Both actions also work with a single tap.
-	const directQueue = $derived(holdToQueue && !queueFirst);
+	// Never turn a hold into an interrupt when the user chose queue as the primary action.
+	const directQueue = $derived(!queueFirst && (merged || holdToQueue));
+	const hintId = $props.id();
+	const holdHint = $derived(queueFirst ? t("길게 눌러 전송 메뉴 열기") : t("길게 눌러 바로 대기열에 넣기"));
 	const queueTitle = $derived(queueKey ? t("현재 작업이 모두 끝난 뒤 실행 ({key})", { key: queueKey }) : t("현재 작업이 모두 끝난 뒤 실행"));
 	const steerTitle = $derived(acpChat
 		? t("끼워 넣으면 CLI가 현재 답변을 중단할 수 있습니다") + (steerKey ? ` (${steerKey})` : "")
@@ -81,7 +85,7 @@
 	const coarse = () => typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches;
 	const hold = createSendHoldController({
 		canHold: () => online && !sending && (mode === "running" ? hasInput : mode === "idle" && !!onschedule),
-		holdToQueue: () => mode === "running" && directQueue && coarse(),
+		holdToQueue: () => mode === "running" && directQueue && (merged || coarse()),
 		vibrate: () => navigator.vibrate?.(10),
 		onOpenMenu: () => {
 			if (mode === "idle") onschedule?.();
@@ -101,6 +105,18 @@
 		if (isHoldPointer(e, mode)) hold.start();
 		else if (e.button === 0) hold.reset();
 	}
+	function checkDrag(e: PointerEvent) {
+		// Touch uses implicit pointer capture: leaving the button need not fire pointerleave.
+		if (!hold.pending) return;
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) hold.discard();
+	}
+	function runningKey(e: KeyboardEvent) {
+		if (!merged || e.key !== "ArrowDown") return;
+		e.preventDefault();
+		e.stopPropagation();
+		menu = true;
+	}
 	function scheduleContext(e: MouseEvent) {
 		if (mode !== "idle" || !online || sending || !onschedule) return;
 		e.preventDefault();
@@ -112,6 +128,8 @@
 		hold.cancel();
 	}
 	function primaryClick(e: MouseEvent) {
+		// Keyboard and assistive clicks have no preceding pointerdown to reset a cancelled gesture.
+		if (e.detail === 0 && !(e as PointerEvent).pointerType) hold.reset();
 		hold.handleClick(() => e.preventDefault());
 	}
 	function closeMenu(returnFocus = false) {
@@ -186,7 +204,7 @@
 				</button>
 				<button class="send stop tap" onclick={onstop} disabled={!online} aria-label={t("압축 취소")} title={t("컨텍스트 압축 취소")}><Icon name="stop" /></button>
 			{:else if mode === "running"}
-				<div class="stack">
+				<div class="stack" class:merged>
 					{#if isCommand}
 						<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("명령 실행")} title={sendKey ? t("명령 실행 ({key})", { key: sendKey }) : t("명령 실행")}><Icon name="send" /></button>
 					{:else if hasInput}
@@ -195,6 +213,7 @@
 						<Icon name={queueFirst ? "bolt" : "list"} />
 					</button>
 					<div class="steerwrap">
+						{#if merged}<span id={hintId} hidden>{holdHint}</span>{/if}
 						{#if menu}
 							<!-- The menu container only routes arrow/Esc keys to its menuitem buttons. -->
 							<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -216,18 +235,25 @@
 							bind:this={primaryBtn}
 							class="mode primary tap" class:bolt={!queueFirst}
 							disabled={!online || sending}
-							aria-haspopup={directQueue ? undefined : "menu"}
-							aria-expanded={directQueue ? undefined : menu}
+							aria-haspopup={merged || !directQueue ? "menu" : undefined}
+							aria-describedby={merged ? hintId : undefined}
+							aria-expanded={merged || !directQueue ? menu : undefined}
+							onkeydown={runningKey}
+							onpointermove={checkDrag}
 							onpointerdown={pressStart}
 							onpointerup={pressEnd}
-							onpointerleave={pressEnd}
-							onpointercancel={pressEnd}
-							oncontextmenu={(e) => coarse() && e.preventDefault()}
+							onpointerleave={() => { if (hold.pending) hold.discard(); }}
+							onpointercancel={hold.discard}
+							oncontextmenu={(e) => {
+								if (merged || coarse()) e.preventDefault();
+								if (merged && e.button === 2 && lastPointer === "mouse") menu = true;
+							}}
 							onclick={primaryClick}
 							aria-label={queueFirst ? t("대기열") : t("끼워 넣기")}
-							title={queueFirst ? queueTitle : steerTitle}
+							title={merged ? holdHint : queueFirst ? queueTitle : steerTitle}
 						>
 							<Icon name={queueFirst ? "list" : "bolt"} />
+							{#if merged}<span class="hold-mark" aria-hidden="true"><Icon name={queueFirst ? "bolt" : "list"} /></span>{/if}
 						</button>
 					</div>
 					{/if}
@@ -446,6 +472,44 @@
 	.stack .mode.bolt :global(svg),
 	.opt .ico.bolt :global(svg) {
 		stroke-width: 1.5;
+	}
+	/* Keep the second action in the accessibility tree and restore its full circle on Tab. */
+	.merged .secondary:not(:focus-visible) {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		clip-path: inset(50%);
+	}
+	.merged .primary {
+		position: relative;
+	}
+	.hold-mark {
+		position: absolute;
+		bottom: -1px;
+		right: -1px;
+		display: grid;
+		place-items: center;
+		width: 16px;
+		height: 16px;
+		border-radius: 50%;
+		background: var(--bg-active);
+		color: var(--text);
+		box-shadow: 0 0 0 1px var(--bg-elev);
+		pointer-events: none;
+	}
+	.stack .mode .hold-mark :global(svg) {
+		width: 12px;
+		height: 12px;
+		stroke-width: 2;
+	}
+	/* Override the generic aria-expanded row tint so the bolt keeps its contrast. */
+	.stack.merged .mode.primary:active:not(:disabled) {
+		background: var(--accent);
+	}
+	.merged .primary:active .hold-mark {
+		background: var(--accent);
+		color: var(--accent-fg);
+		transform: scale(1.25);
 	}
 	/* no positioned ancestor here on purpose: the menu anchors to the composer box, like the slash menu */
 	.menu {
