@@ -74,7 +74,7 @@
 		{#if caps.tokens}
 			<SettingRow label={t("압축 기준 토큰")} for={tokenId} dim={!on} hint={t("이만큼 차면 {name}이(가) 압축합니다. 비워 두면 {name} 기본값", { name })}>
 				<NumberField id={tokenId} width="120px" min={ACP_COMPACT.minTokens} max={ACP_COMPACT.maxTokens} step={10000} placeholder={t("기본")}
-					value={value.tokenLimit ?? ""} disabled={busy || !on} ariaLabel={t("압축 기준 토큰")} onchange={saveTokens} />
+					value={value.tokenLimit ?? ""} disabled={busy || !on} ariaLabel={t("압축 기준 토큰")} oninput={() => (tokensError = "")} onchange={saveTokens} />
 			</SettingRow>
 			{#if tokensError}<p class="hint danger" role="alert">{tokensError}</p>{/if}
 		{/if}
@@ -93,8 +93,29 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+		container-type: inline-size;
 	}
 	.hint {
 		margin: 0;
+	}
+
+	section :global(.range) {
+		grid-template-columns: minmax(0, 1fr) 64px;
+	}
+	/* Keep the track usable even in a narrow settings pane with a wide viewport. */
+	@container (max-width: 360px) {
+		section :global(.range) {
+			grid-template-columns: minmax(0, 1fr) auto;
+			row-gap: 4px;
+		}
+		section :global(.range > label) {
+			display: contents;
+		}
+		section :global(.range input) {
+			grid-row: 2;
+			grid-column: 1 / -1;
+			width: 100%;
+			height: 36px;
+		}
 	}
 </style>
