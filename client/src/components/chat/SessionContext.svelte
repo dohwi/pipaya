@@ -27,7 +27,7 @@
 	let refresh = $state(0);
 	/** Which sources are unfolded, by key. A plain <details> snaps open, so the fold is drawn by hand to animate. */
 	let opened = $state<Record<string, boolean>>({});
-	const scope = { global: msg("전역 AGENTS.md"), ancestor: msg("상위 폴더 AGENTS.md"), cwd: msg("프로젝트 AGENTS.md") };
+	const scope = { global: msg("전역"), ancestor: msg("상위 폴더"), cwd: msg("프로젝트") };
 	/** AGENTS.md filter: all, the global file, or the project's (its folder and the ones above it). Numbers keep the apply order. */
 	type Part = "all" | "global" | "project";
 	let part = $state<Part>("all");
@@ -69,8 +69,10 @@
 		const id = sessionId;
 		const dir = id ? "" : cwd;
 		const source = api;
+		const model = app.effectiveModelOf(id);
+		const target = model ? { provider: model.provider, model: model.id } : undefined;
 		untrack(() => { loading = true; error = ""; });
-		return abortable((signal) => (id ? source.sessionContext(id, signal) : source.previewContext(dir, signal)), {
+		return abortable((signal) => (id ? source.sessionContext(id, signal) : source.previewContext(dir, signal, target)), {
 			delay: running && untrack(() => data !== null) ? 200 : 0,
 			ok: (result) => (data = result),
 			// Duck-typed: don't depend on class identity (HMR/duplicated module instances break instanceof).
@@ -181,7 +183,10 @@
 				{/if}
 				<h2 class="part">{t("사용자 정의")}</h2>
 				<section class="group">
-					<h3>{t("AGENTS.md (적용 순서)")}</h3>
+					<h3>{t("지침 (적용 순서)")}</h3>
+					{#if data.instructionTarget}
+						<p class="note mono">{data.instructionTarget.provider} / {data.instructionTarget.id} · {bytes(data.instructions.reduce((n, i) => n + i.bytes, 0))}</p>
+					{/if}
 					{#if data.instructions.length}
 						<div class="tabs"><Segmented tabs label={t("적용 범위")} value={part} onchange={(id) => (part = id)} options={[
 							{ id: "all", label: `${t("전체")} ${partCount("all")}` },
@@ -192,14 +197,14 @@
 					{#each data.instructions as instruction, i (instruction.path)}
 						{#if inPart(instruction)}
 						<div class="source">
-							{@render foldHead(instruction.path, `${i + 1}. ${instruction.path}`, `${t(scope[instruction.scope])} · ${bytes(instruction.bytes)}`, true)}
+							{@render foldHead(instruction.path, `${i + 1}.\u00a0${instruction.path}`, `${t(scope[instruction.scope])} · ${instruction.modelSpecific ? t("모델별 지침") : "AGENTS.md"} · ${bytes(instruction.bytes)}`, true)}
 							{#if opened[instruction.path]}<pre in:collapseIn out:collapseOut>{instruction.content}</pre>{/if}
 						</div>
 						{/if}
 					{:else}
-						<EmptyState tone="dashed" compact>{t("적용된 AGENTS.md가 없습니다. (전역·상위 폴더·프로젝트 모두 없음)")}</EmptyState>
+						<EmptyState tone="dashed" compact>{t("적용된 지침 파일이 없습니다.")}</EmptyState>
 					{/each}
-					{#if data.instructions.length && !partCount(part)}<EmptyState tone="dashed" compact>{t("이 범위에 적용된 AGENTS.md가 없습니다.")}</EmptyState>{/if}
+					{#if data.instructions.length && !partCount(part)}<EmptyState tone="dashed" compact>{t("이 범위에 적용된 지침 파일이 없습니다.")}</EmptyState>{/if}
 				</section>
 				<div class="rest">
 					<h2 class="part">{t("시스템 정의")}</h2>
@@ -314,7 +319,7 @@
 	.inner > .source, .inner > .note { margin: 0; }
 	/* a group caption after a row starts a new block: 16px above it, 8px to its own rows */
 	.inner > .source + .note { margin-top: 8px; }
-	.note { margin: 0 0 8px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
+	.note { overflow-wrap: anywhere; margin: 0 0 8px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); }
 	.when-line { display: block; margin-top: 4px; font-size: var(--fs-2xs); line-height: 16px; color: var(--text-faint); overflow-wrap: anywhere; }
 
 	.summary-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 16px; background: var(--bg-side); }

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildApp, type App } from "../src/app.ts";
 import type { Config } from "../src/config.ts";
 import { ECHO_MODEL, echoProviderBody, startEchoUpstream, type EchoUpstream } from "./support/openai-upstream.ts";
@@ -22,6 +22,28 @@ const api = async (method: any, url: string, payload?: unknown) => {
 		...(payload !== undefined ? { payload: JSON.stringify(payload) } : {}),
 	});
 	return { status: r.statusCode, json: r.body ? r.json() : undefined };
+};
+
+/** A model instruction file: strict YAML frontmatter first, then the body the model sees. */
+const instructionFile = (path: string, models: string[], body: string) => {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `---\nmodels: [${models.map((m) => `'${m}'`).join(", ")}]\n---\n${body}`);
+};
+
+/** The system message the upstream actually received. */
+const systemOf = (r: { body: any }): string | undefined => r.body?.messages?.find((m: any) => m.role === "system")?.content;
+
+const chatRequests = (model?: string) =>
+	upstream.requests.filter((r) => r.path.endsWith("/chat/completions") && (!model || r.body?.model === model));
+
+/** Only the session agent's own requests: helper calls (titles, summaries) carry a different system prompt. */
+const mainRequests = (model?: string) => chatRequests(model).filter((r) => systemOf(r)?.includes("Environment: home cwd="));
+
+/** The system prompt the given turn sent to `model`; each turn text is unique, so older turns never match. */
+const systemFor = (text: string, model?: string) => {
+	const req = mainRequests(model).filter((r) => JSON.stringify(r.body.messages ?? []).includes(text)).at(-1);
+	if (!req) throw new Error(`no chat request for ${model ?? "any model"} in the turn ${JSON.stringify(text)}`);
+	return systemOf(req)!;
 };
 
 let failPrimary = false;
@@ -83,7 +105,11 @@ describe("fallback model", () => {
 	const unavailable = () => Response.json({ error: { message: "rate limit exceeded", type: "rate_limit_error" } }, { status: 429 });
 
 	test("a healthy call stays on A; a failed call after a completed tool switches immediately to B, ahead of fallback", async () => {
-		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		const cwd = join(ws, "running-selection");
+		const rules = join(cwd, ".agents", "models", "primary.md");
+		instructionFile(rules, [ECHO_MODEL.id], "RUNNING-ORIGINAL");
+		instructionFile(join(dirname(rules), "selected.md"), [SELECTED.id], "RUNNING-SELECTED");
+		const id = (await api("POST", "/sessions", { cwd })).json.id as string;
 		await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } });
 		const events: unknown[] = [];
 		const off = app.bus.subscribe((e) => {
@@ -93,12 +119,18 @@ describe("fallback model", () => {
 		intercept = async (body) => {
 			if (body.model !== ECHO_MODEL.id) return;
 			if (body.messages.at(-1).role === "tool") return unavailable();
+			instructionFile(rules, [ECHO_MODEL.id], "RUNNING-EDITED");
 			await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
 		};
 		try {
 			await api("POST", `/sessions/${id}/messages`, { text: "!ls {}" });
 			await untilIdle(id);
 			expect(requestModels()).toEqual([ECHO_MODEL.id, ECHO_MODEL.id, SELECTED.id]);
+			const prompts = chatRequests().map(systemOf);
+			expect(prompts[0]).toContain("RUNNING-ORIGINAL");
+			expect(prompts[1]).toBe(prompts[0]);
+			expect(prompts[2]).toContain("RUNNING-SELECTED");
+			expect(prompts[2]).not.toContain("RUNNING-ORIGINAL");
 			expect(events).toEqual([{ provider: "echo", model: ECHO_MODEL.id, target: { provider: "echo", model: SELECTED.id } }]);
 			const msgs = (await api("GET", `/sessions/${id}/messages`)).json.messages;
 			expect(msgs.filter((m: any) => m.role === "toolResult")).toHaveLength(1);
@@ -280,7 +312,10 @@ describe("fallback model", () => {
 
 	test("subagent delegate falls back on repeated zero-output failures too", async () => {
 		expect((await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } })).status).toBe(200);
-		const id = (await api("POST", "/sessions", { cwd: ws })).json.id as string;
+		const cwd = join(ws, "child-fallback");
+		instructionFile(join(cwd, ".agents", "models", "a.md"), [ECHO_MODEL.id], "CHILD-A");
+		instructionFile(join(cwd, ".agents", "models", "b.md"), [FALLBACK.id], "CHILD-B");
+		const id = (await api("POST", "/sessions", { cwd })).json.id as string;
 		upstream.requests.length = 0;
 		failPrimary = true;
 		await api("PATCH", `/sessions/${id}`, { model: FALLBACK.id });
@@ -294,6 +329,138 @@ describe("fallback model", () => {
 		expect(toolRes?.isError).toBe(false);
 		expect(toolRes?.details?.model).toBe(`echo/${FALLBACK.id}`);
 		expect(JSON.stringify(toolRes?.content)).toContain("Echo: check files");
+		const attempts = chatRequests().map(systemOf).filter(prompt => prompt?.includes("You work for another agent"));
+		expect(attempts[0]).toContain("CHILD-A");
+		expect(attempts.at(-1)).toContain("CHILD-B");
+		expect(attempts.at(-1)).not.toContain("CHILD-A");
 		failPrimary = false;
+	}, { timeout: 20_000 });
+
+	test("model instructions follow the actual target: primary, fallback, reselection and delegate", async () => {
+		const proj = join(ws, "instructions-targets");
+		const models = join(proj, ".agents", "models");
+		mkdirSync(models, { recursive: true });
+		writeFileSync(join(proj, "AGENTS.md"), "PROJECT-COMMON-RULES");
+		instructionFile(join(models, "common.md"), ["*"], "MODEL-COMMON-RULES");
+		instructionFile(join(models, "primary.md"), [ECHO_MODEL.id], "PRIMARY-ONLY-RULES");
+		instructionFile(join(models, "fallback.md"), [FALLBACK.id], "FALLBACK-ONLY-RULES");
+		instructionFile(join(models, "selected.md"), [SELECTED.id], "SELECTED-ONLY-RULES");
+		const id = (await api("POST", "/sessions", { cwd: proj })).json.id as string;
+		/** Every send starts from a clean request log, so "last request for X" is this turn. */
+		const send = async (text: string) => {
+			upstream.requests.length = 0;
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await untilIdle(id);
+		};
+		expect((await api("PUT", "/fallback-model", { model: { provider: "echo", model: FALLBACK.id } })).status).toBe(200);
+		try {
+			// The primary gets the common files plus its own body, and nothing of the other models.
+			await send("primary target");
+			const primary = systemFor("primary target", ECHO_MODEL.id);
+			for (const text of ["PROJECT-COMMON-RULES", "MODEL-COMMON-RULES", "PRIMARY-ONLY-RULES"]) expect(primary).toContain(text);
+			expect(primary).not.toContain("FALLBACK-ONLY-RULES");
+			expect(primary).not.toContain("SELECTED-ONLY-RULES");
+			// The context API renders the very prompt the upstream received.
+			expect((await api("GET", `/sessions/${id}/context`)).json.effectiveSystemPrompt).toBe(primary);
+
+			// The fallback carries its own body, never the failing primary's; the session keeps its model.
+			failPrimary = true;
+			await send("fallback target");
+			const fallback = systemFor("fallback target", FALLBACK.id);
+			expect(fallback).toContain("MODEL-COMMON-RULES");
+			expect(fallback).toContain("FALLBACK-ONLY-RULES");
+			expect(fallback).not.toContain("PRIMARY-ONLY-RULES");
+			// The failed attempts in the same turn were still addressed to the primary target.
+			expect(systemFor("fallback target", ECHO_MODEL.id)).toContain("PRIMARY-ONLY-RULES");
+			expect((await api("GET", `/sessions/${id}`)).json.model).toBe(ECHO_MODEL.id);
+
+			// Healthy again: the primary is restored, with its own instructions.
+			failPrimary = false;
+			await send("primary restored");
+			const restored = systemFor("primary restored", ECHO_MODEL.id);
+			expect(restored).toContain("PRIMARY-ONLY-RULES");
+			expect(restored).not.toContain("FALLBACK-ONLY-RULES");
+
+			// Switching the selection switches the instructions, and switching back restores them.
+			expect((await api("PATCH", `/sessions/${id}`, { model: SELECTED.id })).status).toBe(200);
+			await send("selected target");
+			const selected = systemFor("selected target", SELECTED.id);
+			expect(selected).toContain("MODEL-COMMON-RULES");
+			expect(selected).toContain("SELECTED-ONLY-RULES");
+			expect(selected).not.toContain("PRIMARY-ONLY-RULES");
+			expect((await api("PATCH", `/sessions/${id}`, { model: ECHO_MODEL.id })).status).toBe(200);
+			await send("primary again");
+			const again = systemFor("primary again", ECHO_MODEL.id);
+			expect(again).toContain("PRIMARY-ONLY-RULES");
+			expect(again).not.toContain("SELECTED-ONLY-RULES");
+
+			// A subagent on another target keeps its role prompt and never receives the parent-only instructions.
+			expect((await api("PUT", "/configuration/delegate", { roles: "any", policy: "allowlist", models: [`echo/${SELECTED.id}`], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 })).status).toBe(200);
+			await send(`!delegate {"role":"explore","task":"inspect instructions","model":"echo/${SELECTED.id}"}`);
+			// A subagent prompt always names its role and working directory, whatever the role file says.
+			const delegated = chatRequests(SELECTED.id).map((r) => systemOf(r))
+				.filter((s) => !!s && s.includes("You work for another agent") && s.includes(`Working directory: ${proj}`)) as string[];
+			expect(delegated).toHaveLength(1);
+			expect(delegated[0]).toContain("You work for another agent");
+			// Common rules and the selected model’s rules accompany the role.
+			expect(delegated[0]).not.toBe(primary);
+			for (const text of ["PROJECT-COMMON-RULES", "MODEL-COMMON-RULES", "SELECTED-ONLY-RULES"]) expect(delegated[0]).toContain(text);
+			expect(delegated[0]).not.toContain("PRIMARY-ONLY-RULES");
+			const toolRes = ((await api("GET", `/sessions/${id}/messages`)).json.messages as any[]).find((m) => m.role === "toolResult")?.message;
+			expect(toolRes?.isError).toBe(false);
+			expect(toolRes?.details?.model).toBe(`echo/${SELECTED.id}`);
+		} finally {
+			failPrimary = false;
+			await api("PUT", "/configuration/delegate", { roles: "any", policy: "defined", models: [], maxConcurrent: 4, maxCalls: 12, maxTurns: 30 });
+			await api("PUT", "/fallback-model", { model: null });
+		}
+	}, { timeout: 30_000 });
+
+	test("creating, editing or deleting a nonmatching model file leaves the actual system prompt untouched", async () => {
+		const proj = join(ws, "instructions-cache");
+		const models = join(proj, ".agents", "models");
+		mkdirSync(models, { recursive: true });
+		writeFileSync(join(proj, "AGENTS.md"), "CACHE-PROJECT-RULES");
+		instructionFile(join(models, "primary.md"), [ECHO_MODEL.id], "CACHE-PRIMARY-V1");
+		const id = (await api("POST", "/sessions", { cwd: proj })).json.id as string;
+		const send = async (text: string) => {
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await untilIdle(id);
+		};
+		await send("cache baseline");
+		const baseline = systemFor("cache baseline", ECHO_MODEL.id);
+		expect(baseline).toContain("CACHE-PRIMARY-V1");
+		// Files for another model are dropped, so the cached prefix must stay byte-identical.
+		const unrelated = join(models, "other.md");
+		instructionFile(unrelated, [SELECTED.id], "CACHE-OTHER-V1");
+		await send("create unrelated");
+		expect(systemFor("create unrelated", ECHO_MODEL.id)).toBe(baseline);
+		instructionFile(unrelated, [SELECTED.id], "CACHE-OTHER-V2");
+		await send("edit unrelated");
+		expect(systemFor("edit unrelated", ECHO_MODEL.id)).toBe(baseline);
+		rmSync(unrelated);
+		await send("delete unrelated");
+		expect(systemFor("delete unrelated", ECHO_MODEL.id)).toBe(baseline);
+		expect((await api("GET", `/sessions/${id}/context`)).json.effectiveSystemPrompt).toBe(baseline);
+		// A matching edit does reach the model, and reverting it restores the exact prefix.
+		instructionFile(join(models, "primary.md"), [ECHO_MODEL.id], "CACHE-PRIMARY-V2");
+		await send("edit matching");
+		const edited = systemFor("edit matching", ECHO_MODEL.id);
+		expect(edited).toContain("CACHE-PRIMARY-V2");
+		expect(edited).not.toContain("CACHE-PRIMARY-V1");
+		expect((await api("GET", `/sessions/${id}/context`)).json.effectiveSystemPrompt).toBe(edited);
+		instructionFile(join(models, "primary.md"), [ECHO_MODEL.id], "CACHE-PRIMARY-V1");
+		await send("revert matching");
+		expect(systemFor("revert matching", ECHO_MODEL.id)).toBe(baseline);
+		upstream.requests.length = 0;
+		expect((await api("POST", `/sessions/${id}/compact`, {})).status).toBe(200);
+		expect(JSON.stringify(upstream.requests.map(r => r.body.messages))).not.toContain("CACHE-PRIMARY-V1");
+		instructionFile(join(models, "primary.md"), [SELECTED.id], "SELECTED-AFTER-COMPACTION");
+		await api("PATCH", `/sessions/${id}`, { model: SELECTED.id });
+		await send("compacted target");
+		const compacted = systemFor("compacted target", SELECTED.id);
+		expect(compacted).toContain("SELECTED-AFTER-COMPACTION");
+		expect(compacted).not.toContain("CACHE-PRIMARY-V1");
+		expect(JSON.stringify((await api("GET", `/sessions/${id}/messages`)).json.messages)).not.toContain("SELECTED-AFTER-COMPACTION");
 	}, { timeout: 20_000 });
 });

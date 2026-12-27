@@ -1,11 +1,13 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pickCommandShell, type CommandShell } from "./command-shell.ts";
+import { modelInstruction, type InstructionTarget } from "./model-instructions.ts";
 import { skillsPrompt, type SkillRef } from "./skills.ts";
 import type { SessionRecord, StoredMessage } from "./store.ts";
 
 export interface Instruction {
+	modelSpecific?: true;
 	path: string;
 	scope: "global" | "ancestor" | "cwd";
 	content: string;
@@ -51,7 +53,7 @@ export interface ContextTool {
 export interface ContextBreakdown {
 	/** Base system prompt + environment context + skills prompt bytes */
 	systemPromptBytes: number;
-	/** AGENTS.md instruction files total bytes */
+	/** Applied instruction body bytes, excluding model frontmatter */
 	instructionsBytes: number;
 	/** Enabled non-MCP tool schema bytes */
 	builtinToolsBytes: number;
@@ -62,6 +64,7 @@ export interface ContextBreakdown {
 }
 
 export interface SessionContext extends Omit<ContextSnapshot, "capturedAt" | "skills"> {
+	instructionTarget?: InstructionTarget;
 	/** The tools with what the model sees of them (they travel beside the system prompt on every request). */
 	toolSpecs: ContextTool[];
 	/** Text the system adds for the model beyond the session prompt, tools and AGENTS.md (SDK wording, run-time messages, extensions, helper calls). */
@@ -82,8 +85,8 @@ export interface SessionContext extends Omit<ContextSnapshot, "capturedAt" | "sk
 export const INSTRUCTION_MAX_FILE_BYTES = 64 * 1024;
 export const INSTRUCTION_MAX_TOTAL_BYTES = 256 * 1024;
 
-/** Only global (`<home>/.agents/AGENTS.md`) and root-to-cwd AGENTS.md files; never recursively search children. */
-export function discoverInstructions(cwd: string, opts: { home?: string; maxFileBytes?: number; maxTotalBytes?: number } = {}) {
+/** Reserve common instructions first, then interleave matching bodies at their discovery scopes. */
+export function discoverInstructions(cwd: string, opts: { target?: InstructionTarget; home?: string; maxFileBytes?: number; maxTotalBytes?: number } = {}) {
 	const maxFile = opts.maxFileBytes ?? INSTRUCTION_MAX_FILE_BYTES;
 	const maxTotal = opts.maxTotalBytes ?? INSTRUCTION_MAX_TOTAL_BYTES;
 	const dirs: string[] = [];
@@ -95,34 +98,34 @@ export function discoverInstructions(cwd: string, opts: { home?: string; maxFile
 		{ path: join(opts.home ?? homedir(), ".agents", "AGENTS.md"), scope: "global" },
 		...dirs.map((dir, i) => ({ path: join(dir, "AGENTS.md"), scope: i === dirs.length - 1 ? "cwd" as const : "ancestor" as const })),
 	];
-	const instructions: Instruction[] = [];
+	const groups = candidates.map(() => [] as Instruction[]);
 	const warnings: ContextSnapshot["warnings"] = [];
 	const seen = new Set<string>();
 	let total = 0;
-	for (const candidate of candidates) {
+	function load(candidate: typeof candidates[number], index: number, target?: InstructionTarget) {
 		let fd: number | undefined;
 		try {
 			// Check before opening (including symlink targets); NONBLOCK and fstat also
 			// protect against a file being replaced with a FIFO/device during discovery.
 			if (!statSync(candidate.path).isFile()) {
 				warnings.push({ path: candidate.path, message: "Skipped: instruction path is not a regular file" });
-				continue;
+				return;
 			}
 			const path = realpathSync(candidate.path);
-			if (seen.has(path)) continue;
+			if (seen.has(path)) return;
 			seen.add(path);
 			fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
 			const info = fstatSync(fd);
 			if (!info.isFile()) {
 				warnings.push({ path, message: "Skipped: instruction path is not a regular file" });
-				continue;
+				return;
 			}
 			const remaining = maxTotal - total;
-			const cap = Math.min(maxFile, remaining);
+			const cap = target ? maxFile : Math.min(maxFile, remaining);
 			const tooLarge = () => warnings.push({ path, message: info.size > maxFile
 				? `Skipped: instruction exceeds per-file limit (${maxFile} bytes)`
 				: `Skipped: instruction exceeds total limit (${maxTotal} bytes)` });
-			if (info.size > cap) { tooLarge(); continue; }
+			if (info.size > cap) { tooLarge(); return; }
 			// Read at most cap+1 bytes even if the file grows after stat.
 			const buffer = Buffer.allocUnsafe(cap + 1);
 			let bytes = 0;
@@ -133,20 +136,50 @@ export function discoverInstructions(cwd: string, opts: { home?: string; maxFile
 			}
 			if (bytes > cap) {
 				warnings.push({ path, message: `Skipped: instruction grew beyond ${cap === maxFile ? "per-file" : "remaining total"} limit (${cap} bytes)` });
-				continue;
+				return;
 			}
-			const content = buffer.subarray(0, bytes).toString("utf8");
-			if (!content.trim()) continue;
-			instructions.push({ path, scope: candidate.scope, content, bytes });
+			let content = buffer.subarray(0, bytes).toString("utf8");
+			if (target) {
+				const { body, warning } = modelInstruction(content, target);
+				if (warning) warnings.push({ path, message: warning });
+				if (!body) return;
+				content = body;
+				bytes = Buffer.byteLength(content);
+				if (bytes > remaining) { tooLarge(); return; }
+			} else if (!content.trim()) return;
+			groups[index]!.push({ path, scope: candidate.scope, content, bytes, ...(target ? { modelSpecific: true as const } : {}) });
 			total += bytes;
 		} catch (e) {
-			if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+			if (target || (e as NodeJS.ErrnoException).code !== "ENOENT") {
 				warnings.push({ path: candidate.path, message: `Unable to load instruction: ${e instanceof Error ? e.message : String(e)}` });
 			}
 		} finally {
 			if (fd !== undefined) closeSync(fd);
 		}
 	}
+	candidates.forEach((candidate, i) => load(candidate, i));
+	if (opts.target) {
+		let scanned = 0;
+		const visited = new Set<string>();
+		scopes: for (const [i, { path, scope }] of candidates.entries()) {
+			const dir = join(dirname(path), scope === "global" ? "" : ".agents", "models");
+			try {
+				const canonical = realpathSync(dir);
+				if (visited.has(canonical)) continue;
+				visited.add(canonical);
+				for (const name of readdirSync(canonical).filter(name => name.endsWith(".md")).sort()) {
+					if (++scanned > 256) {
+						warnings.push({ path: dir, message: "Skipped remaining model files: scan limit 256" });
+						break scopes;
+					}
+					load({ path: join(canonical, name), scope }, i, opts.target);
+				}
+			} catch (e) {
+				if ((e as NodeJS.ErrnoException).code !== "ENOENT") warnings.push({ path: dir, message: "Cannot list model instructions" });
+			}
+		}
+	}
+	const instructions = groups.flat();
 	return { instructions, warnings };
 }
 
@@ -228,7 +261,7 @@ export function buildEnvContext(cwd: string, opts?: { platform?: NodeJS.Platform
 	return `Environment: home cwd=${cwd} (active folder may change via workdir) | os=${platform}/${arch} | shell=${shell.name} (${shell.path})`;
 }
 
-/** The model's system prompt: base + optional static env context + current AGENTS.md + enabled skills + optional non-deferred MCP guides. */
+/** The model's system prompt: base + optional static env context + ordered instructions + enabled skills + optional non-deferred MCP guides. */
 export function buildSystemPrompt(
 	base: string,
 	instructions: Instruction[],
@@ -244,8 +277,8 @@ export function buildSystemPrompt(
 	return parts.join("\n\n");
 }
 
-export function previewContext(record: SessionRecord, skills: SkillRef[] = [], home?: string): Omit<ContextSnapshot, "capturedAt"> {
-	const { instructions, warnings } = discoverInstructions(record.cwd, { home });
+export function previewContext(record: SessionRecord, skills: SkillRef[] = [], home?: string, target?: InstructionTarget): Omit<ContextSnapshot, "capturedAt"> {
+	const { instructions, warnings } = discoverInstructions(record.cwd, { home, target });
 	const advertised = advertisedSkills(record.tools, skills);
 	return {
 		cwd: record.cwd,

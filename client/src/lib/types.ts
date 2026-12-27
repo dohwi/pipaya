@@ -245,7 +245,9 @@ export interface SessionContext {
 	capturedAt: number | null;
 	systemPrompt: string;
 	effectiveSystemPrompt: string;
+	instructionTarget?: { provider: string; id: string };
 	instructions: {
+		modelSpecific?: boolean;
 		path: string;
 		scope: "global" | "ancestor" | "cwd";
 		content: string;

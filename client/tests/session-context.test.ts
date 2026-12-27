@@ -40,6 +40,11 @@ describe("session context REST contract", () => {
 			expect(request?.signal?.aborted).toBe(true);
 			await api.instructionPaths(null, "/a b");
 			expect(url).toEndWith("/context?view=paths&cwd=%2Fa+b");
+			const target = { provider: "router", model: "vendor/chat" };
+			await api.previewContext("C:\\work", undefined, target);
+			expect(url).toEndWith("/context?cwd=C%3A%5Cwork&provider=router&model=vendor%2Fchat");
+			await api.instructionPaths(null, "C:\\work", undefined, target);
+			expect(url).toEndWith("/context?view=paths&cwd=C%3A%5Cwork&provider=router&model=vendor%2Fchat");
 		} finally { globalThis.fetch = original; }
 	});
 
