@@ -613,19 +613,25 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.go_back()
             expect(dropdown).to_have_attribute("aria-expanded", "false")
             expect(settings).to_be_visible()
-            settings.get_by_role("tab", name="내 설정", exact=True).click()
+            display = settings.get_by_role("tab", name="화면", exact=True)
+            display.press("ArrowDown")
+            expect(settings.get_by_role("tab", name="입력", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(settings.locator(".srvbar, .subtabs")).to_have_count(0)
+            page.go_back()
+            expect(display).to_have_attribute("aria-selected", "true")
             settings.get_by_role("tab", name="백업", exact=True).click()
             settings.get_by_role("tab", name="기기 설정 이전").click()
             page.go_back()
             expect(settings.get_by_role("tab", name="항목별 백업")).to_have_attribute("aria-selected", "true")
             page.go_back()
-            expect(settings.get_by_role("tab", name="내 설정", exact=True)).to_have_attribute("aria-selected", "true")
+            expect(settings.get_by_role("tab", name="화면", exact=True)).to_have_attribute("aria-selected", "true")
             # A detail replaces the list heading, even after a search. Back takes one step at a time.
             ext = {"name": "demo", "title": "Demo settings", "settingsId": "demo", "version": "1.0.0",
                    "tools": [], "commands": [], "commandFamilies": [], "methods": [], "providers": [], "flags": [], "events": []}
             endpoint = api_base + "/server-extensions"
             # A reload must rescan files, not just GET the existing list. Change the same entry in place.
             settings.get_by_role("tab", name="서버 확장").click()
+            expect(settings.locator(".srvbar")).to_be_visible()
             reload_ext = settings.get_by_role("button", name="서버 확장 다시 불러오기", exact=True)
             expect(reload_ext).to_be_enabled()
             fixture = work / "data/extensions/reload-demo.js"
@@ -1926,7 +1932,6 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(add).to_be_focused()
             back.tap()
             pp.unroute(api_base + "/mcp")
-            settings.get_by_role("tab", name="내 설정").tap()
             settings.get_by_role("tab", name="입력", exact=True).tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")

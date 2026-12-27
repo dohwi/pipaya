@@ -21,7 +21,7 @@
 	 * The page reads in the order the setup happens: switch it on, fill the connection top to bottom (address, model,
 	 * key, then the optional path and language), then check it. The status block at the bottom only reports.
 	 */
-	/** `ondevice`: opens the device-only voice options (media ducking), which live under 내 설정, not on the server. */
+	/** `ondevice`: opens the device-only voice options (media ducking), which live under 입력, not on the server. */
 	let { serverId, ondevice }: { serverId: string; ondevice?: () => void } = $props();
 
 	const isOpenServer = $derived(serverId === app.serverId);
@@ -296,8 +296,8 @@
 {#if ondevice}
 	<section class="set-group">
 		<div class="section-label">{t("이 기기")}</div>
-		<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={t("기기마다 따로 정하는 설정이라 내 설정에 있습니다")}>
-			<Button size="sm" onclick={ondevice}>{t("내 설정에서 열기")}</Button>
+		<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={t("이 기기의 입력 설정에서 변경합니다")}>
+			<Button size="sm" onclick={ondevice}>{t("입력에서 열기")}</Button>
 		</SettingRow>
 	</section>
 {/if}

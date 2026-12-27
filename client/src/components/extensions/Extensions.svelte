@@ -678,7 +678,7 @@
 		{#if tasks.busy.$import}<p class="hint" role="status">{t("파일을 읽는 중…")}</p>{/if}
 		{#if extensions.safeMode}
 			<Notice tone="warn" icon="shield" role="status">
-				{t("안전 모드라서 모든 확장이 멈춰 있습니다. 내 설정 → 확장에서 전환하거나 여기서 바로 해제할 수 있습니다.")}
+				{t("안전 모드라서 모든 확장이 멈춰 있습니다. 고급 → 확장에서 전환하거나 여기서 바로 해제할 수 있습니다.")}
 				{#snippet action()}<Button size="sm" disabled={tasks.busy.$safe} onclick={() => setSafeMode(false)}>{t("안전 모드 해제")}</Button>{/snippet}
 			</Notice>
 		{/if}

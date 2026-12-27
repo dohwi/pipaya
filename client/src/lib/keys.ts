@@ -401,7 +401,7 @@ const BASE: Omit<ActionDef, "group">[] = [
   {
     id: "steer",
     label: msg("작업 중 기본 전송"),
-    hint: msg("내 설정에서 선택한 대기열 또는 끼워 넣기를 실행합니다"),
+    hint: msg("입력에서 선택한 대기열 또는 끼워 넣기를 실행합니다"),
     default: "Enter",
     fixed: true,
   },

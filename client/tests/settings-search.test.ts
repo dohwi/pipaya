@@ -132,15 +132,15 @@ describe("tabs and tool labels", () => {
 		const ids = SETTINGS_TABS.map((x) => x.id);
 		expect(new Set(ids).size).toBe(ids.length);
 	});
-	test("the nav groups: 내 설정 is first and backup stays with device settings", () => {
+	test("the nav groups: 이 기기 is first and backup stays with device settings", () => {
 		const flags = SETTINGS_TABS.map((x) => x.server);
-		expect(SETTINGS_TABS[0]).toMatchObject({ id: "general", label: "내 설정", server: false });
+		expect(SETTINGS_TABS[0]).toMatchObject({ id: "general", label: "이 기기", server: false });
 		expect(flags.indexOf(true)).toBe(3);
 		expect(SETTINGS_TABS.at(-1)?.id).toBe("info");
 		expect(SETTINGS_TABS.filter((x) => !x.server).map((x) => x.id)).toEqual(["general", "keys", "backup"]);
 	});
 	test("settings and shortcut hits land on common sections whatever server is chosen", () => {
-		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("내 설정 · 화면");
+		expect(find("zoom").find((h) => h.key.startsWith("item:"))?.where).toBe("이 기기 · 화면");
 		expect(find("ctrl+n", false).find((h) => h.key === "key:newChat")?.target.tab).toBe("keys");
 	});
 	test("tool names are short and full descriptions remain in tooltips", () => {
@@ -254,6 +254,14 @@ test("connection management uses the selected provider and its stored credential
 	expect(modelConnectionTab(undefined, providers)).toBe("api");
 });
 
+
+test("the legacy device heading finds direct rows, not a phantom parent", () => {
+	for (const query of ["내 설정", "이 기기"]) {
+		const hits = find(query, false);
+		expect(hits.map(h => h.key)).not.toContain("tab:general");
+		expect(hits.filter(h => h.key.startsWith("sub:general:")).map(h => h.target.sub)).toEqual(["display", "input", "notifications", "advanced"]);
+	}
+});
 
 test("device settings do not advertise a built-in sync server", () => {
 	for (const query of ["공유 서버", "기기 설정 동기화", "sync server", "sync preferences"]) {

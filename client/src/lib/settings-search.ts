@@ -7,8 +7,8 @@ import type { ProviderInfo, ToolsInfo } from "./types";
 /**
  * The settings window's sections. `server: false` ones are common to every server (device settings and backup); `server: true` ones belong to the chosen server (the server group).
  *
- * Kept intentionally lean so every item fits in the desktop sidebar without scrolling:
- *  - Common (3): 내 설정, 단축키, 백업
+ * Stable routing groups. The nav expands general into DEVICE_SECTIONS:
+ *  - Common (3): 이 기기, 단축키, 백업
  *  - Server (7):
  *      - server: 서버 (연결 정보 · 버전 · 접속 기기)
  *      - agent: 모델 (모델 연결 · 기본/이미지 모델), 에이전트 (도구 · 서브에이전트 · 명령 보호), MCP
@@ -16,7 +16,7 @@ import type { ProviderInfo, ToolsInfo } from "./types";
  *      - ext: 확장 (마켓플레이스 · 설치 · 권한 · 설정)
  */
 export const SETTINGS_TABS = [
-	{ id: "general", label: msg("내 설정"), icon: "settings", sub: msg("화면 · 입력 · 알림 · 고급"), server: false, cluster: "common" },
+	{ id: "general", label: msg("이 기기"), icon: "settings", sub: msg("화면 · 입력 · 알림 · 고급"), server: false, cluster: "common" },
 	{ id: "keys", label: msg("단축키"), icon: "keyboard", sub: msg("키 지정과 초기화"), server: false, cluster: "common" },
 	{ id: "backup", label: msg("백업"), icon: "download", sub: msg("설정 내보내기 · 가져오기"), server: false, cluster: "common" },
 	{ id: "sessions", label: msg("대화 관리"), icon: "chat", sub: msg("작업 폴더 · 알림 · 자동 삭제 · 템플릿 · 음성 입력"), server: true, cluster: "workflow" },
@@ -30,10 +30,10 @@ export const SETTINGS_TABS = [
 export type SettingsTabId = (typeof SETTINGS_TABS)[number]["id"];
 
 export const DEVICE_SECTIONS = [
-	{ id: "display", label: msg("화면") },
-	{ id: "input", label: msg("입력") },
-	{ id: "notifications", label: msg("알림") },
-	{ id: "advanced", label: msg("고급") },
+	{ id: "display", icon: "monitor", label: msg("화면") },
+	{ id: "input", icon: "cursor", label: msg("입력") },
+	{ id: "notifications", icon: "bell", label: msg("알림") },
+	{ id: "advanced", icon: "settings", label: msg("고급") },
 ] as const;
 export type DeviceSection = (typeof DEVICE_SECTIONS)[number]["id"];
 export function deviceSection(value: string | undefined): DeviceSection {
@@ -192,12 +192,13 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	const tabName = (id: SettingsTabId) => t(SETTINGS_TABS.find((x) => x.id === id)!.label);
 	const breadcrumb = (tab: SettingsTabId, sub?: string) => tab === "general" && sub ? `${tabName(tab)} · ${t(DEVICE_SECTIONS.find(x => x.id === sub)!.label)}` : tabName(tab);
 	for (const x of SETTINGS_TABS) {
+		if (x.id === "general") continue; // its visible rows are indexed below
 		if (x.server && !opts.hasServer) continue;
 		if (opts.serverOnline === false && needsOnlineServer(x.id)) continue;
-		if (matches(words, `${t(x.label)} ${x.label} ${x.id === "general" ? "" : t(x.sub)}`)) out.push({ key: `tab:${x.id}`, title: t(x.label), where: x.sub ? t(x.sub) : t("설정"), target: { tab: x.id } });
+		if (matches(words, `${t(x.label)} ${x.label} ${t(x.sub)}`)) out.push({ key: `tab:${x.id}`, title: t(x.label), where: x.sub ? t(x.sub) : t("설정"), target: { tab: x.id } });
 	}
 	for (const x of DEVICE_SECTIONS) {
-		if (matches(words, `${t(x.label)} ${x.label} ${x.id}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: tabName("general"), target: { tab: "general", sub: x.id } });
+		if (matches(words, `${t(x.label)} ${x.label} ${x.id} ${tabName("general")} ${t("내 설정")}`)) out.push({ key: `sub:general:${x.id}`, title: t(x.label), where: tabName("general"), target: { tab: "general", sub: x.id } });
 	}
 	for (const x of SETTINGS_ITEMS) {
 		const isServer = SETTINGS_TABS.find((tab) => tab.id === x.tab)?.server;

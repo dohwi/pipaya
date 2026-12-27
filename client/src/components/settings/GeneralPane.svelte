@@ -102,7 +102,6 @@
 
 {#if section === "display"}
 <section class="set-group">
-	<div class="section-label">{t("화면")}</div>
 	<SettingRow label={t("언어")} for="lang-pref" hint={getLangPref() === "system" ? t("기기 언어를 따릅니다: {name}", { name: languageName(systemLang(navigator.languages)) }) : undefined}>
 		<Select id="lang-pref" size="sm" width="160px" value={getLangPref()} onchange={setLangPref} options={langOptions.map((l) => ({ value: l.tag, label: l.name }))} />
 	</SettingRow>
@@ -135,7 +134,6 @@
 <section class="set-group"><FooterSettings /></section>
 {:else if section === "input"}
 <section class="set-group">
-	<div class="section-label">{t("입력")}</div>
 	{#if desktopSend}
 		<SettingRow label={t("보내기 키")} hint={app.prefs.sendKey === "mod-enter" ? t("데스크톱에서 {key}로 보내고, Enter는 줄바꿈으로 사용합니다", { key: modEnterLabel }) : t("데스크톱에서 Enter로 보내고, Shift+Enter로 줄바꿈합니다")}>
 			<Segmented size="sm" full={false} label={t("보내기 키")} value={app.prefs.sendKey} onchange={(id) => app.prefs.setSendKey(id)} options={sendKeyOptions} />
