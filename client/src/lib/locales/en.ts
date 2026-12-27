@@ -1776,7 +1776,7 @@ export const en: Record<string, string> = {
 	"답변": "Answer",
 	"직접 입력": "Type your own",
 	"작업 폴더 확인·이동 (workdir)": "Show or move the working folder (workdir)",
-	"직접 입력 (쉼표로 여러 개)": "Type your own (commas for several)",
+	"직접 입력 (쉼표로 여러 개)": "Other (comma-separated)",
 	"여러 개를 고를 수 있습니다": "Pick as many as you like",
 	"선택 완료": "Done",
 	"{n}개 선택 완료": "Done ({n} picked)",

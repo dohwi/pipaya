@@ -40,13 +40,14 @@
 				<Button
 					size="sm"
 					variant="ghost"
-					class="followup-btn tap"
+					class="followup-btn wide"
+					aria-label={`${t("입력창에 채우기")}: ${text}`}
 					{disabled}
 					aria-keyshortcuts={ariaShortcut(fill)}
 					title={shortcutTitle(t("입력창에 채우기"), fill)}
 					onclick={() => onpick(text, true)}
 				>
-					<span class="ficon" aria-hidden="true"><Icon name="arrow-right" /></span>
+					<span class="ficon" aria-hidden="true"><Icon name="plus" /></span>
 					<span class="ftext">{text}</span>
 				</Button>
 				{#if send}<span class="shortcut mono" aria-hidden="true">{formatCombo(send)}</span>{/if}
@@ -66,7 +67,7 @@
 	.followups {
 		display: flex;
 		flex-direction: column;
-		gap: 0;
+		gap: 4px;
 		padding: 4px 0 8px;
 		animation: rise var(--motion-normal) var(--ease) both;
 	}
@@ -82,16 +83,16 @@
 		max-width: 100%;
 		flex: 1;
 		min-width: 0;
-		padding: 8px;
+		padding: 4px 8px;
 		justify-content: flex-start;
-		align-items: center; /* arrow, text, shortcut and send share one centre line, also when the text wraps */
+		align-items: center; /* plus, text, shortcut and send share one centre line, also when the text wraps */
 		gap: 8px;
-		text-align: left;
+		text-align: start;
 		white-space: normal;
 		overflow-wrap: anywhere;
 		background: transparent;
 		border-color: transparent;
-		color: var(--text-dim);
+		color: var(--text);
 		font-weight: 400;
 	}
 	@media (hover: hover) {
@@ -100,12 +101,19 @@
 			border-color: transparent;
 			color: var(--text);
 		}
-		.followups :global(.followup-btn:hover:not(:disabled) .ficon) {
-			color: var(--text-dim);
+		.suggestion :global(.iconbtn:hover:not(:disabled)) {
+			color: var(--info);
+			background: var(--info-soft);
 		}
 	}
+	.followups :global(.followup-btn:active:not(:disabled)) { background: var(--info-soft); }
+	.followups :global(.followup-btn:disabled),
+	.suggestion :global(.iconbtn:disabled) { color: var(--disabled-fg); }
+	.suggestion :global(.iconbtn:not(:disabled)) { color: var(--info); }
 	.shortcut {
-		max-width: 45%;
+		max-width: 36%;
+		line-height: 16px;
+		text-align: end;
 		overflow-wrap: anywhere;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
@@ -121,7 +129,10 @@
 		display: inline-flex;
 		align-items: center;
 		flex-shrink: 0;
-		color: var(--text-faint);
+		color: var(--text-dim);
+	}
+	:global(.followup-btn:disabled) .ficon {
+		color: inherit;
 	}
 	.ftext {
 		min-width: 0;

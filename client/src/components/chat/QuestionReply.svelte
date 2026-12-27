@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { tick } from "svelte";
+	import { rovingKeys } from "../../lib/roving";
+	import Spinner from "../ui/Spinner.svelte";
 	import Button from "../ui/Button.svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
@@ -16,6 +19,7 @@
 
 	/** Up to this many questions get numbered circles; more would not fit a phone, so they page with arrows instead. */
 	const MAX_CIRCLES = 4;
+	const doneId = $props.id();
 	const paged = $derived(!!items && items.length > MAX_CIRCLES);
 	let tab = $state(0);
 	/**
@@ -61,33 +65,50 @@
 
 	let drafts = $state<Record<number, { typed: string; picks: string[] }>>({});
 	let submitting = $state(false);
+	let failed = $state(false);
+	let heading: HTMLDivElement;
+	const inputHint = $derived(cur.multiple ? t("직접 입력 (쉼표로 여러 개)") : cur.options?.length ? t("직접 입력") : t("답변을 입력하세요"));
 	const complete = $derived(items?.every((_, i) => answered(i)) ?? false);
 
-	function go(i: number) {
+	function go(i: number, advance = false) {
 		if (i === tab || submitting) return;
+		// Keep focus on the stepper when browsing; after answering, start at the new question,
+		// not a reused option or input where another Enter could answer it by accident.
+		const focusQuestion = advance || (paged && (i === 0 || i === items!.length - 1));
 		drafts[tab] = { typed, picks: [...picks] };
 		tab = i;
 		typed = drafts[i]?.typed ?? "";
 		picks = [...(drafts[i]?.picks ?? [])];
+		if (focusQuestion) void tick().then(() => heading?.focus());
 	}
 
 	async function submit(value: string | string[]) {
 		if (submitting) return;
+		const source = heading.closest(".reply")?.querySelector<HTMLElement>(":focus");
+		failed = false;
 		submitting = true;
-		if (!await app.answerQuestion(id, value, paneId ?? undefined, question.requestedAt)) submitting = false;
+		if (!await app.answerQuestion(id, value, paneId ?? undefined, question.requestedAt)) {
+			submitting = false;
+			failed = true;
+			await tick();
+			// Removing inert does not restore keyboard focus. Don't steal it back from another pane.
+			if (document.activeElement === document.body && source?.isConnected) source.focus();
+		}
 	}
 
 	function settle(a: string) {
 		if (submitting) return;
 		if (!items) return void submit(a);
+		failed = false;
 		answers[tab] = a;
 		if (!cur.multiple && options.includes(a)) typed = "";
 		const next = items.findIndex((_, i) => i > tab && !answered(i));
 		const gap = next >= 0 ? next : items.findIndex((_, i) => !answered(i));
-		if (gap >= 0) go(gap);
+		if (gap >= 0) go(gap, true);
 	}
 
 	function invalidate() {
+		failed = false;
 		if (items) answers[tab] = undefined;
 	}
 
@@ -108,15 +129,19 @@
 		<!-- many questions: "3 / 8" between two arrows (a row of circles would not fit a phone) -->
 		<div class="pager" role="group" aria-label={t("질문 {n}개", { n: items!.length })}>
 			<button class="nav tap" disabled={tab === 0} aria-label={t("이전 질문")} onclick={() => go(tab - 1)}><Icon name="chevron-left" /></button>
-			<span class="where mono" class:done={answered(tab)}>{tab + 1} / {items!.length}</span>
+			<span class="where mono" class:done={answered(tab)} aria-live="polite">
+				{#if answered(tab)}<Icon name="check" /><span class="sr-only">{t("완료")}</span>{/if}
+				{tab + 1} / {items!.length}
+			</span>
 			<button class="nav tap" disabled={tab === items!.length - 1} aria-label={t("다음 질문")} onclick={() => go(tab + 1)}><Icon name="chevron-right" /></button>
 		</div>
 	{:else}
 		<!-- a few questions: numbered circles joined by a line, centred. Answered = green check, here = filled, ahead = outline. -->
-		<div class="stepper" role="tablist" aria-label={t("질문 {n}개", { n: items!.length })}>
+		<span id={doneId} hidden>{t("완료")}</span>
+		<div class="stepper" role="tablist" use:rovingKeys={{ item: '[role="tab"]' }} aria-label={t("질문 {n}개", { n: items!.length })}>
 			{#each items! as it, i (i)}
 				{#if i > 0}<span class="link" class:done={answered(i - 1)} aria-hidden="true"></span>{/if}
-				<button class="step tap" class:on={i === tab} class:filled={answered(i)} role="tab" aria-selected={i === tab} aria-label={`${i + 1}. ${it.question}`} title={it.question} onclick={() => go(i)}>
+				<button class="step tap" class:on={i === tab} class:filled={answered(i)} role="tab" tabindex={i === tab ? 0 : -1} aria-selected={i === tab} aria-describedby={answered(i) ? doneId : undefined} aria-label={`${i + 1}. ${it.question}`} title={it.question} onclick={() => go(i)}>
 					{#if answered(i)}<Icon name="check" />{:else}{i + 1}{/if}
 				</button>
 			{/each}
@@ -126,12 +151,12 @@
 
 <div class="reply" inert={submitting} aria-busy={submitting}>
 	{#if items}{@render stepper()}{/if}
-	<div class="q">{cur.question}</div>
+	<div class="q" bind:this={heading} tabindex="-1" role="heading" aria-level="3">{cur.question}</div>
 	{#if question.independentApproval}<p class="how">{t("서버 소유자의 승인이 필요한 변경입니다. 질문 도구(ask_user)를 꺼도 이 승인은 필요합니다.")}</p>{/if}
 	{#if cur.multiple && options.length}<p class="how">{t("여러 개를 고를 수 있습니다")}</p>{/if}
 	{#if scale}
 		<Segmented scale size="sm" manual label={cur.question}
-			options={options.map(o => ({ id: o, label: o, level: isLevel(o) ? o : undefined, title: cur.recommended === o ? t("추천") : undefined }))}
+			options={options.map(o => ({ id: o, label: o, level: isLevel(o) ? o : undefined, tone: isLevel(o) ? undefined : "ok", title: cur.recommended === o ? t("추천") : undefined }))}
 			value={cur.multiple ? picks : items ? answers[tab] ?? null : null}
 			onchange={cur.multiple ? toggle : reply}>
 			{#snippet option(o)}
@@ -140,10 +165,10 @@
 			{/snippet}
 		</Segmented>
 	{:else if options.length}
-		<div class="opts" class:described style:--cols={cols} role={cur.multiple ? "group" : undefined} aria-label={cur.multiple ? cur.question : undefined}>
+		<div class="opts" class:described class:multi={cur.multiple} class:three={cols === 3} style:--cols={cols} role={cur.multiple ? "group" : undefined} aria-label={cur.multiple ? cur.question : undefined}>
 			{#each options as o (o)}
 				{@const on = cur.multiple ? picks.includes(o) : !!items && answers[tab] === o}
-				<Button class={["opt", "wide", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
+				<Button class={["opt", "wide", on && "picked", cur.recommended === o && "rec"]} aria-pressed={cur.multiple || items ? on : undefined} onclick={() => (cur.multiple ? toggle(o) : reply(o))}>
 					{#if cur.multiple}<span class="box" class:on aria-hidden="true">{#if on}<Icon name="check" />{/if}</span>{/if}
 					<span class="txt">
 						<span class="lab">{#if cur.recommended === o}<span class="rec-mark" title={t("추천")} role="img" aria-label={t("추천")}><Icon name="sparkles" /></span>&#8288;{/if}{o}</span>
@@ -163,7 +188,8 @@
 		<div class="free">
 			<input
 				class="field"
-				placeholder={cur.multiple ? t("직접 입력 (쉼표로 여러 개)") : cur.options?.length ? t("직접 입력") : t("답변을 입력하세요")}
+				placeholder={inputHint}
+				aria-label={inputHint}
 				bind:value={typed}
 				oninput={invalidate}
 				onkeydown={(e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229 && (cur.multiple ? sendPicks() : reply(typed))}
@@ -181,23 +207,42 @@
 		</div>
 	{:else if cur.multiple}
 		<div class="foot">
-			<Button variant="primary" size="sm" disabled={!multiAnswer.length} onclick={sendPicks}>
+			<Button variant="primary" size="sm" disabled={submitting || !multiAnswer.length} onclick={sendPicks}>
 				{multiAnswer.length ? t("{n}개 선택 완료", { n: multiAnswer.length }) : t("선택 완료")}
 			</Button>
 		</div>
 	{/if}
 </div>
+{#if submitting || failed}
+	<div class="status" class:failed role="status">
+		{#if failed}<Icon name="alert" />{t("답변을 보내지 못했습니다")}{:else}<Spinner />{t("보내는 중…")}{/if}
+	</div>
+{/if}
 
 <style>
-	/* The block under a card that waits for an answer. Every gap is on the 4/8/12/16 scale; the card's own warn tint carries "needs you". */
+	/* The surrounding card's warn border carries “needs you”. */
 	.reply {
 		display: flex;
 		flex-direction: column;
 		gap: 12px; /* progress | question | options | free text: groups 12 apart */
 		padding: 12px;
 		border-top: 1px solid var(--border);
-		background: var(--warn-soft);
+		background: var(--bg-set);
+		container-type: inline-size;
 	}
+	.status {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0 12px 12px;
+		background: var(--bg-set);
+		color: var(--info);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		overflow-wrap: anywhere;
+	}
+	.status.failed { color: var(--danger); }
+	.status :global(svg) { width: 16px; height: 16px; flex: none; }
 	.q {
 		font-size: var(--fs-sm);
 		line-height: 20px; /* 13px text on a 20px line, like the tool name in the header */
@@ -237,7 +282,7 @@
 	/* Green once the previous question is answered. */
 	.link {
 		flex: none;
-		width: 24px;
+		width: 16px;
 		height: 2px;
 		border-radius: 1px;
 		background: var(--border-strong);
@@ -250,15 +295,13 @@
 		border-color: var(--ok);
 		color: var(--ok);
 	}
-	/* where you are: filled with the card's own warn colour (the block is warn-tinted, so the current step belongs to it).
-	   An answered question you came back to keeps this fill and shows its check inside. */
-	.step.on,
-	.step.on.filled {
-		--fill: color-mix(in srgb, var(--warn) 85%, black); /* a touch deeper so the number reads (light theme: 3.99:1 -> over 4.5:1) */
+	.step.on {
+		--fill: var(--info);
 		border-color: var(--fill);
 		background: var(--fill);
 		color: var(--bg);
 	}
+	.step.on.filled { --fill: var(--ok); }
 	.step :global(svg) {
 		width: 14px;
 		height: 14px;
@@ -296,8 +339,11 @@
 		color: var(--disabled-fg);
 	}
 	.where {
-		min-width: 48px;
-		text-align: center;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		min-width: 64px;
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		font-variant-numeric: tabular-nums;
@@ -307,12 +353,20 @@
 		color: var(--ok);
 	}
 
-	/* options: plain buttons, the text is all there is. A long answer wraps inside the button. */
+	.where :global(svg) { width: 16px; height: 16px; }
+	.reply :global(.seg.scale) { --bg-active: var(--ok-soft); }
 	/* equal columns (or one per row): the buttons are all the same width, so the block reads as one even grid */
 	.opts {
 		display: grid;
 		grid-template-columns: repeat(var(--cols, 1), minmax(0, 1fr));
 		gap: 8px;
+	}
+	/* Leave space for the check and sparkle on narrow panes as well as phones. */
+	@container (max-width: 400px) {
+		.opts.three { grid-template-columns: 1fr; }
+	}
+	@container (max-width: 300px) {
+		.opts { grid-template-columns: 1fr; }
 	}
 	.opts :global(.btn.opt) {
 		height: auto;
@@ -332,12 +386,15 @@
 		flex-direction: column;
 		gap: 4px;
 	}
-	/* a described option: label and its line read left to right, like a list row, not a centred button */
-	.opts.described :global(.btn.opt) {
+	.opts:is(.multi, .described) :global(.btn.opt) {
 		justify-content: flex-start;
-		text-align: left;
-		padding: 8px 12px;
+		text-align: start;
 	}
+	.opts.described :global(.btn.opt) { align-items: flex-start; }
+	.described .box, .described :global(.btn.opt > svg:last-child) {
+		margin-top: 2px; /* centre a 16px check on the first 20px line, not the description */
+	}
+	.described .txt { flex: 1; }
 	.desc {
 		font-size: var(--fs-xs);
 		line-height: 16px;
@@ -351,21 +408,20 @@
 		place-items: center;
 		width: 16px;
 		height: 16px;
-		border: 2px solid var(--border-strong);
+		border: 1px solid var(--text-faint);
 		border-radius: var(--radius-xs);
 		transition:
 			background var(--motion-fast) var(--ease-std),
 			border-color var(--motion-fast) var(--ease-std);
 	}
 	.box.on {
-		background: var(--text);
-		border-color: var(--text);
-		color: var(--bg);
+		background: var(--ok);
+		border-color: var(--ok);
+		color: var(--ok-fg);
 	}
 	.box :global(svg) {
 		width: 12px;
 		height: 12px;
-		color: var(--bg);
 		stroke-width: 3;
 	}
 	.how {
@@ -402,10 +458,10 @@
 		stroke: none;
 	}
 
-	/* the answer chosen for this question: filled like any chosen cell or row (--bg-active), a stronger hairline, a check */
+	/* The sparkle is a suggestion, the green border and check are the user’s choice. */
 	.opts :global(.btn.opt.picked) {
-		border-color: var(--border-strong);
-		background: var(--bg-active);
+		border-color: var(--ok);
+		background: color-mix(in srgb, var(--ok) 9%, var(--bg));
 	}
 	.opts :global(.btn.opt > svg:last-child) {
 		flex: none;
@@ -421,7 +477,12 @@
 	.free.hold {
 		height: var(--control-h);
 	}
-	.field {
+	.foot :global(.btn) { white-space: normal; height: auto; min-height: var(--control-h-sm); overflow-wrap: anywhere; }
+	@media (pointer: coarse) {
+		.foot :global(.btn), .opts :global(.btn.opt) { min-height: 44px; }
+	}
+	.field::placeholder { color: var(--text-faint); }
+	.free:has(.go:enabled) .field {
 		padding-right: 48px; /* room for the 32px arrow + its 4px inset + 12px text gap */
 	}
 	.go {

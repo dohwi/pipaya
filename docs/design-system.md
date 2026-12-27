@@ -70,9 +70,8 @@ share one left and one right line. Never write a raw side padding in a dialog; u
     On touch screens, each scale cell is at least 44px tall inside the frame.
     A single choice has one Tab stop and a sliding fill. An array of choices is a set of independent toggles:
     each is a Tab stop with its own static fill. Keep a short separator between adjacent active cells.
-  - **A one-of list whose options carry a description** (an extension's `select` dialog, an agent's question with
-    descriptions) stays a list of rows, drawn like `PickerOption`: no frame per row, the chosen row fills
-    (`--bg-active`), the hovered one tints. An answered question button fills the same way (no white ring).
+  - **A one-of list in an extension's `select` dialog** stays a list of rows, drawn like `PickerOption`: no frame per row,
+    the chosen row fills (`--bg-active`), the hovered one tints. For inline questions see the question block below.
   - **`PickerModal`** keeps the rows and their keyboard focus ring on the search field's edges, with the scrollbar in
     the gutter. Use `verticalFade` on the list inside a `.vfade` host: fade only the ends hiding more results, never
     the search field or the options. Re-centre the dialog when filtering changes its height (phones stay bottom sheets).
@@ -288,14 +287,15 @@ Applies to `ToolCard`, `QuestionReply` and the work box. Measured on 320 / 390 /
 - **The summary's icon shows what the box used.** A box whose calls look different (a role's or MCP server's picture, else the tool's glyph) overlaps up to 3 of those looks in first-use order (`ToolStack`): 16px circles 12px apart, the first on top and on the single icon's place over the guide line, glyphs 11px on `--bg-active`, a 1.5px moat cut out of the next circle (a mask, so it reads on hover too). One look (eight bash calls, one subagent) stays the plain 16px icon; the words already count the rest, so there is no "+N".
 - **One red word, no marks.** No check for work that went fine, no cross for a failure. A folded box says a failure once: a red "실패" / "N개 실패" in the time's size after its summary . Opened, a failed call keeps its colours and says how it ended in a short red word by its time ("종료 코드 2", "실패"; a skipped call says "실행 안 됨" in the faint colour); its output is not tinted. A waiting call turns icon and name to the warn colour and its question is the one framed block (warn border) under it. Running is three dots. A shell summary drops a leading `cd <dir> &&` (`splitCd`), hovering it says the whole line.
 - **Opened**, a call's body (command, diff, output) hangs 24px in, under the name, 8px above the next line. Show the full target or command once, in the body, instead of repeating the summary. Do not present edit offsets as file line numbers. A failed edit leads with the error and labels the neutral diff as an attempt. A thought on its own uses the box title; in a mixed box it has a brain icon. Its text uses the dim colour (no italic: Hangul has no italic face).
-- **Question block** (`.reply`): padding 12, groups 12 apart, left and right edges of the question, options and input all on the same 12px line.
+- **Question block** (`.reply`): keep the waiting frame amber, the surface neutral. Padding 12, groups 12 apart, left and right edges of the question, options and input all on the same 12px line. Show sending and failure status outside the inert controls.
 - **Short ordered answers** (2–8 steps, up to 10 characters each, no descriptions) use the scale bar above. Keep the recommendation sparkle independent of selection. For questions, arrow keys only move focus; Enter or Space confirms.
-- **Other options** are equal-width buttons, 40px high (a long answer wraps to 58): two or three short answers (8 characters or fewer, the recommended one counts 2 more) share a row, four short ones make a 2x2, anything else is one per row. No numbers, no pills.
-- **Recommended** answer: a 14px sparkle leading its text, in the warn colour. The button itself looks like the others, so it never reads as "already chosen". **Chosen** answer: a 2px text-colour border and a green check.
+- **Other options** are equal-width buttons, at least 40px high (44 on touch). Two or three short answers (8 characters or fewer, the recommended one counts 2 more) share a row, four short ones make a 2x2, anything else is one per row. Stack three columns at 400px of available space or less, two at 300px. Align checkboxes with the first line above descriptions.
+- **Recommended** answer: a 14px sparkle leading its text, in the warn colour. The button itself looks like the others, so it never reads as "already chosen". **Chosen** answer: a green hairline, light tint and check.
 - **Input**: 40px high with the send arrow *inside* its right end (32px, 4px inset on three sides), hidden until there is text. The same control for typing and for "save" (check icon) in a multi-question block.
-- **Steps** (several questions): up to 4 are numbered 28px circles joined by 16x2px lines, centred; answered = green outline and check, current = filled with the warn colour (a touch darker, 5:1 contrast), ahead = grey outline. From 5 questions on it is `‹ 3 / 8 ›` between two 28px arrows. Every circle and arrow carries `.tap`. The row is 28px and 12px above the question.
-- **One height.** In a multi-question block the card keeps the same height on every tab (a question without an input holds the input's 40px).
+- **Steps** (several questions): up to 4 are numbered 28px circles joined by 16x2px lines, centred; answered = green outline and check, current = filled blue (green with a check if answered), ahead = grey outline. From 5 questions on it is `‹ 3 / 8 ›` between two 28px arrows. Every circle and arrow carries `.tap`. The row is 28px and 12px above the question. Arrow keys move between tabs. Advancing after an answer focuses the new question, not an option.
+- **Input space.** In a multi-question block with free text, a question without an input holds the input's 40px. Allow the height to grow with the options and descriptions.
 - **Answers can be given in any order**: after an answer the block goes to the next unanswered question, else the first unanswered one before it; it sends only when every question has an answer.
+- **Follow-up suggestions**: plus to fill the composer, blue arrow to send directly. Both have separate 44px touch targets. **Side questions** (`/btw`): give the question a full row up to 600px pane width. It scrolls after three lines, separately from the answer, which follows rendered content until the reader scrolls up.
 - **Action rows** (copy / reply / branch / retry under an answer, copy / branch under your own message): 32px `sm` icon buttons, 16px glyphs, and the boxes overlap 2px so the pitch is 28px — 8px of air on each side of a glyph would read as 20px between neighbours. Both rows bleed by the glyph inset less that overlap (`-6px`), so the first glyph starts on the text's left line and the last one ends on the content's right line. Both rows are 32px high and the same on every device; a touch screen has no hover, so they stay visible there.
 
 ## 5. Breakpoints and touch
@@ -499,7 +499,7 @@ sidebar, header, tab bar, composer, status line, messages, terminal, split tab.
 - 색만 바꾸는 `:hover`는 `@media (hover: hover)` 안에 둡니다. 터치에서는 마지막으로 탭한 행에 hover가 남아 선택된 것처럼 보입니다(`ui-lint`의 `hover`).
 - 펼친 카드·그룹 카드 안쪽은 위·아래·좌우 여백을 같게 하고, 안쪽 행 사이 간격은 바깥 카드 사이와 같게 합니다. 부모가 `gap`을 주면 자식은 마진을 더하지 않습니다.
 - 로딩 스켈레톤: 얇은 선 여러 줄 대신 굵은 블록 몇 개(사이드바 16px, 답변 줄 24px 두 줄, 질문 버블 40px)를 씁니다. 모서리는 4 / 8 / 12, 알약 모양은 쓰지 않습니다. 각 블록은 실제 내용이 놓일 자리에 재서 맞추고(사이드바 x 41, 버블 위치·첫 답변 줄), 색·움직임은 `app.css`의 `.skeleton-bar`만 씁니다.
-- 질문·도구 호출 블록: 상태는 색으로 말하고 칩은 쓰지 않습니다(실행 중·준비 중·실행 안 됨만 칩). 실패는 빨간 테두리와 빨간 글씨, 대기는 주황 테두리. 짧은 단계형 보기는 `Segmented` 선택 막대, 나머지 보기는 같은 폭의 40px 버튼, 추천은 글자 앞 반짝이, 고른 답은 굵은 테두리와 체크, 입력창 안에 보내기 화살표. 여러 질문은 28px 번호 원(4개까지)을 선으로 이은 단계 표시, 5개부터는 `‹ 3 / 8 ›`. 어느 탭에서도 카드 높이는 같습니다.
+- 질문·도구 호출 블록: 상태는 색으로 말하고 칩은 쓰지 않습니다(실행 중·준비 중·실행 안 됨만 칩). 실패는 빨간 테두리와 빨간 글씨, 대기는 주황 테두리. 짧은 단계형 보기는 `Segmented` 선택 막대, 나머지 보기는 같은 폭의 최소 40px 버튼(터치 44px), 추천은 글자 앞 반짝이, 고른 답은 초록 테두리와 체크, 입력창 안에 보내기 화살표. 여러 질문은 28px 번호 원(4개까지)을 선으로 이은 단계 표시, 5개부터는 `‹ 3 / 8 ›`. 직접 입력이 없는 탭에서도 입력창 자리를 유지합니다.
 
 ## Rail projects (collapsed sidebar)
 
