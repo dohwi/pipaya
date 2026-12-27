@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { savedSecretMask } from "../../lib/connection-form";
 	import Button from "../ui/Button.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import { t } from "../../lib/i18n";
 	import type { Component } from "svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -159,12 +160,8 @@
 		{#if field.description}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
 	{:else}
 		{#if field.type === "boolean"}
-			<!-- on / off is a Switch (DESIGN.md rule 8): label and description on the left, the switch on the right -->
-			<div class="swrow">
-				<span class="swtext">
-					<span class="name">{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</span>
-					{#if field.description}<span class="hint" id={hintId(field.key)}>{field.description}</span>{/if}
-				</span>
+			<div class="choice">
+				<span class="name">{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</span>
 				<Switch checked={draft[field.key] === true} {disabled} label={field.label} describedby={describedBy(field)} onchange={(on) => { edit(field.key, on); }} />
 			</div>
 		{:else}
@@ -176,7 +173,7 @@
 					{@render fieldLabel()}
 					<Select
 						size="sm"
-						width="min(52%, 240px)"
+						width="min(60%, 200px)"
 						id={fieldId(field.key)}
 						{disabled}
 						required={field.required}
@@ -199,7 +196,7 @@
 				{/if}
 			{/if}
 		{/if}
-		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
+		{#if field.description}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
 		{#if error}<p class="hint danger" id={errorId(field.key)}>{error}</p>{/if}
 	{/if}
 {/snippet}
@@ -236,7 +233,7 @@
 	{#if current && tabs.length > 1}
 		{@render rows(shown.filter(f => !f.tab))}
 		<div class="section-tabs" use:tabStrip={current.id}>
-			<Segmented tabs variant="underline" full={false} label={t("확장 설정")} options={tabs} value={current.id}
+			<Segmented tabs variant="underline" label={t("확장 설정")} options={tabs} value={current.id}
 				{disabled} onchange={next => selected = next}>
 				{#snippet option(o)}
 					{@const tab = tabs.find(item => item.id === o.id)!}
@@ -264,12 +261,13 @@
 			<Button size="sm" {disabled} onclick={revertHidden}>{t("숨겨진 변경 취소")}</Button>
 		</div>
 	{/if}
-	<div class="btn-row">
-		<Button size="sm" type="submit" disabled={disabled || !resolved.ok || !!hiddenEdits.length}>{saveLabel}</Button>
-		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
-		<Button size="sm" variant="ghost" class="end json-toggle" aria-expanded={advanced} aria-controls={advanced ? advancedId : undefined} title={t("고급: JSON 직접 편집")} onclick={() => advanced = !advanced}>
+	{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
+	<div class="btn-row actions">
+		<Button size="sm" variant="ghost" class="json-toggle" aria-expanded={advanced} aria-controls={advanced ? advancedId : undefined} title={t("고급: JSON 직접 편집")} onclick={() => advanced = !advanced}>
 			{jsonDraft === null ? t("고급") : `${t("고급")} · ${t("변경됨")}`}
+			<Icon name={advanced ? "chevron-down" : "chevron-right"} />
 		</Button>
+		<Button size="sm" variant="primary" type="submit" disabled={disabled || !resolved.ok || !!hiddenEdits.length}>{saveLabel}</Button>
 	</div>
 </form>
 
@@ -279,7 +277,7 @@
 		<textarea id={fieldId("$json")} rows="6" spellcheck="false" value={jsonText} {disabled} aria-invalid={jsonProblem ? "true" : undefined} aria-describedby={jsonProblem ? `${fieldId("$json")}-error` : undefined} oninput={(event) => { extensionDrafts.edit(draftKey, { json: event.currentTarget.value }); }}></textarea>
 		{#if jsonProblem}<p class="hint danger" id="{fieldId("$json")}-error">{jsonProblem}</p>{/if}
 		<p class="hint">{t("같은 스키마로 검증하며, 선언되지 않은 키는 저장되지 않습니다 (최대 16KB).")}</p>
-		<div class="btn-row">
+		<div class="btn-row actions">
 			<Button size="sm" disabled={disabled || jsonDraft === null || !!jsonProblem} onclick={saveJson}>{t("JSON 저장")}</Button>
 		</div>
 	</div>
@@ -288,16 +286,13 @@
 <style>
 	.field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 	.settings, .tab-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-	.name { font-size: var(--fs-xs); font-weight: 550; line-height: 20px; overflow-wrap: anywhere; }
+	.settings { margin: 0; }
+	.name { font-size: var(--fs-sm); font-weight: 550; line-height: 20px; overflow-wrap: anywhere; }
 	.req { color: var(--danger); }
 	.hint { margin: 0; overflow-wrap: anywhere; }
 	/* A value the extension wrote: plain text under its name, so it does not look like a field a person can fill in. */
 	.readonly-value { margin: 0; color: var(--text); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 	.readonly-value.empty { color: var(--text-faint); }
-	/* a boolean field: one row, the switch centred on the label's 20px line when there is no description, on the text block otherwise */
-	.swrow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
-	.swtext { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-	.swtext .name { line-height: 20px; }
 	input[type="text"], input[type="password"], input[type="number"], textarea {
 		display: block; width: 100%; min-width: 0; box-sizing: border-box; padding: 0 12px; height: var(--control-h);
 		border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-code); color: var(--text);
@@ -309,15 +304,20 @@
 	input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 	.invalid input, textarea[aria-invalid="true"] { border-color: var(--danger); }
 	input:disabled, textarea:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); }
-	.btn-row :global(.json-toggle) { flex: none; color: var(--text-dim); }
+	.actions { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 12px; }
+	.actions :global(.btn) { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
+	/* Offset the disclosure padding and its transparent 1px border so its text starts on the label line. */
+	.actions :global(.json-toggle) { margin-inline: -8px auto; padding-inline: calc(8px - 1px); color: var(--text-dim); gap: 4px; }
 	.section-tabs { min-width: 0; }
-	.mark { width: 6px; height: 6px; position: absolute; inset-inline-end: 3px; border-radius: 50%; background: currentColor; }
+	/* Share the row equally; longer translations keep their intrinsic width and can scroll. */
+	.section-tabs :global([role="tablist"] > [role="tab"]) { flex-basis: 0; min-width: max-content; padding-inline: 8px; }
+	.mark { width: 6px; height: 6px; position: absolute; inset-inline-end: 1px; border-radius: 50%; background: currentColor; }
 	.mark.danger { background: var(--danger); }
 	.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 	.choice .name { min-width: 0; }
 	.choice :global(.sel) { flex: none; }
-	@media (max-width: 480px) {
-		.choice :global(.sel) { width: 60%; }
+	@media (max-width: 640px) {
+		.actions :global(.btn.sm) { min-height: var(--control-h); }
 	}
 	.body { gap: 8px; }
 </style>
