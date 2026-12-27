@@ -145,19 +145,95 @@ describe("in-app Android update wiring", () => {
 	});
 });
 
-describe("Android install results", () => {
+describe("update offers and Android install results", () => {
 	// Exercise the updater without starting a webview or changing global Tauri mocks.
-	function fixture() {
+	function fixture(storage = new Map<string, string>()) {
 		const ts = readFileSync(new URL("../src/lib/updater.svelte.ts", import.meta.url), "utf8")
-			.replace(/^import .*$/gm, "").replace("export const updater", "const updater");
+			.replace(/^import .*$/gm, "").replace("export const updater", "const updater")
+			.replace('import("@tauri-apps/api/app")', 'Promise.reject(new Error("check failed"))')
+			.replace('import("@tauri-apps/plugin-process")', 'Promise.reject(new Error("restart"))');
 		const js = new Bun.Transpiler({ loader: "ts" }).transformSync(ts);
 		const events = new EventTarget();
 		const doc = Object.assign(events, { visibilityState: "visible" });
-		const create = new Function("$state", "isTauri", "localStorage", "document", "t", `${js}\nreturn updater;`);
-		const app = create((v: unknown) => v, () => false, { getItem: () => null }, doc, (s: string) => s);
+		const create = new Function("$state", "isTauri", "localStorage", "document", "t", "LocalizedError", `${js}\nreturn updater;`);
+		const app = create((v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error);
 		app.phase = "downloading";
 		return { app, doc };
 	}
+
+	test("silent launch checks keep an offer for settings, without suppressing manual checks", () => {
+		const storage = new Map<string, string>();
+		const first = fixture(storage).app;
+		first.found("2.0.0", false);
+		expect(first.visible).toBe(true);
+		first.setNotify(false);
+		const { app } = fixture(storage);
+		expect(app.auto).toBe(true);
+		app.found("2.0.0", false);
+		expect(app.visible).toBe(false);
+		expect(app.phase).toBe("available");
+		app.showOffer();
+		expect(app.visible).toBe(true);
+		app.dismiss();
+		expect(app.visible).toBe(false);
+		app.found("2.0.0", true);
+		expect(app.visible).toBe(true);
+		app.setNotify(true);
+		expect(fixture(storage).app.notify).toBe(true);
+	});
+
+	test("only a completed check can report up to date", () => {
+		const { app } = fixture();
+		expect(app.upToDate).toBe(false);
+		app.none();
+		expect(app.upToDate).toBe(true);
+	});
+
+	test("failed desktop installs stay visible until dismissed, unlike check errors", () => {
+		const { app } = fixture();
+		app.found("2.0.0", true);
+		app.phase = "install-error";
+		expect(app.visible).toBe(true);
+		app.dismiss();
+		expect(app.visible).toBe(false);
+		app.phase = "error";
+		app.showOffer();
+		expect(app.visible).toBe(false);
+	});
+
+	test("retrying in the dialog keeps check failures visible, background failures stay quiet", async () => {
+		const { app } = fixture();
+		app.supported = true;
+		app.found("2.0.0", true);
+		app.phase = "install-error";
+		const retry = app.check();
+		expect(app.visible).toBe(true);
+		await retry;
+		expect(app.visible).toBe(true);
+		expect(app.error).toBeTruthy();
+		app.dismiss();
+		await app.check(false);
+		expect(app.visible).toBe(false);
+		expect(app.upToDate).toBe(false);
+		expect(app.error).toBe("");
+	});
+
+	test("desktop download failures keep the dialog open; restart failures never reinstall", async () => {
+		const { app } = fixture();
+		app.found("2.0.0", true);
+		app.update = { downloadAndInstall: async () => { throw new Error("download"); } };
+		await app.install();
+		expect(app.phase).toBe("install-error");
+		expect(app.visible).toBe(true);
+		app.found("2.0.0", true);
+		app.update = { downloadAndInstall: async () => {} };
+		// No native process plugin in the fixture: relaunch fails after installation.
+		await app.install();
+		expect(app.phase).toBe("restart-error");
+		expect(app.visible).toBe(true);
+		app.dismiss();
+		expect(app.visible).toBe(false);
+	});
 
 	test("a failed install allows retry, while cancellation is not an error", async () => {
 		for (const failed of [true, false]) {

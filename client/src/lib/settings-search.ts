@@ -122,7 +122,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "input", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "advanced", label: msg("화면 확장 업데이트 자동 유지"), words: "extension update trust auto approve ui-components ui-style 화면 확장 업데이트 자동 유지 승인" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "advanced", label: msg("안전 모드"), words: "safe mode extensions off disable troubleshoot 안전 모드 확장 중지 문제 해결" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "advanced", label: msg("업데이트"), words: "update version 버전" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "advanced", label: msg("앱 업데이트"), words: "update version alerts notifications startup 자동 업데이트 알림 새 버전 시작 확인" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력창 기본 편집 단축키 우선"), words: "shortcut input terminal native cursor arrow cmd ctrl edit line start end 입력창 터미널 기본 편집 커서 화살표 단축키 네이티브 줄 처음 끝" }, // i18n-ok: search words in either language
 	{ tab: "keys", label: msg("입력 중에도 음성 입력 단축키 사용"), words: "voice microphone dictation shortcut input composer terminal focus typing 음성 마이크 받아쓰기 단축키 입력창 터미널 포커스 입력 중" }, // i18n-ok: search words in either language
 	{ tab: "info", sub: "devices", label: msg("접속 기기"), words: "device phone qr pair mobile 기기 폰 모바일 페어링 연결 링크" }, // i18n-ok: search words in either language
