@@ -10,6 +10,19 @@
  */
 const HISTORY = 8;
 
+export function paneInput(focusId: string | null | undefined): HTMLElement | null {
+	const pane = (focusId && document.querySelector(`[data-pane="${CSS.escape(focusId)}"]`)) || document.querySelector("[data-part=pane]");
+	return pane?.querySelector<HTMLElement>("[data-composer], .xterm-helper-textarea") ?? null;
+}
+
+/** A global shortcut ends sidebar button navigation. Do this before a dialog captures its return target. */
+export function releaseSidebarFocus(doc: Document, home: () => HTMLElement | null) {
+	const button = doc.activeElement?.closest<HTMLButtonElement>("[data-part=sidebar] button, [data-part=rail] button");
+	if (!button || button !== doc.activeElement || button.closest('[role="dialog"], [role="menu"], dialog')) return;
+	home()?.focus({ preventScroll: true });
+	if (doc.activeElement === button) button.blur();
+}
+
 /** Whether `el` can hold focus now: still in the page, shown, and not inside an inert part. */
 export function canHoldFocus(el: Element | null | undefined): el is HTMLElement {
 	// duck-typed (`focus`), not `instanceof HTMLElement`: tests hand in another window's elements

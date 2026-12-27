@@ -5,7 +5,7 @@
 	import { manageSession } from "./lib/session-window-menu";
 	import { listenForGraph } from "./lib/graph-window";
 	import { observeDraftServers } from "./lib/composer/saved-drafts";
-	import { installFocusRescue } from "./lib/focus-rescue";
+	import { installFocusRescue, paneInput } from "./lib/focus-rescue";
 	import { isTouch } from "./lib/format";
 	import { warmMarkdown } from "./lib/markdown";
 	import { backLayer, handleBack } from "./lib/dialog";
@@ -165,11 +165,7 @@
 	onMount(() =>
 		installFocusRescue(
 			document,
-			() => {
-				const focusId = app.liveChatPeekId ?? app.activeId;
-				const pane = (focusId && document.querySelector(`[data-pane="${CSS.escape(focusId)}"]`)) || document.querySelector("[data-part=pane]");
-				return pane?.querySelector<HTMLElement>("[data-composer], .xterm-helper-textarea") ?? null;
-			},
+			() => paneInput(app.liveChatPeekId ?? app.activeId),
 			() => !isTouch(),
 		)
 	);
