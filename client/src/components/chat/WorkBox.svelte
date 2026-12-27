@@ -219,7 +219,7 @@
 				{#if s.kind === "think"}
 					{@const thoughtText = s.text.trim()}
 					<div class="thought">
-						<div class="thead"><Icon name="brain" /><span>{s.done ? t("생각 과정") : t("생각 중")}</span></div>
+						{#if steps.length > 1}<div class="thead"><Icon name="brain" /><span>{s.done ? t("생각 과정") : t("생각 중")}</span></div>{/if}
 						{#if thoughtText}<div class="tbody" use:followThought><Markdown text={thoughtText} streaming={!s.done} /></div>{/if}
 					</div>
 				{:else if s.id}
@@ -264,7 +264,7 @@
 {#snippet row()}
 	<span class="kind"><ToolStack calls={tools} fallback={icon} /></span>
 	<span class="what" class:shimmer={active && awaitingIdx < 0}>{summary}</span>
-	{#if single}<span class="single mono">{single}</span>{/if}
+	{#if single && !open}<span class="single mono">{single}</span>{/if}
 	{#if awaitingIdx >= 0}
 		<span class="need">{t("답변 필요")}</span>
 	{:else if active}

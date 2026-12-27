@@ -66,7 +66,7 @@
 	const answer = $derived(typeof run.details?.answer === "string" ? run.details.answer : "");
 	const asked = $derived(!!run.question || !!answer);
 	const exitCode = $derived(typeof run.details?.exitCode === "number" ? (run.details.exitCode as number) : null);
-	/** A failed call (error, or a non-zero exit code): said in a quiet word by the time ("종료 코드 2", "실패"), never in red here */
+	/** A failed call (error, or a non-zero exit code): said in a quiet word by the time ("종료 코드 2", "실패"), separate from the output */
 	const failed = $derived(run.state === "error" || (run.state === "done" && !!exitCode));
 	const label = $derived(
 		{
@@ -225,6 +225,17 @@
 	const delegateHint = $derived(name === "delegate" ? modelRefHintOf(delegateRef) : "");
 	const delegateModel = $derived(name === "delegate" ? delegateModelName(paneModels(pane), delegateRef, failed, run.details) : delegateRef);
 	const summary = $derived(toolSummary(name, args, delegateModel));
+	const fileParts = $derived(fileTarget && splitFilePath(fileTarget.path));
+	const query = $derived(name.startsWith("mcp_") && str(args.query).trim());
+	const unsuccessful = $derived((failed || run.state === "skipped") && (name === "edit" || name === "write"));
+	// Keep the beginning and the final result even for very long logs.
+	const log = $derived(name === "bash" && run.output.length > 12000
+		? `${run.output.slice(0, 6000)}\n⋯\n${run.output.slice(-6000)}` : run.output);
+	function showResult(node: HTMLElement) {
+		if (working) return;
+		const frame = requestAnimationFrame(() => { node.scrollTop = node.scrollHeight; });
+		return { destroy: () => cancelAnimationFrame(frame) };
+	}
 	const delegateTask = $derived(name === "delegate" || name === "subagent" ? str(args.task).trim() : "");
 	const delegateView = $derived((name === "delegate" || name === "subagent") && !asked && !custom);
 
@@ -256,14 +267,20 @@
 	const statsInBody = $derived(showBody && (grepView || lsView || delegateView || (usesCodeFrame && !!fileTarget && !!pane.id)));
 </script>
 
-<div class="call" data-part="tool" data-fold class:awaiting class:failed data-state={run.state}>
+<div class="call" data-part="tool" data-fold class:awaiting class:failed class:unsuccessful data-state={run.state}>
 	<!-- One quiet line, built like the work box's own summary line above it: icon, what, how it went, time, arrow -->
 	<button class="head" data-fold-toggle onclick={() => (open = !open)} aria-expanded={open}>
 		<span class="kind"><ToolMark {id} {name} {args} /></span>
-		<span class="name" class:mono={!native} class:shimmer={working} title={native ? heading : undefined}>{heading}</span>
-		{#if summary && !(native && open && delegateView)}<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{summary}</span>{/if}
+		<span class="name" class:mono={!native} class:shimmer={working} title={heading}>{query && !open ? heading.replace(/^mcp_[^_]+_/, "") : heading}</span>
+		{#if summary && !(showBody && (statsInBody || name === "bash" || name === "delegate" || asked))}
+			{#if fileParts && fileTarget && summary.startsWith(fileTarget.path)}
+				<span class="sum mono jpath" title={summary}><span class="jdir">{fileParts.dir}</span><span class="jbase">{fileParts.base}{summary.slice(fileTarget.path.length)}</span></span>
+			{:else}
+				<span class="sum" class:mono={!native} title={native ? str(args.task) : fullLine}>{query || summary}</span>
+			{/if}
+		{/if}
 		<span class="meta">
-			{#if !statsInBody}
+			{#if !statsInBody && !unsuccessful}
 				{#if editDiffs.length > 0 && (editTotals.added || editTotals.removed)}
 					<span class="stat mono" aria-label={`+${editTotals.added} -${editTotals.removed}`}>
 						{#if editTotals.added}<span class="stat-add">+{editTotals.added}</span>{/if}
@@ -371,6 +388,10 @@
 					><Icon name="target" /><span class="jlabel">{t("목표")}</span></button>
 				</div>
 			{/if}
+			{#if unsuccessful && showStandaloneOutput}
+				<pre class="mono out">{clip(run.output, 12000)}</pre>
+			{/if}
+			{#if unsuccessful}<div class="label">{t("시도한 변경")}</div>{/if}
 			{#if name === "edit" && editDiffs.length > 0}
 				<div class="codeframe">
 					{@render fileHeader(editTotals.added, editTotals.removed, "")}
@@ -387,8 +408,7 @@
 								{:else}
 									{@const hl = r.kind === "del" ? editHls[ei]?.oldHl?.[r.oldLine - 1] : editHls[ei]?.newHl?.[r.newLine - 1]}
 									<div class="cline diff-{r.kind}">
-										<span class="lno">{r.oldLine ?? ""}</span>
-										<span class="lno">{r.newLine ?? ""}</span>
+										<!-- Diff offsets are relative to the replacement, not file line numbers. -->
 										<span class="sig" aria-hidden="true">{r.kind === "del" ? "−" : r.kind === "add" ? "+" : " "}</span>
 										<span class="code">{#if hl != null}{@html hl}{:else}{r.text || " "}{/if}</span>
 									</div>
@@ -431,7 +451,7 @@
 				<div class="codeframe term">
 					<pre class="mono cmd"><span class="prompt">$</span> {#if bashCmdHl != null}{@html bashCmdHl}{:else}{str(args.command)}{/if}</pre>
 					{#if run.output && !custom}
-						<pre class="mono term-out">{clip(run.output, 12000)}</pre>
+						<pre class="mono term-out" use:showResult>{log}</pre>
 					{/if}
 				</div>
 			{:else if grepView && grepParsed}
@@ -647,7 +667,7 @@
 				{/if}
 			{:else if custom}
 				<div class="custom"><ExtensionView node={custom} namespace={`tool-${renderer?.owner ?? ""}-${id}`} values={{}} onchange={noop} ondispatch={none} /></div>
-			{:else if showStandaloneOutput}
+			{:else if showStandaloneOutput && !unsuccessful}
 				<div class="label">{t("출력")}</div>
 				<pre class="mono out">{clip(run.output, 12000)}</pre>
 			{/if}
@@ -683,7 +703,7 @@
 					<span class="jlabel">{fileTarget.path}{suffix}</span>
 				{/if}
 			</button>
-			{#if added || removed || info}
+			{#if !unsuccessful && (added || removed || info)}
 				<span class="codebar-meta mono">
 					{#if added}<span class="stat-add">+{added}</span>{/if}
 					{#if removed}<span class="stat-del">-{removed}</span>{/if}
@@ -1066,7 +1086,7 @@
 	}
 	.lno {
 		flex: none;
-		min-width: 4ch;
+		min-width: calc(4ch + 16px);
 		padding: 0 8px;
 		text-align: right;
 		color: var(--text-faint);
@@ -1075,6 +1095,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.sig {
+		margin-left: 8px;
 		flex: none;
 		width: 2ch;
 		text-align: center;
@@ -1085,6 +1106,13 @@
 		flex: 1 0 auto;
 		padding-left: 4px;
 		white-space: pre;
+	}
+	.unsuccessful .cline {
+		background: transparent;
+	}
+	.unsuccessful .cline .sig,
+	.unsuccessful .cline .lno {
+		color: var(--text-dim);
 	}
 	.diff-del {
 		background: var(--danger-soft);

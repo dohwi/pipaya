@@ -1777,6 +1777,7 @@ export const en: Record<string, string> = {
 	"종료 코드 {code}": "Exit code {code}",
 	"실행 안 됨": "Not run",
 	"출력": "Output",
+	"시도한 변경": "Attempted changes",
 	"{n}건": "{n} {n#match|matches}",
 	"일치 없음": "No matches",
 	"비어 있음": "Empty",
