@@ -9,16 +9,16 @@
 	 * `end`: for a list row whose tags sit flush right. The abilities come first and the context size last, in a
 	 * column of its own, so every row ends on the same line and an image model (no context) just leaves it empty.
 	 */
-	let { model, ctx, end = false }: { model: { reasoning: boolean; vision: boolean; imageGeneration?: boolean }; ctx?: string; end?: boolean } = $props();
+	let { model, ctx, abilitiesOnly = false, end = false }: { model: { reasoning: boolean; vision: boolean; imageGeneration?: boolean }; ctx?: string; abilitiesOnly?: boolean; end?: boolean } = $props();
 	const caps = $derived(capsOf(model));
 </script>
 
 <span class="caps" class:end>
-	{#if !end && !model.imageGeneration}<span class="ctx slot" class:none={!ctx} title={ctx ? t("컨텍스트 크기") : undefined}>{ctx ?? "—"}</span>{/if}
+	{#if !end && !abilitiesOnly && !model.imageGeneration}<span class="ctx slot" class:none={!ctx} title={ctx ? t("컨텍스트 크기") : undefined}>{ctx ?? "—"}</span>{/if}
 	{#each caps as c (c.key)}
 		<span class="cap {c.key}" title={`${t(c.label)}: ${t(c.hint)}`}><Icon name={c.icon} /><span class="word">{t(c.label)}</span></span>
 	{/each}
-	{#if end && !model.imageGeneration}<span class="ctx slot" class:none={!ctx} title={ctx ? t("컨텍스트 크기") : undefined}>{ctx ?? "—"}</span>{/if}
+	{#if end && !abilitiesOnly && !model.imageGeneration}<span class="ctx slot" class:none={!ctx} title={ctx ? t("컨텍스트 크기") : undefined}>{ctx ?? "—"}</span>{/if}
 </span>
 
 <style>
