@@ -168,8 +168,8 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   What is at rest steps back, one rule for every card (`quietCards`): an idle chat (not working, not asking, nothing new), a
   provider or model with only idle chats under it, a role that runs nothing and is called only by resting chats, a role's card on a
   model it moved off (not running, last call over an hour ago, a newer card of the same role exists; its dialog row adds when it was
-  last used), and every card of an offline server. Such a card is at 60% and a line touching it at 40%; hovering or selecting it, or
-  a card it belongs with, brings it back. An online server card never fades. A chat without a name shows its title in the body colour.
+  last used), and every card of an offline server. Such a card is at 80% and a line touching it at 70%; hovering or keyboard-selecting it, or
+  a card it belongs with, brings it back. An online server card never fades. A chat without a name shows its title once, centred beside its mark.
   Graph lines keep five distinct roles: active compute (`working`) runs solid `--ok` with sparks (`asking` paths stay calm solid `--text-dim`
   without sparks so user-blocked chats never read as computing), subagent calls run `--info` (resting callers' delegate hairlines hide until
   hovered), parent→child lineage stays quiet dashed `--text-faint`, and transient peer-to-peer handoffs pulse briefly in `--peer` (violet,

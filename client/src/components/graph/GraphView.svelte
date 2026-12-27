@@ -15,7 +15,8 @@
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
-	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, fitView, focusCards, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { frameGraph } from "./graph-framing";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import IconButton from "../ui/IconButton.svelte";
@@ -101,6 +102,7 @@
 		})(),
 	);
 	function toggleActiveOnly(on: boolean) {
+		overview = false;
 		activeOnly = on;
 		try {
 			if (on) localStorage.setItem(ACTIVE_ONLY_KEY, "1");
@@ -121,6 +123,7 @@
 		})(),
 	);
 	function togglePastRoles(on: boolean) {
+		overview = false;
 		showPastRoles = on;
 		try {
 			if (on) localStorage.setItem(PAST_ROLES_KEY, "1");
@@ -288,8 +291,8 @@
 		const srv = multiServer ? (serverNames.get(c.server) ?? c.server) : "";
 		const grp = c.group ? `@${c.group}` : "";
 		const prefix = [grp, srv].filter(Boolean).join(" · ");
-		const name = s.name ? `@${s.name}` : sessionTitle(s.title);
-		const title = sessionTitle(s.title);
+		const name = c.label;
+		const title = s.name ? sessionTitle(s.title) : "";
 		const f = fonts;
 		if (f) {
 			const nmW = measureTextWidth(name, f.nm) ?? 0;
@@ -411,16 +414,17 @@
 		vel.k = vel.x = vel.y = 0;
 	};
 	let fitted = false;
-	/** F and the button: fit, and keep fitting as the graph grows (as at the start). */
+	let overview = false;
+	/** F and the button: keep the whole-graph overview even on phones until the user pans or zooms. */
 	const refit = () => {
+		overview = true;
 		touched = false;
 		fit();
 	};
 	function fit() {
 		coast = null;
 		if (!viewEl) return;
-		// a graph larger than the view opens on the chats at work
-		const to = fitView(graph, viewEl.clientWidth, viewEl.clientHeight, undefined, focusCards(graph));
+		const to = frameGraph(graph, viewEl.clientWidth, viewEl.clientHeight, viewport.phone, overview);
 		// the first fit places the view; later ones (the graph grew, F, the button) glide there
 		if (!fitted || !motion) view = to;
 		else {
@@ -446,7 +450,8 @@
 		ro.observe(el);
 		return () => ro.disconnect();
 	});
-	const clampK = (k: number) => Math.min(2, Math.max(0.3, k));
+	const MIN_ZOOM = 0.3, MAX_ZOOM = 2;
+	const clampK = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
 	/** Zoom right now about a point (a pinch: the fingers lead, nothing may lag behind them). */
 	const zoomAt = (k: number, cx: number, cy: number) => {
 		touched = true;
@@ -777,7 +782,7 @@
 	/** The server, provider, model or subagent card whose details are open. */
 	let detail = $state<string | null>(null);
 	/** Back walks through the cards looked at in the details, and from a chat opened there back to them. */
-	backTrail({
+	const trail = backTrail({
 		place: () => detail,
 		key: (p) => p,
 		restore: (p) => showDetail(p),
@@ -883,6 +888,7 @@
 		clearTimeout(menuTimer);
 		samples.length = 0;
 		if (settingsOpen) settingsOpen = false;
+		canvasFocused = false;
 		if (e.pointerType === "touch") {
 			fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 			if (fingers.size === 2) {
@@ -1019,7 +1025,7 @@
 			if (target?.closest(".panel")) viewEl?.closest("section")?.focus({ preventScroll: true });
 			return;
 		}
-		if (target?.closest("input, textarea, button")) return;
+		if (target?.closest("input, textarea, button, summary")) return;
 		const c = selected ? graph.cards.get(selected) : undefined;
 		if (c?.session && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
 			const r = viewEl?.querySelector(".card.sel")?.getBoundingClientRect();
@@ -1038,6 +1044,8 @@
 			const dir = e.key === "ArrowUp" ? "up" : e.key === "ArrowDown" ? "down" : e.key === "ArrowLeft" ? "left" : "right";
 			const next = neighborCard(graph, selected, dir);
 			if (next) {
+				hover = null;
+				canvasFocused = true;
 				selected = next;
 				const card = graph.cards.get(next);
 				if (card && viewEl) {
@@ -1072,7 +1080,9 @@
 	}
 
 	// ---- focus: the cards a pointer is about stand out, the rest steps back ----
-	const focus = $derived(hover && !dragging && graph.cards.has(hover) ? related(graph, hover) : null);
+	let canvasFocused = $state(false);
+	const highlighted = $derived(hover ?? (canvasFocused ? selected : null));
+	const focus = $derived(highlighted && !dragging && graph.cards.has(highlighted) ? related(graph, highlighted) : null);
 
 	/**
 	 * Marquee overflow only applies while a card is hovered (`.card:hover .fl[data-over]`), so measure only the hovered
@@ -1133,18 +1143,15 @@
 	const toolNow = (c: Card) => app.links[c.server]?.data.tool[c.session!.id];
 	const summary = $derived.by(() => {
 		const up = servers.filter((v) => v.online).length;
-		const chats = servers.reduce((n, v) => n + v.sessions.filter((s) => !s.closed).length, 0);
-		let runningRoles = 0;
-		for (const v of servers) {
-			const openIds = new Set(v.sessions.filter((s) => !s.closed).map((s) => s.id));
-			for (const r of v.runs ?? []) {
-				if (r.running && openIds.has(r.sessionId)) runningRoles++;
-			}
+		let chats = 0, runningRoles = 0;
+		for (const c of graph.cards.values()) {
+			if (c.kind === "session") chats++;
+			if (c.kind === "subagent") runningRoles += c.running ?? 0;
 		}
 		return [
-			t("서버 {n}개", { n: up === servers.length ? servers.length : `${up}/${servers.length}` }),
-			t("대화 {n}개", { n: chats }),
 			...(activeOnly ? [t("진행 중만 표시")] : []),
+			...(multiServer || up !== servers.length ? [t("서버 {n}개", { n: up === servers.length ? servers.length : `${up}/${servers.length}` })] : []),
+			t("대화 {n}개", { n: chats }),
 			...(runningRoles > 0 ? [t("서브에이전트 {n}개 실행 중", { n: runningRoles })] : []),
 		].join(" · ");
 	});
@@ -1163,6 +1170,8 @@
 				? ([[t("더블클릭"), t("대화로 이동")], [t("Shift + 더블클릭"), t("새 창")]] as [string, string][])
 				: ([[t("클릭"), open ? t("대화로 이동") : t("빠른 보기")], [t("{key} + 클릭", { key: mod }), open ? t("빠른 보기") : t("대화로 이동")]] as [string, string][])),
 			[t("카드 끌기"), t("위치 옮기기")],
+			["← ↑ ↓ →", t("카드 선택")],
+			["Enter", t("선택한 카드 열기")],
 			["F", t("전체 보기")],
 			["+ / −", t("확대·축소")],
 		];
@@ -1180,13 +1189,13 @@
 <!-- A region the keyboard can reach: F fits, +/- zoom, Enter opens the selected card (a chat's quick look, Shift+Enter
      the chat itself; any other card its details). A click on a chat opens its dialog; Ctrl/⌘ + click goes to the chat. -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-<section class="graph" aria-label={t("그래프 뷰")} tabindex="0" onkeydown={key}>
+<section class="graph" aria-label={t("그래프 뷰")} tabindex="0" onkeydown={key} onfocus={(e) => (canvasFocused = e.currentTarget.matches(":focus-visible"))} onblur={() => (canvasFocused = false)}>
 	<header class="head">
 		<!-- the app header's extension parts (Header.svelte drops them while this view covers it), so each mounts once -->
 		{#if !detached}<ExtensionMount slot="header.start" />{/if}
 		<div class="ttl">
 			<span class="t">{t("그래프 뷰")}</span>
-			<span class="sub mono">{summary}</span>
+			<span class="sub" title={summary}>{summary}</span>
 		</div>
 		{#if !detached}
 			<NavbarItems />
@@ -1223,7 +1232,7 @@
 		onpointercancel={up}
 		onpointerleave={() => (hover = null)}
 		onwheel={wheel}
-		style:--grid-fade={clamp01((view.k - 0.3) / (0.5 - 0.3))}
+		style:--grid-fade={clamp01((view.k - 0.5) / 0.5)}
 		style:background-size="{24 * view.k}px {24 * view.k}px"
 		style:background-position="{viewX}px {viewY}px"
 	>
@@ -1386,16 +1395,15 @@
 						{@const tool = toolNow(c)}
 						{@const busy = c.activity === "working" || c.activity === "asking"}
 						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
-						{@const name = s.name ? `@${s.name}` : sessionTitle(s.title)}
-						<span class="nm fl" class:who={!!s.name} title={name}>{@render flow(name)}</span>
+						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} title={c.label}>{@render flow(c.label)}</span>
 						{@const separate = inWindow(c.server, s.id)}
 						{#if separate || !busy || multiServer || c.group}
 							<span class="when">
 								{#if separate}<span class="separate" title={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
-								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv">{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
+								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" title={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
 							</span>
 						{/if}
-						<span class="title fl" title={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>
+						{#if s.name}<span class="title fl" title={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
 						{#if busy}
 							<span class="doing" class:ask={c.activity === "asking"} in:glowFade={{ delay: 120 }}>
 								{#if c.activity === "asking"}
@@ -1432,15 +1440,17 @@
 				<div class="lopt">
 					<span class="lopt-lbl">{t("배율")}</span>
 					<div class="zoom">
-						<button class="tbtn icon tap" onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}><Icon name="minus" /></button>
-						<span class="pct mono">{Math.round(view.k * 100)}%</span>
-						<button class="tbtn icon tap" onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
-						<button class="tbtn icon tap" onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k <= MIN_ZOOM} onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}><Icon name="minus" /></button>
+						<button class="tbtn pct mono tap" disabled={!graph.cards.size} title={t("원래 크기로")} aria-label={`${Math.round(view.k * 100)}% · ${t("원래 크기로")}`} onclick={() => zoomBy(1 / (goal?.k ?? view.k))}>
+							{Math.round(view.k * 100)}%
+						</button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k >= MAX_ZOOM} onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size} onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
 					</div>
 				</div>
 				<div class="lopt">
 					<span class="lopt-lbl">{t("카드 위치")}</span>
-					<button class="tbtn" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
+					<button class="tbtn tap" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
 				</div>
 				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
 					<span class="lopt-lbl">{t("진행 중만 표시")}</span>
@@ -1457,12 +1467,14 @@
 					</div>
 					<Switch checked={showPastRoles && !activeOnly} disabled={activeOnly} label={t("지난 서브에이전트 보기")} onchange={togglePastRoles} />
 				</div>
-				<div class="lsep keys" role="separator"></div>
-				<dl class="keys">
-					{#each controls as [how, what] (how)}
-						<div class="krow"><dt>{how}</dt><dd>{what}</dd></div>
-					{/each}
-				</dl>
+				<details class="keys">
+					<summary class="tap">{t("그래프 조작법")}<Icon name="chevron-down" /></summary>
+					<dl>
+						{#each controls as [how, what] (how)}
+							<div class="krow"><dt>{how}</dt><dd>{what}</dd></div>
+						{/each}
+					</dl>
+				</details>
 				<div class="lsep" role="separator"></div>
 				<div class="lrow">
 					<svg class="lsw" viewBox="0 0 28 12" aria-hidden="true"><path class="ls-ok" d="M2 6H26" /><circle class="ld-ok" cx="17" cy="6" r="2.2" /></svg>
@@ -1508,6 +1520,7 @@
 		{allRoles}
 		id={detail}
 		onpick={showDetail}
+		onback={trail.depth ? trail.back : undefined}
 		onopen={(server, session, mod) => { openSessionFromGraph(server, session, mod); if (!app.graphPeek) detail = null; }}
 		onclose={() => (detail = null)}
 	/>
@@ -1525,6 +1538,10 @@
 		display: flex;
 		flex-direction: column;
 		outline: none;
+	}
+	.graph:focus-visible:not(:has(.card.sel)) {
+		outline: 2px solid var(--accent);
+		outline-offset: -2px;
 	}
 	.head {
 		flex: none;
@@ -1544,7 +1561,7 @@
 		/* the summary sits beside the title, wrapping under it only when the header is too narrow */
 		display: flex;
 		flex-wrap: wrap;
-		align-items: baseline;
+		align-items: center;
 		column-gap: 8px;
 	}
 	.ttl > .sub {
@@ -1557,7 +1574,8 @@
 	}
 	.separate { display: inline-flex; color: var(--text); }
 	.ttl .sub {
-		font-size: var(--fs-2xs);
+		font-size: var(--fs-xs);
+		font-variant-numeric: tabular-nums;
 		line-height: 16px;
 		color: var(--text-faint);
 		white-space: nowrap;
@@ -1753,7 +1771,7 @@
 		opacity: 0.12;
 	}
 	.edges g.quiet {
-		opacity: 0.4; /* a line with a card at rest on either end steps back with it */
+		opacity: 0.7; /* a line with a card at rest on either end steps back with it */
 	}
 	.edges g.idle-hide {
 		opacity: 0; /* hide resting delegate hairlines until hovered/focused so dense graphs stay legible */
@@ -1857,7 +1875,7 @@
 	/* at rest (an idle chat, a hub with only idle chats, a role's old model, an offline server's cards): quieter than what is at
 	   work, still readable, full again while the pointer is on it or what it belongs to */
 	.card.quiet:not(.dim) {
-		opacity: 0.6;
+		opacity: 0.8;
 	}
 	.card.ghost {
 		pointer-events: none;
@@ -1870,9 +1888,6 @@
 		height: 24px;
 		font-size: 24px;
 		color: var(--text-dim);
-	}
-	.server .lead {
-		color: var(--ok);
 	}
 	.server.down .lead {
 		color: var(--danger);
@@ -1945,7 +1960,19 @@
 		color: var(--text-dim);
 	}
 
-	/* a chat: name and time, its title, and while it works what it is on */
+	/* No handle: centre the one title and its time beside the mark. Long group names yield to the title. */
+	.card .nm.alone,
+	.card .alone + .when {
+		grid-row: 1 / 3;
+	}
+	.card.session {
+		grid-template-columns: 24px minmax(0, 1fr) fit-content(45%);
+	}
+	.card .when {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.when {
 		grid-column: 3;
 		grid-row: 1;
@@ -1975,12 +2002,6 @@
 		color: var(--ok);
 	}
 	.failed .nm.who {
-		color: var(--danger);
-	}
-	.done .when {
-		color: var(--ok); /* the time takes the logo's colour: no badge */
-	}
-	.failed .when {
 		color: var(--danger);
 	}
 	.title {
@@ -2130,6 +2151,7 @@
 		justify-content: space-between;
 		gap: 16px;
 		min-height: 32px;
+		flex: none;
 	}
 	.lopt-txt {
 		display: flex;
@@ -2158,7 +2180,21 @@
 		margin: 4px 0;
 		background: var(--border);
 	}
-	dl.keys {
+	.keys summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		height: 32px;
+		list-style: none;
+		cursor: pointer;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		color: var(--text-dim);
+	}
+	.keys summary::-webkit-details-marker { display: none; }
+	.keys summary :global(.ic) { font-size: 16px; }
+	.keys[open] summary :global(.ic) { rotate: 180deg; }
+	.keys dl {
 		margin: 0;
 		display: flex;
 		flex-direction: column;
@@ -2221,11 +2257,11 @@
 		fill: var(--peer);
 	}
 	.pct {
-		min-width: 44px;
-		text-align: center;
-		font-size: var(--fs-2xs);
-		line-height: 16px;
-		color: var(--text-dim);
+		width: 44px;
+		margin-right: 0;
+		padding: 0;
+		justify-content: center;
+		background: var(--bg-side);
 	}
 
 	/* ---- a line that does not fit: "…" idle, flowing by while its card is hovered ---- */
@@ -2335,9 +2371,12 @@
 		animation: none;
 	}
 	/* touch: the 44px hit box fills the 4px gap edge to edge (height stays 44px) without covering a neighbour */
+	@media (max-width: 360px) {
+		.ttl .sub { font-size: var(--fs-2xs); }
+	}
 	@media (pointer: coarse) {
-		.keys,
-		dl.keys {
+		.lopt { min-height: 36px; }
+		.keys {
 			display: none; /* mouse and keyboard only */
 		}
 		.tbtn.icon.tap::after {

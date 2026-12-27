@@ -22,17 +22,27 @@
 		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
 		{@const when = resetText(row)}
 		<div class="row-wrap">
-			<div class="row" role="meter" aria-label={row.pool ? `${row.pool} ${row.label}` : row.label} aria-valuemin="0" aria-valuemax="100" aria-valuenow={row.remaining ?? undefined} aria-valuetext={row.remaining === null ? t("잔량 정보 없음") : pct(row.remaining)}>
+			<div
+				class="row"
+				role={row.remaining === null ? "group" : "meter"}
+				aria-label={row.pool ? `${row.pool} ${row.label}` : row.label}
+				aria-valuemin={row.remaining === null ? undefined : 0}
+				aria-valuemax={row.remaining === null ? undefined : 100}
+				aria-valuenow={row.remaining ?? undefined}
+				aria-valuetext={row.remaining === null ? undefined : `${t("잔량")} ${pct(row.remaining)}`}
+			>
 				<span class="label" title={row.label}>{row.label}</span>
-				{#if wide}
-					<svg class="ring" class:unknown={row.remaining === null} viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke-width="4">
+				{#if row.remaining === null}
+					<span class="sr-only">{t("잔량 정보 없음")}</span>
+				{:else if wide}
+					<svg class="ring" viewBox="0 0 40 40" aria-hidden="true" fill="none" stroke-width="4">
 						<circle cx="20" cy="20" r="18" stroke="var(--border-strong)" />
 						{#if row.remaining}
-							<circle class="arc" cx="20" cy="20" r="18" pathLength="100" transform="rotate(-90 20 20)" stroke="currentColor" style:--bar={row.color} stroke-dasharray="{row.remaining} 100" data-tone={row.tone} />
+							<circle class="arc" cx="20" cy="20" r="18" pathLength="100" transform="rotate(-90 20 20)" stroke="currentColor" stroke-dasharray="{row.remaining} 100" data-tone={row.tone} />
 						{/if}
 					</svg>
 				{:else}
-					<span class="track" class:unknown={row.remaining === null}>{#if row.remaining}<span class="fill" style:--bar={row.color} data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
+					<span class="track">{#if row.remaining}<span class="fill" data-tone={row.tone} style:width="{row.remaining}%"></span>{/if}</span>
 				{/if}
 				<span class="value" data-tone={row.tone}>{row.remaining === null ? "–" : pct(row.remaining)}</span>
 			</div>
@@ -101,13 +111,14 @@
 	}
 	.track {
 		display: block;
-		height: 5px;
+		height: 4px;
 		border-radius: var(--radius-pill);
 		background: var(--border-strong);
 		overflow: hidden;
 	}
-	.unknown {
-		opacity: 0.45;
+	.value[data-tone="none"] {
+		grid-column: -2;
+		text-align: right;
 	}
 	.fill {
 		display: block;
@@ -118,7 +129,7 @@
 	}
 	.fill,
 	.arc {
-		color: var(--bar);
+		color: var(--text-dim);
 	}
 	.value {
 		text-align: right;

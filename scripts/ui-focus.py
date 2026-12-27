@@ -121,6 +121,7 @@ SCREENS = [
     ("find", CHAT + ["key:Control+f"], '.find'),
     ("schedules", ['button.navbtn[aria-label^="예약 작업"]'], '[role="dialog"][aria-label="예약 작업"]'),
     ("graph", GRAPH, '.graph .card.server[data-card]'),
+    ("graph-controls", GRAPH + ['.graph button[aria-label="그래프 설정"]'], '.graph .panel .zoom'),
     *[(f"graph-{kind}", GRAPH + [f'.card.{kind}[data-card]'], '.modal .kv') for kind in ("server", "provider", "model")],
     ("graph-chat", GRAPH + ['.card.session[data-card]'], '.modal button.open'),
     ("new-menu", CHAT + ['button.add[aria-haspopup="menu"] >> visible=true'], '[role="menu"]'),
@@ -209,6 +210,22 @@ def reach(pg, steps):
         elif s.startswith("fill:"):
             selector, value = s[5:].split("|", 1)
             pg.locator(selector).fill(value)
+        elif s.startswith(".card.") and steps[:1] == GRAPH and pg.viewport_size["width"] <= 600:
+            # The phone can start on the chat column, with the server off screen. Walk the seeded
+            # path with real graph keys; scrollIntoView would shift the clipped canvas itself.
+            graph = pg.locator(".graph")
+            graph.focus()
+            pg.keyboard.press("ArrowLeft")
+            for _ in range(3):
+                if graph.locator(".card.server.sel").count():
+                    break
+                pg.keyboard.press("ArrowLeft")
+            for _ in range(4):
+                if graph.locator(s + ".sel").count():
+                    break
+                pg.keyboard.press("ArrowRight")
+            graph.locator(s + ".sel").first.wait_for(timeout=2000)
+            pg.keyboard.press("Enter")
         elif s.startswith("status:"):
             # the counts are entries of the setup button's menu
             pg.locator('.statusline button[aria-haspopup="menu"]').first.click(timeout=6000)

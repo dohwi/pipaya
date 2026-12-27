@@ -33,19 +33,26 @@
 	 * a chat its quick look, a provider, model or role this dialog for that card. It reads the live graph, so its counts
 	 * move with the view; a card that leaves the graph closes it. (A chat card opens the chat itself: `SessionQuickModal`.)
 	 */
-	let { graph, allRoles = new Map(), id, onpick, onopen, onclose }: {
+	let { graph, allRoles = new Map(), id, onpick, onback, onopen, onclose }: {
 		graph: Graph;
 		/** Every subagent card across open sessions, including finished ones hidden from the canvas. */
 		allRoles?: Map<string, Card>;
 		id: string;
 		/** Show another card here instead (a provider's model, a server's role). */
 		onpick: (id: string) => void;
+		onback?: () => void;
 		/** Open a chat row according to `prefs.graphClick` (inverted when `mod` is held). */
 		onopen: (server: string, session: string, mod: boolean) => void;
 		onclose: () => void;
 	} = $props();
 	const goKey = (e: MouseEvent) => (isMac ? e.metaKey : e.ctrlKey);
 
+	let facts = $state<HTMLDListElement>();
+	// Internal links replace the page in place. Start at its heading rather than the old row's scroll offset.
+	$effect(() => {
+		void id;
+		if (facts?.parentElement) facts.parentElement.scrollTop = 0;
+	});
 	const card = $derived(allRoles.get(id) ?? graph.cards.get(id));
 	$effect(() => {
 		if (!card) onclose();
@@ -202,11 +209,10 @@
 	};
 	const sub = $derived.by(() => {
 		if (!card) return "";
-		if (card.kind === "server") return card.host ?? "";
-		if (card.kind === "provider") return cardServers.map(serverDisplayName).join(", ");
-		if (card.kind === "model") return [providerName(card.provider), card.account, cardServers.map(serverDisplayName).join(", ")].filter(Boolean).join(" · ");
-		return [t("서브에이전트"), card.model?.name, serverName].filter(Boolean).join(" · ");
+		if (card.kind === "server" || multiServers) return "";
+		return card.kind === "subagent" ? `${t("서브에이전트")} · ${serverName}` : serverName;
 	});
+	const canCopy = $derived((card?.kind === "server" && !!saved) || !!custom);
 	const serverChatCount = (c: Card) => (card?.kind === "server" ? under(graph, c.id, "session").filter((s) => s.server === card.server).length : c.count);
 
 	// ---- footer ----
@@ -235,29 +241,34 @@
 	<li>
 		<button class="row wide" onclick={(e) => onopen(c.server, s.id, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !s.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={s.id} server={c.server} state={c.activity} size={20} /></span>
-			<span class="nm {c.activity}" class:who={!!s.name}>{s.name ? `@${s.name}` : sessionTitle(s.title)}</span>
-			{#if s.name}<span class="sub">{sessionTitle(s.title)}</span>{/if}
-			<span class="end" title={fullTime(s.updatedAt)}>{#if multiServers}<span>{serverDisplayName(c.server)}</span><i>·</i>{/if}{ago(s.updatedAt)}</span>
+			<span class="nm {c.activity}" class:who={!!s.name} title={c.label}>{c.label}</span>
+			{#if s.name}<span class="sub" title={sessionTitle(s.title)}>{sessionTitle(s.title)}</span>{/if}
+			<span class="end" title={fullTime(s.updatedAt)}>{#if multiServers}<span class="source" title={serverDisplayName(c.server)}>{serverDisplayName(c.server)}</span><i>·</i>{/if}{ago(s.updatedAt)}</span>
 		</button>
 	</li>
 {/snippet}
 
-<!-- one delegate call: the chat that made it (its handle in its state colour), the model it ran on with its mark, how it went -->
+<!-- One delegate call: its chat, outcome and time. Only failures repeat the qualified model for diagnosis. -->
 {#snippet callRow(server: string, r: DelegateRun)}
 	{@const st = callState(r)}
 	{@const act = link ? activityOf(link.data, r.sessionId) : "idle"}
-	{@const ref = splitModelRef(r.model)}
-	{@const mn = delegateModelName(link?.models ?? [], r.model, r.error)}
 	{@const caller = chatOf(server, r.sessionId)}
 	<li>
 		<button class="row wide" onclick={(e) => onopen(server, r.sessionId, goKey(e))} title={detached || (app.prefs.graphClick === "open" && !caller?.closed) ? t("대화 열기") : t("빠른 보기")}>
 			<span class="mark"><AgentBadge id={r.sessionId} {server} state={act} size={20} /></span>
-			<span class="nm {act}" class:who={!!chatOf(server, r.sessionId)?.name}>{chatName(server, r.sessionId)}</span>
-			<span class="sub model" title={modelRefHintOf(r.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={mn === ref.id}>{mn}</span></span>
+			<span class="nm {act}" class:who={!!caller?.name}>{chatName(server, r.sessionId)}</span>
+			{#if r.error}
+				<span class="sub mono" title={modelRefHintOf(r.model) || undefined}>{delegateModelName(link?.models ?? [], r.model, true)}</span>
+			{:else if caller?.name}
+				<span class="sub" title={sessionTitle(caller.title)}>{sessionTitle(caller.title)}</span>
+			{/if}
 			<span class="end">
-				<span class="st {st}">{CALL_TEXT[st]()}</span>
-				{#if r.doneAt !== null && !r.running}<i>·</i><span class="mono">{duration(Math.max(0, r.doneAt - r.at))}</span>{/if}
-				<i>·</i><span title={fullTime(r.at)}>{ago(r.at)}</span>
+				{#if !r.running}
+					<span class="st {st}">{CALL_TEXT[st]()}</span>
+					{#if r.doneAt !== null}<i>·</i><span class="mono">{duration(Math.max(0, r.doneAt - r.at))}</span>{/if}
+					<i>·</i>
+				{/if}
+				<span title={fullTime(r.at)}>{ago(r.at)}</span>
 			</span>
 		</button>
 	</li>
@@ -270,28 +281,28 @@
 				{#if c.kind === "model"}<ModelLogo conn={link?.conn} icon={iconOf(c.provider, c.label)} provider={c.provider} model={c.label} size={20} colored />
 				{:else}<Icon name={c.kind === "provider" ? "plug" : "bot"} />{/if}
 			</span>
-			<span class="nm" class:mono={c.kind === "model" && c.name === c.label}>{c.name}</span>
+			<span class="nm" title={c.name} class:mono={c.kind === "model" && c.name === c.label}>{c.name}</span>
 			{#if c.kind === "subagent" && c.model}
 				{@const ref = splitModelRef(c.model.model)}
 				<!-- a role card is one role on one model: the row says which -->
 				<span class="sub model" title={modelRefHintOf(c.model.model) || undefined}><ModelLogo conn={link?.conn} icon={iconOf(ref.provider, ref.id)} provider={ref.provider} model={ref.id} size={16} colored /><span class="mn" class:mono={c.model.name === ref.id}>{c.model.name}</span></span>
 			{/if}
-			<span class="end">{end}</span>
+			<span class="end" title={end}>{end}</span>
 			<span class="chev"><Icon name="chevron-right" /></span>
 		</button>
 	</li>
 {/snippet}
 
 {#if card}
-	<Modal {onclose} label={title} {title} {sub} subMono={card.kind === "server"} width="l" maxHeight="720px" quick>
+	<Modal {onclose} {onback} {title} {sub} safeArea={detached && !canCopy} width="l" maxHeight="720px" quick>
 		{#snippet headerLead()}
-			<span class="hl" class:ok={card.kind === "server" && serverState === "online"} class:bad={card.kind === "server" && serverState !== "online" && serverState !== "checking"}>
+			<span class="hl" class:bad={card.kind === "server" && serverState !== "online" && serverState !== "checking"}>
 				{#if card.kind === "model"}<ModelLogo conn={link?.conn} icon={iconOf(card.provider, card.label)} provider={card.provider} model={card.label} size={24} colored />
 				{:else}<Icon name={card.kind === "server" ? "server" : card.kind === "provider" ? "plug" : "bot"} />{/if}
 			</span>
 		{/snippet}
 		<DialogBody gap>
-			<dl class="kv">
+			<dl class="kv" bind:this={facts}>
 				{#if card.kind === "server"}
 					<dt>{t("상태")}</dt>
 					<dd class:bad={serverState !== "online" && serverState !== "checking"}>{STATE_TEXT[serverState]()}{#if link?.netError && serverState !== "online"}<span class="faint">{" · "}{link.netError}</span>{/if}</dd>
@@ -299,14 +310,13 @@
 					<dd><span class="mono">{saved?.baseUrl ?? card.host}</span></dd>
 					{#if link?.versions?.version}<dt>{t("서버 버전")}</dt><dd><span class="mono">v{link.versions.version}</span></dd>{/if}
 					{#if link?.workspace?.root}<dt>{t("기본 작업 폴더")}</dt><dd><span class="mono">{tilde(link.workspace.root, link.workspace.home)}</span></dd>{/if}
-					<dt>{t("대화")}</dt>
-					<dd>{t("대화 {n}개", { n: card.count })}{#if card.live}<span class="faint">{" · "}{t("작업 중")}</span>{/if}</dd>
-					{#if roles.length}
+					{#if !chats.length}<dt>{t("대화")}</dt><dd>{t("없음")}</dd>{/if}
+					{#if roles.length > 1}
 						<dt>{t("서브에이전트")}</dt>
 						<dd>{t("호출 {n}회", { n: serverRoleCalls })}{#if serverRoleRunning}<span class="run">{" · "}{t("실행 중 {n}", { n: serverRoleRunning })}</span>{/if}</dd>
 					{/if}
 				{:else if card.kind === "provider"}
-					{#if !isAcpProvider(card.label)}<dt>ID</dt>
+					{#if !isAcpProvider(card.label) && card.label !== title}<dt>ID</dt>
 					<dd><span class="mono">{card.label}</span></dd>{/if}
 					<dt>{t("종류")}</dt>
 					<dd>{custom ? t("직접 추가한 연결") : t("내장")}</dd>
@@ -321,9 +331,7 @@
 					<!-- a connection the owner added says it with its key line above -->
 					{#if signIn && !custom}<dt>{t("인증")}</dt><dd class:bad={!providerInfo?.configured}>{signIn}</dd>{/if}
 					{#if providerInfo?.accountEmail}<dt>{t("계정")}</dt><dd><span class="mono">{providerInfo.accountEmail}</span></dd>{/if}
-					{#if link?.loaded}<dt>{t("모델")}</dt><dd>{t("모델 {n}개", { n: providerModels.length })}<span class="faint">{" · "}{t("대화에서 쓰는 모델 {n}개", { n: card.children.length })}</span></dd>{/if}
-					<dt>{t("대화")}</dt>
-					<dd>{t("대화 {n}개", { n: card.count })}</dd>
+					{#if link?.loaded}<dt>{t("사용 가능한 모델")}</dt><dd>{t("{n}개", { n: providerModels.length })}</dd>{/if}
 				{:else if card.kind === "model"}
 					{#if cliCard}
 						<!-- an agent CLI model: the CLI's own value and the account by its name; the internal account id never shows -->
@@ -333,7 +341,7 @@
 					{:else}
 						{#if card.name !== card.label}<dt>{t("모델 ID")}</dt><dd><span class="mono">{card.label}</span></dd>{/if}
 						<dt>{t("프로바이더")}</dt>
-						<dd>{providerName(card.provider)}{#if providerName(card.provider) !== card.provider}<span class="faint mono">{" · "}{card.provider}</span>{/if}{#if card.brand}<span class="faint">{" · "}{BRAND_LABEL[card.brand]}</span>{/if}</dd>
+						<dd>{providerName(card.provider)}{#if card.account}{" · "}{card.account}{/if}{#if providerName(card.provider) !== card.provider}<span class="faint mono">{" · "}{card.provider}</span>{/if}{#if card.brand}<span class="faint">{" · "}{BRAND_LABEL[card.brand]}</span>{/if}</dd>
 					{/if}
 					{#if modelInfo}
 						<dt>{t("컨텍스트 창")}</dt>
@@ -349,8 +357,6 @@
 							<dd class="bad">{!modelInfo.available ? t("연결 목록에 없음") : t("연결 안 됨")}</dd>
 						{/if}
 					{/if}
-					<dt>{t("대화")}</dt>
-					<dd>{t("대화 {n}개", { n: card.count })}</dd>
 				{:else if card.kind === "subagent" && stats}
 					{#if card.free}
 						<dt>{t("역할")}</dt>
@@ -389,7 +395,6 @@
 					<dd>
 						{t("{n}회", { n: stats.calls })}
 						{#if roleTotal}<span class="faint">{" · "}{t("역할 전체 {n}회", { n: roleTotal })}</span>{/if}
-						{#if stats.running}<span class="run">{" · "}{t("실행 중 {n}", { n: stats.running })}</span>{/if}
 						{#if stats.failed}<span class="bad">{" · "}{t("실패 {n}", { n: stats.failed })}</span>{/if}
 					</dd>
 					{#if stats.avgMs !== null}<dt>{t("평균 소요")}</dt><dd><span class="mono">{duration(stats.avgMs)}</span></dd>{/if}
@@ -405,7 +410,7 @@
 								<button class="row wide" onclick={() => onpick(`v:${sid}`)}>
 									<span class="mark"><Icon name="server" /></span>
 									<span class="nm">{serverDisplayName(sid)}</span>
-									<span class="end">{serverSummary(sid)}</span>
+									<span class="end"><span class="source" title={serverSummary(sid)}>{serverSummary(sid)}</span></span>
 									<span class="chev"><Icon name="chevron-right" /></span>
 								</button>
 							</li>
@@ -419,7 +424,7 @@
 				</ListGroup>
 			{/if}
 			{#if models.length}
-				<ListGroup title={t("모델")} count={String(models.length)}>
+				<ListGroup title={t("대화에서 쓰는 모델 {n}개", { n: models.length })}>
 					<ul class="list">{#each models as c (c.id)}{@render cardRow(c, t("대화 {n}개", { n: serverChatCount(c) }))}{/each}</ul>
 				</ListGroup>
 			{/if}
@@ -434,7 +439,7 @@
 				</ListGroup>
 			{/if}
 			{#if chatGroups.live.length}
-				<ListGroup title={t("작업 중")} count={String(chatGroups.live.length)}>
+				<ListGroup title={t("진행 중")} count={String(chatGroups.live.length)}>
 					<ul class="list">{#each chatGroups.live as c (c.id)}{@render chatRow(c)}{/each}</ul>
 				</ListGroup>
 			{/if}
@@ -460,12 +465,14 @@
 				</ListGroup>
 			{/if}
 		</DialogBody>
-		<DialogFooter rule safe>
-			{#snippet start()}
-				{#if (card.kind === "server" && saved) || custom}<Button size="sm" onclick={copyAddress}><Icon name="copy" />{t("주소 복사")}</Button>{/if}
-			{/snippet}
-			{#if !detached}<Button size="sm" onclick={openSettings}><Icon name="settings" />{t("설정 열기")}</Button>{/if}
-		</DialogFooter>
+		{#if canCopy || !detached}
+			<DialogFooter rule safe wrap>
+				{#snippet start()}
+					{#if canCopy}<Button size="sm" onclick={copyAddress}><Icon name="copy" />{t("주소 복사")}</Button>{/if}
+				{/snippet}
+				{#if !detached}<Button size="sm" onclick={openSettings}><Icon name="settings" />{t("설정 열기")}</Button>{/if}
+			</DialogFooter>
+		{/if}
 	</Modal>
 {/if}
 
@@ -477,9 +484,6 @@
 		height: 24px;
 		font-size: 24px; /* the card's own 24px mark */
 		color: var(--text-dim);
-	}
-	.hl.ok {
-		color: var(--ok);
 	}
 	.hl.bad {
 		color: var(--danger);
@@ -540,9 +544,9 @@
 		list-style: none;
 		margin: 0;
 		padding: 0;
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
-		background: var(--bg);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--bg-side);
 		overflow: hidden;
 	}
 	.list li + li {
@@ -582,12 +586,15 @@
 		color: var(--text-dim);
 	}
 	.row .nm {
-		flex: none;
-		max-width: 50%;
+		flex: 0 1 auto;
+		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 		font-weight: 600;
+	}
+	.row .nm:has(+ .sub) {
+		max-width: 45%;
 	}
 	.row .nm.mono {
 		font-weight: 500;
@@ -626,17 +633,21 @@
 	.row .end {
 		flex: none;
 		display: inline-flex;
+		align-items: center;
 		gap: 4px;
 		margin-left: auto;
+		max-width: 60%;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 		white-space: nowrap;
 	}
+	.row .end .source {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
 	.row .end i {
 		font-style: normal;
-	}
-	.st.running {
-		color: var(--info);
 	}
 	.st.failed {
 		color: var(--danger);
@@ -650,9 +661,28 @@
 		font-size: 14px;
 		color: var(--text-faint);
 	}
+	@media (pointer: coarse) {
+		.row { min-height: 44px; }
+	}
 	@media (max-width: 640px) {
+		/* Under a long handle or a wide time, the second line gets the full text column. */
+		.row:has(.sub) {
+			display: grid;
+			grid-template-columns: 20px minmax(0, 1fr) auto;
+			row-gap: 0;
+		}
+		.row:has(.sub) .mark { grid-row: 1 / 3; }
+		.row:has(.sub) .nm { max-width: none; }
+		.row:has(.sub) .sub { grid-area: 2 / 2 / 3 / -1; }
+		.row:has(.sub) .end { max-width: none; }
+		.row:has(.sub) .source { max-width: 68px; }
+		.row:has(.sub):has(.chev) { grid-template-columns: 20px minmax(0, 1fr) auto 16px; }
+		.row:has(.chev) .sub { grid-column-end: -2; }
+		.row:has(.sub) .chev { grid-area: 1 / 4 / 3 / 5; }
 		.kv {
+			grid-template-columns: fit-content(38%) minmax(0, 1fr);
 			gap: 8px 16px;
 		}
+		.kv dt { white-space: normal; overflow-wrap: anywhere; }
 	}
 </style>

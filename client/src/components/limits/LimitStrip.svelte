@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from "svelte";
 	import { app } from "../../lib/store.svelte";
 	import { t } from "../../lib/i18n";
 	import { edgeFade } from "../../lib/edge-fade";
@@ -70,6 +71,7 @@
 	});
 	const metersOf = (tile: LimitTile) => meterList.filter((m) => m.tile.id === tile.id);
 	let meters = $state<Record<string, HTMLButtonElement | null | undefined>>({});
+	let popover = $state<ReturnType<typeof LimitPopover>>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const clear = () => {
 		clearTimeout(timer);
@@ -83,7 +85,12 @@
 		clear();
 		pop = null;
 	};
-	backSteps(() => (pop?.pinned ? 1 : 0), close);
+	const returnToMeter = () => {
+		const trigger = pop && meters[pop.id];
+		close();
+		trigger?.focus({ preventScroll: true });
+	};
+	backSteps(() => (pop?.pinned ? 1 : 0), returnToMeter);
 	const rectOf = (id: string) => meters[id]?.getBoundingClientRect();
 	function hover(id: string, e: PointerEvent) {
 		if (e.pointerType === "touch" || pop?.pinned) return;
@@ -96,30 +103,44 @@
 		if (e.pointerType === "touch" || pop?.pinned) return;
 		later(close, CLOSE_MS);
 	}
-	function pick(id: string) {
+	async function pick(id: string, e: MouseEvent) {
 		clear();
 		if (pop?.id === id && pop.pinned) return close();
 		const rect = rectOf(id);
-		if (rect) pop = { id, rect, pinned: true };
+		if (!rect) return;
+		pop = { id, rect, pinned: true };
+		// The portal is at the end of the page, not the next Tab stop after the meter.
+		if (e.detail === 0) {
+			await tick();
+			if (pop?.id === id) popover?.focusAction();
+		}
 	}
 	function all() {
 		// the sheet lists tiles: an account's meter opens it on the tile the account belongs to
 		const focus = popMeter?.tile.id ?? null;
-		close();
+		// The sheet should restore the meter, not its own disappearing opener in the portal.
+		returnToMeter();
 		sheet = { focus };
 	}
 	$effect(() => {
 		if (!pop) return;
 		const onKey = (e: KeyboardEvent) => {
+			if (e.defaultPrevented || e.isComposing) return;
+			// Leave the portal through its opener rather than jumping to the start of the document.
+			if (e.key === "Tab" && pop?.pinned && e.target instanceof Node && popover?.contains(e.target)) {
+				returnToMeter();
+				if (e.shiftKey) e.preventDefault();
+				return;
+			}
 			if (e.key !== "Escape") return;
-			const back = pop ? meters[pop.id] : null;
-			close();
-			back?.focus();
+			e.preventDefault();
+			if (pop?.pinned) returnToMeter();
+			else close();
 		};
 		const onDown = (e: PointerEvent) => {
 			if (pop?.pinned && e.button > 2) return; // the mouse Back button takes the popover's own step
 			const target = e.target as Node | null;
-			if (target && (document.querySelector(".lpop")?.contains(target) || Object.values(meters).some((g) => g?.contains(target)))) return;
+			if (target && (popover?.contains(target) || Object.values(meters).some((g) => g?.contains(target)))) return;
 			close();
 		};
 		// the meter moved (the strip scrolled, the window resized, the drawer slid): follow it, or close once it is out of view
@@ -127,7 +148,8 @@
 			if (e.type === "scroll" && (e.target as Element | null)?.closest?.(".lpop")) return;
 			if (!pop) return;
 			const rect = rectOf(pop.id);
-			if (!rect || rect.right < 0 || rect.left > window.innerWidth || rect.bottom < 0 || rect.top > window.innerHeight) return close();
+			const bounds = scroller?.getBoundingClientRect();
+			if (!rect || rect.right <= (bounds?.left ?? 0) || rect.left >= (bounds?.right ?? window.innerWidth) || rect.bottom < 0 || rect.top > window.innerHeight) return close();
 			if (Math.abs(rect.left - pop.rect.left) > 0.5 || Math.abs(rect.top - pop.rect.top) > 0.5) pop = { ...pop, rect };
 		};
 		window.addEventListener("keydown", onKey);
@@ -168,7 +190,7 @@
 									open={pop?.id === m.one.id}
 									size={place === "sidebar" ? "md" : "sm"}
 									bind:el={meters[m.one.id]}
-									onpick={() => pick(m.one.id)}
+									onpick={(e) => void pick(m.one.id, e)}
 									onhover={(e) => hover(m.one.id, e)}
 									onleave={leave}
 								/>
@@ -183,7 +205,7 @@
 	{/key}
 {/if}
 {#if pop && popTile}
-	<LimitPopover tile={popTile} source={popSource} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
+	<LimitPopover bind:this={popover} tile={popTile} source={popSource} index={popMeter && popMeter.total > 1 ? popMeter.index : undefined} total={popMeter?.total ?? 1} anchor={pop.rect} onenter={clear} onleave={leave} onall={all} />
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
@@ -277,6 +299,9 @@
 	.header :global(.iconbtn.hint) {
 		width: 24px;
 		height: 24px;
+	}
+	@media (pointer: coarse) {
+		.header :global(.iconbtn.hint) { width: 36px; height: 36px; }
 	}
 	.header :global(.iconbtn.hint svg) {
 		width: 14px;

@@ -5,6 +5,8 @@
 	import DialogBody from "../ui/DialogBody.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import Notice from "../ui/Notice.svelte";
+	import Badge from "../ui/Badge.svelte";
+	import { limitStatus } from "./limit-status";
 	import LimitRows from "./LimitRows.svelte";
 	import { limitBoard } from "../../lib/limit-board.svelte";
 	import { lastChecked, summaryRows, tileInitial, tileMark, usedUp } from "../../lib/limit-meter";
@@ -39,35 +41,39 @@
 		}),
 	);
 	const full = $derived(fullWidthGroups(groups));
-	const status = (s: string) =>
-		limitBoard.loading ? t("잔량 조회 중…") : s === "auth" ? t("로그인 필요") : s === "error" ? t("잔량 조회 실패") : t("잔량 정보 없음");
+	const busy = $derived(limitBoard.loading || limitBoard.refreshing);
 
 	let body = $state<HTMLElement | null>(null);
 	$effect(() => {
 		if (!focus || !body) return;
 		const el = body.querySelector<HTMLElement>(`[data-tile="${CSS.escape(focus)}"]`);
 		// the sheet's own scroller only (scrollIntoView would move the page behind it too)
-		if (el) body.scrollTop = el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+		const first = body.querySelector<HTMLElement>("[data-tile]");
+		if (el && first) body.scrollTop = el.offsetTop - first.offsetTop;
 	});
 	/** The newest reading, said once in the title line; a card names its own time only when it lags that by over 10 minutes. */
 	const newest = $derived(Math.max(0, ...groups.flatMap((g) => g.accounts.map((a) => a.checked ?? 0))));
 	const STALE_MS = 10 * 60_000;
 	const count = $derived(tiles.reduce((n, tile) => n + tile.accounts.length, 0));
 	const sub = $derived(
-		[t("계정 {n}개", { n: count }), newest ? t("{when} 업데이트", { when: pastLabel(newest, now) }) : ""]
+		busy ? t("잔량 조회 중…") : [count > 1 ? t("계정 {n}개", { n: count }) : "", newest ? t("{when} 업데이트", { when: pastLabel(newest, now) }) : ""]
 			.filter(Boolean)
 			.join(" · "),
 	);
 </script>
 
-<Modal {onclose} title={t("계정 잔량")} {sub} width={count <= 1 ? "s" : "720px"} maxHeight="760px" portal>
+<Modal {onclose} title={t("계정 잔량")} {sub} width={count <= 1 ? "s" : "720px"} maxHeight="760px" safeArea portal>
 	{#snippet headerActions()}
-		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={limitBoard.refreshing} onclick={() => void limitBoard.retry()} />
+		<IconButton icon="retry" size="sm" label={t("잔량 다시 조회")} tip disabled={busy} onclick={() => void limitBoard.retry()} />
 	{/snippet}
+	<span class="sr-only" role="status">{busy ? t("잔량 조회 중…") : ""}</span>
+	<!-- Keep a failed refresh in view even when the chosen account is far down the list. -->
+	{#if limitBoard.problem}
+		<div class="problem"><Notice tone="warn" role="alert" size="sm" onretry={busy ? undefined : () => void limitBoard.retry()}>{limitBoard.problem}</Notice></div>
+	{/if}
 	<div class="wrap" bind:this={body} use:scrollMemory={{ axis: "y", initial: focus ? 0 : memory.sheet, save: (sheet) => rememberView(home, { sheet }) }}>
-		<DialogBody>
-			{#if limitBoard.problem}<div class="problem"><Notice tone="warn" size="sm" onretry={() => void limitBoard.retry()}>{limitBoard.problem}</Notice></div>{/if}
-			{#if !groups.length && !limitBoard.problem}<div class="problem status">{status("")}</div>{/if}
+		<DialogBody {busy}>
+			{#if !groups.length && !limitBoard.problem && !busy}<div class="full status" role="status">{t("잔량 정보 없음")}</div>{/if}
 			{#each groups as g, i (g.tile.id)}
 				<section class="tile" class:full={full[i]} data-tile={g.tile.id} aria-label={g.tile.label}>
 					<div class="head">
@@ -89,9 +95,12 @@
 					{#each g.accounts as a (a.key)}
 						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
-								<span class="name" title={a.name}>{a.name}</span>
+								<span class="identity">
+									<span class="name" title={a.name}>{a.name}</span>
+									{#if a.off}<Badge size="sm">{t("소진")}</Badge>{/if}
+								</span>
 								{#if a.plan}<span class="plan" title={a.plan}>{a.plan}</span>{/if}
-								{#if a.off}<span class="sr-only">{t("소진")}: {t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
+								{#if a.off}<span class="sr-only">{t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>{/if}
 								{#if a.checked && newest - a.checked > STALE_MS}<span class="when">{t("{when} 업데이트", { when: pastLabel(a.checked, now) })}</span>{/if}
 							</div>
 							{#if a.blocks.length}
@@ -99,7 +108,7 @@
 									{#each a.blocks as rows}<LimitRows {rows} {now} wide off={a.off} />{/each}
 								</div>
 							{:else}
-								<div class="status">{status(a.status)}</div>
+								<div class="status" class:issue={a.status === "auth" || a.status === "error"}>{limitStatus(a.status, limitBoard.loading)}</div>
 							{/if}
 						</div>
 					{/each}
@@ -113,6 +122,7 @@
 <style>
 	/* the sheet's own scroller (DialogBody's would be recreated with it), so its position can be kept */
 	.wrap {
+		position: relative;
 		min-height: 0;
 		overflow-y: auto;
 		overscroll-behavior: contain;
@@ -124,8 +134,14 @@
 		grid-template-columns: var(--account-columns);
 		gap: 16px;
 	}
+	.problem {
+		flex: none;
+		max-height: calc(var(--dvh) * 0.3);
+		overflow-y: auto;
+		margin: var(--dlg-gap-sm) var(--dlg-px);
+	}
+	.status.issue { color: var(--warn); }
 	/* Both grids collapse to one column at the same width. */
-	.problem,
 	.full {
 		grid-column: 1 / -1;
 	}
@@ -159,12 +175,6 @@
 		text-align: center;
 		color: var(--text-dim);
 	}
-	/* Manrope's ink sits below the center of the fixed line box next to the provider mark. */
-	.head .label,
-	.head .count {
-		position: relative;
-		bottom: 1px;
-	}
 	.label {
 		min-width: 0;
 		margin: 0;
@@ -188,19 +198,11 @@
 		display: grid;
 		grid-template-columns: var(--account-columns);
 		gap: 8px 16px;
-		align-items: start;
+		align-items: stretch;
 	}
 	/* An unpaired account owns the last line, even in an odd-sized provider. */
 	.full .acct:last-child:nth-child(odd) {
 		grid-column: 1 / -1;
-	}
-	/* Match up to the difference between a single window and two budget rows. */
-	@supports (max-height: calc-size(max-content, size + 52px)) {
-		.tile:not(.full) > .accts {
-			flex-grow: 1;
-			max-height: calc-size(max-content, size + 52px);
-			align-items: stretch;
-		}
 	}
 	/* one account: the dialog's hairline tinted card (ListItem's), 12px inside its border */
 	.acct {
@@ -227,23 +229,29 @@
 	.who {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) fit-content(35%);
-		align-items: center;
+		align-items: start;
 		gap: 4px 8px;
 		min-width: 0;
 		line-height: 20px;
 	}
-	.name,
+	.identity {
+		display: flex;
+		align-items: center;
+		min-width: 0;
+		gap: 8px;
+	}
 	.plan {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-	}
-	.plan {
 		text-align: right;
 		color: var(--text-dim);
 	}
 	.name {
+		min-width: 0;
+		overflow-wrap: anywhere;
+		text-wrap: balance;
 		font-size: var(--fs-sm);
 		font-weight: 600;
 	}
@@ -252,7 +260,7 @@
 	.acct.off .name {
 		color: var(--text-faint);
 	}
-	.name:not(:has(+ .plan)),
+	.identity:not(:has(+ .plan)),
 	.when {
 		grid-column: 1 / -1;
 	}
