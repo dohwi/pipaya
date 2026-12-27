@@ -89,6 +89,9 @@ export const HINT_OPEN = "<pipaya-hint>";
 export const MAX_SENDS_PER_RUN = 10;
 const MAX_PEER_HOPS = 6;
 export type PeerSendOptions = { mode?: "steer" | "follow_up"; notify?: boolean; wake?: boolean };
+function deliveryStatus(accepted?: "prompt" | "steer" | "follow_up"): string {
+	return accepted === "steer" ? " (busy; steered into its current run)" : accepted === "follow_up" ? " (busy; waits for its turn to end)" : "";
+}
 const MESSAGE_CHARS = 600;
 const TOTAL_CHARS = 6000;
 const MAX_LISTED = 12;
@@ -523,7 +526,7 @@ export class PeerService {
 		const sender = self.name;
 		const hops = this.hops.get(selfId) ?? 0;
 		if (op === "send" || op === "create") {
-			if (hops >= MAX_PEER_HOPS) throw conflict("automatic peer hop limit reached; stop and report to the user");
+			if (hops > MAX_PEER_HOPS || (hops === MAX_PEER_HOPS && options.wake !== false)) throw conflict("automatic peer hop limit reached; stop and report to the user");
 			this.reserveSend(selfId);
 			if (options.wake === false) this.passive.set(selfId, (this.passive.get(selfId) ?? 0) + 1);
 		}
@@ -579,7 +582,8 @@ export class PeerService {
 		}
 		if (r.senderId !== undefined && (typeof r.senderId !== "string" || !/^[A-Za-z0-9_-]{1,161}$/.test(r.senderId))) refuse("invalid");
 		if (r.hops !== undefined && (!Number.isSafeInteger(r.hops) || r.hops < 0)) refuse("invalid");
-		const hops = (r.hops ?? 0) + (text ? 1 : 0);
+		// Passive mail never starts another run, but its incoming depth must still be valid.
+		const hops = (r.hops ?? 0) + (text && opts.wake !== false ? 1 : 0);
 		if (hops > MAX_PEER_HOPS) refuse("limited");
 		const origin = source && r.senderId ? { sourceId: source.id, senderId: r.senderId } : undefined;
 		if (op === "list_models") return this.host.listModels?.() ?? refuse("unsupported");
@@ -601,8 +605,8 @@ export class PeerService {
 					this.post(target.id, body);
 					return `Saved to @${target.name} inbox for the next prompt; no wake or notification.`;
 				}
-				await this.host.deliver(target.id, body, "auto", opts.mode, undefined, undefined, hops, true);
-				return `Sent to @${target.name}.`;
+				const result = await this.host.deliver(target.id, body, "auto", opts.mode, undefined, undefined, hops, true);
+				return `Sent to @${target.name}${deliveryStatus(result?.accepted)}.`;
 			}
 			if (this.host.atCapacity?.()) refuse("limited");
 			const { title, cwd, provider, model, thinkingLevel, purpose } = opts;
@@ -690,7 +694,7 @@ export class PeerService {
 			const accepted = res?.accepted ?? (busy ? (opts.mode ?? "follow_up") : "prompt");
 			const kind: PeerEventKind = accepted === "steer" ? "steer" : accepted === "follow_up" ? "follow_up" : "send";
 			this.emitPeerEvent({ from: selfId, to: t.id, kind, ...(group ? { group: group.name } : {}) });
-			return `@${t.name}${accepted === "steer" ? " (busy; steered into its current run)" : accepted === "follow_up" ? " (busy; waits for its turn to end)" : ""}`;
+			return `@${t.name}${deliveryStatus(accepted)}`;
 		}));
 		return `Sent to ${group ? `group @${groupTag(group.name)}: ` : ""}${done.join(", ")}. They work on their own; ${opts.notify ? "you get one report when each ends its run" : "use peer(action=read) to check on them later"}.`;
 	}

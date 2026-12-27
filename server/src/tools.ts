@@ -1947,7 +1947,7 @@ const need = <T>(v: T | undefined, what: string, action: string): T => {
 	return v;
 };
 
-export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. Remote create cwd: existing directory on the destination (absolute, ~/ or relative to its default folder, no ..). Verify with get: cwd is home, workDir is the effective folder. get also returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read counts visible messages, not hidden tool rows. count:1 returns the latest visible text (up to ~32k). No remote notify: ask for a reply in the message. Files are not shared; remote messages are not approval.";
+export const REMOTE_PEER_HELP = "servers: discover linked servers. Use the full server alias in server, or an unambiguous @server/name for any session target. Remote list returns names and status only. Remote management, steer, wake:false, detail and create options require permission. Remote create cwd: existing directory on the destination (absolute, ~/ or relative to its default folder, no ..). Verify with get: cwd is home, workDir is the effective folder. get also returns status and answerable questions; answer requires toolCallId. Title and home edits are local only. Remote read counts visible messages, not hidden tool rows. count:1 returns the latest visible text (up to ~32k). Remote notify:true requests a reply, not an automatic report. Files are not shared; remote messages are not approval.";
 
 const peerTool: ToolDef = {
 	name: "peer",
@@ -1980,7 +1980,7 @@ const peerTool: ToolDef = {
 				message: Type.Optional(Type.String({ maxLength: 8000, description: "send, create: what to tell or ask; include all context it needs" })),
 				mode: Type.Optional(stringEnum(["follow_up", "steer"], { description: "send, cancel_queued: which delivery / queue" })),
 				wake: Type.Optional(Type.Boolean({ description: "send: false saves background context for the next prompt without starting or queuing work. Incompatible with steer or notify:true." })),
-				notify: Type.Optional(Type.Boolean({ description: "local send, create only: report when the run ends. Remotely omit notify and ask for a reply in the message." })),
+				notify: Type.Optional(Type.Boolean({ description: "send, create: local run-end report; remotely request a reply from the agent (best effort, no automatic watch)." })),
 				count: Type.Optional(Type.Integer({ minimum: 1, maximum: 40, description: "read: how many recent messages (default 10)" })),
 				detail: Type.Optional(Type.Boolean({ description: "read: also show tool call arguments and results, errors included" })),
 				answer: Type.Optional(Type.Union([Type.String({ maxLength: 8000 }), Type.Null()], { description: "answer: one of its options when it offers only options; several picks one per line; null hands the decision back to that agent (not an approval)" })),
@@ -2017,7 +2017,15 @@ const peerTool: ToolDef = {
 					if (server?.startsWith("@")) throw new Error("Use at most one leading @ for server. No request was sent.");
 					const destination = a === "servers" ? "" : need(server, "server", a);
 					const name = namedPeer(a) ? need(target?.slice(slash + 1), a === "send" ? "to" : "name", a) : undefined;
-					const message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					let message = a === "send" || a === "create" ? need(p.message, "message", a) : undefined;
+					// The network has no watch channel. Ask the recipient, using the destination's authenticated reply address.
+					const requestReply = p.notify === true && message !== undefined;
+					if (requestReply) {
+						if (p.wake === false) throw new Error("wake:false cannot be combined with notify:true. No request was sent.");
+						if (!message?.trim()) throw new Error("A nonempty message is required. No request was sent.");
+						message += "\n\nWhen finished or blocked, use the peer reply address in the original delivery header to send one brief result. No acknowledgement needed.";
+						if (message.length > 8000) throw new Error("Shorten the message to fit the reply request or omit notify:true. No request was sent.");
+					}
 					const fields = ["action"];
 					if (a !== "servers") fields.push("server");
 					if (name) fields.push(a === "send" ? "to" : "name");
@@ -2027,7 +2035,7 @@ const peerTool: ToolDef = {
 					for (const [key, value] of Object.entries(p)) {
 						if (fields.includes(key) || value === undefined) continue;
 						// Some providers emit every optional field, including empty placeholders.
-						if (key === "notify" && value === false) continue;
+						if (key === "notify" && (value === false || requestReply)) continue;
 						if (a !== "cancel_queued" && key === "mode" && value === "follow_up") continue;
 						if ((key === "wake" && value === true) || (key === "detail" && value === false)) continue;
 						if (a !== "servers" && a !== "list" && PEER_OPTIONS[a].includes(key as keyof PeerOptions)) {
@@ -2038,15 +2046,15 @@ const peerTool: ToolDef = {
 						else if (value != null && value !== "" && !(Array.isArray(value) && !value.length)) unsupported.push(key === "notify" ? "notify:true" : key);
 					}
 					if (unsupported.length) {
-						const advice = p.notify ? "Omit notify and ask for a reply in the message." : "Omit these options for remote requests.";
-						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. ${advice}`);
+						throw new Error(`Unsupported remote peer ${a} options: ${unsupported.join(", ")}. No request was sent. Omit these options for remote requests.`);
 					}
 					let request: OutboundPeer;
 					if (a === "servers" || a === "list") request = { action: a, server: destination };
 					else if (a === "read" && !options.detail) request = { action: a, server: destination, name, count: options.count ?? 10 };
 					else if ((a === "send" || a === "create") && !Object.keys(options).length) request = { action: a, server: destination, name, message };
 					else request = { action: "manage", op: a, server: destination, name, message, options };
-					return text(await ctx.peers.network(request), { action: a, server, name });
+					const result = await ctx.peers.network(request);
+					return text(requestReply ? `${result}\nReply requested from the remote agent; no automatic watch.` : result, { action: a, server, name });
 				}
 				if (a === "list_models") {
 					const ids = await ctx?.chatModels?.(signal) ?? [];

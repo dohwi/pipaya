@@ -132,6 +132,8 @@ export interface Live {
 	runStartedAt: number;
 	/** Who the current run is for. */
 	origin: RunOrigin;
+	/** Guidance only. The consumed prompt may differ from the run that owns notifications. */
+	promptOrigin?: RunOrigin;
 	/** Only an interactive client prompt can initiate a session management confirmation. */
 	clientPrompt?: boolean;
 	/**

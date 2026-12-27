@@ -269,6 +269,23 @@ describe("skills and instructions in each profile's folder", () => {
 		} finally { await api("DELETE", path); }
 	});
 
+	test("queued peer prompts switch CLI question guidance without granting permissions", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
+		const path = `/sessions/${id}`;
+		try {
+			await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
+			await app.sessions.send(id, { text: "ask permission" });
+			const q = await until(async () => (await api("GET", `/questions?sessionId=${id}`)).json.questions[0], "CLI permission");
+			expect(q.permission).toBe(true);
+			await app.sessions.send(id, { text: "bridge guidance", mode: "follow_up", origin: "peer" });
+			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await until(() => !app.sessions.isRunning(id), "peer prompt");
+			const hint = (await api("GET", `${path}/messages`)).json.messages.at(-1).message.content[0].text;
+			expect(hint).toContain("This is a peer run");
+			expect(hint).toContain("Proceed without asking again");
+		} finally { await api("DELETE", path); }
+	});
+
 	test("a cached CLI call names the server switch when no session override exists", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		try {

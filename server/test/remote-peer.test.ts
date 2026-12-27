@@ -89,6 +89,9 @@ test("every operation: validate source, op, options and types before delivery; q
 			await expect(call({ ...args, [key]: "lab/conflict" })).rejects.toThrow("Ambiguous");
 		}
 	}
+	for (const message of ["   ", "x".repeat(8000)]) {
+		await expect(call({ action: "send", to: "lab/target", message, notify: true })).rejects.toThrow("No request was sent");
+	}
 	for (const action of ["send", "create", "manage"] as const) {
 		const r = action === "manage" ? request("close", name) : { action, ...base, name, message: "test" };
 		for (const bad of [{ senderId: "a/1" }, { senderId: "x".repeat(162) }, { hops: -1 }, { hops: 0.25 }, { hops: null }, { hops: 2 ** 53 }]) {
@@ -106,6 +109,38 @@ test("every operation: validate source, op, options and types before delivery; q
 	}
 	expect(sent).toHaveLength(0);
 	expect(store().get(id)?.closed).toBe(false);
+});
+
+test("local and remote peer prompts follow the recipient's explicit question preference", async () => {
+	const sender = await app.sessions.create({});
+	const { id, name } = await app.sessions.create({});
+	for (const enabled of [false, true]) {
+		await app.sessions.configureSession(id, { toolOverrides: { ask_user: enabled } });
+		for (const remote of [false, true]) {
+			const before = echo.requests.length;
+			if (remote) await peers().localPeer({ action: "send", ...base, name, message: "remote task" }, { id: "policy" });
+			else await peers().send(sender.id, name, "local task");
+			await idle(id);
+			expect(echo.requests.length).toBeGreaterThan(before);
+			const body = echo.requests.at(-1)!.body;
+			const policy = body.messages.find((m: { role: string }) => m.role === "system").content;
+			expect(policy).toContain("This is a peer run");
+			expect(policy.includes("Proceed without asking again")).toBe(!enabled);
+			expect(body.tools.some((t: { function: { name: string } }) => t.function.name === "ask_user")).toBe(enabled);
+		}
+	}
+});
+
+test("a remote follow-up gets peer guidance when consumed inside a user run", async () => {
+	const { id, name } = await app.sessions.create({});
+	await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
+	await app.sessions.send(id, { text: "start a user run" });
+	expect(await run("send", name, {}, "queued")).toContain("busy; waits");
+	await idle(id);
+	const guidance = echo.requests.slice(-2).map(r => r.body.messages.find((m: { role: string }) => m.role === "system").content);
+	expect(guidance[0]).not.toContain("This is a peer run");
+	expect(guidance[1]).toContain("This is a peer run");
+	expect(guidance[1]).toContain("Proceed without asking again");
 });
 
 test("remote management, model discovery and split groups use the destination's services", async () => {
@@ -203,9 +238,11 @@ test("only the built-in ask_user is visible and answerable; busy close/delete re
 		await reject(run("answer", name, { toolCallId, answers: Array(9).fill(null) }));
 		await reject(run("answer", name, { toolCallId, answers: ["x".repeat(8001)] }));
 		expect(manager.list(id)).toHaveLength(6);
-		await run("send", name, { mode: "steer" });
-		expect(await run("cancel_queued", name, { mode: "steer" })).toContain("hello");
-		expect(await run("cancel_queued", name, { text: "hello" })).toContain("Took back");
+		for (const mode of ["steer", "follow_up"] as const) {
+			expect(await run("send", name, { mode })).toContain(mode === "steer" ? "busy; steered" : "busy; waits");
+			expect(await run("cancel_queued", name, { mode })).toContain("hello");
+			expect(await run("cancel_queued", name, { mode, text: "hello" })).toContain("Took back");
+		}
 		expect(await run("answer", name, { toolCallId, answer: "yes" })).toContain("Answered");
 		await reject(run("answer", name, { toolCallId, answer: null }), "missing");
 	} finally { stop.abort(); await Promise.all(pending); }
@@ -358,6 +395,17 @@ test("plain cross-server replies carry hops until the limit, independently of ma
 	expect(() => peers().outbound(a.id, { action: "create", server: "other", message: "next" })).toThrow(/hop limit.*stop and report to the user/);
 	await reject(peers().localPeer({ ...base, action: "send", name: b.name, hops: 6, message: "no" }, source), "limited");
 	await reject(peers().localPeer({ ...request("get", b.name), hops: 7 }, source), "limited");
+	const send = { action: "manage", op: "send", server: "other", name: b.name, message: "final FYI" } as const;
+	expect(() => peers().outbound(a.id, send)).toThrow(/hop limit/);
+	const passive = peers().outbound(a.id, { ...send, options: { wake: false } });
+	expect(passive.hops).toBe(6);
+	await reject(peers().localPeer({ ...passive, hops: 7 }, source), "limited");
+	await reject(peers().localPeer(passive));
+	expect(await peers().localPeer(passive, { id: "other" })).toContain("no wake");
+	expect(app.sessions.isRunning(b.id)).toBe(false);
+	await app.sessions.send(b.id, { text: "consume mail" });
+	await idle(b.id);
+	expect(JSON.stringify(store().lastMessages(b.id, 2))).toContain("final FYI");
 }, 15_000);
 
 test("plain create provenance survives reopen, never follows forks or replacement handles, and cascades on deletion", async () => {

@@ -7,7 +7,11 @@ test("only an explicit opt-out in a user run permits the chat consent path", () 
 			const guidance = questionPolicy(origin, disabled, available);
 			expect(guidance.includes("direct user reply")).toBe(origin === "user" && disabled);
 			expect(guidance).toContain("Never bypass a refusal");
-			if (origin !== "user") expect(guidance).toContain("defer anything needing new consent");
+			if (origin === "peer" && disabled) {
+				expect(guidance).toContain("Proceed without asking again");
+				expect(guidance).toContain("within existing authority");
+				expect(guidance).not.toContain("require explicit approval for the exact scope");
+			} else if (origin !== "user") expect(guidance).toContain("defer anything needing new consent");
 			else if (!disabled) expect(guidance).toContain(available ? "Only ask via" : "unavailable, not disabled");
 		}
 	}
