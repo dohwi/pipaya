@@ -29,6 +29,14 @@ export function registerRenamePlace(place: RenamePlace): () => void {
 	};
 }
 
+/** Rename `id` on its tab in the strip; false when it is not the open tab there (a pane of a split tab, no strip) */
+export function renameOnTab(id: string, title: string): boolean {
+	const strip = places.find((p) => p.order === 1);
+	if (strip?.open()?.id !== id) return false;
+	strip.start(id, title);
+	return true;
+}
+
 /** What F2 renames right now: the place `at` (the last click) belongs to, else the first one with something on screen */
 export function renameNow(at?: Element | null): { place: RenamePlace; target: { id: string; title: string } } | undefined {
 	const clicked = at?.closest ? places.find((p) => p.zone && at.closest(p.zone)) : undefined;

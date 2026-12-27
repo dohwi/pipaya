@@ -12,7 +12,7 @@
 	 *  empty    nothing to show yet: dimmed
 	 *  label    accessible name of a button (the visible text is only the value)
 	 *  unit     small suffix after the value (`tps`)
-	 *  more     a secondary count: folded behind the "more" button in a narrow pane
+	 *  popup    what a press opens, for screen readers; `expanded` says a menu is open
 	 * Every item is the same 21px-tall box with a 4px icon/value gap, so the row aligns whatever it holds.
 	 */
 	let {
@@ -22,7 +22,8 @@
 		title,
 		label,
 		unit,
-		more = false,
+		popup = "dialog",
+		expanded,
 		onclick,
 		mark,
 		children,
@@ -33,20 +34,21 @@
 		title?: string;
 		label?: string;
 		unit?: string;
-		more?: boolean;
-		onclick?: () => void;
+		popup?: "dialog" | "menu";
+		expanded?: boolean;
+		onclick?: (e: MouseEvent) => void;
 		mark?: Snippet;
 		children: Snippet;
 	} = $props();
 </script>
 
 {#if onclick}
-	<button class="b tap {level}" class:more class:empty onclick={onclick} aria-haspopup="dialog" aria-label={label} {title}>
+	<button class="b tap {level}" class:empty onclick={onclick} aria-haspopup={popup} aria-expanded={expanded} aria-label={label} {title}>
 		{@render inner()}
 	</button>
 {:else}
 	<!-- touch has no hover: a tap shows the tooltip (context, cache, speed details) as a toast -->
-	<span class="b {level}" class:more class:empty role={label ? "group" : undefined} aria-label={label} {title} use:tapTitle>
+	<span class="b {level}" class:empty role={label ? "group" : undefined} aria-label={label} {title} use:tapTitle>
 		{@render inner()}
 	</span>
 {/if}

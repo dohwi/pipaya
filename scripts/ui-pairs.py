@@ -126,7 +126,7 @@ SCREENS = [
     ("model-picker", [".trigger.inline"]),
     *([("chat", ['.dirblock[data-block$="pairs-check"] > .dir .dirtoggle'])] if a.seed else []),
     ("main-context", [".statusline .b >> nth=0"]),
-    ("graph", ['button.navbtn:has-text("그래프 뷰")']),
+    ("graph", ['button.navbtn[aria-label="그래프 뷰"]']),
     ("settings-general", ["button.settings", '.nav button:has-text("내 설정")']),
     ("settings-keys", ["button.settings", '.nav button:has-text("단축키")']),
     ("settings-backup", ["button.settings", '.nav button:has-text("백업")']),

@@ -121,7 +121,7 @@
 		if (!el) return;
 		const sync = () => {
 			const w = el.clientWidth;
-			const next = w > 0 && w <= 720;
+			const next = w > 0 && w <= 960; // the tabs share the header's row: below this the file tools move into the file pane
 			// Reading narrowMain here would subscribe the effect to its own measurement and
 			// recreate the observer during delivery at every breakpoint crossing.
 			narrowMain = next;
@@ -609,8 +609,10 @@
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
 				<div class="graph-slot"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
 			{/if}
-			<Guard name="header" shape="header"><Header /></Guard>
-			<Guard name="tabs" shape="tabs"><TabBar /></Guard>
+			<!-- one row on wider screens: the tabs sit in the header itself; a phone keeps them on a row of their own -->
+			{#snippet strip()}<Guard name="tabs" shape="tabs"><TabBar /></Guard>{/snippet}
+			<Guard name="header" shape="header"><Header {strip} /></Guard>
+			{#if viewport.phone}{@render strip()}{/if}
 
 			{#if !app.graphOpen}{@render netBanner()}{/if}
 

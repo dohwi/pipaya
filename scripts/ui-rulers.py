@@ -55,7 +55,7 @@ MEASURE = """()=>{const R=e=>e.getBoundingClientRect();const q=s=>[...document.q
  const side=q('.side')[0];
  return {W:side?R(side).width:0,
   cols:[['chevron',cx('.dir .chev')],['folder icon',cx('.dir .dicon')],['tab icon',cx('.item.nested.tab .lead')],['list button',cx('.dir .listbtn')],['+ ⋯ ↺',cx('.dir .dirnew:not(.listbtn)')]],
-  extra:[['group icon',cx('.grprow .lead')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn)')]],
+  extra:[['group line',cx('.grprail')],['pane icon',cx('.item.member .lead')],['⋯ (tab)',cx('.item.tab .more')],['server chevron',cx('.srvhead .chev')],['server +',cx('.srvhead .dirnew:not(.listbtn)')]],
   brand:box('.brandrow'),card:box('.srv.band'),
   rows:q('.srvhead,.dir,.item').map(e=>{const b=R(e);return [b.top,b.bottom]})}}"""
 S, H = 3, 520

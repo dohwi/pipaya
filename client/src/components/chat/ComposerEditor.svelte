@@ -524,7 +524,7 @@
 		outline: 0;
 		background: transparent;
 		padding: 12px 16px 4px;
-		font-family: var(--font-input); /* Manrope with a shorter caret (app.css); shared with .prompt-hint */
+		font-family: var(--font-input); /* Manrope with a shorter caret (app.css) */
 		font-size: var(--fs-lg);
 		line-height: 24px; /* whole-pixel line box matching UserMessage .txt so 20px .tok chips sit identically */
 		min-height: 40px; /* 12px top + 24px line + 4px bottom */

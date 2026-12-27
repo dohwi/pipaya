@@ -37,14 +37,14 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `tray` | boolean (tray / menu bar icon; Windows and macOS apps only) |
 | `limitStrip` · `limitAlert` | `"auto"` or `"off"` · `0`, `10`, `20`, `30` (remaining percent that shows a toast; 0 = never) |
 | `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
-| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. Extra counts fold behind More only in chat panes up to 600 px wide, regardless of the window width. Name only the fields to change. |
+| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. The counts (`agents skills mcp roles templates commands`) are listed in the menu of one Setup button; a failed MCP server also shows by itself. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
 ## `keybindings`
 
 `raiseThinking` and `lowerThinking` move one supported reasoning level per press. Raising at the highest wraps to the lowest; lowering at the lowest wraps to the highest. Neither changes the effort if the model lists fewer than two levels.
 
-`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside Send) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
+`toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside the attach button) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 
 Use `{"action":"show"}` to find the exact action and check for fixed or conflicting bindings. If a change would unbind an unrelated action, do not silently take it; resolve the conflict first. Example after checking the device: `{"action":"set","device":"<id>","keybindings":{"newChat":"Mod+Shift+K"}}`. Check `applied` and `skipped`, then confirm with `show` on the same device. A timeout can still apply later; do not immediately overwrite a pending change. For manual editing use `[Shortcuts](pipaya://settings/keys)` (Settings → Shortcuts).
 

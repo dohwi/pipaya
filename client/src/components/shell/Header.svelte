@@ -1,4 +1,5 @@
 <script lang="ts">
+	import type { Snippet } from "svelte";
 	import { sessionTitle } from "../../lib/session-title";
 	import { RENAME_KEY } from "../../lib/keys";
 	import { localeTag, t } from "../../lib/i18n";
@@ -25,7 +26,7 @@
 	import { workDir } from "../../lib/nav";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
-	import { registerRenamePlace } from "../../lib/rename-places";
+	import { registerRenamePlace, renameOnTab } from "../../lib/rename-places";
 	import { windowMenu } from "../../lib/session-window-menu";
 	import { closeContextMenu, openContextMenu, type MenuItem } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
@@ -33,6 +34,10 @@
 	import { tilde } from "../../lib/format";
 	import { chooseWorkdir } from "../../lib/workdir-picker";
 	import { headerWorkdir, workdirMenuLabel } from "../../lib/header-workdir";
+
+	/** `strip`: the tab strip. Wider than a phone it is drawn in this row, so the bar leaves out what the open tab already says (its title). */
+	let { strip }: { strip?: Snippet } = $props();
+	const merged = $derived(!!strip && !viewport.phone && !!app.serverId && app.net !== "idle");
 	const hint = $derived(app.prefs.bindings.toggleSidebar ? ` (${formatCombo(app.prefs.bindings.toggleSidebar)})` : "");
 	const filesHint = $derived(app.prefs.bindings.toggleFiles ? ` (${formatCombo(app.prefs.bindings.toggleFiles)})` : "");
 
@@ -46,7 +51,7 @@
 	const fileSub = $derived.by(() => {
 		if (!activeFile) return "";
 		const parts: string[] = [];
-		if (fileDir) parts.push(fileDir);
+		if (fileDir && !merged) parts.push(fileDir);
 		if (fileCtrl?.imgDims) parts.push(`${fileCtrl.imgDims.w}×${fileCtrl.imgDims.h}`);
 		if (fileCtrl?.size !== undefined && !fileCtrl.editing) parts.push(sizeLabel(fileCtrl.size));
 		return parts.join(" · ");
@@ -58,6 +63,10 @@
 	const crumbTitle = $derived(crumb ? ("shell" in crumb ? crumb.title : sessionTitle(crumb.title)) : "");
 	/** The title being renamed in place: the group's, the terminal's or the conversation's (double click or right click). */
 	const rename = new InlineRename();
+	/** Beside the tabs a conversation or terminal is renamed on its own tab, where its title is; a group's name is here. */
+	const startRename = (id: string, name: string) => {
+		if (!merged || id === groupTarget?.id || !renameOnTab(id, name)) rename.start(id, name);
+	};
 	/** What the title is about, for renaming: nothing for a chat that has no session yet. With a "group › session" path the
 	 *  session is the current step, so the keyboard and a double click on it rename the session; the group's name renames the group. */
 	const sessionTarget = $derived(term ? { id: term.id, name: term.title } : s ? { id: s.id, name: s.title } : null);
@@ -72,7 +81,7 @@
 			order: 2,
 			zone: '[data-part="header"]',
 			open: () => (target ? { id: target.id, title: target.name } : null),
-			start: (id, title) => rename.start(id, title),
+			start: startRename,
 		})
 	);
 	function commitRename() {
@@ -103,6 +112,8 @@
 		}),
 	);
 	const shownPath = $derived(tilde(wherePath, app.workspace?.home) || t("서버 기본 폴더"));
+	/** Beside the tabs only the folder's own name fits; the tooltip has the whole path. */
+	const shownFolder = $derived(shownPath.split(/[\\/]/).filter(Boolean).pop() ?? shownPath);
 	const whereLabel = $derived(wherePath || t("서버 기본 폴더"));
 	const whereTitle = $derived.by(() => {
 		const hintText =
@@ -124,7 +135,7 @@
 		const items: MenuItem[] = targetChat ? windowMenu(app.serverId, { kind: "session", x: targetChat }) : [];
 		if (target) {
 			const { id, name } = target;
-			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => rename.start(id, name) });
+			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => startRename(id, name) });
 			if (targetChat) {
 				items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
 				items.push({ icon: "image", label: t("미디어 모아보기"), title: "", extra: true, run: () => app.openChatMedia(id) });
@@ -165,12 +176,12 @@
 		}}
 	>
 		<Icon name={wd.icon} />
-		<span class="wp" use:tailKeepLast={shownPath}></span>
+		{#if merged}<span class="wp">{shownFolder}</span>{:else}<span class="wp" use:tailKeepLast={shownPath}></span>{/if}
 		<span class="chev" aria-hidden="true"><Icon name="chevron-down" /></span>
 	</button>
 {/snippet}
 
-<header class:group={!!group && !activeFile} data-part="header">
+<header class:merged class:group={!!group && !activeFile} data-part="header">
 	<div class="capsule">
 		<!-- the extension parts of the bar move to the graph view's header while it covers this one (GraphView .head) -->
 		{#if !app.graphOpen}<ExtensionMount slot="header.start" />{/if}
@@ -178,13 +189,17 @@
 			<span class="mico"><Icon name="sidebar" />{#if needsUser}<Pin tone={ACTIVITY_TONE[elsewhere.state]} />{/if}</span>
 		</button>
 
+		{#if merged}{@render strip?.()}{/if}
+
 		<ExtensionPart part="header.title" props={{ title: heading.title, subtitle: heading.sub, kind: activeFile ? "file" : group ? "group" : term ? "terminal" : "chat", onChangeWorkdir: canChangeWorkdir ? openWorkdir : undefined }}>
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
-		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), rename.start(target.id, target.name))} use:pressMenu={titleMenu}>
+		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), startRename(target.id, target.name))} use:pressMenu={titleMenu}>
 			{#if activeFile}
 				<span class="t fhead" title={activeFile}>
-					<FileIcon name={fileName} />
-					<span class="fname mono">{fileName}</span>
+					{#if !merged}
+						<FileIcon name={fileName} />
+						<span class="fname mono">{fileName}</span>
+					{/if}
 					{#if fileCtrl?.editDirty}
 						<span class="edirty">{t("수정됨")}</span>
 					{/if}
@@ -211,18 +226,18 @@
 			{:else if group}
 				<span class="t crumbs">
 					<span class="gname">{group.name}</span>
-					{#if crumb}<span class="sep" aria-hidden="true"><Icon name="chevron-right" /></span><span class="cur">{crumbTitle}</span>{/if}
+					{#if crumb && !merged}<span class="sep" aria-hidden="true"><Icon name="chevron-right" /></span><span class="cur">{crumbTitle}</span>{/if}
 				</span>
 				{#if crumb && wd.kind !== "none"}
 					{@render whereLine()}
-				{:else}
+				{:else if !merged}
 					<span class="sub mono">{crumb ? workDir(crumb).split(/[\\/]/).slice(-2).join("/") : t("대화 {n}개", { n: panesOf(group.layout).length })}</span>
 				{/if}
 			{:else if term}
-				<span class="t">{term.title}</span>
+				{#if !merged}<span class="t">{term.title}</span>{/if}
 				<span class="sub mono">{t("터미널")} · {term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 			{:else}
-				<span class="t">{sessionTitle(s?.title)}</span>
+				{#if !merged}<span class="t">{sessionTitle(s?.title)}</span>{/if}
 				{#if wd.kind !== "none"}{@render whereLine()}{/if}
 			{/if}
 		</div>
@@ -364,6 +379,41 @@
 		flex-direction: column;
 		justify-content: center;
 		padding: 0 12px; /* with the 4px capsule padding the title text starts at 16: the tab label's and the conversation column's line */
+	}
+	/* one row with the tabs: they take the room, and this part keeps only what no tab says (the folder, a group's name) */
+	.merged .capsule {
+		padding-left: 0; /* the strip's own 8px and a tab's 8px put the first icon on 16 */
+	}
+	.merged .title {
+		flex: 0 1 auto;
+		flex-direction: row;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		max-width: min(240px, 24%); /* a share of the row, so a small window or a zoomed page leaves the tabs their room */
+		padding: 0 4px;
+	}
+	.merged .title:has(:global(.header-rename)) {
+		max-width: none;
+	}
+	.merged .crumbs .gname {
+		max-width: none;
+		color: var(--text);
+	}
+	.merged .title :global(.header-rename) {
+		width: 200px;
+	}
+	.merged .where {
+		align-self: center;
+		height: 28px;
+		max-width: 100%;
+		margin-left: 0;
+		padding: 0 8px;
+	}
+	@media (max-width: 860px) {
+		.merged .capsule {
+			padding-left: 4px; /* the menu button leads the row */
+		}
 	}
 	/* "group › session": the group's name is the dimmer first step, the session the current one */
 	.crumbs {

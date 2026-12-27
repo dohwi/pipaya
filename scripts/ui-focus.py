@@ -85,7 +85,7 @@ CONNECT = MODELS + ['button:text-is("API 연결 추가")']
 API_KEY = CONNECT + ['.cm [role="tab"]:text-is("API")']
 EDIT = MODELS + ['[data-provider="fake"] button:text-is("수정")']
 MODEL = EDIT + [".mopen"]
-GRAPH = ['button.navbtn:has-text("그래프 뷰")']
+GRAPH = ['button.navbtn[aria-label="그래프 뷰"]']
 # The last selector is a postcondition: a successful click need not mean that the intended page actually opened.
 SCREENS = [
     ("home", [], '[data-part="composer"]'),
@@ -114,12 +114,12 @@ SCREENS = [
     ("sessions-selected", [".listbtn", '.sessions .gh input'], '.sessions .gh input:checked'),
     ("dir-picker", [".where"], '.path input'),
     ("dir-create", [".where", 'button:text-is("새 폴더")'], 'form.mk input'),
-    ("context-tools", CHAT + ["status:AGENTS.md", '.fold:has(.source-name:text-is("도구"))'], '.source .inner .fold'),
-    ("context", CHAT + ['status:AGENTS.md'], '[role="dialog"][aria-label="적용된 컨텍스트"]'),
+    ("context-tools", CHAT + ["status:지침", '.fold:has(.source-name:text-is("도구"))'], '.source .inner .fold'),
+    ("context", CHAT + ['status:지침'], '[role="dialog"][aria-label="적용된 컨텍스트"]'),
     ("skills", CHAT + ["status:스킬"], '[role="dialog"][aria-label="스킬"]'),
     ("palette", CHAT + ["key:Control+k"], '.pal'),
     ("find", CHAT + ["key:Control+f"], '.find'),
-    ("schedules", ['button.navbtn:has-text("예약 작업")'], '[role="dialog"][aria-label="예약 작업"]'),
+    ("schedules", ['button.navbtn[aria-label^="예약 작업"]'], '[role="dialog"][aria-label="예약 작업"]'),
     ("graph", GRAPH, '.graph .card.server[data-card]'),
     *[(f"graph-{kind}", GRAPH + [f'.card.{kind}[data-card]'], '.modal .kv') for kind in ("server", "provider", "model")],
     ("graph-chat", GRAPH + ['.card.session[data-card]'], '.modal button.open'),
@@ -155,6 +155,7 @@ CHECK = r"""() => {
   const cuts = [];
   for (let p = el.parentElement; p; p = p.parentElement) {
     const pcs = getComputedStyle(p);
+    if (pcs.display === 'contents') continue; // no box of its own, so it clips nothing
     const clips = (v) => /hidden|auto|scroll|clip/.test(v);
     const paint = /paint|strict|content/.test(pcs.contain);
     const cx = paint || clips(pcs.overflowX), cy = paint || clips(pcs.overflowY);
@@ -209,11 +210,9 @@ def reach(pg, steps):
             selector, value = s[5:].split("|", 1)
             pg.locator(selector).fill(value)
         elif s.startswith("status:"):
-            button = pg.locator(f'.statusline button[aria-label^="{s[7:]}"]')
-            button.first.wait_for(state="attached", timeout=6000)
-            if not button.first.is_visible():
-                pg.locator('.morebtn:visible').first.click(timeout=2500)
-            button.first.click(timeout=2500)
+            # the counts are entries of the setup button's menu
+            pg.locator('.statusline button[aria-haspopup="menu"]').first.click(timeout=6000)
+            pg.locator('[role="menuitem"]').filter(has_text=s[7:]).first.click(timeout=2500)
         elif s.startswith("open:"):
             drawer(pg)
             row = pg.locator('.side button.open').filter(has_text=s[5:]).first

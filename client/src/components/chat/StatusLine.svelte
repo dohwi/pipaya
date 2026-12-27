@@ -5,11 +5,11 @@
 	import { extensions } from "../../lib/extensions/host.svelte";
 	import { clock, compact, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
-	import Icon from "../ui/Icon.svelte";
+	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import StatusItem from "./StatusItem.svelte";
 	import SessionContext from "./SessionContext.svelte";
 	import { getPane } from "../../lib/pane";
-	import { visibleFooter } from "../../lib/footer-prefs";
+	import { visibleFooter, type FooterItemId } from "../../lib/footer-prefs";
 	import { averageSpeed, measuredSpeed } from "../../lib/output-speed";
 	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
 
@@ -27,8 +27,6 @@
 	type Loaded = { key: string; files: string[] };
 	let loaded = $state<Loaded | null>(null);
 	let openKey = $state<string | null>(null);
-	// Narrow pane: the count items (AGENTS.md, skills, MCP, roles, commands) stay folded behind one button until it is pressed.
-	let expanded = $state(false);
 	// A conversation reads its own context; a new chat previews what the chosen directory will get.
 	const ctxKey = $derived(pane.id ? `${app.serverId}:${pane.id}` : `${app.serverId}:new:${app.workdirAbs}`);
 	const here = $derived(loaded && loaded.key === ctxKey ? loaded : null);
@@ -253,17 +251,24 @@
 
 	const footer = $derived(app.prefs.footer);
 	const visible = $derived(visibleFooter(footer));
-	// Whether any folded count item exists at all (otherwise the "more" button would open nothing).
-	const hasMore = $derived(
-		visible.some((id) => (id === "agents" && !!ctxFiles) || (id === "skills" && !!skillCount) || (id === "mcp" && !!mcpHere && (mcpHere.ready > 0 && !mcpHere.failed)) || (id === "roles" && rolesCount > 0) || (id === "commands" && !!tplNames?.length) || (id === "templates" && !!builtinTplNames?.length)),
-	);
-
-	const foldLabel = $derived(expanded ? t("부가 항목 접기") : t("부가 항목 더보기"));
+	/** What this chat was set up with (instructions, skills, servers, roles, templates, commands): bare counts said nothing, so one button lists them by name. */
+	const setupOf = (id: FooterItemId): RowMenuItem | null => {
+		if (id === "agents" && ctxFiles) return { icon: "file", label: t("지침 {n}개", { n: ctxFiles }), title: filesTip, run: () => (openKey = ctxKey) };
+		if (id === "skills" && skillCount) return { icon: "skill", label: t("스킬 {n}개", { n: skillCount }), title: skillsTip, run: () => app.openSkills(pane.id) };
+		if (id === "mcp" && mcpHere && mcpHere.ready > 0) return { icon: "plug", label: t("MCP 서버 {n}개", { n: mcpHere.ready }), title: mcpTip, run: () => app.openMcp() };
+		if (id === "roles" && rolesCount) return { icon: "bot", label: t("서브에이전트 역할 {n}개", { n: rolesCount }), title: rolesTip, run: () => app.openSubagents(pane.id) };
+		if (id === "templates" && builtinTplNames?.length) return { icon: "prompt", label: t("프롬프트 템플릿 {n}개", { n: builtinTplNames.length }), title: builtinTplTip, run: () => app.openTemplates(pane.id) };
+		if (id === "commands" && tplNames?.length) return { icon: "list", label: t("확장 명령 {n}개", { n: tplNames.length }), title: tplTip, run: () => app.openCommands(pane.id) };
+		return null;
+	};
+	const setup = $derived(visible.flatMap((id) => { const item = setupOf(id); return item ? [{ id, item }] : []; }));
+	const setupTip = $derived(setup.map((s) => s.item.label).join("\n"));
+	let menu: ReturnType<typeof RowMenu> | undefined = $state();
+	let menuId = $state<string | null>(null);
 
 	const ring = 2 * Math.PI * 7;
 	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
 	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
-	const tpsLevel = $derived(speedLevel(footer.speed === "average" ? (average?.rate ?? null) : tps));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
@@ -329,7 +334,7 @@
 </script>
 
 <!-- Reserve room before the first reply; allow narrow screens to wrap without clipping. -->
-<div class="statusline mono" data-part="statusline" data-layout={footer.layout} data-align={footer.align} data-expanded={expanded} role="group" aria-label={t("대화 통계")}>
+<div class="statusline mono" data-part="statusline" data-layout={footer.layout} data-align={footer.align} role="group" aria-label={t("대화 통계")}>
 	<div class="metrics">
 		{#each extensions.statuses as item (`${item.owner}:${item.id}`)}
 			<StatusItem title={item.owner}>{item.text}</StatusItem>
@@ -339,30 +344,9 @@
 				{#if elapsed}
 					<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
 				{/if}
-			{:else if id === "agents"}
-				{#if ctxFiles}
-					<StatusItem more icon="prompt" empty={ctxFiles === 0} onclick={() => (openKey = ctxKey)} label={t("AGENTS.md 및 모델별 지침 {n}개", { n: ctxFiles })} title={filesTip}>{t("{n}개", { n: ctxFiles })}</StatusItem>
-				{/if}
-			{:else if id === "skills"}
-				{#if skillCount}
-					<StatusItem more icon="skill" empty={skillCount === 0} onclick={() => app.openSkills(pane.id)} label={t("스킬 {n}개", { n: skillCount })} title={skillsTip}>{t("{n}개", { n: skillCount })}</StatusItem>
-				{/if}
-			{:else if id === "mcp"}
-				{#if mcpHere && (mcpHere.ready > 0 || mcpHere.failed > 0)}
-					<StatusItem more={!mcpHere.failed} icon="plug" empty={mcpHere.ready === 0 && !mcpHere.failed} level={mcpHere.failed > 0 ? "danger" : ""} onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개", { n: mcpHere.ready })}</StatusItem>
-				{/if}
-			{:else if id === "roles"}
-				{#if rolesHere && rolesCount > 0}
-					<StatusItem more icon="bot" empty={rolesCount === 0} onclick={() => app.openSubagents(pane.id)} label={t("서브에이전트 역할 {n}개", { n: rolesCount })} title={rolesTip}>{t("{n}개", { n: rolesCount })}</StatusItem>
-				{/if}
-			{:else if id === "templates"}
-				{#if builtinTplNames && builtinTplNames.length > 0}
-					<StatusItem more icon="prompt" empty={builtinTplNames.length === 0} onclick={() => app.openTemplates(pane.id)} label={t("프롬프트 템플릿 {n}개", { n: builtinTplNames.length })} title={builtinTplTip}>{t("{n}개", { n: builtinTplNames.length })}</StatusItem>
-				{/if}
-			{:else if id === "commands"}
-				{#if tplNames && tplNames.length > 0}
-					<StatusItem more icon="list" empty={tplNames.length === 0} onclick={() => app.openCommands(pane.id)} label={t("확장 명령 {n}개", { n: tplNames.length })} title={tplTip}>{t("{n}개", { n: tplNames.length })}</StatusItem>
-				{/if}
+			{:else if id === "mcp" && mcpHere && mcpHere.failed > 0}
+				<!-- a failed server needs a look, so it stands on its own in red -->
+				<StatusItem icon="plug" level="danger" onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개 실패", { n: mcpHere.failed })}</StatusItem>
 			{:else if id === "context"}
 				<!-- Shown even before there is a figure ("—"), so the line does not jump when the first reply arrives. -->
 				<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
@@ -379,14 +363,17 @@
 					<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 				{/if}
 			{:else if id === "cache"}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" level={hitLevel} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 			{:else if id === "speed"}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" level={tpsLevel} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
+			{/if}
+			{#if id === setup[0]?.id}
+				<StatusItem icon="widgets" popup="menu" expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup.map((s) => s.item))} label={t("이 대화의 구성")} title={setupTip}>{t("구성")}</StatusItem>
 			{/if}
 		{/each}
 	</div>
-	{#if hasMore}<button class="morebtn" type="button" aria-expanded={expanded} aria-label={foldLabel} title={foldLabel} onclick={() => (expanded = !expanded)}><Icon name={expanded ? "chevron-left" : "more"} /></button>{/if}
 </div>
+<RowMenu bind:this={menu} bind:open={menuId} />
 
 {#if openKey && openKey === ctxKey && app.api}
 	{#key openKey}
@@ -411,38 +398,6 @@
 		color: var(--text-dim); /* 4.5:1 or better on the page in both themes (the old faint grey was 2.3 to 2.7) */
 		user-select: none;
 	}
-	/* The row unfolds sideways, so the open state points back left. An icon, not a "−": that read as an empty value ("—"). */
-	.morebtn {
-		display: none;
-		width: 24px;
-		height: 24px;
-		margin-left: -4px; /* the glyph stands 5px inside its box: brings it nearer the row's own gap */
-		padding: 0;
-		border-radius: var(--radius-xs);
-		color: inherit;
-		flex: none;
-		transition: color var(--motion-fast) var(--ease);
-	}
-	.morebtn :global(svg) {
-		width: 14px; /* a chevron fills half its box: 14px gives it the weight of the 12px marks */
-		height: 14px;
-	}
-	.morebtn[aria-expanded="false"] :global(svg) {
-		stroke-width: 3; /* the dots are only as big as the stroke: at 1.9 they are 1.1px and fade out */
-	}
-	.morebtn:active {
-		color: var(--text);
-	}
-	@media (hover: hover) {
-		.morebtn:hover {
-			color: var(--text);
-		}
-	}
-	/* Keep the focus ring inside the compact button at the bottom edge of the row. */
-	.morebtn:focus-visible {
-		outline: 2px solid var(--accent);
-		outline-offset: -2px;
-	}
 	.statusline :global(.ring) {
 		width: 12px; /* the same even size as the other marks (StatusItem) */
 		height: 12px;
@@ -464,7 +419,7 @@
 	.statusline[data-align="start"] {
 		justify-content: flex-start;
 	}
-	/* Only the metrics scroll. Keep the fold control reachable even when counts exceed the pane. */
+	/* Only the metrics scroll, never the pane. */
 	.metrics {
 		display: contents;
 		min-width: 0;
@@ -480,33 +435,6 @@
 	.statusline[data-layout="scroll"] .metrics { display: flex; }
 	.metrics::-webkit-scrollbar { display: none; }
 	.metrics > :global(*) { flex: none; }
-	@container (max-width: 600px) {
-		.statusline :global(.more) {
-			display: none;
-		}
-		.statusline[data-expanded="true"] :global(.more) {
-			display: inline-flex;
-		}
-		.morebtn {
-			display: inline-flex;
-			align-items: center;
-			justify-content: center;
-		}
-	}
-	/* A 40px-wide touch target: use the right gutter, stopping short of the counts on the left. */
-	@media (pointer: coarse) {
-		.morebtn {
-			position: relative;
-		}
-		.morebtn::after {
-			content: "";
-			position: absolute;
-			top: -4px; /* into the row's 4px top padding: 28px high */
-			bottom: 0;
-			left: -4px;
-			right: -12px;
-		}
-	}
 	@container (max-width: 420px) {
 		.statusline {
 			column-gap: 8px;

@@ -118,7 +118,7 @@
 	const runningEnter = $derived(acpChat ? app.prefs.cliRunningEnter : app.prefs.runningEnter);
 	const acp = $derived(acpChat ? chat?.acp : undefined);
 	const compacting = $derived(chat?.compacting ?? false);
-	/** Most recent prompt of this conversation, shown in the empty input: glows softly while it runs, grey once done. */
+	/** Most recent prompt of this conversation: Up brings it back into the empty input. */
 	const lastPrompt = $derived(lastPromptOf(chat?.items));
 	// A hidden window can miss the initial hint or outlive its standby. Retry on return,
 	// only for the focused composer. The store coalesces window focus, typing and menu hints.
@@ -143,8 +143,8 @@
 			document.removeEventListener("visibilitychange", prepare);
 		};
 	});
-	/** Idle only: while a run works the textarea shows the running hint, so the last prompt never reads as an unsent draft. */
-	const promptHint = $derived(!compacting && !running && text.length === 0 && lastPrompt ? lastPrompt : "");
+	/** The empty input names the key instead of printing the last prompt, which read as an unsent draft. Touch has no Up key. */
+	const idleHint = $derived(lastPrompt && !isTouch() ? t("메시지 보내기 · / 명령 · @ 파일 · ↑ 지난 메시지") : t("메시지 보내기 · / 명령 · @ 파일"));
 	const model = $derived(app.effectiveModelOf(pane.id));
 	const vision = $derived(model?.vision ?? false);
 	const media = $derived(mediaAttachments(attached.files, model));
@@ -1741,15 +1741,12 @@
 				<FileStrip files={attached.files} {media} onremove={removeFile} />
 			{/if}
 			<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-			{#if promptHint && !voiceActive && !locked}
-				<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
-			{/if}
 			<ComposerEditor
 				bind:this={editor}
 				bind:text
 				{parts}
 				readonly={composerReadonly}
-				placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				placeholder={voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : idleHint}
 				ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
 				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
 				onkeydown={onKey}
@@ -1795,6 +1792,8 @@
 				{/key}
 			{/if}
 
+			<!-- with the input's own tools, away from send: beside it a slip locked the input instead of sending -->
+			<IconButton icon="unlock" label={t("입력창 잠금")} title={shortcutTitle(t("입력창 잠금"), lockKey)} onclick={toggleLock} />
 			{#key app.link}
 				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
@@ -1802,7 +1801,6 @@
 			</div>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
-				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
 			{/if}
 			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>
@@ -2055,21 +2053,6 @@
 	.field-wrap.calm {
 		opacity: 0.5;
 	}
-	/* mirrors the editor's first line so it reads as a placeholder */
-	.prompt-hint {
-		position: absolute;
-		top: 12px;
-		left: 16px; /* the box has a 1px border, so the hint text lands on the editor's own 16px (x 17) */
-		right: 16px;
-		font-family: var(--font-input);
-		font-size: var(--fs-lg);
-		line-height: 24px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		pointer-events: none;
-		color: var(--text-faint);
-	}
 	/* working: the hint stays plain grey; the box takes the shared .glow-working outline (app.css) */
 	.box.glow-working {
 		--glow-base: var(--border-strong);
@@ -2117,20 +2100,9 @@
 			--composer-line: 12px;
 			--composer-radius: calc(var(--radius-panel) * 1.125); /* 18 at the default 16, a narrow pane's smaller box */
 		}
-		.prompt-hint {
-			top: 8px;
-			left: 12px;
-			right: 12px;
-		}
+
 	}
-	@container (max-width: 420px) {
-		@media (pointer: fine) {
-			.prompt-hint {
-				font-size: var(--fs-md);
-				line-height: 20px;
-			}
-		}
-	}
+
 
 	/* persistent side panel: the scrollbar thumb shows only while hovered or focused (no layout shift) */
 	@media (hover: hover) and (pointer: fine) {

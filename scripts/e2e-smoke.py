@@ -246,7 +246,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 page.wait_for_function("""w => {
                     const main = document.querySelector('main');
                     return innerWidth === w && main?.clientWidth > 0 &&
-                        main.classList.contains('narrow-main') === (main.clientWidth <= 720);
+                        main.classList.contains('narrow-main') === (main.clientWidth <= 960);
                 }""", arg=width)
                 page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
@@ -714,32 +714,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.route(role_url, lambda r: r.fulfill(json={"projectDir": "/demo", "tools": ["read"], "subagents": roles}))
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
-            role_count = page.get_by_role("button", name="서브에이전트 역할 1개", exact=True)
-            expect(role_count).to_be_visible()
-            expect(page.locator(".morebtn")).to_be_hidden()
-            # Change the pane, not the viewport. Both sides of the container breakpoint matter in split views.
-            pane = page.locator(".pane[data-pane]").first
-            for width in (601, 600):
-                pane.evaluate("(p, w) => { p.style.flex='none'; p.style.width=w+'px'; }", width)
-                expect(page.locator(".morebtn")).to_be_visible(visible=width <= 600)
-            pane.evaluate("p => { p.style.removeProperty('flex'); p.style.removeProperty('width'); }")
-            page.set_viewport_size({"width": 390, "height": 844})
-            expect(role_count).to_be_hidden()
-            page.get_by_role("button", name="부가 항목 더보기").click()
-            expect(role_count).to_be_visible()
-            # Make the counts overflow. The collapse control must not scroll away with them.
-            metrics = page.locator(".statusline .metrics")
-            metrics.evaluate("m => m.firstElementChild.style.minWidth = '480px'")
-            assert metrics.evaluate("m => m.scrollWidth > m.clientWidth")
-            close = page.get_by_role("button", name="부가 항목 접기")
-            expect(close).to_be_in_viewport(ratio=1)
-            close.click()
-            expect(role_count).to_be_hidden()
-            metrics.evaluate("m => m.firstElementChild.style.removeProperty('min-width')")
+            # The counts are listed by name behind one button, at every width of the pane and of the window.
+            setup = page.get_by_role("button", name="이 대화의 구성", exact=True)
+            role_count = page.get_by_role("menuitem", name="서브에이전트 역할 1개", exact=True)
+            for width, height in [(1280, 800), (390, 844)]:
+                page.set_viewport_size({"width": width, "height": height})
+                expect(setup).to_be_visible()
+                expect(role_count).to_have_count(0)
+                setup.click()
+                expect(role_count).to_be_visible()
+                page.keyboard.press("Escape")
+                expect(role_count).to_have_count(0)
             page.set_viewport_size({"width": 1280, "height": 800})
-            expect(page.locator(".morebtn")).to_be_hidden()
             for name, endpoint, items in [("서브에이전트 역할", role_url, roles), ("프롬프트 템플릿", tpl_url, templates)]:
-                page.get_by_role("button", name=f"{name} 1개", exact=True).click()
+                setup.click()
+                page.get_by_role("menuitem", name=f"{name} 1개", exact=True).click()
                 dialog = page.get_by_role("dialog", name=name, exact=True)
                 if endpoint == role_url:
                     row = dialog.locator('[data-role="reviewer"]')
@@ -1575,7 +1564,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
         def graph_window():
             active = page.locator('[role="tab"][data-tab][aria-selected="true"]')
             original = active.get_attribute("data-tab")
-            page.locator('button.navbtn:has-text("그래프 뷰")').click()
+            page.locator('button.navbtn[aria-label="그래프 뷰"]').click()
             def check_menu(view):
                 sid = api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "Menu target"})["id"]
                 target = view.locator(f'.card.session[data-card$="/{sid}"]')

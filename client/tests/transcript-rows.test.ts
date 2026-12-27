@@ -42,3 +42,32 @@ test("replay, removal, same-key session replacement and an in-place timestamp co
 	expect(replaced[0]!.unit.kind === "user" && replaced[0]!.unit.item === copy).toBe(true);
 	expect(derive([], hide)).toEqual([]);
 });
+
+test("the model is left to the last answer of a run by the same model", () => {
+	const derive = transcriptRows();
+	const by = (n: number, model: string): AssistantItem => ({ ...reply(n), provider: "p", model });
+	const items: ChatItem[] = [user(0), by(1, "a"), user(2), by(3, "a"), user(4), by(5, "b")];
+	const named = (rows: ReturnType<typeof derive>) => rows.filter(r => r.unit.kind === "turn" && !r.sameModel).map(r => r.key);
+	const before = derive(items, hide);
+	expect(named(before)).toEqual(["a3", "a5"]);
+	// a new answer by the same model takes the name over; the rows further up stay as they were
+	const after = derive([...items, user(6), by(7, "b")], hide);
+	expect(named(after)).toEqual(["a3", "a7"]);
+	expect(after[1]).toBe(before[1]!);
+});
+
+test("while an answer is written the one before it keeps the model's name", () => {
+	const derive = transcriptRows();
+	const by = (n: number): AssistantItem => ({ ...reply(n), provider: "p", model: "a" });
+	const items: ChatItem[] = [user(0), by(1), user(2), by(3)];
+	const named = (rows: ReturnType<typeof derive>) => rows.filter(r => r.unit.kind === "turn" && !r.sameModel).map(r => r.key);
+	expect(named(derive(items, hide, true))).toEqual(["a1", "a3"]);
+	expect(named(derive(items, hide, false))).toEqual(["a3"]);
+});
+
+test("an account switch ends the run even when the model stays the same", () => {
+	const derive = transcriptRows();
+	const by = (n: number): AssistantItem => ({ ...reply(n), provider: "p", model: "a" });
+	const items: ChatItem[] = [user(0), by(1), { ...user(2), switched: { from: "x", to: "y", reason: "limit" } }, by(3)];
+	expect(derive(items, hide).filter(r => r.unit.kind === "turn" && !r.sameModel).map(r => r.key)).toEqual(["a1", "a3"]);
+});

@@ -11,7 +11,7 @@
 	/** Footer = the line of counts and figures under the input. Which items show, their order, and how a full line behaves; this device only. */
 	const labels: Record<FooterItemId, { name: string; icon: string }> = {
 		elapsed: { name: msg("이번 실행 경과 시간"), icon: "clock" },
-		agents: { name: msg("AGENTS.md"), icon: "prompt" },
+		agents: { name: msg("AGENTS.md"), icon: "file" },
 		skills: { name: msg("스킬"), icon: "skill" },
 		mcp: { name: msg("MCP 서버"), icon: "plug" },
 		roles: { name: msg("서브에이전트 역할"), icon: "bot" },

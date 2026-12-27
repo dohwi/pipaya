@@ -6,10 +6,9 @@
 	import { schedule, unschedule } from "../../lib/frame";
 	import { ms } from "../../lib/motion";
 	import Pin from "../ui/Pin.svelte";
-	import Badge from "../ui/Badge.svelte";
 	import { updater } from "../../lib/updater.svelte";
 	import { serverUpdater } from "../../lib/server-update.svelte";
-	import { msg, t } from "../../lib/i18n";
+	import { msg, t, tc } from "../../lib/i18n";
 	import { liveNext } from "../../lib/minute-clock.svelte";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { formatCombo } from "../../lib/keys";
@@ -257,7 +256,9 @@
 	 * another group, so a carried group only ever reorders).
 	 */
 	function edgeAt(pt: { x: number; y: number }, whole: boolean): "before" | "after" | null {
-		const r = document.elementFromPoint(pt.x, pt.y)?.closest<HTMLElement>(".item")?.getBoundingClientRect();
+		const el = document.elementFromPoint(pt.x, pt.y);
+		// a split tab without a header row: its line stands for it, and a carried split tab measures against the whole block
+		const r = ((whole && el?.closest<HTMLElement>(".grp.railed")) || el?.closest<HTMLElement>(".grprail, .item"))?.getBoundingClientRect();
 		return r ? edgeOf(pt.y, r, whole) : null;
 	}
 	/** Can the carried thing become a tab of directory `d` beside its others: one of its tabs, or a pane of one of its groups. */
@@ -816,6 +817,20 @@
 	/** Scheduled tasks of the open server: the button shows for any server that has the feature, even with none (so it can be found). */
 	const scheduled = $derived(app.schedules.all(app.serverId));
 	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · "));
+	/**
+	 * Room for the work status badges. The idle one is last and wraps out by itself; the states worth a look never may. When
+	 * they need more than the row has, the row's name goes first (its icon, tooltip and label stay), then the badges' glyphs.
+	 */
+	let workW = $state(0);
+	let workNameW = $state(0);
+	const workFit = $derived.by(() => {
+		const digits = URGENCY.flatMap((s) => (s !== "idle" && app.workSummary.counts[s] ? [String(Math.min(app.workSummary.counts[s], 100)).length] : []));
+		if (!workW || !digits.length) return "";
+		const need = (box: number) => digits.reduce((w, d) => w + box + d * 7, (digits.length - 1) * 4);
+		const room = workW - 48; // the row's padding (24), its icon (16) and the gap after it (8)
+		if (need(21) <= room - workNameW - 8) return "";
+		return need(21) <= room ? "nameless" : "nameless bare";
+	});
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : t("다음 실행: {when}", { when: liveNext(scheduled.next) }));
@@ -823,6 +838,7 @@
 	const alertTone = $derived(problems ? "danger" : app.compat === "ok" ? "ok" : "warn");
 	/** Something in settings needs the user: a newer app or server build, or the two out of step. Connection state is not here: the sidebar's server block already shows it. */
 	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : "");
+	const settingsTip = $derived([t("설정"), settingsAlert, updater.current ? `v${updater.current}` : ""].filter(Boolean).join(" · "));
 	/** Elements inside the sidebar whose hover state is tracked explicitly (avoids sticky CSS `:hover` across overlays/WebViews). */
 	const SIDEBAR_HOVER_TARGETS = ".srvhead, .dir, .proj, .item, .grprow, .dirnew, .more, .gfold, .navbtn";
 </script>
@@ -857,10 +873,10 @@
 	<div class="bottom" data-part="sidebar.bottom">
 		<ExtensionPanels placement="sidebar" />
 		<ExtensionMount slot="sidebar.bottom" />
-		<!-- first of the bottom buttons, as in the rail -->
-		<button class="navbtn wide work" onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
-			<span class="sico"><Icon name="inbox" /></span> <span class="wname">{t("작업 현황")}</span>
-			<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first -->
+		<!-- the work status takes a whole row: up to five states can count at once. The other three share the row under it -->
+		<button class="navbtn wide work {workFit}" bind:clientWidth={workW} onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+			<span class="sico"><Icon name="inbox" /></span> <span class="wname" bind:offsetWidth={workNameW}>{t("작업 현황")}</span>
+			<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first (the tooltip has them all) -->
 			<span class="wcounts">
 				{#each URGENCY as state (state)}
 					{@const count = app.workSummary.counts[state]}
@@ -870,21 +886,21 @@
 				{/each}
 			</span>
 		</button>
-		<button class="navbtn wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
-			<span class="sico"><Icon name="fork" /></span> {t("그래프 뷰")}
+		<div class="navrow">
+		<button class="navbtn part" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
+			<span class="sico"><Icon name="fork" /></span><span class="nname">{tc("nav", "그래프")}</span>
 		</button>
 		{#if schedulesShown}
-			<button class="navbtn wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} title={schedulesTip}>
-				<span class="sico"><Icon name="clock" /></span> {t("예약 작업")}
-				{#if scheduled.count}<span class="salert"><span class="cbadge neutral">{scheduled.count}</span></span>{/if}
+			<button class="navbtn part" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} title={schedulesTip} aria-label={[t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" ")}>
+				<span class="sico"><Icon name="clock" /></span><span class="nname">{tc("nav", "예약")}</span>
+				{#if scheduled.count}<span class="cbadge neutral">{scheduled.count}</span>{/if}
 			</button>
 		{/if}
 		<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
-		<button class="settings navbtn wide" onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
-			<span class="sico"><Icon name="settings" />{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}</span> {t("설정")}
-			{#if settingsAlert}<span class="salert"><Badge tone={alertTone} size="sm">{settingsAlert}</Badge></span>{/if}
-			{#if updater.current}<span class="sver" class:push={!settingsAlert}>v{updater.current}</span>{/if}
+		<button class="settings navbtn part" title={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
+			<span class="sico"><Icon name="settings" />{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}</span><span class="nname">{t("설정")}</span>
 		</button>
+		</div>
 	</div>
 </aside>
 
@@ -1134,11 +1150,13 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
-	.work {
-		container-type: inline-size;
-	}
 	.wname {
 		flex: none;
+	}
+	/* out of the row but still measured, so it comes back as soon as there is room */
+	.nameless .wname {
+		position: absolute;
+		visibility: hidden;
 	}
 	.wcounts {
 		flex: 1;
@@ -1175,23 +1193,39 @@
 	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
 	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
 	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
-	/* short of room, the glyphs go before a count does: all five states need more than fewer do */
-	@container (max-width: 216px) {
-		.wcount :global(svg) {
-			display: none;
-		}
-	}
-	@container (max-width: 240px) {
-		.wcounts:has(> :nth-child(5)) :global(svg) {
-			display: none;
-		}
+	/* the last resort: until then the glyphs stay, so colour is never the only cue */
+	.bare .wcount :global(svg) {
+		display: none;
 	}
 	.bottom {
 		padding: 8px 8px calc(8px + var(--sab));
 		border-top: 1px solid var(--border);
 	}
-	/* the buttons at the bottom (work status, graph view, scheduled tasks, settings) are one shape: same height, padding and glyph column.
-	   32px rows like the list's; the 16px glyph sits 12 in, on the search magnifier's column (x 28) */
+	.navrow {
+		display: flex;
+		align-items: center;
+	}
+	/* graph view, scheduled tasks, settings: they share the row's width; a long name is cut, never the glyph or the count */
+	.navbtn.part {
+		flex: 0 1 auto;
+		min-width: 0; /* as wide as its name, 16px from name to next glyph: sharing out the leftover width put the glyphs on thirds of a pixel */
+		width: auto;
+		padding: 0 8px;
+		font-size: var(--fs-sm);
+	}
+	.navbtn.part:first-child {
+		padding-left: 12px; /* the glyph stays on the work status glyph's column */
+	}
+	.nname {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.navbtn.part > .sico {
+		flex: none;
+	}
+	/* the bottom row's buttons are 32px tall like the list's rows; the first 16px glyph sits 12 in, on the search magnifier's column (x 28) */
 	.navbtn {
 		display: flex;
 		align-items: center;
@@ -1214,21 +1248,6 @@
 	.navbtn.on {
 		background: var(--bg-active);
 		color: var(--text);
-	}
-	.salert {
-		margin-left: auto;
-		display: inline-flex;
-	}
-	.sver {
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-		font-variant-numeric: tabular-nums;
-	}
-	.sver.push {
-		margin-left: auto;
-	}
-	.salert + .sver {
-		margin-left: 8px;
 	}
 	.sico {
 		position: relative;

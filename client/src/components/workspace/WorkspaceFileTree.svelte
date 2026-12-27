@@ -10,7 +10,7 @@
 	import { tick, untrack } from "svelte";
 	import { splitFilePath } from "../../lib/files";
 	import { formatBytes, tilde } from "../../lib/format";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { formatCombo, OVERLAY_SELECTOR, RENAME_KEY } from "../../lib/keys";
 	import { workDir } from "../../lib/nav";
 	import { leafName, parentPath } from "../../lib/sidebar-model";
@@ -789,10 +789,7 @@
 
 	<!-- Collapsed desktop rail (56px, mirrors left Rail.svelte): expand button + compact changed-files/+/- summary + quick-jump file icons -->
 	<div class="frail" data-part="workspace-rail" inert={open || viewport.narrow}>
-		<div class="rtop" aria-hidden="true">
-			<Icon name="folder" />
-		</div>
-		<div class="rtools">
+		<div class="rtop">
 			<IconButton icon="sidebar" size="sm" class="flip-x" label={t("파일 뷰어 펼치기")} title={t("파일 뷰어 펼치기") + shortcutHint} aria-expanded={false} onclick={(e) => setFilesOpen(true, e)} />
 		</div>
 		<div class="rbody">
@@ -813,6 +810,7 @@
 					aria-label={t("변경된 파일 {n}개", { n: workspaceViewer.changes.length })}
 				>
 					{#if anyPending}<span class="rpdot" aria-hidden="true"></span>{/if}
+					<span class="rlab">{tc("rail", "변경")}</span>
 					<span class="rcnt mono">{formatCompactCount(workspaceViewer.changes.length)}</span>
 					{#if totalAdd > 0}<span class="radd mono">+{formatCompactCount(totalAdd)}</span>{/if}
 					{#if totalDel > 0}<span class="rdel mono">-{formatCompactCount(totalDel)}</span>{/if}
@@ -1155,25 +1153,11 @@
 		border-bottom: 1px solid var(--border);
 		color: var(--text-dim);
 	}
-	.rtop :global(.ic) {
-		width: 20px;
-		height: 20px;
-	}
-	.rtools :global(.iconbtn:focus-visible) {
+	.rtop :global(.iconbtn:focus-visible) {
 		outline-offset: -2px;
 	}
-	.rtools {
-		display: grid;
-		place-items: center;
-		flex: none;
-		width: 100%;
-		box-sizing: content-box;
-		height: 37px; /* + 1px hairline = TabBar 38px, matching left Rail .tools */
-		border-bottom: 1px solid var(--border);
-	}
 	@media (min-width: 601px) {
-		:global(.app.has-tabbar) .rtop,
-		:global(.app.has-tabbar) .rtools {
+		:global(.app.has-tabbar) .rtop {
 			border-bottom-color: var(--tabbar-line);
 		}
 	}
@@ -1235,6 +1219,11 @@
 		white-space: nowrap;
 		font-variant-numeric: tabular-nums;
 		line-height: 16px;
+	}
+	.rlab {
+		font-size: var(--fs-2xs);
+		line-height: 16px;
+		color: var(--text-dim);
 	}
 	.rcnt {
 		font-size: var(--fs-xs);

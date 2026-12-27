@@ -382,6 +382,7 @@
 		gap: 0;
 		/* 8px glyph inset less the 2px the last box is pulled in: the last glyph's right edge lands on the content's right edge */
 		margin-right: -6px;
+		margin-bottom: -16px; /* empty until hovered: half of it runs into the gap to the answer, so no blank line shows at rest */
 	}
 	/* when it was sent (and, on hover after completion, how long the task took), last in the row so the time ends on the
 	   bubble's right line whether or not the buttons show: the row bleeds 6px for a last glyph (above), which this takes
@@ -399,11 +400,13 @@
 	.sep {
 		margin-inline: 4px;
 	}
-	/* total elapsed time for this prompt's completed work: waits for hover/focus/tap with the buttons so the row stays
-	   quiet at rest and the timestamp never shifts */
+	/* when it was sent and how long the work took: both wait for hover/focus/tap with the buttons, so the row is quiet at rest */
 	.elapsed {
 		display: inline-flex;
 		align-items: center;
+	}
+	.when,
+	.elapsed {
 		opacity: 0;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
@@ -439,31 +442,31 @@
 	.actions :global(.iconbtn) {
 		margin-inline: -2px;
 	}
-	/* only the buttons wait for the hover: the time stays readable, as the answer's stats line does */
 	.actions :global(.iconbtn) {
 		opacity: 0;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
 	/* the buttons are IconButton's markup: `:global`, or the compiler drops the rule and Tab never reveals them */
 	.actions:has(:global(:focus-visible)) :global(.iconbtn),
-	.actions:has(:global(:focus-visible)) .elapsed {
+	.actions:has(:global(:focus-visible)) :is(.when, .elapsed) {
 		opacity: 1;
 	}
 	/* hover only where it is a real pointer: a tap leaves :hover stuck on the row (see AssistantMessage) */
 	@media (hover: hover) {
 		.row.user:hover .actions :global(.iconbtn),
-		.row.user:hover .elapsed {
+		.row.user:hover :is(.when, .elapsed) {
 			opacity: 1;
 		}
 	}
 	/* no hover on a phone: a tap on the message shows its buttons (the answer's do the same); hidden ones take no taps */
 	@media (pointer: coarse) {
 		.actions :global(.iconbtn),
+		.when,
 		.elapsed {
 			pointer-events: none;
 		}
 		.row.user.shown .actions :global(.iconbtn),
-		.row.user.shown .elapsed {
+		.row.user.shown :is(.when, .elapsed) {
 			opacity: 1;
 			pointer-events: auto;
 		}
