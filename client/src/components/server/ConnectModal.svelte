@@ -252,7 +252,7 @@
 	});
 </script>
 
-<Modal onclose={() => !isBusy && onclose()} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} width="m" maxHeight="720px" layer={3} portal>
+<Modal onclose={() => !isBusy && onclose()} onescape={() => (inFlow ? void back() : onclose())} dismissible={!isBusy} label={t("연결 추가")} height={!inFlow ? "720px" : undefined} width="m" maxHeight="720px" layer={3} portal>
 	<!-- the two provider lists, a login, a key and the address form are steps of different heights: centre again on each -->
 	<div class="cm" use:recentreOn={formStart ? "form" : login ? "login" : keyFor ? "key" : tab}>
 		<ModalHeader {title} {sub} divider onback={inFlow ? back : undefined} {onclose} closeDisabled={isBusy} />
@@ -262,7 +262,7 @@
 				<ConnectionForm embedded api={() => api()} start={formStart} onhead={(h) => (formHead = h)} onclose={leaveForm} {onsaved} />
 			</div>
 		{:else}
-		<div class="body">
+		<div class="body" class:browse={!inFlow}>
 			{#if error}<Notice tone="danger" animated>{error}</Notice>{/if}
 
 			{#if login}
@@ -337,7 +337,6 @@
 				{#key tab}
 				<div class="tabpane" in:paneIn={{ x: tab === "oauth" ? -18 : 18 }}>
 				{#if tab === "oauth"}
-					<div class="group">PI SDK</div>
 					<ul class="list">
 						{#each oauthList as p (p.id)}
 							<li>
@@ -352,7 +351,6 @@
 						{/each}
 					</ul>
 				{:else if tab === "cli"}
-					<div class="group">{t("에이전트 CLI")}</div>
 					<ul class="list">
 						{#each cliList as c (c.id)}
 							<li>
@@ -376,6 +374,15 @@
 						{/each}
 					</ul>
 				{:else}
+					<ul class="list">
+						<li>
+							<button class="item wide custom" onclick={() => custom()}>
+								<Icon name="plus" /><span class="pname">{t("OpenAI 호환 / Anthropic 호환 주소")}</span>
+								<Icon name="chevron-right" />
+							</button>
+						</li>
+					</ul>
+					{#if keyList.length || !localList.length}
 					<div class="group">{t("서비스")}</div>
 					<ul class="list">
 						{#each keyList as p (p.id)}
@@ -387,9 +394,11 @@
 								</button>
 							</li>
 						{:else}
-							<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>
+							{#if !localList.length}<EmptyState as="li" tone="plain" compact>{t("해당하는 서비스가 없습니다")}</EmptyState>{/if}
 						{/each}
 					</ul>
+					{/if}
+					{#if localList.length}
 					<div class="group">{t("로컬 모델 (서버 PC에서 실행 중인 것)")}</div>
 					<ul class="list">
 						{#each localList as l (l.id)}
@@ -403,15 +412,7 @@
 							</li>
 						{/each}
 					</ul>
-					<div class="group">{t("직접 입력")}</div>
-					<ul class="list">
-						<li>
-							<button class="item wide" onclick={() => custom()}>
-								<span class="pname">{t("OpenAI 호환 / Anthropic 호환 주소")}</span>
-								<Icon name="chevron-right" />
-							</button>
-						</li>
-					</ul>
+					{/if}
 				{/if}
 				</div>
 				{/key}
@@ -435,17 +436,21 @@
 	.search :global(svg) { position: absolute; left: 12px; width: 16px; height: 16px; stroke: var(--text-faint); stroke-width: 2; pointer-events: none; }
 	.search .field { width: 100%; padding-left: 36px; }
 	.group { margin-top: 4px; font-size: var(--fs-xs); line-height: 16px; font-weight: 600; color: var(--text-dim); }
-	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-	.tabpane { display: flex; flex-direction: column; gap: 12px; }
-	.item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; line-height: 20px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev, var(--bg)); color: var(--text); }
+	.list { list-style: none; margin: 0; padding: 0; }
+	.body.browse { overflow: hidden; }
+	.browse > :not(.tabpane) { flex: none; }
+	.tabpane { min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 12px; }
+	.item { width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; line-height: 20px; text-align: left; min-height: 44px; border-radius: var(--radius); color: var(--text); }
 	@media (hover: hover) {
-		.item:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-active); }
+		.item:hover:not(:disabled) { background: var(--bg-active); }
 	}
+	.item.custom { border: 1px dashed var(--border-strong); }
+	@media (max-height: 440px) { .body.browse { overflow-y: auto; } .tabpane { flex: none; } }
 	.item:focus-visible { outline-offset: -2px; } /* keyboard scrolling can leave a service against the scrollport edge */
 	.item:disabled { opacity: 0.55; cursor: default; }
 	.item :global(svg) { flex: none; width: 16px; height: 16px; stroke: var(--text-faint); stroke-width: 2; }
-	.pname { flex: 1; min-width: 0; font-size: var(--fs-sm); }
-	.sub { font-size: var(--fs-xs); color: var(--text-faint); }
+	.pname { overflow-wrap: anywhere; flex: 1; min-width: 0; font-size: var(--fs-sm); }
+	.sub { overflow-wrap: anywhere; max-width: 50%; font-size: var(--fs-xs); color: var(--text-faint); }
 	.flow { display: flex; flex-direction: column; gap: 16px; }
 	.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 16px; counter-reset: s; }
 	.steps li { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 32px; counter-increment: s; font-size: var(--fs-sm); color: var(--text-dim); line-height: 1.55; word-break: keep-all; opacity: 0.6; }
