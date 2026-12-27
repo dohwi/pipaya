@@ -37,6 +37,7 @@ export class GraphRuns {
 	private busy = new Set<string>();
 	private again = new Set<string>();
 	private apis = new Map<string, Api>();
+	private revisions = new Map<string, string>();
 	private poll: ReturnType<typeof setInterval> | undefined;
 	private peerListeners = new Set<PeerPulseListener>();
 
@@ -54,6 +55,7 @@ export class GraphRuns {
 	 * happened before this device connected.
 	 */
 	follow(servers: Map<string, { api: Api; data: LinkData }>): () => void {
+		this.revisions.clear();
 		this.apis = new Map([...servers].map(([id, v]) => [id, v.api]));
 		for (const { api, data } of servers.values()) void seedLive(api, data);
 		for (const id of Object.keys(this.runs)) if (!servers.has(id)) delete this.runs[id];
@@ -103,8 +105,12 @@ export class GraphRuns {
 		if (this.busy.has(server)) { this.again.add(server); return; } // one request at a time per server; the last ask wins
 		this.busy.add(server);
 		try {
-			const runs = await api.delegates();
-			if (this.apis.get(server) === api && !sameRuns(this.runs[server], runs)) this.runs[server] = runs;
+			const since = this.revisions.get(server);
+			const { runs, revision } = await api.delegates(since);
+			if (this.apis.get(server) !== api || (since && revision === since)) return;
+			if (revision) this.revisions.set(server, revision);
+			else this.revisions.delete(server);
+			if (!sameRuns(this.runs[server], runs)) this.runs[server] = runs;
 		} catch {
 			if (this.apis.get(server) === api && !(server in this.runs)) this.runs[server] = null;
 		} finally {

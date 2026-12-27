@@ -111,6 +111,7 @@ export const CompactResult = Type.Object({
 });
 
 export const DelegateRuns = Type.Object({
+	revision: Type.Optional(Type.String()),
 	runs: Type.Array(
 		Type.Object({
 			sessionId: Type.String(),

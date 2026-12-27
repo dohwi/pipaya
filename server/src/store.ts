@@ -173,6 +173,8 @@ const usageSums = (col: string, base: string, cost: string, main = false) => {
 		`${n(`${base}.cacheWrite`)} AS cacheWrite, ${total} AS totalTokens, ${n(cost)} AS cost`;
 };
 
+type GraphCall = DelegateCall & { cwd: string; provider: string; sessionModel: string };
+
 export class SessionStore {
 	private stmtGet: Statement;
 	private stmtTouch: Statement;
@@ -445,12 +447,40 @@ export class SessionStore {
 			.all() as { cwd: string; active: number; closed: number; updatedAt: number }[];
 	}
 
-	/**
-	 * Every `delegate` call of the active sessions, oldest first: the call's arguments and, once it finished, what its
-	 * result's details say (the model it really ran on, its turns and tokens). For the graph of who hands work to which
-	 * subagent; the call and answer texts are left out. `instr` keeps SQLite from parsing the JSON of every message.
-	 */
-	delegateCalls(): (DelegateCall & { cwd: string; provider: string; sessionModel: string })[] {
+	private graphCache?: { version: number; revision: number; calls: readonly GraphCall[] };
+	private graphRevision?: Statement;
+
+	/** Only track graph writes once the first graph is opened. These connection-local triggers
+	 * participate in rollback and cover direct SQL, cascades, forks and rewinds. Other connections
+	 * invalidate via data_version. No table, trigger or counter is added to the database file. */
+	private watchGraph(): number {
+		if (!this.graphRevision) {
+			const delegate = (row: "old" | "new") => `(${row}.role IN ('assistant','toolResult') AND instr(${row}.data, '"delegate"') > 0)`;
+			const bump = "BEGIN UPDATE graph_version SET n = n + 1; END;";
+			this.db.exec(`CREATE TEMP TABLE IF NOT EXISTS graph_version (n INTEGER NOT NULL);
+				INSERT INTO graph_version SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM graph_version);
+				CREATE TEMP TRIGGER IF NOT EXISTS graph_add AFTER INSERT ON main.messages WHEN ${delegate("new")} ${bump}
+				CREATE TEMP TRIGGER IF NOT EXISTS graph_edit AFTER UPDATE ON main.messages WHEN ${delegate("old")} OR ${delegate("new")} ${bump}
+				CREATE TEMP TRIGGER IF NOT EXISTS graph_delete AFTER DELETE ON main.messages WHEN ${delegate("old")} ${bump}
+				CREATE TEMP TRIGGER IF NOT EXISTS graph_session AFTER UPDATE OF closed, cwd, model, provider ON main.sessions ${bump}`);
+			this.graphRevision = this.db.query("SELECT n FROM temp.graph_version");
+		}
+		return (this.graphRevision.get() as { n: number }).n;
+	}
+
+	/** Stable, read-only identity for unchanged graph polls. Never publish an uncommitted snapshot. */
+	delegateCalls(): readonly GraphCall[] {
+		if (this.db.inTransaction) return this.readDelegateCalls();
+		const revision = this.watchGraph(), version = this.dataVersion();
+		const cached = this.graphCache;
+		if (cached && cached.revision === revision && cached.version === version) return cached.calls;
+		const calls = this.db.transaction(() => this.readDelegateCalls())();
+		this.graphCache = { version, revision, calls };
+		return calls;
+	}
+
+	/** Project calls and results of active sessions only, never the task or output text. */
+	private readDelegateCalls(): GraphCall[] {
 		const calls = this.db
 			.query(
 				`SELECT m.session_id AS sessionId, s.cwd, s.provider, s.model AS sessionModel, m.created_at AS at, json_extract(c.value, '$.id') AS callId,

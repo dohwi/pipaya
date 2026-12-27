@@ -859,7 +859,7 @@ export class Api {
 
 	activity = () => this.req<ActivityInfo>("GET", "/activity");
 	/** Every delegate call of the active sessions (the graph view). Absent on servers from before it: a 404. */
-	delegates = () => this.req<{ runs: DelegateRun[] }>("GET", "/delegates").then((r) => r.runs);
+	delegates = (since?: string) => this.req<{ runs: DelegateRun[]; revision?: string }>("GET", since ? `/delegates?since=${encodeURIComponent(since)}` : "/delegates");
 	/** Marks the session read for every device (the server drops its unread mark). */
 	markRead = (id: string) => this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/read`, {}, AbortSignal.timeout(3500));
 

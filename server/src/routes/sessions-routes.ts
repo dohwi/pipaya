@@ -58,8 +58,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async () => ({ sessions: sessions.activity(), unread: unread.list() }),
 	});
 	app.get("/delegates", {
-		schema: { response: { 200: S.DelegateRuns, ...S.errors(401) } },
-		handler: async () => ({ runs: await sessions.delegateRuns() }),
+		schema: { querystring: Type.Object({ since: Type.Optional(Type.String({ maxLength: 64 })) }), response: { 200: S.DelegateRuns, ...S.errors(401) } },
+		handler: async req => sessions.delegateRuns(req.query.since),
 	});
 	app.post("/sessions/:id/read", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ ok: Type.Boolean() }), ...S.errors(401) } },
