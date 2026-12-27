@@ -69,18 +69,28 @@ describe("thinking level helpers", () => {
     expect(startingThinkingLevel(undefined)).toBeUndefined();
   });
 
-  test("stepThinkingLevel moves one supported level and stops at both ends", () => {
+  test("stepThinkingLevel moves one supported level and wraps at both ends", () => {
     expect(stepThinkingLevel("low", deepseekFlash, 1)).toBe("high");
     expect(stepThinkingLevel("high", deepseekFlash, -1)).toBe("low");
-    expect(stepThinkingLevel("max", deepseekFlash, 1)).toBeUndefined();
-    expect(stepThinkingLevel("low", deepseekFlash, -1)).toBeUndefined();
+    expect(stepThinkingLevel("max", deepseekFlash, 1)).toBe("low");
+    expect(stepThinkingLevel("low", deepseekFlash, -1)).toBe("max");
     // a level the model does not list steps to its nearest supported neighbour on that side
     expect(stepThinkingLevel("medium", deepseekFlash, 1)).toBe("high");
     expect(stepThinkingLevel("medium", deepseekFlash, -1)).toBe("low");
     expect(stepThinkingLevel("max", cappedModel, -1)).toBe("medium");
-    expect(stepThinkingLevel("max", cappedModel, 1)).toBeUndefined();
-    // no restricted list: every level
-    expect(stepThinkingLevel("minimal", { thinkingLevels: [] }, -1)).toBe("off");
+    expect(stepThinkingLevel("max", cappedModel, 1)).toBe("low");
+    expect(stepThinkingLevel("medium", cappedModel, 1)).toBe("low");
+    expect(stepThinkingLevel("low", cappedModel, -1)).toBe("medium");
+    expect(stepThinkingLevel("off", { thinkingLevels: ["high", "low", "off"] }, -1)).toBe("high");
+  });
+
+  test("stepThinkingLevel does nothing without two distinct supported levels", () => {
+    for (const dir of [1, -1] as const) {
+      expect(stepThinkingLevel("low", undefined, dir)).toBeUndefined();
+      expect(stepThinkingLevel("low", plainModel, dir)).toBeUndefined();
+      expect(stepThinkingLevel("low", { thinkingLevels: ["low"] }, dir)).toBeUndefined();
+      expect(stepThinkingLevel("medium", { thinkingLevels: ["low", "low"] }, dir)).toBeUndefined();
+    }
   });
 
   test("availableThinkingLevels preserves canonical order", () => {
