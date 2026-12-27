@@ -6,7 +6,7 @@ Extensions build screens by sending a JSON view tree; the host renders it with S
 
 | Surface | Where | Container | Interactive | Component |
 |---|---|---|---|---|
-| Panel (`panel`) | launcher → modal | `<dialog>`, `min(size.width ?? 1000px,96vw)` × `min(size.height ?? 760px,90dvh)` | yes | `ExtensionPanels` |
+| Panel (`panel`) | launcher → modal | shared `Modal`, requested width or `3xl`, height up to 90dvh on desktop; phone sheet | yes | `ExtensionPanels` |
 | Composer widget (`composer`) | above the composer (hidden without a server) | `Accordion variant="box"`, max `min(40dvh,320px)` | yes | `ExtensionPanels placement="composer"` |
 | Sidebar section (`sidebar`) | bottom of the sidebar | `Accordion variant="box"`, max `45vh` | yes | `ExtensionPanels placement="sidebar"` |
 | Side dock (`side`) | right of the conversation area (narrow screens: over it) | `size.width ?? 360px`, user-resizable, tabs per panel | yes | `ExtensionDock` |
@@ -16,7 +16,7 @@ Extensions build screens by sending a JSON view tree; the host renders it with S
 | Composer action | under the composer | small button | click | `Composer` |
 | Management | Settings > Extensions | list → detail, with one Back arrow beside the extension name (in the sheet header on phones) | yes | `Extensions.svelte`, `ExtensionPage.svelte` |
 | Server extension page | Settings > Extensions > a server extension, above "Extension settings" | a "Current status" section | yes (buttons, forms; sent to the server extension) | `ServerDetail` via `ExtensionSurface`; the tree comes from `pi.ui.setPanel` (see `pipaya-server-extensions`), texts may be `{ko,en}` |
-| Approval | app-wide | `<dialog>` | yes | `ExtensionApproval` |
+| Approval | app-wide | shared `Modal` | yes | `ExtensionApproval` |
 
 The app always labels a panel with its extension's name (header; the owner line is skipped when it equals the panel title). This stops an extension from posing as an app dialog; keep it when polishing.
 
@@ -102,11 +102,11 @@ The host owns the look: when an extension looks wrong, fix the renderer (`Extens
 5. **Motion only with meaning**: tokens `--motion-fast` 180 / `--motion-normal` 360 / `--motion-slow` 460 ms, eases `--ease`, `--ease-exit`, `--ease-std`; off under `prefers-reduced-motion`.
 6. **No repetition**: show the source once, clearly.
 7. **Tokens only** (`src/app.css` `:root`): surfaces `--bg`, `--bg-side`, `--bg-elev`, `--bg-hover`, `--bg-active`, `--bg-code` (by depth); `--border`, `--border-strong`; `--text`, `--text-dim`, `--text-faint`; `--ok`, `--warn`, `--danger` + `*-soft`, `--lv-low` (info); radii `--radius` 12 (cards), `--radius-panel` 16 (modals), `--radius-sm` 8 (controls), `--radius-pill` (buttons, chips); `--font`, `--mono` (code, IDs, numbers); `--shadow`, `--scrim`; safe areas `--sat/--sab/--sal/--sar`.
-8. **Modal `<dialog>` content is in the top layer**: popovers and tooltips that float over it must be attached inside the open dialog, not `<body>` (a `ui-components` popover does the same).
+8. **Keep focus inside the app’s `Modal`**: mount interactive popovers in the active dialog. For trusted components see the [shared controls](trusted-ui.md#shared-controls).
 
 Accessibility the host already provides: real labels, native controls, table semantics, tab keyboard, `aria-live`/`aria-invalid`/`aria-describedby` errors, modal focus trap with focus returned to the launcher, focusable scroll areas. Targets for changes: text contrast ≥4.5:1, touch targets ≥40 px on mobile, no text under 11 px. Inputs use 16 px text (prevents iOS zoom).
 
-Known gaps (fix when touching these): in the light theme, tone text on its own tint is below 4.5:1 (info, success, warning, danger); permission lists use a green check for every permission, including risky ones; panel height is fixed, so short panels leave a large empty modal; on ≤640 px the panel is a floating card, not a bottom sheet like Settings.
+Keep the risk notice ahead of the neutral permission list. Check light-theme contrast on tinted surfaces and the requested panel height on short screens.
 
 ## Recipes for extension authors
 

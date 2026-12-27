@@ -1712,7 +1712,7 @@
 {#if dragging === "pane"}<DropZone pane />{/if}
 
 <div class="wrap" bind:clientWidth={composerWidth} class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
-	<ExtensionMount slot="composer.top" />
+	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
@@ -1803,7 +1803,7 @@
 			{#key app.link}
 				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
-			<ExtensionMount slot="composer.toolbar" />
+			<ExtensionMount slot="composer.toolbar" props={{ paneId: pane.id }} />
 			</div>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
@@ -1855,7 +1855,7 @@
 		</div>
 	{/if}
 	<ExtensionPart part="statusline"><Guard name="statusline" shape="line"><StatusLine /></Guard></ExtensionPart>
-	<ExtensionMount slot="composer.bottom" />
+	<ExtensionMount slot="composer.bottom" props={{ paneId: pane.id }} />
 </div>
 
 <style>

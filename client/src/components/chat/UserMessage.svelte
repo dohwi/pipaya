@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ExtensionPart from "../extensions/ExtensionPart.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import { isAcpChat } from "../../lib/agent-family";
 	import { t } from "../../lib/i18n";
@@ -104,9 +105,7 @@
 	}
 </script>
 
-<!-- a tap shows this message's buttons on a touch screen (reveal.svelte.ts); the buttons themselves are reachable on their own -->
-<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="row user" data-part="message.user" class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
+{#snippet bubble()}
 	<div class="bubble" data-part="message.user.bubble" class:headedbubble={!!header || scheduled} class:scheduled class:glow-working={working} data-level={working ? level : undefined}>
 		{#if item.images.length}
 			<div class="imgs">
@@ -187,6 +186,12 @@
 			</div>
 		{/if}
 	</div>
+{/snippet}
+
+<!-- a tap shows this message's buttons on a touch screen (reveal.svelte.ts); the buttons themselves are reachable on their own -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="row user" data-part="message.user" class:headed={!!header || scheduled} class:fresh={item.fresh} class:shown={reveal.key === item.key} onclick={(e) => reveal.tap(e, item.key)}>
+	<ExtensionPart part="message.user.bubble" props={{ item, working, level, paneId: pane.id }} children={bubble} />
 	<div class="actions">
 		<IconButton icon={copied.done ? "check" : "copy"} label={t("메시지 복사")} size="sm" onclick={() => void copied.copy(item.text, item.images)} />
 		{#if !pane.readonly && header && !("server" in header && header.server)}

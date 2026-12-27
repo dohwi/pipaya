@@ -17,6 +17,18 @@ import Pin from "../../components/ui/Pin.svelte";
 import StatusDot from "../../components/ui/StatusDot.svelte";
 import Modal from "../../components/ui/Modal.svelte";
 import ModalHeader from "../../components/ui/ModalHeader.svelte";
+import DialogBody from "../../components/ui/DialogBody.svelte";
+import DialogFooter from "../../components/ui/DialogFooter.svelte";
+import ConfirmDialog from "../../components/ui/ConfirmDialog.svelte";
+import PickerModal from "../../components/ui/PickerModal.svelte";
+import PickerOption from "../../components/ui/PickerOption.svelte";
+import FormField from "../../components/ui/FormField.svelte";
+import SettingRow from "../../components/ui/SettingRow.svelte";
+import ListGroup from "../../components/ui/ListGroup.svelte";
+import ListItem from "../../components/ui/ListItem.svelte";
+import ListBack from "../../components/ui/ListBack.svelte";
+import ExtrasIntro from "../../components/ui/ExtrasIntro.svelte";
+import EmptyState from "../../components/ui/EmptyState.svelte";
 import Select from "../../components/ui/Select.svelte";
 import Segmented from "../../components/ui/Segmented.svelte";
 import Accordion from "../../components/ui/Accordion.svelte";
@@ -51,7 +63,9 @@ export function kit(id: string, data: () => unknown, settings: () => Record<stri
 		 */
 		get currentShortcut() { return (sid: string) => currentCombo?.(id, sid) ?? null; },
 		// building blocks, so a component looks like the app without copying its markup
-		Icon, Button, IconButton, Badge, Switch, Pin, StatusDot, Modal, ModalHeader, Select, Segmented, Accordion, Notice, Markdown, SearchField,
+		Icon, Button, IconButton, Badge, Switch, Pin, StatusDot, Select, Segmented, Accordion, Notice, Markdown, SearchField,
+		Modal, ModalHeader, DialogBody, DialogFooter, ConfirmDialog, PickerModal, PickerOption,
+		FormField, SettingRow, ListGroup, ListItem, ListBack, ExtrasIntro, EmptyState,
 		// the declarative renderer, for a component that mixes its own look with plain nodes
 		ExtensionView,
 		// the app's motion, so a popover enters and leaves like the built-in ones
