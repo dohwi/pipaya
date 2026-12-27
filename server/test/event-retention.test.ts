@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { EVENT_RETENTION_MS } from "../src/app.ts";
 import { EventBus } from "../src/events.ts";
-import { openDb } from "../src/db.ts";
+import { MIGRATIONS, openDb } from "../src/db.ts";
 import { streamEvents } from "../src/sse.ts";
 
 const STALE_TS = () => Date.now() - EVENT_RETENTION_MS - 60_000;
@@ -228,4 +228,23 @@ describe("SSE replay recovery", () => {
 		sink.raw.emit("close");
 		db.close();
 	});
+});
+
+for (const surviving of [0, 2]) test(`upgrading after legacy retention restores a replay floor with ${surviving} survivors`, async () => {
+	const db = openDb(":memory:");
+	try {
+		const bus = new EventBus(db);
+		for (let i = 0; i < 6; i++) bus.publish(null, "ping", {});
+		db.exec("DELETE FROM settings WHERE key = 'events_pruned_through'");
+		db.query("DELETE FROM events WHERE id <= ?").run(6 - surviving);
+		const step = MIGRATIONS[67];
+		if (typeof step !== "string") throw new Error("missing v68 migration");
+		db.exec(step);
+		expect(bus.prune(EVENT_RETENTION_MS)).toBe(0);
+		expect(bus.prunedThrough()).toBe(6 - surviving);
+		const sink = openStream(bus, { recovery: "1", after: "2" });
+		expect(await waitFor(() => sink.chunks.some(c => c.startsWith("event: replay_reset")))).toBe(true);
+		expect(sink.replayed()).toEqual([]);
+		sink.res.emit("close");
+	} finally { db.close(); }
 });

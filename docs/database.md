@@ -37,7 +37,7 @@ At startup and every six hours the server scans closed sessions last updated ove
 
 `tool_previews` (v68) holds only small metadata for newly saved large single-text tool results. The source is still `messages.data`. A page can read a preview without transferring the original output from SQLite. Older rows, forks and writes from an older server fall back to normal decoding; there is no backfill. An update invalidates the preview and a delete cascades. New writes save both in the same transaction. Exact output, model context, search and exports still read the original.
 
-Replay cleanup records the highest discarded event ID in local settings in the same transaction, never in imported settings. `SessionStore` starts a connection-local graph change counter only after the first graph query; its temporary triggers roll back with writes and disappear on close. SQLite `data_version` covers other connections. No committed cache is served inside an open write transaction.
+On v68 upgrade, a missing prefix in a legacy event log causes one conservative reset (an empty log uses the last assigned ID). After upgrade, replay cleanup records the highest discarded event ID in local settings in the same transaction, never in imported settings. `SessionStore` starts a connection-local graph change counter only after the first graph query; its temporary triggers roll back with writes and disappear on close. SQLite `data_version` covers other connections. No committed cache is served inside an open write transaction.
 
 ## Protecting existing data
 

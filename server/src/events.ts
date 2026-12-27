@@ -200,7 +200,7 @@ export class EventBus {
 		}
 	}
 
-	/** Highest cursor lost to retention, not to session deletion or a subscription filter. */
+	/** Legacy prefix at upgrade, then the highest cursor lost to retention. Never infer gaps from a filtered stream. */
 	prunedThrough(): number {
 		const row = this.db.query("SELECT data FROM settings WHERE key = 'events_pruned_through'").get() as { data: string } | null;
 		return Number(row?.data ?? 0);

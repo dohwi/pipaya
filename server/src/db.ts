@@ -485,7 +485,13 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	CREATE TRIGGER IF NOT EXISTS invalidate_tool_preview AFTER UPDATE OF role, data ON messages
 	WHEN OLD.role = 'toolResult' BEGIN
 		DELETE FROM tool_previews WHERE session_id = OLD.session_id AND seq = OLD.seq;
-	END;`,
+	END;
+	-- Older servers pruned before tracking a replay floor. Recover a missing prefix once;
+	-- in an empty log the AUTOINCREMENT high-water mark survives the final deletion.
+	INSERT OR IGNORE INTO settings(key, data)
+	SELECT 'events_pruned_through', CAST(floor AS TEXT) FROM (
+		SELECT COALESCE((SELECT MIN(id) - 1 FROM events), (SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS floor
+	) WHERE floor > 0;`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
