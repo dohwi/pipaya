@@ -6,6 +6,10 @@
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { copyText } from "../../lib/clipboard";
+	import { fadeIn, fadeOut } from "../../lib/motion";
+	import Button from "../ui/Button.svelte";
+	import Icon from "../ui/Icon.svelte";
+	import Spinner from "../ui/Spinner.svelte";
 	import TerminalKeybar from "./TerminalKeybar.svelte";
 	import { viewport } from "../../lib/viewport.svelte";
 	import { isTouch } from "../../lib/format";
@@ -29,6 +33,8 @@
 	let host: HTMLDivElement | undefined = $state();
 	let status = $state<"connecting" | "open" | "offline" | "exited">("connecting");
 	let exitCode = $state<number | null>(null);
+	/** The connection dropped and is not back yet. Stays on through every retry, so the note does not change its words each time. */
+	let lost = $state(false);
 	let term: Terminal | undefined;
 	let mountedServerId: string | null = $state(null);
 	let refitNow: (() => void) | undefined;
@@ -211,6 +217,7 @@
 			} catch {
 				if (disposed) return;
 				status = "offline";
+				lost = true;
 				return again();
 			}
 			if (disposed) return;
@@ -247,6 +254,7 @@
 				if (msg.type === "hello") {
 					clearOpenTimer();
 					status = "open";
+					lost = false;
 					delay = 500;
 					// The server replays the kept output next: start from a clean screen so nothing shows twice.
 					if (!fresh) xt.reset();
@@ -257,7 +265,10 @@
 				} else if (msg.type === "exit") {
 					clearOpenTimer();
 					status = "exited";
+					lost = false;
 					exitCode = msg.code ?? null;
+					// nothing left to type into: let the soft keyboard go
+					if (showBar) xt.textarea?.blur();
 					if (msg.missing) app.dropTerminal(terminal.id, true);
 				}
 			};
@@ -267,6 +278,7 @@
 				ws = null;
 				if (status === "exited") return;
 				status = "offline";
+				lost = true;
 				again();
 			};
 		}
@@ -301,6 +313,7 @@
 				raf = 0;
 				refit();
 				if (xt.buffer.active.viewportY >= xt.buffer.active.baseY) xt.scrollToBottom();
+				syncScrolled();
 			});
 		};
 		const ro = new ResizeObserver(later);
@@ -314,7 +327,10 @@
 		const syncScrolled = () => (scrolledUp = xt.buffer.active.viewportY < xt.buffer.active.baseY);
 		const onScroll = xt.onScroll(syncScrolled);
 		const onWrite = xt.onWriteParsed(syncScrolled);
-		toBottom = () => xt.scrollToBottom();
+		toBottom = () => {
+			cancelAnimationFrame(glide); // a flick still coasting would carry the view back up
+			xt.scrollToBottom();
+		};
 		toggleKeyboard = () => {
 			if (xt.textarea && document.activeElement === xt.textarea) xt.textarea.blur();
 			else xt.focus();
@@ -426,24 +442,31 @@
 </script>
 
 <div class="term" data-terminal={targetId}>
-	<div class="screen" bind:this={host}></div>
-	{#if showBar && status !== "exited"}
+	<div class="view">
+		<div class="screen" bind:this={host}></div>
+		{#if lost || status === "connecting"}
+			<div class="note" class:first={!lost} role="status"><Spinner size={14} />{lost ? t("터미널에 다시 연결하는 중…") : t("연결하는 중…")}</div>
+		{/if}
+		{#if scrolledUp}
+			<!-- pointerdown is cancelled so the terminal keeps its focus, and a phone its keyboard -->
+			<button class="jump tap" onpointerdown={(e) => e.preventDefault()} onclick={() => toBottom?.()} in:fadeIn out:fadeOut aria-label={t("맨 아래로")} title={t("맨 아래로")}>
+				<Icon name="arrow-down" />
+			</button>
+		{/if}
+	</div>
+	{#if status === "exited"}
+		<div class="ended">
+			<span role="status">{exitCode === null ? t("셸이 종료되었습니다") : t("셸이 종료되었습니다 (코드 {code})", { code: exitCode })}</span>
+			<Button size="sm" onclick={() => app.dropTerminal(terminal.id)}>{t("터미널 닫기")}</Button>
+		</div>
+	{:else if showBar}
 		<TerminalKeybar
 			bind:mods
 			{appCursor}
-			{scrolledUp}
+			off={lost}
 			onsend={(d) => sendInput?.(d)}
-			onbottom={() => toBottom?.()}
 			onkeyboard={() => toggleKeyboard?.()}
 		/>
-	{/if}
-	{#if status === "offline" || status === "connecting"}
-		<div class="note" class:quiet={status === "connecting"}>{status === "offline" ? t("터미널에 다시 연결하는 중…") : t("연결하는 중…")}</div>
-	{:else if status === "exited"}
-		<div class="note done">
-			<span>{exitCode === null ? t("셸이 종료되었습니다") : t("셸이 종료되었습니다 (코드 {code})", { code: exitCode })}</span>
-			<button onclick={() => app.dropTerminal(terminal.id)}>{t("닫기")}</button>
-		</div>
 	{/if}
 </div>
 
@@ -455,6 +478,13 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--bg);
+	}
+	/* The screen and what floats over it. The key bar and the closing strip are outside, so nothing here can cover them. */
+	.view {
+		flex: 1;
+		min-height: 0;
+		position: relative;
+		display: flex;
 	}
 	.screen {
 		flex: 1;
@@ -474,27 +504,81 @@
 	.screen :global(.xterm .scrollbar > .slider) {
 		border-radius: var(--radius-sm); /* as ::-webkit-scrollbar-thumb in app.css */
 	}
+	/* At the top, like the conversation's "moving to a message" note: the prompt and the newest output are at the bottom */
 	.note {
 		position: absolute;
-		right: 12px;
-		bottom: 12px;
+		top: 12px;
+		left: 50%;
+		translate: -50% 0;
+		max-width: calc(100% - 32px);
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 4px 8px;
+		padding: 8px 12px;
 		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
+		border-radius: var(--radius-control);
 		background: var(--bg-elev);
 		color: var(--text-dim);
-		font-size: var(--fs-xs);
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		z-index: 5;
+		pointer-events: none;
 	}
-	.note.quiet {
-		opacity: 0.7;
+	/* A terminal usually connects in a few ms: name the wait only when there is one, instead of flashing it on every open */
+	.note.first {
+		animation: appear 1ms 400ms backwards;
 	}
-	.note button {
-		padding: 4px 8px;
-		border-radius: var(--radius-sm);
-		background: var(--bg-hover);
-		color: var(--text);
+	@keyframes appear {
+		from {
+			opacity: 0;
+		}
+	}
+	/* the conversation's own jump button (MessageList) */
+	.jump {
+		position: absolute;
+		bottom: 12px;
+		left: 50%;
+		translate: -50% 0;
+		width: 36px;
+		height: 36px;
+		display: grid;
+		place-items: center;
+		border-radius: 50%;
+		background: var(--bg);
+		border: 1px solid var(--border-strong);
+		color: var(--text-dim);
+		z-index: 5;
+		transition:
+			background var(--motion-fast) var(--ease-std),
+			color var(--motion-fast) var(--ease-std);
+	}
+	@media (hover: hover) {
+		.jump:hover {
+			background: var(--bg-hover);
+			color: var(--text);
+		}
+	}
+	.jump:active {
+		background: var(--bg-active);
+	}
+	.jump :global(svg) {
+		width: 18px;
+		height: 18px;
+		stroke-width: 2;
+	}
+	/* Takes the key bar's place at the same height; a strip, not a box over the last lines of output */
+	.ended {
+		flex: none;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 4px 12px;
+		padding: 4px 16px calc(4px + var(--sab));
+		border-top: 1px solid var(--border);
+		background: var(--bg-elev);
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+		line-height: 20px;
 	}
 </style>
