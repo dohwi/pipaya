@@ -13,7 +13,7 @@ export class DelegateGraph {
 	private snapshot?: { calls: Calls; folders: Set<string>; signature: string; revision: string; runs: DelegateRun[] };
 
 	async read(calls: Calls, home: string, disabled: string[], policy: ModelPolicy["policy"],
-		running: (id: string, call: string) => boolean, target: Target, since?: string) {
+		running: (id: string, call: string) => boolean, target: Target, since?: string): Promise<{ runs: DelegateRun[]; revision?: string }> {
 		const prev = this.snapshot;
 		const folders = prev?.calls === calls ? prev.folders : new Set(calls.map(c => c.cwd));
 		const roles = new Map([...folders].map(cwd => [cwd, loadSubagents(cwd, home, disabled)]));
