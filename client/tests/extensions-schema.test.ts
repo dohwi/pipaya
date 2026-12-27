@@ -219,6 +219,13 @@ describe("portable extension package schema", () => {
 		]) rejects(input, "unknown field");
 	});
 
+	test("server section and paired-device hints are unavailable to portable extensions", () => {
+		const field = { key: "targets", type: "string", label: "Targets" };
+		for (const hint of [{ picker: "paired-devices" }, { section: "Devices" }]) {
+			rejects({ ...fixture(), manifest: { ...fixture().manifest, settings: [{ ...field, ...hint }] } }, "unknown field");
+		}
+	});
+
 	test("rejects prototype keys without polluting output objects", () => {
 		for (const key of ["__proto__", "constructor", "prototype"]) {
 			const payload = JSON.parse(`{"${key}":{"polluted":true}}`);
