@@ -200,7 +200,7 @@ export class EventBus {
 		}
 	}
 
-	/** Legacy prefix at upgrade, then the highest cursor lost to retention. Never infer gaps from a filtered stream. */
+	/** Missing prefix at database open, then the highest cursor lost to retention. Never infer gaps from a filtered stream. */
 	prunedThrough(): number {
 		const row = this.db.query("SELECT data FROM settings WHERE key = 'events_pruned_through'").get() as { data: string } | null;
 		return Number(row?.data ?? 0);
