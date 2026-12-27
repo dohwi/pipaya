@@ -262,7 +262,7 @@
 					{#if removalProblem}<p class="hint">{removalProblem}</p>{/if}
 					{#if desc}<p class="desc">{desc}</p>{/if}
 					{#if entry.deprecated}<p class="desc retired">{entry.deprecated}</p>{/if}
-					<PreviewSwitch kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
+					<PreviewSwitch compact kind={entry.kind} id={entry.id} name={entry.name} disabled={busy} />
 					<div class="foot">
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}

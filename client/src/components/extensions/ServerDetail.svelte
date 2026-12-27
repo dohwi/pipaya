@@ -11,6 +11,7 @@
 	import ExtensionPage from "./ExtensionPage.svelte";
 	import ExtensionMount from "./ExtensionMount.svelte";
 	import ExtensionPart from "./ExtensionPart.svelte";
+	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import ExtensionSurface from "./ExtensionSurface.svelte";
 	import SettingsForm from "./SettingsForm.svelte";
 	import { serverPanelView } from "../../lib/server-panel";
@@ -39,6 +40,7 @@
 		onpageevent,
 		busy,
 		upgrade,
+		previewDisabled,
 		onback,
 		onsave,
 		serverId = null,
@@ -78,6 +80,8 @@
 		busy: boolean;
 		/** A newer marketplace version of this extension, with what the button does */
 		upgrade?: { version: string; busy?: boolean; disabled: boolean; onclick: () => void };
+		/** An install or update is running: the preview choice waits for it */
+		previewDisabled: boolean;
 		onback: () => void;
 		onsave: (settings: Record<string, unknown>) => void;
 		/** Download the client half and open its install preview. */
@@ -186,6 +190,7 @@
 			<Switch checked={ext.enabled} label={t("서버에서 {name} 실행", { name: serverTitle(ext) })} disabled={busy} onchange={(enabled) => onconfigure?.({ enabled })} />
 		</SettingRow>
 	{/if}
+	<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={previewDisabled} />
 	{#each ext.conflicts ?? [] as choice (`${choice.kind}:${choice.name}`)}
 		{@const label = choice.kind === "tool" ? t("도구 제공자 · {name}", { name: choice.name }) : t("명령 제공자 · /{name}", { name: choice.name })}
 		<SettingRow {label} hint={choice.builtin ? t("확장을 선택하면 내장 도구를 대체합니다.") : t("이 이름은 확장 하나만 사용할 수 있습니다.")}>
