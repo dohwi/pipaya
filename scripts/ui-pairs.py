@@ -6,7 +6,7 @@ background = the crop's corner colour) and reports the pairs that are off by 0.7
 label inherits the body's 1.55 line box are listed too: that fractional line box is what once put the
 working-directory path 1.5px below its folder glyph (DESIGN.md rule 3).
 
-Usage: python3 scripts/ui-pairs.py [--seed] [--size 1440x900]... [--out DIR] [--json FILE]
+Usage: python3 scripts/ui-pairs.py [--seed] [--only main,graph] [--size 1440x900]... [--out DIR] [--json FILE]
 Needs .agents/bin/dev-up.sh to have run (this worktree's own dev pair). `--seed` adds a sample conversation with
 user/assistant messages (including a Gemini reply footer) so chat metadata rows are measured too.
 
@@ -20,7 +20,8 @@ the block, not either line.
 """
 import argparse, io, json, pathlib, sqlite3, subprocess, sys, time, urllib.request
 from collections import Counter
-from PIL import Image
+from PIL import Image, ImageChops, ImageMath
+from ui_capture import MASK, ready
 from playwright.sync_api import sync_playwright
 
 root = pathlib.Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
@@ -41,6 +42,7 @@ DSF = 4
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument("--seed", action="store_true", help="seed a conversation with messages so chat footers are audited")
 ap.add_argument("--size", action="append", help="WxH (default 1440x900, 820x1180, 390x844)")
+ap.add_argument("--only", help="comma-separated screen names to reshoot, e.g. main,graph")
 ap.add_argument("--out", help="directory for the screenshots (default: <worktree>/tmp/ui-pairs)")
 ap.add_argument("--json", help="write every measured pair here")
 a = ap.parse_args()
@@ -262,33 +264,39 @@ def ink(shot, rect, ylim, tol=36):
     bg = Counter([px[0,0],px[W-1,0],px[0,H-1],px[W-1,H-1]]).most_common(1)[0][0]
     # a pixel counts as ink when it reaches half of the crop's peak contrast: the faint lines of the page's background grid
     # and the outer anti-aliasing (both under that) no longer stretch a glyph's box by a pixel or two
-    d = [[abs(px[xx,yy][0]-bg[0])+abs(px[xx,yy][1]-bg[1])+abs(px[xx,yy][2]-bg[2]) for xx in range(W)] for yy in range(H)]
-    peak = max(max(r) for r in d)
+    # Sum in 32-bit integer channels: an 8-bit add would clip contrasts above 255.
+    delta = ImageChops.difference(sub, Image.new("RGB", sub.size, bg))
+    r, g, b = delta.split()
+    contrast = ImageMath.lambda_eval(lambda v: v["r"] + v["g"] + v["b"], r=r, g=g, b=b)
+    peak = contrast.getextrema()[1]
     if peak <= tol: return None
-    cut = max(tol, peak * 0.5)
-    count = [sum(v >= cut for v in r) for r in d]
-    ys = [yy for yy in range(H) if count[yy]]
-    if not ys: return None
-    edge = min(ys) <= 1 or max(ys) >= H-2
-    top = y0/DSF + min(ys)/DSF; bot = y0/DSF + (max(ys)+1)/DSF
-    return {"centre": (top+bot)/2, "h": bot-top, "edge": edge}
+    cut = max(tol, (peak + 1) // 2)
+    mask = ImageMath.lambda_eval(lambda v: v["d"] >= cut, d=contrast)
+    _, first, _, end = mask.getbbox()
+    return {"centre": (2*y0+first+end)/(2*DSF), "h": (end-first)/DSF, "edge": first <= 1 or end >= H-1}
 
-def shoot(pg, name, clicks, narrow):
-    pg.goto(url, wait_until="networkidle"); pg.wait_for_timeout(1400)
+
+TARGETS = {
+    "main": '[data-part="composer"]', "dir-picker": ".path input", "model-picker": ".pk-list",
+    "main-context": '[role="dialog"]', "chat": ".foot .stats", "graph": ".graph",
+    "sessions-panel": '[data-part="sessions"]', "row-menu": '[role="menu"]',
+}
+
+
+def shoot(pg, size, name, clicks, narrow):
+    pg.goto(url, wait_until="domcontentloaded", timeout=15000)
+    pg.locator('[data-part="composer"]').first.wait_for(timeout=10000)
     if narrow and clicks and not clicks[0].startswith((".statusline", ".where", ".trigger")):
-        pg.locator("button.tool.menu").first.click(force=True, timeout=8000); pg.wait_for_timeout(700)
+        pg.locator("button.tool.menu").first.click(timeout=5000)
     for c in clicks:
         if '>> nth=' in c:
             sel, nth = c.split(' >> nth='); loc = pg.locator(sel).nth(int(nth))
         else:
             loc = pg.locator(c).first
-        loc.scroll_into_view_if_needed(timeout=4000)
-        loc.click(force=True, timeout=8000); pg.wait_for_timeout(900)
-    pg.wait_for_timeout(600)
-    if name.endswith("-chat") and pg.locator(".foot .stats").count() == 0:
-        raise RuntimeError("seeded chat rendered no .foot .stats")
+        loc.click(timeout=5000)
+    ready(pg, TARGETS.get(name, ".modal .layout"))
     rows = pg.evaluate(FIND)
-    shot = Image.open(io.BytesIO(pg.screenshot(path=str(out/f"{name}.png"))))
+    shot = Image.open(io.BytesIO(pg.screenshot(path=str(out/f"{size}-{name}.png"), mask=[pg.locator(MASK)])))
     res = []
     for r in rows:
         ylim = (r["hostrect"]["y"], r["hostrect"]["y"]+r["hostrect"]["h"])
@@ -307,6 +315,13 @@ def shoot(pg, name, clicks, narrow):
                     "fracLine": bool(lh and abs(lh-round(lh)) > 0.01)})
     return res
 
+if a.only:
+    selected = set(a.only.split(","))
+    unknown = selected.difference(name for name, _ in SCREENS)
+    if unknown:
+        ap.error("Unknown screen(s): " + ", ".join(sorted(unknown)))
+    SCREENS = [(name, clicks) for name, clicks in SCREENS if name in selected]
+
 allres = {}
 problems = 0
 with sync_playwright() as p:
@@ -314,14 +329,16 @@ with sync_playwright() as p:
     for size in sizes:
         w,h = map(int, size.split("x"))
         ctx = b.new_context(viewport={"width":w,"height":h}, device_scale_factor=DSF,
-                            is_mobile=w < 600, has_touch=w < 600)
+                            is_mobile=w < 600, has_touch=w < 600, reduced_motion="reduce")
         ctx.add_init_script("if(!sessionStorage.__s){for(const[k,v]of Object.entries(%s))localStorage.setItem(k,v);sessionStorage.__s=1}" % json.dumps(seed))
         pg = ctx.new_page()
         for name, clicks in SCREENS:
             try:
-                rows = shoot(pg, f"{size}-{name}", clicks, narrow=w < 860)
+                rows = shoot(pg, size, name, clicks, narrow=w <= 860)
             except Exception as e:
-                print(f"{size} {name}: skipped ({str(e).splitlines()[0][:70]})"); continue
+                print(f"{size} {name}: skipped ({str(e).splitlines()[0][:70]})")
+                if a.only: raise
+                continue
             allres[f"{size}/{name}"] = rows
             def light(r):
                 return r["textInkH"] < float(r["fs"].replace("px", "")) * 0.55

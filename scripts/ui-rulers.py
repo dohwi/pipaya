@@ -13,6 +13,7 @@ import json, pathlib, subprocess, sys, urllib.request
 
 from PIL import Image, ImageDraw, ImageFont
 from playwright.sync_api import sync_playwright
+from ui_capture import ready
 
 root = pathlib.Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip())
 envf = root / "tmp/dev/env"
@@ -64,10 +65,10 @@ with sync_playwright() as p:
     c = b.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=S)
     c.add_init_script(f"if(!sessionStorage.__s){{for(const[k,v]of Object.entries({json.dumps(SEEDS)}))localStorage.setItem(k,v);sessionStorage.__s=1}}")
     pg = c.new_page()
-    pg.goto(f"http://127.0.0.1:{env['CLIENT_PORT']}", wait_until="networkidle")
-    pg.wait_for_timeout(1200)
+    pg.goto(f"http://127.0.0.1:{env['CLIENT_PORT']}", wait_until="domcontentloaded", timeout=15000)
+    pg.locator(".side .item.member" if "--seed" in sys.argv else ".side .srv:not(.off)").first.wait_for(timeout=10000)
     pg.evaluate(FORCE)
-    pg.wait_for_timeout(300)
+    ready(pg, ".side")
     m = pg.evaluate(MEASURE)
     out = root / "tmp/shots"
     out.mkdir(parents=True, exist_ok=True)

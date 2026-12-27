@@ -332,8 +332,15 @@ Eyeballing a screenshot hides 1–2px errors. Measure the DOM, then draw rulers 
    `python3 scripts/ui-rulers.py <name> [--seed]` does steps 3–5 for the sidebar and prints the numbers (`--seed` creates the sample rows).
 6. Report BEFORE / AFTER side by side, plain (no guides) **and** with rulers, with the numbers.
 
-To capture every screen and dialog at the three viewports, write a throwaway Playwright script under `tmp/` modelled on `.agents/bin/shot.py`.
-Exposing the store needs an audit-only line in `client/src/main.ts` (`window.__app = app`); never commit that line.
+For a clean dev client, `memcap -- python3 scripts/ui_capture.py entry` takes the six desktop, tablet and phone PNGs
+(light and dark) in `tmp/shots/`. Use `--theme light --size phone` for a single case. `--click` is repeatable; set
+`--ready` to a selector that appears **only after the target data has rendered**. A stable empty shell is not proof of readiness.
+For a connected fixture, import `capture` with `PYTHONPATH=scripts` and call `capture(page, path, selector)` on the
+existing Playwright page. Reuse the browser, use a fresh context for independent fixtures and avoid fixed sleeps.
+The helper waits for fonts and stable geometry and masks password, token, pairing-code and `[data-capture-mask]` controls;
+use only synthetic data and pass additional Playwright locators via `mask=[...]` for any other sensitive fields.
+When several worktrees share a heavy-job lock, hold it for the browser batch only, not image annotation. Rerun just the
+changed screens with `scripts/ui-pairs.py --only main,graph` before the integrated audit. Never reuse a prior frame as a fresh check.
 
 ### Left/right margin audit
 
