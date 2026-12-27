@@ -1861,9 +1861,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             def check_owner_preview(response):
                 if response.url in owner_previews and (response.request.method != "GET" or response.status != 403):
                     errors.append(f"unexpected owner preview response to paired device: {response.status}")
+            installs = []
             pp.on("response", check_owner_preview)
             pp.on("console", lambda m: m.type == "error" and not (
-                m.location["url"] in owner_previews and "403 (Forbidden)" in m.text
+                (m.location["url"] in owner_previews or (installs == ["sample"] and m.location["url"] == api_base + "/server-extensions/install")) and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
@@ -1871,7 +1872,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             other = {**ext, "name": "other", "title": "Other", "settingsId": "other", "version": "1.0.0"}
             update = {"id": "sample", "name": "Sample", "kind": "server", "version": "1.0.1-canary.121",
                       "source": {"type": "git", "repo": "example/sample", "ref": "main", "commit": "a" * 40}}
-            pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json={"extensions": [ext, other], "commands": []}))
+            # The paired reader can see versions, not install. Later change only this mock response
+            # to exercise a previously allowed update that is denied by the server at click time.
+            access = {"extensions": [ext, other], "commands": [], "canManage": False}
+            pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json=access))
+            def deny_install(route):
+                installs.append(route.request.post_data_json["id"])
+                route.fulfill(status=403, json={"error": {"code": "admin_only", "message": "fixture owner only"}})
+            pp.route(api_base + "/server-extensions/install", deny_install)
             stable = {**update, "version": "1.0.0"}
             second = {**stable, "id": "other", "name": "Other"}
             catalog = {"name": "Demo", "extensions": [stable, second],
@@ -1931,6 +1939,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             back = settings.get_by_role("button", name="뒤로", exact=True)
             card.locator(".expand").tap()
             expect(settings.locator(".mh h2")).to_have_text("Sample")
+            expect(settings.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_disabled()
             expect(settings.get_by_role("button", name="삭제", exact=True)).to_have_count(0)
             expect(settings.locator(".layout [data-detail-start]")).to_have_count(0)
             expect(back).to_be_focused()
@@ -1946,6 +1955,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(opt).to_be_checked()
             back.tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
+            expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_disabled()
             assert card.evaluate("""el => {
                 const name = el.querySelector('.who');
                 const open = el.querySelector('.expand').getBoundingClientRect();
@@ -1956,6 +1966,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             market = pp.get_by_role("dialog", name="마켓플레이스", exact=True)
             market_opt = market.get_by_role("switch", name="Sample 프리뷰 버전 사용")
             expect(market_opt).to_be_checked()
+            expect(market.get_by_role("button", name="업데이트", exact=True).first).to_be_disabled()
             auto = market.get_by_role("switch", name="공식 마켓 자동 조회")
             expect(auto).to_be_checked()
             auto.tap()
@@ -1969,7 +1980,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(other_opt).not_to_be_checked()
             other_opt.tap()
             market.get_by_role("button", name="닫기").tap()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)
+            assert not installs
+            access["canManage"] = True
+            settings.get_by_role("button", name="목록 새로고침", exact=True).tap()
             expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_be_visible()
+            card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트").tap()
+            denied = pp.get_by_role("dialog", name="업데이트하지 못했습니다", exact=True)
+            expect(denied.get_by_text(re.compile("페어링 기기에서는 서버 정책상"))).to_be_visible()
+            assert installs == ["sample"]
+            denied.get_by_role("button", name="확인", exact=True).tap()
+            expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_disabled()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)
+            access["canManage"] = False
             settings.get_by_role("button", name=re.compile("확장 마켓플레이스")).tap()
             catalog["previews"] = []
             market.get_by_role("button", name="새로고침").tap()
