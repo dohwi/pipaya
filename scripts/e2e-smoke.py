@@ -882,6 +882,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 expect(running_input).to_be_empty()
             waiting = page.get_by_role("list", name="전달 대기 중인 메시지")
             expect(waiting.get_by_role("listitem")).to_have_count(3)
+            page.keyboard.press("Control+Shift+l")
+            unlock = page.get_by_role("button", name="잠금 해제", exact=True)
+            stop = page.get_by_role("button", name="중지", exact=True)
+            unlock.click(trial=True)
+            stop.click(trial=True)
+            u, s = unlock.bounding_box(), stop.bounding_box()
+            assert u["x"] + u["width"] <= s["x"] and u["y"] <= s["y"] < u["y"] + u["height"]
+            waiting.get_by_role("button", name="queue first", exact=False).first.click(trial=True)
+            unlock.click()
 
             dialog = page.get_by_role("dialog", name=re.compile("^대기열"))
             queue = dialog.get_by_role("listbox")

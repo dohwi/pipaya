@@ -1738,7 +1738,7 @@
 			<FileStrip files={attached.files} {media} onremove={removeFile} />
 		{/if}
 
-		<div class="input-surface" class:locked class:queued={hasQueue} class:live={running || compacting || uploadActive}>
+		<div class="input-surface" class:locked class:queued={hasQueue} class:stoppable={running} class:stacked={compacting || uploadActive}>
 		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
 		{#if promptHint && !voiceActive && !locked}
 			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
@@ -1950,14 +1950,22 @@
 		height: 0;
 		overflow: hidden;
 	}
-	.locked:not(.live) .bar {
+	.locked:not(.stacked) .bar {
+		padding-block: 0;
 		min-height: 56px;
 	}
-	/* Keep the live stop/cancel controls in their own row, even in narrow panes. */
-	.locked.live .field-wrap {
+	/* Reserve the trailing stop target without shifting the centered unlock action. */
+	.locked.stoppable:not(.stacked) .unlock {
+		right: 52px;
+	}
+	.locked.stoppable:not(.stacked) .unlock :global(.btn.ghost) {
+		padding-inline: 52px 0;
+	}
+	/* Upload and compaction show progress too; give them the full width. */
+	.locked.stacked .field-wrap {
 		height: 48px;
 	}
-	.locked.live .unlock {
+	.locked.stacked .unlock {
 		height: 48px;
 	}
 	.tools, .send-slot {
@@ -2088,6 +2096,11 @@
 	.grow {
 		flex: 1;
 		min-width: 0;
+	}
+	@container (max-width: 340px) {
+		.locked.stoppable .lock-status > span:first-of-type {
+			display: none;
+		}
 	}
 	/* narrow pane (split group, small window): tighter paddings and smaller type instead of wrapping or overlapping */
 	@container (max-width: 480px) {
