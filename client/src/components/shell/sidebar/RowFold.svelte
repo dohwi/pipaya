@@ -10,7 +10,7 @@
 	const folded = $derived(sb.isFolded(foldKey));
 </script>
 
-<button class="gfold" onclick={() => app.sidebar.toggleFolded(foldKey)} aria-expanded={!folded} aria-label={folded ? t("펼치기") : t("접기")} title={folded ? t("펼치기") : t("접기")}>
+<button class="gfold" onclick={() => app.sidebar.toggleFolded(foldKey)} aria-expanded={!folded} aria-label={folded ? t("펼치기") : t("접기")} data-tip={folded ? t("펼치기") : t("접기")}>
 	<span class="chev" class:folded><Icon name="chevron-down" /></span>
 </button>
 

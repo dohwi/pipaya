@@ -7,7 +7,7 @@
 	import { schedule, unschedule } from "../../lib/frame";
 	import { slidingIndicator } from "../../lib/sliding-indicator";
 	import { rovingKeys } from "../../lib/roving";
-	import { formatCombo } from "../../lib/keys";
+	import { formatCombo, shortcutTitle } from "../../lib/keys";
 	import IconButton from "../ui/IconButton.svelte";
 	import PipayaMark from "../ui/PipayaMark.svelte";
 	import Pin from "../ui/Pin.svelte";
@@ -244,7 +244,7 @@
 		class:active={cur}
 		onclick={(e) => activateDir(e, sec.server.id, d.path, d.tabs.length > 0)}
 		use:pressMenu={(pt) => dirMenu(pt, sec, d)}
-		title={dirTitle(sec, d.path, lbl.name, st)}
+		data-tip={dirTitle(sec, d.path, lbl.name, st)}
 		aria-label="{lbl.name}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 		aria-current={cur ? "true" : undefined}
 		aria-disabled={empty ? "true" : undefined}
@@ -273,7 +273,7 @@
 			class:active={cur}
 			onclick={(e) => activateProject(e, sec.server.id, b.root, total)}
 			use:pressMenu={(pt) => projectMenu(pt, sec, b)}
-			title={ptitle}
+			data-tip={ptitle}
 			aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 			aria-current={cur ? "true" : undefined}
 			aria-disabled={total ? undefined : "true"}
@@ -289,7 +289,7 @@
 				class:active={shown}
 				onclick={(e) => activateProject(e, sec.server.id, b.root, total)}
 				use:pressMenu={(pt) => projectMenu(pt, sec, b)}
-				title={ptitle}
+				data-tip={ptitle}
 				aria-label="{lbl.name}, {t('프로젝트 · 폴더 {n}개', { n: b.dirs.length })}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 				aria-current={shown ? "true" : undefined}
 				aria-disabled={total ? undefined : "true"}
@@ -318,7 +318,7 @@
 		use:slidingIndicator={{ selector: ".agent.active", radius: "var(--radius-sm)", variant: "ring" }}
 	>
 		{#each sections as sec, si (sec.server.id)}
-			{#if si > 0}<li class="sep srv" role="separator" title={app.serverLabel(sec.server)}></li>{/if}
+			{#if si > 0}<li class="sep srv" role="separator" aria-label={app.serverLabel(sec.server)} data-tip={app.serverLabel(sec.server)}></li>{/if}
 			{#each sec.blocks as b (b.kind === "dir" ? `d${b.dir.path}` : `p${b.root}`)}
 				<li>
 					{#if b.kind === "dir"}
@@ -338,7 +338,7 @@
 						class="agent dir sched"
 						class:active={cur}
 						onclick={(e) => activateDir(e, sec.server.id, d.path, d.tabs.length > 0)}
-						title={`${t("예약 전용 대화")} (${d.tabs.length})${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
+						data-tip={`${t("예약 전용 대화")} (${d.tabs.length})${multi ? ` · ${app.serverLabel(sec.server)}` : ""}${st !== "idle" ? ` · ${ACTIVITY_LABEL[st]}` : ""}`}
 						aria-label="{t('예약 전용 대화')}{st !== 'idle' ? `, ${ACTIVITY_LABEL[st]}` : ''}"
 						aria-current={cur ? "true" : undefined}
 					>
@@ -351,20 +351,20 @@
 	</ul>
 
 	<div class="bottom">
-		<button class="nav tap" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} title={workTip}>
+		<button class="nav tap" onclick={showWorkStatus} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")} data-tip={workTip}>
 			<Icon name="inbox" />
 			{#if app.workSummary.active}<Pin count={app.workSummary.count} tone={tone(app.workSummary.state)} />{/if}
 		</button>
-		<button class="nav tap" onclick={findChat} aria-label={t("대화 찾기")} title={t("대화 찾기")}><Icon name="search" /></button>
+		<button class="nav tap" onclick={findChat} aria-label={t("대화 찾기")} data-tip={shortcutTitle(t("대화 찾기"), app.prefs.bindings.findChat)}><Icon name="search" /></button>
 		<!-- the graph view is a place of its own: while it is open, its button is the selected one (no folder is) -->
-		<button class="nav tap" class:on={app.graphOpen} onclick={() => app.toggleGraph()} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined} title={graphTip}><Icon name="fork" /></button>
+		<button class="nav tap" class:on={app.graphOpen} onclick={() => app.toggleGraph()} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined} data-tip={graphTip}><Icon name="fork" /></button>
 		{#if schedulesShown}
-			<button class="nav tap" onclick={() => (app.schedulesDialog = true)} aria-label={t("예약 작업")} title={schedulesTip}>
+			<button class="nav tap" onclick={() => (app.schedulesDialog = true)} aria-label={t("예약 작업")} data-tip={schedulesTip}>
 				<Icon name="clock" />
 				{#if scheduled.count}<span class="cnt"><span class="cbadge">{scheduled.count}</span></span>{/if}
 			</button>
 		{/if}
-		<button class="nav tap" onclick={() => app.openSettings()} aria-label={t("설정")} title={settingsTip}>
+		<button class="nav tap" onclick={() => app.openSettings()} aria-label={t("설정")} data-tip={settingsTip}>
 			<Icon name="settings" />
 			{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}
 		</button>
@@ -450,6 +450,9 @@
 		height: 44px;
 		border-radius: var(--radius-sm);
 		/* the list scrolls and clips, but the rail leaves 6px beside a tile, enough for the pin (default -3px + 2px ring) to overhang the corner */
+		transition:
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	/* a folder: its first letter on a faint tile, so the count pinned to the corner sits on something; hover and selected are stronger */
 	.agent.dir {
@@ -629,6 +632,9 @@
 			background: var(--bg-hover);
 		}
 	}
+	.agent:not(.active):not([aria-disabled="true"]):active {
+		background: var(--bg-active);
+	}
 	.agent.active {
 		background: var(--bg-active);
 		box-shadow: inset 0 0 0 1px var(--text-faint);
@@ -649,8 +655,8 @@
 		border-radius: 50%;
 		color: var(--text-dim);
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 		-webkit-tap-highlight-color: transparent;
 	}
 	.nav :global(.ic) {
@@ -662,6 +668,10 @@
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	.nav:active {
+		background: var(--bg-active);
+		color: var(--text);
 	}
 	.nav.on {
 		border-radius: var(--radius-sm);

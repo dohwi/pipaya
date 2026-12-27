@@ -21,7 +21,7 @@
 	aria-label={label}
 	aria-haspopup="dialog"
 	aria-expanded={app.tabOverview}
-	title={tip}
+	data-tip={tip}
 	data-part="tab-count"
 >
 	<span class="box mono" class:wide={count > 99}>{tabCountText(count)}</span>
@@ -37,8 +37,8 @@
 		border-radius: var(--radius-sm);
 		color: var(--text-dim); /* the "+" beside it (TabControls) has the same ink */
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	/* the header's tool buttons: 28 wide, 40 tall, round (Header.svelte `.tool` on a phone) */
 	.count.header {

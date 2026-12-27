@@ -46,7 +46,7 @@
 				disabled={voice.transcribing}
 				aria-label={voice.recording ? t("녹음 정지") : t("음성으로 입력")}
 				aria-pressed={voice.recording}
-				title={shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey)}
+				data-tip={shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey)}
 				onpointerdown={down}
 				oncontextmenu={(e) => e.preventDefault()}
 				onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); void (voice.recording ? voice.stop() : voice.start(paneId)); } }}
@@ -61,7 +61,7 @@
 				class="mic tap blocked"
 				aria-disabled="true"
 				aria-label={`${t("음성 입력을 사용할 수 없습니다")}. ${voice.blockedReason ?? ""} ${t("설정에서 고치기")}`}
-				title={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
+				data-tip={`${voice.blockedReason ?? t("음성 입력을 사용할 수 없습니다")} — ${t("설정에서 고치기")}`}
 				onclick={() => app.openSettings("voice")}
 			>
 				<Icon name="mic" />
@@ -87,6 +87,8 @@
 		border-radius: 50%;
 		color: var(--text-dim);
 		background: transparent;
+		/* the tint follows the pointer at once, like the send circle beside it */
+		transition: background-color var(--motion-feedback) var(--ease-std), color var(--motion-feedback) var(--ease-std);
 	}
 	/* a long press is push-to-talk: no callout, text selection or double-tap zoom on the way */
 	.mic:not(.blocked) {

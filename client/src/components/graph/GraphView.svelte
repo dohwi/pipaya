@@ -1195,13 +1195,13 @@
 		{#if !detached}<ExtensionMount slot="header.start" />{/if}
 		<div class="ttl">
 			<span class="t">{t("그래프 뷰")}</span>
-			<span class="sub" title={summary}>{summary}</span>
+			<span class="sub" data-tip={summary}>{summary}</span>
 		</div>
 		{#if !detached}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
 			{#if isDesktopTauri() || (!isTauri() && !viewport.phone)}
-				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} onclick={popOut} />
+				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} tip onclick={popOut} />
 			{/if}
 		{/if}
 		<IconButton icon="settings" label={t("그래프 설정")} tip class={{ on: settingsOpen }} aria-expanded={settingsOpen} onclick={() => (settingsOpen = !settingsOpen)} />
@@ -1440,23 +1440,23 @@
 				<div class="lopt">
 					<span class="lopt-lbl">{t("배율")}</span>
 					<div class="zoom">
-						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k <= MIN_ZOOM} onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}><Icon name="minus" /></button>
-						<button class="tbtn pct mono tap" disabled={!graph.cards.size} title={t("원래 크기로")} aria-label={`${Math.round(view.k * 100)}% · ${t("원래 크기로")}`} onclick={() => zoomBy(1 / (goal?.k ?? view.k))}>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k <= MIN_ZOOM} onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} data-tip={t("축소")}><Icon name="minus" /></button>
+						<button class="tbtn pct mono tap" disabled={!graph.cards.size} data-tip={t("원래 크기로")} aria-label={`${Math.round(view.k * 100)}% · ${t("원래 크기로")}`} onclick={() => zoomBy(1 / (goal?.k ?? view.k))}>
 							{Math.round(view.k * 100)}%
 						</button>
-						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k >= MAX_ZOOM} onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
-						<button class="tbtn icon tap" disabled={!graph.cards.size} onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k >= MAX_ZOOM} onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} data-tip={t("확대")}><Icon name="plus" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size} onclick={refit} aria-label={t("전체 보기")} data-tip={t("전체 보기 (F)")}><Icon name="expand" /></button>
 					</div>
 				</div>
 				<div class="lopt">
 					<span class="lopt-lbl">{t("카드 위치")}</span>
-					<button class="tbtn tap" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
+					<button class="tbtn tap" onclick={arrange} disabled={!Object.keys(pins).length} data-tip={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
 				</div>
-				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
+				<div class="lopt" data-tip={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
 					<span class="lopt-lbl">{t("진행 중만 표시")}</span>
 					<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
 				</div>
-				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중만 표시'가 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
+				<div class="lopt" class:off={activeOnly} data-tip={activeOnly ? t("'진행 중만 표시'가 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
 					<div class="lopt-txt">
 						<span class="lopt-lbl">{t("지난 서브에이전트")}</span>
 						{#if activeOnly}

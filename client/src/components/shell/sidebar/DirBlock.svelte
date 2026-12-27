@@ -84,7 +84,7 @@
 		{#if empty}
 			<span class="dirfold" aria-hidden="true"><span class="chev hidden"><Icon name="chevron-down" /></span></span>
 		{:else}
-			<button class="dirfold" onclick={() => app.sidebar.toggleDir(key, !!inProject)} aria-expanded={!folded} aria-label={folded ? t("탭 펼치기") : t("탭 접기")} title={folded ? t("탭 펼치기") : t("탭 접기")}>
+			<button class="dirfold" onclick={() => app.sidebar.toggleDir(key, !!inProject)} aria-expanded={!folded} aria-label={folded ? t("탭 펼치기") : t("탭 접기")} data-tip={folded ? t("탭 펼치기") : t("탭 접기")}>
 				<span class="chev" class:folded><Icon name="chevron-down" /></span>
 			</button>
 		{/if}
@@ -105,12 +105,12 @@
 				</span>
 			</div>
 		{:else}
-			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} title={parent}>
+			<button class="dirtoggle wide" onclick={() => (d.tabs.length ? app.openDir(n.server.id, d.path) : undefined)} aria-disabled={empty ? "true" : undefined} aria-current={cur ? "true" : undefined} data-tip={parent}>
 				<span class="dicon">{#if inProject === "git" || (inProject && !custom)}<Icon name={branch ? "fork" : "folder"} />{:else}<ProjectMark {custom} name={face.name} seed={face.seed} server={n.server.id} id={face.id} dirs={[d]} fallback="folder" />{/if}{#if pinned}<PinMark />{/if}</span>
 				<span class="dlabel">
 					{#if usesBranch && branch}
 						<!-- a path inside the worktree keeps its distinguishing folder (`…/alpha/app` instead of collapsing twins to `…/app`) -->
-						<span class="dname mono" title={branch.name} use:tailKeepLast={branchNameHints}></span>
+						<span class="dname mono" data-tip={branch.name} use:tailKeepLast={branchNameHints}></span>
 						{#if branch.sub}
 							<span class="dparent mono" use:tail={branch.sub}></span>
 						{:else if twin && above}
@@ -127,7 +127,7 @@
 						{/if}
 					{/if}
 				</span>
-				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" title={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>{/if}
+				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" data-tip={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>{/if}
 			</button>
 		{/if}
 		<ListButton serverId={n.server.id} filter={{ cwd: d.path }} name={t("닫은 대화 목록")} tip={t("이 폴더의 닫은 대화 목록")} />

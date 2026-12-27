@@ -96,7 +96,7 @@
 			type="button"
 			class="wide"
 			id={o.domId}
-			title={o.title}
+			data-tip={o.title}
 			aria-controls={tabs ? o.controls : undefined}
 			class:on={pressed}
 			role={tabs ? "tab" : undefined}
@@ -187,7 +187,7 @@
 		line-height: 20px;
 		font-weight: 550;
 		white-space: nowrap;
-		transition: color var(--motion-fast) var(--ease-std);
+		transition: color var(--motion-feedback) var(--ease-std);
 	}
 	.utabs > button:focus-visible {
 		outline-offset: -2px;
@@ -229,8 +229,8 @@
 		border: 1px solid var(--card-border, var(--border));
 		background: var(--card-bg, var(--bg-elev));
 		transition:
-			border-color var(--motion-fast) var(--ease-std),
-			background-color var(--motion-fast) var(--ease-std);
+			border-color var(--motion-feedback) var(--ease-std),
+			background-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.cards > button:hover:not(:disabled):not(.on) {

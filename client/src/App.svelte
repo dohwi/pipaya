@@ -594,7 +594,7 @@
 				aria-valuemax={SIDEBAR_W.max}
 				aria-valuenow={app.sidebar.collapsed ? 0 : (app.sidebar.width ?? app.sidebar.shownWidth())}
 				tabindex="0"
-				title={app.sidebar.collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
+				data-tip={app.sidebar.collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
 				onpointerdown={sidebarResize.down}
 				onpointermove={sidebarResize.move}
 				onpointerup={sidebarResize.up}

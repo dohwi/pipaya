@@ -88,6 +88,9 @@
 			translate: -50%;
 		}
 	}
+	:global(html[data-reduced-motion="true"] .side .item .title[data-over] .track) {
+		animation: none !important;
+	}
 	@media (prefers-reduced-motion: reduce) {
 		:global(:where(.side) .item .title[data-over] .track) {
 			animation: none !important;

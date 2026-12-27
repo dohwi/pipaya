@@ -23,6 +23,7 @@
 		class: cls = "",
 		focus = false,
 		busy = false,
+		title,
 		disabled = false,
 		children,
 		...rest
@@ -50,6 +51,7 @@
 	class={["btn", variant !== "default" && variant, size === "sm" && "sm", cls]}
 	disabled={disabled || busy}
 	aria-busy={busy || undefined}
+	data-tip={title}
 	use:focusOnMount={focus}
 	{...rest}
 >

@@ -46,7 +46,7 @@
 			onclick={() => app.sidebar.toggleDir(key, false)}
 			aria-expanded={!folded}
 			aria-label={folded ? t("탭 펼치기") : t("탭 접기")}
-			title={folded ? t("탭 펼치기") : t("탭 접기")}
+			data-tip={folded ? t("탭 펼치기") : t("탭 접기")}
 		>
 			<span class="chev" class:folded><Icon name="chevron-down" /></span>
 		</button>
@@ -54,21 +54,21 @@
 			class="dirtoggle wide"
 			onclick={() => app.openDir(n.server.id, d.path)}
 			aria-current={cur ? "true" : undefined}
-			title={t("예약 전용 대화 ({n}개)", { n: dcount })}
+			data-tip={t("예약 전용 대화 ({n}개)", { n: dcount })}
 		>
 			<span class="dicon"><Icon name="clock" /></span>
 			<span class="dlabel">
 				<span class="dname">{t("예약")}</span>
 			</span>
 			{#if folded && dcount}
-				<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" title={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>
+				<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" data-tip={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>
 			{/if}
 		</button>
 		<button
 			class="dirnew tap"
 			onclick={() => app.openScheduleNew(n.server.id)}
 			aria-label={t("예약 추가")}
-			title={t("새 예약 작업 추가")}
+			data-tip={t("새 예약 작업 추가")}
 		>
 			<Icon name="plus" />
 		</button>

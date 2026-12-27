@@ -27,7 +27,7 @@
 </script>
 
 {#if renaming}
-	<div class="open wide" {title}>{@render children()}</div>
+	<div class="open wide">{@render children()}</div>
 {:else}
-	<button class="open wide" onclick={onopen} onpointerenter={enter} onpointerleave={leave} onpointerdown={press} {title}>{@render children()}</button>
+	<button class="open wide" onclick={onopen} onpointerenter={enter} onpointerleave={leave} onpointerdown={press} data-tip={title}>{@render children()}</button>
 {/if}

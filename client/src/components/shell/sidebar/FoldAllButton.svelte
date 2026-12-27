@@ -19,7 +19,7 @@
 		class="dirnew foldall tap"
 		onclick={() => foldAllSidebar(s.anyExpanded, serverId)}
 		aria-label={s.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
-		title={s.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
+		data-tip={s.anyExpanded ? t("모두 접기") : t("모두 펼치기")}
 	><Icon name={s.anyExpanded ? "chevrons-down-up" : "chevrons-up-down"} /></button>
 {/if}
 

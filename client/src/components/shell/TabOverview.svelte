@@ -260,7 +260,7 @@
 								{/if}
 								<span class="t">{titleOf(x)}</span>
 								{#if x.kind !== "group"}
-									<button class="x tap" tabindex="-1" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} title={closeLabel(x)}><Icon name="x" /></button>
+									<button class="x tap" tabindex="-1" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} data-tip={closeLabel(x)}><Icon name="x" /></button>
 								{/if}
 							</div>
 							<!-- the sheet under the title band: what the tab holds, then its facts -->
@@ -286,10 +286,10 @@
 									{#if st !== "idle"}<span class="state {st}"><StatusDot tone={ACTIVITY_TONE[st]} pulse={st === "working"} size={7} />{ACTIVITY_LABEL[st]}</span>{/if}
 									{#if drafting}<span class="draft"><DraftMark />{t("작성 중")}</span>{/if}
 									<span class="info">
-										{#if activeScope !== "folder" && folder}<span title={folder}>{folderName(folder)}</span> · {/if}
+										{#if activeScope !== "folder" && folder}<span data-tip={folder}>{folderName(folder)}</span> · {/if}
 										{#if x.kind === "group"}{t("대화 {n}개", { n: x.members.length })}
 										{:else if x.kind === "terminal"}{t("터미널")} · <span class="mono">{shortPath(x.terminal.cwd)}</span>
-										{:else}<span title={fullTime(x.session.updatedAt)}>{livePast(x.session.updatedAt, { time: false })}</span>{/if}
+										{:else}<span data-tip={fullTime(x.session.updatedAt)}>{livePast(x.session.updatedAt, { time: false })}</span>{/if}
 									</span>
 								</div>
 							</div>

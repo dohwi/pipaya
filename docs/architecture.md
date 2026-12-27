@@ -129,6 +129,7 @@ Put new logic that can stand alone in its own module and call it from here, as `
 | The open transcript | `lib/chat.svelte.ts` |
 | Going to one message of it | `jumpToMessage` in `lib/store.svelte.ts`; `MessageList.svelte` pages back and scrolls |
 | Keyboard and command palette | `lib/keys.ts` defines bindings and renders key hints; `lib/actions.ts` dispatches them. Effort cycling wraps through the active model’s supported levels from `lib/thinking.ts`. Speed cycling follows the picker’s order from Auto, using explicit model tiers or a catalog lookup. The action queue reads the latest effort or speed after each save; held keys repeat only for navigation. `lib/composer/follow-ups.svelte.ts` scopes suggestion shortcuts to the focused, unlocked transcript so hidden rows never claim keys or chord prefixes. `lib/action-palettes.ts` searches transcripts only on explicit submission to the active server; `Palette.svelte` cancels work when the query or dialog changes. |
+| Hints and motion | `main.ts` installs `lib/tooltip.ts` once per window for mouse and keyboard hints. `lib/touch-hints.ts` covers tap readouts; `lib/motion.ts` shares timing tokens with `app.css`. |
 | Slash commands | `lib/commands.ts` |
 | Back button, back swipe, mouse Back | `lib/dialog.ts` (one step per open dialog or drawer), `lib/back-steps.svelte.ts` (steps inside one: tabs, a list's form), `lib/back-trail.ts` (conversations) |
 | Screens | `components/<area>/`; shared parts in `components/ui/` |

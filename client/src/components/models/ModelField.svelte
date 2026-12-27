@@ -121,13 +121,13 @@
 	aria-haspopup="dialog"
 	aria-expanded={open}
 	aria-label={variant === "field" ? label : undefined}
-	title={variant === "inline" ? label : undefined}
+	data-tip={variant === "inline" && !quick ? label : undefined}
 >
 	{#if value}<span class="mlogo"><ModelLogo {conn} icon={current?.icon} provider={value.provider} model={value.model} size={variant === "inline" ? 16 : 18} colored={variant === "inline"} /></span>{/if}
 	<span class="mname">{shownName ?? shown}</span>
-	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} title={t("추론 강도")}>{shownLevel}</span>{/if}
-	{#if tierApi && takesTier(current) && !current?.imageGeneration}<span class="tag speed opt" data-opt="tier" data-tier={shownTier ?? "auto"} title={t("응답 속도")}>{shownTier ? tierLabel(shownTier) : t("자동")}</span>{/if}
-	{#if account}<span class="tag acct opt" data-opt="account" title={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
+	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} data-tip={quick?.kind === "level" ? undefined : t("추론 강도")}>{shownLevel}</span>{/if}
+	{#if tierApi && takesTier(current) && !current?.imageGeneration}<span class="tag speed opt" data-opt="tier" data-tier={shownTier ?? "auto"} data-tip={quick?.kind === "tier" ? undefined : t("응답 속도")}>{shownTier ? tierLabel(shownTier) : t("자동")}</span>{/if}
+	{#if account}<span class="tag acct opt" data-opt="account" data-tip={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
@@ -186,7 +186,9 @@
 		border-radius: var(--radius-control);
 		color: var(--text);
 		font-size: var(--fs-md);
-		transition: border-color var(--motion-fast) var(--ease-std);
+		transition:
+			background-color var(--motion-feedback) var(--ease-std),
+			border-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.trigger.field:hover:not(:disabled) {
@@ -201,11 +203,11 @@
 		color: var(--text-dim);
 		font-size: var(--fs-sm);
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
-		.trigger.inline:hover {
+		.trigger.inline:hover:not(:disabled) {
 			background: var(--bg-hover);
 			color: var(--text);
 		}
@@ -229,11 +231,11 @@
 	}
 	/* a tag opens its own menu in the picker: it lights up under the pointer on its own */
 	@media (hover: hover) {
-		.trigger.inline .tag.opt:hover {
+		.trigger.inline:not(:disabled) .tag.opt:hover {
 			box-shadow: inset 0 0 0 1px var(--border-strong);
 		}
-		.trigger.inline .tag.think.opt:hover,
-		.trigger.inline .tag.speed.opt:hover {
+		.trigger.inline:not(:disabled) .tag.think.opt:hover,
+		.trigger.inline:not(:disabled) .tag.speed.opt:hover {
 			box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 55%, transparent);
 		}
 	}

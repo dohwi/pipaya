@@ -1,28 +1,35 @@
 /**
- * Motion for the client, in the Material profile.
+ * Shared motion for the client.
  *
  * The numbers live in CSS (`:root` in app.css: --motion-fast/normal/slow, --ease, --ease-exit) so that one
  * place tunes everything. The Svelte transitions below read those tokens, which keeps JS-driven and
- * CSS-driven motion identical. Rules carried over:
+ * CSS-driven motion identical; FALLBACK repeats the token values for a run without a stylesheet.
+ * Rules carried over:
  *  - entrances decelerate over `normal`, exits accelerate away over `fast` and travel less;
- *  - dialogs lift into place and large floating surfaces (menus, pickers) only translate + fade: nothing scales;
+ *  - dialogs lift into place and large floating surfaces (menus, pickers) only translate + fade: nothing scales,
+ *    because a scaling panel moves every edge and its text (that read as a wobble);
+ *  - travel is a hint, not a distance: dialogs move in 4px (out 2px), surfaces and tab panes at most 4px, a
+ *    smaller requested distance keeping its own size and sign;
  *  - bottom sheets slide on phones;
  *  - colour tokens never transition for theme changes (see `.theme-switching`), only opacity/geometry do;
  *  - `prefers-reduced-motion` collapses every duration to 0.
  */
 
-export type Frame = { opacity: number; y: number; scale: number };
+/** A transition frame: a fade plus a vertical offset. Geometry only — no transition here scales anything. */
+export type Frame = { opacity: number; y: number };
 
 type Token = "fast" | "normal" | "slow";
-const FALLBACK: Record<Token, number> = { fast: 180, normal: 360, slow: 460 };
+/** app.css `:root`: --motion-fast 100ms, --motion-normal 140ms, --motion-slow 220ms. */
+const FALLBACK: Record<Token, number> = { fast: 100, normal: 140, slow: 220 };
 
 /**
  * Dialogs rise into place from a little below: the eye follows the panel's lower edge, so a short lift reads as "arriving".
  * They do not scale — a large panel scaling moves every edge and its text, which is what made the entrance look like a wobble.
- * The way out only drops a little (exits travel less than entrances).
+ * The way out only drops half as far (exits travel less than entrances).
  */
-const DIALOG_SHIFT = { in: 16, out: 6 };
-const DIALOG_SCALE = { in: 1, out: 1 };
+const DIALOG_SHIFT = { in: 4, out: 2 };
+/** The most any of these movements travels, whatever a caller asks for: a few pixels read as motion, more reads as a slide. */
+const MAX_TRAVEL = DIALOG_SHIFT.in;
 const EXIT_SHIFT_RATIO = 0.45;
 /** Phone sheets leave a little slower than `fast`: they cover most of the screen. */
 const SHEET_OUT_FACTOR = 1.35;
@@ -101,22 +108,25 @@ export const easeExit = bezier(0.3, 0, 0.8, 0.15);
 
 /** Frame for progress `u` (0 = at rest, 1 = fully away). Dialogs rise and drop; surfaces only drop. */
 export function dialogFrame(u: number, dir: "in" | "out"): Frame {
-	return {
-		opacity: 1 - u,
-		y: u * DIALOG_SHIFT[dir],
-		scale: 1 - u * (1 - DIALOG_SCALE[dir]),
-	};
-}
-export function surfaceFrame(u: number, y: number, dir: "in" | "out"): Frame {
-	return { opacity: 1 - u, y: u * y * (dir === "out" ? EXIT_SHIFT_RATIO : 1), scale: 1 };
+	return { opacity: 1 - u, y: u * DIALOG_SHIFT[dir] };
 }
 
+/**
+ * A requested offset brought inside ±MAX_TRAVEL, keeping its sign and a smaller value as it was: callers ask for `18` to say
+ * "from the right", not for 18px of slide.
+ */
+function capTravel(y: number): number {
+	return Math.max(-MAX_TRAVEL, Math.min(MAX_TRAVEL, y));
+}
+
+export function surfaceFrame(u: number, y: number, dir: "in" | "out"): Frame {
+	return { opacity: 1 - u, y: u * capTravel(y) * (dir === "out" ? EXIT_SHIFT_RATIO : 1) };
+}
+
+/** No scale: geometry here is a fade and a translateY. */
 const css = (f: Frame, base = 1) => {
 	const parts = [`opacity:${(f.opacity * base).toFixed(3)}`];
-	const transforms: string[] = [];
-	if (f.y) transforms.push(`translateY(${f.y.toFixed(2)}px)`);
-	if (f.scale !== 1) transforms.push(`scale(${f.scale.toFixed(4)})`);
-	if (transforms.length) parts.push(`transform:${transforms.join(" ")}`);
+	if (f.y) parts.push(`transform:translateY(${f.y.toFixed(2)}px)`);
 	return parts.join(";");
 };
 
@@ -143,12 +153,12 @@ export function glowFade(node: Element, { delay = 0 }: { delay?: number } = {}) 
 	const o = targetOpacity(node);
 	return { duration: ms("slow"), delay: reduced() ? 0 : delay, easing: easeEnter, css: (t: number) => `opacity:${(t * o).toFixed(3)}` };
 }
-/* ---------- surfaces: menus, pickers, toasts. Translate + fade only, no scale. ---------- */
-export function surfaceIn(node: Element, { y = 8 }: { y?: number } = {}) {
+/* ---------- surfaces: menus, pickers, toasts. Translate + fade only, no scale, at most ±4px of travel. ---------- */
+export function surfaceIn(node: Element, { y = MAX_TRAVEL }: { y?: number } = {}) {
 	const o = targetOpacity(node);
 	return { duration: ms("normal"), easing: easeEnter, css: (_: number, u: number) => css(surfaceFrame(u, y, "in"), o) };
 }
-export function surfaceOut(node: Element, { y = 8 }: { y?: number } = {}) {
+export function surfaceOut(node: Element, { y = MAX_TRAVEL }: { y?: number } = {}) {
 	const o = targetOpacity(node);
 	return { duration: ms("fast"), easing: easeExit, css: (_: number, u: number) => css(surfaceFrame(u, y, "out"), o) };
 }
@@ -167,9 +177,9 @@ export function swipeOut(node: Element, { from = 0, dir = 1 }: { from?: number; 
 	};
 }
 
-/* ---------- panes: the content under a tab strip. Slides a little from the side the new tab is on. ---------- */
+/* ---------- panes: the content under a tab strip. Slides a little from the side the new tab is on, ±4px at most. ---------- */
 export function paneIn(_node: Element, { x = 0 }: { x?: number } = {}) {
-	return { duration: ms("normal"), easing: easeEnter, css: (t: number, u: number) => `opacity:${t.toFixed(3)};transform:translateX(${(u * x).toFixed(2)}px)` };
+	return { duration: ms("normal"), easing: easeEnter, css: (t: number, u: number) => `opacity:${t.toFixed(3)};transform:translateX(${(u * capTravel(x)).toFixed(2)}px)` };
 }
 
 /* ---------- collapse: accordion-like open/close of a block ---------- */
@@ -224,12 +234,12 @@ export function modalIn(node: Element) {
 	return { duration: ms("normal"), easing: easeEnter, css: (_: number, u: number) => css(dialogFrame(u, "in")) };
 }
 /**
- * A dialog opened as a quick look (the graph view's chat): it is there almost at once, over `fast`, with half the lift,
- * so clicking card after card feels immediate. Phones keep the sheet.
+ * A dialog opened as a quick look (the graph view's chat): it is there almost at once, over `fast`, with half the lift
+ * (2px), so clicking card after card feels immediate. Phones keep the sheet.
  */
 export function modalQuickIn(node: Element) {
 	if (asSheet(node)) return sheet(node, "in");
-	return { duration: ms("fast"), easing: easeEnter, css: (_: number, u: number) => css(dialogFrame(u * 0.5, "in")) };
+	return { duration: ms("fast"), easing: easeEnter, css: (_: number, u: number) => css({ opacity: 1 - u, y: u * DIALOG_SHIFT.in / 2 }) };
 }
 export function modalOut(node: Element) {
 	flagClosing(node);
@@ -278,14 +288,7 @@ export const rowOut = (node: Element) => {
 	const s = slide(node, { duration: ms("fast"), easing: easeExit });
 	return { ...s, css: (t: number, u: number) => `${s.css!(t, u)};opacity:${t.toFixed(3)}` };
 };
-/** A chip leaving a horizontal strip: shrinks in place (the neighbours `reflow` into the gap). */
-export const chipOut = (_node: Element) => ({
-	duration: ms("fast"),
-	easing: easeExit,
-	css: (t: number) => `opacity:${t.toFixed(3)};transform:scale(${(0.85 + 0.15 * t).toFixed(4)})`,
-});
-export const chipIn = (_node: Element) => ({
-	duration: ms("normal"),
-	easing: easeEnter,
-	css: (t: number) => `opacity:${t.toFixed(3)};transform:scale(${(0.85 + 0.15 * t).toFixed(4)})`,
-});
+/** Chips fade through the same 2px path; neighbouring chips reflow without scaling their labels. */
+const chipCss = (t: number) => css({ opacity: t, y: 2 * (1 - t) });
+export const chipOut = (_node: Element) => ({ duration: ms("fast"), easing: easeExit, css: chipCss });
+export const chipIn = (_node: Element) => ({ duration: ms("normal"), easing: easeEnter, css: chipCss });

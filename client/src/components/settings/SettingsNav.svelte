@@ -187,7 +187,7 @@
 			{@const active = tab === x.id && (!section || generalSub === section.id) && !(open && kids.some((kid) => kid.id === extId))}
 			{@const schedCount = !off && x.id === "schedules" && server ? app.schedules.all(server.id).count : 0}
 			<div class="row" class:has={kids.length > 0} class:counted={!kids.length && schedCount > 0}>
-				<button role="tab" class:srvtab={x.server} disabled={off} title={off ? t("서버에 연결되어 있지 않습니다") : !section && x.sub ? t(x.sub) : undefined} aria-selected={!phone && active} tabindex={phone || active ? 0 : -1} class:on={!phone && active} onclick={() => go(x.id, section?.id)}>
+				<button role="tab" class:srvtab={x.server} disabled={off} data-tip={off ? t("서버에 연결되어 있지 않습니다") : !section && x.sub ? t(x.sub) : undefined} aria-selected={!phone && active} tabindex={phone || active ? 0 : -1} class:on={!phone && active} onclick={() => go(x.id, section?.id)}>
 					<span class="nico"><Icon name={section?.icon ?? x.icon} />{#if x.id === "models" && server && app.issueCount(server.id)}<Pin tone="danger" label={t("설정 문제 {n}", { n: app.issueCount(server.id) })} />{:else if hasUpdate(x.id) && !open}<Pin tone="ok" label={x.id === "info" ? t("서버 업데이트 있음") : t("업데이트 있음")} />{/if}</span>
 					<span class="nt">
 						<span class="nl">{t(section?.label ?? x.label)}</span>
@@ -195,7 +195,7 @@
 					{#if phone && !kids.length}<span class="go" aria-hidden="true"><Icon name="chevron-right" /></span>{/if}
 				</button>
 				{#if kids.length}
-					<button type="button" class="fold tap" aria-expanded={open} aria-label={open ? t("하위 항목 접기") : t("하위 항목 펼치기")} onclick={() => { collapsed[x.id] = open; saveFolded(collapsed); }}><Icon name="chevron-down" /></button>
+					<button type="button" class="fold tap" data-tip={open ? t("하위 항목 접기") : t("하위 항목 펼치기")} aria-expanded={open} aria-label={open ? t("하위 항목 접기") : t("하위 항목 펼치기")} onclick={() => { collapsed[x.id] = open; saveFolded(collapsed); }}><Icon name="chevron-down" /></button>
 					{#if !open}<span class="cbadge" aria-hidden="true">{kids.length}</span>{/if}
 				{:else if schedCount}
 					<span class="cbadge solo" aria-hidden="true">{schedCount}</span>
@@ -209,11 +209,11 @@
 							<button role="tab" class="sub" class:linked={e.paired && !!link} aria-selected={extId === e.id} tabindex={extId === e.id ? 0 : -1} class:on={extId === e.id} onclick={() => (e.builtin ? go(x.id) : openExt(x.id, e.id))}>
 								<span class="nl" class:idle={!e.live && !e.half}>{e.name}{#if !e.live && !e.half}<span class="sr-only"> {t("꺼짐")}</span>{/if}</span>
 								{#if e.live && !e.half}<Badge tone="ok" size="sm">{t("실행 중")}</Badge>{/if}
-								{#if e.paired && !link}<span class="clip" class:half={e.half} role="img" aria-label={clipTip(e)} title={clipTip(e)}><Icon name="clip" /></span>{/if}
-								{#if e.update}<span class="upmark" role="img" aria-label={t("업데이트 있음")} title={t("업데이트 있음")}><Icon name="arrow-up" /></span>{/if}
+								{#if e.paired && !link}<span class="clip" class:half={e.half} role="img" aria-label={clipTip(e)} data-tip={clipTip(e)}><Icon name="clip" /></span>{/if}
+								{#if e.update}<span class="upmark" role="img" aria-label={t("업데이트 있음")} data-tip={t("업데이트 있음")}><Icon name="arrow-up" /></span>{/if}
 							</button>
 							{#if e.paired && link}
-								<button type="button" class="clip go tap" class:half={e.half} aria-label={clipTip(e)} title={clipTip(e)} onclick={() => follow(link)}><Icon name="clip" /></button>
+								<button type="button" class="clip go tap" class:half={e.half} aria-label={clipTip(e)} data-tip={clipTip(e)} onclick={() => follow(link)}><Icon name="clip" /></button>
 							{/if}
 						</div>
 					{/each}
@@ -457,6 +457,12 @@
 		border-radius: var(--radius-control);
 		text-align: left;
 		color: var(--text-dim);
+	}
+	/* hover feedback (fill and text) on a row that is not the chosen one: the selection's fill is the sliding marker's own */
+	.nav button:not(.on) {
+		transition:
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	.nav button:disabled {
 		color: var(--disabled-fg);

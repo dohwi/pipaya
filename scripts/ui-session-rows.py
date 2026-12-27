@@ -41,8 +41,8 @@ CHECK = """rows => {
         const who = open.querySelector('.who');
         const more = row.querySelector('.more');
         const end = rect(more).width ? rect(more).left : edge;
-        if (!rect(who).width || !open.title.includes(who.textContent) || !open.title.includes('조건부') ||
-            (row.matches('.member') && !open.title.includes('sidebar-very-long-branch'))) errors.push(open.title);
+        if (!rect(who).width || !open.dataset.tip.includes(who.textContent) || !open.dataset.tip.includes('조건부') ||
+            (row.matches('.member') && !open.dataset.tip.includes('sidebar-very-long-branch'))) errors.push(open.dataset.tip);
         for (const e of open.querySelectorAll('.lead,.who,.title,.from,.marks,.fn')) {
             const {width,right} = rect(e);
             if (!width) continue;

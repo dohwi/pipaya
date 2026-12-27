@@ -4,8 +4,10 @@ import "./lib/i18n.svelte";
 import Root from "./Root.svelte";
 import { installNoContextMenu } from "./lib/no-context-menu";
 import { installRipple } from "./lib/ripple";
+import { installTooltips } from "./lib/tooltip";
 
 installRipple();
+installTooltips();
 installNoContextMenu();
 
 // Looping animations (spinners, pulses, shimmers) stop while the window is hidden; see `html.page-hidden` in app.css.

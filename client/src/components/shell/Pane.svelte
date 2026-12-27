@@ -140,7 +140,7 @@
 				e.preventDefault();
 				rename.start(id, titleNow());
 			}}
-			title={t("끌어서 다른 칸으로 옮기기 · 더블 클릭으로 전체 화면 전환")}
+			data-tip={rename.is(id) ? undefined : t("끌어서 다른 칸으로 옮기기 · 더블 클릭으로 전체 화면 전환")}
 			ondblclick={(e) => {
 				if ((e.target as HTMLElement).closest("button, input, .t")) return;
 				if (group) app.toggleFull(group.id);
@@ -165,17 +165,17 @@
 			<span class="tt">
 				{#if term}
 				<span class="t">{term.title}{#if app.terminalSupport}<span class="os mono">{platformName(app.terminalSupport.platform)}</span>{/if}</span>
-				<span class="cwd mono" title={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
+				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
-				{#snippet label()}{#if tag}<span class="who mono {state}" title={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
+				{#snippet label()}{#if tag}<span class="who mono {state}" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
 				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
-				{#if session}<span class="cwd mono" title={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
+				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
 			</span>
 			{/if}
-			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={toggleZoom} aria-label={zoomed ? t("작게 보기") : t("크게 보기")} title={zoomed ? (full ? t("작게 보기") : t("작게 보기 (Esc)")) : t("크게 보기")}><Icon name={zoomed ? "shrink" : "expand"} /></button>
-			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.leaveGroup(id)} aria-label={t("그룹에서 빼기")} title={t("그룹에서 빼기")}><Icon name="unlink" /></button>
-			{#if isTerm}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.closeTerminal(id)} aria-label={t("터미널 닫기")} title={t("터미널 닫기 (셸 종료)")}><Icon name="x" /></button>{/if}
+			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={toggleZoom} aria-label={zoomed ? t("작게 보기") : t("크게 보기")} data-tip={zoomed ? (full ? t("작게 보기") : t("작게 보기 (Esc)")) : t("크게 보기")}><Icon name={zoomed ? "shrink" : "expand"} /></button>
+			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.leaveGroup(id)} aria-label={t("그룹에서 빼기")} data-tip={t("그룹에서 빼기")}><Icon name="unlink" /></button>
+			{#if isTerm}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.closeTerminal(id)} aria-label={t("터미널 닫기")} data-tip={t("터미널 닫기 (셸 종료)")}><Icon name="x" /></button>{/if}
 		</header>
 	{/if}
 
@@ -183,8 +183,8 @@
 		<!-- the title bar is hidden while zoomed: the path and the shrink button float in the pane's top-right corner -->
 		{@const dir = term?.cwd ?? (session ? workDir(session) : "")}
 		<div class="corner">
-			{#if dir}<span class="cwd mono" title={dir}>{dir.split(/[\\/]/).slice(-2).join("/")}</span>{/if}
-			<button class="x tap" onclick={toggleZoom} aria-label={t("작게 보기")} title={full ? t("작게 보기") : t("작게 보기 (Esc)")}><Icon name="shrink" /></button>
+			{#if dir}<span class="cwd mono" data-tip={dir}>{dir.split(/[\\/]/).slice(-2).join("/")}</span>{/if}
+			<button class="x tap" onclick={toggleZoom} aria-label={t("작게 보기")} data-tip={full ? t("작게 보기") : t("작게 보기 (Esc)")}><Icon name="shrink" /></button>
 		</div>
 	{/if}
 

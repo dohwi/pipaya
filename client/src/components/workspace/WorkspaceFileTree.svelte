@@ -714,7 +714,7 @@
 				ondragstart={(e) => startFileDrag(e, entry.path, true)}
 				style:padding-left="{12 + depth * 16}px"
 				onclick={(e) => select(e, entry.path, true)}
-				title={entry.path}
+				data-tip={entry.path}
 			>
 				<span class="chev" class:open={isOpen}><Icon name="chevron-right" /></span>
 				<span class="fico"><FileIcon name={entry.name} dir open={isOpen} /></span>
@@ -747,7 +747,7 @@
 					class:recent
 					style:padding-left="{28 + depth * 16}px"
 					onclick={(e) => select(e, entry.path)}
-					title={entry.path}
+					data-tip={entry.path}
 				>
 					<span class="fico"><FileIcon name={entry.name} /></span>
 					<span class="tname">{@render fileLabel(entry.name)}</span>{#if pins.includes(entry.path)}<Icon name="pin" />{/if}
@@ -828,7 +828,7 @@
 			aria-valuemax={420}
 			aria-valuenow={open ? panelWidth : 0}
 			tabindex="0"
-			title={open ? t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기") : t("끌어서 펼치기 · 클릭으로 펼치기")}
+			data-tip={open ? t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기") : t("끌어서 펼치기 · 클릭으로 펼치기")}
 			onpointerdown={fileResize.down}
 			onpointermove={fileResize.move}
 			onpointerup={fileResize.up}
@@ -850,7 +850,7 @@
 					class:pending={anyPending}
 					aria-expanded={open && workspaceViewer.filter === "changed"}
 					onclick={expandToChanges}
-					title={totalAdd > 0 || totalDel > 0
+					data-tip={totalAdd > 0 || totalDel > 0
 						? t("변경된 파일 {n}개 (+{add} / -{del})", {
 								n: workspaceViewer.changes.length.toLocaleString(localeTag()),
 								add: totalAdd.toLocaleString(localeTag()),
@@ -880,7 +880,7 @@
 					use:pressMenu={(pt) => menu(pt, item.path, false, ch?.status === "D")}
 					class:active={isCur}
 					onclick={() => pickFile(item.path, ch ? "diff" : undefined)}
-					title={ch && (ch.additions > 0 || ch.deletions > 0)
+					data-tip={ch && (ch.additions > 0 || ch.deletions > 0)
 						? `${item.path} (+${ch.additions.toLocaleString(localeTag())} -${ch.deletions.toLocaleString(localeTag())})`
 						: item.path}
 					aria-label={item.path}
@@ -900,7 +900,7 @@
 		{#if !viewport.narrow}
 			<IconButton icon="sidebar" size="sm" class="foldbtn flip-x" label={t("파일 뷰어 접기")} title={t("파일 뷰어 접기") + shortcutHint} aria-expanded={true} onclick={(e) => setFilesOpen(false, e)} />
 		{/if}
-		<div class="htitle" title={headTooltip}>
+		<div class="htitle" data-tip={headTooltip}>
 			<span class="hname">{folderLabel || t("파일 뷰어")}</span>
 			{#if metaText}
 				<span class="hmeta">
@@ -990,7 +990,7 @@
 								class:opened={workspaceViewer.openFiles.includes(entry.path) && workspaceViewer.activeFile !== entry.path}
 								class:recent={workspaceViewer.isRecent(entry.path)}
 								onclick={(e) => select(e, entry.path, entry.dir)}
-								title={entry.path}
+								data-tip={entry.path}
 							>
 								<span class="fico"><FileIcon name={baseLabel} dir={entry.dir} /></span>
 								<span class="tstack">
@@ -1033,7 +1033,7 @@
 								class:opened={workspaceViewer.openFiles.includes(ch.path) && workspaceViewer.activeFile !== ch.path}
 								class:recent={workspaceViewer.isRecent(ch.path) || ch.pending}
 								onclick={(e) => select(e, ch.path, false, true)}
-								title={ch.additions > 0 || ch.deletions > 0
+								data-tip={ch.additions > 0 || ch.deletions > 0
 									? `${ch.path} (+${ch.additions.toLocaleString(localeTag())} -${ch.deletions.toLocaleString(localeTag())})`
 									: ch.path}
 							>
@@ -1252,8 +1252,8 @@
 		overflow: hidden;
 		cursor: pointer;
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.rchg:hover {
@@ -1318,7 +1318,7 @@
 		border-radius: var(--radius-sm);
 		background: transparent;
 		cursor: pointer;
-		transition: background var(--motion-fast) var(--ease-std);
+		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.rfile:hover {

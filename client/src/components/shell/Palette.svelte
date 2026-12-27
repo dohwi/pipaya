@@ -256,7 +256,7 @@
 			{#if it.chat}<AgentBadge id={it.chat.id} server={it.chat.server} state={activity(it)} size={16} />{/if}
 			<span class="main">
 				{#if it.chat?.handle}<span class="name"><Handle text={it.chat.handle} state={activity(it)} /><span class="t">{it.title}</span></span>{:else}<span class="t">{it.title}</span>{/if}
-				{#if it.sub || it.when}<span class="s" title={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
+				{#if it.sub || it.when}<span class="s" data-tip={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} data-tip={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
 			</span>
 			<!-- under a status heading the state is said already; a tag there is only for what the heading leaves out -->
 			{#if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}

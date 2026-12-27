@@ -253,9 +253,10 @@
 	--z-lightbox: 120;
 	--z-tooltip: 130; /* hover cards lifted to <body>: above everything, they never take input focus */
 	--z-drag: 140; /* drag ghost lifted to <body>: above tooltips while dragging */
-	/* Motion (Material profile). lib/motion.ts reads --motion-* so JS and CSS stay in sync. */
-	--motion-fast: 120ms; /* exits, hover, small state changes */
-	--motion-normal: 160ms; /* entrances */
+	/* Motion. lib/motion.ts reads --motion-* so JS and CSS stay in sync. */
+	--motion-feedback: 80ms; /* hover, focus and press */
+	--motion-fast: 100ms; /* exits, small state changes */
+	--motion-normal: 140ms; /* entrances */
 	--motion-slow: 220ms; /* progress, large movements */
 	--ease: cubic-bezier(0.22, 1, 0.36, 1); /* entrance: emphasized-decelerate */
 	--ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15); /* exit: emphasized-accelerate */
@@ -619,9 +620,9 @@ input[type="range"]:focus-visible {
 	overflow: hidden;
 	isolation: isolate;
 	transition:
-		background var(--motion-fast) var(--ease-std),
-		transform var(--motion-fast) var(--ease),
-		border-color var(--motion-fast) var(--ease-std);
+		background-color var(--motion-feedback) var(--ease-std),
+		transform var(--motion-feedback) var(--ease),
+		border-color var(--motion-feedback) var(--ease-std);
 	user-select: none;
 	white-space: nowrap;
 }
@@ -631,7 +632,7 @@ input[type="range"]:focus-visible {
 	}
 }
 .btn:not(.wide):active:not(:disabled) {
-	transform: scale(0.94);
+	transform: scale(0.985);
 }
 /* the one compact size; `small` was an alias and is gone */
 .btn.sm {
@@ -745,9 +746,10 @@ input[type="range"]:focus-visible {
 	overflow: hidden;
 	isolation: isolate;
 	transition:
-		background var(--motion-fast) var(--ease-std),
-		color var(--motion-fast) var(--ease-std),
-		transform var(--motion-fast) var(--ease);
+		background-color var(--motion-feedback) var(--ease-std),
+		color var(--motion-feedback) var(--ease-std),
+		opacity var(--motion-feedback) var(--ease-std),
+		transform var(--motion-feedback) var(--ease);
 	flex: none;
 }
 .iconbtn.on {
@@ -768,7 +770,7 @@ input[type="range"]:focus-visible {
 	}
 }
 .iconbtn:active:not(:disabled) {
-	transform: scale(0.88);
+	transform: scale(0.96);
 }
 .iconbtn:focus-visible,
 .btn:focus-visible {
@@ -803,7 +805,7 @@ input[type="range"]:focus-visible {
 	border: 1px solid var(--border-strong);
 	border-radius: var(--radius-control);
 	transition:
-		border-color var(--motion-fast) var(--ease-std);
+		border-color var(--motion-feedback) var(--ease-std);
 	font-size: var(--fs-lg); /* >=16px stops iOS zooming on focus */
 	line-height: 24px; /* whole-pixel line box (DESIGN rule 3), not body's fractional 1.55 (24.8px) */
 }
@@ -875,9 +877,9 @@ input[type="checkbox"] {
 	background: var(--bg) center / 78% no-repeat;
 	cursor: pointer;
 	transition:
-		background-color var(--motion-fast) var(--ease-std),
-		border-color var(--motion-fast) var(--ease-std),
-		transform var(--motion-fast) var(--ease);
+		background-color var(--motion-feedback) var(--ease-std),
+		border-color var(--motion-feedback) var(--ease-std),
+		transform var(--motion-feedback) var(--ease);
 }
 @media (hover: hover) {
 	input[type="checkbox"]:hover:not(:disabled) {
@@ -885,7 +887,7 @@ input[type="checkbox"] {
 	}
 }
 input[type="checkbox"]:active:not(:disabled) {
-	transform: scale(0.9);
+	transform: scale(0.96);
 }
 input[type="checkbox"]:checked {
 	background-color: var(--accent);
@@ -922,6 +924,51 @@ kbd {
 	line-height: 14px; /* whole-pixel cap: 14 + 2 padding + 3 border = 19px, inside a 20px text line (1.5 made it 21.5 and stretched the line) */
 	color: var(--text-dim);
 	white-space: nowrap;
+}
+/* Body-level hints must work inside clipped bars and dialogs without changing the hit target. */
+.app-tooltip {
+	position: fixed;
+	z-index: var(--z-tooltip);
+	top: 0;
+	left: 0;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	width: max-content;
+	max-width: min(344px, var(--vw) - 16px);
+	max-height: calc(var(--dvh) - 16px);
+	overflow: hidden;
+	padding: 4px 8px;
+	background: var(--bg-lift);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	box-shadow: var(--shadow-overlay);
+	color: var(--text);
+	font-size: var(--fs-xs);
+	line-height: 18px;
+	font-weight: 500;
+	white-space: pre-line;
+	overflow-wrap: anywhere;
+	pointer-events: none;
+	user-select: none;
+	animation: tip-in var(--motion-fast) var(--ease);
+}
+.app-tooltip.above {
+	--tip-from: 2px;
+}
+.app-tooltip kbd {
+	flex: none;
+	max-width: 60%;
+	white-space: normal;
+	border-bottom-width: 1px;
+	border-color: var(--border);
+	font-weight: 500;
+}
+@keyframes tip-in {
+	from {
+		opacity: 0;
+		transform: translateY(var(--tip-from, -2px));
+	}
 }
 /* A count in a round badge (folded rows, tab totals): the one shape for a bare number. */
 .cbadge {
@@ -1206,18 +1253,18 @@ html[data-reduced-motion="true"] .spin {
    and geometry animate for state; the theme flip is instant via .theme-switching. */
 :where(button, summary, a, [role="button"], [role="option"]) {
 	transition:
-		background-color var(--motion-fast) var(--ease-std),
-		color var(--motion-fast) var(--ease-std),
-		border-color var(--motion-fast) var(--ease-std),
-		opacity var(--motion-fast) var(--ease-std);
+		background-color var(--motion-feedback) var(--ease-std),
+		color var(--motion-feedback) var(--ease-std),
+		border-color var(--motion-feedback) var(--ease-std),
+		opacity var(--motion-feedback) var(--ease-std);
 }
 :where(
 		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]),
 		[role="button"]:not(.wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not([aria-disabled="true"])
 	) {
-	scale: 0.97;
+	scale: 0.985;
 }
-/* Row-shaped buttons (list rows, accordion heads, option rows, tabs) span a whole line: shrinking one by 3% on press
+/* Row-shaped buttons (list rows, accordion heads, option rows, tabs) span a whole line: shrinking one on press
    makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab / menuitem
    elements are covered automatically. Specificity is deliberately above the components' own :hover rules. */
 button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]) {
@@ -1260,7 +1307,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 	font-size: var(--fs-sm);
 	font-weight: 500;
 	white-space: nowrap;
-	transition: color var(--motion-fast) var(--ease-std);
+	transition: color var(--motion-feedback) var(--ease-std);
 }
 /* a short hairline between cells (the middle 16px), so the bar reads as one piece, not a grid */
 .seg > button + button::before {
@@ -1430,7 +1477,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 	opacity: 0;
 	pointer-events: none;
 	z-index: -1;
-	animation: ripple 0.62s var(--ease) both;
+	animation: ripple var(--motion-slow) var(--ease-std) both;
 }
 .btn.primary .ripple {
 	background: var(--accent-fg);
@@ -1441,7 +1488,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 		transform: translate(-50%, -50%) scale(0);
 	}
 	45% {
-		opacity: 0.14;
+		opacity: 0.09;
 	}
 	100% {
 		opacity: 0;
@@ -1473,17 +1520,17 @@ dialog[data-closing]::backdrop {
 		opacity: 0;
 	}
 }
-/* the same rise as lib/motion.ts (16px in, 6px out, no scale), for the native <dialog> panels */
+/* the same rise as lib/motion.ts (4px in, 2px out, no scale), for the native <dialog> panels */
 @keyframes dialog-in {
 	from {
 		opacity: 0;
-		transform: translateY(16px);
+		transform: translateY(4px);
 	}
 }
 @keyframes dialog-out {
 	to {
 		opacity: 0;
-		transform: translateY(6px);
+		transform: translateY(2px);
 	}
 }
 @media (max-width: 640px) {
@@ -1886,7 +1933,7 @@ html.dnd {
 	height: 32px;
 	color: #fff;
 	border-radius: var(--radius-control);
-	transition: background var(--motion-fast) var(--ease-std);
+	transition: background-color var(--motion-feedback) var(--ease-std);
 }
 @media (hover: hover) {
 	.wd-video-btn:hover {
@@ -2235,7 +2282,7 @@ html.dnd {
 	background: color-mix(in srgb, #000 62%, transparent);
 	color: #fff;
 	cursor: pointer;
-	transition: opacity var(--motion-fast) var(--ease-std), background var(--motion-fast) var(--ease-std);
+	transition: opacity var(--motion-fast) var(--ease-std), background-color var(--motion-feedback) var(--ease-std);
 }
 .wd-media-dl svg,
 .wd-audio-btn svg {
@@ -2309,7 +2356,7 @@ html.dnd {
 	color: var(--text-dim);
 	border-radius: var(--radius-control);
 	cursor: pointer;
-	transition: background var(--motion-fast) var(--ease-std), color var(--motion-fast) var(--ease-std);
+	transition: background-color var(--motion-feedback) var(--ease-std), color var(--motion-feedback) var(--ease-std);
 }
 @media (hover: hover) {
 	.wd-audio-btn:hover {

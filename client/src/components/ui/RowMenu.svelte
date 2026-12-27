@@ -309,7 +309,7 @@
 }} />
 
 {#snippet menuItem(it: RowMenuItem)}
-	<button class="mi wide" role="menuitem" tabindex="-1" title={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={(e) => choose(e, it)}><Icon name={it.icon} /><span>{it.label}</span></button>
+	<button class="mi wide" role="menuitem" tabindex="-1" data-tip={it.title || undefined} style:--tilt={it.tilt ? `${it.tilt}deg` : undefined} onpointerenter={it.prepare} onfocus={it.prepare} onclick={(e) => choose(e, it)}><Icon name={it.icon} /><span>{it.label}</span></button>
 {/snippet}
 
 {#if shown && position}
