@@ -242,7 +242,7 @@
 				{/if}
 				{#each group.rows as row (row.name)}
 					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
-						<SettingRow label={toolLabel(row.name)}>
+						<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
 							<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
 						</SettingRow>
 					</div>

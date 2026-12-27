@@ -22,6 +22,8 @@ export interface QuestionRequest {
 	[builtinAsk]?: true;
 	/** Server-generated session change confirmation, never answerable by automation. */
 	sessionChange?: boolean;
+	/** Display hint only. Never used to authorize an answer. */
+	independentApproval?: boolean;
 	adminHandoff?: boolean;
 	sessionId: string;
 	toolCallId: string;

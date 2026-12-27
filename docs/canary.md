@@ -22,6 +22,8 @@ For the macOS client use `bash install.sh client --channel canary`; for Windows 
 
 On its first start, a canary server copies the configuration of the stable server on the same machine. It looks first at the stable desktop app's bundled server, then at `~/.pipaya`. The installer and the desktop app set `PIPAYA_SEED_FROM`, a PATH-style list of data folders; the first one that holds a `pipaya.db` is used. To start a standalone canary blank, install it with `PIPAYA_SEED_FROM= bash install.sh server --channel canary ...`.
 
+Settings → Backup → Import from stable checks the running canary server’s environment, not the chat shell. Only the owner can import server settings. A missing `PIPAYA_SEED_FROM`, a missing folder, a folder without `pipaya.db` or the canary’s own data folder are separate diagnostics. Correct the service environment and restart it if needed. Device settings may still be available separately.
+
 - **Copied**: settings (default and role models, MCP servers, skills, compaction, retention, tools), API keys, custom providers, extra connection keys, the client extension list and favourites, model icons, server extensions with their settings, extension data, and locale packs.
 - **Shared, not copied**: agent CLI accounts (Claude Code, Codex, Antigravity). They point at the stable server's login folders, so both servers use the same login and its token refreshes.
 - **Not copied**: conversations, the admin token, paired devices, push registrations, the installation id, extension data (`extension-data/`, each extension's own state of that server), and model-provider OAuth logins. Sign those in again on the canary: a refresh token copied to two servers can sign the other one out.

@@ -131,7 +131,8 @@ describe("ChatState follow-up suggestions", () => {
 
 		// Populate, then clear on question_requested and ignore suggestions while awaitingQuestion
 		chat.apply({ id: 0, sessionId: "session", type: "follow_up_suggestions", ts: 18, data: { afterSeq: 1, suggestions: ["Before question"] } });
-		chat.apply({ id: 3, sessionId: "session", type: "question_requested", ts: 19, data: { toolCallId: "q1", question: "Pick one", options: ["A", "B"] } });
+		chat.apply({ id: 3, sessionId: "session", type: "question_requested", ts: 19, data: { toolCallId: "q1", question: "Pick one", options: ["A", "B"], permission: true, independentApproval: true } });
+		expect(chat.tools.q1?.question?.independentApproval).toBe(true);
 		expect(chat.suggestions).toEqual([]);
 		chat.apply({ id: 0, sessionId: "session", type: "follow_up_suggestions", ts: 20, data: { afterSeq: 1, suggestions: ["During question"] } });
 		expect(chat.suggestions).toEqual([]);

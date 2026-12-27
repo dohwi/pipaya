@@ -11,6 +11,7 @@
 	import { hideMentionHover, scheduleMentionHoverHide, showMentionHover } from "../../lib/mention-hover.svelte";
 	import { openMentionMenu } from "../../lib/mention-menu";
 	import { getPane, paneModels } from "../../lib/pane";
+	import { settingsLink } from "../../lib/settings-link";
 	import { clip, duration, fullTime } from "../../lib/format";
 	import { delegateModelName, delegateModelRef, modelRefHintOf } from "../../lib/model-name";
 	import { baseName, formatFileLine, splitFilePath } from "../../lib/files";
@@ -249,6 +250,9 @@
 	const usesCodeFrame = $derived(name === "edit" || name === "write" || readCodeView);
 	// The inner file header only exists for files that can be opened from this pane.
 	const showBody = $derived(open && !questionOnly);
+	// Keep untrusted tool output plain text. Only offer navigation to an exact, allowlisted Settings target.
+	const blockedSetting = $derived(showBody && run.state === "error"
+		? settingsLink(run.output.slice(0, 12000).match(/\((pipaya:\/\/settings\/[^)\s]+)\)/)?.[1] ?? "") : undefined);
 	const statsInBody = $derived(showBody && (grepView || lsView || delegateView || (usesCodeFrame && !!fileTarget && !!pane.id)));
 </script>
 
@@ -646,6 +650,12 @@
 			{:else if showStandaloneOutput}
 				<div class="label">{t("출력")}</div>
 				<pre class="mono out">{clip(run.output, 12000)}</pre>
+			{/if}
+			{#if blockedSetting}
+				{@const target = blockedSetting}
+				<Button size="sm" onclick={() => app.openSettings(target.tab, paneServer, target.focus)}>{t("설정 열기")}</Button>
+			{:else if run.state === "error" && pane.id && run.output.includes("Session settings → Agent tools")}
+				<Button size="sm" onclick={() => app.openSessionSettings(pane.id!, paneServer)}>{t("세션 설정")}</Button>
 			{/if}
 		</div>
 	{/if}

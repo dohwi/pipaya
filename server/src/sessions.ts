@@ -454,10 +454,16 @@ export class SessionManager {
 	private interactiveChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | "sidebar" | typeof SERVER_SETTINGS_TOOL, signal?: AbortSignal) {
 		const live = this.live.get(self);
 		signal?.throwIfAborted();
-		if (this.closing || !live?.running || live.stopCause || !live.clientPrompt || live.origin !== "user" || live.unattended
-			|| this.disabledTools(self).includes(tool) || this.ext?.changing || live.retireAcp || this.get(self).closed) {
-			throw conflict("session changes require the user's interactive run and an enabled tool");
+		if (this.closing) throw conflict("Server is shutting down; no change allowed.");
+		if (!live?.running || live.stopCause) throw conflict("Session run stopped; changes require an active interactive run.");
+		if (!live.clientPrompt || live.origin !== "user" || live.unattended) {
+			const cause = live.unattended ? "unattended run" : live.origin !== "user" ? `${live.origin} run` : "no active direct user request";
+			throw conflict(`Fixed policy: changes require the user's interactive run (${cause}). Chat consent cannot override this.`);
 		}
+		if (this.disabledTools(self).includes(tool)) throw conflict(this.disabledToolReason(self, tool));
+		if (this.ext?.changing) throw conflict("Server extensions are reloading; changes are blocked until reload completes.");
+		if (live.retireAcp) throw conflict("CLI tool configuration changed; changes require a fresh interactive run.");
+		if (this.get(self).closed) throw conflict("Session is closed; changes require an open session.");
 		return live;
 	}
 
@@ -467,22 +473,28 @@ export class SessionManager {
 		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
 			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
-				throw conflict("change requires an uninterrupted user run");
+				throw conflict("The user run or loaded extensions changed. The previous approval is no longer valid; do not reuse it.");
 			}
-			if (requireAsk && (this.disabledTools(self).includes(ASK_USER_TOOL) || this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]
-				|| !(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL)))) {
-				throw conflict("change requires enabled questions and an uninterrupted user run");
+			if (!requireAsk) return;
+			if (this.disabledTools(self).includes(ASK_USER_TOOL)) {
+				throw conflict(`Home changes require enabled questions. ${this.disabledToolReason(self, ASK_USER_TOOL)} Chat consent cannot replace ask_user.`);
+			}
+			if (this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]) {
+				throw conflict("Home changes require enabled questions from the built-in ask_user, not an extension replacement. Chat consent cannot override this.");
+			}
+			if (!(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
+				throw conflict("Home changes require enabled questions: built-in ask_user is missing from this run's tool list, not switched off. Chat consent cannot override this.");
 			}
 		};
-		if (!q) throw conflict("session change confirmation unavailable");
+		if (!q) throw conflict("Server approval service unavailable; chat consent cannot authorize this change.");
 		const allow = "변경 승인";
 		return withAskLock(self, signal, async () => {
 			check();
-			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true,
+			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true, independentApproval: !requireAsk,
 				question, options: ["거절", allow], allowFreeText: false, permission: true }, signal);
 			if (outcome.status !== "answered" || outcome.answer !== allow) {
 				if (live.settled === run) live.clientPrompt = false;
-				throw conflict("session change declined or cancelled; do not retry");
+				throw conflict(outcome.status === "abort" ? "Server approval cancelled; do not retry" : "Server approval declined; do not retry");
 			}
 			return check;
 		});
@@ -577,7 +589,7 @@ export class SessionManager {
 	private async sidebarTab(self: string, name: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string> {
 		const ops = this.sidebarStore!;
 		const inspect = () => {
-			if (!sameName(this.get(self).name, name.replace(/^@/, "")) && this.disabledTools(self).includes("peer")) throw conflict("peer is disabled for this session");
+			if (!sameName(this.get(self).name, name.replace(/^@/, "")) && this.disabledTools(self).includes("peer")) throw conflict(this.disabledToolReason(self, "peer"));
 			const { id, name: handle } = this.localSession(name);
 			if (this.groupSource().some(g => g.sessionIds.includes(id))) throw conflict("a split pane has no standalone tab; group pins are not session pins");
 			return { id, name: handle, pinned: ops.read().pinnedTabs?.includes(id) ?? false };
@@ -733,7 +745,16 @@ export class SessionManager {
 
 	private questionGuidance(id: string | undefined, available: boolean): string {
 		const live = id ? this.live.get(id) : undefined;
-		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", this.disabledTools(id).includes(ASK_USER_TOOL), available);
+		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
+		const hint = disabled && id && id !== "preview" ? ` ${this.disabledToolReason(id, ASK_USER_TOOL)} Chat consent cannot enable a tool or replace mandatory server approvals.` : "";
+		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", disabled, available) + hint;
+	}
+
+	private disabledToolReason(id: string, name: string): string {
+		const local = this.store.toolOverrides(id)[name] === false && this.toolSettings?.toggleable().includes(name);
+		return `Tool ${name} is disabled. ` + (local
+			? "The user can enable it in Session settings → Agent tools (this session overrides server defaults)."
+			: "The user can enable it in [Agent tools](pipaya://settings/tools) on this server.");
 	}
 
 	private disabledTools(id?: string): string[] {
@@ -4279,11 +4300,18 @@ export class SessionManager {
 		}));
 	}
 
+	/** A CLI may still list a tool switched off during this lease. Do not diagnose unknown tools or stale sessions. */
+	private bridgeUnavailable(id: string, name: string) {
+		return badRequest(ACP_BRIDGE_TOOLS.has(name) && this.disabledTools(id).includes(name)
+			? this.disabledToolReason(id, name) : "Tool is not available in this session");
+	}
+
 	async callBridgeTool(id: string, toolCallId: string, name: string, args: unknown, signal: AbortSignal) {
 		const chat = this.live.get(id);
 		// a chat's tools live only during a turn
 		const live = chat?.acp ? chat : undefined;
-		if (!live || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+		if (!live) throw badRequest("Tool is not available in this session");
+		if (!this.bridgeToolNames(id).includes(name)) throw this.bridgeUnavailable(id, name);
 		live.acp!.bridgeAttached();
 		const runSignal = live.acp!.turnSignal;
 		if (!live.running || !runSignal || runSignal.aborted) throw conflict("Tool calls require an active agent turn");
@@ -4305,7 +4333,8 @@ export class SessionManager {
 				await raceAbort(this.refreshChatModels(), signal);
 				signal.throwIfAborted();
 			}
-			if (this.live.get(id) !== chat || !this.bridgeToolNames(id).includes(name)) throw badRequest("Tool is not available in this session");
+			if (this.live.get(id) !== chat) throw badRequest("Tool is not available in this session");
+			if (!this.bridgeToolNames(id).includes(name)) throw this.bridgeUnavailable(id, name);
 			// The CLI already emits ACP tool events; emitting them here would duplicate the transcript.
 			const result = await tool.execute(toolCallId, params, signal, name === DELEGATE_TOOL ? (partial) => bridgeDone.progress(partial.details?.model) : undefined);
 			// a delegate's model, turns and token usage go onto the CLI's card of the call (session totals read them there)
@@ -4883,7 +4912,7 @@ export class SessionManager {
 			if (this.ext.changing || revision !== this.ext.generation) return changing;
 		}
 		// A prior model request can still contain a tool just switched off here or on the server.
-		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: `Tool ${toolCall.name} is disabled` };
+		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: this.disabledToolReason(sessionId, toolCall.name) };
 		if (toolCall.name === "bash" && this.guard) {
 			const cmd = args && typeof args === "object" && typeof (args as { command?: unknown }).command === "string" ? (args as { command: string }).command : "";
 			const reason = cmd ? this.guard.check(cmd) : null;

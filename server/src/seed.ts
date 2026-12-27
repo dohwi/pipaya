@@ -33,6 +33,17 @@ const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);
 
 export type SeedMode = "merge" | "overwrite";
 
+/**
+ * Why no stable server data folder is usable: nothing was configured (`unset`), a candidate folder is gone
+ * (`missing_folder`), it has no `pipaya.db` yet (`missing_db`), or it is this installation's own data folder
+ * (`same_dir`). Never a path, so previews and errors can show the cause without the machine's layout.
+ */
+export const SEED_UNAVAILABLE_REASONS = ["unset", "missing_folder", "missing_db", "same_dir"] as const;
+export type SeedUnavailableReason = (typeof SEED_UNAVAILABLE_REASONS)[number];
+
+/** Most specific first: a folder that exists but has no database explains more than a folder that is gone. */
+const REASON_ORDER: readonly SeedUnavailableReason[] = ["missing_db", "same_dir", "missing_folder"];
+
 export interface SeedInclude {
 	settings?: boolean;
 	credentials?: boolean;
@@ -42,6 +53,8 @@ export interface SeedInclude {
 
 export interface SeedPreview {
 	available: boolean;
+	/** Why nothing can be imported; only set when `available` is false. */
+	reason?: SeedUnavailableReason;
 	source?: string;
 	counts?: {
 		settings: number;
@@ -69,16 +82,48 @@ const real = (p: string): string => {
 	try { return realpathSync(p); } catch { return resolve(p); }
 };
 
-/** The first candidate (separated like PATH) that holds a server database and is not this data dir. */
-export function pickSeedSource(list: string | undefined, dataDir: string): string | undefined {
+export interface SeedSourceLookup {
+	/** The stable data folder to copy from. */
+	source?: string;
+	/** Why there is none; never a path. */
+	reason?: SeedUnavailableReason;
+}
+
+/**
+ * The first candidate (separated like PATH) that holds a server database and is not this data dir, or the most
+ * specific reason why no candidate works.
+ */
+export function findSeedSource(list: string | undefined, dataDir: string): SeedSourceLookup {
 	const self = real(dataDir);
+	const misses = new Set<SeedUnavailableReason>();
 	for (const raw of (list ?? "").split(delimiter)) {
 		const dir = raw.trim();
 		if (!dir) continue;
-		if (real(dir) === self) continue;
-		if (existsSync(join(dir, "pipaya.db"))) return resolve(dir);
+		if (real(dir) === self) { misses.add("same_dir"); continue; }
+		if (!existsSync(dir)) { misses.add("missing_folder"); continue; }
+		if (existsSync(join(dir, "pipaya.db"))) return { source: resolve(dir) };
+		misses.add("missing_db");
 	}
-	return undefined;
+	return { reason: REASON_ORDER.find((r) => misses.has(r)) ?? "unset" };
+}
+
+/** The first candidate (separated like PATH) that holds a server database and is not this data dir. */
+export function pickSeedSource(list: string | undefined, dataDir: string): string | undefined {
+	return findSeedSource(list, dataDir).source;
+}
+
+/** One sentence naming the cause for a 404 or a thrown error: which cause, never a path. */
+export function describeSeedUnavailable(reason: SeedUnavailableReason): string {
+	switch (reason) {
+		case "unset":
+			return "no stable server data folder is configured: PIPAYA_SEED_FROM is empty or unset";
+		case "missing_folder":
+			return "the stable server data folder in PIPAYA_SEED_FROM does not exist";
+		case "missing_db":
+			return "the stable server data folder in PIPAYA_SEED_FROM has no pipaya.db yet (start the stable app once)";
+		case "same_dir":
+			return "PIPAYA_SEED_FROM includes this server's own data folder; no other usable source was found";
+	}
 }
 
 function openSource(path: string): Database {
@@ -194,8 +239,8 @@ function countVisibleEntries(dir: string): number {
 
 /** Read-only preview of what can be imported from the stable server on this machine. */
 export function inspectSeedSource(opts: { dataDir: string; sources: string | undefined }): SeedPreview {
-	const source = pickSeedSource(opts.sources, opts.dataDir);
-	if (!source) return { available: false };
+	const { source, reason } = findSeedSource(opts.sources, opts.dataDir);
+	if (!source) return { available: false, reason: reason ?? "unset" };
 	const counts = { settings: 0, credentials: 0, customProviders: 0, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
 	const skippedOAuth: string[] = [];
 
@@ -258,8 +303,8 @@ export function importFromStable(opts: {
 	mode?: SeedMode;
 	include?: SeedInclude;
 }): SeedResult {
-	const source = pickSeedSource(opts.sources, opts.dataDir);
-	if (!source) throw new Error("No stable server data folder found on this machine");
+	const { source, reason } = findSeedSource(opts.sources, opts.dataDir);
+	if (!source) throw new Error(describeSeedUnavailable(reason ?? "unset"));
 	const mode: SeedMode = opts.mode ?? "merge";
 	const replace = mode === "overwrite";
 	const include = {
