@@ -26,6 +26,7 @@ function makeStable(): void {
 	const db = openDb(join(stable, "pipaya.db"));
 	new ConnectionKeys(db, new SqliteCredentialStore(db));
 	setting(db, "default_model", { provider: "x", id: "y" });
+	setting(db, "events_pruned_through", 54321);
 	setting(db, "mcp_servers", [{ name: "search" }]);
 	setting(db, "device_id", "stable-device");
 	setting(db, "retention_state", { at: 1 });
@@ -98,6 +99,7 @@ describe("seedFromStable", () => {
 		const db = openDb(join(canary, "pipaya.db"));
 		const keys = (db.query("SELECT key FROM settings ORDER BY key").all() as { key: string }[]).map((k) => k.key);
 		expect(keys).toEqual(expect.arrayContaining(["default_model", "mcp_servers", "acp_profiles"]));
+		expect(keys).not.toContain("events_pruned_through");
 		expect(keys).not.toContain("device_id");
 		expect(keys).not.toContain("retention_state");
 		expect(db.query("SELECT provider_id FROM credentials").all()).toEqual([{ provider_id: "openai" }]);
