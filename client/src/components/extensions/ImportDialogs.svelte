@@ -112,6 +112,7 @@
 			</div>
 		{:else if preview}
 			{@const p = preview}
+			{@const features = featuresOf(p)}
 			<div class="rmodal" use:focusOk>
 				<header class="rhead" use:sheetPull={{ onclose: () => !busy.$import && oncancel(), disabled: !!busy.$import }}>
 					<span class="rmark info" aria-hidden="true"><Icon name="plus" /></span>
@@ -123,18 +124,19 @@
 						<strong>{manifestName(p.manifest)}</strong>
 						<span class="facts">{p.manifest.id} · {t("버전")} {p.manifest.version} · {filename}</span>
 						{#if manifestDescription(p.manifest)}<span class="rdesc">{manifestDescription(p.manifest)}</span>{/if}
-						<div class="tags" aria-label={t("포함 기능")}>
-							<InlineFacts items={featuresOf(p).map((feature) => t(feature))} />
-						</div>
+						{#if features.length}
+							<div class="tags" aria-label={t("포함 기능")}>
+								<InlineFacts items={features.map((feature) => t(feature))} />
+							</div>
+						{/if}
 					</div>
 					{#if !replacement}
 						<p class="hint">{t("{name}에 접속한 모든 기기가 공유합니다", { name: serverName })}</p>
+					{:else}
+						<Notice tone="warn" size="sm">{t("같은 ID의 버전 {version}을 교체합니다.", { version: replacement.package.manifest.version })} {willResume ? t("실행 중이던 확장이며 새 권한이 없어 교체 직후 바로 다시 실행됩니다.") : t("실행 중인 확장은 중지되고 새 패키지는 꺼진 상태가 됩니다.")}{#if replacement.enabled && !willResume && !extensions.safeMode} {t("새 권한을 요청하므로 다시 켜야 합니다.")}{/if}</Notice>
 					{/if}
 					<h5 class="rsub">{t("요청 권한과 실행 안내")}</h5>
 					<PermissionList pkg={p} />
-					{#if replacement}
-						<Notice tone="warn" size="sm">{t("같은 ID의 버전 {version}을 교체합니다.", { version: replacement.package.manifest.version })} {willResume ? t("실행 중이던 확장이며 새 권한이 없어 교체 직후 바로 다시 실행됩니다.") : t("실행 중인 확장은 중지되고 새 패키지는 꺼진 상태가 됩니다.")}{#if replacement.enabled && !willResume && !extensions.safeMode} {t("새 권한을 요청하므로 다시 켜야 합니다.")}{/if}</Notice>
-					{/if}
 				</div>
 				</DialogBody>
 				<DialogFooter rule safe wrap>
@@ -149,10 +151,10 @@
 <style>
 	/* above the settings window (z 60/61) it is opened from */
 	/* body and footer on the dialog gutters (DialogBody / DialogFooter); the footer stays put while the body scrolls */
-	.rmodal { display: flex; flex-direction: column; min-height: 0; font-size: var(--fs-md); line-height: 1.5; }
+	.rmodal { display: flex; flex-direction: column; min-height: 0; font-size: var(--fs-md); line-height: 20px; }
 	.rmark.info { background: var(--accent-soft, var(--bg-hover)); color: var(--accent, var(--text)); }
 	.rdesc { color: var(--text-dim); font-size: var(--fs-sm); overflow-wrap: anywhere; }
-	.rsub { margin: 4px 0 0; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); }
+	.rsub { margin: 4px 0 0; line-height: 16px; font-size: var(--fs-xs); font-weight: 600; color: var(--text-dim); }
 	.rhead { flex: none; display: flex; align-items: center; gap: 12px; padding: var(--dlg-head-t) var(--dlg-px) 0; }
 	.rhead h2 { margin: 0; font-size: var(--fs-lg); line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
 	.rmark { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--ok-soft); color: var(--ok); }
@@ -170,6 +172,6 @@
 		.rhead { padding: 16px var(--dlg-px) 0; }
 	}
 
-	.hint { overflow-wrap: anywhere; }
+	.hint { margin: 0; overflow-wrap: anywhere; }
 	.tags { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 </style>

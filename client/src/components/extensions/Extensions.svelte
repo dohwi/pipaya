@@ -658,11 +658,11 @@
 		<span class="market-copy">
 			<span class="market-head">
 				<strong>{t("확장 마켓플레이스")}</strong>
-				{#if catalog?.extensions.length}<Badge>{t("{n}개", { n: catalog.extensions.length })}</Badge>{/if}
+				{#if catalog?.extensions.length}<Badge size="sm">{t("{n}개", { n: catalog.extensions.length })}</Badge>{/if}
 			</span>
 			<span class="market-sub">{t("도구·테마·자동화 확장을 찾아 한 번에 설치합니다.")}</span>
 		</span>
-		<span class="market-go" aria-hidden="true"><span class="market-go-lbl">{t("열기")}</span><Icon name="chevron-right" /></span>
+		<span class="market-go" aria-hidden="true"><Icon name="chevron-right" /></span>
 	</button>
 
 	<section aria-labelledby="extensions-installed">
@@ -763,7 +763,7 @@
 
 	.bar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 	.bar-title { margin-right: auto; }
-	.market-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-set); color: var(--text); }
+	.market-btn { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-set); color: var(--text); }
 	@media (hover: hover) {
 		.market-btn:hover:not(:disabled) { background: var(--bg-hover); border-color: var(--border-strong); }
 		.market-btn:hover:not(:disabled) .market-go { color: var(--text); }
@@ -773,18 +773,14 @@
 	.market-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.market-btn:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); cursor: default; }
 	.market-btn:disabled .market-ico, .market-btn:disabled .market-head strong, .market-btn:disabled .market-sub, .market-btn:disabled .market-go { color: var(--disabled-fg); }
-	.market-ico { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--radius-control); background: var(--bg-active); border: 1px solid var(--border); color: var(--text); }
+	.market-ico { flex: none; width: 40px; height: 40px; display: grid; place-items: center; border-radius: var(--radius-control); background: var(--bg-active); border: 1px solid var(--border); color: var(--text); }
 	.market-ico :global(svg) { width: 18px; height: 18px; }
 	.market-copy { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 	.market-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 	.market-head strong { font-size: var(--fs-md); line-height: 20px; font-weight: 600; color: var(--text); }
 	.market-sub { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.market-go { flex: none; display: inline-flex; align-items: center; gap: 4px; color: var(--text-dim); }
-	.market-go-lbl { font-size: var(--fs-sm); line-height: 20px; }
 	.market-go :global(svg) { width: 16px; height: 16px; transition: transform var(--motion-fast) var(--ease-exit); }
-	@media (max-width: 600px) {
-		.market-go-lbl { display: none; }
-	}
 	.adds { display: flex; gap: 8px; }
 	.adds > :global(.btn) { flex: 1 1 0; min-width: 0; }
 	/* a <label> styled as the button: the file input fills it, invisible, so a click anywhere opens the picker; the ring follows the input */
@@ -792,6 +788,4 @@
 	.file.disabled { color: var(--disabled-fg); cursor: default; }
 	.file input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; }
 	.file:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-
 </style>
