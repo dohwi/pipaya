@@ -33,7 +33,7 @@ export function patchHtml(node: HTMLElement, input: PatchInput) {
 		// Raw HTML/text may join the preceding text node. Only split at a block opener,
 		// and never infer a safe cut from the common prefix of arbitrary HTML strings.
 		const tail = settled && (!decorate || decorationKey !== undefined) ? html.slice(settled.length) : "";
-		if (settled && /^<(?:p|h[1-6]|div|ul|ol|hr|blockquote)(?:[ >])/.test(tail)) {
+		if (settled && /^<(?:p|pre|h[1-6]|div|ul|ol|hr|blockquote)(?:[ >])/.test(tail)) {
 			const key = decorate ? decorationKey : undefined;
 			if (prefix && prefix.html === settled && prefix.key === key && prefix.end.parentNode === node) {
 				merge(node, parse(tail), prefix.end);
@@ -66,7 +66,11 @@ function merge(parent: Node, next: readonly Node[], after?: ChildNode) {
 		cur = old.nextSibling;
 		if (old.nodeType !== nu.nodeType || old.nodeName !== nu.nodeName) old.replaceWith(nu);
 		else if (old.nodeType === ELEMENT) mergeElement(old as Element, nu as Element);
-		else if (old.nodeValue !== nu.nodeValue) old.nodeValue = nu.nodeValue;
+		else if (old.nodeValue !== nu.nodeValue) {
+			// Replacing text collapses selections in the unchanged portion of a growing preview.
+			if (old.nodeType === 3 && nu.nodeValue?.startsWith(old.nodeValue!)) (old as Text).appendData(nu.nodeValue.slice(old.nodeValue!.length));
+			else old.nodeValue = nu.nodeValue;
+		}
 	}
 	while (cur) {
 		const old = cur;

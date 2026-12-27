@@ -5,7 +5,7 @@ import { getLang, t } from "./i18n";
 import { remoteImageHost } from "./remote-image";
 import { filePathOf, fileRefOfHref, formatFileLine, isImagePath, isLocalFilePath, isWorkdirPath, mediaKindOf, splitFilePath } from "./files";
 import { groupPictures } from "./gallery";
-import { BARE_URL_END, MARKED_OPTIONS, NO_INDENTED_CODE, blocksOf, hideFenceTail, hideMarkerTail, streamSplit } from "./markdown-split";
+import { BARE_URL_END, MARKED_OPTIONS, NO_INDENTED_CODE, blocksOf, hideFenceTail, hideMarkerTail, largeRowTail, streamSplit } from "./markdown-split";
 import { FAST_SETEXT } from "./markdown-stream-lex";
 import { highlightCode } from "./code-highlight";
 
@@ -234,6 +234,13 @@ export function renderStreaming(full: string): string {
 
 /** Preserve the boundary between independently sanitized blocks for incremental DOM updates. */
 export function renderStreamingParts(full: string): { html: string; settled: string; tailChars: number } {
+	const preview = largeRowTail(full);
+	if (preview !== undefined) {
+		// No untrusted markup: a literal text preview until the block settles. The normal parser and
+		// sanitizer still own every formatted block, including this one on stop or completion.
+		const settled = preview ? renderHead(full.slice(0, preview)) : "";
+		return { html: `${settled}<pre>${escapeHtml(full.slice(preview))}</pre>`, settled, tailChars: full.length - preview };
+	}
 	const src = hideMarkerTail(hideFenceTail(full));
 	const cut = streamSplit(src);
 	const settled = cut ? renderHead(src.slice(0, cut)) : "";
