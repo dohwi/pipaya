@@ -167,16 +167,15 @@
 		return r.top >= box.top && r.bottom <= box.bottom ? null : row;
 	}
 	// A late session_updated rebuilds activeTab. Only an actual change of location should restart scrolling.
-	const activeLocation = $derived(JSON.stringify([app.serverId, app.activeTab?.dir.path, app.activeTab?.tab.id, app.activeTab?.tab.kind === "session" && app.activeTab.tab.under]));
+	const activeLocation = $derived(JSON.stringify([app.serverId, app.activeTab?.dir.path ?? app.workdirAbs, app.activeTab?.tab.id, app.activeTab?.tab.kind === "session" && app.activeTab.tab.under]));
 	let lastMove = untrack(() => app.movedRow);
 	$effect(() => {
 		// Follow the moved row through its opening transition, even if another chat is active.
 		const moved = app.movedRow !== lastMove ? app.movedRow : null;
 		void app.activeId;
-		void app.sidebar.folded;
-		void app.sidebar.openDirs;
 		void app.tabProject;
 		void activeLocation;
+		void app.sidebar.revealTick;
 		const host = listEl;
 		if (!host) return;
 		lastMove = app.movedRow;

@@ -379,12 +379,16 @@ export class SidebarState {
     return changed;
   }
 
+  /** Explicit navigation can uncover the already-selected row without changing its identity. */
+  revealTick = $state(0);
+
   /**
    * Unfold the one node that holds `key` (a server's id or a project's key), so the row it stands for can be seen when
    * something opens in it. Folders are left as they are: the open folder's row is marked, and the tab bar lists its tabs.
    */
   reveal(key: string) {
     if (!this.folded.includes(key)) return;
+    this.revealTick++;
     this.folded = this.folded.filter((p) => p !== key);
     write(K.folded, this.folded);
   }
