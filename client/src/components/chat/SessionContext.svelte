@@ -10,7 +10,6 @@
 	import { untrack } from "svelte";
 	import { errorText, type Api, type ApiError } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
-	import type { Level } from "../../lib/status-level";
 	import type { SessionContext } from "../../lib/types";
 	import DialogBody from "../ui/DialogBody.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -18,7 +17,7 @@
 	import Segmented from "../ui/Segmented.svelte";
 	
 	/** One headline figure; `value` null: not measured yet. */
-	type Statistic = { label: string; value: string | null; unit: string; level: Level; note: string };
+	type Statistic = { label: string; value: string | null; unit: string; ink: string; note: string };
 	/** sessionId null: preview of a new conversation in `cwd`. */
 	let { sessionId, cwd = "", api, onclose, statistics = [], statisticsNote = "" }: { statistics?: Statistic[]; statisticsNote?: string; sessionId: string | null; cwd?: string; api: Api; onclose: () => void } = $props();
 	let data = $state<SessionContext | null>(null);
@@ -113,7 +112,7 @@
 						{#each statistics as s (s.label)}
 							<div class="stat">
 								<dt>{s.label}</dt>
-								<dd class="stat-value {s.level}" class:none={s.value === null}>{s.value ?? "—"}{#if s.value !== null}<span class="stat-unit">{s.unit}</span>{/if}</dd>
+								<dd class="stat-value" style:color={s.value === null ? "var(--text-faint)" : s.ink}>{s.value ?? "—"}{#if s.value !== null}<span class="stat-unit">{s.unit}</span>{/if}</dd>
 								{#if s.note}<dd class="stat-note">{s.note}</dd>{/if}
 							</div>
 						{/each}
@@ -281,10 +280,7 @@
 	.stat + .stat { border-left: 1px solid var(--border); }
 	.stat dt, .stat-note { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); }
 	.stat dd { margin: 0; }
-	.stat .stat-value { margin: 4px 0; font-size: var(--fs-2xl); font-weight: 600; line-height: 24px; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-	.stat .stat-value.warn { color: var(--warn); }
-	.stat .stat-value.danger { color: var(--danger); }
-	.stat .stat-value.none { color: var(--text-faint); }
+	.stat .stat-value { margin: 4px 0; font-size: var(--fs-2xl); font-weight: 600; line-height: 24px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 	.stat-unit { margin-left: 4px; font-size: var(--fs-xs); font-weight: 400; color: var(--text-dim); }
 
 	.source { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
@@ -306,7 +302,7 @@
 	/* the arrow turns in step with the body: same duration and curve as collapseIn (open) / collapseOut (close) */
 	.chev { flex: none; display: grid; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
 	.chev.open { transition: transform var(--motion-normal) var(--ease); }
-	.chev.open { transform: rotate(90deg); }
+	.chev.open { color: var(--info); transform: rotate(90deg); }
 	.chev :global(svg) { width: 16px; height: 16px; stroke-width: 2; }
 	.source-name { display: block; font-size: var(--fs-xs); line-height: 20px; }
 	.meta { display: block; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
@@ -314,6 +310,7 @@
 
 	.gap { margin-bottom: 8px; }
 	.tabs { margin-bottom: 8px; }
+	.tabs :global(button[aria-selected="true"]) { color: var(--info); }
 	/* the same 12px on all four sides of an opened card, and the same 8px between rows as outside it */
 	.inner { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 	.inner > .source, .inner > .note { margin: 0; }
@@ -331,11 +328,12 @@
 	.bar { display: flex; height: 8px; border-radius: var(--radius-xs); overflow: hidden; background: var(--bg-active); margin-bottom: 12px; }
 	.bar-seg { height: 100%; min-width: 4px; }
 	.bar-seg + .bar-seg { border-left: 1px solid var(--bg-side); }
-	.tone-info { background: var(--text); }
-	.tone-ok { background: var(--text-dim); }
-	.tone-warn { background: var(--text-faint); }
-	.tone-accent { background: var(--border-strong); }
-	.tone-muted { background: var(--border); }
+	/* Categories, not severities: built-in tools are not a warning. */
+	.tone-info { background: var(--info); }
+	.tone-ok { background: var(--ok); }
+	.tone-warn { background: var(--peer); }
+	.tone-accent { background: var(--text); }
+	.tone-muted { background: var(--text-faint); }
 	.bd-list { display: flex; flex-direction: column; gap: 4px; }
 	.bd-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: var(--fs-xs); line-height: 20px; color: var(--text); }
 	.bd-row.empty { color: var(--text-faint); }

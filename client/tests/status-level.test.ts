@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { cacheLevel, contextLevel, high, low, speedLevel } from "../src/lib/status-level";
+import { cacheLevel, contextLevel, high, low, showCompactionHint, speedLevel } from "../src/lib/status-level";
 
 describe("status line levels", () => {
-	test("context: amber from 20%, red from 40%", () => {
-		expect(contextLevel(5.5)).toBe("");
-		expect(contextLevel(19.9)).toBe("");
-		expect(contextLevel(20)).toBe("warn");
-		expect(contextLevel(39.9)).toBe("warn");
-		expect(contextLevel(40)).toBe("danger");
+	test("context: an early compaction hint is not a warning", () => {
+		expect(showCompactionHint(null)).toBe(false);
+		expect(showCompactionHint(19.9)).toBe(false);
+		expect(showCompactionHint(20)).toBe(true);
+		expect(contextLevel(20)).toBe("");
+		expect(contextLevel(46)).toBe("");
+	});
+	test("context: amber from 80%, red from 95%", () => {
+		expect(contextLevel(79.9)).toBe("");
+		expect(contextLevel(80)).toBe("warn");
+		expect(contextLevel(94.9)).toBe("warn");
+		expect(contextLevel(95)).toBe("danger");
 		expect(contextLevel(100)).toBe("danger");
 	});
 	test("no value, no colour", () => {

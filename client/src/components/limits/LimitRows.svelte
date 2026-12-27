@@ -24,6 +24,7 @@
 		<div class="row-wrap">
 			<div
 				class="row"
+				style:--bar={row.color}
 				role={row.remaining === null ? "group" : "meter"}
 				aria-label={row.pool ? `${row.pool} ${row.label}` : row.label}
 				aria-valuemin={row.remaining === null ? undefined : 0}
@@ -127,9 +128,14 @@
 		border-radius: inherit;
 		background: currentColor;
 	}
+	/* Match the mini bars, bringing even pale brand colours to 3:1 against the track. */
 	.fill,
 	.arc {
-		color: var(--text-dim);
+		color: color-mix(in srgb, var(--bar) 60%, var(--text));
+	}
+	/* A warm brand on the ring must not turn a healthy percentage amber. */
+	.value[data-tone="ok"] {
+		color: var(--ok);
 	}
 	.value {
 		text-align: right;
@@ -164,7 +170,7 @@
 		overflow-wrap: anywhere;
 		font-variant-numeric: tabular-nums;
 	}
-	/* switched off: the text in the faint grey and the bars a pale wash of what they were, lighter than any live bar, so
+	/* Switched off: faint text and neutral bars, lighter than any live bar, so
 	   a used-up account's full 5-hour window does not outweigh the accounts that can work (warn / danger included) */
 	.off .label,
 	.off .value,
@@ -173,6 +179,7 @@
 	}
 	.off .fill,
 	.off .arc {
+		color: var(--text-dim);
 		opacity: 0.3;
 	}
 	/* Keep the reset and spend in the middle column, outside the accessible meter. */

@@ -11,7 +11,7 @@
 	import { getPane } from "../../lib/pane";
 	import { visibleFooter, type FooterItemId } from "../../lib/footer-prefs";
 	import { averageSpeed, measuredSpeed } from "../../lib/output-speed";
-	import { cacheLevel, contextLevel, speedLevel } from "../../lib/status-level";
+	import { cacheLevel, contextLevel, showCompactionHint, speedLevel, type Level } from "../../lib/status-level";
 
 	const pane = getPane();
 	const chat = $derived(app.chatOf(pane.id));
@@ -268,8 +268,14 @@
 	let menuId = $state<string | null>(null);
 
 	const ring = 2 * Math.PI * 7;
-	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
-	const hitLevel = $derived(cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0)));
+	// A compaction hint can be useful early; only a nearly full window needs warning colours.
+	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct) || "info");
+	// Performance is descriptive, not an alert. Keep each metric's hue, softening lower readings.
+	function reading(hue: "ok" | "peer", level: Level) {
+		return level ? `color-mix(in srgb, var(--${hue}) ${level === "warn" ? 75 : 50}%, var(--text-dim))` : `var(--${hue})`;
+	}
+	const hitInk = $derived(reading("ok", cacheLevel(hit, Math.max(calls.length, chat?.usage?.turns ?? 0))));
+	const speedInk = (rate: number | null) => reading("peer", speedLevel(rate));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
 	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
@@ -280,7 +286,7 @@
 				? t("현재 컨텍스트 사용량을 아직 측정하지 못했습니다")
 				: (estimated ? t("컨텍스트 추정 {used}{window}", { used: ctx.toLocaleString(localeTag()), window: ctxWindow }) : t("컨텍스트 {used}{window}", { used: ctx.toLocaleString(localeTag()), window: ctxWindow })),
 			estimated ? t("마지막 모델 호출 기준이며, 새 입력과 도구 결과는 포함되지 않습니다") : "",
-			level && chat?.compaction?.supported ? t("컨텍스트 압축으로 오래된 기록을 요약할 수 있습니다") : "",
+			showCompactionHint(ctxPct) && chat?.compaction?.supported ? t("컨텍스트 압축으로 오래된 기록을 요약할 수 있습니다") : "",
 			chat?.compaction?.autoEnabled ? t("서버의 pi 자동 압축이 켜져 있습니다") : "",
 		]
 			.filter(Boolean)
@@ -324,9 +330,9 @@
 	});
 	/** The same figures for the context dialog, where both speeds always show. */
 	const statistics = $derived([
-		{ label: t("캐시 적중률"), value: hit === null ? null : pct(hit), unit: "%", level: hitLevel, note: lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) }) },
-		{ label: t("출력 속도"), value: tps === null ? null : speed(tps), unit: "tps", level: speedLevel(tps), note: tps === null ? "" : live !== null ? t("작성 중 추정") : measured !== null ? t("최근 응답") : t("대기 시간 포함") },
-		{ label: t("평균 속도"), value: average && speed(average.rate), unit: "tps", level: speedLevel(average?.rate ?? null), note: average ? t("응답 {n}개", { n: average.count }) : "" },
+		{ label: t("캐시 적중률"), value: hit === null ? null : pct(hit), unit: "%", ink: hitInk, note: lastHit === null ? "" : t("마지막 호출 {n}%", { n: pct(lastHit) }) },
+		{ label: t("출력 속도"), value: tps === null ? null : speed(tps), unit: "tps", ink: speedInk(tps), note: tps === null ? "" : live !== null ? t("작성 중 추정") : measured !== null ? t("최근 응답") : t("대기 시간 포함") },
+		{ label: t("평균 속도"), value: average && speed(average.rate), unit: "tps", ink: speedInk(average?.rate ?? null), note: average ? t("응답 {n}개", { n: average.count }) : "" },
 	]);
 	const statisticsNote = $derived([
 		prompt > 0 ? t("프롬프트 {prompt} 토큰 중 {read} 토큰을 캐시에서 읽었습니다", { prompt: prompt.toLocaleString(localeTag()), read: totals.cacheRead.toLocaleString(localeTag()) }) : t("응답 후 표시됩니다"),
@@ -343,7 +349,7 @@
 		{#each visible as id (id)}
 			{#if id === "elapsed"}
 				{#if elapsed}
-					<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
+					<StatusItem icon="clock" level="info" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
 				{/if}
 			{:else if id === "mcp" && mcpHere && mcpHere.failed > 0}
 				<!-- a failed server needs a look, so it stands on its own in red -->
@@ -363,9 +369,9 @@
 					<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 				{/if}
 			{:else if id === "cache" && (!emptyChat || hit !== null)}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" ink={hitInk} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 			{:else if id === "speed" && (!emptyChat || speedText)}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" ink={speedInk(footer.speed === "average" ? (average?.rate ?? null) : tps)} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 			{/if}
 			{#if id === setup[0]?.id}
 				<StatusItem icon="widgets" popup="menu" expanded={menuId === "setup"} onclick={(e) => menu?.click(e, "setup", () => setup.map((s) => s.item))} label={t("이 대화의 구성")} title={setupTip}>{t("구성")}</StatusItem>
