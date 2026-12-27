@@ -1847,10 +1847,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(back).to_be_focused()
             back.tap()
             expect(card.locator(".expand")).to_be_focused()
-            opt = card.get_by_role("switch", name="Sample 프리뷰 버전 사용")
-            expect(opt).not_to_be_checked()
+            # The preview choice lives on the extension's page, not on its list card.
+            expect(card.get_by_role("switch")).to_have_count(0)
             expect(card.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_visible()
+            card.locator(".expand").tap()
+            opt = settings.get_by_role("switch", name="Sample 프리뷰 버전 사용")
+            expect(opt).not_to_be_checked()
             opt.tap()
+            expect(opt).to_be_checked()
+            back.tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
             assert card.evaluate("""el => {
                 const name = el.querySelector('.who');

@@ -19,7 +19,6 @@
 	import { serverFields, serverProvides, serverText, serverTitle, srvKey, type ServerExt } from "../../lib/server-extension";
 	import { planPartialSave } from "../../lib/extensions/settings-save";
 	import { formKeys } from "../../lib/extensions/settings-store";
-	import PreviewSwitch from "./PreviewSwitch.svelte";
 	import Marketplace from "./Marketplace.svelte";
 	import { fetchCompanion, hasMarketUpdate, fetchPackage, type MarketEntry } from "../../lib/extensions/marketplace";
 	import { extensionUpdates } from "../../lib/extension-updates.svelte";
@@ -575,7 +574,6 @@
 			/>
 		{/snippet}
 		{#snippet notices()}
-			<PreviewSwitch kind="client" {id} name={manifestName(entry.package.manifest)} disabled={!!tasks.busy[id] || !!tasks.busy.$all || !!tasks.busy.$import} />
 			{#if entry.error}<Notice tone="danger" size="sm" animated role="status">{entry.error}</Notice>{/if}
 			{#if problem}<Notice tone="warn" size="sm" animated id="extension-blocked-{id}">{t("켤 수 없습니다.")} {problem}</Notice>
 			{:else if !on && src.needsApproval(id)}
@@ -612,6 +610,7 @@
 			needsServer={extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
 			onopenserver={pairedServer ? () => (selected = srvKey(pairedServer.name)) : undefined}
 			onback={closeDetail}
+			previewDisabled={!!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all}
 			onenable={() => enable(id)}
 			ondisable={() => disable(id)}
 			onsave={saveSettings.bind(null, openEntry)}
@@ -640,6 +639,7 @@
 			oncall={callServerMethod.bind(null, openServer)}
 			onpageevent={sendPageEvent.bind(null, openServer)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
+			previewDisabled={!!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all}
 			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
 			onback={closeDetail}
 			onsave={saveServerSettings.bind(null, openServer)}
@@ -716,7 +716,6 @@
 			<div class="ext-slot" animate:reflow>
 				<ExtensionRow id="extension-{srvKey(ext.name)}" logo={{ serverId: listed, kind: "server", id: ext.settingsId || ext.name, off: ext.enabled === false }} name={serverTitle(ext)} brief={ext.error || serverText(ext) || serverProvides(ext).join(", ")} busy={!!tasks.busy[srvKey(ext.name)]} dim={half || ext.enabled === false} onopen={() => (selected = srvKey(ext.name))}>
 					{#snippet notices()}
-						<PreviewSwitch kind="server" id={ext.name} name={serverTitle(ext)} disabled={!!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all} />
 						{#if half}{@render companionLine(ext.companion ?? "", !!tasks.busy.$import)}{/if}
 					{/snippet}
 					{#snippet control()}{#if upd}{@render updateButton(upd, !!tasks.busy[srvKey(ext.name)] || !!tasks.busy.$all)}{/if}{/snippet}
