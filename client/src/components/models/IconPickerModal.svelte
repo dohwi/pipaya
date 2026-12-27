@@ -34,10 +34,11 @@
 	let query = $state("");
 	/** Images already uploaded to the server (so one picture can be reused by several models). */
 	let uploaded = $state<string[]>([]);
+	let listFailed = $state(false);
 	let uploading = $state(false);
 	let error = $state("");
 	let file = $state<HTMLInputElement | null>(null);
-	onMount(() => { void api?.listIcons().then((r) => (uploaded = r.icons)).catch(() => {}); });
+	onMount(() => { void api?.listIcons().then((r) => (uploaded = r.icons)).catch(() => (listFailed = true)); });
 
 	async function upload(e: Event) {
 		const f = (e.currentTarget as HTMLInputElement).files?.[0];
@@ -64,6 +65,7 @@
 
 <PickerModal title={forConnection ? t("연결 로고") : t("아이콘")} {onclose} bind:query placeholder={forConnection ? t("로고 검색") : t("아이콘 검색")} width="s" minList="220px" empty={!showAuto && !hits.length ? t("일치하는 항목이 없습니다") : undefined}>
 	{#snippet list()}
+		{#if listFailed && !q}<Notice tone="warn" size="sm" role="status">{t("올린 이미지 목록을 불러오지 못했습니다")}</Notice>{/if}
 		<div class="grid" role="group" aria-label={forConnection ? t("연결 로고") : t("아이콘")}>
 			{#if showAuto}
 				<button type="button" class="pk-opt cell" aria-pressed={!value} title={autoLabel} onclick={() => onpick(undefined)}>
@@ -127,6 +129,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
+	.cell:active { background: var(--bg-hover); }
 	.cell:focus-visible {
 		outline-offset: -2px; /* inside the cell, like the other picker rows: the grid fills its scroll box edge to edge */
 		background: var(--bg-hover);
@@ -139,7 +142,8 @@
 		}
 	}
 	.cell[aria-pressed="true"] {
-		border-color: var(--accent, var(--text));
+		border-color: var(--accent);
+		background: var(--bg-hover);
 		color: var(--text);
 	}
 	.plus {

@@ -14,15 +14,18 @@
 	import { ICON_COLORS, ICON_COLOR_NAMES, oneCharacter } from "@shared/sidebar-icons";
 	import { errorText } from "../../lib/api";
 	import { msg, t } from "../../lib/i18n";
+	import { gridStep } from "../../lib/grid-nav";
 	import { ICON_GALLERY } from "../../lib/icon-gallery";
 	import { pictureToPng } from "../../lib/icon-tile";
 	import { letterMark, tileOf } from "../../lib/project-icons.svelte";
+	import { rovingKeys } from "../../lib/roving";
 	import { app } from "../../lib/store.svelte";
 	import Button from "./Button.svelte";
 	import DialogBody from "./DialogBody.svelte";
 	import DialogFooter from "./DialogFooter.svelte";
 	import EmptyState from "./EmptyState.svelte";
 	import FormField from "./FormField.svelte";
+	import Icon from "./Icon.svelte";
 	import IconTile from "./IconTile.svelte";
 	import Modal from "./Modal.svelte";
 	import SearchField from "./SearchField.svelte";
@@ -54,6 +57,8 @@
 	let color = $state<IconColor | undefined>(start?.color);
 	let glyph = $state<string>();
 	let picture = $state<string>();
+	let grid = $state<HTMLDivElement>();
+	let focusedGlyph = $state<string>();
 	let query = $state("");
 	let busy = $state<"" | "read" | "save">("");
 	let file = $state<HTMLInputElement | null>(null);
@@ -73,6 +78,18 @@
 	});
 	const q = $derived(query.trim().toLowerCase());
 	const shapes = $derived(Object.entries(ICON_GALLERY).filter(([id, g]) => !q || `${id} ${g.label} ${t(g.label)} ${g.words}`.toLowerCase().includes(q)));
+
+	const glyphStop = $derived(shapes.find(([id]) => id === (focusedGlyph ?? glyph))?.[0] ?? shapes[0]?.[0]);
+
+	function gridKeys(e: KeyboardEvent) {
+		if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !/^(Arrow|Home|End)/.test(e.key)) return;
+		if (!grid) return;
+		const cells = Array.from(grid.querySelectorAll("button"));
+		const next = gridStep(e.key, cells.indexOf(e.currentTarget as HTMLButtonElement), cells.map((el) => el.getBoundingClientRect()));
+		e.preventDefault();
+		if (next !== null) cells[next]?.focus();
+		else if (e.key === "ArrowUp") grid.closest("form")?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+	}
 
 	async function pick(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
@@ -108,44 +125,49 @@
 
 {#snippet colors()}
 	<FormField label={t("색")} group>
-		<div class="colors">
-			<button type="button" class="swatch auto" aria-pressed={!color} onclick={() => (color = undefined)}>{t("자동")}</button>
+		<div class="colors" use:rovingKeys={{ item: "button" }}>
+			<button type="button" class="swatch auto" tabindex={!color ? 0 : -1} aria-pressed={!color} onclick={() => (color = undefined)}>{t("자동")}</button>
 			{#each ICON_COLOR_NAMES as c (c)}
-				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} title={t(COLOR_LABEL[c])} onclick={() => (color = c)}></button>
+				<button type="button" class="swatch" style:--hue={ICON_COLORS[c].hue} style:--chroma={ICON_COLORS[c].chroma} tabindex={color === c ? 0 : -1} aria-pressed={color === c} aria-label={t(COLOR_LABEL[c])} title={t(COLOR_LABEL[c])} onclick={() => (color = c)}>
+					{#if color === c}<Icon name="check" />{/if}
+				</button>
 			{/each}
 		</div>
 	</FormField>
 {/snippet}
 
 <Modal {onclose} title={t("아이콘 바꾸기")} sub={title} width="s" layer={4} portal safeArea dismissible={busy !== "save"}>
+	{#snippet headerLead()}
+		<span class="preview" title={title}>
+			{#if choice?.kind === "image"}<img src="data:image/png;base64,{choice.picture}" alt="" />
+			{:else if choice && choice.kind !== "auto"}<IconTile tile={choice.tile} size={40} />
+			{:else}{@render current(kind === "auto" ? "auto" : "saved")}{/if}
+		</span>
+	{/snippet}
 	<form id="icon-form" onsubmit={save}>
 		<DialogBody gap>
-			<div class="top">
-				<span class="preview">
-					{#if choice?.kind === "image"}<img src="data:image/png;base64,{choice.picture}" alt="" />
-					{:else if choice && choice.kind !== "auto"}<IconTile tile={choice.tile} size={40} />
-					{:else}{@render current(kind === "auto" ? "auto" : "saved")}{/if}
-				</span>
-				<span class="who">{title}</span>
-			</div>
-			<Segmented label={t("아이콘")} value={kind} options={[{ id: "auto", label: t("자동") }, { id: "glyph", label: t("기본 아이콘") }, { id: "tile", label: t("글자·이모지") }, { id: "image", label: t("이미지") }]} onchange={(k) => (chosen = k)} />
+			<Segmented scale label={t("아이콘")} value={kind} options={[{ id: "auto", label: t("자동") }, { id: "glyph", label: t("기본 아이콘") }, { id: "tile", label: t("글자·이모지") }, { id: "image", label: t("이미지") }]} onchange={(k) => (chosen = k)} />
 			{#if kind === "auto"}
 				<p class="note">{autoNote}</p>
 			{:else if kind === "glyph"}
-				<SearchField label={t("아이콘 검색")} bind:value={query} onkeydown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />
-				<div class="grid" role="group" aria-label={t("기본 아이콘")}>
+				<SearchField label={t("아이콘 검색")} bind:value={query} onkeydown={(e) => {
+					if (e.key === "Enter" || e.key === "ArrowDown") e.preventDefault();
+					if (e.key === "ArrowDown") grid?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
+				}} />
+				<div class="grid" bind:this={grid} role="group" aria-label={t("기본 아이콘")}>
 					{#each shapes as [id, g] (id)}
-						<button type="button" class="cell" aria-pressed={glyph === id} aria-label={t(g.label)} title={t(g.label)} onclick={() => (glyph = id)}>
+						<button type="button" class="cell" onkeydown={gridKeys} tabindex={glyphStop === id ? 0 : -1} onfocus={() => (focusedGlyph = id)} onblur={() => (focusedGlyph = undefined)} aria-pressed={glyph === id} aria-label={t(g.label)} title={t(g.label)} onclick={() => (glyph = id)}>
 							<svg viewBox="0 0 24 24" aria-hidden="true"><path d={g.path} /></svg>
 						</button>
 					{:else}
-						<div class="none"><EmptyState>{t("일치하는 아이콘이 없습니다")}</EmptyState></div>
+						<div class="none" role="status"><EmptyState>{t("일치하는 아이콘이 없습니다")}</EmptyState></div>
 					{/each}
 				</div>
 				{@render colors()}
 			{:else if kind === "tile"}
-				<FormField label={t("글자나 이모지 하나")} hint={t("비워 두면 이름의 첫 글자를 씁니다")}>
+				<FormField label={t("글자나 이모지 하나")} hint={badText ? undefined : t("비워 두면 이름의 첫 글자를 씁니다")}>
 					<input class="field" bind:value={text} maxlength={40} aria-invalid={badText} autocomplete="off" />
+					{#if badText}<small class="invalid" role="alert">{t("글자나 이모지를 하나만 입력하세요")}</small>{/if}
 				</FormField>
 				{@render colors()}
 			{:else}
@@ -166,20 +188,6 @@
 	form {
 		display: contents;
 	}
-	.top {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.who {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--fs-sm);
-		line-height: 20px;
-		font-weight: 600;
-	}
 	.preview {
 		display: grid;
 		place-items: center;
@@ -194,6 +202,11 @@
 		object-fit: contain;
 		border-radius: inherit;
 	}
+	.invalid {
+		color: var(--danger);
+		font-size: var(--fs-xs);
+		line-height: 20px;
+	}
 	.note {
 		margin: 0;
 		font-size: var(--fs-sm);
@@ -206,8 +219,13 @@
 		grid-template-columns: repeat(auto-fill, minmax(40px, 1fr));
 		align-content: start;
 		gap: 4px;
+		/* Don't let the flex body shrink the grid to zero in a short window. */
+		flex: none;
 		height: 216px;
 		overflow-y: auto;
+	}
+	@media (max-height: 640px) {
+		.grid { height: 128px; } /* three rows and two gaps */
 	}
 	.none {
 		grid-column: 1 / -1;
@@ -233,10 +251,11 @@
 		stroke-linejoin: round;
 	}
 	.cell[aria-pressed="true"] {
-		border-color: var(--border-strong);
+		border-color: var(--accent);
 		background: var(--bg-hover);
 		color: var(--text);
 	}
+	.cell:active { background: var(--bg-hover); }
 	.cell:focus-visible {
 		outline-offset: -2px; /* the grid clips at its edge */
 	}
@@ -252,6 +271,10 @@
 		gap: 8px;
 	}
 	.swatch {
+		display: grid;
+		place-items: center;
+		color: white;
+		font-size: 16px;
 		width: 28px;
 		height: 28px;
 		padding: 0;
@@ -267,9 +290,13 @@
 		color: var(--text-dim);
 		font-size: var(--fs-sm);
 	}
-	.swatch[aria-pressed="true"] {
-		outline: 2px solid var(--text);
-		outline-offset: 1px;
+	.swatch.auto[aria-pressed="true"] {
+		border-color: var(--accent);
+		background: var(--bg-hover);
+		color: var(--text);
+	}
+	.swatch:active {
+		opacity: 0.8;
 	}
 	@media (pointer: coarse) {
 		.swatch {
