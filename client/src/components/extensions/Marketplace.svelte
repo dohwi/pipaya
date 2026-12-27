@@ -227,7 +227,9 @@
 		<SettingRow label={autoCheckLabel} hint={t("이 기기에서 백그라운드 및 확장 목록 자동 조회를 설정합니다. 꺼도 마켓을 직접 열거나 새로고침할 수 있습니다.")}>
 			<Switch label={autoCheckLabel} checked={extensionUpdates.autoCheck} onchange={extensionUpdates.setAutoCheck} />
 		</SettingRow>
-		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working} />
+		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working}>
+			{#snippet option(item)}<span class:chosen={!working && source === item.id}>{item.label}</span>{/snippet}
+		</Segmented>
 		{#if source === "official"}
 		<div class="hints">
 			<p class="hint">{catalog?.description || t("공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.")}</p>
@@ -257,7 +259,7 @@
 								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 							{/if}
 							{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
-							{#if have && !newer}<Badge>{t("설치됨")}</Badge>{/if}
+							{#if have && !newer}<Badge tone="info">{t("설치됨")}</Badge>{/if}
 						</div>
 						{#if newer && have?.version}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
@@ -356,6 +358,7 @@
 {/if}
 
 <style>
+	.chosen { color: var(--info); }
 	.hints { display: flex; flex-direction: column; gap: 4px; }
 	.hints .hint { margin: 0; }
 	.hint { overflow-wrap: anywhere; }
@@ -372,9 +375,8 @@
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; min-height: var(--control-h-sm); align-content: center; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
-	/* the code link reads as a link: same grey as the facts, underlined on hover */
-	.page { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none; border-radius: 4px; }
-	.page:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+	.page { display: inline-flex; align-items: center; gap: 4px; color: var(--info); text-decoration: none; border-radius: var(--radius-xs); }
+	@media (hover: hover) { .page:hover { text-decoration: underline; text-underline-offset: 2px; } }
 	.page :global(svg) { width: 12px; height: 12px; }
 	.list :global(.btn svg) { width: 14px; height: 14px; flex: none; stroke-width: 2; }
 	.desc { margin: 0; flex: 1; color: var(--text-dim); overflow-wrap: anywhere; }

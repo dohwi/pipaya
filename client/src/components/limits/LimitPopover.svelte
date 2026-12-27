@@ -245,7 +245,7 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		font-weight: 600;
-		color: var(--text);
+		color: var(--info);
 	}
 	.issue { color: var(--warn); }
 	@media (pointer: coarse) {

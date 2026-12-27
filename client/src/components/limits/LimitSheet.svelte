@@ -15,7 +15,7 @@
 	import { scrollMemory } from "../../lib/scroll-memory";
 
 	/** All accounts by provider, usable first. Keep the scroll position per server unless opened at a specific tile. */
-	let { tiles, server, active = new Set(), focus = null, onclose }: { tiles: LimitTile[]; server: string; active?: ReadonlySet<string>; focus?: string | null; onclose: () => void } = $props();
+	let { tiles, server, active = new Set(), focus = null, account, onclose }: { tiles: LimitTile[]; server: string; active?: ReadonlySet<string>; focus?: string | null; account?: string; onclose: () => void } = $props();
 
 	// svelte-ignore state_referenced_locally
 	const memory = viewMemory(server);
@@ -93,7 +93,7 @@
 					</div>
 					<div class="accts">
 					{#each g.accounts as a (a.key)}
-						<div class="acct" class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
+						<div class="acct" aria-current={a.key === account && count > 1 ? "true" : undefined} class:off={a.off} role="group" aria-label={a.name} title={a.off ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 							<div class="who">
 								<span class="identity">
 									<span class="name" title={a.name}>{a.name}</span>
@@ -215,6 +215,11 @@
 		background: var(--bg-side);
 		font-size: var(--fs-xs);
 		line-height: 16px;
+	}
+	/* Keep the account that opened “All” identifiable even among several of the same provider. */
+	.acct[aria-current="true"] {
+		outline: 2px solid var(--info);
+		outline-offset: -2px;
 	}
 	.windows {
 		display: grid;

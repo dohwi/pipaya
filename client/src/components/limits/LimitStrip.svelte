@@ -39,7 +39,7 @@
 		const e = extensions.installed.find((x) => x.package.manifest.id === id);
 		return e ? manifestName(e.package.manifest) : undefined;
 	};
-	let sheet = $state<{ focus: string | null } | null>(null);
+	let sheet = $state<{ focus: string | null; account?: string } | null>(null);
 	let scroller = $state<HTMLElement>();
 	/** The edge chevrons: a page of meters that way (they show only on an edge that hides some, see `.hint` below). */
 	function page(direction: -1 | 1) {
@@ -118,9 +118,10 @@
 	function all() {
 		// the sheet lists tiles: an account's meter opens it on the tile the account belongs to
 		const focus = popMeter?.tile.id ?? null;
+		const account = popTile?.accounts[0]?.key;
 		// The sheet should restore the meter, not its own disappearing opener in the portal.
 		returnToMeter();
-		sheet = { focus };
+		sheet = { focus, account };
 	}
 	$effect(() => {
 		if (!pop) return;
@@ -209,7 +210,7 @@
 {/if}
 {#if sheet && server}
 	<!-- a server switch closes it: what it remembers belongs to the server it opened on -->
-	{#key server}<LimitSheet {tiles} {server} {active} focus={sheet.focus} onclose={() => (sheet = null)} />{/key}
+	{#key server}<LimitSheet {tiles} {server} {active} focus={sheet.focus} account={sheet.account} onclose={() => (sheet = null)} />{/key}
 {/if}
 
 <style>
