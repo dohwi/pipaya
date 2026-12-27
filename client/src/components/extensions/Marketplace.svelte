@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { onDestroy, untrack } from "svelte";
 	import { backTrail } from "../../lib/back-steps.svelte";
 	import { removalHint, type ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
@@ -36,7 +36,24 @@
 	}
 
 	const catalog = $derived(extensionUpdates.catalog);
-	let { onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
+	let { servers, mayInstall, adminHint, readProblem, installEntry, readServer, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: {
+		servers: ServerExt[];
+		mayInstall: boolean;
+		adminHint: string;
+		readProblem: string;
+		installEntry: (entry: MarketEntry) => Promise<void>;
+		readServer: () => Promise<ServerExt[] | undefined>;
+		/** The server picked in settings, not necessarily the open one. */
+		api: Api | null;
+		serverId?: string | null;
+		src: ExtensionSource;
+		onchanged: () => Promise<void>;
+		onclose: () => void;
+		onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void;
+		initialQuery?: string;
+	} = $props();
+	let alive = true;
+	onDestroy(() => { alive = false; });
 
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
@@ -45,13 +62,11 @@
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
-	let canManage = $state(false);
-	let serverHave = $state.raw(new Map<string, ServerExt>());
-	let serverError = $state("");
+	const serverHave = $derived(new Map(servers.map(e => [e.name, e])));
 	let readingServer = $state(false);
 	const busy = $derived(!!working || loading || readingServer);
 	backTrail({ place: () => source, key: (p) => p, restore: (p) => (source = p), ready: () => !working });
-	const serverReady = $derived(!!api && !serverError);
+	const serverReady = $derived(!!api && mayInstall && !readingServer);
 
 	/** Whether a client extension is installed on the listed server */
 	const installed = (id: string) => (void app.extensionStoreTick, app.clientExtensionsOf(serverId ?? app.serverId)).find((e) => e.id === id);
@@ -101,17 +116,15 @@
 		askingServer = "";
 		const s = both ? serverOf(entry) : undefined;
 		if (s) {
-			if (!api || s.source.type !== "git") return;
 			working = entry.id;
 			error = "";
 			try {
-				const { repo, dir, ref, commit } = s.source;
-				await api.installServerExtension({ id: s.id, repo, ...(dir ? { dir } : {}), ref, commit });
-				await Promise.all([refreshServer(), onchanged()]);
+				if (!await install(s)) return;
 			} catch (cause) {
 				error = errorText(cause);
-				working = "";
 				return;
+			} finally {
+				working = "";
 			}
 		}
 		await pick(entry);
@@ -121,7 +134,8 @@
 		working = entry.id;
 		error = "";
 		try {
-			onpick(await fetchPackage(entry), entry);
+			const pkg = await fetchPackage(entry);
+			if (alive) onpick(pkg, entry);
 		} catch (cause) {
 			error = errorText(cause);
 		} finally {
@@ -130,21 +144,16 @@
 	}
 
 	async function refreshServer() {
-		const target = api;
-		serverError = "";
-		readingServer = !!target;
-		if (!target) return;
-		try {
-			const { extensions, canManage: admin } = await target.serverExtensions();
-			if (target !== api) return;
-			canManage = admin === true;
-			serverHave = new Map(extensions.map((e) => [e.name, e]));
-			onservers(extensions);
-		} catch (cause) {
-			if (target === api) serverError = errorText(cause);
-		} finally {
-			if (target === api) readingServer = false;
-		}
+		readingServer = true;
+		try { await readServer(); }
+		finally { readingServer = false; }
+	}
+
+	async function install(entry: MarketEntry) {
+		if (!alive || !serverReady || !api || entry.source.type !== "git") return false;
+		await installEntry(entry);
+		if (alive) await onchanged();
+		return alive;
 	}
 
 	function refresh() {
@@ -162,6 +171,7 @@
 	const confirming = $derived(catalog?.extensions.find((e) => e.id === (asking || askingServer)));
 
 	function startServer(entry: MarketEntry) {
+		if (!serverReady) return;
 		const c = companionOf(entry);
 		if (c && !installed(c.id)) asking = entry.id;
 		else void installServer(entry, false);
@@ -169,16 +179,13 @@
 
 	/** With `both`, the client half goes through the usual preview (permissions) right after the server half is in. */
 	async function installServer(entry: MarketEntry, both: boolean) {
-		if (!api || entry.source.type !== "git") return;
 		asking = "";
 		working = entry.id;
 		error = "";
 		try {
-			const { repo, dir, ref, commit } = entry.source;
-			await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
-			await Promise.all([refreshServer(), onchanged()]);
+			if (!await install(entry)) return;
 			const c = both ? companionOf(entry) : undefined;
-			if (c) onpick(await fetchPackage(c), c);
+			if (c) await pick(c);
 		} catch (cause) {
 			error = errorText(cause);
 		} finally {
@@ -195,11 +202,11 @@
 		try {
 			if (entry.kind === "server") {
 				if (!api) throw new Error(t("서버에 연결되어 있지 않습니다."));
-				if (!canManage || serverHave.get(entry.id)?.removal !== "managed") { removing = ""; return; }
+				if (!serverReady || serverHave.get(entry.id)?.removal !== "managed") { removing = ""; return; }
 				try { await api.removeServerExtension(entry.id, keepSettings); }
 				finally {
 					removing = "";
-					await Promise.all([refreshServer(), onchanged()]);
+					if (alive) await onchanged();
 				}
 			} else {
 				await src.remove(entry.id, { keepSettings });
@@ -218,7 +225,7 @@
 		untrack(() => { if (!catalog) void load(); });
 		return leave;
 	});
-	$effect(() => { if (source === "official") { serverHave = new Map(); void refreshServer(); } });
+	$effect(() => { if (source === "official") { untrack(() => { void refreshServer(); }); } });
 </script>
 
 <Modal {onclose} title={t("마켓플레이스")} width="3xl" maxHeight="var(--dvh)" layer={3} portal safeArea>
@@ -237,13 +244,15 @@
 		</div>
 		<SearchField label={t("확장 검색")} bind:value={query} />
 		{#if error}<Notice tone="danger" animated role="alert">{error}</Notice>{/if}
-		{#if serverError}<Notice tone="danger" animated role="alert">{serverError}</Notice>{/if}
+		{#if readProblem}<Notice tone="danger" animated role="alert">{readProblem}</Notice>
+		{:else if !api}<p class="hint">{t("서버에 연결되어 있지 않습니다.")}</p>
+		{:else if !readingServer && !mayInstall}<p class="hint">{adminHint}</p>{/if}
 		{#if loading}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 		<ul class="list">
 			{#each shown as entry (entry.id)}
 				{@const serverEntry = entry.kind === "server" ? serverHave.get(entry.id) : undefined}
 				{@const have = entry.kind === "server" ? serverEntry : installed(entry.id)}
-				{@const removalProblem = serverEntry ? removalHint(serverEntry, canManage) : ""}
+				{@const removalProblem = serverEntry ? removalHint(serverEntry, mayInstall) : ""}
 				{@const repo = repoLoc(entry)?.repo}
 				{@const star = repo ? stars[repo] : undefined}
 				{@const page = entryPageUrl(entry)}
@@ -312,10 +321,10 @@
 					{/if}
 					{#if entry.kind === "client" && have && askingServer !== entry.id}
 						{@const s = serverOf(entry)}
-						{#if s && !serverHave.has(s.id) && serverReady}
+						{#if s && !serverHave.has(s.id) && api && !readingServer}
 							<Notice tone="warn" size="sm" role="status">
 								{t("‘{name}’ 확장 필요", { name: s.name })}
-								{#snippet action()}<button type="button" disabled={busy} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
+								{#snippet action()}<button type="button" disabled={busy || !serverReady} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
 							</Notice>
 						{/if}
 					{/if}
