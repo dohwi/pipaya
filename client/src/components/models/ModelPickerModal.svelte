@@ -365,7 +365,7 @@
 				{#if expanded}{t("모델 옵션")}
 				{:else}
 					{#if hasAccount}<span class="account">{pin && info ? `${t("계정 고정")} · ${accountLabel(info)}` : `${t("계정")} ${t("자동")}`}</span>{/if}
-					{#if hasLevel}<span>{t("추론")} {shownLvl}</span>{/if}
+					{#if hasLevel}<span><span class="strength-label">{t("추론")} </span>{shownLvl}</span>{/if}
 					{#if showsTier}<span>{t("속도")} {selectedTier ? tierLabel(selectedTier) : t("자동")}</span>{/if}
 				{/if}
 				<Icon name="chevron-down" />
@@ -418,6 +418,9 @@
 		justify-items: center;
 		gap: 12px;
 		padding-block: 24px;
+	}
+	@media (max-width: 360px) {
+		.summary .strength-label { display: none; }
 	}
 	.order, .summary, .price { display: none; }
 	@media (pointer: coarse) {
