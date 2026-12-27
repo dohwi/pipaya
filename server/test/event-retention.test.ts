@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import { EVENT_RETENTION_MS } from "../src/app.ts";
 import { EventBus } from "../src/events.ts";
-import { MIGRATIONS, openDb } from "../src/db.ts";
+import { openDb } from "../src/db.ts";
 import { streamEvents } from "../src/sse.ts";
 
 const STALE_TS = () => Date.now() - EVENT_RETENTION_MS - 60_000;
@@ -230,21 +233,45 @@ describe("SSE replay recovery", () => {
 	});
 });
 
-for (const surviving of [0, 2]) test(`upgrading after legacy retention restores a replay floor with ${surviving} survivors`, async () => {
-	const db = openDb(":memory:");
+for (const surviving of [0, 2]) test(`reopening after legacy retention repairs the prefix with ${surviving} survivors`, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "replay-floor-"));
+	const file = join(dir, "events.db");
+	let db = openDb(file);
 	try {
-		const bus = new EventBus(db);
+		let bus = new EventBus(db);
 		for (let i = 0; i < 6; i++) bus.publish(null, "ping", {});
-		db.exec("DELETE FROM settings WHERE key = 'events_pruned_through'");
+		// A downgraded server prunes without updating settings, despite a current user_version.
+		stale(db, 1);
+		expect(bus.prune(EVENT_RETENTION_MS)).toBe(1);
 		db.query("DELETE FROM events WHERE id <= ?").run(6 - surviving);
-		const step = MIGRATIONS[67];
-		if (typeof step !== "string") throw new Error("missing v68 migration");
-		db.exec(step);
+		db.close();
+		db = openDb(file);
+		bus = new EventBus(db);
 		expect(bus.prune(EVENT_RETENTION_MS)).toBe(0);
 		expect(bus.prunedThrough()).toBe(6 - surviving);
 		const sink = openStream(bus, { recovery: "1", after: "2" });
 		expect(await waitFor(() => sink.chunks.some(c => c.startsWith("event: replay_reset")))).toBe(true);
 		expect(sink.replayed()).toEqual([]);
 		sink.res.emit("close");
-	} finally { db.close(); }
+	} finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("reopening with an interior hole never lowers an existing retention floor or invents one", () => {
+	const dir = mkdtempSync(join(tmpdir(), "replay-gap-"));
+	const file = join(dir, "events.db");
+	let db = openDb(file);
+	try {
+		let bus = new EventBus(db);
+		for (let i = 0; i < 5; i++) bus.publish(null, "ping", {});
+		db.exec("DELETE FROM events WHERE id = 2");
+		db.close();
+		db = openDb(file);
+		bus = new EventBus(db);
+		expect(bus.prunedThrough()).toBe(0);
+		stale(db, 4);
+		bus.prune(EVENT_RETENTION_MS);
+		db.close();
+		db = openDb(file);
+		expect(new EventBus(db).prunedThrough()).toBe(4);
+	} finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });

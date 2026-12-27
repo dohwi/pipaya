@@ -485,13 +485,7 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	CREATE TRIGGER IF NOT EXISTS invalidate_tool_preview AFTER UPDATE OF role, data ON messages
 	WHEN OLD.role = 'toolResult' BEGIN
 		DELETE FROM tool_previews WHERE session_id = OLD.session_id AND seq = OLD.seq;
-	END;
-	-- Older servers pruned before tracking a replay floor. Recover a missing prefix once;
-	-- in an empty log the AUTOINCREMENT high-water mark survives the final deletion.
-	INSERT OR IGNORE INTO settings(key, data)
-	SELECT 'events_pruned_through', CAST(floor AS TEXT) FROM (
-		SELECT COALESCE((SELECT MIN(id) - 1 FROM events), (SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS floor
-	) WHERE floor > 0;`,
+	END;`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */
@@ -557,6 +551,15 @@ export function openDb(path: string): Database {
 	db.exec("PRAGMA busy_timeout = 5000");
 	db.exec(`PRAGMA journal_size_limit = ${WAL_JOURNAL_SIZE_LIMIT}`);
 	migrate(db);
+	// A legacy binary may have run retention on this same file after the schema upgrade.
+	// Recover only a missing prefix at open, never holes in a live or filtered stream.
+	// An empty log retains the last assigned id. Never lower a recorded non-prefix prune.
+	db.exec(`INSERT INTO settings(key, data)
+		SELECT 'events_pruned_through', CAST(floor AS TEXT) FROM (
+			SELECT COALESCE((SELECT MIN(id) - 1 FROM events), (SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0) AS floor
+		) WHERE floor > 0
+		ON CONFLICT(key) DO UPDATE SET data = excluded.data
+		WHERE CAST(excluded.data AS INTEGER) > CAST(settings.data AS INTEGER)`);
 	if (fileDb) {
 		for (const file of [path, `${path}-wal`, `${path}-shm`]) {
 			if (existsSync(file)) try { chmodSync(file, 0o600); } catch { /* unsupported FS */ }
