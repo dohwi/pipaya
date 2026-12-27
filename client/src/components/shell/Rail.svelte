@@ -578,6 +578,10 @@
 		color: var(--disabled-fg);
 		background: color-mix(in srgb, var(--bg-hover) 28%, transparent);
 	}
+	/* A picture or coloured tile does not inherit disabled-fg. Keep the corner pin at full contrast. */
+	.agent[aria-disabled="true"]:not(.active) > :global(:is(.tile, .pmark)) {
+		opacity: 0.45;
+	}
 	/* the left bar stays on the rail's edge: the tray's 4px padding + 1px border + its own offset from the 48px column */
 	.agent.proj-head.active::before,
 	.agent.dir.member.active::before {
@@ -590,8 +594,9 @@
 	/* a pinned folder: the pin glyph in the corner, a sibling of the tile's content (a PinMark inside .agent would mask it) */
 	.pin-mark {
 		position: absolute;
-		bottom: 4px;
-		right: 4px;
+		/* The 9px pin fits the 9px gutter around a member mark; the glyph itself is inset. */
+		bottom: 0;
+		right: 0;
 		display: grid;
 		pointer-events: none;
 	}
