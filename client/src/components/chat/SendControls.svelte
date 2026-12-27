@@ -180,7 +180,7 @@
 	{#key mode}
 		<div class="set" in:chipIn out:chipOut>
 			{#if mode === "compacting"}
-				<span class="compacting" role="status"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> {t("압축 중")}</span>
+				<span class="compacting" role="status" aria-label={t("압축 중")}><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> <span class="status-label">{t("압축 중")}</span></span>
 				<button class="send tap" class:on={canSend} onclick={onsend} disabled={!canSend} aria-label={t("보내기")}>
 					{#if sending}<Spinner />{:else}<Icon name="send" />{/if}
 				</button>
@@ -508,6 +508,15 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Keep the animated status and both actions even with a microphone on a small phone. */
+	@container (max-width: 420px) {
+		.compacting {
+			padding: 0;
+		}
+		.compacting .status-label {
+			display: none;
+		}
 	}
 	@container (max-width: 340px) {
 		.slot {

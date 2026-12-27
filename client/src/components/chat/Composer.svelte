@@ -1796,7 +1796,6 @@
 			{/key}
 			<ExtensionMount slot="composer.toolbar" />
 			</div>
-			<span class="grow"></span>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
 				<IconButton icon="unlock" label={lockLabel} title={shortcutTitle(lockLabel, lockKey)} onclick={toggleLock} />
@@ -1959,6 +1958,13 @@
 		gap: inherit;
 		min-width: 0;
 		transition: filter var(--motion-slow) var(--ease-std), opacity var(--motion-normal) var(--ease-std);
+	}
+	/* Reserve the full send stack, including both sets while they crossfade. */
+	.send-slot {
+		flex: none;
+	}
+	.tools {
+		flex: 1;
 	}
 	.locked .bar > [inert] {
 		filter: grayscale(1) blur(6px);

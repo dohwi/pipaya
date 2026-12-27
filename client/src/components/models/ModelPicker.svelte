@@ -53,26 +53,59 @@
 	}
 </script>
 
-<ModelField
-	variant="inline"
-	bind:open
-	{models}
-	providers={app.providers}
-	value={eff.model ? { provider: eff.provider, model: selectedId } : null}
-	pinned={!!eff.accountPinned}
-	account={accountTag}
-	shownName={implicit ? reported?.name ?? t("CLI 기본 모델") : undefined}
-	nextTurn={!!id && !!app.running[id]}
-	retrying={!!app.chatOf(id)?.retrying}
-	nextConnection={!!pending}
-	level={eff.thinkingLevel}
-	tier={eff.serviceTier}
-	tierApi={app.api}
-	favs={app.favModels}
-	label={t("모델 선택")}
-	onfav={(p, id) => app.toggleFavModel(p, id)}
-	onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
-	onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers), null, null, () => (open = true))}
-	onpick={pick}
-	onoption={pick}
-/>
+<div class="model-slot">
+	<ModelField
+		variant="inline"
+		bind:open
+		{models}
+		providers={app.providers}
+		value={eff.model ? { provider: eff.provider, model: selectedId } : null}
+		pinned={!!eff.accountPinned}
+		account={accountTag}
+		shownName={implicit ? reported?.name ?? t("CLI 기본 모델") : undefined}
+		nextTurn={!!id && !!app.running[id]}
+		retrying={!!app.chatOf(id)?.retrying}
+		nextConnection={!!pending}
+		level={eff.thinkingLevel}
+		tier={eff.serviceTier}
+		tierApi={app.api}
+		favs={app.favModels}
+		label={t("모델 선택")}
+		onfav={(p, id) => app.toggleFavModel(p, id)}
+		onmove={(p, id, dir, keys) => app.moveFavModel(p, id, dir, keys)}
+		onmanage={(provider) => app.openSettings(modelConnectionTab(provider, app.providers), null, null, () => (open = true))}
+		onpick={pick}
+		onoption={pick}
+	/>
+</div>
+
+<style>
+	/* Query the room left after attach, voice, lock and the current send actions, not the pane. */
+	.model-slot {
+		container: model-slot / inline-size;
+		flex: 1;
+		min-width: 0;
+	}
+	/* ModelField's narrow rules now see the slot. Restore each optional item only when
+	   there is room for it alongside the logo and a readable stretch of model name. */
+	@container model-slot (min-width: 112px) {
+		.model-slot > :global(.trigger.inline .chev) {
+			display: grid;
+		}
+	}
+	@container model-slot (min-width: 168px) {
+		.model-slot > :global(.trigger.inline .tag.think) {
+			display: inline-flex;
+		}
+	}
+	@container model-slot (min-width: 232px) {
+		.model-slot > :global(.trigger.inline .tag.speed) {
+			display: inline-flex;
+		}
+	}
+	@container model-slot (max-width: 399px) {
+		.model-slot > :global(.trigger.inline .tag.acct) {
+			display: none;
+		}
+	}
+</style>

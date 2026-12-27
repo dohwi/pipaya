@@ -2492,6 +2492,54 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(empty.locator(".dirblock")).to_have_count(1)
             assert pair.bounding_box()["y"] < empty.bounding_box()["y"]
 
+        def phone_composer_fit():
+            # Match a keyboard-sized viewport with all three running actions, voice and both model tags.
+            ctx = browser.new_context(viewport={"width": 820, "height": 900}, is_mobile=True, has_touch=True,
+                                      storage_state=state["phone"].context.storage_state())
+            pp = ctx.new_page()
+            state["phone"] = pp
+            pp.set_default_timeout(TIMEOUT)
+            api.call("PUT", "/configuration/providers/seer", {**seer, "models": [
+                {**seer["models"][0], "reasoning": True, "serviceTiers": ["priority"]}]})
+            sid = api.call("POST", "/sessions", {"provider": "seer", "model": "seer-model", "thinkingLevel": "medium"})["id"]
+
+            def voice(route):
+                response = route.fetch()
+                view = response.json()
+                view["settings"]["enabled"] = True
+                route.fulfill(response=response, json=view)
+
+            pp.route(api_base + "/voice", voice)
+            pp.add_init_script(f"localStorage.setItem('pipaya.active.smoke', JSON.stringify({json.dumps(sid)}))")
+            pp.goto(client_url + "/")
+            pane = pp.locator(f'[data-pane="{sid}"]')
+            bar = pane.locator('[data-part="composer.bar"]')
+            expect(bar.locator(".voice button")).to_be_visible()
+            expect(bar.locator('[data-opt="level"]')).to_be_visible()
+            expect(bar.locator('[data-opt="tier"]')).to_be_visible()
+            editor = pane.locator("[data-composer]")
+            api.call("POST", f"/sessions/{sid}/messages", {"text": "!bash sleep 60", "mode": "prompt"})
+            stop = bar.get_by_role("button", name="중지", exact=True)
+            expect(stop).to_be_visible()
+            editor.fill("일단은 지금")
+            expect(bar.locator(".mode.secondary")).to_be_visible()
+            pp.wait_for_function("bar => !bar.getAnimations({subtree:true}).some(a => a.playState === 'running' && a.effect.getTiming().iterations !== Infinity)", arg=bar.element_handle())
+            for width in (320, 341, 362, 390, 420, 480, 362):
+                pp.set_viewport_size({"width": width, "height": 487})
+                expect(stop).to_be_in_viewport(ratio=1)
+                pp.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
+                assert bar.evaluate("""bar => {
+                    const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
+                    const buttons = [...bar.querySelectorAll('button')].map(b => b.getBoundingClientRect()).filter(r => r.width);
+                    return buttons.length === 7 && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
+                        && r.right < box.right && r.width >= 30 && r.height >= 30)
+                        && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
+                            el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
+                }"""), f"composer controls do not fit at {width}px"
+            stop.tap()
+            expect(stop).to_have_count(0)
+            expect(editor).to_have_attribute("data-value", "일단은 지금")
+
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
             assert not bad, f"{len(bad)} error(s): " + " | ".join(bad[:3])
@@ -2532,6 +2580,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e3d. files dropped anywhere attach once to the right pane", drop_files_anywhere)
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
+            step("e6. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None
         except Exception as e:
