@@ -1728,39 +1728,40 @@
 			     The conversation's scheduled tasks are the last rows of the same list (after what waits for the next turn). -->
 			{#key pane.id}<QueuedList queued={chat?.waiting ?? []} oncancel={(q) => app.cancelQueued(q, pane.id)} onopen={(q) => app.openQueue(pane.id, q)} schedules={scheduled} {goal} scheduleOf={app.serverId && pane.id ? { serverId: app.serverId, sessionId: pane.id } : null} />{/key}
 		{/if}
-		{#if !locked && reply}
-			<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
-		{/if}
-		{#if !locked && attached.images.length}
-			<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
-		{/if}
-		{#if !locked && attached.files.length}
-			<FileStrip files={attached.files} {media} onremove={removeFile} />
-		{/if}
-
 		<div class="input-surface" class:locked class:queued={hasQueue} class:stoppable={running} class:stacked={compacting || uploadActive}>
-		<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
-		{#if promptHint && !voiceActive && !locked}
-			<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
-		{/if}
-		<ComposerEditor
-			bind:this={editor}
-			bind:text
-			{parts}
-			readonly={composerReadonly}
-			placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
-			ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
-			ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
-			onkeydown={onKey}
-			oninput={onEditorInput}
-			onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
-			onclick={syncCaret}
-			onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
-			onpaste={onPaste}
-			oncompositionstart={() => ime.start()}
-			oncompositionupdate={(e) => ime.update(e.data)}
-			oncompositionend={onCompositionEnd}
-		/>
+		<div class="draft-content" inert={locked}>
+			{#if reply}
+				<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
+			{/if}
+			{#if attached.images.length}
+				<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
+			{/if}
+			{#if attached.files.length}
+				<FileStrip files={attached.files} {media} onremove={removeFile} />
+			{/if}
+			<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
+			{#if promptHint && !voiceActive && !locked}
+				<div class="prompt-hint" aria-hidden="true" title={promptHint}>↑ {promptHint}</div>
+			{/if}
+			<ComposerEditor
+				bind:this={editor}
+				bind:text
+				{parts}
+				readonly={composerReadonly}
+				placeholder={promptHint ? "" : voice.recording && voiceActive ? (voice.realtime ? t("말씀하세요… 말하는 대로 글이 들어갑니다") : t("말씀하세요… 끝나면 ✓를 누르세요")) : voiceActive ? t("글로 바꾸는 중…") : running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				ariaLabel={running ? runningHint : t("메시지 보내기 · / 명령 · @ 파일")}
+				ariaAttrs={menuAria(slashOpen, menuListId, menuOptionId, slashIndex, menuItems.length)}
+				onkeydown={onKey}
+				oninput={onEditorInput}
+				onkeyup={(e) => { if (!["ArrowDown", "ArrowUp", "Enter", "Tab", "Escape"].includes(e.key)) syncCaret(); }}
+				onclick={syncCaret}
+				onfocus={() => { voiceEnter = false; syncCaret(); if (acpChat) app.warmChat(pane.id); }}
+				onpaste={onPaste}
+				oncompositionstart={() => ime.start()}
+				oncompositionupdate={(e) => ime.update(e.data)}
+				oncompositionend={onCompositionEnd}
+			/>
+			</div>
 		</div>
 
 		{#if voiceActive}
@@ -1836,7 +1837,6 @@
 				<span class="lock-status">
 					<Icon name="lock" />
 					<span class="lock-label">{t("입력창 잠김")}</span>
-					<span class="lock-action">{t("잠금 해제")}</span>
 				</span>
 			</Button>
 		</div>
@@ -1937,36 +1937,32 @@
 		position: relative;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
-	/* Keep queued rows outside the overlay and keep the editor mounted for caret restoration. */
+	/* Hide the draft without collapsing text, replies or attachments and moving the queue. */
 	.input-surface.locked {
-		display: block;
 		position: relative;
 		isolation: isolate;
 	}
-	.locked .field-wrap :global(.editor) {
+	.draft-content {
+		display: flow-root;
+	}
+	.locked .draft-content {
 		visibility: hidden;
 	}
-	.locked .field-wrap {
-		height: 0;
-		overflow: hidden;
-	}
-	.locked:not(.stacked) .bar {
-		padding-block: 0;
-		min-height: 48px;
-	}
-	/* Leave 8px between the outlined action and the live stop button. */
+	/* Exclude stop from the hit area, then balance its inset to center the label. */
 	.locked.stoppable:not(.stacked) .unlock {
-		right: calc(var(--stop-inset, 8px) + 38px + 8px);
+		--stop-space: calc(var(--stop-inset, 8px) + 38px + 8px);
+		right: var(--stop-space);
 	}
 	.locked.stoppable:not(.stacked) .unlock :global(.btn.ghost) {
-		padding-right: 0;
+		padding-left: calc(8px + var(--stop-space));
 	}
-	/* Upload and compaction show progress too; give them the full width. */
-	.locked.stacked .field-wrap {
-		height: 48px;
+	/* Upload and compaction controls occupy their own row below the draft. */
+	.locked.stacked {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 	}
-	.locked.stacked .unlock {
-		height: 48px;
+	.locked.stacked .draft-content, .locked.stacked .unlock {
+		grid-area: 1 / 1 / 2 / 2;
 	}
 	.tools, .send-slot {
 		display: flex;
@@ -1999,23 +1995,20 @@
 		opacity: 1;
 		pointer-events: auto;
 	}
-	/* One surface, with equal breathing room above and below the queue. */
-	.locked.queued {
-		margin-top: 12px;
-	}
+	/* Draw inside the existing editor padding; the queue stays put. */
 	.locked.queued::before {
 		content: "";
 		position: absolute;
-		inset: 0 var(--composer-line) auto;
+		inset: 8px var(--composer-line) auto;
 		border-top: 1px solid var(--border);
 	}
 	.lock-status {
-		display: flex;
-		width: 100%;
+		display: inline-flex;
 		min-width: 0;
 		align-items: center;
 		gap: 8px;
-		font-size: var(--fs-sm);
+		font-size: var(--fs-base);
+		font-weight: 500;
 		line-height: 20px;
 	}
 	.lock-label {
@@ -2027,21 +2020,10 @@
 		width: 16px;
 		height: 16px;
 	}
-	.lock-action {
-		margin-left: auto;
-		display: inline-flex;
-		align-items: center;
-		height: 28px;
-		padding: 0 8px;
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font-weight: 600;
-	}
 	.unlock :global(.btn.ghost) {
 		width: 100%;
 		border: 0;
-		padding-inline: var(--composer-line);
+		padding-inline: 8px;
 		height: 100%;
 		color: var(--text-dim);
 		border-radius: inherit;
@@ -2052,17 +2034,11 @@
 	.unlock :global(.ripple) {
 		display: none;
 	}
-	.unlock:active .lock-action {
-		background: var(--bg-active);
-	}
 	.unlock :global(.btn.ghost:active:not(:disabled)) {
 		background: transparent;
 		color: var(--text);
 	}
 	@media (hover: hover) {
-		.unlock:hover .lock-action {
-			background: var(--bg-active);
-		}
 		.unlock :global(.btn.ghost:hover:not(:disabled)) {
 			background: transparent;
 			color: var(--text);
