@@ -64,7 +64,7 @@
 
 <section class="fsec">
 	<div class="mhead">
-		<div class="section-label">{t("모델 ({n})", { n: form.rows.length })}</div>
+		{#if form.isNew}<div class="section-label">{t("모델 ({n})", { n: form.rows.length })}</div>{/if}
 		<div class="mact">
 			<Button size="sm" disabled={discovering || busy} onclick={ondiscover}>
 				<Icon name="download" /> {discovering ? t("불러오는 중…") : t("업스트림에서 불러오기")}

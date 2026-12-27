@@ -4,6 +4,7 @@
 
 <script lang="ts">
 	import IconButton from "../ui/IconButton.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Button from "../ui/Button.svelte";
 	import DialogFooter from "../ui/DialogFooter.svelte";
 	import Notice from "../ui/Notice.svelte";
@@ -70,6 +71,14 @@
 
 	let form = $state<Form | null>(null);
 	/** Index of the model whose details are open inside the dialog; null = the connection page. */
+	const uid = $props.id();
+	type Tab = "info" | "keys" | "models";
+	let tab = $state<Tab>("info");
+	let body: HTMLDivElement | undefined = $state();
+	$effect(() => {
+		tab;
+		body?.scrollTo(0, 0);
+	});
 	let editing = $state<number | null>(null);
 	let fresh = $state(false);
 
@@ -190,6 +199,7 @@
 		formError = "";
 		discoverNote = "";
 		editing = null;
+		tab = "info";
 		form = next;
 	}
 
@@ -260,11 +270,18 @@
 		if (editing !== null) return closeModel(); // Enter inside a model page just goes back
 		formError = "";
 		confirmClose = false;
-		const invalid = headerError(f) ?? keysError(f);
-		if (invalid) return void (formError = invalid);
+		const header = headerError(f);
+		const invalid = header ?? keysError(f);
+		if (invalid) {
+			tab = header ? "info" : "keys";
+			return void (formError = invalid);
+		}
 		f.rows = f.rows.filter((r) => r.id.trim() || r.name.trim());
 		const res = collect(f, true);
-		if ("error" in res) return void (formError = res.error);
+		if ("error" in res) {
+			tab = "models";
+			return void (formError = res.error);
+		}
 		const out = res.out;
 		busy = true;
 		try {
@@ -323,6 +340,7 @@
 {/snippet}
 
 {#snippet editor(form: Form)}
+	{@const tabbed = editing === null && !form.isNew}
 	<!-- the connection and one model's page are two pages: centre the dialog again on each switch -->
 	<form class="fform" onsubmit={submit} use:recentreOn={editing}>
 		{#if !embedded}
@@ -344,43 +362,50 @@
 			</header>
 		{/if}
 
-		{#if editing === null && !form.isNew}
-			<nav class="jump" aria-label={t("연결 수정")}>
-				{#each [t("연결 정보"), t("API 키와 프록시"), t("모델 ({n})", { n: form.rows.length })] as label, i}
-					<Button size="sm" variant="ghost" onclick={(event) => {
-						const section = event.currentTarget.closest("form")?.querySelectorAll<HTMLElement>(".fbody > .fsec")[i];
-						if (section) { section.tabIndex = -1; section.focus({ preventScroll: true }); }
-						section?.scrollIntoView({ block: "start" });
-					}}>{label}</Button>
-				{/each}
-			</nav>
+		{#if tabbed}
+			<div class="tabs">
+				<Segmented tabs variant="underline" full={false} label={t("연결 수정")} value={tab}
+					options={[
+						{ id: "info", label: t("연결 정보") },
+						{ id: "keys", label: t("API 키와 프록시") },
+						{ id: "models", label: t("모델 ({n})", { n: form.rows.length }) },
+					].map((item) => ({ ...item, domId: `${uid}-${item.id}`, controls: `${uid}-panel` }))}
+					onchange={(id) => (tab = id as Tab)} />
+			</div>
 		{/if}
-		<div class="fbody">
+		<div class="fbody" bind:this={body} id={`${uid}-panel`} role={tabbed ? "tabpanel" : undefined} aria-labelledby={tabbed ? `${uid}-${tab}` : undefined}>
 			{#if editing !== null}
 				{@const r = form.rows[editing]}
 				{#if r}
 					<ModelPage {r} router={directRouter(form.baseUrl)} proxyTiers={!directRouter(form.baseUrl) && proxyTierApi(form.api)} providerId={form.id} connection={api()?.connection} {catalogLoaded} matched={matchedOf(r)} {fresh} onpickmatch={() => (matchFor = editing)} onpickicon={() => (iconFor = editing)} onremove={removeModel} />
 				{/if}
 			{:else}
-				<ConnectionFields {form} onname={onName} connection={api()?.connection} onpicklogo={logoSupported || form.icon ? () => (logoPicking = true) : undefined} />
-				{#if !form.isNew}<ConnectionKeys {form} {api} {busy} />{/if}
-				<ModelList
-					{form}
-					connection={api()?.connection}
-					{busy}
-					{discovering}
-					note={discoverNote}
-					{catalogLoaded}
-					{matchedOf}
-					{canTest}
-					{tests}
-					ontest={testModel}
-					onopen={openModel}
-					onadd={addModel}
-					ondiscover={discover}
-					onremove={removeAt}
-					onprune={pruneMissing}
-				/>
+				{#if form.isNew || tab === "info"}
+					<ConnectionFields {form} onname={onName} connection={api()?.connection} onpicklogo={logoSupported || form.icon ? () => (logoPicking = true) : undefined} />
+				{/if}
+				{#if !form.isNew}
+					<!-- Keep in-flight proxy checks and their results across tab switches. -->
+					<div hidden={tab !== "keys"}><ConnectionKeys {form} {api} {busy} /></div>
+				{/if}
+				{#if form.isNew || tab === "models"}
+					<ModelList
+						{form}
+						connection={api()?.connection}
+						{busy}
+						{discovering}
+						note={discoverNote}
+						{catalogLoaded}
+						{matchedOf}
+						{canTest}
+						{tests}
+						ontest={testModel}
+						onopen={openModel}
+						onadd={addModel}
+						ondiscover={discover}
+						onremove={removeAt}
+						onprune={pruneMissing}
+					/>
+				{/if}
 			{/if}
 		</div>
 
@@ -404,7 +429,7 @@
 		{@render editor(form)}
 	{:else}
 		<!-- nested inside another (transformed) modal, so lifted to <body> to stay fixed to the viewport -->
-		<Modal onclose={() => close()} onescape={escape} dismissible={!busy} label={form.isNew ? t("연결 추가") : t("연결 수정")} width="l" maxHeight="760px" layer={4} portal>
+		<Modal onclose={() => close()} onescape={escape} dismissible={!busy} label={form.isNew ? t("연결 추가") : t("연결 수정")} width="l" height={!form.isNew && editing === null ? "760px" : undefined} maxHeight="760px" layer={4} portal>
 			{@render editor(form)}
 		</Modal>
 	{/if}
@@ -455,16 +480,12 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.jump {
-		display: flex;
+	.tabs {
 		flex: none;
-		gap: 4px;
-		padding: 4px var(--dlg-px);
-		border-bottom: 1px solid var(--border);
-		overflow-x: auto;
+		padding-inline: calc(var(--dlg-px) - 12px); /* align the first tab's text, not its hit area */
 	}
-	.jump :global(button) { flex: none; }
 	.fbody {
+		flex: 1 1 auto;
 		display: flex;
 		flex-direction: column;
 		gap: 24px;
