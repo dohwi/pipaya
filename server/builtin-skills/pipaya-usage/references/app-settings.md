@@ -42,7 +42,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 
 ## `keybindings`
 
-`raiseThinking` and `lowerThinking` move one supported reasoning level per press. Raising at the highest wraps to the lowest; lowering at the lowest wraps to the highest. Neither changes the effort if the model lists fewer than two levels.
+`cycleThinking` (`Shift+Tab` in the composer) cycles supported reasoning levels, wrapping to the lowest. `cycleSpeed` (`Mod+Shift+Slash`) cycles response speeds in picker order, including Auto. Faster tiers may cost extra.
 
 `toggleSendLock` (Ctrl/⌘+Shift+L, or the padlock beside the attach button) locks the composer on this device for the current chat, or the current folder before the first message. Typing, attaching files, picking a model and sending are disabled. Stop remains available during a run. Use the centered Unlock button or the same shortcut to resume editing without sending the draft.
 

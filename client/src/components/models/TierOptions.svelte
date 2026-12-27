@@ -3,7 +3,7 @@
 	import { recentreOn } from "../../lib/dialog";
 	import { t } from "../../lib/i18n";
 	import type { ServiceTier } from "../../lib/types";
-	import { tierLabel } from "../../lib/service-tier";
+	import { tierChoices, tierLabel } from "../../lib/service-tier";
 	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 
@@ -33,11 +33,9 @@
 	let tiers = $state<ServiceTier[]>([]);
 	let failed = $state(false);
 	let loaded = $state(false);
-	/** Slow to fast, so the row reads like the strength bar beside it: flex, standard, then the paid fast tiers. */
-	const ORDER: ServiceTier[] = ["flex", "default", "priority", "ultrafast"];
 	const own = $derived(!!offered?.length);
 	const proxy = $derived(viaProxy || own);
-	const choices = $derived<ServiceTier[]>(own ? ORDER.filter(id => id === "default" || offered!.includes(id)) : lookup ? ORDER.filter(id => id === "default" || tiers.includes(id)) : []);
+	const choices = $derived<ServiceTier[]>(own ? tierChoices(offered!) : lookup ? tierChoices(tiers) : []);
 	const paid = (id: ServiceTier) => id === "priority" || id === "ultrafast";
 	const selected = $derived<ServiceTier | "auto">(value ?? "auto");
 	const options = $derived([

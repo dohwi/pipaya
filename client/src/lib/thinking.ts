@@ -20,16 +20,6 @@ export function clampThinkingLevel(level: ThinkingLevel, model: ThinkingModel | 
   return supported.find((l) => THINKING_LEVELS.indexOf(l) >= i) ?? supported[supported.length - 1]!;
 }
 
-/** Step through the model's advertised levels, wrapping in either direction and skipping gaps. */
-export function stepThinkingLevel(level: ThinkingLevel, model: Pick<ModelInfo, "thinkingLevels"> | undefined, dir: 1 | -1): ThinkingLevel | undefined {
-  if (!model?.thinkingLevels?.length) return undefined;
-  const own = availableThinkingLevels(model);
-  if (own.length < 2) return undefined;
-  const at = THINKING_LEVELS.indexOf(level);
-  if (dir === 1) return own.find((l) => THINKING_LEVELS.indexOf(l) > at) ?? own[0];
-  return own.filter((l) => THINKING_LEVELS.indexOf(l) < at).at(-1) ?? own.at(-1);
-}
-
 /** Starting thinking level when switching to `model` (its own default, else `fallback`), clamped to what it supports. */
 export function startingThinkingLevel(model: StartingThinkingModel | undefined, fallback: ThinkingLevel = "medium"): ThinkingLevel | undefined {
   if (!model?.reasoning) return undefined;
