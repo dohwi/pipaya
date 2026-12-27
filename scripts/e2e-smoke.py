@@ -886,7 +886,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # choices in reverse order and verify the submitted answer retains option order.
             questions = [
                 {"question": "강도", "options": ["low", "medium", "high"], "scale": True, "recommended": "medium"},
-                {"question": "포함 범위", "options": ["1", "2", "3"], "scale": True, "multiple": True},
+                {"question": "포함 범위", "options": ["1", "2", "3"], "scale": True, "multiple": True, "allowFreeText": True},
             ]
             composer().fill("!ask_user " + json.dumps({"questions": questions}, ensure_ascii=False))
             composer().press("Enter")
@@ -907,14 +907,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(last).to_be_focused()
             many.get_by_role("button", name="1").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
-            work = page.locator(".work.warn").filter(has=many)
-            toggle = work.locator(".sumrow")
+            question_box = page.locator(".work.warn").filter(has=many)
+            draft = question_box.locator(".reply .free input")
+            draft.fill("추가 초안")
+            toggle = question_box.locator(".sumrow")
             for expanded in (True, False):
                 toggle.click()
                 expect(toggle).to_have_attribute("aria-expanded", str(expanded).lower())
-                expect(work.locator(".reply")).to_have_count(1)
-                expect(work.locator(".steps .reply" if expanded else ":scope > .ask .reply")).to_be_visible()
+                expect(question_box.locator(".reply")).to_have_count(1)
+                expect(question_box.locator(".steps .reply" if expanded else ":scope > .ask .reply")).to_be_visible()
                 expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+                expect(draft).to_have_value("추가 초안")
+            draft.fill("")
             page.get_by_role("tab", name="1. 강도").click()
             page.get_by_role("tab", name="2. 포함 범위").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
@@ -2664,6 +2668,29 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(rail.locator(".tile")).to_have_text("Q")
             expect(mark).to_have_text("Q")
 
+        def parent_folder_rail():
+            # The same non-git folder must keep its icon when a parent header appears.
+            parent = work / "data/workspace/rail-demo"
+            folder = parent / "team-tools"
+            folder.mkdir(parents=True, exist_ok=True)
+            def no_repo(route):
+                route.fulfill(json={"repos": {p: None for p in route.request.post_data_json["paths"]}})
+            page.route(api_base + "/fs/repos", no_repo)
+            try:
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA rail", "cwd": str(folder)})
+                api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": {"text": "Z"}})
+                group = page.locator(f'[data-part="sidebar"] [data-block="project:{parent}"]')
+                child = group.locator(".dirblock .dirtoggle")
+                expect(child.locator(".tile")).to_have_text("Z")
+                expect(group.locator(".proj .dirnew")).to_have_count(0)
+                child.click()
+                rail = page.locator('[data-part="rail"] .agent.member[aria-label^="team-tools"]')
+                expect(rail.locator(".tile")).to_have_text("Z")
+                api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": None})
+                expect(rail.locator(".ini")).to_have_text("TT")
+            finally:
+                page.unroute(api_base + "/fs/repos", no_repo)
+
         def phone_composer_fit():
             # Match a keyboard-sized viewport with all three running actions, voice and both model tags.
             ctx = browser.new_context(viewport={"width": 820, "height": 900}, is_mobile=True, has_touch=True,
@@ -2795,6 +2822,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
+            step("e6p. parent-group folder icon matches the rail", parent_folder_rail)
             step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None
