@@ -800,7 +800,7 @@
 		const wrap = activeVideoWrap;
 		if (isVideo && wrap && plain) {
 			let handled = true;
-			if (e.code === "Space" || e.key === " " || e.code === "KeyK") {
+			if (e.code === "KeyK" || ((e.code === "Space" || e.key === " ") && tag !== "BUTTON")) {
 				if (!e.repeat) controlVideoPlayer(wrap, "toggle");
 			} else if (e.code === "KeyM") {
 				if (!e.repeat) controlVideoPlayer(wrap, "mute");
@@ -812,7 +812,7 @@
 				else controlVideoPlayer(wrap, { seekBy: d * 5 });
 			} else handled = false;
 			if (handled) {
-				e.preventDefault(); // Space must not click a focused button or scroll
+				e.preventDefault();
 				e.stopPropagation();
 				return;
 			}
@@ -891,9 +891,10 @@
 		{/if}
 
 		<div class="bar top">
-			{#if many}<span class="count mono">{set.index + 1} / {set.images.length}</span>{/if}
-			{#if img.name}<span class="fname" title={img.name}>{img.name}</span>{/if}
-			<span class="grow"></span>
+			<div class="identity">
+				{#if many}<span class="count mono">{set.index + 1} / {set.images.length}</span>{/if}
+				{#if img.name}<span class="fname" title={img.name}>{img.name}</span>{/if}
+			</div>
 			<button class="ctl zstep tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
 			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
 			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
@@ -1032,13 +1033,18 @@
 	.top {
 		top: 0;
 		padding-top: calc(12px + var(--sat));
-		background: linear-gradient(to bottom, var(--lb-top-fade), transparent);
+		background: linear-gradient(to bottom, var(--lb-scrim), var(--lb-scrim) calc(100% - 12px), transparent);
 	}
-	.grow {
+	.identity {
+		display: flex;
+		align-items: center;
+		gap: 12px;
 		flex: 1;
+		min-width: 0;
 		pointer-events: none;
 	}
 	.fname {
+		pointer-events: auto; /* keep the full-name tooltip, not the space after it */
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1065,9 +1071,7 @@
 		line-height: 20px;
 		color: var(--lb-ink-dim);
 	}
-	.count + .fname {
-		margin-left: 8px;
-	}
+	.ctl:focus-visible, .nav:focus-visible { outline-color: var(--lb-ink); }
 	.ctl {
 		display: grid;
 		place-items: center;
@@ -1164,13 +1168,13 @@
 		width: 44px;
 		height: 44px;
 		color: var(--lb-ink);
-		background: var(--lb-ctrl-bg);
+		background: var(--lb-top-fade);
 		border-radius: 50%;
 		transition: background var(--motion-fast) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.nav:hover {
-			background: var(--lb-nav-hover);
+			background: var(--lb-scrim);
 		}
 	}
 	.nav :global(svg) {
@@ -1201,6 +1205,18 @@
 			transition: none;
 		}
 	}
+	/* Keep the close button in reach even with a count, zoom reset and all six image actions. */
+	@media (max-width: 560px) {
+		.top {
+			flex-wrap: wrap;
+			justify-content: flex-end;
+			row-gap: 8px;
+		}
+		.identity { flex: 1 0 100%; }
+		.identity:empty { display: none; }
+		.video-stage { padding-top: calc(88px + var(--sat)); }
+		.note { top: max(calc(88px + var(--sat)), var(--note-top, 0px)); }
+	}
 	/* touch phones (pinch/double-tap handle zoom) and ultra-narrow windows (wheel/keyboard zoom): keep filename readable and action buttons unclipped, showing % only while zoomed */
 	@media (max-width: 560px) and (pointer: coarse), (max-width: 440px) {
 		.zstep,
@@ -1210,6 +1226,8 @@
 	}
 	/* touch: the 44px hit box fills the 4px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
+		.ctl { min-width: 36px; height: 36px; }
+		.ctl.pct { min-width: 48px; padding-inline: 4px; }
 		.ctl.tap::after {
 			width: calc(100% + 4px);
 		}

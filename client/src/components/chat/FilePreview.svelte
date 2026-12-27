@@ -1,6 +1,7 @@
 <script lang="ts">
 	import AssetPreview from "../AssetPreview.svelte";
-	import Icon from "../ui/Icon.svelte";
+	import FileIcon from "../workspace/FileIcon.svelte";
+	import Notice from "../ui/Notice.svelte";
 	import ListItem from "../ui/ListItem.svelte";
 	import Button from "../ui/Button.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
@@ -149,6 +150,15 @@
 	const MAX_NUMBERED_LINES = 2000;
 	const LINE_WINDOW_PAD = 300;
 	const kind = $derived(open ? previewKind(open.file.name, open.file.mimeType) : "other");
+	// Keep the file name in the title only. A link can have a display name unlike its actual path.
+	const details = $derived.by(() => {
+		if (!open) return "";
+		const { path, name, line, endLine } = open.file;
+		const shown = path.replace(/\/$/, "");
+		const parent = name && (shown === name || shown.endsWith(`/${name}`) || shown.endsWith(`\\${name}`))
+			? shown.slice(0, -name.length) : path;
+		return [formatFileLine(line, endLine), size !== undefined ? sizeLabel(size) : "", parent].filter(Boolean).join(" · ");
+	});
 	const targetLine = $derived(open?.file.line && open.file.line >= 1 ? open.file.line : null);
 	const targetEnd = $derived(targetLine ? Math.max(targetLine, open?.file.endLine ?? targetLine) : null);
 	const lineView = $derived.by(() => {
@@ -230,7 +240,10 @@
 		}
 
 		const hasExistingPreview = isSameTarget && untrack(() => url !== null);
-		if (!hasExistingPreview) loading = true;
+		if (!hasExistingPreview) {
+			loading = true;
+			failed = null;
+		}
 		const api = app.api;
 		const { sessionId, file: { path } } = f;
 		const explicitFolder = path.endsWith("/");
@@ -442,11 +455,8 @@
 <svelte:window onkeydowncapture={onkey} />
 
 {#if open}
-	<Modal onclose={close} title={open.file.name} sub={`${open.file.path}${formatFileLine(open.file.line, open.file.endLine)}${size !== undefined ? ` · ${sizeLabel(size)}` : ""}`} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={2} portal safeArea>
+	<Modal class="file-preview" onclose={close} onback={trail.depth ? trail.back : undefined} title={open.file.name} sub={details} subMono divider width="xl" maxHeight="calc(var(--dvh) * 0.85)" layer={2} portal safeArea>
 		{#snippet headerActions()}
-			{#if trail.depth}
-				<IconButton icon="chevron-left" label={t("뒤로")} tip onclick={trail.back} />
-			{/if}
 			{#if url}
 				{#if kind === "html"}
 					<IconButton icon="terminal" label={t("소스 보기")} tip class={{ on: source }} onclick={() => (source = !source)} aria-pressed={source} />
@@ -461,19 +471,21 @@
 				{#if local && localPath}
 					<IconButton icon="folder" label={t("파일 위치 열기")} tip onclick={reveal} />
 				{/if}
-				<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
+				{#if kind !== "other" || text !== null}
+					<IconButton icon="download" label={t("저장")} tip onclick={save} disabled={!url || saving} />
+				{/if}
 			{/if}
 		{/snippet}
 		<div class="body" bind:this={bodyEl}>
 			{#if loading}
 				<div class="note"><Spinner /></div>
 			{:else if failed}
-				<div class="note">{failed}</div>
+				<Notice tone="danger" size="sm" onretry={() => previewRefreshTick++}>{failed}</Notice>
 			{:else if folder}
 				<div class="entries">
 					{#each folder.entries as entry (entry.path)}
 						<ListItem onopen={() => enter(entry)}>
-							{#snippet lead()}<Icon name={entry.dir ? "folder" : "file"} />{/snippet}
+							{#snippet lead()}<FileIcon name={entry.name} dir={entry.dir} />{/snippet}
 							{#snippet title()}{entry.name}{/snippet}
 						</ListItem>
 					{:else}
@@ -488,7 +500,7 @@
 			{:else if kind === "asset" && url}
 				{#key url}<AssetPreview url={url} name={open.file.name} />{/key}
 			{:else if kind === "image" && url}
-<div class="pic-stage" bind:this={picStage}>
+				<div class="pic-stage" bind:this={picStage}>
 					<button type="button" class="pic" onclick={() => openViewer()} aria-label={t("이미지 크게 보기")}>
 						<img bind:this={picImg} src={url} alt={open.file.name} draggable="false" />
 					</button>
@@ -504,6 +516,8 @@
 				<div class="audiohost" bind:this={audioHost}></div>
 			{:else if kind === "video" && url}
 				<div class="videohost" bind:this={videoHost}></div>
+			{:else if text === "" && !truncated}
+				<EmptyState tone="plain" compact>{t("빈 파일입니다")}</EmptyState>
 			{:else if kind === "html" && htmlUrl && !source}
 				<!-- fully sandboxed: no scripts, no same-origin, no forms, no navigation -->
 				<iframe class="html" src={htmlUrl} sandbox="" referrerpolicy="no-referrer" title={open.file.name}></iframe>
@@ -561,7 +575,37 @@
 		padding: var(--dlg-body-t) var(--dlg-px) var(--dlg-body-b);
 		min-height: 120px;
 	}
-	.entries { display: grid; gap: 4px; grid-template-columns: minmax(0, 1fr); }
+	:global(.modal.file-preview .mh-title) { align-items: center; }
+	:global(.modal.file-preview .mh-title h2) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
+	@media (max-width: 640px) {
+		/* Wrap the tools only if the name would lose space. Reserve 38px + 8px for Back. */
+		:global(.modal.file-preview .mh) {
+			flex-wrap: wrap;
+			row-gap: 4px;
+		}
+		:global(.modal.file-preview .mh-title) { flex-basis: max-content; max-width: 100%; }
+		:global(.modal.file-preview .mh-title .mh-sub) { flex-basis: 100%; }
+		:global(.modal.file-preview [data-back] + .mh-title) { max-width: calc(100% - 46px); }
+		:global(.file-preview .mh-acts) { margin-left: auto; }
+	}
+	.entries {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		--item-bg: transparent;
+		--item-border: transparent;
+	}
+	.entries :global(.item.clickable) { padding: 4px 0; border: 0; }
+	.entries :global(.expand:focus-visible) { outline-offset: -2px; }
+	@media (hover: hover) {
+		.entries :global(.item.clickable:hover) { background: var(--bg-hover); }
+	}
 	.lines {
 		margin-inline: -8px; /* bleed the 8px .line horizontal padding so code text lands flush on the --dlg-px gutter */
 		font-family: var(--mono);
