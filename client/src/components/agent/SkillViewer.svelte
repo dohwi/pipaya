@@ -18,7 +18,8 @@
 	import type { ActionId } from "../../lib/keys";
 	import { app } from "../../lib/store.svelte";
 	import type { SkillSource } from "../../lib/types";
-	import { untrack } from "svelte";
+	import { onMount, untrack } from "svelte";
+	import { topLayer } from "../../lib/dialog";
 
 	/**
 	 * Read-only view of one skill's SKILL.md (summary metadata + rendered markdown instructions).
@@ -52,6 +53,17 @@
 		deleting?: boolean;
 		onclose: () => void;
 	} = $props();
+
+	// Viewer and editor replace each other. Keep the list's opener, not a button about to disappear.
+	const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+	function edit() {
+		if (!source || !onedit) return;
+		if (layer === 2) opener?.focus({ preventScroll: true });
+		onedit(source);
+	}
+	onMount(() => {
+		if (layer === 2) topLayer()?.querySelector<HTMLElement>("[data-back]")?.focus({ preventScroll: true });
+	});
 
 	let source = $state<SkillSource | null>(null);
 	let loading = $state(true);
@@ -113,10 +125,10 @@
 	const home = (p: string) => p.replace(/^\/home\/[^/]+/, "~");
 </script>
 
-<Modal {onclose} {closeShortcut} title={source ? source.name : name} sub={source ? home(source.path) : null} subMono divider width="xl" maxHeight="760px" safeArea {layer}>
+<Modal roomy {onclose} {closeShortcut} onback={layer === 2 ? onclose : undefined} title={t("스킬 보기")} label={t("스킬 {name} 보기", { name })} width="xl" maxHeight="760px" safeArea {layer}>
 	{#snippet headerActions()}
 		{#if source}
-			<IconButton icon={copied ? "check" : "copy"} label={t("복사")} tip onclick={copy} />
+			<IconButton icon={copied ? "check" : "copy"} label={copied ? t("복사됨") : t("복사")} tip onclick={copy} />
 		{/if}
 		{#if onlist}
 			<IconButton icon="list" label={t("전체 스킬")} tip onclick={onlist} />
@@ -127,20 +139,26 @@
 		{#if error}
 			<Notice tone="warn" onretry={() => refresh++}>{error}</Notice>
 		{/if}
-		{#if !source && loading}
+		{#if !source && error}
+			<h3 class="missing">{name}</h3>
+		{:else if !source && loading}
 			<EmptyState loading />
 		{:else if source}
 			<section class="summary">
-				{#if source.scope === "builtin"}<ItemIcon {serverId} kind="skill" id={source.name} builtin {cwd} large />
-				{:else}<ItemIconButton {serverId} kind="skill" id={source.name} {cwd} />{/if}
-				<div class="about">
-				<InlineFacts items={[
-					source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역"),
-					source.manualOnly && t("수동 전용"),
-					source.linked && t("심볼릭 링크"),
-				]} title={source.manualOnly ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
-				<p class="desc">{source.description}</p>
+				<div class="identity">
+					{#if source.scope === "builtin"}<ItemIcon {serverId} kind="skill" id={source.name} builtin {cwd} large />
+					{:else}<ItemIconButton {serverId} kind="skill" id={source.name} {cwd} />{/if}
+					<div class="about">
+						<h3>{source.name}</h3>
+						<InlineFacts items={[
+							source.scope === "project" ? t("프로젝트") : source.scope === "builtin" ? t("기본 내장") : t("전역"),
+							source.manualOnly && t("수동 전용"),
+							source.linked && t("심볼릭 링크"),
+						]} title={source.manualOnly ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
+					</div>
 				</div>
+				<span class="path mono" title={source.path}>{home(source.path)}</span>
+				{#if source.description}<p class="desc">{source.description}</p>{/if}
 			</section>
 
 			{#if source.body}
@@ -167,7 +185,7 @@
 				{/if}
 			{/snippet}
 			{#if onedit}
-				<Button size="sm" onclick={() => source && onedit(source)} disabled={deleting}>{t("수정")}</Button>
+				<Button size="sm" variant="primary" onclick={edit} disabled={deleting}>{t("수정")}</Button>
 			{/if}
 		</DialogFooter>
 	{/if}
@@ -175,18 +193,20 @@
 
 <style>
 	.summary {
-		display: flex;
-		align-items: flex-start;
-		gap: 12px;
-		padding: 12px;
-		border: 1px solid var(--border-strong);
-		border-radius: var(--radius);
-		background: var(--bg);
+		display: grid;
+		gap: 8px;
+		padding-bottom: 16px;
+		border-bottom: 1px solid var(--border);
+		overflow-wrap: anywhere;
 	}
+	.missing { overflow-wrap: anywhere; }
+	.identity { display: flex; align-items: center; gap: 12px; }
+	h3 { margin: 0; font-size: var(--fs-lg); line-height: 20px; user-select: text; }
+	.path { color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; user-select: text; }
 	.about {
 		display: flex;
 		flex-direction: column;
-		gap: 8px;
+		gap: 4px;
 		min-width: 0;
 	}
 	.desc {
