@@ -411,7 +411,7 @@
 		color: var(--text-dim);
 		font-weight: 700;
 	}
-	.who.working { color: var(--text); }
+	.who.working { color: var(--info); }
 	.who.asking { color: var(--warn); }
 	.who.done { color: var(--ok); }
 	.who.failed { color: var(--danger); }

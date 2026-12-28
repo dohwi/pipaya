@@ -159,11 +159,13 @@ share one left and one right line. Never write a raw side padding in a dialog; u
 - Never add asymmetric vertical padding (`padding-bottom: 2px`) to text items inside an `align-items: center` flex row to lift lowercase x-height: it grows those text boxes (20 → 22px) and drops sibling icons/logos (`ModelLogo`, `IconButton`) 1px below Hangul and capitalised names (`2분 전 · ✦ Gemini 4 Neon`). Give the row a whole-pixel `line-height` (`16px` / `20px`) with zero asymmetric padding so every sibling shares one centre line; audit with `python3 scripts/ui-pairs.py --seed`.
 - An extension's horizontal `stack` aligns its items on the baseline (badge included), so a status badge and the small text after it read as one line (measured: ink centres equal at 1440/820/390; `flex-start` left the text 4px high).
 - The `@name` handle is one component, `Handle` (`text`, `state`), everywhere it appears (sidebar row, tab, group chip inside the group box, a row of the chats dialog; the split tab's title bar keeps its own bolder label): 11px
-  `--fs-2xs`, weight 600, `--text-faint` while idle and `--text` while working, on a 16px line box so it centres on the 28px tab / 22px chip and never inherits the body's 1.55.
+  `--fs-2xs`, weight 600, `--text-faint` while idle and the agent badge's state colour otherwise (working, asking, done, failed; badge and handle always match), on a 16px line box so it centres on the 28px tab / 22px chip and never inherits the body's 1.55.
   It sits between the agent badge and the title (4px gaps, the row's own), never after the title. It does not shrink (`flex: none`): a tab
   too narrow for both shows the handle whole and ellipsises the title, while constrained rows (tabs, group chips, sidebar rows, chats dialog) cap it with `--handle-max: 128px` and ellipsis so an unusually long `@name` never overflows its pill.
-  While working, keep blue on the agent logo or status dot, not the adjacent handle or activity label. This includes split panes and the tab overview.
-  For asking, done and failed, match the badge (`--warn`, `--ok`, `--danger`). A group chip shows its own state even while its group is not the open tab.
+  It also carries the activity colour (`working` `--info`, `asking` `--warn`, `done` `--ok`, `failed` `--danger`, idle `--text-faint`) in
+  all four places, so a running conversation reads blue in the tab bar exactly as in the sidebar row; a group chip shows its own state even
+  while its group is not the open tab.
+  Keep working session names blue even beside a blue logo, including split panes. Separate activity labels in the tab overview and session details stay neutral.
   The graph view keeps full activity colours on its larger name lines (a chat card's 14px name, a dialog row's 13px name): a
   chat's `@name` takes its state colour on the card, in the detail dialog's chat and call rows, and a running subagent card names its
   caller in `--info` on its live line. A subagent card is one role on one model (the same role on two models is two cards, stacked

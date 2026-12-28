@@ -4,7 +4,7 @@
 	/**
 	 * The `@name` handle a conversation is called by, before its title: one look in the sidebar row, the tab bar and a
 	 * group's chips (docs/design-system.md, "The `@name` handle"). 11px on a 16px line box, so the row centres it on the
-	 * title's centre line; faint while idle, strong while working (the badge carries blue), otherwise the activity colour.
+	 * title's centre line; faint while idle, otherwise the activity colour the agent badge beside it has.
 	 *
 	 *  text   the handle as shown (`peerLabel(...).text`)
 	 *  state  the session's activity (idle = faint)
@@ -28,7 +28,7 @@
 		line-height: 16px; /* whole-pixel line box centred by the row: the handle's ink centre lands on the title's (centre line, not baseline) */
 	}
 	.working {
-		color: var(--text);
+		color: var(--info);
 	}
 	.asking {
 		color: var(--warn);
