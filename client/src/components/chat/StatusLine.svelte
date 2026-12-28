@@ -3,7 +3,7 @@
 	import { localeTag, t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { extensions } from "../../lib/extensions/host.svelte";
-	import { clock, compact, formatCost } from "../../lib/format";
+	import { clock, compact, formatContextPercent, formatCost } from "../../lib/format";
 	import type { AssistantItem } from "../../lib/types";
 	import RowMenu, { type RowMenuItem } from "../ui/RowMenu.svelte";
 	import StatusItem from "./StatusItem.svelte";
@@ -269,8 +269,8 @@
 
 	const ring = 2 * Math.PI * 7;
 	// A compaction hint can be useful early; only a nearly full window needs warning colours.
-	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct) || "info");
-	// Performance is descriptive, not an alert. Keep each metric's hue, softening lower readings.
+	const level = $derived(ctx === null || !win ? "" : contextLevel(ctxPct));
+	// Only the context dialog distinguishes performance metrics by hue.
 	function reading(hue: "ok" | "peer", level: Level) {
 		return level ? `color-mix(in srgb, var(--${hue}) ${level === "warn" ? 75 : 50}%, var(--text-dim))` : `var(--${hue})`;
 	}
@@ -278,8 +278,9 @@
 	const speedInk = (rate: number | null) => reading("peer", speedLevel(rate));
 	const pct = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
 
-	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${pct(ctxPct)}%)` : ` ${t("토큰")}`);
-	const ctxDisplay = $derived(acpContext ? `${compact(acpContext.used)}/${compact(acpContext.size)}` : ctx === null ? "—" : win ? `${pct(ctxPct)}%` : compact(ctx));
+	const contextPercent = $derived(formatContextPercent(ctxPct));
+	const ctxWindow = $derived(win ? ` / ${win.toLocaleString(localeTag())} ${t("토큰")} (${contextPercent})` : ` ${t("토큰")}`);
+	const ctxDisplay = $derived(acpContext ? `${compact(acpContext.used)}/${compact(acpContext.size)}` : ctx === null ? "—" : win ? contextPercent : compact(ctx));
 	const ctxTip = $derived(
 		[
 			ctx === null
@@ -349,12 +350,12 @@
 		{#each visible as id (id)}
 			{#if id === "elapsed"}
 				{#if elapsed}
-					<StatusItem icon="clock" level="info" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
+					<StatusItem icon="clock" label={t("이번 실행 경과 시간 {v}", { v: elapsed })} title={t("이번 실행 경과 시간")}>{elapsed}</StatusItem>
 				{/if}
 			{:else if id === "mcp" && mcpHere && mcpHere.failed > 0}
 				<!-- a failed server needs a look, so it stands on its own in red -->
 				<StatusItem icon="plug" level="danger" onclick={() => app.openMcp()} label={t("MCP 서버 {n}개", { n: mcpHere.ready })} title={mcpTip}>{t("{n}개 실패", { n: mcpHere.failed })}</StatusItem>
-			{:else if id === "context" && (!emptyChat || ctx !== null)}
+			{:else if id === "context" && (!emptyChat || (ctx ?? 0) > 0)}
 				<StatusItem onclick={() => (openKey = ctxKey)} level={level} empty={ctx === null} label={t("컨텍스트 사용량 {v}", { v: ctx === null ? t("측정 전") : ctxDisplay })} title={ctxTip}>
 					{#snippet mark()}
 						<svg class="ring" viewBox="0 0 18 18" aria-hidden="true">
@@ -369,9 +370,9 @@
 					<StatusItem icon="dollar" onclick={() => (openKey = ctxKey)} label={t("세션 누적 비용 {cost}", { cost: costLabel })} title={costTip}>{costLabel.replace("$", "")}</StatusItem>
 				{/if}
 			{:else if id === "cache" && (!emptyChat || hit !== null)}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" ink={hitInk} empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="cache" empty={hit === null} label={t("캐시 적중률 {v}", { v: hit === null ? t("측정 전") : `${pct(hit)}%` })} title={hitTip}>{hit === null ? "—" : `${pct(hit)}%`}</StatusItem>
 			{:else if id === "speed" && (!emptyChat || speedText)}
-				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" ink={speedInk(footer.speed === "average" ? (average?.rate ?? null) : tps)} empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
+				<StatusItem onclick={() => (openKey = ctxKey)} icon="gauge" empty={!speedText} unit="tps" label={t("출력 속도 {v}", { v: speedText ? `${speedText} tps` : t("측정 전") })} title={tpsTip}>{speedText ?? "—"}</StatusItem>
 			{/if}
 		{/each}
 	</div>
@@ -392,8 +393,8 @@
 	.statusline {
 		display: flex;
 		align-items: center;
-		column-gap: 12px;
-		min-height: 26px;
+		column-gap: 8px;
+		min-height: 32px; /* Reserve one 24px item plus the top gap before readings arrive. */
 		padding-top: 8px; /* Composer already provides both horizontal gutters. */
 		font-size: var(--fs-xs); /* 12px: 11px was unreadable on a phone */
 		line-height: 16px;
@@ -404,7 +405,7 @@
 	.statusline :global(.ring) {
 		width: 12px; /* the same even size as the other marks (StatusItem) */
 		height: 12px;
-		transform: rotate(-90deg);
+		transform: translateY(-0.375px) rotate(-90deg); /* match the digit ink centre in StatusItem */
 		flex: none;
 	}
 	.statusline :global(.ring circle) {
@@ -442,7 +443,7 @@
 	.metrics > :global(*) { flex: none; }
 	@container (max-width: 420px) {
 		.statusline {
-			column-gap: 8px;
+			min-height: 28px;
 			padding-top: 4px;
 		}
 		.statusline[data-layout="auto"] .metrics { flex-wrap: nowrap; }

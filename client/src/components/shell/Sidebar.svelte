@@ -711,7 +711,7 @@
 				: undefined,
 		});
 		trackAnchor(null);
-		rowMenu?.openAt(pt, id, items);
+		rowMenu?.openAt(pt, id, items, path);
 		return () => menuId === id && rowMenu?.close();
 	}
 	/** The project or folder whose icon is being chosen. */
@@ -779,7 +779,7 @@
 			copyPath: copyTarget ? () => void copyText(copyTarget).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")) : undefined,
 		});
 		trackAnchor(null);
-		rowMenu?.openAt(pt, id, items);
+		rowMenu?.openAt(pt, id, items, copyTarget ?? "");
 		return () => menuId === id && rowMenu?.close();
 	}
 	const projectRename = new InlineRename();

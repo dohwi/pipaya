@@ -360,6 +360,7 @@
 
 {#if stableModalOpen}
 	<Modal
+		safeArea
 		title={t("메인 설정 가져오기")}
 		sub={serverPreview?.source ?? t("같은 기기의 메인 앱")}
 		subMono={Boolean(serverPreview?.source)}
@@ -462,7 +463,7 @@
 {/if}
 
 {#if pasteModalOpen}
-	<Modal title={t("설정 붙여넣어 불러오기")} onclose={() => (pasteModalOpen = false)}>
+	<Modal safeArea title={t("설정 붙여넣어 불러오기")} onclose={() => (pasteModalOpen = false)}>
 		<DialogBody gap>
 			<p class="hint mnote">{t("다른 기기나 메인 앱에서 복사한 설정 JSON을 아래에 붙여 넣으세요.")}</p>
 			<textarea class="paste-box" aria-label={t("설정 붙여넣어 불러오기")} rows="6" bind:value={pasteText} placeholder={'{"schemaVersion":1,...}'}></textarea>
@@ -476,7 +477,7 @@
 {/if}
 
 {#if pendingBundle}
-	<Modal title={t("기기 설정 이전 확인")} onclose={() => onimport(null)}>
+	<Modal safeArea title={t("기기 설정 이전 확인")} onclose={() => onimport(null)}>
 		<DialogBody gap>
 			<div class="summary">
 				<div class="srow">

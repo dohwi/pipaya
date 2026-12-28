@@ -1687,12 +1687,36 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             upload([("one.png", small), ("two.png", large), ("three.png", small)])
             first, middle, last = (src(name) for name in ("one.png", "two.png", "three.png"))
             assert middle.startswith("data:image/png;")
-            edit("two.png")
+            draft = page.locator("[data-composer]")
+            original = draft.get_attribute("data-value")
+            draft.focus()
+            # WebKit does not focus buttons on mouse click.
+            thumb("two.png").evaluate("el => el.addEventListener('mousedown', e => e.preventDefault(), {once:true})")
+            thumb("two.png").click()
+            expect(view).to_be_visible()
+            # A late composer focus request must not turn the viewer/editor shortcuts into draft text.
+            draft.evaluate("el => el.focus()")
+            page.keyboard.press("e")
+            expect(canvas).to_be_visible()
+            expect(done).to_be_enabled()
+            draft.evaluate("el => el.focus()")
+            page.keyboard.press("p")
+            expect(editor.get_by_role("button", name="펜", exact=True)).to_have_attribute("aria-pressed", "true")
+            editor.evaluate("el => el.focus()")
+            page.keyboard.press("a")
+            expect(editor.get_by_role("button", name="화살표", exact=True)).to_have_attribute("aria-pressed", "true")
+            page.evaluate("document.activeElement.blur()")
+            page.keyboard.press("r")
+            expect(editor.get_by_role("button", name="사각형", exact=True)).to_have_attribute("aria-pressed", "true")
+            expect(draft).to_have_attribute("data-value", original)
             expect(canvas).to_have_js_property("width", 1568)
             expect(canvas).to_have_js_property("height", 470)
             done.click()
             expect(view).to_be_visible()
             assert src("two.png") == middle
+            page.keyboard.press("Escape")
+            expect(thumb("two.png")).to_be_focused()
+            page.keyboard.press("Enter")
             edit()
             stroke(.22, .2, .64, .7)
             assert pixel(.4, .2) == [235, 38, 60, 255], "box should be in image coordinates"
@@ -1745,6 +1769,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.mouse.click(*pos(.15, .3))
             field = editor.get_by_role("textbox", name="이미지에 넣을 텍스트")
             expect(field).to_be_focused()
+            page.keyboard.type("epar")
+            expect(field).to_have_value("epar")
             field.fill("   ")
             field.press("Enter")
             expect(editor.get_by_role("button", name="추가")).to_be_disabled()
@@ -3088,6 +3114,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             stop.tap()
             expect(stop).to_have_count(0)
             expect(editor).to_have_attribute("data-value", "일단은 지금")
+
+            # In landscape a long mixed draft must leave the editor and send bar above the home indicator.
+            pp.set_viewport_size({"width": 568, "height": 320})
+            pp.evaluate("document.documentElement.style.setProperty('--sab', '34px')")
+            editor.fill("긴 초안\n" * 14)
+            bar.locator('input[type="file"][multiple]').set_input_files([str(work / "dot.png"), str(work / "note.txt")])
+            for name in ("dot.png 제거", "note.txt 제거"):
+                remove = pane.get_by_role("button", name=name)
+                remove.scroll_into_view_if_needed()
+                expect(remove).to_be_in_viewport(ratio=1)
+            expect(editor).to_be_in_viewport(ratio=1)
+            expect(bar).to_be_in_viewport(ratio=1)
+            assert bar.evaluate("el => el.getBoundingClientRect().bottom <= innerHeight - 34")
 
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]

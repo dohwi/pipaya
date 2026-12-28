@@ -868,6 +868,11 @@
 		padding: 60px 0;
 		color: var(--text-dim);
 	}
+	@media (max-height: 480px) {
+		/* Keep retry reachable even in the shallow body of a landscape peek. */
+		.loaderr { padding: 0; flex-flow: row wrap; justify-content: center; }
+		.loaderr p { overflow-wrap: anywhere; }
+	}
 	.loaderr :global(svg) {
 		width: 28px;
 		height: 28px;

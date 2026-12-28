@@ -113,18 +113,12 @@
 						<span class="dname mono" data-tip={branch.name} use:tailKeepLast={branchNameHints}></span>
 						{#if branch.sub}
 							<span class="dparent mono" use:tail={branch.sub}></span>
-						{:else if twin && above}
-							<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
 						{/if}
 					{:else}
 						<span class="dname">{label}</span>
-						{#if above && (inProject !== "git" || twin)}
-							{#if twin}
-								<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
-							{:else}
-								<span class="dparent mono" use:tail={above}></span>
-							{/if}
-						{/if}
+					{/if}
+					{#if twin && above && !(usesBranch && branch?.sub)}
+						<span class="dparent mono twin" use:tailKeepLast={twinHints}></span>
 					{/if}
 				</span>
 				{#if folded && dcount}<span class="cbadge tint {ACTIVITY_TONE[dstate.state]}" data-tip={dstate.label || t("{n}개", { n: dcount })} aria-label={dstate.label || undefined}>{dstate.count}</span>{/if}
@@ -288,7 +282,7 @@
 		min-width: 32px; /* keep twin disambiguation visible even beside a long folder name */
 		text-overflow: ellipsis;
 	}
-	/* the path after the name shows on hover (the tooltip has it too); a folder that shares its name with another keeps it */
+	/* Branch subpaths reveal the branch on hover; disambiguating paths stay visible. */
 	@media (hover: hover) {
 		.dparent:not(.twin) {
 			opacity: 0;

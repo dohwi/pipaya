@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { isTouch } from "../../lib/format";
 	import { t } from "../../lib/i18n";
 	import { chipIn, chipOut, reflow } from "../../lib/motion";
 	import { app } from "../../lib/store.svelte";
@@ -14,7 +15,9 @@
 		editImage: (id: string) => NonNullable<ViewerImage["onEdit"]>;
 	} = $props();
 
-	function open(id: string) {
+	function open(id: string, trigger: HTMLButtonElement) {
+		// WebKit doesn't focus clicked buttons. Give the modal a stable return target before the input goes inert.
+		if (!isTouch()) trigger.focus({ preventScroll: true });
 		app.openImage(
 			attachments.map(({ id, preview, mimeType, annotation }) => ({
 				src: preview, mimeType, annotation,
@@ -28,7 +31,7 @@
 <ComposerStrip reveal={attachments.at(-1)?.id}>
 	{#each attachments as a (a.id)}
 		<div class="thumb" class:dense={attachments.length > 4} animate:reflow in:chipIn out:chipOut>
-			<button type="button" class="open" data-tip={a.name} onclick={() => open(a.id)} aria-label={t("{name} 크게 보기", { name: a.name })}>
+			<button type="button" class="open" data-tip={a.name} onclick={(e) => open(a.id, e.currentTarget)} aria-label={t("{name} 크게 보기", { name: a.name })}>
 				<img src={a.preview} alt={a.name} />
 			</button>
 			<RemoveBadge label={t("{name} 제거", { name: a.name })} onclick={() => onremove(a.id)} />

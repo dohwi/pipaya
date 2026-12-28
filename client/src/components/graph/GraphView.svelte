@@ -1539,12 +1539,16 @@
 
 <style>
 	.graph {
+		--graph-left: 0px; /* The persistent sidebar already clears the left inset. */
 		position: relative;
 		flex: 1;
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
 		outline: none;
+	}
+	@media (max-width: 860px) {
+		.graph { --graph-left: var(--sal); }
 	}
 	.graph:focus-visible:not(:has(.card.sel)) {
 		outline: 2px solid var(--accent);
@@ -1558,7 +1562,7 @@
 		/* the app header's box (44px + 1px hairline), so its line meets the sidebar brand row's */
 		box-sizing: content-box;
 		height: 44px;
-		padding: 0 16px;
+		padding: 0 calc(16px + var(--sar)) 0 calc(16px + var(--graph-left));
 		border-bottom: 1px solid var(--border);
 	}
 	.ttl {
@@ -2145,11 +2149,12 @@
 	}
 	.panel {
 		position: absolute;
-		right: 16px;
-		top: 8px;
+		/* Leave the connection notice and launcher usable above the scrolling controls. */
+		right: calc(16px + var(--sar));
+		top: calc(8px + var(--graph-overlay-h, 0px));
 		width: 280px;
-		max-width: calc(100% - 32px);
-		max-height: calc(100% - 16px);
+		max-width: calc(100% - 32px - var(--graph-left) - var(--sar));
+		max-height: calc(100% - 16px - var(--graph-overlay-h, 0px) - var(--sab));
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		touch-action: pan-y; /* the canvas takes every other touch */

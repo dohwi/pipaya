@@ -44,9 +44,10 @@
 	} = $props();
 
 	/** `sticky`: opened as a context menu (or via touch / keyboard), so the pointer leaving it does not close it (a click elsewhere or Esc does). */
-	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean; context: boolean } | null>(null);
+	let shown = $state<{ id: string; items: MenuItems; rect: { left: number; right: number; top: number }; sticky: boolean; touch: boolean; context: boolean; caption: string } | null>(null);
 	/** The menu lists what was behind "more" (in place: a second popover has no room on a phone). */
 	let expanded = $state(false);
+	let captionHeight = $state(0);
 	const more: RowMenuItem = { icon: "more", label: t("더 보기"), title: "", run: () => turn(true) };
 	const back: RowMenuItem = { icon: "chevron-left", label: t("뒤로"), title: "", run: () => turn(false) };
 	const items = $derived(foldMenu(typeof shown?.items === "function" ? shown.items() : shown?.items ?? [], expanded, more, back));
@@ -75,7 +76,7 @@
 			};
 		}
 		// Rows have 4px gaps, with 10px of padding/border and one extra gap plus a rule at the footer.
-		const h = items.length * (shown.touch ? 44 : 38) + 6 + (footerAt > 0 ? 5 : 0);
+		const h = items.length * (shown.touch ? 44 : 38) + 6 + (footerAt > 0 ? 5 : 0) + (shown.caption ? captionHeight + 4 : 0);
 		const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
 		return menuPosition(r, { width: window.innerWidth, height: window.innerHeight }, zoom, h, shown.context);
 	});
@@ -102,14 +103,14 @@
 	backSteps(() => (shown?.sticky ? (expanded ? 2 : 1) : 0), () => (expanded ? turn(false) : close()));
 
 	/** Beside the rectangle `r` (a button, or the point a right click / long press landed on). */
-	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, trigger: HTMLElement | null, { sticky = false, touch = false, context = false } = {}) {
+	function place(rect: { left: number; right: number; top: number }, id: string, entries: MenuItems, trigger: HTMLElement | null, { sticky = false, touch = false, context = false, caption = "" } = {}) {
 		if (active && active !== host) active.close();
 		active = host;
 		clearLeave();
 		anchor = trigger;
 		anchorOrigin = trigger ? { top: rect.top, left: rect.left } : null;
 		expanded = false;
-		shown = { id, items: entries, rect, sticky, touch, context };
+		shown = { id, items: entries, rect, sticky, touch, context, caption };
 		open = id;
 	}
 	const show = (btn: HTMLElement, id: string, entries: MenuItems, sticky = false, touch = false) =>
@@ -122,10 +123,10 @@
 	 * A context menu: right click or long press at `pt`. `key`: opened from the keyboard (the menu key / Shift+F10), so
 	 * focus moves into it.
 	 */
-	export function openAt(pt: Point, id: string, items: RowMenuItem[]) {
+	export function openAt(pt: Point, id: string, items: RowMenuItem[], caption = "") {
 		if (!items.length) return;
 		const trigger = pt.key && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-		place({ left: pt.x, right: pt.x, top: pt.y }, id, items, trigger, { sticky: true, touch: pt.touch, context: true });
+		place({ left: pt.x, right: pt.x, top: pt.y }, id, items, trigger, { sticky: true, touch: pt.touch, context: true, caption });
 		if (pt.key) focusFirst();
 	}
 	export function close() {
@@ -336,6 +337,9 @@
 		onpointerleave={leave}
 		onkeydown={keys}
 	>
+		{#if shown.caption}
+			<div class="caption mono" bind:clientHeight={captionHeight}>{shown.caption}</div>
+		{/if}
 		<!-- not keyed: two entries may read alike (no ids to tell them apart), and a repeated key would break the list -->
 		{#each items as it, i}
 			{#if i > 0 && i === footerAt}<div class="divider" role="separator"></div>{/if}
@@ -364,6 +368,14 @@
 	.sbmenu:global([inert]) {
 		visibility: hidden;
 		transition: visibility 0s var(--motion-slow); /* after the exit (--motion-fast) */
+	}
+	.caption {
+		flex: none;
+		padding: 4px 8px;
+		font-size: var(--fs-xs);
+		line-height: 16px; /* compact context label above the actions */
+		color: var(--text-dim);
+		overflow-wrap: anywhere;
 	}
 	.divider { border-top: 1px solid var(--border); margin: 0 8px; }
 	.mi {

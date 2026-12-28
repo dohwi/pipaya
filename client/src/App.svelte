@@ -116,6 +116,7 @@
 
 	let mainEl: HTMLElement | undefined = $state();
 	let narrowMain = $state(false);
+	let overlayHeight = $state(0);
 	$effect(() => {
 		const el = mainEl;
 		if (!el) return;
@@ -607,7 +608,7 @@
 		<main bind:this={mainEl} class:narrow-main={narrowMain}>
 			{#if app.graphOpen}
 				<!-- the graph view covers the conversation area (header and tabs too); the chat behind keeps its state -->
-				<div class="graph-slot"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
+				<div class="graph-slot" style:--graph-overlay-h="{overlayHeight}px"><Lazy load={load.graph} inline ondismiss={() => app.toggleGraph(false)} /></div>
 			{/if}
 			<!-- one row on wider screens: the tabs sit in the header itself; a phone keeps them on a row of their own -->
 			{#snippet strip()}<Guard name="tabs" shape="tabs"><TabBar /></Guard>{/snippet}
@@ -619,7 +620,7 @@
 			<!-- under the graph view the stage lets go of its column, so the overlay hangs from main, under the graph's own header -->
 			<div class="stage" class:under-graph={app.graphOpen}>
 				<!-- One column for everything pinned to the top of the stage: notices first, the extension button below them, so they never overlap -->
-				<div class="overlay">
+				<div class="overlay" bind:offsetHeight={overlayHeight}>
 					{#if app.graphOpen}{@render netBanner()}{/if}
 					<VersionNotice />
 					<div class="extension-launcher">{@render launcher()}</div>
@@ -720,7 +721,7 @@
 		margin: 16px 16px 0 0;
 		pointer-events: auto;
 	}
-	.extension-launcher:empty {
+	.extension-launcher:not(:has(> *)) {
 		display: none;
 	}
 	/* no server yet: there is no stage, so it floats as before */
@@ -771,6 +772,7 @@
 		position: static;
 	}
 	.stage.under-graph .overlay {
+		padding-right: var(--sar);
 		top: calc(45px + var(--sat)); /* the graph view's header: 44px + its 1px hairline, under the safe area (GraphView .head) */
 	}
 	/* the connection strip in the overlay column: it takes taps like the strips below it */

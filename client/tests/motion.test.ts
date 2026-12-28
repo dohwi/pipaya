@@ -447,6 +447,10 @@ describe("modals mounted by their parent animate", () => {
 		expect(read("components/ui/Modal.svelte")).toContain("pull={sheet && !full}");
 		// Workspace & import modals use bottom-sheet mode with safe-area padding on phones
 		expect(read("components/agent/SessionsDialog.svelte")).toContain("safeArea");
+		// The live peek already gets its inset from the composer or terminal keybar.
+		expect(read("components/shell/SessionQuickModal.svelte")).toContain("safeArea={isReadonly}");
+		expect(read("components/extensions/ExtensionDock.svelte")).toMatch(/<Modal\b[^>]*\bsafeArea\b/);
+		expect(read("components/settings/SettingsTransfer.svelte").match(/<Modal\b[^>]*\bsafeArea\b/g)).toHaveLength(3);
 		const market = read("components/extensions/Marketplace.svelte");
 		expect(market).toContain("safeArea");
 		expect(market).not.toContain("sheet={false}");

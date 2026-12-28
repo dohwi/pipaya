@@ -220,7 +220,7 @@
 		</div>
 	</aside>
 	{#if choosing}
-		<Modal portal width="s" title={t("확장 패널 선택")} onclose={() => (choosing = false)}>
+		<Modal portal safeArea width="s" title={t("확장 패널 선택")} onclose={() => (choosing = false)}>
 			<DialogBody>
 				<div use:focusSelected use:rovingKeys={{ item: "button", axis: "y", manual: true }}>
 					{#each shown as panel (key(panel))}

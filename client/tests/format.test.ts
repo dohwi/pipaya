@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { clockMinutes, dayLabel, duration, nextChange, pastChange, dayStart, fileStamp, fullTime, messageTime, pastLabel, shortDate, shortDateTime, timeOfDay } from "../src/lib/format";
+import { clockMinutes, dayLabel, duration, formatContextPercent, nextChange, pastChange, dayStart, fileStamp, fullTime, messageTime, pastLabel, shortDate, shortDateTime, timeOfDay } from "../src/lib/format";
 import { setLang } from "../src/lib/i18n";
 
 afterAll(() => setLang("en"));
@@ -27,6 +27,31 @@ describe("duration", () => {
 		expect(duration(3_600_000)).toBe("1h");
 		expect(duration(3_900_000)).toBe("1h 5m");
 		setLang("ko");
+	});
+});
+
+describe("formatContextPercent", () => {
+	test("nothing, a sliver, and the first shown tenth", () => {
+		expect(formatContextPercent(0)).toBe("0%");
+		expect(formatContextPercent(-1)).toBe("0%");
+		expect(formatContextPercent(0.001)).toBe("<0.1%");
+		expect(formatContextPercent(0.0999)).toBe("<0.1%");
+		expect(formatContextPercent(0.1)).toBe("0.1%"); // the boundary is the first figure actually shown
+		expect(formatContextPercent(0.14)).toBe("0.1%");
+		expect(formatContextPercent(0.24)).toBe("0.2%");
+	});
+	test("one decimal below 10%, whole percent from 10", () => {
+		expect(formatContextPercent(1.24)).toBe("1.2%");
+		expect(formatContextPercent(1.26)).toBe("1.3%");
+		expect(formatContextPercent(9.94)).toBe("9.9%");
+		expect(formatContextPercent(10)).toBe("10%");
+		expect(formatContextPercent(42.4)).toBe("42%");
+		expect(formatContextPercent(99.6)).toBe("100%");
+		expect(formatContextPercent(100)).toBe("100%");
+	});
+	test("non-finite reads as nothing, like formatBytes", () => {
+		expect(formatContextPercent(Number.NaN)).toBe("0%");
+		expect(formatContextPercent(Number.POSITIVE_INFINITY)).toBe("0%");
 	});
 });
 

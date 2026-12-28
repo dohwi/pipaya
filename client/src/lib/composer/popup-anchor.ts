@@ -115,7 +115,7 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 		const scale = box.offsetWidth ? r.width / box.offsetWidth : 1;
 		if (!scale || !Number.isFinite(scale)) return;
 		const anchor = anchorRect(box, r, scale);
-		const clip = clipBounds(box);
+		const clip = clipBounds(box, scale);
 		const spot = placePopup({
 			boxTop: r.top / scale,
 			boxBottom: r.bottom / scale,
@@ -184,7 +184,7 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 	}
 
 	/** The free room the popup may use: under the page's own bars and inside whatever clips the pane and the screen. */
-	function clipBounds(box: HTMLElement): { top: number; bottom: number } {
+	function clipBounds(box: HTMLElement, scale: number): { top: number; bottom: number } {
 		const r = box.getBoundingClientRect();
 		// the page header and tab strip lie over the pane, so clear them as well as whatever clips the pane
 		let top = 0;
@@ -193,7 +193,9 @@ export function composerPopup(node: HTMLElement, options: ComposerPopupOptions) 
 			if (b.height && b.bottom <= r.top && b.left < r.right && b.right > r.left) top = Math.max(top, b.bottom);
 		}
 		const vv = window.visualViewport;
-		let bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+		// The home indicator belongs to the viewport, not to each nested clipping pane.
+		const inset = Number.parseFloat(getComputedStyle(box).getPropertyValue("--sab")) || 0;
+		let bottom = (vv ? vv.offsetTop + vv.height : window.innerHeight) - inset * scale;
 		for (let el = box.parentElement; el; el = el.parentElement) {
 			if (getComputedStyle(el).overflowY === "visible") continue;
 			const b = el.getBoundingClientRect();

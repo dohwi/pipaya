@@ -213,7 +213,7 @@
 		queueMicrotask(() => editor?.setSelection(t.length, t.length));
 	}
 
-	// The textarea's height is not measured in JS: the mirror layer shares its grid cell and sizes it (see .field-wrap).
+	// CSS sizes the editor within the pane without measuring the draft on every keystroke.
 	// Collapsing the textarea to `auto` on every keystroke shrank the composer for a moment, which made the message list
 	// grow, clamp its scrollTop and jump (the flicker while typing long input).
 
@@ -1749,16 +1749,19 @@
 		{/if}
 		<div class="input-surface" class:locked class:queued={hasQueue} class:stoppable={running} class:stacked={compacting || uploadActive}>
 		<div class="draft-content" inert={locked}>
-			{#if reply}
-				<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
-			{/if}
-			{#if attached.images.length}
-				<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
-			{/if}
-			{#if attached.files.length}
-				<FileStrip files={attached.files} {media} onremove={removeFile} />
-			{/if}
-			<div class="field-wrap" class:calm={voiceActive && !!text && !voice.realtime}>
+			<div class="draft-extras">
+				{#if reply}
+					<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
+				{/if}
+				{#if attached.images.length}
+					<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
+				{/if}
+				{#if attached.files.length}
+					<FileStrip files={attached.files} {media} onremove={removeFile} />
+				{/if}
+			</div>
+			<!-- WebKit can restore the contenteditable selection behind the viewer. Keep the opener focusable. -->
+			<div class="field-wrap" inert={!!app.viewer} class:calm={voiceActive && !!text && !voice.realtime}>
 			<ComposerEditor
 				bind:this={editor}
 				bind:text
@@ -1959,8 +1962,22 @@
 		position: relative;
 		isolation: isolate;
 	}
-	.draft-content {
-		display: flow-root;
+	.draft-content { display: flow-root; }
+	.draft-extras { display: flow-root; }
+	/* Shrink the draft inside a short pane, not the toolbar. Popups stay outside the scroll areas. */
+	@media (max-width: 640px), (max-height: 480px) {
+		.wrap, .box, .input-surface, .draft-content, .field-wrap {
+			display: flex;
+			flex-direction: column;
+		}
+		.wrap { min-height: 0; max-height: 100%; }
+		.box, .input-surface, .draft-content { min-height: 0; }
+		.draft-extras { overflow-y: auto; overscroll-behavior: contain; }
+		.field-wrap { min-height: 40px; }
+		@container (max-width: 420px) {
+			.field-wrap { min-height: 36px; }
+			@media (pointer: fine) { .field-wrap { min-height: 32px; } }
+		}
 	}
 	.locked .draft-content {
 		visibility: hidden;

@@ -4,7 +4,7 @@
 	import { abortable } from "../../lib/abortable";
 	import Notice from "../ui/Notice.svelte";
 	import { msg, t } from "../../lib/i18n";
-	import { compact, formatBytes, formatCost } from "../../lib/format";
+	import { compact, formatBytes, formatContextPercent, formatCost } from "../../lib/format";
 	import { computeContextBreakdown } from "../../lib/context-breakdown";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { untrack } from "svelte";
@@ -53,7 +53,8 @@
 	const costLabel = $derived(formatCost(usage?.cost));
 	const breakdown = $derived(data ? computeContextBreakdown(data) : null);
 	const barItems = $derived((breakdown?.items ?? []).filter((x) => x.bytes > 0));
-	const fmtPct = (n: number) => (n <= 0 ? "—" : n < 0.1 ? "<0.1%" : `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`);
+	/** A row with nothing in it reads as absent: a dash, not "0%". */
+	const fmtPct = (n: number) => (n <= 0 ? "—" : formatContextPercent(n));
 
 	// A run captures the instructions, so refresh when the conversation progresses (never on streaming deltas).
 	// Cleanup aborts obsolete requests on refresh, server/session switch, or dialog close.

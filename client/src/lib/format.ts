@@ -36,6 +36,13 @@ export const formatBytes = (n: number): string => {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 };
 
+/** Keep tiny positive shares distinct from zero in the footer and context breakdown. */
+export const formatContextPercent = (n: number): string => {
+  if (!Number.isFinite(n) || n <= 0) return "0%";
+  if (n < 0.1) return "<0.1%";
+  return `${n >= 10 ? n.toFixed(0) : n.toFixed(1)}%`;
+};
+
 /** A ticking stopwatch: "0:07", "12:30", "1:02:03". */
 export const clock = (ms: number): string => {
   const s = Math.floor(Math.max(0, ms) / 1000);

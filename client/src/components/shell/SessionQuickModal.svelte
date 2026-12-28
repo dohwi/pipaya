@@ -133,7 +133,7 @@
 <svelte:window onkeydowncapture={onKeyDown} />
 
 <!-- Large on a desktop (most of the window, up to a comfortable reading width); the usual 85% sheet on a phone -->
-<Modal {onclose} closeShortcut={isReadonly ? undefined : "closeSession"} onshortcutclose={() => void closeChat()} label={sessionTitle(s?.title)} title={sessionTitle(s?.title)} {sub} subMono width="min(var(--modal-w-3xl), calc(var(--vw) * 0.8))" height="calc(var(--dvh) * 0.86)" maxHeight="1000px" divider quick>
+<Modal {onclose} safeArea={isReadonly} closeShortcut={isReadonly ? undefined : "closeSession"} onshortcutclose={() => void closeChat()} label={sessionTitle(s?.title)} title={sessionTitle(s?.title)} {sub} subMono width="min(var(--modal-w-3xl), calc(var(--vw) * 0.8))" height="calc(var(--dvh) * 0.86)" maxHeight="1000px" divider quick>
 	{#snippet headerLead()}
 		<span class="lead-row">
 			{#if history.length || onstepback}
