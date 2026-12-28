@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { ACCENT_COLORS } from "@shared/device-prefs";
 	import SettingGroup from "./SettingGroup.svelte";
 	import type { DeviceSection } from "../../lib/settings-search";
 	import { app, type ThemePref } from "../../lib/store.svelte";
@@ -38,6 +39,14 @@
 	const desktopSend = $derived(showDesktopSendKeys(device));
 	const touchHold = $derived(showTouchHoldToQueue(device));
 	const canVoiceDuck = $derived(showVoiceDucking(device));
+	const accentLabels = {
+		blue: msg("블루"),
+		teal: msg("틸"),
+		green: msg("그린"),
+		violet: msg("바이올렛"),
+		rose: msg("로즈"),
+		mono: msg("모노크롬"),
+	};
 	const themes: { id: ThemePref; label: string; icon: "monitor" | "sun" | "moon" }[] = [
 		{ id: "light", label: msg("라이트"), icon: "sun" },
 		{ id: "system", label: msg("시스템"), icon: "monitor" },
@@ -111,6 +120,19 @@
 		<Segmented size="sm" full={false} label={t("테마")} value={app.prefs.theme} onchange={(id) => app.prefs.setTheme(id)} options={themes.map((th) => ({ id: th.id, label: t(th.label) }))}>
 			{#snippet option(o)}<span class="topt"><Icon name={themes.find((th) => th.id === o.id)!.icon} />{o.label}</span>{/snippet}
 		</Segmented>
+	</SettingRow>
+	<SettingRow label={t("강조 색상")} hint={t(accentLabels[app.prefs.accentColor])}>
+		<div class="accent-picker" role="radiogroup" aria-label={t("강조 색상")}>
+			{#each ACCENT_COLORS as color (color)}
+				<label data-tip={t(accentLabels[color])}>
+					<input type="radio" name="accent-color" value={color} aria-label={t(accentLabels[color])}
+						checked={app.prefs.accentColor === color} onchange={() => app.prefs.setAccentColor(color)} />
+					<span style:background={`var(--preset-${color})`}>
+						{#if app.prefs.accentColor === color}<Icon name="check" />{/if}
+					</span>
+				</label>
+			{/each}
+		</div>
 	</SettingRow>
 	<div class="zoom">
 		<div class="zoom-head">
@@ -218,6 +240,62 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
+	}
+	.accent-picker {
+		display: flex;
+		flex-wrap: wrap;
+		max-width: 100%;
+	}
+	.accent-picker label {
+		position: relative;
+		display: grid;
+		place-items: center;
+		width: 36px;
+		height: 36px;
+	}
+	@media (max-width: 640px) {
+		/* Keep the short caption and six swatches together; wrap only when the content needs it. */
+		:global(.row):has(> .accent-picker) {
+			gap: 4px 8px;
+		}
+		:global(.row):has(> .accent-picker) > :global(.text) {
+			flex-basis: max-content;
+		}
+		.accent-picker[role="radiogroup"] {
+			margin-left: 0;
+		}
+	}
+	@media (pointer: coarse), (max-width: 640px) {
+		.accent-picker label {
+			height: 44px;
+		}
+	}
+	.accent-picker input {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+		margin: 0;
+		opacity: 0;
+		cursor: pointer;
+	}
+	.accent-picker span {
+		display: grid;
+		place-items: center;
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		color: var(--bg);
+		pointer-events: none;
+	}
+	.accent-picker input:focus-visible + span {
+		outline: 2px solid var(--text);
+		outline-offset: 2px;
+	}
+	.accent-picker span :global(svg) {
+		width: 16px;
+		height: 16px;
+		stroke-width: 2.5;
 	}
 	.zoom {
 		display: flex;

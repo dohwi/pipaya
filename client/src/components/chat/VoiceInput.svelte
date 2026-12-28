@@ -132,8 +132,8 @@
 		fill: currentColor;
 	}
 	.mic.pending {
-		color: var(--info);
-		background: var(--info-soft);
+		color: var(--text);
+		background: var(--bg-active);
 	}
 	.mic.warning {
 		color: var(--warn);

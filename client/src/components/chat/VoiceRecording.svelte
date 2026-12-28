@@ -121,7 +121,7 @@
 		{#if voice.recording}<span class="dot"></span>{:else}<Spinner size={14} />{/if}
 	</span>
 	<span class="meta">
-		<span class="label" class:waiting={voice.transcribing} role="status" data-tip={status}>{status}</span>
+		<span class="label" role="status" data-tip={status}>{status}</span>
 		<span class="time" role="timer" aria-label={voice.recording ? t("녹음 중 {time}", { time: formatTime(voice.elapsed) }) : undefined}>
 			{formatTime(voice.recording ? voice.elapsed : waited)}
 		</span>
@@ -150,7 +150,7 @@
 		place-items: center;
 		width: 16px;
 		flex: none;
-		color: var(--info);
+		color: var(--text-dim);
 	}
 	.dot {
 		width: 8px;
@@ -171,9 +171,6 @@
 		font-weight: 600;
 		color: var(--text);
 	}
-	.waiting {
-		color: var(--info);
-	}
 	.time {
 		flex: none;
 		font-variant-numeric: tabular-nums;
@@ -185,7 +182,7 @@
 		min-width: 32px;
 		height: 28px;
 		margin-inline: 4px;
-		color: var(--info);
+		color: var(--text-dim);
 	}
 	.cancel,
 	.done {

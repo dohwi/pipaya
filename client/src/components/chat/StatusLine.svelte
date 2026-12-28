@@ -444,7 +444,8 @@
 		display: none; /* the unclipped touch target would let the ripple widen the row */
 	}
 	.statusline :global(.setup[aria-expanded="true"]) {
-		color: var(--info);
+		color: var(--text);
+		background: var(--bg-active);
 	}
 	.statusline[data-align="center"] {
 		justify-content: center;

@@ -57,11 +57,10 @@
 		width: 16px;
 		height: 16px;
 		stroke-width: 1.8;
-		color: var(--info);
 	}
 	.lbl {
 		font-weight: 600;
-		color: var(--info);
+		color: var(--text);
 	}
 	.lbl,
 	.more {

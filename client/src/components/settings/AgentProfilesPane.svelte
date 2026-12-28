@@ -559,9 +559,9 @@
 													{#if account}<span class="pid">{account}</span>{/if}
 												{/if}
 											</div>
-											{#if p.setup.installing}<Badge tone="info">{t("설치 중")}</Badge>
+											{#if p.setup.installing}<Badge>{t("설치 중")}</Badge>
 											{:else if !p.setup.installed}<Badge tone="warn">{t("설치 필요")}</Badge>
-											{:else if signing}<Badge tone="info">{t("로그인 중…")}</Badge>
+											{:else if signing}<Badge>{t("로그인 중…")}</Badge>
 											{:else if p.setup.fault && p.enabled}<Badge tone="danger">{t("CLI 연결 오류")}</Badge>
 											{:else if needsLogin}<Badge tone="warn">{login === "again" ? t("다시 로그인 필요") : t("로그인 필요")}</Badge>
 											{:else if p.spent?.reason === "limit"}<Badge tone="warn" title={t("이 계정은 {time}까지 자동 전환 대상에서 제외됩니다.", { time: untilLabel(p.spent.until) })}>{t("한도 소진 · {time}까지", { time: untilLabel(p.spent.until) })}</Badge>

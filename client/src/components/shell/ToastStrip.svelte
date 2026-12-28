@@ -364,7 +364,7 @@
 										<!-- keyed on the count: each repeat lands with the same short drop as a new card, no shake -->
 										{#key item.count}
 											<span class="count" in:surfaceIn={{ y: -4 }}>
-												<Badge size="sm" mono tone={item.tone === "error" ? "danger" : item.tone} title={t("같은 알림 {n}번", { n: item.count ?? 1 })}>×{item.count}</Badge>
+												<Badge size="sm" mono tone={item.tone === "error" ? "danger" : item.tone === "info" ? "neutral" : item.tone} title={t("같은 알림 {n}번", { n: item.count ?? 1 })}>×{item.count}</Badge>
 											</span>
 										{/key}
 									{/if}
@@ -513,9 +513,6 @@
 	}
 	.card.behind .inner {
 		opacity: 0;
-	}
-	.card.info {
-		--tone: var(--info);
 	}
 	.card.ok {
 		--tone: var(--ok);

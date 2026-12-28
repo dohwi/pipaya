@@ -99,7 +99,7 @@
 	<div class="btw-layer" bind:this={layerEl}>
 		<aside class="btw-card" role="region" aria-label={t("사이드 질문 응답")}>
 			<header class="btw-head">
-				<Badge tone="info" size="sm" mono>/btw</Badge>
+				<Badge size="sm" mono>/btw</Badge>
 				<!-- svelte-ignore a11y_no_noninteractive_tabindex -- long questions scroll independently of streamed answers -->
 				<p class="btw-q" bind:this={questionEl} tabindex={questionScrolls ? 0 : undefined}>{entry.question}</p>
 				<div class="btw-actions">
@@ -139,7 +139,7 @@
 				</div>
 			</div>
 
-			<footer class="btw-foot" class:streaming={entry.streaming}>
+			<footer class="btw-foot">
 				<span>
 					{#if entry.streaming && entry.answer}
 						{t("응답 생성 중 · 대화 기록에 저장되지 않습니다")}
@@ -257,9 +257,6 @@
 		line-height: 16px;
 		color: var(--text-dim);
 		overflow-wrap: anywhere;
-	}
-	.btw-foot.streaming {
-		color: var(--info);
 	}
 
 	@media (pointer: coarse) {
