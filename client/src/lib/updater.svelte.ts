@@ -1,3 +1,5 @@
+import { flushUpdateDrafts } from "./composer/draft-flush";
+import { prepareUpdateWindows } from "./session-windows.svelte";
 import { isTauri, openExternal } from "./tauri";
 import { notificationPlatform } from "./notifications";
 import { APK_NAME, DOWNLOAD_PREFIX, fetchLatestRelease, isNewer } from "./update-check";
@@ -46,6 +48,8 @@ class Updater {
 
 	/** Gives the open server connection; set by the app so this file need not import the store. */
 	connection: (() => { api: Api | null; serverId: string | null }) | null = null;
+	/** The sidecar belongs to this process even while a remote server is in view. */
+	desktopTarget?: () => { checked: boolean; local: Api | null; sending: boolean; unsavedFiles: boolean };
 	/** The result of the server step of the last install, for the dialog to explain. */
 	serverStep = $state<"" | "updated" | "pending" | "skipped" | "failed">("");
 
@@ -110,6 +114,7 @@ class Updater {
 			if (mode() === "desktop") {
 				const { check } = await import("@tauri-apps/plugin-updater");
 				const found = await check({ timeout: 15000 });
+				await this.update?.close().catch(() => {});
 				this.update = found;
 				if (found) this.found(found.version, manual);
 				else this.none();
@@ -217,29 +222,59 @@ class Updater {
 		this.serverStep = outcome === "updated" ? "updated" : outcome === "pending" ? "pending" : serverUpdater.error ? "failed" : "skipped";
 	}
 
+	private checkEditors() {
+		const target = this.desktopTarget?.();
+		const unknown = () => new LocalizedError(t("로컬 서버 상태를 확인하지 못했습니다. 잠시 후 다시 시도하세요."));
+		if (!target?.checked) throw unknown();
+		if (target.sending) throw new LocalizedError(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"));
+		if (target.unsavedFiles) throw new LocalizedError(t("편집 중인 파일을 저장하거나 변경을 취소한 뒤 업데이트하세요."));
+		return target;
+	}
+
+	private async checkDesktop(): Promise<void> {
+		const target = this.checkEditors();
+		const unknown = () => new LocalizedError(t("로컬 서버 상태를 확인하지 못했습니다. 잠시 후 다시 시도하세요."));
+		if (!target.local) return; // no sidecar started in this app
+		const status = await target.local.serverUpdateStatus(AbortSignal.timeout(5000)).catch(() => { throw unknown(); });
+		switch (status.restartBlocker) {
+			case "goal": throw new LocalizedError(t("로컬 서버에서 목표가 진행 중입니다. 완료하거나 일시정지한 뒤 업데이트하세요."));
+			case "terminal": throw new LocalizedError(t("업데이트하면 로컬 터미널이 종료됩니다. 작업을 저장하고 터미널을 닫은 뒤 다시 시도하세요."));
+			case "work": throw new LocalizedError(t("로컬 서버 작업이 끝난 뒤 업데이트하세요."));
+			case null: return;
+			default: throw unknown();
+		}
+	}
+
 	/** Desktop: download, verify, install, restart. Android: download in the app and request installation. */
 	async install(): Promise<void> {
-		if (this.phase !== "available") return;
-		this.error = "";
-		this.progress = 0;
-		await this.updateServerFirst();
-		this.phase = "available";
-		if (mode() === "android") return this.installAndroid();
+		if (this.phase !== "available" || this.busy) return;
+		const android = mode() === "android";
 		const update = this.update;
-		if (!update) return;
-		this.phase = "downloading";
-		this.progress = 0;
+		if (!android && !update) return;
 		this.error = "";
+		this.progress = 0;
+		this.phase = "downloading";
 		try {
+			if (!android) await this.checkDesktop();
+			await this.updateServerFirst();
+			if (android) return this.installAndroid();
+			if (!update) return;
 			let total = 0;
 			let got = 0;
-			await update.downloadAndInstall((event) => {
+			await update.download((event) => {
 				if (event.event === "Started") total = event.data.contentLength ?? 0;
 				else if (event.event === "Progress") {
 					got += event.data.chunkLength;
 					this.progress = total ? Math.min(1, got / total) : 0;
 				}
 			});
+			const unsaved = () => new LocalizedError(t("열린 대화의 초안이나 첨부파일을 저장하지 못했습니다. 확인 후 다시 시도하세요."));
+			if (!await prepareUpdateWindows()) throw unsaved();
+			await this.checkDesktop();
+			// On Windows install() may exit without pagehide or another JavaScript turn.
+			if (!await flushUpdateDrafts()) throw unsaved();
+			this.checkEditors();
+			await update.install();
 			this.phase = "ready";
 			const { relaunch } = await import("@tauri-apps/plugin-process");
 			await relaunch();
@@ -248,6 +283,9 @@ class Updater {
 				this.phase = "restart-error";
 				this.error = t("설치가 끝났습니다. 앱을 종료한 뒤 다시 열어 주세요.");
 			} else {
+				// Retry checks fetch a fresh resource. Don't retain a blocked download in native memory.
+				await update?.close().catch(() => {});
+				this.update = null;
 				this.phase = "install-error";
 				this.error = e instanceof LocalizedError ? e.message : t("업데이트를 설치하지 못했습니다");
 			}

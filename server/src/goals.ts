@@ -219,6 +219,10 @@ export class GoalManager {
 		return row ? toRecord(row) : null;
 	}
 
+	hasActive(): boolean {
+		return !!this.db.query("SELECT 1 FROM session_goals WHERE status = 'active' LIMIT 1").get();
+	}
+
 	isActive(sessionId: string): boolean {
 		const g = this.get(sessionId);
 		return g?.status === "active";

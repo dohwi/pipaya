@@ -3171,6 +3171,18 @@ export class SessionManager {
 		return [...out.values()];
 	}
 
+	/** A desktop install kills the sidecar, including work between turns that runningCount misses. */
+	restartBlocker(): "work" | "goal" | null {
+		if (this.goals?.hasActive()) return "goal";
+		// Persisted pending_clears are recoverable after restart; protect the live transition itself.
+		if (this.rewinding.size || this.terminalImports.size || this.deriving.size) return "work";
+		if (this.scheduler?.nearRestart() || this.activeSends.size || this.activeBtw.size || this.pendingRuns.size || this.questions?.list().length || this.bgBash.totalRunningCount()) return "work";
+		for (const l of this.live.values()) {
+			if (l.running || l.compacting || l.pendingPrompt || l.deferred?.length || l.agent.hasQueuedMessages() || l.acp?.preparing || l.acp?.finishing || l.acpMove !== undefined) return "work";
+		}
+		return null;
+	}
+
 	get runningCount(): number {
 		return [...this.live.values()].filter((l) => l.running).length;
 	}

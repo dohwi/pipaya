@@ -294,7 +294,7 @@ describe("goals HTTP routes and lifecycle", () => {
 			token,
 			logLevel: "silent",
 		};
-		app = await buildApp(cfg, { home: dir, strictResponses: true });
+		app = await buildApp(cfg, { home: dir, strictResponses: true, selfUpdate: { env: { PIPAYA_SELF_UPDATE: "0" } } });
 		await app.server.inject({
 			method: "PUT",
 			url: "/configuration/providers/fake",
@@ -341,6 +341,8 @@ describe("goals HTTP routes and lifecycle", () => {
 		expect(put.json().tokenBudget).toBe(500_000);
 		expect(put.json().status).toBe("active");
 
+		const blocker = async () => (await app.server.inject({ method: "GET", url: "/server/update", headers: auth })).json().restartBlocker;
+		expect(await blocker()).toBe("goal");
 		// Patch -> paused
 		const patched = await app.server.inject({
 			method: "PATCH",
@@ -351,6 +353,18 @@ describe("goals HTTP routes and lifecycle", () => {
 		expect(patched.statusCode).toBe(200);
 		expect(patched.json().status).toBe("paused");
 		expect(patched.json().tokenBudget).toBeNull();
+		expect(await blocker()).toBeNull();
+
+		const sessions = app.sessions;
+		for (const [begin, end] of [
+			[() => sessions["rewinding"].add(sid), () => sessions["rewinding"].delete(sid)],
+			[() => sessions["terminalImports"].set(sid, Promise.resolve()), () => sessions["terminalImports"].delete(sid)],
+			[() => sessions["deriving"].set(sid, 1), () => sessions["deriving"].delete(sid)],
+		] as const) {
+			begin();
+			try { expect(await blocker()).toBe("work"); } finally { end(); }
+			expect(await blocker()).toBeNull();
+		}
 
 		// GET /goals?sessionId=...
 		const list1 = await app.server.inject({ method: "GET", url: `/goals?sessionId=${sid}`, headers: auth });

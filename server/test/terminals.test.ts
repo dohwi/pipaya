@@ -15,7 +15,7 @@ beforeAll(async () => {
 	dir = realpathSync(mkdtempSync(join(tmpdir(), "pipaya-term-")));
 	// Use an in-memory DB so afterAll strictly tests terminal cwd/child handle release rather than SQLite file handles.
 	const cfg: Config = { host: "127.0.0.1", port: 0, dataDir: dir, dbPath: ":memory:", token: TOKEN, workspaceRoot: dir, logLevel: "silent" };
-	app = await buildApp(cfg, { home: dir, builtinSkills: false, extensionDirs: [] });
+	app = await buildApp(cfg, { home: dir, builtinSkills: false, extensionDirs: [], selfUpdate: { env: { PIPAYA_SELF_UPDATE: "0" } } });
 	await app.server.listen({ host: "127.0.0.1", port: 0 });
 	const addr = app.server.server.address() as { port: number };
 	base = `http://127.0.0.1:${addr.port}`;
@@ -158,6 +158,7 @@ describe.skipIf(process.platform === "win32")("terminals API", () => {
 		expect(id.startsWith("term_")).toBe(true);
 		expect(made.json.cwd).toBe(dir);
 		expect((await api("GET", "/terminals")).json.terminals.map((t: { id: string }) => t.id)).toContain(id);
+		expect((await api("GET", "/server/update")).json.restartBlocker).toBe("terminal");
 
 		const a = attach(id);
 		await a.open;
@@ -250,6 +251,7 @@ describe.skipIf(process.platform !== "win32")("windows ConPTY terminals API", ()
 		const a = attach(id);
 		try {
 			await a.open;
+			expect((await api("GET", "/server/update")).json.restartBlocker).toBe("terminal");
 			await until(() => a.state.frames.some((f) => f.type === "hello"));
 			await until(() => plain(a.state.text).includes("PS "), 15_000);
 
