@@ -1143,6 +1143,7 @@ export const en: Record<string, string> = {
 	"예약 수정": "Edit schedule",
 	"입력창 잠금 전환": "Toggle composer lock",
 	"현재 대화의 입력과 전송을 잠그거나 풉니다": "Lock or unlock editing and sending in this chat",
+	"첨부 및 입력창 잠금": "Attachments and input lock",
 	"입력창 잠금": "Lock composer",
 	"입력창 잠김": "Composer locked",
 	"잠금 해제": "Unlock",
@@ -2743,6 +2744,7 @@ export const en: Record<string, string> = {
 
 	/* ---- built-in voice input ---- */
 	"녹음 중 {time}": "Recording {time}",
+	"음성 입력이 꺼져 있습니다.": "Voice input is off.",
 	"음성 녹음": "Voice recording",
 	"설정에서 고치기": "Fix it in Settings",
 	"변환 서버 주소를 입력하세요.": "Enter the transcription server address.",
@@ -2761,7 +2763,7 @@ export const en: Record<string, string> = {
 	"음성 입력": "Voice input",
 	"말한 내용을 입력창에 글로 넣습니다. 녹음은 pipaya 서버를 거쳐 설정한 변환 서버로 보내고, 서버는 녹음을 저장하지 않습니다.": "Puts what you say into the message box as text. The recording goes through the pipaya server to the transcription server you configure, and the server never stores it.",
 	"음성 입력 사용": "Use voice input",
-	"음성 입력을 사용할 수 있을 때만 입력창에 마이크가 나타납니다": "The microphone appears in the message box only when voice input is ready",
+	"음성 입력을 사용할 수 있을 때 입력창의 마이크가 활성화됩니다": "The microphone in the message box is enabled when voice input is ready",
 	"변환 서버": "Transcription server",
 	"위에서부터 채웁니다: 주소 · 모델 · API 키만 있으면 되고, 경로와 언어는 비워 두어도 됩니다. 다 채운 뒤 연결을 확인하세요.": "Fill it in from the top: the address, model and API key are enough; the path and language can stay empty. Check the connection when it is filled in.",
 	"예: https://api.openai.com": "e.g. https://api.openai.com",
@@ -2802,7 +2804,7 @@ export const en: Record<string, string> = {
 	"서버 주소를 입력하세요.": "Enter the server address.",
 	"연결 확인에 실패했습니다.": "The connection check failed.",
 	"연결되었습니다: {text}": "Connected: {text}",
-	"연결되었습니다. 입력창에 마이크가 나타납니다.": "Connected. The microphone is now in the message box.",
+	"연결되었습니다. 입력창에서 마이크를 사용할 수 있습니다.": "Connected. You can now use the microphone in the message box.",
 	"마이크는 HTTPS 화면이나 앱에서만 켜집니다. pipaya를 https 주소로 열거나 앱에서 사용하세요.": "The microphone only works on an HTTPS page or in the app. Open pipaya over https or use the app.",
 	"이 브라우저는 녹음을 지원하지 않습니다.": "This browser cannot record.",
 	"마이크 접근이 허용되지 않았습니다. 다시 시도하거나 설정에서 권한을 확인하세요.": "Microphone access wasn’t allowed. Try again or check your permission settings.",

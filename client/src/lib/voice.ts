@@ -1,6 +1,6 @@
 /**
  * Voice input, the parts that do not touch the DOM: which browser format to record, how long a recording may be, how a
- * failure reads, and when to show the microphone button. Pure, so the state machine and the messages
+ * failure reads, and when to enable the microphone button. Pure, so the state machine and the messages
  * can be tested without a browser.
  */
 import { msg } from "./i18n";
@@ -121,7 +121,7 @@ export const AVAILABILITY_TEXT = {
 export type VoiceState = "off" | "unusable" | "ready";
 
 /**
- * Only `ready` shows a microphone in the composer. Settings distinguishes `off` from
+ * Only `ready` enables the microphone in the composer. Settings distinguishes `off` from
  * `unusable` so an enabled but incomplete setup still shows what needs fixing.
  * A test that has not run yet is not a failure: the settings alone are enough to try a recording.
  */

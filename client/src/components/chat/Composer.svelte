@@ -1437,11 +1437,18 @@
 	);
 	const captureAllowed = $derived(!attachLoading && !!model?.audioInput && pane.focused && !pane.readonly && !composerDisabled && !paneSending && !voice.busy && !voice.transcribing);
 
+	let composerWidth = $state(0);
+	const compactTools = $derived(composerWidth > 0 && composerWidth <= 480);
 	let attachmentMenu = $state<RowMenu>();
 	let attachmentOpen = $state<string | null>(null);
 	const fileTitle = $derived(vision ? t("파일 첨부") : t("파일 첨부 (이 모델은 이미지를 직접 보지 못해 파일로 전달됩니다)"));
 	const canTakePhoto = isTouch();
 	const showAudio = $derived(!!model?.audioInput && !attachLoading && !paneSending && !voice.busy && !voice.transcribing);
+	const useAttachmentMenu = $derived(compactTools || canTakePhoto || showAudio);
+	$effect(() => {
+		if (!useAttachmentMenu) attachmentOpen = null;
+		else if (locked) attachmentMenu?.close();
+	});
 	function attachmentItems(): RowMenuItem[] {
 		const items: RowMenuItem[] = [
 			{ icon: "attach", label: t("파일 첨부"), title: fileTitle, run: () => fileInput?.click() },
@@ -1451,6 +1458,10 @@
 			icon: "waveform", label: t("오디오 녹음 첨부"),
 			title: captureUnavailable ?? t("녹음한 오디오를 그대로 첨부합니다. 텍스트로 변환하지 않습니다."),
 			run: () => captureUnavailable ? app.toast(captureUnavailable, "info", pane.id) : beginCapture(),
+		});
+		if (compactTools) items.push({
+			icon: "lock", label: t("입력창 잠금"), title: shortcutTitle(t("입력창 잠금"), lockKey), footer: true,
+			run: () => { if (!locked) toggleLock(); },
 		});
 		return items;
 	}
@@ -1613,7 +1624,6 @@
 	});
 
 	let inputBox = $state<HTMLDivElement>();
-	let composerWidth = $state(0);
 	/** A drag that began in this page: a transcript image reports `Files` too, but only the input box takes it. */
 	let innerDrag = false;
 	/** Set when a dragover reaches the window; a place with its own drop (the file tree) stops it before that. */
@@ -1798,9 +1808,9 @@
 			<UploadProgress state={sendingState} oncancel={() => app.cancelSend(pane.id)} />
 		{:else}
 		<div class="bar" data-part="composer.bar">
-			<div class="tools" inert={locked}>
-			{#if canTakePhoto || showAudio}
-				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
+			<div class="tools" class:compact-tools={compactTools} class:busy-tools={running} inert={locked}>
+			{#if useAttachmentMenu}
+				<IconButton id={`${domId}-attach`} disabled={locked} icon="attach" label={compactTools ? t("첨부 및 입력창 잠금") : t("첨부")} tip aria-haspopup="menu" aria-expanded={attachmentOpen === domId}
 					onclick={(e) => attachmentMenu?.click(e, domId, attachmentItems)} />
 				<RowMenu above={inputBox} bind:this={attachmentMenu} bind:open={attachmentOpen} />
 			{:else}
@@ -1813,8 +1823,9 @@
 				{/key}
 			{/if}
 
-			<!-- with the input's own tools, away from send: beside it a slip locked the input instead of sending -->
-			<IconButton icon="unlock" label={t("입력창 잠금")} title={shortcutTitle(t("입력창 잠금"), lockKey)} onclick={toggleLock} />
+			{#if !compactTools}
+				<IconButton icon="unlock" label={t("입력창 잠금")} title={shortcutTitle(t("입력창 잠금"), lockKey)} onclick={toggleLock} />
+			{/if}
 			{#key app.link}
 				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}

@@ -106,14 +106,6 @@
 		flex: 1;
 		min-width: 0;
 	}
-	/* Share the free space between the tools and the send controls on narrow panes. */
-	@container (max-width: 480px) {
-		.model-slot {
-			display: flex;
-			justify-content: center;
-			align-items: center;
-		}
-	}
 	/* Leave room for the model name before adding quick options. The full picker
 	   still offers every option when the running controls take most of the row. */
 	@container model-slot (max-width: 199px) {
@@ -131,7 +123,7 @@
 		}
 	}
 	@container model-slot (min-width: 132px) and (max-width: 159px) {
-		.model-slot > :global(.trigger.inline:has(.think) .mlogo) {
+		:global(.tools:not(.busy-tools)) .model-slot > :global(.trigger.inline:has(.think) .mlogo) {
 			display: none;
 		}
 	}
@@ -154,5 +146,10 @@
 		.model-slot > :global(.trigger.inline .tag.acct) {
 			display: none;
 		}
+	}
+	/* A narrow toolbar shows at most one shortcut, and none next to the queue controls. */
+	:global(.compact-tools) .model-slot > :global(.trigger.inline :is(.chev, .speed, .acct)),
+	:global(.compact-tools.busy-tools) .model-slot > :global(.trigger.inline .think) {
+		display: none;
 	}
 </style>

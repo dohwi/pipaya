@@ -2732,7 +2732,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(first.get_by_role("listbox")).to_have_count(0)
             editor.press("Control+Shift+l")
             expect(first.get_by_role("button", name="잠금 해제", exact=True)).to_be_visible()
-            expect(second.get_by_role("button", name="입력창 잠금", exact=True)).to_be_visible()
+            expect(second.locator("[data-composer]")).to_be_editable()
+            expect(second.get_by_role("button", name=re.compile("입력창 잠금$")).first).to_be_enabled()
             page.keyboard.press("Control+1")
             page.keyboard.press("Control+Shift+3")
             expect(editor).to_have_attribute("data-value", "draft")
@@ -3067,11 +3068,28 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             for width in (1280, 390):
                 pp.set_viewport_size({"width": width, "height": 800})
                 expect(bar.locator(".send-slot .slot:not(.folded) .send")).to_be_visible()
-                expect(bar.locator(".voice")).to_have_count(0)
+                mic = bar.locator(".voice button")
+                expect(mic).to_be_visible()
+                expect(mic).to_be_disabled()
+                if width == 390:
+                    assert bar.evaluate("""b => {
+                        const attach = b.querySelector('.tools > button'), model = b.querySelector('.model-slot button');
+                        return Math.abs(model.getBoundingClientRect().left - attach.getBoundingClientRect().right - 4) < 1;
+                    }""")
+            tools = bar.get_by_role("button", name="첨부 및 입력창 잠금")
+            draft = pane.locator("[data-composer]")
+            draft.fill("잠금 전 초안")
+            tools.tap()
+            expect(pp.get_by_role("menuitem", name="파일 첨부", exact=True)).to_be_visible()
+            pp.get_by_role("menuitem", name="입력창 잠금").tap()
+            pane.get_by_role("button", name="잠금 해제").tap()
+            expect(tools).to_be_enabled()
+            expect(draft).to_have_attribute("data-value", "잠금 전 초안")
+            draft.fill("")
             configured = True
             pp.set_viewport_size({"width": 820, "height": 900})
             pp.reload()
-            expect(bar.locator(".voice button")).to_be_visible()
+            expect(bar.locator(".voice button")).to_be_enabled()
             expect(bar.locator(".send-slot .slot.folded")).to_have_count(1)
             expect(bar.locator('[data-opt="level"]')).to_be_visible()
             expect(bar.locator('[data-opt="tier"]')).to_be_visible()
@@ -3090,17 +3108,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const box = bar.closest('[data-part="composer.box"]').getBoundingClientRect();
                     const buttons = [...bar.querySelectorAll('button')].filter(b => getComputedStyle(b).clipPath === 'none')
                         .map(b => b.getBoundingClientRect()).filter(r => r.width);
-                    return buttons.length === (innerWidth <= 420 ? 6 : 7) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
+                    return buttons.length === (innerWidth <= 420 ? 5 : 6) && buttons.every((r, i) => r.left >= (i ? buttons[i-1].right : box.left)
                         && r.right < box.right && r.width >= 30 && r.height >= 30)
                         && [...bar.querySelectorAll('.tag,.chev')].every(el => !el.offsetWidth ||
                             el.getBoundingClientRect().right <= el.closest('button').getBoundingClientRect().right);
                 }"""), f"composer controls do not fit at {width}px"
-                if width in (362, 390):
+                if width in (362, 390, 420):
                     expect(bar.locator('[data-opt="level"]')).to_be_hidden()
                     expect(bar.locator('[data-opt="tier"]')).to_be_hidden()
                     assert bar.locator('.mname').evaluate("e => e.clientWidth >= Math.min(72, e.scrollWidth)")
-                if width == 420:
-                    expect(bar.locator('[data-opt="level"]')).to_be_visible()
 
             primary = bar.get_by_role("button", name="끼워 넣기", exact=True)
             queue = bar.get_by_role("button", name="대기열", exact=True)

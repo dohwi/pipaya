@@ -164,7 +164,7 @@
 	<!-- The tab names this section visually; keep its search jump target. -->
 	<span class="section-label sr-only">{t("음성 입력")}</span>
 	<span class="hint">{t("말한 내용을 입력창에 글로 넣습니다. 녹음은 pipaya 서버를 거쳐 설정한 변환 서버로 보내고, 서버는 녹음을 저장하지 않습니다.")}</span>
-	<SettingRow label={t("음성 입력 사용")} hint={t("음성 입력을 사용할 수 있을 때만 입력창에 마이크가 나타납니다")}>
+	<SettingRow label={t("음성 입력 사용")} hint={t("음성 입력을 사용할 수 있을 때 입력창의 마이크가 활성화됩니다")}>
 		<Switch checked={draft.enabled} label={t("음성 입력 사용")} onchange={(on) => (draft = { ...draft, enabled: on })} />
 	</SettingRow>
 	{#if oldExtension}

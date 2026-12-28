@@ -65,7 +65,7 @@
 			// the row that holds the trigger, so the menu is not cut off by the top of the pane.
 			const top = popupEdge(edge.top / scale, r.top / scale, "bar");
 			// 40px rows without gaps, 4px padding and a 1px border on both sides; 8px clear, like the slash menu.
-			const height = Math.min(items.length * 40 + 10, top - 16);
+			const height = Math.min(items.length * 40 + 10 + (footerAt > 0 ? 1 : 0), top - 16);
 			return {
 				width: edge.width / scale,
 				left: edge.left / scale,

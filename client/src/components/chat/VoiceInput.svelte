@@ -10,7 +10,7 @@
 	import { hintOnce } from "../../lib/touch-hints";
 
 	/**
-	 * Show the microphone only when ready. Settings explains any missing setup.
+	 * Keep the mic in place when unavailable, without recording handlers or a setup badge.
 	 * While recording, the whole input becomes the recording surface (`VoiceRecording`); the button in another pane's composer stops it.
 	 *
 	 * Press: recording starts as the button goes down. A tap keeps it going until the next tap; a longer press records
@@ -45,8 +45,8 @@
 
 </script>
 
-{#if voice.ready}
-	<div class="voice">
+<div class="voice">
+	{#if voice.ready}
 		<button
 			type="button"
 			class="mic tap"
@@ -74,8 +74,12 @@
 				{#if failure}<span class="marker"><Icon name="alert-circle" /></span>{/if}
 			{/if}
 		</button>
-	</div>
-{/if}
+	{:else}
+		<button type="button" class="mic inactive" disabled aria-label={t("음성으로 입력")} data-tip={voice.blockedReason ?? t("음성 입력이 꺼져 있습니다.")}>
+			<Icon name="mic" />
+		</button>
+	{/if}
+</div>
 
 <style>
 	.voice {
@@ -112,6 +116,10 @@
 			width: 16px;
 			height: 16px;
 		}
+	}
+	.mic.inactive {
+		color: var(--text-faint);
+		opacity: 0.65;
 	}
 	.mic.rec {
 		color: var(--danger);
