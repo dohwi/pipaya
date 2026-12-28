@@ -10,7 +10,7 @@ import { askQuestion, type QuestionManager } from "./questions.ts";
 import { DEFAULT_MAX_SESSIONS, type Config } from "./config.ts";
 import { advertisedSkills, buildContextBreakdown, buildEnvContext, buildSystemPrompt, DirectoryHints, discoverInstructions, previewContext, type ContextSnapshot, type ContextTool, type SessionContext, type SystemPromptEntry } from "./context.ts";
 import { collapseRepeatedReads, createContextPruneState, pruneOldToolResults, resetContextPruneState } from "./context-pruning.ts";
-import { questionPolicy } from "./question-policy.ts";
+import { QUESTIONS_OFF, questionPolicy } from "./question-policy.ts";
 import { systemPromptEntries } from "./system-prompts.ts";
 import { mentionedSkills, readSkillText, SKILL_CALL_PREFIX, skillCallHint, skillsPrompt, type SkillRef, type SkillService } from "./skills.ts";
 import { badRequest, conflict, HttpError, notFound, parse } from "./errors.ts";
@@ -764,11 +764,11 @@ export class SessionManager {
 	private questionGuidance(id: string | undefined, available: boolean): string {
 		const live = id ? this.live.get(id) : undefined;
 		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
-		const hint = disabled && id && id !== "preview" ? ` ${this.disabledToolReason(id, ASK_USER_TOOL)} Chat consent cannot enable a tool or replace mandatory server approvals.` : "";
-		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always") + hint;
+		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always");
 	}
 
 	private disabledToolReason(id: string, name: string): string {
+		if (name === ASK_USER_TOOL) return `Tool ${name} is disabled. ${QUESTIONS_OFF}`;
 		const local = this.store.toolOverrides(id)[name] === false && this.toolSettings?.toggleable().includes(name);
 		return `Tool ${name} is disabled. ` + (local
 			? "The user can enable it in Session settings → Agent tools (this session overrides server defaults)."
