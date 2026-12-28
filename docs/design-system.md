@@ -470,7 +470,7 @@ Tabs through every screen (home, a conversation, the tab overview, settings, the
 `contain: paint`) and the window. A cut of 0.5px or more is a bug; the script prints the element, the clipping parent and the
 sides, saves a screenshot and exits 1. An item that fills a scroll box edge to edge (a strip tab or a group chip)
 draws its ring inside (`outline-offset: -2px`); a grid of cards gets padding in its scroll box the ring fits in
-(the tab overview's `.body` pads 8px on top for the current card's 2px frame + 4px offset). A strip that scrolls brings a
+(the tab overview's `.body` pads 8px on top for the 2px focus outline + 4px offset). A strip that scrolls brings a
 focused item into view itself (`TabBar` `reveal`): a chip inside a nested scroll box is not scrolled to by the browser.
 `--seed` adds the conversations, a terminal and a split tab the screens need (`--echo` also runs a tool call, for the work box
 and the answer's foot); `--only` picks screens, `--theme light` spot-checks the light theme. Each screen starts with fresh browser storage and must reach an identifiable element on the

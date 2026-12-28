@@ -315,7 +315,7 @@
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		scroll-padding-block: 8px; /* a card focused at the edge (Tab, arrows) scrolls in with its 6px ring, not flush */
-		padding: 8px var(--dlg-px) var(--dlg-body-b); /* top: the scroll box clips, and a focused current card's ring reaches 6px out (2px frame + 4px offset); 4 lost its top */
+		padding: 8px var(--dlg-px) var(--dlg-body-b); /* top: the scroll box clips, and a focused current card's ring reaches 6px out (2px outline + 4px offset); 4 lost its top */
 	}
 	@media (max-width: 640px) {
 		.body {
@@ -410,14 +410,13 @@
 			border-color: var(--text-faint);
 		}
 	}
-	/* the tab in front: a 3px accent frame (the border plus a 2px ring outside it), so the box does not grow */
+	/* Selection uses the existing border; only keyboard focus draws an outer ring. */
 	.card.on {
 		border-color: var(--accent);
-		box-shadow: 0 0 0 2px var(--accent);
 	}
 	.card:focus-visible {
 		outline: 2px solid var(--accent);
-		outline-offset: 4px; /* clear of the current card's 2px ring */
+		outline-offset: 4px;
 	}
 	/* the title band is the title's own 20px line with 12px of air above and below; the 28px close box overhangs the line
 	   by 4px above and below instead of pushing the title down */
