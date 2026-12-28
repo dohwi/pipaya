@@ -69,4 +69,7 @@
 		object-fit: contain;
 		background: var(--bg-hover);
 	}
+	@media (max-height: 480px) {
+		.thumb img { height: 48px; object-fit: contain; background: var(--bg-hover); }
+	}
 </style>

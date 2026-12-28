@@ -142,7 +142,7 @@ share one left and one right line. Never write a raw side padding in a dialog; u
   `Lazy` has one built in and also catches a chunk that could not be fetched; pass `inline` when the part has a place in the page, nothing for a dialog.
   Both show `PartFailed`, whose `shape` keeps the failed part's own box (side panel, rail, header, tab strip, composer, status line, or the free area of a pane), so nothing around it moves.
   A dialog has no box in the page: it closes and an ordinary error toast says so (`lib/part-failure.ts`), never a strip of its own. While that toast is up, Esc puts it away before it stops the agent. One that takes no `onclose` needs `ondismiss` on its `Lazy`.
-- Composer attachments: `ComposerStrip` (the sideways-scrolling row, 16px / 12px narrow gutters) and `RemoveBadge` (the 22px "x" hanging over an item's corner), shared by the image thumbnails and the file chips.
+- Composer attachments: `ComposerStrip` (the sideways-scrolling row, 16px / 12px narrow gutters) and `RemoveBadge` (the 22px "x" hanging over an item's corner), shared by the image thumbnails and the file chips. At heights up to 480px both strips share a row above the editor. Fit images inside 48px previews (36px at heights up to 360px) and keep the action bar outside the scrolling draft. Collapse the empty greeting, not the folder selector.
 - `.sr-only` (`app.css`): text for a screen reader only.
 - Check by measuring: every item in a row must have the same top, height and icon/text centre (`getBoundingClientRect`), at 1440, 820 and 390.
 

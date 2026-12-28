@@ -532,6 +532,9 @@
 	/* A touch keyboard took the bottom half: the composer rests on it like in a chat and the greeting centres in what is left above, instead of the whole block sliding up. */
 	.pane.centered.kb > .body { justify-content: center; }
 	.pane.centered.kb::after { content: none; }
+	@media (max-height: 480px) {
+		.pane.centered:has(> :global(.has-attachments)) > .body { flex: 1 0 32px; }
+	}
 	@media (pointer: coarse) {
 		.bar { height: 45px; /* 44px targets + hairline */ }
 		.x { width: 36px; height: 36px; }

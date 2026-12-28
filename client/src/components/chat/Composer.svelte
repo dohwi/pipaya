@@ -1733,7 +1733,7 @@
 
 {#if dragging === "pane"}<DropZone pane />{/if}
 
-<div class="wrap" bind:clientWidth={composerWidth} class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
+<div class="wrap" bind:clientWidth={composerWidth} class:centered class:has-attachments={attached.images.length > 0 || attached.files.length > 0} data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
 	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
@@ -1763,12 +1763,14 @@
 				{#if reply}
 					<ReplyBadge who={reply.who} text={replyPreview} oncancel={() => (reply = null)} />
 				{/if}
-				{#if attached.images.length}
-					<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
-				{/if}
-				{#if attached.files.length}
-					<FileStrip files={attached.files} {media} onremove={removeFile} />
-				{/if}
+				<div class="draft-media">
+					{#if attached.images.length}
+						<AttachmentStrip attachments={attached.images} onremove={removeAttachment} {editImage} />
+					{/if}
+					{#if attached.files.length}
+						<FileStrip files={attached.files} {media} onremove={removeFile} />
+					{/if}
+				</div>
 			</div>
 			<!-- WebKit can restore the contenteditable selection behind the viewer. Keep the opener focusable. -->
 			<div class="field-wrap" inert={!!app.viewer} class:calm={voiceActive && !!text && !voice.realtime}>
@@ -1989,6 +1991,35 @@
 			.field-wrap { min-height: 36px; }
 			@media (pointer: fine) { .field-wrap { min-height: 32px; } }
 		}
+	}
+	/* On short screens let each attachment type scroll sideways rather than stacking two clipped rows. */
+	@media (max-height: 480px) {
+		.wrap.has-attachments { padding-bottom: calc(4px + var(--sab)); }
+		.draft-media { display: flex; }
+		.draft-media > :global(.strip) { min-width: 0; }
+		.draft-media > :global(.strip:only-child) { width: 100%; }
+		.has-attachments .draft-content { overflow-y: auto; overscroll-behavior: contain; }
+		.has-attachments .draft-extras { flex: none; }
+		.has-attachments .field-wrap { min-height: 56px; }
+		@media (max-height: 319px) {
+			.has-attachments .field-wrap, .has-attachments .field-wrap :global(.editor) { min-height: 32px; }
+		}
+		.has-attachments .field-wrap :global(.editor) { padding-block: 4px; scroll-padding-block: 4px; }
+		.has-attachments .field-wrap :global(.editor[data-empty])::before { top: 4px; }
+		.has-attachments .bar { flex: none; padding-block: 4px; }
+		.has-attachments :global(.statusline) { min-height: 28px; padding-top: 4px; }
+	}
+	/* Preserve two full lines with a phone tab row and a 34px home indicator. */
+	@media (max-height: 360px) {
+		.draft-media :global(.thumb img), .draft-media :global(.filechip .open) { height: 36px; }
+		.draft-media > :global(.strip) { padding-block: 8px 4px; }
+		.draft-media :global(.filechip :is(img, .ext)) { width: 28px; height: 28px; }
+		.draft-media :global(.filechip .meta) { line-height: 16px; }
+		.has-attachments .field-wrap :global(.editor) { max-height: 80px; }
+		:global(main:has(> [data-part="tabbar"]:not(.empty))) .centered.has-attachments .field-wrap :global(.editor) { max-height: 56px; }
+		.has-attachments .bar { padding-block: 0; }
+		.has-attachments :global(.statusline) { padding-top: 0; min-height: 24px; }
+		.wrap.has-attachments { padding-bottom: var(--sab); }
 	}
 	.locked .draft-content {
 		visibility: hidden;

@@ -3161,15 +3161,52 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # In landscape a long mixed draft must leave the editor and send bar above the home indicator.
             pp.set_viewport_size({"width": 568, "height": 320})
             pp.evaluate("document.documentElement.style.setProperty('--sab', '34px')")
-            editor.fill("긴 초안\n" * 14)
-            bar.locator('input[type="file"][multiple]').set_input_files([str(work / "dot.png"), str(work / "note.txt")])
-            for name in ("dot.png 제거", "note.txt 제거"):
-                remove = pane.get_by_role("button", name=name)
-                remove.scroll_into_view_if_needed()
-                expect(remove).to_be_in_viewport(ratio=1)
-            expect(editor).to_be_in_viewport(ratio=1)
-            expect(bar).to_be_in_viewport(ratio=1)
-            assert bar.evaluate("el => el.getBoundingClientRect().bottom <= innerHeight - 34")
+            def mixed_draft(pane):
+                editor = pane.locator('[data-composer]')
+                bar = pane.locator('[data-part="composer.bar"]')
+                editor.fill("긴 초안\n" * 14)
+                bar.locator('input[type="file"][multiple]').set_input_files([str(work / "dot.png"), str(work / "note.txt")])
+                # Neither strip may push the other out of view or overlap the editable lines.
+                strips = pane.locator(".draft-media .strip")
+                expect(strips).to_have_count(2)
+                for group in strips.all():
+                    expect(group).to_be_in_viewport(ratio=1)
+                strips.evaluate_all("els => Promise.all(els.flatMap(e => e.getAnimations()).map(a => a.finished))")
+                assert strips.evaluate_all("""rows => {
+                    const [a,b] = rows.map(el => el.getBoundingClientRect());
+                    const editor = rows[0].closest('.draft-content').querySelector('.editor').getBoundingClientRect();
+                    return a.top === b.top && a.right <= b.left && Math.max(a.bottom,b.bottom) <= editor.top
+                        && editor.height >= 56 && rows.every(el => el.scrollHeight <= el.clientHeight);
+                }""")
+                for name in ("dot.png 제거", "note.txt 제거"):
+                    remove = pane.get_by_role("button", name=name)
+                    remove.scroll_into_view_if_needed()
+                    expect(remove).to_be_in_viewport(ratio=1)
+                expect(editor).to_be_in_viewport(ratio=1)
+                expect(bar).to_be_in_viewport(ratio=1)
+                assert bar.evaluate("el => el.getBoundingClientRect().bottom <= innerHeight - 34")
+
+            mixed_draft(pane)
+            # Start without the existing session so the welcome row also competes for height.
+            fresh_ctx = browser.new_context(viewport={"width": 568, "height": 320}, is_mobile=True, has_touch=True,
+                                            storage_state=state["phone"].context.storage_state())
+            try:
+                api.default_model("seer", "seer-model")
+                guest = fresh_ctx.new_page()
+                guest.on("pageerror", lambda e: errors.append(f"pageerror(fresh): {scrub(str(e))[:300]}"))
+                guest.add_init_script("localStorage.removeItem('pipaya.active.smoke')")
+                guest.goto(client_url + "/")
+                guest.evaluate("document.documentElement.style.setProperty('--sab', '34px')")
+                fresh = guest.locator('.pane.centered:has([data-part="welcome"])')
+                expect(fresh.locator('.where')).to_be_visible()
+                expect(guest.locator('[data-part="tabbar"]:not(.empty)')).to_be_visible()
+                expect(fresh.get_by_role("button", name=re.compile("Seer")).first).to_be_visible()
+                mixed_draft(fresh)
+                expect(fresh.locator('.where')).to_be_in_viewport(ratio=1)
+                expect(fresh.locator('.send-slot .send').first).to_be_in_viewport(ratio=1)
+            finally:
+                fresh_ctx.close()
+                api.default_model("echo", "echo-model")
 
         def f_no_errors():
             bad = [e for e in errors if not any(ok in e for ok in ALLOWED_CONSOLE_ERRORS)]
