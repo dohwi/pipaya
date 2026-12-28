@@ -12,7 +12,7 @@ bun run typecheck && bun test
 bun run start
 ```
 
-For a one-command install with a service, see the [project README](../README.md#install). To run the server in a container, see the [installation guide](https://pipaya.dohwi.com/en/w/installation).
+See the [installation guide](https://pipaya.app/en/w/installation) to run the server as a service or in a container.
 
 ## Authentication
 

@@ -1,28 +1,32 @@
 name: Bug report
 description: Something does not work as expected
-labels: [bug, needs-triage]
+labels: [bug]
 body:
   - type: markdown
     attributes:
-      value: Security problems must not be reported here. Use the private advisory form described in SECURITY.md.
+      value: |
+        Search existing issues first. English and Korean are welcome.
+        [Report security problems privately](https://github.com/dohwi/pipaya/security/advisories/new). Remove credentials, pairing codes and personal data before posting.
   - type: dropdown
     id: area
     attributes:
       label: Where does it happen?
-      options: [Server, Desktop app (Windows/macOS), Android app, iOS app, Web client, Not sure]
+      options: [Server, Desktop app (Windows/macOS), Android app, Web client, Not sure]
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Version
-      description: Settings → General, or `latest` build number
+      description: Include the channel (stable, canary or source) and version or commit. For connection issues include both client and server.
     validations:
       required: true
   - type: input
     id: os
     attributes:
-      label: OS / device
+      label: OS / device and browser if applicable
+    validations:
+      required: true
   - type: textarea
     id: what
     attributes:
@@ -33,6 +37,9 @@ body:
     id: steps
     attributes:
       label: Steps to reproduce
+      description: Give the smallest example. If intermittent, describe the frequency and last known working version if available.
+    validations:
+      required: true
   - type: textarea
     id: logs
     attributes:
