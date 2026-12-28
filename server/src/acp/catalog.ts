@@ -177,7 +177,7 @@ export class AcpCatalogs {
 	 * Opens a throwaway session in the CLI to read what it offers, then ends the process. One probe per profile at a time;
 	 * a CLI that needs a login first answers "Authentication required" and the old catalog stays.
 	 */
-	probe(profileId: string, launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string, onHealth?: (h: AcpProbeHealth) => void): Promise<AcpCatalog | null> {
+	probe(profileId: string, launch: { command: string; args: string[]; env: Record<string, string> }, cwd: string, onHealth?: (h: AcpProbeHealth) => void, kind?: string): Promise<AcpCatalog | null> {
 		const running = this.probes.get(profileId);
 		if (running) return running;
 		if (this.closed) return Promise.resolve(null);
@@ -201,7 +201,7 @@ export class AcpCatalogs {
 				try { res = await rpc.request("session/new", { cwd, mcpServers: [] }); }
 				catch (e) {
 					// the CLI started and answered: only the login is missing
-					if (isAuthError(e)) { health({ kind: "auth" }); return null; }
+					if (isAuthError(e, kind)) { health({ kind: "auth" }); return null; }
 					throw e;
 				}
 				health({ kind: "ok" });
@@ -261,4 +261,8 @@ const EACH_MODEL_BUDGET_MS = 20_000;
 export type AcpProbeHealth = { kind: "ok" } | { kind: "auth" } | { kind: "fault"; message: string };
 
 /** Some adapters refuse `session/new` without a login, others only the first prompt: both read the same to the person. */
-export const isAuthError = (e: unknown) => e instanceof RpcError && (e.code === -32000 || /auth/i.test(e.message)) && /authenticat|log ?in|not logged/i.test(e.message);
+export const isAuthError = (e: unknown, kind?: string) => e instanceof RpcError && (
+	// OpenCode forwards a provider 401 as this bare JSON-RPC error. Do not match tool-specific denials.
+	(kind === "opencode" && /^internal error:\s*unauthorized$/i.test(e.message.trim())) ||
+	((e.code === -32000 || /auth/i.test(e.message)) && /authenticat|log ?in|not logged/i.test(e.message))
+);

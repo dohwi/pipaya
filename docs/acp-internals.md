@@ -91,7 +91,7 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 
 ## Terminal-configured CLIs
 
-`manual` profiles resolve on PATH and bypass automatic installation, in-app login and pending expiry. No status command means unknown, not signed out. Refresh explicitly retries a refused account. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
+`manual` profiles resolve on PATH and bypass automatic installation, in-app login and pending expiry. No status command means unknown, not signed out. An explicit account refresh retires cached processes just like a completed in-app sign-in, so even resumed conversations pick up new credentials. A bulk refresh does this only for refused accounts. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
 
 ## GitHub Copilot
 
