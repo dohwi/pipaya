@@ -21,7 +21,7 @@ Facts about the user's own pipaya. Everything here was checked against the serve
 
 ## Existing session settings
 
-Use the local built-ins, not a database edit or replacement chat. Read `pipaya-peer` for the full workflow. On an explicit user request, run `peer(action="get", name="reviewer")` from another session, check the ID and idle state, then `peer(action="set", name="reviewer", title="Release review", cwd="/work/release")` with only the requested fields. Repeat `get` and check the same ID, title and effective directory. `title` locks the display label against auto-titling; `peer rename` changes the @handle. Change model or purpose separately.
+Use the local built-ins, not a database edit or replacement chat. Read `pipaya-peer` for the full workflow. Only act on explicit user requests. For this chat use `name="."` with local `peer get`, title-only `set` or `rename` during the interactive run; verify with `get` using `.`. For another chat run `peer(action="get", name="reviewer")`, check the ID and idle state, then `peer(action="set", name="reviewer", title="Release review", cwd="/work/release")` with only the requested fields. Repeat `get` and check the same ID, title and effective directory. `title` locks the display label against auto-titling; `peer rename` changes the @handle. Change model or purpose separately.
 
 On another paired server, `peer(action="get", name="server/reviewer")` requires management permission. Check `workDir` (effective), `cwd` (home) and `activeDir` (override) there; plain remote lists omit paths. Remote `set` can change purpose or model settings, not title or home. Use the local workflow on the destination for those edits.
 

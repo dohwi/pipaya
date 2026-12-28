@@ -114,7 +114,7 @@ export interface ToolContext {
 		answer(name: string, a: { answer?: string | null; answers?: (string | null)[]; toolCallId?: string }): string;
 		speed?(name: string, tier: ServiceTier | null, signal?: AbortSignal): Promise<string>;
 		create(input: PeerCreateInput, signal?: AbortSignal): Promise<string>;
-		manage(name: string, action: ManageAction, a?: ManageArgs): string;
+		manage(name: string, action: ManageAction, a?: ManageArgs, signal?: AbortSignal): string;
 		settings?(name: string, edit?: { title?: string; cwd?: string }, signal?: AbortSignal): Promise<string>;
 		group(action: "create" | "add" | "remove" | "dissolve", a: { group?: string; members?: string[]; name?: string }): string;
 	};
@@ -2091,7 +2091,7 @@ const peerTool: ToolDef = {
 						return text(await peers.create({ ...rest, serviceTier: toolTier(p.serviceTier), message: need(p.message, "message", a), thinkingLevel: p.thinkingLevel as PeerCreateInput["thinkingLevel"], ...(separate ? { separate: true } : {}) }, signal), { action: a });
 					}
 					case "close": case "resume": case "delete": case "cancel_queued": case "rename": case "set":
-						return text(peers.manage(name(), a, { mode: p.mode, text: p.text, newName: p.newName, purpose: p.purpose, provider: p.provider, model: p.model, thinkingLevel: p.thinkingLevel as ManageArgs["thinkingLevel"] }), { action: a, name: p.name });
+						return text(peers.manage(name(), a, { mode: p.mode, text: p.text, newName: p.newName, purpose: p.purpose, provider: p.provider, model: p.model, thinkingLevel: p.thinkingLevel as ManageArgs["thinkingLevel"] }, signal), { action: a, name: p.name });
 					case "group_create": case "group_add": case "group_remove": case "group_dissolve":
 						return text(peers.group(a.slice(6) as "create" | "add" | "remove" | "dissolve", { group: p.group, members: p.members, name: p.groupName }), { action: a });
 				}

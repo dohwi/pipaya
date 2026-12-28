@@ -533,15 +533,15 @@ export class SessionManager {
 	}
 
 	private async peerSettings(self: string, name: string, edit?: SessionEdit, signal?: AbortSignal): Promise<string> {
-		const target = this.localSession(name);
+		const target = name === "." ? this.get(self) : this.localSession(name);
 		const { id } = target;
-		if (self === id) throw conflict("use another session to inspect or change this session");
+		if (id === self && edit?.cwd !== undefined) throw conflict("use another session to change this session’s home");
 		if (!edit) return sessionSettings(target, this.adminBusy(id));
 		this.interactiveChange(self, "peer", signal);
 		const title = edit.title === undefined ? undefined : displayTitle(edit.title);
 		const prepare = () => {
 			const r = this.get(id);
-			if (r.closed || r.name !== target.name || this.adminBusy(id)) throw conflict("session changed or is busy; inspect again when idle");
+			if (r.closed || r.name !== target.name || (id !== self && this.adminBusy(id))) throw conflict("session changed or is busy; inspect again when idle");
 			const home = edit.cwd === undefined ? undefined : homeTarget(edit.cwd, dir => !this.cfg.restrictWorkspace || isInside(this.cfg.workspaceRoot, dir));
 			const acp = this.live.get(id)?.acp;
 			const modes = acp?.restoreOnNextPrompt ?? acp?.executionModes;
@@ -557,7 +557,7 @@ export class SessionManager {
 		const cwd = before.home?.cwd;
 		const moving = cwd !== undefined && (cwd !== target.cwd || !!target.activeDir);
 		const naming = title !== undefined && (title !== target.title || !target.titlePinned);
-		if (!moving && !naming) return sessionSettings(target, false);
+		if (!moving && !naming) return sessionSettings(target, this.adminBusy(id));
 		if (moving) {
 			const question = [`@${target.name} 세션 설정을 변경할까요?`,
 				...(naming ? [`표시 제목: ${quoted(target.title)} → ${quoted(title)} (자동 제목 끔)`] : []),
@@ -591,7 +591,7 @@ export class SessionManager {
 			this.suggester.clear(id, { notify: true });
 		}
 		this.bus.publish(id, "session_updated", updated);
-		return sessionSettings(updated, false);
+		return sessionSettings(updated, this.adminBusy(id));
 	}
 
 	private async sidebarTab(self: string, name: string, pinned: boolean | undefined, signal?: AbortSignal): Promise<string> {
@@ -4574,7 +4574,17 @@ export class SessionManager {
 				answer: (name, a) => this.peers.answer(sessionId, name, a),
 				speed: (name, tier, signal) => this.peerSpeed(sessionId, name, tier, signal),
 				create: (input, signal) => this.peers.create(sessionId, input, signal),
-				manage: (name, action, a) => this.peers.manage(sessionId, name, action, a),
+				manage: (name, action, a, signal) => {
+					if (action === "rename") {
+						const own = this.get(sessionId);
+						if (name === "." || sameName(own.name, name.replace(/^@/, ""))) {
+							this.interactiveChange(sessionId, "peer", signal);
+							const updated = this.update(sessionId, { name: (a?.newName ?? "").replace(/^@/, "") });
+							return `Renamed @${own.name} to @${updated.name}.`;
+						}
+					}
+					return this.peers.manage(sessionId, name, action, a);
+				},
 				settings: (name, edit, signal) => this.peerSettings(sessionId, name, edit, signal),
 				group: (action, a) => this.peers.group(sessionId, action, a),
 			},

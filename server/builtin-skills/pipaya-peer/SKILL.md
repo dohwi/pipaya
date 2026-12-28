@@ -19,7 +19,11 @@ When `ask_user` is explicitly off in the receiving session, proceed with authori
 
 ## Change an existing local session, not its files
 
-Only act on a direct user request. From another chat, use `peer` without `server`:
+Only act on a direct user request. Use `peer` without `server`.
+
+For **this chat**, use `name:"."` (or its current handle) even while busy. Inspect with `{"action":"get","name":"."}`, use `{"action":"set","name":".","title":"Release review"}` for the display title or `{"action":"rename","name":".","newName":"release-review"}` for the @handle, then verify with `get` using `.` again. Never include `cwd` for this chat.
+
+For another chat:
 
 1. `{"action":"get","name":"reviewer"}` → check `id`, `name`, `title`, `cwd` (home), `activeDir` (temporary worktree), `workDir` (effective directory) and `busy`. Wait for idle; do not abort, close or replace a session to make an edit possible.
 2. `{"action":"set","name":"reviewer","title":"Release review","cwd":"/work/release"}` → omit unchanged fields. The two changes are atomic; do not include model, purpose or other options. `title` is the visible label (one line, up to 100 characters); setting it prevents automatic retitling. `rename` changes the **@handle** instead.

@@ -129,6 +129,25 @@ describe("owner-confirmed agent speed", () => {
 
 
 describe("local session settings", () => {
+	test("a direct run can inspect and pin its own title and handle, but not move home", async () => {
+		const { id } = await create("my-chat");
+		const peer = async (args: object, ext = false) => {
+			await send(id, `!peer ${JSON.stringify({ name: ".", ...args })}`, ext);
+			await idle(id);
+			return result(id);
+		};
+		expect(JSON.parse(await peer({ action: "get" }))).toMatchObject({ id, busy: true });
+		expect(await peer({ action: "set", title: "blocked", cwd })).toContain("home");
+		expect(await peer({ action: "set", title: "blocked" }, true)).toContain("interactive run");
+		expect(await peer({ action: "rename", newName: "blocked" }, true)).toContain("interactive run");
+		expect(await peer({ action: "rename", newName: "manager" })).toContain("already taken");
+		expect(app.sessions.get(id)).toMatchObject({ name: "my-chat", cwd: old, title: "Harness Watch" });
+		expect(JSON.parse(await peer({ action: "set", title: "My project" }))).toMatchObject({ id, title: "My project", busy: true });
+		expect(await peer({ action: "rename", name: "@my-chat", newName: "my-project" })).toContain("@my-project");
+		expect(JSON.parse(await peer({ action: "get", name: "my-project" }))).toMatchObject({ id, title: "My project" });
+		expect(app.sessions.get(id)).toMatchObject({ titlePinned: true, namePinned: true });
+	});
+
 	test("permanent home and title update together, retain identity, reload tools and persist across restart", async () => {
 		const { id, name } = await create("pipaya점검");
 		app.sessions.update(id, { toolOverrides: { delegate: false }, purpose: "watch", tokenBudget: 100000 });
