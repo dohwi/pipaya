@@ -221,6 +221,10 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			return { quotas: list };
 		},
 	});
+	const restartManual = (id: string) => {
+		profiles.catalogs.cancel(id);
+		restartProfile?.(id);
+	};
 	/**
 	 * The settings' "새로고침": every switched-on account (or only `id`) reads its model list and, when limits are read
 	 * here, its plan limits again now, in the background. The apps hear of new models (configuration_updated) and changed
@@ -237,6 +241,9 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 				if ((id && p.id !== id) || !p.enabled) continue;
 				const v = profiles.view(p, undefined, false);
 				if (v.setup.loggedIn === false && !v.setup.manual) continue;
+				// Terminal sign-in has no callback. A deliberate account refresh must also replace
+				// existing CLI processes: both adapters can retain the previous credentials in memory.
+				if (v.setup.manual && (id || v.setup.loggedIn === false)) restartManual(p.id);
 				profiles.refreshModels(p.id, changed);
 				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
 			}
@@ -249,6 +256,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
+			if (AGENT_SPECS[p.agent].manual && p.enabled) restartManual(p.id);
 			// the login check answers quickly; a model read that starts the CLI reports on its own when it ends
 			await Promise.race([profiles.recheck(p.id, changed), Bun.sleep(STATUS_WAIT_MS)]);
 			changed();

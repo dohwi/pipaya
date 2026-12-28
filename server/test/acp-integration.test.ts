@@ -77,7 +77,7 @@ beforeAll(async () => {
 [ "$*" = "${name === "opencode" ? "acp" : ""}" ] || exit 1
 [ "$HOME" = "$USERPROFILE" ] || exit 2
 case "$HOME" in ${JSON.stringify(join(dir, "acp-profiles"))}/*) ;; *) exit 3 ;; esac
-[ -f "$HOME/.fake-confirm" ] || export FAKE_ACP_AUTH=1
+[ -f "$HOME/.fake-confirm" ] || export FAKE_ACP_AUTH=${name === "opencode" ? "401" : "1"}
 ${name === "pi-acp" ? '[ "$(command -v pi)" = "' + join(bin, "pi") + '" ] || exit 4' : ""}
 exec bun ${JSON.stringify(fake)} "$@"
 `, { mode: 0o755 });
@@ -991,9 +991,29 @@ describe("agent CLI sessions", () => {
 				await untilIdle(id);
 				expect((await transcript(id)).at(-1)).toMatchObject({ provider, model: key, content: [{ type: "text", text: "hello" }] });
 				expect(leases.mock.results).toHaveLength(agent === "pi" ? 0 : 1);
+				const send = async (text: string) => {
+					expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+					await untilIdle(id);
+					return (await transcript(id)).at(-1);
+				};
+				const before = (await send("pid")).content[0].text;
+				expect(before).toMatch(/^\d+$/);
+				expect(await send(agent === "opencode" ? "provider 401" : "prompt needs auth")).toMatchObject({
+					stopReason: "error", errorMessage: expect.stringContaining("server terminal"),
+				});
+				expect((await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key).setup.loggedIn).toBe(false);
+				expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
+				for (let i = 0; i < 100; i++) {
+					const refreshed = (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
+					if (!refreshed.models.loading && refreshed.setup.loggedIn !== false) break;
+					await Bun.sleep(20);
+				}
+				const after = (await send("pid")).content[0].text;
+				expect(after).toMatch(/^\d+$/);
+				expect(after).not.toBe(before);
 			} finally { leases.mockRestore(); await api("DELETE", `/sessions/${id}`); }
 		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
-	});
+	}, 15_000);
 
 	test("Copilot device sign-in can be cancelled, retried and used for a resumable chat", async () => {
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);

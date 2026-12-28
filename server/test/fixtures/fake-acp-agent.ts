@@ -113,6 +113,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			serverNames = params.mcpServers?.map((s: { name: string }) => s.name) ?? [];
 			pipaya = params.mcpServers?.find((server: { name: string }) => ["pipaya", "pipaya_session"].includes(server.name) || /^pipaya_[0-9a-f]{32}$/.test(server.name));
 			if (process.env.FAKE_ACP_EARLY_COMMANDS) update("available_commands_update", { availableCommands: [{ name: "early", description: "Before open" }] });
+			if (process.env.FAKE_ACP_AUTH === "401") { send({ id, error: { code: -32603, message: "Internal error: unauthorized" } }); break; }
 			send(process.env.FAKE_ACP_AUTH ? { id, error: { code: -32000, message: "Authentication required" } } : { id, result: { sessionId, configOptions: configOptions(), modes: modes() } }); break;
 		case "session/set_mode":
 			if (process.env.FAKE_ACP_CONFIG_MODE) { send({ id, error: { code: -32601, message: "Unsupported" } }); break; }
@@ -171,6 +172,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 			// the person's text: the first block that is not a note pipaya added (a switch to another account puts one first)
 			const input = params.prompt.find((p: { text?: string }) => typeof p.text === "string" && !p.text.startsWith("<pipaya-"))?.text ?? params.prompt[0]?.text;
 			// some adapters (Claude) open a session without a login and refuse the first prompt instead
+			if (input === "provider 401") { send({ id, error: { code: -32603, message: "Internal error: unauthorized" } }); break; }
 			if (input === "prompt needs auth") { send({ id, error: { code: -32000, message: "Authentication required" } }); break; }
 			// an account whose folder holds `.fake-spent` has spent its usage limit: each CLI says so its own way
 			const home = process.argv.includes("--acp") ? process.env.COPILOT_HOME : process.env.CLAUDE_CONFIG_DIR ?? process.env.CODEX_HOME ?? process.env.HOME ?? "";

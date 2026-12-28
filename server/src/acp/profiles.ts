@@ -1079,7 +1079,7 @@ export class AcpProfiles {
 		let launch: AcpLaunch;
 		try { launch = this.launch(id); } catch { return false; }
 		const dir = this.configDir(p);
-		void this.catalogs.probe(p.id, launch, dir, (h) => { if (!this.closed) this.report(p.id, h); }).then((c) => {
+		void this.catalogs.probe(p.id, launch, dir, (h) => { if (!this.closed) this.report(p.id, h); }, p.agent).then((c) => {
 			if (this.closed) return; // the server stopped while the CLI answered
 			if (c) this.onChange?.();
 			onDone();

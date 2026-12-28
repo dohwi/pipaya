@@ -331,7 +331,7 @@
 				</form>
 			{:else}
 				<Segmented tabs label={t("연결 방식")} value={tab} onchange={(id) => { tab = id; query = ""; }} options={[{ id: "key", label: "API" }, { id: "cli", label: "CLI" }, { id: "oauth", label: "PI SDK" }]} />
-				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.") : tab === "cli" ? t("공식 CLI를 서버가 설치하고 실행합니다") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
+				<p class="hint lead">{tab === "oauth" ? t("구독 계정으로 로그인해 pipaya가 PI SDK로 모델을 직접 부릅니다. API 키를 다룰 필요가 없습니다.") : tab === "cli" ? t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.") : t("API 키로 연결합니다. 로컬 모델과 OpenAI 호환 주소도 여기서 추가합니다.")}</p>
 				<div class="search"><Icon name="search" /><input class="field" placeholder={t("검색")} bind:value={query} aria-label={t("검색")} autocomplete="off" spellcheck="false" /></div>
 
 				{#key tab}
@@ -364,7 +364,7 @@
 								<li>
 									<button class="item wide" onclick={() => agentCli()}>
 										<span class="pname">{t("에이전트 CLI로 로그인")}</span>
-										<span class="sub">{t("공식 CLI를 서버가 설치하고 실행합니다")}</span>
+										<span class="sub">{t("OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.")}</span>
 										<Icon name="chevron-right" />
 									</button>
 								</li>
