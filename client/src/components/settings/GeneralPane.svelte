@@ -254,12 +254,19 @@
 		height: 36px;
 	}
 	@media (max-width: 640px) {
-		.accent-picker {
-			width: 100%;
-			justify-content: space-between;
+		/* Keep the short caption and six swatches together; wrap only when the content needs it. */
+		:global(.row):has(> .accent-picker) {
+			gap: 4px 8px;
 		}
+		:global(.row):has(> .accent-picker) > :global(.text) {
+			flex-basis: max-content;
+		}
+		.accent-picker[role="radiogroup"] {
+			margin-left: 0;
+		}
+	}
+	@media (pointer: coarse), (max-width: 640px) {
 		.accent-picker label {
-			flex: 1 0 36px;
 			height: 44px;
 		}
 	}
