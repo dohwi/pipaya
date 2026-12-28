@@ -1,4 +1,4 @@
-import { memoryDrafts } from "./memory-drafts";
+import { isDraftForgotten, isMemoryDraftNonEmpty, memoryDrafts } from "./memory-drafts";
 import { attachmentsSignature, storedAttachments } from "./saved-attachments";
 import { freshDraft, type SavedDraft } from "./saved-drafts";
 
@@ -51,4 +51,16 @@ export async function flushDrafts(key?: string): Promise<boolean> {
 	} catch {
 		return false;
 	}
+}
+
+/** An update loses inactive editors too. Verify their stashed copies without writing over another window. */
+export async function flushUpdateDrafts(): Promise<boolean> {
+	if (!await flushDrafts()) return false;
+	const mounted = new Set([...writers.values()].map(current => current()));
+	for (const [key, draft] of memoryDrafts) {
+		if (mounted.has(key) || isDraftForgotten(key) || !isMemoryDraftNonEmpty(draft)) continue;
+		if (freshDraft(key)?.revision !== draft.revision) continue; // sent, deleted or superseded
+		if (!await flushDrafts(key)) return false;
+	}
+	return true;
 }

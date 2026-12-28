@@ -23,6 +23,7 @@ export interface MetaRoutesDeps {
 	deviceTokens: DeviceTokens;
 	streamTickets: StreamTickets;
 	updater: SelfUpdater;
+	hasTerminals: () => boolean;
 	sessions: SessionManager;
 	bus: EventBus;
 	unread: UnreadTracker;
@@ -62,7 +63,11 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 
 	app.get("/server/update", {
 		schema: { response: { 200: S.UpdateStatus, ...S.errors(401, 403) } },
-		handler: async () => updater.status(),
+		handler: async () => ({
+			...await updater.status(),
+			// Never cache live restart safety with the release metadata.
+			restartBlocker: sessions.restartBlocker() ?? (deps.hasTerminals() ? "terminal" as const : null),
+		}),
 	});
 	app.post("/server/update", {
 		schema: { body: S.UpdateBody, response: { 200: S.UpdateResult, ...S.errors(400, 401, 403, 409, 502) } },

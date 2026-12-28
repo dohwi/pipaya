@@ -184,6 +184,7 @@ describe("API contracts", () => {
 		expect(detail.chat).toEqual({ questions: [q], hasEntries: false, hasCheckpoints: false });
 		expect(detail.status.pendingQuestions).toBe(1);
 		expect((await api("GET", `/sessions/${id}`)).json.chat).toBeUndefined();
+		expect(app.sessions.restartBlocker()).toBe("work");
 		const activity = (await api("GET", "/activity")).json;
 		expect(activity.sessions.find((s: any) => s.sessionId === id)).toMatchObject({ running: true, pendingQuestions: 1 });
 		const head = (await api("GET", "/events/history?after=0&limit=1&view=activity")).json;

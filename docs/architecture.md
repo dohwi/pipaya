@@ -13,7 +13,7 @@ client (Svelte, web or Tauri) ── REST: commands, settings, history ──▶
                                                                        └─ MCP servers, server extensions
 ```
 
-- The server owns all state and work. A run goes on when every client is closed.
+- The server owns runs and schedules. Disconnecting every client does not interrupt a run, but quitting the desktop host stops its bundled server. The in-app updater checks that server for restart blockers before download and again before installation (see [desktop.md](desktop.md)).
 - Clients show state and send commands. Several can be connected at once, so a change made on one must reach the others through an event.
 - The server serves no UI. The desktop app bundles its own copy of it ([desktop.md](desktop.md)).
 - The core stays small. A feature for one purpose belongs in an extension (`server/builtin-skills/pipaya-*-extensions`).

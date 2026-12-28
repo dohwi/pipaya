@@ -656,7 +656,7 @@ export class BackgroundBashManager {
 		return count;
 	}
 
-	private totalRunningCount(): number {
+	totalRunningCount(): number {
 		let count = 0;
 		for (const m of this.sessions.values()) {
 			for (const j of m.values()) if (j.status === "running") count++;

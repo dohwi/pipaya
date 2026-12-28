@@ -607,6 +607,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		else if (e.type === "run_finished") queueMicrotask(() => updater.onActivityChange());
 	});
 	registerMetaRoutes(server, {
+		hasTerminals: () => terminals.list().length > 0,
 		startedAt,
 		auth,
 		deviceTokens,

@@ -71,6 +71,7 @@ export interface ServerUpdateStatus {
 	pending?: boolean;
 	/** Running session count on the server. Omitted by older servers. */
 	runningSessions?: number;
+	restartBlocker?: "work" | "goal" | "terminal" | null;
 	checkedAt: number;
 }
 

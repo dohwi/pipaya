@@ -61,6 +61,15 @@ function request(action: MainAction | "prepare" | "flush", route: Route): Promis
 	});
 }
 
+/** Reuse the child window's send and draft checks, without docking or closing it. */
+export async function prepareUpdateWindows(): Promise<boolean> {
+	for (const id of separate) {
+		const [server, session] = JSON.parse(id);
+		if (!await request("prepare", { server, session })) return false;
+	}
+	return true;
+}
+
 // Never open a second editor on an incomplete draft.
 // The main tab owns the child handles even when a graph was the source of the gesture.
 export async function routeWindow(action: Action, route: Route): Promise<boolean> {

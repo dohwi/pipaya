@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
-import { draftReadable, flushDrafts, verifyDraftWrite } from "../src/lib/composer/draft-flush";
+import { draftReadable, flushDrafts, flushUpdateDrafts, registerDraftWriter, verifyDraftWrite } from "../src/lib/composer/draft-flush";
 import { deleteMemoryDraft, setMemoryDraft } from "../src/lib/composer/memory-drafts";
 import { loadAttachments, saveAttachments, useAttachmentStore } from "../src/lib/composer/saved-attachments";
 import { K } from "../src/lib/persist";
@@ -244,6 +244,21 @@ test("handoff verifies the exact attachment signature and reply, not just a comp
 	await saveAttachments(key, [], [file]);
 	expect(await draftReadable(key, saved.revision, "body", null, "|,f")).toBe(false);
 	expect(await flushDrafts(key)).toBe(true);
+});
+
+test("updates verify mounted writers and inactive attachments without restoring stale drafts", async () => {
+	const unregister = registerDraftWriter(() => "other", async () => false);
+	try { expect(await flushUpdateDrafts()).toBe(false); } finally { unregister(); }
+	saveDraft(key, "body", null, "|,f");
+	setMemoryDraft(key, { revision: freshDraft(key)!.revision, text: "body", reply: null, attachments: [], files: [file] });
+	try {
+		expect(await flushUpdateDrafts()).toBe(false);
+		await saveAttachments(key, [], [file]);
+		expect(await flushUpdateDrafts()).toBe(true);
+		saveDraft(key, "newer", null);
+		expect(await flushUpdateDrafts()).toBe(true);
+		expect(freshDraft(key)?.text).toBe("newer");
+	} finally { deleteMemoryDraft(key); }
 });
 
 test("an ACK is scoped to a single revision, even when the text matches", () => {
