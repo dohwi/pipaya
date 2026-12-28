@@ -146,7 +146,30 @@ jobs:
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$release.tgz"
           echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $release.tgz" | sha256sum --check
           tar -xzf "$release.tgz" "$release/cargo-audit"
-          "$release/cargo-audit" audit --file "$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock"
+          lock="$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock"
+          # Temporary backport recognition: z-galaxy/zbus#2267, RustSec/advisory-db#3841.
+          # Only this integration PR and dev pushes, through 2026-12-31 10:05 UTC.
+          args=()
+          if [[ "$GITHUB_REF" == refs/pull/1057/merge && "$GITHUB_BASE_REF" == dev ||
+                "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev ]] &&
+             (( $(date -u +%s) < 1798711500 )) &&
+             [[ $(sha256sum "$lock" | cut -d' ' -f1) == 62f57209c23d2f968e35dd359b39769c0317df4888c6a3c8a154e459fa6caae1 ]]; then
+            status=0
+            "$release/cargo-audit" audit --file "$lock" --json >audit.json || status=$?
+            if (( status == 1 )) && jq -e '
+              .vulnerabilities.count == 1 and (.vulnerabilities.list | length == 1) and
+              (.vulnerabilities.list[0] | .advisory.id == "RUSTSEC-2026-0724" and
+               .package.name == "zbus" and .package.version == "5.19.1" and
+               .package.checksum == "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b")
+            ' audit.json >/dev/null; then
+              echo '::warning::Verified zbus 5.19.1 backport; temporary exception expires 2026-12-31 10:05 UTC'
+              args=(--ignore RUSTSEC-2026-0724)
+            elif (( status != 0 )); then
+              exit "$status"
+            fi
+            args+=(--no-fetch)
+          fi
+          "$release/cargo-audit" audit --file "$lock" "${args[@]}"
 
   # The main flows in a real browser (first screen, send, retry notice, phone settings). See scripts/e2e-smoke.py.
   e2e:
