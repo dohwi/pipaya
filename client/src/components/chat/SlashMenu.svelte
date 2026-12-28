@@ -236,8 +236,8 @@
 	}
 	.pin.on { color: var(--warn); }
 	.pin.on :global(svg) { fill: currentColor; }
-	.mv:active:not(:disabled),
-	.pin:active { scale: 0.85; }
+	.mv:active:not(:disabled) :global(svg),
+	.pin:active :global(svg) { scale: 0.85; }
 	.n {
 		flex: none;
 		min-width: 0;
