@@ -905,10 +905,11 @@
 		.grip::before {
 			content: "";
 			position: absolute;
-			top: calc(50% - 16px);
+			inset-block: 0;
+			margin-block: auto;
 			left: 3px; /* centres the 4px grabber on the 2px hairline at left: 4px */
 			width: 4px;
-			height: 32px;
+			height: var(--split-grip-length);
 			border-radius: 2px;
 			background: var(--accent);
 			opacity: 0;

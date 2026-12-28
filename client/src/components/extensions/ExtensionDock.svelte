@@ -246,7 +246,7 @@
 	.dock.folding .dock-content { opacity: 0.65; }
 	.edge { position: absolute; z-index: var(--z-popover); top: 0; bottom: 0; left: -4px; /* centres the 9px hit strip over the 1px left border */ width: 9px; cursor: col-resize; touch-action: none; }
 	.dock.collapsed .edge { left: -8px; /* sits flush inside the viewport right edge so the 8px handle stays grabbable */ width: 8px; }
-	.edge::before { content: ""; position: absolute; top: calc(50% - 16px); left: 3px; /* centres the 4px grabber on the 2px hairline at left: 4px */ width: 4px; height: 32px; border-radius: 2px; background: var(--accent); opacity: 0; transition: opacity var(--motion-fast) var(--ease-std), background var(--motion-fast) var(--ease-std); }
+	.edge::before { content: ""; position: absolute; inset-block: 0; margin-block: auto; left: 3px; /* centres the 4px grabber on the 2px hairline at left: 4px */ width: 4px; height: var(--split-grip-length); border-radius: 2px; background: var(--accent); opacity: 0; transition: opacity var(--motion-fast) var(--ease-std), background var(--motion-fast) var(--ease-std); }
 	.edge::after { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: var(--accent); opacity: 0; transition: opacity var(--motion-fast) var(--ease-std); }
 	.dock.collapsed .edge::before { left: auto; right: 2px; background: var(--text-faint); opacity: 0.45; }
 	.dock.collapsed .edge::after { left: auto; right: 0; }
