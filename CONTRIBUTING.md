@@ -4,11 +4,24 @@
 
 ## English
 
-### Before you start
+### Opening an issue
+
+Use **English or Korean**. For setup and usage questions, try the [docs](https://pipaya.app/en/w/overview) or [Discord](https://discord.gg/rn3uEghsjh). For suspected vulnerabilities, [report privately](SECURITY.md), not on Discord or in an issue.
+
+1. [Search open and closed issues](https://github.com/dohwi/pipaya/issues?q=is%3Aissue). If the same problem is open, add new evidence there. If it returned after a fix, link the old issue and note the affected version.
+2. [Choose a form](https://github.com/dohwi/pipaya/issues/new/choose). Cover one topic per issue. Name the context and the symptom or goal, e.g. **Android: draft disappears after switching sessions**.
+   - **Bug:** Include the version, environment, shortest steps, expected result and actual result. If it happens intermittently, say how often.
+   - **Feature:** Describe the task, what gets in the way and an example of success. Mention any workaround you tried.
+   - **Documentation:** Link the page and section, then point out what is missing, unclear or incorrect.
+3. Review the **public** post and attachments. Remove tokens, API keys, pairing codes and QR images, personal details and private conversations. Share only the relevant log lines, never a database or full configuration.
+
+### Before opening a PR
 
 - **Security issue?** [Report privately](SECURITY.md). Never post a public issue, PR or reproduction. Remove credentials, pairing codes and private data from all examples, logs and screenshots.
 - Search [issues](https://github.com/dohwi/pipaya/issues) and [open PRs](https://github.com/dohwi/pipaya/pulls) first. Small fixes and docs can go straight to a PR. For a new feature, dependency, public API or breaking change, discuss the problem, proposed behavior and alternatives in an issue before coding. Explain why an extension would not suffice.
 - Keep one independently testable, reversible change per PR. Leave unrelated formatting, lockfile churn, generated builds and release bumps out. Review every line, including AI-generated code; submit only work you have the right to contribute.
+
+[Support](SUPPORT.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [How decisions are made](GOVERNANCE.md)
 
 ### From fork to PR
 
@@ -100,11 +113,24 @@ Group work with a GitHub milestone named after the version, not with a long-live
 
 ## 한국어
 
-### 시작하기 전에
+### 이슈 등록 방법
+
+**한국어와 영어** 모두 가능합니다. 설치·사용 질문은 [문서](https://pipaya.app/ko/w/overview)나 [Discord](https://discord.gg/rn3uEghsjh)를 이용하세요. 취약점이 의심되면 Discord나 이슈에 올리지 말고 [비공개로 제보](SECURITY.md#한국어)하세요.
+
+1. [닫힌 이슈까지 검색](https://github.com/dohwi/pipaya/issues?q=is%3Aissue)하세요. 같은 이슈가 열려 있다면 새로 확인한 내용을 댓글로 남기세요. 수정된 문제가 다시 발생했다면 이전 이슈 링크와 재발한 버전을 적어 주세요.
+2. [양식을 선택](https://github.com/dohwi/pipaya/issues/new/choose)하고 이슈 하나에 한 주제만 담으세요. 제목에는 상황과 증상 또는 목표를 적어 주세요. 예: **Android에서 세션을 전환하면 작성 중인 메시지가 사라짐**.
+   - **버그:** 버전, 사용 환경, 최소 재현 절차, 기대한 결과와 실제 결과를 적으세요. 가끔 발생하면 빈도도 알려 주세요.
+   - **기능 제안:** 하려는 작업과 불편한 점, 해결됐다고 볼 수 있는 예시를 적으세요. 시도한 우회 방법이 있다면 함께 알려 주세요.
+   - **문서:** 페이지 링크와 해당 단락을 짚고, 빠졌거나 이해하기 어렵거나 잘못된 내용을 알려 주세요.
+3. 본문과 첨부 파일은 **공개됩니다**. 토큰, API 키, 페어링 코드와 QR 이미지, 개인정보, 비공개 대화는 지우세요. 로그는 필요한 부분만 발췌하고 DB나 설정 파일 전체는 올리지 마세요.
+
+### PR을 열기 전에
 
 - **보안 문제는 [비공개로 제보](SECURITY.md#한국어)하세요.** 이슈, PR, 재현 코드를 공개하지 마세요. 예시, 로그, 스크린샷에서는 인증 정보와 페어링 코드, 개인 데이터를 지우세요.
 - [이슈](https://github.com/dohwi/pipaya/issues)와 [진행 중인 PR](https://github.com/dohwi/pipaya/pulls)을 먼저 검색하세요. 작은 수정과 문서 개선은 바로 PR을 열어도 됩니다. 새 기능·의존성·공개 API를 추가하거나 호환성을 깨는 경우에는 구현 전에 이슈에서 문제와 기대 동작, 대안을 논의하고 확장으로 해결하기 어려운 이유를 설명하세요.
 - PR 하나에는 독립적으로 테스트하고 되돌릴 수 있는 변경 하나만 담으세요. 무관한 포맷 변경과 잠금 파일 변경, 빌드 결과물, 릴리스 버전 변경은 제외합니다. AI가 작성한 코드도 직접 검토하고 기여할 권리가 있는 내용만 제출하세요.
+
+[문의](SUPPORT.md) · [행동 강령](CODE_OF_CONDUCT.md#한국어) · [운영 원칙](GOVERNANCE.md#한국어)
 
 ### 포크부터 PR까지
 

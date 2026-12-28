@@ -1,0 +1,25 @@
+name: Documentation / 문서 제보
+description: Report missing, unclear or incorrect docs / 빠졌거나 모호하거나 잘못된 내용을 알려 주세요.
+labels: [documentation]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        [Search first / 기존 이슈 검색](https://github.com/dohwi/pipaya/issues?q=is%3Aissue) · [Private security report / 보안 문제 비공개 제보](https://github.com/dohwi/pipaya/security/advisories/new)
+
+        One topic per issue, in English or Korean. Remove tokens, keys, pairing codes, QR images and private data before posting.
+        한국어나 영어로 한 주제씩 적어 주세요. 공개 전에 토큰, 키, 페어링 코드, QR 이미지와 개인정보를 지워 주세요.
+  - type: input
+    id: page
+    attributes:
+      label: Page URL or file path and section / 페이지 주소 또는 파일 경로와 단락
+      placeholder: README.ko.md
+    validations:
+      required: true
+  - type: textarea
+    id: correction
+    attributes:
+      label: What needs fixing? / 어떤 내용을 고쳐야 하나요?
+      description: If behavior differs from the docs, include your version. / 실제 동작이 문서와 다르면 사용 버전도 적어 주세요.
+    validations:
+      required: true
