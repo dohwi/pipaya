@@ -1,27 +1,29 @@
-name: Feature request
-description: Suggest an improvement
+name: Feature request / 기능 제안
+description: Suggest a new feature or improvement / 새 기능이나 개선할 점을 제안해 주세요.
 labels: [enhancement]
 body:
   - type: markdown
     attributes:
       value: |
-        Search existing issues first. English and Korean are welcome.
-        [Report security problems privately](https://github.com/dohwi/pipaya/security/advisories/new). Remove credentials, pairing codes and personal data before posting.
+        [Search first / 기존 이슈 검색](https://github.com/dohwi/pipaya/issues?q=is%3Aissue) · [Private security report / 보안 문제 비공개 제보](https://github.com/dohwi/pipaya/security/advisories/new)
+
+        One topic per issue, in English or Korean. Remove tokens, keys, pairing codes, QR images and private data before posting.
+        한국어나 영어로 한 주제씩 적어 주세요. 공개 전에 토큰, 키, 페어링 코드, QR 이미지와 개인정보를 지워 주세요.
   - type: textarea
     id: problem
     attributes:
-      label: What problem do you want to solve?
+      label: What problem do you want to solve? / 어떤 문제를 해결하고 싶나요?
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: What would you like to happen?
-      description: Give a concrete example and explain how to tell whether the change solves the problem.
+      label: What would you like to happen? / 어떻게 동작하면 좋을까요?
+      description: Give a concrete example and explain how to tell whether the change solves the problem. / 문제가 해결됐는지 판단할 수 있는 구체적인 예를 들어 주세요.
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives you considered
-      description: Could a setting, workaround or extension meet this need?
+      label: Alternatives you considered / 검토한 대안
+      description: Could a setting, workaround or extension meet this need? / 설정 변경, 우회 방법 또는 확장으로 해결할 수 있나요?
