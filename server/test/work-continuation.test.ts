@@ -17,7 +17,7 @@ test("work status resumes only the displayed failure, including read chats and C
 	try {
 		const setup = await app.server.inject({ method: "PUT", url: "/configuration/providers/echo", headers, payload: echoProviderBody(upstream.baseUrl) });
 		expect(setup.statusCode).toBe(200);
-		for (const id of ["limit", "transient", "auth", "paused", "closed", "scheduled", "peer", "cli", "waiting"]) {
+		for (const id of ["limit", "transient", "auth", "exhausted", "paused", "closed", "scheduled", "peer", "cli", "waiting"]) {
 			const cli = id === "cli" || id === "waiting";
 			const record = { id, name: id, title: id, cwd: root, purpose: "", provider: cli ? "acp-codex" : "echo", model: cli ? "test" : ECHO_MODEL.id,
 				thinkingLevel: "medium" as const, systemPrompt: "", tools: [], parentId: null, closed: id === "closed", scheduled: id === "scheduled", createdAt: 1, updatedAt: 1 };
@@ -33,8 +33,14 @@ test("work status resumes only the displayed failure, including read chats and C
 		const list = await app.server.inject({ method: "GET", url: "/continuations", headers });
 		expect(list.statusCode).toBe(200);
 		const rows: { id: string; revision: number; reason: string }[] = list.json();
-		expect(Object.fromEntries(rows.map(r => [r.id, r.reason]))).toEqual({ limit: "limit", transient: "transient", cli: "limit" });
+		expect(Object.fromEntries(rows.map(r => [r.id, r.reason]))).toEqual({ limit: "limit", exhausted: "limit", transient: "transient", cli: "limit" });
 		const resume = (id: string) => app.server.inject({ method: "POST", url: `/sessions/${id}/continue`, headers, payload: { revision: rows.find(r => r.id === id)!.revision } });
+		const goals = app.sessions["goals"]!;
+		goals.put("exhausted", { objective: "test", tokenBudget: 1 });
+		goals.cancelPending("exhausted");
+		goals["db"].query("UPDATE session_goals SET status = 'usage_limited', tokens_used = 1 WHERE session_id = 'exhausted'").run();
+		expect((await resume("exhausted")).statusCode).toBe(409);
+		expect(goals.get("exhausted")?.status).toBe("budget_limited");
 		store.bumpHistoryRevision("transient");
 		expect((await resume("transient")).statusCode).toBe(409);
 		const send = spyOn(app.sessions, "send").mockResolvedValue({ accepted: "prompt" });

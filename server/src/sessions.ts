@@ -2904,7 +2904,7 @@ export class SessionManager {
 	async continueWork(id: string, revision: number) {
 		if (this.continuations(id)[0]?.revision !== revision) throw conflict("work has changed");
 		if (this.goals?.get(id)?.status === "usage_limited") {
-			this.goals.patch(id, { status: "active" });
+			if (this.goals.patch(id, { status: "active" }).status !== "active") throw conflict("goal budget exhausted");
 		} else if (isAcpProvider(this.get(id).provider)) {
 			// The CLI owns its transcript. Do not replay a prompt that may have already run tools.
 			await this.send(id, { mode: "prompt", text: "Continue the interrupted task. Check the current state first and do not repeat completed steps. Reply in the original language." });
