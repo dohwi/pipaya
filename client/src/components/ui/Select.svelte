@@ -343,7 +343,7 @@
 			{:else}
 				{#if leadingIcon}<span class="lead"><Icon name={leadingIcon} /></span>{/if}
 				<span class="text" class:ph={!shown}>{shown || placeholder}</span>
-				{#if indicator}<StatusDot size={6} tone={indicator.tone} />{/if}
+				{#if indicator}<span class="signal"><StatusDot size={6} tone={indicator.tone} /></span>{/if}
 			{/if}
 			<span class="chev"><Icon name="chevron-down" /></span>
 		</button>
@@ -444,8 +444,12 @@
 		padding-inline: 8px;
 		text-align: center;
 	}
-	.centered .text { grid-column: 2; }
-	.centered .chev { justify-self: end; }
+	.signal { display: flex; }
+	.centered:has(.lead) { grid-template-columns: minmax(24px, 1fr) minmax(0, max-content) minmax(28px, 1fr); }
+	.centered:has(.signal) { grid-template-columns: minmax(32px, 1fr) minmax(0, max-content) minmax(32px, 1fr); }
+	.centered .signal { grid-area: 1 / 3; justify-self: end; margin-right: 24px; }
+	.centered .text { grid-area: 1 / 2; }
+	.centered .chev { grid-area: 1 / 3; justify-self: end; }
 	.mono .trigger {
 		font-family: var(--mono);
 		font-size: var(--fs-sm);

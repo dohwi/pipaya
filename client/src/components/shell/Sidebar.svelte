@@ -857,14 +857,11 @@
 	const workFit = $derived.by(() => {
 		const digits = URGENCY.flatMap((s) => (s !== "idle" && app.workSummary.counts[s] ? [String(Math.min(app.workSummary.counts[s], 100)).length] : []));
 		if (!workW || !digits.length) return "";
-		const need = (gap: number, icon = 12) => digits.reduce((w, d) => w + icon + 1 + d * 8, (digits.length - 1) * gap);
-		const room = workW - 44; // the row's padding (24), its icon (16) and the gap after it (4)
-		const labelled = room - workNameW - 4;
-		if (need(12) <= labelled) return "";
-		if (need(4) <= labelled) return "tight";
+		const need = (icon: number) => digits.reduce((w, d) => w + 8 + icon + 2 + d * 7, (digits.length - 1) * 4);
+		const room = workW - 44;
+		if (need(12) <= room - workNameW - 4) return "";
 		if (need(12) <= room) return "nameless";
-		if (need(4) <= room) return "nameless tight";
-		return need(4, 10) <= room ? "nameless tight small-icons" : "nameless bare";
+		return need(10) <= room ? "nameless small-icons" : "nameless bare";
 	});
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	// Measure the actual translation and optional count, even while labels are out of flow.
@@ -873,10 +870,12 @@
 	let scheduleWidth = $state(0);
 	let settingsWidth = $state(0);
 	let badgeWidth = $state(0);
-	// 16px glyph + 4px gap + 8px padding per button. The two outer insets grow from 4 to 12px.
+	// Equal cells need room for the widest translation, 16px icon, 8px gap, 4px inner and 12px outer padding.
 	const navNeed = $derived(
-		16 + 28 * (schedulesShown ? 3 : 2) + graphWidth + settingsWidth +
-		(schedulesShown ? scheduleWidth + (scheduled.count ? badgeWidth + 4 : 0) : 0),
+		(schedulesShown ? 3 : 2) * (24 + Math.max(
+			graphWidth + 16, settingsWidth + 16,
+			schedulesShown ? 8 + scheduleWidth + (scheduled.count ? badgeWidth + 4 : 0) : 0,
+		)) + 2, // rounding allowance
 	);
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
 	const schedulesLabel = $derived([t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" "));
@@ -1223,16 +1222,20 @@
 		display: flex;
 		flex-wrap: wrap;
 		justify-content: flex-end;
-		gap: 12px;
+		gap: 4px;
 	}
-	.tight .wcounts { gap: 4px; }
 	.wcount {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		box-sizing: border-box;
+		min-width: 20px;
 		height: 20px;
-		color: var(--text-faint);
-		font-size: var(--fs-xs);
+		padding: 0 4px;
+		border-radius: var(--radius-xs);
+		background: var(--bg-active);
+		color: var(--text-dim);
+		font-size: var(--fs-2xs);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 		line-height: 20px;
@@ -1240,12 +1243,13 @@
 	.wcount :global(svg) {
 		width: 12px;
 		height: 12px;
-		margin-right: 1px; /* optical: the inset of the 12px glyph adds another pixel before the count */
+		margin-right: 2px; /* optical: leave about 4px between the glyph ink and digit */
+		flex: none;
 	}
-	.wcount.info { color: var(--info); }
-	.wcount.ok { color: var(--ok); }
-	.wcount.warn { color: var(--warn); }
-	.wcount.danger { color: var(--danger); }
+	.wcount.info { background: var(--info-soft); color: var(--info); }
+	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
+	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
+	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
 	.small-icons .wcount :global(svg) { width: 10px; height: 10px; }
 	/* the last resort: until then the glyphs stay, so colour is never the only cue */
 	.bare .wcount :global(svg) {
@@ -1256,38 +1260,47 @@
 		border-top: 1px solid var(--border);
 	}
 	.navrow {
-		display: flex;
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 		align-items: center;
 	}
-	/* Distribute the spare room across hit areas. The outer labels align with the row above. */
 	.navbtn.part {
-		flex: 1 1 auto;
-		justify-content: center;
+		position: relative;
 		min-width: 0;
-		width: auto;
-		gap: 4px;
+		justify-content: center;
 		padding: 0 4px;
 		font-size: var(--fs-sm);
+		outline-offset: -2px;
 	}
-	.navrow:not(.compact) .part:first-child {
-		padding-left: 12px;
+	.navbtn.part:first-child {
 		justify-content: flex-start;
+		padding-left: 12px;
 	}
-	.navrow:not(.compact) .part:last-child {
-		padding-right: 12px;
+	.navbtn.part:last-child {
 		justify-content: flex-end;
+		padding-right: 12px;
 	}
-	.part .cbadge {
-		margin-left: 0;
-		min-width: 18px;
-		color: var(--text-dim);
+	.navbtn.part + .navbtn.part::before {
+		content: "";
+		position: absolute;
+		inset-inline-start: 0;
+		width: 1px;
+		height: 12px;
+		background: var(--border);
+		pointer-events: none;
 	}
 	.nname { flex: none; white-space: nowrap; }
+	.navbtn.part .cbadge {
+		min-width: 0;
+		padding-inline: 0;
+		margin-left: -4px; /* halve the 8px button gap to group the count with its label or clock */
+	}
 	.navrow.compact { position: relative; overflow: clip; }
-	.compact .nname { position: absolute; right: 0; visibility: hidden; }
-	.compact .navbtn.part { flex: 1; }
-	.navbtn.part > .sico { flex: none; }
-	/* the bottom row's buttons are 32px tall like the list's rows; the first 16px glyph sits 12 in, on the search magnifier's column (x 28) */
+	.compact .nname { position: absolute; visibility: hidden; }
+	.navbtn.part > .sico {
+		flex: none;
+	}
 	.navbtn {
 		outline-offset: -2px;
 		display: flex;
