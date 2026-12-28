@@ -164,7 +164,7 @@
 		height: 100%;
 		min-width: 2px;
 		border-radius: inherit;
-		background: color-mix(in srgb, var(--bar) 60%, var(--text));
+		background: var(--bar);
 		transition: width var(--motion-normal) var(--ease-std);
 	}
 	.fill[data-tone="warn"] {
