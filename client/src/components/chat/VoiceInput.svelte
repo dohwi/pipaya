@@ -11,7 +11,7 @@
 
 	/**
 	 * Keep the mic in place when unavailable, without recording handlers or a setup badge.
-	 * While recording, the whole input becomes the recording surface (`VoiceRecording`); the button in another pane's composer stops it.
+	 * While recording, the whole input becomes the recording surface (`VoiceRecording`); other panes keep an idle mic and cannot stop it.
 	 *
 	 * Press: recording starts as the button goes down. A tap keeps it going until the next tap; a longer press records
 	 * while held and stops when let go (the same "both" behaviour as the shortcut, `PressToTalk`). The lift is read on the
@@ -24,17 +24,20 @@
 		return app.prefs.voiceKeyInInputs && keyCount(combo) === 1 ? combo : composerBinding(combo, nativeDraft);
 	});
 
-	const opening = $derived(voice.busy && !voice.recording);
-	const pending = $derived(opening || voice.transcribing);
-	const label = $derived(voice.transcribing ? t("변환 중") : opening ? t("마이크 여는 중…") : voice.recording ? t("녹음 정지") : t("음성으로 입력"));
-	const failure = $derived(!voice.busy && !voice.transcribing && voice.paneId === paneId && voice.failure && failureTone(voice.failure) !== "info" ? voice.failure : null);
+	const ownsMic = $derived(voice.paneId === paneId);
+	const inUseElsewhere = $derived(!ownsMic && (voice.busy || voice.transcribing));
+	const recording = $derived(ownsMic && voice.recording);
+	const pending = $derived(ownsMic && (voice.transcribing || (voice.busy && !recording)));
+	const label = $derived(pending ? (voice.transcribing ? t("변환 중") : t("마이크 여는 중…")) : recording ? t("녹음 정지") : t("음성으로 입력"));
+	const failure = $derived(!voice.busy && !voice.transcribing && ownsMic && voice.failure && failureTone(voice.failure) !== "info" ? voice.failure : null);
 	const hint = $derived.by(() => {
-		if (pending || voice.recording) return label;
+		if (inUseElsewhere || pending || recording) return label;
 		const start = shortcutTitle(t("음성으로 입력 (짧게 누르면 시작/정지, 길게 누르면 누르는 동안)"), voiceKey);
 		return failure ? `${t(FAILURE_TEXT[failure])} — ${start}` : start;
 	});
 
 	function down(e: PointerEvent) {
+		if (inUseElsewhere || voice.transcribing) return;
 		if (e.button !== 0 && e.pointerType === "mouse") return;
 		// no focus ring, text selection or touch emulation from the press: the press is followed on the window
 		e.preventDefault();
@@ -50,13 +53,13 @@
 		<button
 			type="button"
 			class="mic tap"
-			class:rec={voice.recording}
+			class:rec={recording}
 			class:pending
 			class:failed={failure && failureTone(failure) === "error"}
 			class:warning={failure && failureTone(failure) === "warn"}
-			disabled={voice.transcribing}
+			disabled={inUseElsewhere || voice.transcribing}
 			aria-label={failure ? `${label}. ${t(FAILURE_TEXT[failure])}` : label}
-			aria-pressed={voice.recording}
+			aria-pressed={recording}
 			aria-busy={pending}
 			data-tip={hint}
 			onpointerdown={down}
@@ -64,13 +67,13 @@
 			onkeydown={(e) => {
 				if (e.key !== "Enter" && e.key !== " ") return;
 				e.preventDefault();
-				if (!e.repeat) void (voice.recording ? voice.stop() : voice.start(paneId));
+				if (!e.repeat) void (recording ? voice.stop() : voice.start(paneId));
 			}}
 		>
 			{#if pending}
 				<Spinner size={16} />
 			{:else}
-				<Icon name={voice.recording ? "stop" : "mic"} />
+				<Icon name={recording ? "stop" : "mic"} />
 				{#if failure}<span class="marker"><Icon name="alert-circle" /></span>{/if}
 			{/if}
 		</button>
