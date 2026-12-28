@@ -1312,4 +1312,6 @@ export class AcpAgent {
 	}
 }
 
-const notLoggedIn = (kind: string) => `${kind} profile is not logged in; log it in under Settings → Agent → Agent CLIs`;
+const notLoggedIn = (kind: string) => kind === "opencode" || kind === "pi"
+	? `${kind} profile is not logged in; use the server terminal command in Settings → Models → CLI, then refresh models`
+	: `${kind} profile is not logged in; log it in under Settings → Agent → Agent CLIs`;

@@ -4075,7 +4075,8 @@ export class SessionManager {
 		const deps = this.acp!;
 		const history = this.projectedMessages(record.id, true);
 		const closing = this.acpClosingById.get(record.id);
-		const bridge = deps.bridge?.open(record.id);
+		// pi-acp accepts MCP entries but does not connect them. Do not issue a lease.
+		const bridge = model.provider === "acp-pi" ? undefined : deps.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
 			const restriction = this.store.cliRestriction(record.id);

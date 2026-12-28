@@ -67,7 +67,7 @@ export interface LimitMark {
 	bar: string;
 }
 const LIMIT_BAR: Partial<Record<Brand, string>> = { claude: "#d97757", openai: "#10a37f", gemini: "#6b8de9", mistral: "#d4a24c" };
-const TOOL_BY_NAME: [RegExp, keyof typeof TOOL_MARKS, string][] = [[/^(?:acp-)?copilot$/i, "copilot", "var(--text)"], [/antigravity|^agy$/i, "antigravity", "#6b8de9"]];
+const TOOL_BY_NAME: [RegExp, keyof typeof TOOL_MARKS, string][] = [[/^(?:acp-)?opencode$/i, "opencode", "var(--text)"], [/^acp-pi$/i, "pi", "var(--text)"], [/^(?:acp-)?copilot$/i, "copilot", "var(--text)"], [/antigravity|^agy$/i, "antigravity", "#6b8de9"]];
 const colorMark = (key: string): { image?: string } => (key in COLOR_MARKS ? { image: COLOR_MARKS[key as keyof typeof COLOR_MARKS] } : {});
 const ink = (c: string, fallback: string) => (c.startsWith("var(") ? fallback : c);
 

@@ -24,6 +24,14 @@ function release(payload: Uint8Array, sha512 = createHash("sha512").update(paylo
 }
 
 describe("AcpTools", () => {
+	for (const kind of ["opencode", "pi"] as const) test(`${kind} isolates account directories and inherited provider settings`, () => {
+		const env = agentEnv(AGENT_SPECS[kind], dir, {
+			PATH: "bin", HOME: "other", USERPROFILE: "other", XDG_DATA_HOME: "other", XDG_CONFIG_HOME: "other",
+			OPENCODE_CONFIG: "other", PI_CODING_AGENT_DIR: "other", PI_ACP_PI_COMMAND: "other", OTHER_API_KEY: "other",
+		});
+		expect(env).toMatchObject({ HOME: dir, USERPROFILE: dir, PATH: "bin" });
+		expect(Object.values(env)).not.toContain("other");
+	});
 	test.skipIf(process.platform === "win32")("downloads Antigravity from its release manifest and checks the SHA-512", async () => {
 		const body = new TextEncoder().encode("#!/bin/sh\necho agy\n");
 		const { fetcher, calls } = release(body);
