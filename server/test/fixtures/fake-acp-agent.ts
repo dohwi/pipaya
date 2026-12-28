@@ -9,6 +9,11 @@ if (process.argv.includes("--print")) {
 	if (!["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"].every(k => args.includes(k)) || args[args.indexOf("--tools") + 1] !== "" || args[args.indexOf("--max-turns")+1] !== "1" || process.env.PIPAYA_ACP_BRIDGE_LEASE) process.exit(1);
 	const { transcript } = JSON.parse(await Bun.stdin.text());
 	const text = JSON.stringify(transcript);
+	if (text.includes("report-role-rules")) {
+		const prompt = transcript[0].content;
+		console.log(JSON.stringify({ result: JSON.stringify({ answer: ["Be brief.", "CLAUDE-RULE", "global rules", "providers:"].filter(s => prompt.includes(s)).join("|") }) }));
+		process.exit(0);
+	}
 	if (text.includes("orphan-test")) {
 		const { writeFileSync } = await import("node:fs");
 		const orphan = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"], {stdout:"inherit", stderr:"ignore", stdin:"ignore"});
@@ -367,6 +372,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId, status: "completed", rawInput: { prompt: "Refined" }, rawOutput: [{ type: "text", text: "late handback" }] });
 					continue;
 				}
+				case "model rules": text(params.prompt.find((p: { text?: string }) => p.text?.startsWith("<pipaya-hint>Model instructions"))?.text ?? "no rules"); break;
 				case "bridge guidance": text(params.prompt.find((p: { text?: string }) => p.text?.includes("pipaya's peer"))?.text ?? "no hint"); break;
 				case "late updates": {
 					text("in time");
@@ -380,7 +386,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "show MCP names": text(serverNames.join(",")); break;
 				case "which mode": text(String(config.mode)); break;
 				case "publish CLI state": {
-					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
+					update("available_commands_update", { availableCommands: [{ name: "/cli-echo", description: "Echo with the CLI", input: { hint: "what to echo" } }, ...["compact", "local", "prompt:local", "skill:review"].map(name => ({ name, description: "Local collision" }))] });
 					update("current_mode_update", { currentModeId: "review" });
 					update("plan", { entries: [{ content: "Check config", status: "in_progress", priority: "high" }] });
 					update("usage_update", { used: 0, size: 100 });
@@ -481,6 +487,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 				case "pid": text(String(process.pid)); break;
 				case "which model": text(`${config.model}/${config.effort}`); break;
 				case "which speed": text(`${config.model}/${config.fast ? "fast" : "standard"}`); break;
+				case "metered": send({ id, result: { stopReason: "end_turn", usage: { inputTokens: 7, outputTokens: 3, cachedReadTokens: 90, totalTokens: 100 } } }); continue;
 				case "usage": update("usage_update", { used: 31, size: 100 }); break;
 				case "too large": process.stdout.write("x".repeat(8 * 1024 * 1024 + 1)); continue;
 				default: text(input ?? "");

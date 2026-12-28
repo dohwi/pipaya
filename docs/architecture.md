@@ -41,7 +41,7 @@ Account limits are memory-only. Ordinary reads join any refresh already running;
 
 ### Model instructions
 
-`context.ts` discovers common and [model-specific instructions](model-instructions.md) together. It reserves the common budget before interleaving matches, using the same bounded reader and canonical paths. `model-instructions.ts` validates YAML nodes and compares literal ID segments. `SessionManager` binds the resolved API target at run boundaries and retries on another model; live context diagnostics reuse that set. The prompt fingerprint covers only rendered paths and bodies, never selectors or diagnostics. The stored snapshot still supplies the base prompt, tools and home cwd, not model choices or a rule database.
+`context.ts` discovers common and [model-specific instructions](model-instructions.md) together. It reserves the common budget before interleaving matches, using the same bounded reader and canonical paths. `model-instructions.ts` validates YAML nodes and compares literal ID segments. `SessionManager` binds the resolved API target at run boundaries and retries on another model; live context diagnostics reuse that set. CLI sessions bind the live ACP model at prompt time and CLI delegates use their launch model; both add only model-specific files. The prompt fingerprint covers only rendered paths and bodies, never selectors or diagnostics. The stored snapshot still supplies the base prompt, tools and home cwd, not model choices or a rule database.
 
 This belongs with common instructions: `before_agent_start` can replace or append a prompt but does not run at every fallback or delegate and cannot interleave scopes or account for the shared budget. A new extension hook would duplicate that lifecycle for a single consumer. File transport stays in extensions, outside the core.
 
@@ -55,6 +55,8 @@ Keep the chat's stable instructions and tool schemas small. Put detailed option 
 - **Ephemeral** events have `id: 0` and are never replayed: text deltas, tool progress, CLI state. If a client needs that state after a reconnect, it must also be readable over REST.
 - The client reads the event boundary **before** listing sessions, then opens the stream from that boundary. Catalog reads run independently: conversations can open while a model list is slow, but a send cannot rely on stale choices. Authentication and compatibility failures still block the link.
 - A reconnect normally replays from the last delivered id and calls `catchUp()` for live state. Clients opt into a retention floor in the activity snapshot and a `replay_reset` control frame on the stream. An expired or rewound cursor triggers a fresh snapshot; `lib/chat-recovery.ts` refreshes visible transcripts, retries failures, and defers hidden ones until opened. Numeric gaps alone are not evidence of expiration: filters and session deletion also skip ids.
+
+CLI forks seed a fresh conversation from the copied prefix using a bounded, local handoff note. CLI `/btw` requires an explicit match to the configured system model and sends at most 12,000 characters of recent transcript text plus the question, not the CLI's tool payloads or images. API side questions retain their projected context but omit thinking blocks.
 
 For a new chat or fork, `EventBus.commit()` stores the session, any copied history and the replay events in one synchronous transaction. It delivers `session_created` and then (for a branch) `session_forked` only after commit. A listener can read the branch immediately; a failed copy exposes neither a row nor an event.
 

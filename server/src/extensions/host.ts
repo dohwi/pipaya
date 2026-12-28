@@ -272,7 +272,7 @@ const PANEL_FIELDS = new Set(["input", "textarea", "select", "checkbox"]);
  * validates again before drawing); this keeps a runaway tree from being stored and broadcast.
  */
 /** What `pi.ui.features` reports (see `ExtensionUi.features`); the client parser in `client/src/lib/extensions/ui.ts` must accept each. */
-export const PANEL_FEATURES: readonly string[] = Object.freeze(["list.tone"]);
+export const PANEL_FEATURES: readonly string[] = Object.freeze(["list.tone", "alert.inlineIcon"]);
 
 export function checkPanel(input: unknown): ExtensionPanelNode {
 	let json: string | undefined;

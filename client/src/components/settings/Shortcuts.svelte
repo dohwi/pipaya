@@ -354,14 +354,16 @@
 	</section>
 	{/if}
 
-	<details>
-		<summary>{t("앱 단축키 프리셋")}</summary>
+	<details class="set-group presets">
+		<summary class="group">{t("앱 단축키 프리셋")}<Icon name="chevron-right" /></summary>
 		<div class="tools">
 			<SearchField label={t("프리셋 이름")} maxlength={48} bind:value={presetName} />
 			<Button size="sm" disabled={!presetName.trim() || presets.some(p => p.name === presetName.trim())} onclick={savePreset}>{t("저장")}</Button>
-			<Button size="sm" onclick={() => download(snapshot(), "pipaya-shortcuts.json", true)}>{t("내보내기")}</Button>
-			<input hidden type="file" accept=".json" bind:this={picker} onchange={importFile} />
-			<Button size="sm" onclick={() => picker.click()}>{t("가져오기")}</Button>
+			<div class="tools choices">
+				<Button size="sm" onclick={() => download(snapshot(), "pipaya-shortcuts.json", true)}>{t("내보내기")}</Button>
+				<input hidden type="file" accept=".json" bind:this={picker} onchange={importFile} />
+				<Button size="sm" onclick={() => picker.click()}>{t("가져오기")}</Button>
+			</div>
 		</div>
 		{#each presets as p}<div class="tools"><Button size="sm" onclick={() => load(p.keys)}>{p.name}</Button>
 			<ConfirmButton size="sm" confirmLabel={t("정말 삭제")} onconfirm={() => { presets = presets.filter(x => x !== p); write(presetKey,presets); }}>{t("삭제")}</ConfirmButton></div>{/each}
@@ -377,8 +379,41 @@
 	.tools :global(.searchfield) { flex:1 1 120px; }
 	.choices { margin-left:auto; }
 	.conflict { position:sticky; top:0; z-index:1; scroll-margin-top:8px; }
-	details .tools { margin-top:8px; }
-	summary { cursor:pointer; }
+	.presets {
+		padding: 0;
+	}
+	.presets[open] {
+		padding-bottom: var(--dlg-gap);
+	}
+	summary {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+		min-height: 44px;
+		padding: 8px var(--dlg-gap);
+		border-radius: inherit;
+		cursor: pointer;
+	}
+	summary::-webkit-details-marker { display: none; }
+	summary :global(svg) {
+		width: 14px;
+		height: 14px;
+		color: var(--text-dim);
+	}
+	.presets[open] summary :global(svg) { transform: rotate(90deg); }
+	@media (hover: hover) {
+		summary:hover { background: var(--bg-hover); }
+	}
+	summary:active { background: var(--bg-press); }
+	.presets > .tools {
+		margin: 8px var(--dlg-gap) 0;
+	}
+	.presets > summary + .tools {
+		margin-top: 0;
+		border-top: 1px solid var(--border);
+		padding-top: 12px;
+	}
 	section {
 		display: flex;
 		flex-direction: column;

@@ -863,6 +863,15 @@ export class SessionStore {
 		return rows.map(row => row.id);
 	}
 
+	/** A context-only CLI cannot safely run another budgeted prompt, even after eviction. */
+	lastCliTurnUnmetered(sessionId: string): boolean {
+		const row = this.db.query(`SELECT json_extract(data, '$.usage.input') AS input, json_extract(data, '$.usage.output') AS output,
+			json_extract(data, '$.usage.cacheRead') AS reads, json_extract(data, '$.usage.cacheWrite') AS writes
+			FROM messages WHERE session_id = ? AND role = 'assistant' AND json_extract(data, '$.api') = 'acp'
+			AND json_extract(data, '$.stopReason') <> 'toolUse' ORDER BY seq DESC LIMIT 1`).get(sessionId) as Record<string, number> | null;
+		return !!row && !Object.values(row).some(n => n > 0);
+	}
+
 	lastMessages(sessionId: string, n: number): StoredMessage[] {
 		return this.stmtLastMessages
 			.all({ sid: sessionId, n })

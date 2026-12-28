@@ -74,8 +74,8 @@
 	@media (pointer: coarse) {
 		.summary { min-height: 40px; }
 	}
-	.count, .preview { color: var(--info); }
 	.count {
+		color: var(--text-dim);
 		font-size: var(--fs-xs);
 		font-variant-numeric: tabular-nums;
 	}
@@ -98,7 +98,7 @@
 		align-items: flex-start;
 		overflow-wrap: anywhere;
 	}
-	.active { color: var(--info); font-weight: 600; }
+	.active { color: var(--text); font-weight: 600; }
 	.mark {
 		flex: none;
 		display: grid;

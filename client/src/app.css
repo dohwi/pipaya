@@ -350,7 +350,13 @@
 	--mark-mention: #e4e4e7; /* zinc-200: calm neutral chip for live @mentions so status dots read cleanly without clashing with a coloured fill */
 	--mark-mention-self: #7dd3fc; /* sky-300: cool accent so tagging the current chat stands apart from neutral @mentions (7.7:1+ on --user-bg tint) */
 	--mark-mention-closed: #a1a1aa; /* zinc-400: softer muted chip for closed sessions so finished workers remain clickable without competing with live ones */
-	--info: #5aa9ff;
+	--preset-blue: #5aa9ff;
+	--preset-teal: #3dcec9;
+	--preset-green: #86d36b;
+	--preset-violet: #bb9dff;
+	--preset-rose: #f99aca;
+	--preset-mono: #e4e4e7;
+	--info: var(--preset-blue);
 	--pinned: #ffffff; /* the pinned mark: white on dark, black on light; no status hue, so it is never read as one */
 	--ok: #3ecf8e;
 	--ok-fg: #052e1b; /* text on a solid --ok fill */
@@ -427,7 +433,13 @@
 	   for 4.5:1 or better as text on every light surface, its own soft tint included (worst case: on --bg-active under
 	   the tint). They were 2.5 (ok) to 3.6 (danger): "사용 가능", "오류", "꺼짐" read faint. The soft tints keep the old,
 	   brighter hue, which only tints. White text on each is 5.9:1 or better. */
-	--info: #175cb8;
+	--preset-blue: #175cb8;
+	--preset-teal: #006965;
+	--preset-green: #326523;
+	--preset-violet: #6439bd;
+	--preset-rose: #a32565;
+	--preset-mono: #18181b;
+	--info: var(--preset-blue);
 	--pinned: #000000;
 	--ok: #0b6e47;
 	--ok-fg: #ffffff;
@@ -448,6 +460,19 @@
 	--disabled-border: #e4e4e7;
 	--disabled-fg: #8f8f99;
 	--scrim: rgba(10, 12, 18, 0.4);
+}
+
+/* Activity and links follow the device preset. --accent is the neutral button pair. */
+:root[data-accent-color="teal"] { --info: var(--preset-teal); }
+:root[data-accent-color="green"] { --info: var(--preset-green); }
+:root[data-accent-color="violet"] { --info: var(--preset-violet); }
+:root[data-accent-color="rose"] { --info: var(--preset-rose); }
+:root[data-accent-color="mono"] { --info: var(--preset-mono); }
+:root[data-accent-color]:not([data-accent-color="blue"]) {
+	--info-soft: color-mix(in srgb, var(--info) 10%, transparent);
+}
+:root[data-theme="dark"][data-accent-color]:not([data-accent-color="blue"]) {
+	--info-soft: color-mix(in srgb, var(--info) 16%, transparent);
 }
 
 /* ---------- reset ---------- */

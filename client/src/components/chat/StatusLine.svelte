@@ -425,11 +425,27 @@
 		margin-block: -4px; /* keep the 32px target on the 24px status row */
 		overflow: visible; /* let .tap extend beyond the icon button on touch screens */
 	}
+	.statusline :global(.setup svg) {
+		width: 14px;
+		height: 14px;
+		stroke-width: 1.5;
+	}
+	.statusline :global(.setup)::before {
+		content: "";
+		position: absolute;
+		inset: 4px;
+		border-radius: 50%;
+		background: var(--bg-hover);
+		z-index: -1;
+	}
+	.statusline[data-align="center"] { column-gap: 4px; }
+	.statusline[data-align="center"] .metrics { column-gap: 8px; }
 	.statusline :global(.setup .ripple) {
 		display: none; /* the unclipped touch target would let the ripple widen the row */
 	}
 	.statusline :global(.setup[aria-expanded="true"]) {
-		color: var(--info);
+		color: var(--text);
+		background: var(--bg-active);
 	}
 	.statusline[data-align="center"] {
 		justify-content: center;

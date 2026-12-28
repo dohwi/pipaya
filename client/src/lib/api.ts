@@ -1260,10 +1260,10 @@ export class Api {
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
-	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string) =>
+	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string, mode: "prompt" | "follow_up" = "follow_up") =>
 		this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, {
 			text,
-			mode: "follow_up",
+			mode,
 			...(expectedRunId ? { expectedRunId } : {}),
 			command: { name: "compact", ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) },
 		});
@@ -1303,12 +1303,12 @@ export class Api {
 		this.req<{ ok: boolean }>("POST", `/sessions/${sessionId}/questions/${encodeURIComponent(toolCallId)}`, Array.isArray(answer) ? { answers: answer, requestedAt } : { answer, requestedAt });
 
 	/** Ephemeral `/btw` side question: streams text deltas over SSE without mutating session history. */
-	async btw(id: string, question: string, handlers: BtwStreamHandlers, signal?: AbortSignal): Promise<void> {
+	async btw(id: string, question: string, handlers: BtwStreamHandlers, signal?: AbortSignal, system?: { provider: string; model: string }): Promise<void> {
 		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/btw`, {
 			method: "POST",
 			signal: this.signalFor(signal),
 			headers: this.authHeaders({ "Content-Type": "application/json", Accept: "text/event-stream" }),
-			body: JSON.stringify({ question }),
+			body: JSON.stringify({ question, system }),
 		});
 		if (!res.ok) {
 			const text = await res.text();

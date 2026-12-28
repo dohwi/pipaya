@@ -58,7 +58,7 @@ await sdk.ui.open('counter');
 | `form` | `children`, `submitLabel`, `disabled?` | batch submit; label is a verb ("Insert draft"); no nesting |
 | `text` | `text`, `size?: small/body/heading`, `tone?` | 1–2 headings per screen |
 | `badge` | `text`, `tone?` | 1–2 words |
-| `alert` | `text`, `title?`, `tone?` | results; `danger`/`warning` are `role=alert` |
+| `alert` | `text`, `title?`, `tone?`, `inlineIcon?: lock/check/info/alert` | An inline icon carries the tone instead of a filled background. Server pages must check `alert.inlineIcon` first. For all alerts, `danger`/`warning` are `role=alert` |
 | `stat` | `label`, `value`, `hint?` | key number, 3–4 per grid |
 | `progress` | `label`, `value`, `max?` (100) | known-length work only |
 | `code` | `text`, `language?` | escaped, no highlighting; ≤16,000 chars; scrolls |

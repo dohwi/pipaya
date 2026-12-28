@@ -373,13 +373,47 @@ describe("agent CLI sessions", () => {
 		}
 	});
 
-	test("a steer stops the CLI's turn and runs next in the same run; it is listed (and can be taken back) as a follow-up", async () => {
+	test("a CLI fork sends the selected prefix once without later messages or a summary request", async () => {
+		const src = await talked("acp-claude", "claude1", "remember pineapple");
+		const atSeq = (await api("GET", `/sessions/${src}/messages`)).json.messages.at(-1).seq;
+		await api("POST", `/sessions/${src}/messages`, { text: "later message" });
+		await untilIdle(src);
+		const id = (await api("POST", `/sessions/${src}/fork`, { atSeq })).json.id;
+		for (const text of ["go on", "again"]) {
+			expect((await api("POST", `/sessions/${id}/messages`, { text })).status).toBe(202);
+			await untilIdle(id);
+		}
+		const fork = await transcript(id);
+		expect(textOf(fork.at(-4))).toContain("remember pineapple");
+		expect(JSON.stringify(fork)).not.toContain("later message");
+		expect(textOf(fork.at(-2))).toBe("again");
+	});
+
+	test("CLI side questions require the chosen system model and send just bounded recent text", async () => {
+		const id = await talked("acp-claude", "claude1", "x".repeat(15000) + "recent detail");
+		const before = await transcript(id);
+		await setSystemModel(true);
+		try {
+			const system = { provider: "echo", model: ECHO_MODEL.id };
+			await expect(app.sessions.btw(id, "why?")).rejects.toThrow("explicitly");
+			await expect(app.sessions.btw(id, "why?", undefined, { ...system, model: "other" })).rejects.toThrow("changed");
+			const result = await app.sessions.btw(id, "why?", undefined, system);
+			await result.stream.result();
+			const body = upstream.requests.findLast(r => JSON.stringify(r.body).includes("btw-side-question"))?.body;
+			expect(body?.model).toBe(ECHO_MODEL.id);
+			expect(JSON.stringify(body)).toContain("recent detail");
+			expect(JSON.stringify(body).length).toBeLessThan(8000);
+			expect(await transcript(id)).toEqual(before);
+		} finally { await setSystemModel(false); }
+	});
+
+	test("a steer stops the CLI's turn and runs next in the same run; it is listed (and can be taken back) as a steer", async () => {
 		const id = await session("acp-claude", "claude1");
 		await api("POST", `/sessions/${id}/messages`, { text: "hang" });
 		await untilRunning(id);
 		const steer = await api("POST", `/sessions/${id}/messages`, { text: "say hello", mode: "steer" });
 		expect(steer.status).toBe(202);
-		expect(steer.json.accepted).toBe("follow_up");
+		expect(steer.json.accepted).toBe("steer");
 		await untilIdle(id);
 		const t = await transcript(id);
 		expect(t.filter((m) => m.role === "user").map(textOf)).toEqual(["hang", "say hello"]);
@@ -395,6 +429,13 @@ describe("agent CLI sessions", () => {
 		// the question is really pending before the steer goes in
 		for (let i = 0; i < 200 && !((await api("GET", `/sessions/${id}/messages`)).json.messages as { message: { role: string } }[]).some((m) => m.message.role === "assistant"); i++) await Bun.sleep(20);
 		await api("POST", `/sessions/${id}/messages`, { text: "turn left", mode: "steer" });
+		const change = async (mode: string, patch: object) => (await api("POST", `/sessions/${id}/queue/change`, { mode, text: "turn left", ...patch })).json.changed;
+		await api("POST", `/sessions/${id}/messages`, { text: "other", mode: "follow_up" });
+		expect(await change("steer", { swap: "other" })).toBe(false);
+		expect(await change("steer", { target: "follow_up" })).toBe(true);
+		expect(await change("follow_up", { swap: "other" })).toBe(true);
+		expect(await change("follow_up", { target: "steer" })).toBe(true);
+		expect(app.sessions.status(id).queuedMessages.map(q => q.mode)).toEqual(["steer", "follow_up"]);
 		const cancelled = await api("POST", `/sessions/${id}/queue/cancel`, { mode: "steer", text: "turn left" });
 		expect(cancelled.json.cancelled).toBe(true);
 		await api("POST", `/sessions/${id}/abort`);

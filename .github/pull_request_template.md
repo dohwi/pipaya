@@ -1,16 +1,23 @@
-## Summary
+<!-- English or Korean is welcome. Target dev. For vulnerabilities, use https://github.com/dohwi/pipaya/security/advisories/new instead. -->
 
-<!-- One independently testable and reversible change. Link the issue: Closes #123 -->
+## Problem and change
+
+<!-- Link the issue if any. What happens before and after? Why this approach? Keep one reversible change per PR. -->
 
 ## Verification
 
-- [ ] `server/`: `bun run typecheck && bun run lint -- --error-on-warnings && bun run test`
-- [ ] `client/`: `bun run check --fail-on-warnings && bun run test && bun run build`
-- [ ] Performance change: same input before/after, work count, latency and regression test
-- [ ] UI change: checked on desktop and mobile widths
-- [ ] Affected developer documents updated (`docs/`, READMEs, built-in skills), or none affected
+<!-- Give exact steps, commands and results. Note failures and skipped checks with reasons. Remove secrets and private data from all evidence. -->
 
-## Notes
+- [ ] Covered the changed behavior or explained how to verify it manually
+- [ ] Ran the applicable checks in [CONTRIBUTING](https://github.com/dohwi/pipaya/blob/dev/CONTRIBUTING.md#checks)
+- [ ] Updated affected docs and translations, or confirmed none are affected
 
-- [ ] Breaking change (config, API, protocol, data). Describe the migration:
-- [ ] PR title follows `type(scope): subject` (feat, fix, refactor, perf, test, docs, chore, ci)
+<!-- UI: desktop and mobile before/after, both themes and languages, smoke test.
+Performance: same input and environment, work counts and latency before/after.
+Extension API: two use cases, contract test and SDK docs. -->
+
+## Risks and compatibility
+
+<!-- Describe failure modes, migration and rollback for config, API, protocol or data changes. Otherwise write “None”. -->
+
+<!-- Before submitting: review the diff and use an English title like fix(client): restore focus after closing a dialog (72 characters max). -->

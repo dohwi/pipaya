@@ -202,7 +202,7 @@
 	.details strong { color: var(--text); font-size: var(--fs-sm); line-height: 20px; }
 	.info-line { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 	.handle { color: var(--peer); }
-	.working { color: var(--info); }
+	.working { color: var(--text); }
 	.asking { color: var(--warn); }
 	.failed { color: var(--danger); }
 	.done { color: var(--ok); }

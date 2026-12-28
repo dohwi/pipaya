@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildApp } from "../src/app.ts";
@@ -30,6 +30,7 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		const cli = join(bin, "claude-agent-acp");
 		writeFileSync(cli, `#!/bin/sh\nexec bun ${JSON.stringify(join(import.meta.dir, "fixtures", "fake-acp-agent.ts"))} "$@"\n`);
 		chmodSync(cli, 0o755);
+		copyFileSync(cli, join(bin, "codex-acp"));
 		app = await buildApp({ host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "t.db"), token: "t", workspaceRoot: join(dir, "ws"), logLevel: "silent" }, { strictResponses: true, extensionDirs: [], acpBinDirs: [bin] });
 		await app.server.listen({ host: "0.0.0.0", port: 0 });
 		base = `http://127.0.0.1:${(app.server.server.address() as { port: number }).port}`;
@@ -403,10 +404,10 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		expect((await api("GET", `/sessions/${worker}/status`)).status).toBe(200);
 	});
 
-	test("cancel_queued with steer mode lists and recalls an ACP steer stored as a follow-up", async () => {
-		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }] })).status).toBe(200);
+	test("cancel_queued with steer mode lists and recalls a Codex steer stored as a follow-up", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "codex1", label: "Codex 1", agent: "codex", enabled: true }] })).status).toBe(200);
 		const boss = await mk();
-		const target = await api("POST", "/sessions", { provider: "acp-claude", model: "claude1" });
+		const target = await api("POST", "/sessions", { provider: "acp-codex", model: "codex1" });
 		expect(target.status).toBe(201);
 		const { id, name } = target.json as { id: string; name: string };
 		const queue = (mode?: "steer" | "follow_up", text?: string) => app.sessions.peers.manage(boss, name, "cancel_queued", { mode, text });
@@ -418,6 +419,29 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 			expect(queue("steer")).toContain("- follow_up: take this steer back");
 			expect(queue("steer")).toBe(queue("follow_up"));
 			expect(queue("steer", "this steer")).toBe(`Took back the queued follow_up message of @${name}.`);
+			expect(queue()).toBe(`Nothing is queued for @${name}.`);
+		} finally {
+			await api("POST", `/sessions/${id}/abort`);
+			await idle(id);
+		}
+	});
+
+	test("cancel_queued keeps a Claude steer separate from ordinary follow-ups", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: [{ id: "claude1", label: "Claude 1", agent: "claude", enabled: true }] })).status).toBe(200);
+		const boss = await mk();
+		const target = await api("POST", "/sessions", { provider: "acp-claude", model: "claude1" });
+		expect(target.status).toBe(201);
+		const { id, name } = target.json as { id: string; name: string };
+		const queue = (mode?: "steer" | "follow_up", text?: string) => app.sessions.peers.manage(boss, name, "cancel_queued", { mode, text });
+		try {
+			expect((await api("POST", `/sessions/${id}/messages`, { text: "hang" })).status).toBe(202);
+			const steer = await api("POST", `/sessions/${id}/messages`, { mode: "steer", text: "take this steer back" });
+			expect(steer.status).toBe(202);
+			expect(steer.json.accepted).toBe("steer");
+			expect(queue("steer")).toContain("- steer: take this steer back");
+			expect(queue("follow_up")).toBe(`Nothing is queued for @${name}.`);
+			expect(() => queue("follow_up", "this steer")).toThrow(/queued message containing/);
+			expect(queue("steer", "this steer")).toBe(`Took back the queued steer message of @${name}.`);
 			expect(queue()).toBe(`Nothing is queued for @${name}.`);
 		} finally {
 			await api("POST", `/sessions/${id}/abort`);

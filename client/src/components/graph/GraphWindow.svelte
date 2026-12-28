@@ -33,7 +33,7 @@
 		connect();
 		const sync = (e: StorageEvent) => {
 			if (e.key === K.servers || e.key === null) connect();
-			if (e.key === K.theme || e.key === K.keys) app.prefs.reload();
+			if (e.key === K.theme || e.key === K.accentColor || e.key === K.keys) app.prefs.reload();
 		};
 		window.addEventListener("storage", sync);
 		return () => {

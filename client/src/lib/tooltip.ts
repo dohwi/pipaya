@@ -17,7 +17,8 @@ export function tipParts(text: string) {
 }
 
 /** Work in client pixels, including CSS zoom, until assigning the fixed offsets. */
-export function tipPosition(anchor: Pick<DOMRect, "left" | "right" | "top" | "bottom">, box: Pick<DOMRect, "width" | "height">, width: number, height: number, zoom: number) {
+export function tipPosition(anchor: Pick<DOMRect, "left" | "right" | "top" | "bottom">, box: Pick<DOMRect, "width" | "height">, width: number, height: number, zoom: number, pointer?: { x: number; y: number }) {
+	if (pointer) anchor = { left: pointer.x, right: pointer.x, top: pointer.y - 6 * zoom, bottom: pointer.y + 18 * zoom };
 	const gap = 6 * zoom;
 	const edge = 8 * zoom;
 	const above = anchor.top - gap - box.height;
@@ -44,10 +45,12 @@ export function installTooltips() {
 	let warmUntil = 0;
 	let keyboard = false;
 	let focusTip = false;
+	let pointer: { x: number; y: number } | undefined;
 
 	// Only observe the visible trigger, never the entire streaming conversation.
 	const size = new ResizeObserver(() => {
 		if (anchor && (!anchor.isConnected || !anchor.getClientRects().length)) dismiss();
+		else if (anchor && tip) position(anchor, tip);
 	});
 	const change = new MutationObserver(() => {
 		if (!anchor || trigger(anchor) !== anchor) dismiss();
@@ -64,6 +67,7 @@ export function installTooltips() {
 			tip = null;
 		}
 		anchor = null;
+		pointer = undefined;
 	}
 
 	function render(node: HTMLElement) {
@@ -89,10 +93,15 @@ export function installTooltips() {
 				node.setAttribute("aria-describedby", TIP_ID);
 			}
 			size.observe(node);
+			size.observe(bubble);
 			change.observe(node, { attributes: true, attributeFilter: ["data-tip", "aria-expanded", "inert"] });
 		}
+		position(node, bubble);
+	}
+
+	function position(node: HTMLElement, bubble: HTMLDivElement) {
 		const zoom = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
-		const pos = tipPosition(node.getBoundingClientRect(), bubble.getBoundingClientRect(), window.innerWidth, window.innerHeight, zoom);
+		const pos = tipPosition(node.getBoundingClientRect(), bubble.getBoundingClientRect(), window.innerWidth, window.innerHeight, zoom, pointer);
 		bubble.style.left = `${pos.left}px`;
 		bubble.style.top = `${pos.top}px`;
 		bubble.classList.toggle("above", pos.up);
@@ -111,7 +120,16 @@ export function installTooltips() {
 	}
 
 	window.addEventListener("pointerover", e => {
-		if (e.pointerType === "mouse" && !e.buttons) schedule(trigger(e.target), false);
+		if (e.pointerType !== "mouse" || e.buttons) return;
+		schedule(trigger(e.target), false);
+		if (anchor && !focusTip && !tip) pointer = { x: e.clientX, y: e.clientY };
+	}, capture);
+	// Sample during dwell, then keep the hint still while the user reads it.
+	window.addEventListener("pointermove", e => {
+		if (pointer && !tip && e.pointerType === "mouse" && !e.buttons) {
+			pointer.x = e.clientX;
+			pointer.y = e.clientY;
+		}
 	}, capture);
 	window.addEventListener("pointerout", e => {
 		if (!anchor || focusTip || e.pointerType !== "mouse" || trigger(e.relatedTarget) === anchor) return;

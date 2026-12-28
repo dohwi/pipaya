@@ -12,6 +12,12 @@ import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCa
 import type { AcpAgentKind } from "./profiles.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
+/** Use the CLI's raw ID, never a profile or a routing placeholder. */
+export function concreteCliModel(id?: string): string | undefined {
+	if (!id || id.trim() !== id || /(?:^|\/)(?:auto(?:matic)?|default|router|unknown|\*)$/i.test(id)) return;
+	return id;
+}
+
 /** After a stop, how long the run waits for the CLI to confirm it before it ends anyway. */
 const STOP_GRACE_MS = 500;
 /** After a stop, how long the CLI has to finish cancelling before its process is closed. */
@@ -64,12 +70,14 @@ export interface AcpAgentOptions {
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
 	bridgeInstructions?: () => string;
+	modelInstructions?: (id: string) => string;
 	expectBridge?: boolean;
 	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
 	beforeStart?: () => void | Promise<void>;
 	takeStandby?: () => AcpRpc | undefined;
 	onDropQueued?: () => void;
+	guardDispatch?: () => void;
 	bridgeBearer?: string;
 	onSessionId?: (acpSessionId: string) => void;
 	/**
@@ -114,6 +122,15 @@ export const COLLAB_PREFIX = "pipaya-collab:";
 export const isElevatedMode = (id: string) => /^(bypassPermissions|dontAsk|agent-full-access|yolo)$/i.test(id) || /full[-_ ]?access|bypass|danger/i.test(id);
 const emptyUsage = (): Usage => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } });
+/** Only explicit per-prompt counters, never the rolling usage_update context gauge. */
+function promptUsage(raw?: Wire): Usage | undefined {
+	if (!raw) return;
+	const { inputTokens: input, outputTokens: output, cachedReadTokens: cacheRead = 0, cachedWriteTokens: cacheWrite = 0 } = raw;
+	if (![input, output, cacheRead, cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)) return;
+	const totalTokens = input + output + cacheRead + cacheWrite;
+	if (!Number.isSafeInteger(totalTokens) || totalTokens <= 0 || raw.totalTokens !== totalTokens) return;
+	return { ...emptyUsage(), input, output, cacheRead, cacheWrite, totalTokens };
+}
 // Bound retained history, not the number of token deltas. Fail an oversized import explicitly,
 // never mark a prefix as the full conversation.
 const REPLAY_MESSAGES = 50_000;
@@ -229,6 +246,7 @@ export class AcpAgent {
 	private contextUsed?: number;
 	/** The CLI's model/effort options as this session opened, and the values last sent, so a change goes out once. */
 	private options?: Omit<AcpCatalog, "fetchedAt">;
+	get instructionModel() { return this.acpState && concreteCliModel(this.options?.currentModel); }
 	/** Captured at each turn boundary; a switch while streaming must not relabel the answer already in progress. */
 	private nextModel?: { model: Model<Api>; value: string };
 	selectNextModel(model: Model<Api>, value: string) { this.nextModel = { model, value }; }
@@ -332,8 +350,9 @@ export class AcpAgent {
 		else if (b.type === "thinking") b.thinking += delta;
 		this.update({ type: `${type}_delta`, partial, contentIndex, delta });
 	}
-	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure, ranTools = false) {
+	private finishAssistant(stopReason: StopReason, errorMessage?: string, failure?: AcpFailure, ranTools = false, usage?: Usage) {
 		const m = this.assistant(); this.endBlock(); m.stopReason = stopReason;
+		if (usage) m.usage = usage;
 		if (errorMessage) m.errorMessage = errorMessage;
 		// the apps offer to go on with another model when the account's limit is what stopped the reply; `ranTools`: the
 		// turn had tried tools, so it was not re-run on another account (what took effect is for the person to check)
@@ -912,14 +931,16 @@ export class AcpAgent {
 			// A different model can have different defaults. Its reply may confirm them.
 			this.sent.effort = undefined;
 			this.sent.fast = undefined;
-			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
-			else {
+			if (o.modelOption === "set_model") {
+				await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
+				this.options!.currentModel = model;
+			} else {
 				const res = await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model });
 				this.absorb(res);
 				const actual = readCatalog(res).currentModel;
+				this.options!.currentModel = actual;
 				if (actual && actual !== model) throw new Error(`the agent CLI kept model "${actual}" instead of "${model}"`);
 			}
-			this.options!.currentModel = model;
 			this.reportModel();
 			this.sent.model = model;
 		}
@@ -1008,6 +1029,7 @@ export class AcpAgent {
 		this.contextUsed = undefined; if (!notice) start();
 		let release: (() => void) | undefined;
 		let started = !notice, receivedStop = false;
+		let usage: Usage | undefined;
 		let reason: StopReason = "error", error: string | undefined, failure: AcpFailure | undefined;
 		try {
 			if (message.role !== "user") throw new Error("ACP prompts require a user message");
@@ -1032,6 +1054,7 @@ export class AcpAgent {
 				this.homeModeChecked();
 				this.homeModeChecked = undefined;
 			}
+			this.opts.guardDispatch?.();
 			if (notice) {
 				if (skipQuestionNotice(message)) return;
 				start();
@@ -1042,18 +1065,26 @@ export class AcpAgent {
 				prompt.unshift({ type: "text", text: this.handoffOnNextPrompt(message) });
 				this.handoffOnNextPrompt = undefined;
 			}
+			// Native compaction can discard our cached guidance. Restore it on the next ordinary prompt.
+			if (command && /^\/compact(?:\s|$)/.test(prompt[0]?.text ?? "")) {
+				this.lastBridgeInstructions = undefined;
+				this.lastPromptNote = undefined;
+			}
 			const guidance = !command && this.opts.bridgeInstructions?.();
 			if (guidance && guidance !== this.lastBridgeInstructions) {
 				const target = this.codexBridgeName ? `For Pipaya tools, use only MCP server ${this.codexBridgeName}, not any other server named pipaya. ` : "";
 				prompt.push({ type: "text", text: `<pipaya-hint>${target}${guidance}</pipaya-hint>` });
 				this.lastBridgeInstructions = guidance;
 			}
-			const note = this.opts.promptNote?.();
+			const id = !command && this.instructionModel;
+			const rules = id && this.opts.modelInstructions?.(id);
+			if (rules) prompt.push({ type: "text", text: `<pipaya-hint>Model instructions for this turn only:\n${rules}</pipaya-hint>` });
+			const note = command ? undefined : this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.
 			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);
 			if (note && (goalContinuation || note !== this.lastPromptNote)) prompt.push({ type: "text", text: note });
-			else if (!note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
-			this.lastPromptNote = note;
+			else if (!command && !note && this.lastPromptNote) prompt.push({ type: "text", text: "The previous session goal is no longer active." });
+			if (!command) this.lastPromptNote = note;
 			this.interrupted.clear();
 			this.accepting = true;
 			this.turnController = new AbortController();
@@ -1069,6 +1100,7 @@ export class AcpAgent {
 			const pending = rpc.request("session/prompt", { sessionId: this.id, prompt }, () => this.closeTurn());
 			if (this.yieldFor) queueMicrotask(() => this.maybeYield());
 			const res = await this.whileRunning(pending);
+			usage = promptUsage(res.usage);
 			reason = stops[res.stopReason] ?? "error";
 			// stopped for a steer: this step is over, the run goes on with the steer
 			if (reason === "aborted" && this.yielded && !this.controller!.signal.aborted) reason = "stop";
@@ -1122,7 +1154,7 @@ export class AcpAgent {
 		this.retainNativeCalls();
 		for (const id of this.interrupted.keys()) if (this.calls.has(id)) this.interrupted.delete(id);
 		this.advanceTurn(); this.state.errorMessage = error;
-		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined, this.sawTool); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
+		const final = this.finishAssistant(reason, error, reason === "error" ? failure : undefined, this.sawTool, usage); this.emit({ type: "turn_end", message: final, toolResults: this.results }); this.results = [];
 		return reason;
 	}
 	prompt(input: AgentMessage | AgentMessage[] | string, images: ImageContent[] = []): Promise<void> {
@@ -1190,6 +1222,7 @@ export class AcpAgent {
 		const steers = this.queue.filter((m) => this.steers.has(m)).length;
 		this.queue.splice(steers, 0, msg);
 		this.steers.add(msg);
+		if (carried) this.carriedSteers.add(msg);
 		// the turn that is running (or being set up) yields; a steer that arrives between turns simply goes next
 		if (this.accepting && this.turnId) { this.yieldFor = this.turnId; this.yieldSteers.add(msg); this.maybeYield(); }
 		else if (this.settingUp) { this.steeredDuringSetup = true; this.yieldSteers.add(msg); }
@@ -1198,8 +1231,26 @@ export class AcpAgent {
 	}
 	/** Whether a message went in as a steer (the queue keeps steers ahead of follow-ups, also across an account switch). */
 	isSteer(msg: AgentMessage) { return this.steers.has(msg); }
+	/** The same object carries the sender, queue identity and delivery metadata. */
+	changeQueueMode(msg: AgentMessage, target: "steer" | "follow_up"): boolean {
+		const at = this.queue.indexOf(msg);
+		if (at < 0 || this.stopping() || this.finishing || this.kind === "codex" || this.isSteer(msg) === (target === "steer")) return false;
+		this.queue.splice(at, 1);
+		if (target === "steer") this.steer(msg, this.carriedSteers.has(msg));
+		else {
+			this.steers.delete(msg);
+			this.earlySteers.delete(msg);
+			this.yieldSteers.delete(msg);
+			if (!this.yieldSteers.size) this.steeredDuringSetup = false;
+			this.followUp(msg);
+			this.maybeYield();
+		}
+		return true;
+	}
 	/** Steers still in the queue (they go before follow-ups). */
 	private steers = new WeakSet<AgentMessage>();
+	/** Steers carried over from an earlier run (an account switch): they wait their turn instead of cutting off the first one. */
+	private carriedSteers = new WeakSet<AgentMessage>();
 	/** Steers sent before the run started (the session was preparing it): they make its first turn yield. */
 	private earlySteers = new WeakSet<AgentMessage>();
 	/** The turn a steer asked to yield, by its number: a later turn is never cancelled for it. */

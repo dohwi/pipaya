@@ -8,6 +8,7 @@ import { APPROVALS_KEY, APPROVED_PERMS_KEY, canAutoApproveUpdate, packageDigest 
 import type { ServerExtensionStore as ServerExtensionStoreType } from "../src/lib/extensions/server-store";
 import type { storeSource as storeSourceFn } from "../src/lib/extensions/source";
 import { fillSettingDefaults, parsePackage, resolveSettings, settingShown, type SettingField } from "../src/lib/extensions/schema";
+import { localizeFields } from "../src/lib/extensions/translations";
 import type { ExtensionHost as ExtensionHostType, ExtensionContext, HostAdapter } from "../src/lib/extensions/host.svelte";
 import { setLang } from "../src/lib/i18n";
 
@@ -180,6 +181,60 @@ describe("resolveSettings", () => {
 		expect(JSON.stringify(raw)).toBe(copy);
 		expect(fillSettingDefaults(fields, raw)).toEqual({ origin: "https://a.test", keep: { x: 1 }, interval: 30, on: false, mode: "a" });
 		expect(fillSettingDefaults(fields, { interval: 12 }).interval).toBe(12);
+	});
+});
+
+// ---------------------------------------------------------------- settings tabs
+describe("manifest settings tab", () => {
+	test("a tab label is trimmed and must be 1–40 characters", () => {
+		const settings = [field({ key: "alpha", tab: "  General  " }), field({ key: "beta", tab: "한".repeat(40) })];
+		expect(parsePackage(withSettings(settings)).manifest.settings!.map(f => f.tab)).toEqual(["General", "한".repeat(40)]);
+		for (const tab of ["", "   ", 7, null, {}, ["x"], "x".repeat(41)]) {
+			expect(() => parsePackage(withSettings([field({ tab })])), JSON.stringify(tab)).toThrow();
+		}
+	});
+	test("more than 8 distinct labels are refused; fields may share one", () => {
+		const nine = Array.from({ length: 9 }, (_, i) => field({ key: `k${i}`, tab: `Section ${i}` }));
+		expect(() => parsePackage(withSettings(nine))).toThrow();
+		const eight = parsePackage(withSettings(nine.slice(0, 8))).manifest.settings!;
+		expect(new Set(eight.map(f => f.tab)).size).toBe(8);
+		expect(parsePackage(withSettings([...nine.slice(0, 8), field({ key: "k8", tab: "Section 0" })])).manifest.settings).toHaveLength(9);
+	});
+	test("the server address and its token cannot be moved onto a tab", () => {
+		expect(parsePackage(withSettings([field({ key: "httpOrigin", format: "origin" })])).manifest.settings![0]!.tab).toBeUndefined();
+		expect(() => parsePackage(withSettings([field({ key: "httpOrigin", format: "origin", tab: "Server" })]))).toThrow();
+		expect(() => parsePackage(withSettings([field({ key: "httpToken", secret: true, tab: "Server" })]))).toThrow();
+	});
+	test("localizeFields translates tabs, keeps the originals on a collision, drops a lone group and never mutates the fields", () => {
+		const fields = parsePackage(withSettings([
+			field({ key: "alpha", label: "이름", tab: "일반" }),
+			field({ key: "beta", label: "대상", tab: "고급" }),
+		])).manifest.settings!;
+		const out = localizeFields(fields, { en: { 이름: "Name", 일반: "General", 고급: "Advanced" } }, "en");
+		expect(out.map(f => [f.label, f.tab])).toEqual([["Name", "General"], ["대상", "Advanced"]]);
+		expect(out[0]).not.toBe(fields[0]);
+		expect(fields.map(f => [f.label, f.tab])).toEqual([["이름", "일반"], ["대상", "고급"]]);
+		// two labels that translate to the same text keep the original ones instead of merging the sections
+		expect(localizeFields(fields, { en: { 일반: "Section", 고급: "Section" } }, "en").map(f => f.tab)).toEqual(["일반", "고급"]);
+		// one tab is no grouping at all: the form shows those fields without a tab bar
+		const lone = parsePackage(withSettings([field({ key: "alpha", tab: "일반" }), field({ key: "beta", tab: "일반" })])).manifest.settings!;
+		expect(localizeFields(lone, { en: { 일반: "General" } }, "en").every(f => !f.tab)).toBe(true);
+	});
+	test("a tab is presentation only: `when`, required checks and resolved values are unchanged", () => {
+		const fields = parsePackage(withSettings([
+			{ key: "level", type: "select", label: "수준", default: "simple", options: [{ value: "simple", label: "간단" }, { value: "full", label: "전체" }], tab: "일반" },
+			field({ key: "target", label: "대상", required: true, when: { key: "level", equals: "full" }, tab: "고급" }),
+		])).manifest.settings!;
+		const shown = localizeFields(fields, { en: { 일반: "General", 고급: "Advanced" } }, "en");
+		expect(shown.map(f => f.tab)).toEqual(["General", "Advanced"]);
+		expect(shown[0]).toEqual({ ...fields[0]!, tab: "General" });
+		expect(shown[1]!.when).toEqual({ key: "level", equals: "full" });
+		expect(shown[1]!.required).toBe(true);
+		expect(settingShown(shown[1]!, { level: "simple" })).toBe(false);
+		expect(settingShown(shown[1]!, { level: "full" })).toBe(true);
+		expect(resolveSettings(shown, {})).toEqual({ values: { level: "simple" }, errors: {}, ok: true });
+		expect(resolveSettings(shown, { level: "full" }).errors.target).toBe("필수 항목입니다");
+		expect(resolveSettings(shown, { level: "full", target: "x" })).toEqual({ values: { level: "full", target: "x" }, errors: {}, ok: true });
 	});
 });
 

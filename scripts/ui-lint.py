@@ -15,6 +15,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
             elevation tokens like var(--shadow) and hard focus spreads `0 0 0 3px` pass)
   shadow    box-shadow: var(--shadow | --shadow-soft | --shadow-sm | --shadow-up) or a literal elevation: hybrid zero-shadow, the only
             elevation is var(--shadow-overlay) on a light non-modal overlay (a hairline `inset 0 0 0 1px` ring is not elevation)
+  quiet-ui  neutral routine feedback and controls
   info-ring a blue information outline used as selection or focus instead of a neutral control state
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
@@ -42,6 +43,11 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "client/src"
+QUIET_UI = {
+    "VoiceRecording.svelte", "VoiceInput.svelte", "StatusLine.svelte", "ToastStrip.svelte",
+    "ReadonlyPane.svelte", "QuestionReply.svelte", "BtwPopover.svelte", "ExtensionRow.svelte",
+    "SlotWaitNotice.svelte", "RunningUnder.svelte", "AcpPlan.svelte",
+}
 SPACE = re.compile(r"(?<![-\w])(margin|padding|gap|row-gap|column-gap|inset|top|right|bottom|left)(-(?:top|right|bottom|left|inline|block)(?:-start|-end)?)?\s*:\s*([^;{}]+);")
 Z = re.compile(r"(?<![-\w])z-index\s*:\s*(-?\d+)")
 RADIUS = re.compile(r"(?<![-\w])border(?:-(?:top|bottom|start|end)-(?:left|right|start|end))?-radius\s*:\s*([^;{}]+);")
@@ -195,6 +201,8 @@ def main():
                 where = f"{f.relative_to(ROOT)}:{offset + i + 1}"
                 if re.search(r"\boutline(?:-color)?\s*:[^;{}]*var\(--info\)", line) and not re.search(r"\boutline\s*:[^;{}]*\bdashed\b[^;{}]*var\(--info\)", line):
                     hits.append((where, "info-ring", "Use a neutral control outline; reserve blue for drop targets"))
+                if f.name in QUIET_UI and re.search(r"var\(--info(?:-soft)?\)", line):
+                    hits.append((where, "quiet-ui", "Keep routine feedback and controls neutral"))
                 for m in VAR_USE.finditer(line):
                     if m.group(1) not in defined_tokens:
                         (allowed if commented(lines, i) else hits).append((where, "token", f"undefined var({m.group(1)})"))
@@ -277,6 +285,8 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Use Segmented scale for model choices and ordered answers"))
         if f.name == "ModelPickerModal.svelte" and not re.search(r'<PickerModal\s+[^>]*\bwidth=(?:\{[^}]*|)"xl"', text):
             hits.append((str(f.relative_to(ROOT)), "picker", "Use the XL desktop width for the model grid"))
+        if f.name == "ModelPickerModal.svelte" and re.search(r"(?<![-\w])height:\s*[^;]*(?:--sheet-max|--modal-max-h)", text):
+            hits.append((str(f.relative_to(ROOT)), "picker", "Fit the model list up to the shared height cap"))
         if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):

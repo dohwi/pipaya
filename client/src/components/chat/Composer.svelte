@@ -519,7 +519,7 @@
 	const slashScope = $derived(slashToken ? slashScopeOf({ atStart: slashToken.atStart, hasTrailing: slashToken.hasTrailing, attachments: attached.images.length, query: slashToken.query }) : null);
 	const commandNames = $derived(allCommands().flatMap((c) => [c.name, ...(c.aliases ?? [])]));
 	const commandList = $derived(slashQuery !== null && slashScope?.commands
-		? matchCommands(slashQuery).map((c) => acpChat && isUnavailableInAcpChat(c) ? { ...c, disabledReason: msg("CLI 채팅에서는 사용할 수 없습니다") } : c)
+		? matchCommands(slashQuery).map((c) => acpChat && isUnavailableInAcpChat(c, acp?.commands) ? { ...c, disabledReason: msg("CLI 채팅에서는 사용할 수 없습니다") } : c)
 		: []);
 	// Skills sit in the same menu after the commands, as `/skill:name`, tagged so they are not mistaken for commands.
 	let skillList = $state<{ name: string; description: string }[]>([]);
@@ -712,7 +712,7 @@
 			app.toast(t(disabled), "info", pane.id);
 			return;
 		}
-		if (acpChat && isUnavailableInAcpChat(cmd)) {
+		if (acpChat && isUnavailableInAcpChat(cmd, acp?.commands)) {
 			app.toast(t("CLI 채팅에서는 사용할 수 없습니다"), "info", pane.id);
 			return;
 		}
@@ -750,7 +750,7 @@
 
 	/** Menu pick: commands that take an argument are completed into the input; the rest run immediately. */
 	function pickSlash(cmd: SlashCommand) {
-		if (acpChat && isUnavailableInAcpChat(cmd)) return void runSlash(cmd, "");
+		if (acpChat && isUnavailableInAcpChat(cmd, acp?.commands)) return void runSlash(cmd, "");
 		if (cmd.argumentOptions || (cmd.args && !cmd.args.startsWith("["))) {
 			setText(`${commandText(cmd)} `);
 			return;
@@ -1422,7 +1422,16 @@
 	}
 
 	/** This pane's input is the recording surface (recording or transcribing). */
-	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === (pane.id ?? ""));
+	// No other pane can stop this recording. End it when its composer disappears,
+	// not when focus merely moves to another visible split.
+	const voiceOwner = $derived(pane.id ?? "");
+	$effect(() => {
+		const owner = voiceOwner;
+		return () => untrack(() => {
+			if (voice.busy && voice.paneId === owner) voice.stop();
+		});
+	});
+	const voiceActive = $derived((voice.recording || voice.transcribing) && voice.paneId === voiceOwner);
 	const composerDisabled = $derived(app.net !== "online");
 	// ReadonlyPane does not mount Composer today; keeping `pane.readonly` here guards future readonly hosts.
 	const composerReadonly = $derived(locked || Boolean(pane.readonly) || voiceActive || uploadActive || !!capturePhase);
@@ -1797,7 +1806,7 @@
 
 		{#if voiceActive}
 			<!-- Recording or transcribing: only the toolbar's row is swapped, so the box keeps the height it has when idle
-			     (the draft above stays where it is, read-only). Another pane keeps its own toolbar (its microphone stops it). -->
+			     (the draft above stays where it is, read-only). Other panes keep their own toolbars and idle microphones. -->
 			<VoiceRecording />
 		{:else if capturePhase}
 			<div class="bar" data-part="composer.audio-recording" role="group" aria-label={t("오디오 녹음 첨부")}>
@@ -1834,7 +1843,7 @@
 			<ExtensionMount slot="composer.toolbar" props={{ paneId: pane.id }} />
 			</div>
 			{#if !locked}
-				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
+				<VoiceInput paneId={voiceOwner} {nativeDraft} />
 			{/if}
 			<div class="send-slot" inert={locked && !running && !compacting}>
 			<ExtensionPart part="composer.send" props={{ canSend, hasInput, running, compacting, send: () => submit(false), stop: () => app.abort(pane.id) }}>

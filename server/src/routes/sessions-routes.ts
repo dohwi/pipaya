@@ -287,7 +287,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 	app.post("/sessions/:id/retry", {
 		schema: { params: S.IdParams, response: { 202: Type.Object({ accepted: Type.Literal("retry") }), ...S.errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {
-			sessions.retry(req.params.id);
+			await sessions.retry(req.params.id);
 			return reply.status(202).send({ accepted: "retry" });
 		},
 	});
@@ -360,7 +360,7 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 
 			let started: Awaited<ReturnType<SessionManager["btw"]>>;
 			try {
-				started = await sessions.btw(req.params.id, req.body.question, controller.signal);
+				started = await sessions.btw(req.params.id, req.body.question, controller.signal, req.body.system);
 			} catch (e) {
 				detach();
 				if (controller.signal.aborted) {

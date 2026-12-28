@@ -17,7 +17,7 @@ On first launch enter the server URL and the token from `~/.pipaya/token`.
 
 ## Native builds and downloads
 
-Downloads for every platform and the checksum-verifying installers are listed under [Install](../README.md#install) in the project README.
+See the [installation guide](https://pipaya.app/en/w/installation) for downloads and platform-specific instructions.
 Client changes pushed to `main` automatically build all four platforms and replace the assets in the single `latest` release after all checks succeed. Installed Windows and macOS apps update themselves; Android notifies you of a new build (details).
 
 See build, signing, and release instructions for toolchains, GitHub Secrets, local build commands, and server connectivity.

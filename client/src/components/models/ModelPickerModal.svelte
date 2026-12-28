@@ -207,6 +207,7 @@
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
 	const multiple = $derived(Number(hasAccount) + Number(hasLevel) + Number(showsTier) > 1);
+	const paired = $derived(hasLevel && showsTier && !hasAccount);
 	const paid = $derived(selectedTier === "priority" || selectedTier === "ultrafast");
 	/**
 	 * Saves go out one by one, in order: a choice made while the previous one is still saving (a strength
@@ -306,7 +307,7 @@
 {/snippet}
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
-<!-- wide and tall on a desktop: long model names and account labels fit, and the reasoning/tier rows below leave room for more than a few rows (phones get the bottom sheet) -->
+<!-- Fit the list and options up to the desktop cap; phones use the shared roomy sheet. -->
 <PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "xl"} maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		<span class="picker-marker" class:empty={noModels} bind:this={marker} hidden></span>
@@ -351,7 +352,7 @@
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if hasLevel || showsTier || hasAccount}
 		{#if multiple}
-			<button class="summary" class:expanded type="button" aria-expanded={expanded} onclick={toggleOptions}>
+			<button class="summary" class:paired class:expanded type="button" aria-expanded={expanded} onclick={toggleOptions}>
 				{#if expanded}{t("모델 옵션")}
 				{:else}
 					{#if hasAccount}<span class="account">{pin && info ? `${t("계정 고정")} · ${accountLabel(info)}` : `${t("계정")} ${t("자동")}`}</span>{/if}
@@ -364,7 +365,7 @@
 		{/if}
 		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
 		     as matching choice bars, one tap away; accounts as a dropdown) -->
-		<div class="opts" class:folded={multiple && !expanded} role="group" aria-label={t("모델 옵션")}>
+		<div class="opts" class:paired class:folded={multiple && !expanded} role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
 				<span class="opt-label" data-tip={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
 				<div class="acct">
@@ -390,11 +391,6 @@
 </PickerModal>
 
 <style>
-	/* Only this picker: keep the search field still as matches come and go. */
-	:global(.modal):has(.picker-marker:not(.empty)) { height: calc(var(--modal-max-h) * var(--modal-h-scale)); }
-	@media (max-width: 640px) {
-		:global(.modal.sheet):has(.picker-marker:not(.empty)) { height: var(--sheet-max); }
-	}
 	:global(.pk-body):has(.picker-marker.empty) :global(.pk-search-wrap),
 	:global(.pk-body):has(.picker-marker) + :global(footer > button:last-child),
 	:global(.pk-body):has(.picker-marker) + :global(footer:not(:has(.manage))) { display: none; }
@@ -545,10 +541,17 @@
 		height: 14px;
 		stroke-width: 1.8;
 	}
+	/* Two scales fit directly on a tall phone; reserve the disclosure for shorter sheets. */
+	@media (max-width: 640px) and (min-height: 720px) {
+		.summary.paired, .summary.paired + .price { display: none; }
+		.opts.paired.folded { display: grid; }
+		.summary.paired + .opts { padding-top: 12px; border-top: 1px solid var(--border); }
+	}
+
 	/* One label column and one shared track, regardless of the number of choices. */
 	.opts {
 		flex: none;
-		container-type: inline-size;
+		container: model-options / inline-size;
 		display: grid;
 		grid-template-columns: minmax(40px, max-content) minmax(0, 1fr);
 		align-items: center;
@@ -558,11 +561,34 @@
 		border-top: 1px solid var(--border);
 	}
 	.opts :global(.opt-label) {
-		font-size: var(--fs-sm);
-		line-height: 16px;
+		font-size: var(--fs-md);
+		line-height: 20px;
 		font-weight: 500;
-		color: var(--text-dim);
+		color: var(--text);
 		white-space: nowrap;
+	}
+	/* Size the controls together, but let dense scales keep their own narrow-track rules. */
+	.opts :global(.seg.scale), .acct {
+		--control-h-sm: var(--control-h);
+	}
+	@container model-options (min-width: 712px) {
+		.opts :global(.seg.scale), .acct { --control-h-sm: 44px; }
+		.opts :global(.opt-label), .acct :global(.trigger) { font-size: var(--fs-base); }
+	}
+	:global(.pk-body):has(.picker-marker) { container: picker-body / inline-size; }
+	/* Keep dense scales on full-width rows; otherwise align both labels above their bars. */
+	@container picker-body (min-width: 712px) {
+		.opts.paired:not(:has(:global(button:nth-of-type(6)))) {
+			grid-template-columns: repeat(2, minmax(0, 1fr));
+			& > :global(.opt-label) { grid-row: 1; }
+			& > :global(.seg.scale) { grid-row: 2; }
+		}
+	}
+	@container (min-width: 440px) {
+		.opts :global(.seg.scale > button) { font-size: var(--fs-base); }
+	}
+	@container (min-width: 272px) and (max-width: 439px) {
+		.opts :global(.seg.scale:not(:has(button:nth-of-type(6))) > button) { font-size: var(--fs-md); }
 	}
 	.acct {
 		min-width: 0;
@@ -586,13 +612,13 @@
 	.manage {
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		height: var(--control-h-sm);
+		gap: 8px;
+		height: var(--control-h);
 		padding: 0 8px;
 		margin-left: -8px; /* the glyph, not the button, on the footer's 16px gutter (rule 5): the title and the search field start there too */
 		border-radius: var(--radius-control);
 		color: var(--text-dim);
-		font-size: var(--fs-sm);
+		font-size: var(--fs-md);
 		line-height: 20px;
 		transition:
 			background var(--motion-fast) var(--ease-std),

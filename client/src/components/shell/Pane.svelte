@@ -307,17 +307,6 @@
 	.pane.focused {
 		border-color: var(--text-faint);
 	}
-	/* A short leading stroke marks the current pane even without colour. A completed neighbour keeps its
-	   green header, not a second, heavier selection frame. */
-	.focused .bar::before {
-		content: "";
-		position: absolute;
-		left: 0;
-		width: 4px;
-		height: 20px;
-		background: var(--text);
-		border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
-	}
 	.pane.finished .bar {
 		background: var(--ok-soft);
 	}

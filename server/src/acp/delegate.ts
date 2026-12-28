@@ -28,7 +28,7 @@ import type { StallWatch } from "../subagents.ts";
  * Run one subagent step on an agent CLI. `session` (Antigravity) keeps one CLI conversation for the whole run, so a step
  * sends only what is new. `watch` hears about progress and waits.
  */
-export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, opts?: SimpleStreamOptions, session?: AgyDelegateSession, parentProfile?: string, watch?: StallWatch) {
+export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: TranscriptContext, rolePrompt: (value?: string) => string, opts?: SimpleStreamOptions, session?: AgyDelegateSession, parentProfile?: string, watch?: StallWatch) {
 	const out = createAssistantMessageEventStream();
 	const msg: AssistantMessage = {
 		role: "assistant",
@@ -85,6 +85,12 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		}
 		opts?.signal?.throwIfAborted();
 		const tools = getCurrentTools(ctx.messages);
+		// Bind the role to the exact --model choice after the queue wait. Keep the SDK transcript intact.
+		const withRole = (value?: string) => {
+			const [head, ...rest] = ctx.messages;
+			if (head?.role !== "system") throw new Error("CLI delegate requires a role prompt");
+			return { messages: [{ ...head, content: rolePrompt(value) }, ...rest] };
+		};
 		if (model.provider === "acp-agy" && profile.agent === "agy") {
 			// the account itself ("<profile>", no model) runs the default model the CLI reported, never the model some chat
 			// switched to last (`currentModel`): that one may be hidden from this account's picker
@@ -99,9 +105,10 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 			// agy ends its own silent steps (STEP_IDLE_MS); a short stall setting must not cut in before that
 			const quiet = watch?.hold();
 			try {
-				const run = await own.step(profile.id, open, ctx.messages, () => cliWhole(delegateTranscript(ctx).transcript, tools), tools, model.contextWindow, opts?.signal, () => watch?.touch());
+				const bound = withRole(pick);
+				const run = await own.step(profile.id, open, bound.messages, () => cliWhole(delegateTranscript(bound).transcript, tools), tools, model.contextWindow, opts?.signal, () => watch?.touch());
 				finish(agyChoice(run.text) as Record<string, unknown>, tools, { ...msg.usage, input: run.usage.input, output: run.usage.output, cacheRead: run.usage.cacheRead, totalTokens: run.usage.input + run.usage.output + run.usage.cacheRead });
-				own.commit(ctx.messages, msg, tools);
+				own.commit(bound.messages, msg, tools);
 			} finally {
 				quiet?.();
 				if (!session) await own.close();
@@ -149,7 +156,7 @@ export function cliDelegate(profiles: AcpProfiles, model: Model<Api>, ctx: Trans
 		];
 		if (value) args.push("--model", value);
 		if (opts?.reasoning && ["low", "medium", "high", "xhigh", "max"].includes(opts.reasoning)) args.push("--effort", opts.reasoning);
-		const input = Buffer.from(JSON.stringify({ transcript: delegateTranscript(ctx).transcript, tools: compactTools(tools) }));
+		const input = Buffer.from(JSON.stringify({ transcript: delegateTranscript(withRole(value)).transcript, tools: compactTools(tools) }));
 		if (input.length > 4 * 1024 * 1024) throw new Error("CLI delegate input exceeds 4 MiB");
 		opts?.signal?.throwIfAborted();
 		const grouped = process.platform !== "win32";

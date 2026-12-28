@@ -4302,12 +4302,25 @@ class AppStore {
   }
 
   async compact(customInstructions?: string, id = this.activeId): Promise<boolean> {
-    if (isAcpChat(this.session(id))) return false;
     const chat = this.chatOf(id);
     const api = this.api;
     if (!chat || !api || this.net !== "online") {
       this.toast(t("서버에 연결하고 압축할 대화를 여세요"), "error", id);
       return false;
+    }
+    if (isAcpChat(this.session(id))) {
+      if (!chat.acp?.commands.some(c => c.name === "compact") || this.isSending(id) || this.nextConnection(id)) {
+        this.toast(t("진행 중인 작업이 끝난 뒤 압축하세요"), "error", id);
+        return false;
+      }
+      const instructions = customInstructions?.trim();
+      try {
+        await api.queueCommand(chat.id, instructions ? `/compact ${instructions}` : "/compact", instructions, chat.runId, chat.running ? "follow_up" : "prompt");
+        return true;
+      } catch (e) {
+        this.fail(e, undefined, id);
+        return false;
+      }
     }
     if (chat.compaction?.supported === false) {
       this.toast(t("이 서버 버전은 컨텍스트 압축을 지원하지 않습니다. 서버를 업데이트하세요"), "error", id, {
@@ -4347,7 +4360,6 @@ class AppStore {
   }
 
   async retry(id = this.activeId) {
-    if (isAcpChat(this.session(id))) return;
     const link = this.link;
     const chat = this.chatOf(id);
     if (!link || !chat || chat.compacting || chat.running || chat.retrying || this.isSending(chat.id)) return;

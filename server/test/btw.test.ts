@@ -95,6 +95,14 @@ afterAll(async () => {
 });
 
 describe("snapshotBtwMessages", () => {
+	test("omits reasoning-only replies and thinking blocks without changing the transcript", () => {
+		const hidden = { type: "thinking", thinking: "private", thinkingSignature: "signature" };
+		const mixed = { ...fakeAssistant("answer"), content: [hidden, { type: "text", text: "answer" }] };
+		const snapshot = snapshotBtwMessages([{ ...mixed, content: [hidden] }, mixed] as any);
+		expect(snapshot.map(m => m.content)).toEqual([[{ type: "text", text: "answer" }]]);
+		expect(mixed.content).toHaveLength(2);
+	});
+
 	test("strips system messages, notes, trailing incomplete tool calls, and flattens completed tool blocks to text", () => {
 		const msgs: any[] = [
 			{ role: "system", content: "sys", tools: [{ name: "bash" }] },

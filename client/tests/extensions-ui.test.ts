@@ -277,6 +277,9 @@ describe("parseView", () => {
 		ok({ type: "card", id: "a", title: "x".repeat(80), description: "y".repeat(500), children: [] });
 		rejects({ type: "card", id: "a", title: "x".repeat(81), children: [] }, "view.title");
 		rejects({ type: "card", id: "a", description: "y".repeat(501), children: [] }, "view.description");
+		const inline = { type: "alert", id: "notice", text: "Ready", inlineIcon: "check", tone: "success" };
+		expect(parseView(inline)).toEqual(inline);
+		rejects({ ...inline, inlineIcon: "not-a-glyph" }, "view.inlineIcon");
 		rejects({ type: "alert", id: "a", text: "x", title: "x".repeat(81) }, "view.title");
 		ok({ type: "text", id: "a", text: "x".repeat(8000) });
 		rejects({ type: "text", id: "a", text: "x".repeat(8001) }, "at most 8000");

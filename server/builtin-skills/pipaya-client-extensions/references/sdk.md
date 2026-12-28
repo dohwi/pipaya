@@ -86,7 +86,10 @@ Up to 20 fields; the settings page renders a form and validates. Without it, the
 | `options` | `select` only, 2–20 of `{value ≤60, label ≤60}` |
 | `readonly` | shown as plain text (not an input), never edited: the extension writes it (a status line, text or `{ko,en}`); a value it wrote appears live; never validated, never saved by the form |
 | `component` | PascalCase name of a component of this package (needs `ui-components`) that draws this field instead of the default control; the default control is used wherever it cannot run. See `trusted-ui.md` |
+| `tab` | Optional group label, e.g. `"Connection"` or `"Display"` (1–40 characters after trimming, up to 8 distinct labels). Translate like `label`. Leave `httpOrigin` and `httpToken` ungrouped. |
 | `when` | `{ "key": "mode", "equals": "advanced" }` (or a list of values): shown only while that **earlier, editable** field holds one of them. A hidden field keeps its value but is never required or an error |
+
+Use tabs for related settings without requesting `ui-components`. Ungrouped fields stay above the tabs. A single visible group needs no tab bar. Saving includes inactive tabs; if `when` hides an edit in a grouped form, restore the field or discard that edit first. Tabs do not change storage or permissions. Older clients reject unknown manifest fields: omit `tab` if targeting those versions.
 
 `resolveSettings(fields, raw)` → `{values, errors, ok}` is strict: fills defaults, drops undeclared keys, never coerces (`"5"` is not a number).
 

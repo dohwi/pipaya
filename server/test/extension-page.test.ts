@@ -51,7 +51,7 @@ afterAll(async () => {
 
 describe("pi.ui.setPanel", () => {
 	test("pi.ui.features names each addition the client parser accepts", async () => {
-		expect(await method("features")).toEqual(["list.tone"]);
+		expect(await method("features")).toEqual(["list.tone", "alert.inlineIcon"]);
 	});
 	test("an extension without a page is listed exactly as before", async () => {
 		expect(await listed("plain")).not.toHaveProperty("panel");

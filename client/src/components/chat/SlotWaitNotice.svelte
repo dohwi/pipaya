@@ -42,11 +42,10 @@
 		padding: 8px 12px;
 		color: var(--text);
 		word-break: keep-all;
-		background: var(--info-soft);
 	}
 	.wait :global(.notice > svg) {
 		margin-top: 2px; /* centre 16px icon on the first 20px line */
-		color: var(--info);
+		color: var(--text-dim);
 	}
 	.line {
 		display: flex;
@@ -56,7 +55,7 @@
 		line-height: 20px;
 		font-variant-numeric: tabular-nums;
 	}
-	strong { color: var(--info); font-weight: 600; }
+	strong { font-weight: 600; }
 	.detail { line-height: 20px; }
 	.acts { display: inline-flex; gap: 8px; }
 	.wait :global(.action) { align-self: center; }

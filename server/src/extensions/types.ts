@@ -575,6 +575,7 @@ export interface ExtensionUi {
 	 * Additions to the node format this server's app understands, beyond the base list above. A page that uses one
 	 * checks for it first: an older app refuses the whole tree over one unknown field. `list.tone`: a list item takes
 	 * `tone` (`warning`, `danger`, ...) and is drawn as a band of that tone with its badge in the same colour.
+	 * `alert.inlineIcon`: an alert can use a compact icon and text instead of a filled background.
 	 */
 	readonly features: readonly string[];
 	/** Refresh the icon catalog on all connected clients after changing local icons. */

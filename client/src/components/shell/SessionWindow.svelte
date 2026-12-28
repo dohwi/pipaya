@@ -29,7 +29,7 @@
 		const stop = watchWindows(undefined, prepareDock);
 		const disconnect = app.attachConversation(route.server, route.session);
 		const sync = (e: StorageEvent) => {
-			if (e.key === K.theme || e.key === K.keys) app.prefs.reload();
+			if (e.key === K.theme || e.key === K.accentColor || e.key === K.keys) app.prefs.reload();
 			if (e.key === K.servers || !e.key) {
 				const current = loadServers().find(s => s.id === route.server);
 				if (!current || current.baseUrl !== app.link?.conn.baseUrl || current.token !== app.link?.conn.token) void routeWindow("close", route);

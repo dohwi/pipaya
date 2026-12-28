@@ -13,7 +13,7 @@ let commands: {
 	parseSlash: typeof parseSlash;
 	matchCommands: typeof matchCommands;
 	COMMANDS: typeof COMMANDS;
-	app: { activeId: string | null; toasts: { text: string; tone?: string; id?: string | null }[] };
+	app: { cli?: boolean; palette?: { onpick(item: { id: string }): void }; activeId: string | null; toasts: { text: string; tone?: string; id?: string | null }[] };
 	btw: { calls: { id: string; q: string }[] };
 };
 
@@ -31,11 +31,11 @@ beforeAll(async () => {
 						loader: "js",
 					}));
 					builder.onLoad({ filter: /store\.svelte\.ts$/ }, () => ({
-						contents: `export const app = { activeId: "sess-1", toasts: [], toast(text, tone, id) { this.toasts.push({ text, tone, id }); } };`,
+						contents: `export const app = { activeId: "sess-1", session() { return this.cli ? { runtime: "acp" } : undefined; }, api: { async systemModelSettings() { return { settings: { model: { provider: "echo", model: "small" } } }; } }, toasts: [], toast(text, tone, id) { this.toasts.push({ text, tone, id }); } };`,
 						loader: "js",
 					}));
 					builder.onLoad({ filter: /btw\.svelte\.ts$/ }, () => ({
-						contents: `export const btw = { calls: [], ask(id, q) { this.calls.push({ id, q }); } };`,
+						contents: `export const btw = { calls: [], ask(id, q, system) { this.calls.push({ id, q, ...(system && { system }) }); } };`,
 						loader: "js",
 					}));
 					builder.onLoad({ filter: /\/commands\.ts$/ }, async ({ path }) => ({
@@ -79,6 +79,22 @@ describe("/btw slash command", () => {
 		await parsed!.cmd.run(parsed!.arg);
 		expect(commands.btw.calls).toEqual([{ id: "sess-42", q: "이 함수 어디서 써?" }]);
 		expect(commands.app.toasts).toEqual([]);
+	});
+
+	test("a CLI question waits for explicit selection of the system model", async () => {
+		const { app, btw } = commands;
+		app.cli = true;
+		app.activeId = "cli";
+		btw.calls.length = 0;
+		try {
+			const parsed = commands.parseSlash("/btw why?")!;
+			await parsed.cmd.run(parsed.arg);
+			app.palette!.onpick({ id: "no" });
+			expect(btw.calls).toEqual([]);
+			await parsed.cmd.run(parsed.arg);
+			app.palette!.onpick({ id: "yes" });
+			expect(btw.calls).toEqual([{ id: "cli", q: "why?", system: { provider: "echo", model: "small" } }]);
+		} finally { app.cli = false; }
 	});
 
 	test("shows guidance toast when /btw question is empty", async () => {

@@ -8,7 +8,9 @@ A normal chat runs on pi's agent loop inside the server. A CLI chat runs on the 
 
 `AcpAgent` offers the part of pi's `Agent` interface that `SessionManager` uses and emits the same events. Storage, SSE and the apps therefore mostly do not care which kind of chat it is. In `sessions.ts`, `live.acp` is set only for CLI chats.
 
-The CLI owns its context, retries and model calls. pipaya's compaction, overflow recovery and fallback model do not apply to it.
+The CLI owns its context, automatic retries and model calls. Manual retry appends a continuation; native `/compact` invalidates cached guidance. Pipaya's own compaction, overflow recovery and fallback model do not apply. Steers and follow-ups share one array, but listings and mutations use their logical mode. Reclassification preserves message identity so pending deliveries and cancellation still match.
+
+Only consistent per-prompt usage counters on `session/prompt` count toward billing totals. `usage_update` is a context snapshot. A session budget stops queued prompts on missing usage; the next send checks the stored tail even after eviction. Never infer cost or remaining budget from context growth.
 
 ## Names
 
@@ -54,6 +56,7 @@ The CLI reaches pipaya's own tools (`peer`, `schedule`, `goal`, ...) through an 
 - The CLI starts the server binary again with `--acp-bridge-proxy <lease file>`. `index.ts` handles that flag before loading the rest of the server.
 - The lease file (mode 0600) holds the URL and a random bearer token. Only its path appears in the process arguments; never put the token there.
 - A lease belongs to one live session, not to the stored chat. Opening a new one revokes the old one. At most 8 calls run at once.
+- After model selection and mode restoration, ordinary prompts get a turn-scoped hint for matching model files from the session home cwd. Match the live model value, not the profile or cached catalog. Skip slash commands. Headless workers bind the role to the actual `--model` choice before serializing the transcript.
 - CLIs do not get pipaya's default system prompt. Rules they also need, such as how to link files (`FILE_LINK_GUIDE`), are added to `bridgeInstructions` in `runtime.ts`.
 - Identify a tool by its structured fields, never by its display title. Each CLI reports MCP calls differently: see `codexMcpInput` and `agyMcpInput`.
 
@@ -91,11 +94,11 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 
 ## Terminal-configured CLIs
 
-`manual` profiles resolve on PATH and bypass automatic installation, in-app login and pending expiry. No status command means unknown, not signed out. An explicit account refresh retires cached processes just like a completed in-app sign-in, so even resumed conversations pick up new credentials. A bulk refresh does this only for refused accounts. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
+`manual` means terminal login without pending expiry, not manual installation. `canInstall` enables managed installation on compatible servers. Resolve the native OpenCode package or the complete Pi adapter/CLI pair before PATH. Pi runs under Node, with its child pinned by `PI_ACP_PI_COMMAND`. No status command means unknown, not signed out. An explicit account refresh retires cached processes just like a completed in-app sign-in, so even resumed conversations pick up new credentials. A bulk refresh does this only for refused accounts. Multi-provider CLIs get an allowlisted environment with a profile HOME; this separates user settings, not project configuration or filesystem access. `opencode acp` speaks ACP directly. `pi-acp` starts the separate `pi` executable in RPC mode, not pipaya’s SDK engine. The adapter does not forward ACP MCP entries, so no servers or bridge lease are supplied.
 
 ## GitHub Copilot
 
-`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only an explicit owner retry on a managed profile runs `copilot config storeTokenPlaintext true` before login, under the same folder reservation and timeout. Never infer consent from exit code 1: it can also mean authorization failed. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
+`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only an explicit owner retry on a managed profile enables `storeTokenPlaintext`. Create a missing `settings.json` exclusively with mode 0600; leave existing settings to `copilot config` under the login reservation and timeout. Never infer consent from exit code 1: it can also mean authorization failed. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
 
 ## Adding a CLI
 

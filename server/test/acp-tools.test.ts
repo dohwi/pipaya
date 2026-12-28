@@ -119,6 +119,38 @@ process.stdout.write(spawnSync(sh[0], sh.slice(1)).stdout.toString() + "," + Bun
 });
 
 describe("AcpProfiles with server-installed CLIs", () => {
+	test.skipIf(!Bun.which("node"))("terminal setup and chat use the same managed binaries, never an incomplete Pi pair", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
+		const data = join(dir, "terminal data");
+		const profiles = new AcpProfiles(db, data);
+		const tools = profiles.tools;
+		const put = (...parts: string[]) => {
+			const path = join(tools.dir, "node_modules", ...parts);
+			mkdirSync(join(path, ".."), { recursive: true });
+			writeFileSync(path, "", { mode: 0o755 });
+			return path;
+		};
+		const exe = process.platform === "win32" ? ".exe" : "";
+		const platform = process.platform === "win32" ? "windows" : process.platform;
+		const adapter = put("pi-acp", "dist", "index.js");
+		expect(tools.installed("pi")).toBe(false);
+		const cli = put(".bin", `pi${exe}`);
+		put("opencode-ai", "bin", "opencode.exe");
+		expect(tools.installed("opencode")).toBe(false);
+		const native = put(`opencode-${platform}-${process.arch}`, "bin", `opencode${exe}`);
+		for (const agent of ["opencode", "pi"] as const) {
+			const p = profiles.addPending(agent);
+			const v = profiles.view(p);
+			expect(v.setup).toMatchObject({ installed: true, manual: true, canInstall: true });
+			expect(v.loginCommand).toContain(agent === "pi" ? cli : native);
+			expect(profiles.launch(p.id)).toMatchObject(agent === "pi"
+				? { command: Bun.which("node"), args: [adapter], env: { PI_ACP_PI_COMMAND: cli } }
+				: { command: native, args: ["acp"] });
+		}
+		db.close();
+	});
+
 	test("Copilot login and ACP share one native binary and profile, never inherited credentials", () => {
 		const db = new Database(":memory:", { strict: true });
 		db.exec("CREATE TABLE settings (key TEXT PRIMARY KEY, data TEXT NOT NULL); CREATE TABLE sessions (id TEXT PRIMARY KEY, provider TEXT, model TEXT)");
