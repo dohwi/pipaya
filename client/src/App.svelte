@@ -400,6 +400,7 @@
 		let stopLinks = () => {};
 		let gone = false;
 		void listenForPairingLinks(link => app.connectByLink(link)).then(stop => { if (gone) stop(); else stopLinks = stop; });
+		updater.desktopTarget = () => app.desktopUpdateTarget;
 		updater.connection = () => ({ api: app.api, serverId: app.serverId });
 		// A few seconds after launch, so the check never competes with connecting to the server.
 		const updateTimer = setTimeout(() => updater.autoCheck(), 5000);

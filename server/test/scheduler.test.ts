@@ -252,6 +252,20 @@ describe("Scheduler: busy, closed, failing", () => {
 });
 
 describe("Scheduler: restart", () => {
+	test("desktop preflight protects imminent slots without consuming or deferring them", async () => {
+		const { scheduler, clock, sent } = setup();
+		scheduler.start();
+		const task = once(scheduler, T0 + MIN);
+		scheduler.update(once(scheduler, T0 + 1000).id, { enabled: false });
+		expect(scheduler.nearRestart()).toBe(false);
+		await clock.advance(30_000);
+		expect(scheduler.nearRestart()).toBe(true);
+		expect(scheduler.get(task.id).nextRunAt).toBe(T0 + MIN);
+		await clock.advance(30_000);
+		expect(sent).toHaveLength(1);
+		expect(scheduler.nearRestart()).toBe(false);
+	});
+
 	test("tasks missed while the server was off run once, not once per missed slot", async () => {
 		const { scheduler, make, clock, sent, db } = setup();
 		scheduler.start();

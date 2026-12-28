@@ -558,6 +558,7 @@ export const UpdateStatus = Type.Object({
 	available: Type.Boolean(),
 	pending: Type.Boolean({ description: "True when an update is queued to run as soon as running sessions finish" }),
 	runningSessions: Type.Integer({ description: "Number of sessions currently mid-turn" }),
+	restartBlocker: Nullable(Type.Union([Type.Literal("work"), Type.Literal("goal"), Type.Literal("terminal")])),
 	checkedAt: Type.Integer(),
 });
 export const UpdateResult = Type.Object({

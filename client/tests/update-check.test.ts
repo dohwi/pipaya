@@ -173,10 +173,12 @@ describe("update offers and Android install results", () => {
 		const js = new Bun.Transpiler({ loader: "ts" }).transformSync(ts);
 		const events = new EventTarget();
 		const doc = Object.assign(events, { visibilityState: "visible" });
-		const create = new Function("$state", "isTauri", "localStorage", "document", "t", "LocalizedError", `${js}\nreturn updater;`);
-		const app = create((v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error);
+		const create = new Function("$state", "isTauri", "localStorage", "document", "t", "LocalizedError", "prepareUpdateWindows", "flushUpdateDrafts", `${js}\nreturn updater;`);
+		const saves = { windows: true, drafts: true, prepared: false, flushed: false };
+		const app = create((v: unknown) => v, () => false, { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) }, doc, (s: string) => s, Error, async () => { saves.prepared = true; return saves.windows; }, async () => { saves.flushed = true; return saves.drafts; });
+		app.desktopTarget = () => ({ checked: true, local: null, sending: false });
 		app.phase = "downloading";
-		return { app, doc };
+		return { app, doc, saves };
 	}
 
 	test("silent launch checks keep an offer for settings, without suppressing manual checks", () => {
@@ -236,15 +238,58 @@ describe("update offers and Android install results", () => {
 		expect(app.error).toBe("");
 	});
 
+	test("desktop preflight checks the sidecar, not the selected server, and fails closed", async () => {
+		for (const restartBlocker of ["work", "goal", "terminal", undefined, "offline"]) {
+			const { app } = fixture();
+			app.found("2.0.0", true);
+			let started = false;
+			app.connection = () => { started = true; return null; };
+			app.desktopTarget = () => ({ checked: true, local: { serverUpdateStatus: async () => {
+				if (restartBlocker === "offline") throw new Error("offline");
+				return { restartBlocker };
+			} } });
+			app.update = { download: async () => { started = true; }, close: async () => {} };
+			await app.install();
+			expect(app.phase).toBe("install-error");
+			expect(app.error).toContain("로컬");
+			expect(started).toBe(false);
+		}
+	});
+
+	test("desktop rechecks after download and releases blocked native packages", async () => {
+		for (const cause of ["work", "upload", "files", "windows", "drafts", "lateFile", "lateWork", "idle"]) {
+			const { app, saves } = fixture();
+			app.found("2.0.0", true);
+			const events: string[] = [];
+			let downloaded = false;
+			app.desktopTarget = () => ({ checked: true, sending: downloaded && cause === "upload", unsavedFiles: (downloaded && cause === "files") || (saves.flushed && cause === "lateFile"), local: {
+				serverUpdateStatus: async () => ({ restartBlocker: (downloaded && cause === "work") || (saves.prepared && cause === "lateWork") ? "work" : null }),
+			} });
+			app.update = {
+				download: async () => {
+					events.push("download");
+					downloaded = true;
+					saves.windows = cause !== "windows";
+					saves.drafts = cause !== "drafts";
+				},
+				install: async () => { events.push("install"); },
+				close: async () => { events.push("close"); },
+			};
+			await Promise.all([app.install(), app.install()]);
+			expect(events).toEqual(["download", cause === "idle" ? "install" : "close"]);
+			expect(app.phase).toBe(cause === "idle" ? "restart-error" : "install-error");
+		}
+	});
+
 	test("desktop download failures keep the dialog open; restart failures never reinstall", async () => {
 		const { app } = fixture();
 		app.found("2.0.0", true);
-		app.update = { downloadAndInstall: async () => { throw new Error("download"); } };
+		app.update = { close: async () => {}, download: async () => { throw new Error("download"); } };
 		await app.install();
 		expect(app.phase).toBe("install-error");
 		expect(app.visible).toBe(true);
 		app.found("2.0.0", true);
-		app.update = { downloadAndInstall: async () => {} };
+		app.update = { close: async () => {}, download: async () => {}, install: async () => {} };
 		// No native process plugin in the fixture: relaunch fails after installation.
 		await app.install();
 		expect(app.phase).toBe("restart-error");

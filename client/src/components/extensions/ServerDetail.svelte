@@ -343,8 +343,8 @@
 
 	/* Match the settings strip below, including horizontal scrolling for long translations. */
 	.status-page :global(.tablist [role="tablist"] > [role="tab"]) { flex: 1 0 0; min-width: max-content; padding-inline: 8px; }
-	/* Keep persistent warnings visible without tinting the entire status page. */
-	.status-page :global(.alert.tone-warning) {
+	/* Inline warnings already convey tone through their icon and have no box padding. */
+	.status-page :global(.alert.tone-warning:not(.inline-alert)) {
 		background: var(--bg-active);
 		color: var(--text);
 		border-inline-start: 2px solid var(--warn);

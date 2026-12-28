@@ -397,6 +397,12 @@ export class Scheduler {
 		return n;
 	}
 
+	/** Leave a short margin between the last desktop check and native sidecar termination.
+	 * Do not claim or move the slot: a cancelled install must not change the schedule. */
+	nearRestart(): boolean {
+		return this.inflight.size > 0 || !!this.db.query("SELECT 1 FROM scheduled_tasks WHERE enabled = 1 AND next_run_at <= ? LIMIT 1").get(this.now() + 30_000);
+	}
+
 	// ── running ──
 
 	/** Runs a task now. 409 when its session is running or closed, or the task is being sent right now. A one-time task is used up by it. */

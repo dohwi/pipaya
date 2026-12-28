@@ -386,7 +386,7 @@ async function windows() {
 	define("navigator", { userAgent: mobile ? "Android" : "Browser", platform: "Linux" });
 	define("$state", (value: unknown) => value);
 	define("matchMedia", (q: string) => ({ matches: phone && q.includes("600px"), addEventListener() {} }));
-	const { routeWindow, graphFragment, inWindow, watchWindows } = await import("../src/lib/session-windows.svelte");
+	const { routeWindow, graphFragment, inWindow, watchWindows, prepareUpdateWindows } = await import("../src/lib/session-windows.svelte");
 	const { registerDraftWriter } = await import("../src/lib/composer/draft-flush");
 	let canFlush = false;
 	registerDraftWriter(() => JSON.stringify(["a", "s"]), async () => { flushes++; await tick(); return canFlush; });
@@ -417,8 +417,10 @@ async function windows() {
 	assert(inWindow("a", "s") && !inWindow("b", "s"));
 	assert(!await routeWindow("dock", route)); // child is uploading or draft flush failed
 	assert.equal(routes.length, 0);
+	if (desktop) assert(!await prepareUpdateWindows());
 	ready = true;
 	if (desktop) {
+		assert(await prepareUpdateWindows());
 		assert.deepEqual(ipc, ["open"]);
 		remote.postMessage({ owner, action: "flush", route, requestId: "child" });
 		for (let i = 0; !ack && i < 100; i++) await tick();

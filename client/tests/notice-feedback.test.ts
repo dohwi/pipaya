@@ -81,6 +81,8 @@ describe("notice and completion feedback consistency", () => {
 		expect(installed).toContain("<PermissionList pkg={entry.package} raised />");
 
 		const server = await read("extensions/ServerDetail.svelte");
+		expect(server).toContain(":global(.alert.tone-warning:not(.inline-alert))");
+		expect(server).not.toContain(":global(.alert.tone-warning)");
 		const srvNotices = server.match(/<div class="notices">[\s\S]*?<\/div>/)?.[0] ?? "";
 		expect(srvNotices).not.toContain('size="sm"');
 		expect(server).toContain('<Notice tone="warn" size="sm" raised role="status">{form.problem}</Notice>');

@@ -1553,6 +1553,10 @@ class AppStore {
 
   // A persisted server entry alone is not proof that this desktop started it.
   private bundledUrl = $state<string>();
+  private bundledApi: Api | null = null;
+  get desktopUpdateTarget() {
+    return { checked: this.localChecked, local: this.bundledApi, unsavedFiles: workspaceViewer.drafts.size > 0, sending: Object.keys(this.sendingMap).length > 0 };
+  }
   get usingBundledServer(): boolean {
     return !!this.bundledUrl && !!this.server?.local && this.api?.baseUrl === this.bundledUrl;
   }
@@ -1560,6 +1564,7 @@ class AppStore {
   private async applyLocalInfo(info: LocalServerInfo) {
     const baseUrl = normalizeUrl(info.baseUrl);
     this.bundledUrl = baseUrl;
+    this.bundledApi = new Api({ baseUrl, token: info.token });
     const cur = this.servers.find((s) => s.local);
     if (cur) {
       if (cur.baseUrl !== baseUrl || cur.token !== info.token) {
