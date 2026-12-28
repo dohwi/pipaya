@@ -57,7 +57,15 @@
 		<div class="row" class:on={i === index} role="presentation" data-i={i} onmousemove={() => onhover(i)}>
 			<!-- Prevent mouse focus transfer; click also supports touch and keyboard activation. -->
 			<button type="button" class="cmd" id={optionId(i)} role="option" aria-selected={i === index} aria-disabled={item.disabledReason ? "true" : undefined} data-tip={item.disabledReason ? t(item.disabledReason) : [item.text, item.args, t(item.desc)].filter(Boolean).join(" ")} tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => { if (!item.disabledReason) onpick(i); }}>
-				{#if item.sessionId}<span class="glyph"><SessionMentionLogo id={item.sessionId} size={14} /></span>{:else if item.model}<span class="glyph"><ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored /></span>{:else if item.icon}<span class="glyph"><Icon name={item.icon} /></span>{/if}
+				<span class="glyph">
+					{#if item.sessionId}
+						<SessionMentionLogo id={item.sessionId} size={14} fallback />
+					{:else if item.model}
+						<ModelLogo provider={item.model.provider} model={item.model.id} icon={item.model.icon} size={14} colored />
+					{:else}
+						<Icon name={item.icon ?? "terminal"} />
+					{/if}
+				</span>
 				<span class="n mono {item.state && item.state !== 'idle' ? `act-${ACTIVITY_TONE[item.state]}` : ''}" class:skill={item.accent}>{item.text}{#if item.args}{" "}<span class="a">{item.args}</span>{/if}</span>
 				<span class="d">{t(item.desc)}</span>
 				{#if item.badge}<span class="current">{t(item.badge)}</span>{:else if item.current}<span class="current">{t("현재")}</span>{/if}
@@ -192,6 +200,9 @@
 		color: var(--text-faint);
 		opacity: 0;
 	}
+	@media (pointer: coarse) {
+		.acts .tap { width: 44px; height: 44px; }
+	}
 	.row:hover .mv,
 	.row.on .mv,
 	.mv:focus-visible,
@@ -230,7 +241,7 @@
 	.n {
 		flex: none;
 		min-width: 0;
-		width: min(160px, 45%);
+		width: min(138px, calc(45% - 22px)); /* reserve the 14px glyph and 8px gap */
 		overflow: hidden;
 		white-space: nowrap;
 		text-overflow: ellipsis;
@@ -245,11 +256,8 @@
 		color: var(--text-faint);
 	}
 	.row.on .glyph { color: var(--text); }
-	/* Reserve the same label column with or without the leading glyph. */
-	.glyph + .n { width: min(138px, calc(45% - 22px)); }
 	.n:has(+ .d:empty) { width: auto; flex: 1; }
 	.d:empty { display: none; }
-	@media (hover: none) { .row.on .n { white-space: normal; overflow-wrap: anywhere; } }
 	.n.skill {
 		color: var(--accent);
 	}
@@ -292,10 +300,24 @@
 		.cmd { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
 		.row:has(.acts) .cmd { padding-right: 4px; }
 		.acts { margin-right: 4px; }
-		.cmd { gap: 8px; }
-		.glyph { margin-right: 0; }
-		.n, .glyph + .n { width: 42%; }
-		@media (hover: none) { .row.on .d { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; } }
 		.none { padding-left: var(--composer-line, 12px); padding-right: var(--composer-line, 12px); } /* same line as .head */
+	}
+	@container (max-width: 640px) {
+		/* Keep the same two text tracks on selection so touch navigation never shifts rows. */
+		.cmd {
+			display: grid;
+			grid-template-columns: auto minmax(0, 1fr) auto;
+			gap: 0;
+			align-content: center;
+		}
+		.glyph, .current, .n:has(+ .d:empty) { grid-row: 1 / 3; }
+		.glyph { grid-column: 1; margin-right: 8px; }
+		.current { grid-column: 3; margin-left: 8px; }
+		.n { grid-column: 2; grid-row: 1; width: auto; }
+		.cmd[aria-disabled="true"] .d {
+			white-space: normal; overflow-wrap: anywhere; display: -webkit-box;
+			-webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+		}
+		.d { grid-column: 2; grid-row: 2; line-height: 16px; font-size: var(--fs-xs); }
 	}
 </style>

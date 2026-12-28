@@ -86,24 +86,31 @@ const slash = (name: string) => `/${name}`;
 
 /** `value` turns a folder name into the text it inserts (the typed prefix plus `name/`). */
 export function folderRows(dirs: readonly { name: string; path: string }[], value: (name: string) => string): MenuRow[] {
-	return dirs.map((d) => ({ id: d.path, text: value(d.name), desc: "", group: msg("폴더") }));
+	return dirs.map((d) => ({ id: d.path, icon: "folder", text: value(d.name), desc: "", group: msg("폴더") }));
 }
 
 /** Rows of the `#` menu: attached images, attached files (`#fileN`), then workspace paths. */
 export function fileRows(images: readonly { n: number; name: string }[], files: readonly { path: string; dir: boolean }[], attachments: readonly { n: number; name: string }[] = []): MenuRow[] {
 	return [
-		...images.map((a) => ({ id: `image${a.n}`, text: `#image${a.n}`, desc: a.name, group: msg("이미지") })),
-		...attachments.map((a) => ({ id: `file${a.n}`, text: `#file${a.n}`, desc: a.name, group: msg("첨부 파일") })),
-		...files.map((f) => ({ id: f.path, text: `#${f.path}`, desc: f.dir ? msg("폴더") : "", group: msg("파일") })),
+		...images.map<MenuRow>((a) => ({ icon: "image", id: `image${a.n}`, text: `#image${a.n}`, desc: a.name, group: msg("이미지") })),
+		...attachments.map<MenuRow>((a) => ({ icon: "attach", id: `file${a.n}`, text: `#file${a.n}`, desc: a.name, group: msg("첨부 파일") })),
+		...files.map<MenuRow>((f) => {
+			const split = f.path.lastIndexOf("/") + 1;
+			const nested = split > 0 && split < f.path.length;
+			return {
+				icon: f.dir ? "folder" : "file", id: f.path, text: `#${nested ? f.path.slice(split) : f.path}`,
+				desc: nested ? f.path.slice(0, split) : f.dir ? msg("폴더") : "", group: msg("파일"),
+			};
+		}),
 	];
 }
 
 export function mentionRows(items: readonly { sessionId?: string; insert: string; desc: string; group: string }[]): MenuRow[] {
-	return items.map((m) => ({ ...(m.sessionId ? { sessionId: m.sessionId } : {}), id: m.insert, text: m.insert, desc: m.desc, group: m.group }));
+	return items.map((m) => ({ ...(m.sessionId ? { sessionId: m.sessionId } : { icon: "chat" as const }), id: m.insert, text: m.insert, desc: m.desc, group: m.group }));
 }
 
 export function optionRows(options: readonly { value: string; desc: string; current?: boolean }[]): MenuRow[] {
-	return options.map((o) => ({ id: o.value, text: o.value, desc: o.desc, current: o.current }));
+	return options.map((o) => ({ id: o.value, icon: "chevron-right", text: o.value, desc: o.desc, current: o.current }));
 }
 
 /** `skills` with the starred ones first, in the order they were starred (feed this to `matchSkills` so stars break relevance ties). */

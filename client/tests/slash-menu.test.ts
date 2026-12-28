@@ -161,8 +161,13 @@ describe("recommendation menu rows", () => {
 		expect(rows[0]!.badge).toBeUndefined();
 		expect(rows[1]!.badge).toBe("선택됨");
 	});
+	test("nested files keep the full selection path while showing the basename first", () => {
+		const rows = fileRows([], ["a", "b"].map(dir => ({ path: `${dir}/notes.md`, dir: false })));
+		expect(rows.map(r => [r.id, r.text, r.desc])).toEqual([["a/notes.md", "#notes.md", "a/"], ["b/notes.md", "#notes.md", "b/"]]);
+	});
 	test("images come before files, and a folder is labelled", () => {
 		const rows = fileRows([{ n: 2, name: "a.png" }], [{ path: "src", dir: true }, { path: "a.ts", dir: false }]);
+		expect(rows.map((r) => r.icon)).toEqual(["image", "folder", "file"]);
 		expect(rows.map((r) => [r.id, r.text, r.group, r.desc])).toEqual([
 			["image2", "#image2", "이미지", "a.png"],
 			["src", "#src", "파일", "폴더"],
@@ -171,6 +176,7 @@ describe("recommendation menu rows", () => {
 	});
 	test("attached files sit between images and paths", () => {
 		const rows = fileRows([{ n: 1, name: "a.png" }], [{ path: "a.ts", dir: false }], [{ n: 1, name: "clip.mp4" }]);
+		expect(rows.map((r) => r.icon)).toEqual(["image", "attach", "file"]);
 		expect(rows.map((r) => [r.id, r.text, r.group, r.desc])).toEqual([
 			["image1", "#image1", "이미지", "a.png"],
 			["file1", "#file1", "첨부 파일", "clip.mp4"],
@@ -178,11 +184,11 @@ describe("recommendation menu rows", () => {
 		]);
 	});
 	test("folders insert the typed prefix plus the name", () => {
-		expect(folderRows([{ name: "docs", path: "/w/docs" }], (n) => `~/${n}/`)).toEqual([{ id: "/w/docs", text: "~/docs/", desc: "", group: "폴더" }]);
+		expect(folderRows([{ name: "docs", path: "/w/docs" }], (n) => `~/${n}/`)).toEqual([{ id: "/w/docs", icon: "folder", text: "~/docs/", desc: "", group: "폴더" }]);
 	});
 	test("argument options and mentions keep their own fields", () => {
-		expect(optionRows([{ value: "high", desc: "d", current: true }])).toEqual([{ id: "high", text: "high", desc: "d", current: true }]);
-		expect(mentionRows([{ insert: "@a", desc: "d", group: "g" }])).toEqual([{ id: "@a", text: "@a", desc: "d", group: "g" }]);
+		expect(optionRows([{ value: "high", desc: "d", current: true }])).toEqual([{ id: "high", icon: "chevron-right", text: "high", desc: "d", current: true }]);
+		expect(mentionRows([{ insert: "@a", desc: "d", group: "g" }])).toEqual([{ id: "@a", icon: "chat", text: "@a", desc: "d", group: "g" }]);
 	});
 });
 
