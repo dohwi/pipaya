@@ -303,7 +303,7 @@
 	/* the arrow turns in step with the body: same duration and curve as collapseIn (open) / collapseOut (close) */
 	.chev { flex: none; display: grid; color: var(--text-faint); transition: transform var(--motion-fast) var(--ease-exit); }
 	.chev.open { transition: transform var(--motion-normal) var(--ease); }
-	.chev.open { color: var(--info); transform: rotate(90deg); }
+	.chev.open { color: var(--text-dim); transform: rotate(90deg); }
 	.chev :global(svg) { width: 16px; height: 16px; stroke-width: 2; }
 	.source-name { display: block; font-size: var(--fs-xs); line-height: 20px; }
 	.meta { display: block; color: var(--text-faint); font-size: var(--fs-2xs); line-height: 16px; }
@@ -311,7 +311,6 @@
 
 	.gap { margin-bottom: 8px; }
 	.tabs { margin-bottom: 8px; }
-	.tabs :global(button[aria-selected="true"]) { color: var(--info); }
 	/* the same 12px on all four sides of an opened card, and the same 8px between rows as outside it */
 	.inner { display: flex; flex-direction: column; gap: 8px; padding: 12px; border-top: 1px solid var(--border); }
 	.inner > .source, .inner > .note { margin: 0; }

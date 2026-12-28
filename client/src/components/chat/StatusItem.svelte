@@ -91,7 +91,8 @@
 	.empty {
 		color: var(--text-faint);
 	}
-	.b[aria-expanded="true"] {
+	button.b[aria-expanded="true"] {
+		background: var(--bg-active);
 		color: var(--text);
 	}
 	.warn {

@@ -237,7 +237,7 @@
 		cursor: pointer;
 	}
 	.open:focus-visible {
-		outline: 2px solid var(--info);
+		outline: 2px solid var(--accent);
 		outline-offset: -2px;
 	}
 	img {
@@ -260,7 +260,7 @@
 		width: 24px;
 		height: 24px;
 		flex: none;
-		color: var(--info);
+		color: var(--text-dim);
 	}
 	.unavailable {
 		color: var(--danger);

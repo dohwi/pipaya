@@ -243,7 +243,7 @@
 		height: 32px;
 		padding: 0 12px;
 		border-radius: var(--radius-sm);
-		color: var(--info);
+		color: var(--text);
 		font-size: var(--fs-xs);
 		font-weight: 600;
 		line-height: 16px;
@@ -253,7 +253,7 @@
 	}
 	@media (hover: hover) {
 		.open:hover {
-			background: var(--info-soft);
+			background: var(--bg-hover);
 		}
 	}
 	@media (max-width: 480px) {

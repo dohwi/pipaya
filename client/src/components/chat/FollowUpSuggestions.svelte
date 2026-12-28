@@ -101,15 +101,10 @@
 			border-color: transparent;
 			color: var(--text);
 		}
-		.suggestion :global(.iconbtn:hover:not(:disabled)) {
-			color: var(--info);
-			background: var(--info-soft);
-		}
 	}
-	.followups :global(.followup-btn:active:not(:disabled)) { background: var(--info-soft); }
+	.followups :global(.followup-btn:active:not(:disabled)) { background: var(--bg-active); }
 	.followups :global(.followup-btn:disabled),
 	.suggestion :global(.iconbtn:disabled) { color: var(--disabled-fg); }
-	.suggestion :global(.iconbtn:not(:disabled)) { color: var(--info); }
 	.shortcut {
 		max-width: 36%;
 		line-height: 16px;

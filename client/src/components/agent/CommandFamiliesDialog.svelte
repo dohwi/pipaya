@@ -113,13 +113,13 @@
 
 <style>
 	.tools { display: flex; align-items: center; gap: 8px; padding: 0 var(--dlg-px) 12px; flex: none; }
-	.count { flex: none; color: var(--info); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+	.count { flex: none; color: var(--text-dim); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 	.path { color: var(--text-dim); font-size: var(--fs-xs); line-height: 16px; overflow-wrap: anywhere; user-select: text; }
 	.family { overflow-wrap: anywhere; }
 	.family :global(.head) { flex-wrap: wrap; row-gap: 4px; }
 	.family :global(.head > .title) { max-width: 100%; }
 	.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 	.name { user-select: all; }
-	.prefix { color: var(--info); }
+	.prefix { color: var(--text-dim); }
 	.args { font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 </style>

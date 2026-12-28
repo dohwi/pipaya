@@ -305,10 +305,7 @@
 		overflow: hidden;
 	}
 	.pane.focused {
-		border-color: var(--info);
-	}
-	.focused .bar {
-		background: color-mix(in srgb, var(--info) 9%, var(--bg));
+		border-color: var(--text-faint);
 	}
 	/* A short leading stroke marks the current pane even without colour. A completed neighbour keeps its
 	   green header, not a second, heavier selection frame. */
@@ -318,7 +315,7 @@
 		left: 0;
 		width: 4px;
 		height: 20px;
-		background: var(--info);
+		background: var(--text);
 		border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
 	}
 	.pane.finished .bar {
@@ -500,9 +497,6 @@
 		border-radius: var(--radius-sm);
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
-	}
-	.corner .x {
-		color: var(--info);
 	}
 	.corner .cwd {
 		max-width: 240px;

@@ -296,7 +296,7 @@
 		color: var(--ok);
 	}
 	.step.on {
-		--fill: var(--info);
+		--fill: var(--accent);
 		border-color: var(--fill);
 		background: var(--fill);
 		color: var(--bg);

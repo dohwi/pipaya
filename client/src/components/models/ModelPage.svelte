@@ -99,7 +99,7 @@
 			<div class="matchrow">
 				<span class="mlabel" id="{uid}-match">
 					{t("OpenRouter에서 찾은 모델")}
-					{#if hit}<Badge tone="info" size="sm">{r.catalogId === undefined ? t("자동") : t("선택됨")}</Badge>{/if}
+					{#if hit}<Badge tone="neutral" size="sm">{r.catalogId === undefined ? t("자동") : t("선택됨")}</Badge>{/if}
 				</span>
 				<button type="button" class="mtrigger wide" aria-haspopup="dialog" aria-labelledby="{uid}-match {uid}-value" onclick={onpickmatch}>
 					{#if hit}

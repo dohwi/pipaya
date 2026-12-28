@@ -369,7 +369,7 @@
 		height: 4px;
 	}
 	.div::after {
-		background: var(--info);
+		background: var(--accent);
 		opacity: 0;
 		transition: opacity var(--motion-fast) var(--ease-std);
 	}
@@ -387,7 +387,7 @@
 		opacity: 1;
 	}
 	.div:is(.hot, .on, :focus-visible)::before {
-		background: var(--info);
+		background: var(--accent);
 	}
 	.div:focus-visible {
 		outline: none;

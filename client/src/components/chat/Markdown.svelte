@@ -869,7 +869,7 @@
 	.md :global(blockquote) {
 		margin: 0 0 12px;
 		padding-left: 12px;
-		border-left: 4px solid color-mix(in srgb, var(--info) 50%, var(--border));
+		border-left: 4px solid var(--border-strong);
 		color: var(--text-dim);
 	}
 	.md :global(hr) {
@@ -921,7 +921,7 @@
 		font-size: var(--fs-xs);
 		padding: 4px 8px;
 		border-radius: var(--radius-sm);
-		color: var(--info);
+		color: var(--text-dim);
 	}
 	@media (pointer: coarse) {
 		.md :global(.copy) {
@@ -936,11 +936,12 @@
 	}
 	@media (hover: hover) {
 		.md :global(.copy:hover) {
-			background: var(--info-soft);
+			color: var(--text);
+			background: var(--bg-hover);
 		}
 	}
 	.md :global(.copy:active) {
-		background: var(--info-soft);
+		background: var(--bg-active);
 	}
 	.md :global(:is(pre, .tablewrap):focus-visible) {
 		outline-offset: -2px; /* the code block clips outside focus rings */

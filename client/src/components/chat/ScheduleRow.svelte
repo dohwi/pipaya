@@ -185,7 +185,7 @@
 		text-overflow: ellipsis;
 	}
 	.when {
-		color: var(--info);
+		color: var(--text);
 		font-weight: 500;
 		flex-shrink: 0;
 		max-width: 48%;
