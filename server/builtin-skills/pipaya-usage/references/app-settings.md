@@ -43,6 +43,8 @@ Display → Chat appearance / Footer and Input → Open chat / Terminal start co
 | `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. The counts (`agents skills mcp roles templates commands`) are listed under More at the right edge, separate from the metrics (left-aligned by default); a failed MCP server also shows by itself. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
+If a run fails or the server restarts with messages still waiting, open that chat and review the unsent messages above the composer. Restore them one at a time into an empty, unlocked composer, or discard them. Restoring does not send. The default system prompt editor keeps unsaved changes per server in memory when you change settings tabs; save before quitting the app.
+
 ## `keybindings`
 
 `cycleThinking` (`Shift+Tab` in the composer) cycles supported reasoning levels, wrapping to the lowest. `cycleSpeed` (`Mod+Shift+Slash`) cycles response speeds in picker order, including Auto. Faster tiers may cost extra.

@@ -5,12 +5,17 @@
 	import { t } from "../../lib/i18n";
 	import { Api, errorText } from "../../lib/api";
 	import { app } from "../../lib/store.svelte";
+	import { settingsDrafts } from "../../lib/settings-drafts.svelte";
 	import type { SystemPromptInfo } from "../../lib/types";
 
 	/**
 	 * Server-wide default base system prompt for new conversations. Pre-filled with the active effective prompt
 	 * (built-in default or saved override) so users can inspect and edit 100% of it. Saving text identical to the
 	 * built-in default (or blank) stores `null` so future built-in updates continue to apply. Hidden on older servers.
+	 *
+	 * Text typed here but not saved yet is kept in `settingsDrafts` under this server's own key (memory only: a prompt can
+	 * hold private instructions), so a look at another section, the prompt templates or another settings pane and back
+	 * shows it again. Saving and restoring the default drop it; a failed save keeps it.
 	 */
 	let { serverId }: { serverId: string } = $props();
 
@@ -22,6 +27,7 @@
 
 	const server = $derived(app.servers.find((s) => s.id === serverId));
 	const baseUrl = $derived(server?.baseUrl ?? "");
+	const draftKey = $derived(`system-prompt:${serverId}:${baseUrl}`);
 	const token = $derived(server?.token ?? "");
 	const api = () => (baseUrl ? new Api({ baseUrl, token }) : null);
 
@@ -31,8 +37,10 @@
 		try {
 			const r = await new Api({ baseUrl: url, token: tok }).systemPrompt();
 			if (mine === seq) {
+				// an edit left unsaved here wins over the server's own text, even an emptied field ("" is a real draft)
+				const kept = settingsDrafts.get<string>(draftKey);
 				info = r;
-				draft = r.effective;
+				draft = kept ?? r.effective;
 			}
 		} catch {
 			/* an older server: the section stays hidden */
@@ -59,20 +67,37 @@
 	const isCustomized = $derived(Boolean(info && info.saved !== null));
 	const dirty = $derived(Boolean(info && resolvedPrompt !== info.saved));
 
+	/**
+	 * The unsaved text waits in memory while the section is closed (per server, so two servers never share one draft).
+	 * A value that matches what the server holds is not a change: drop it, so the next visit shows the server's text.
+	 */
+	$effect(() => {
+		if (!info) return;
+		if (draft !== info.effective) settingsDrafts.set(draftKey, draft);
+		else settingsDrafts.clear(draftKey);
+	});
+
 	async function save(nextPrompt: string | null) {
 		const a = api();
 		if (!a || !info || busy) return;
+		const mine = seq;
+		const key = draftKey;
+		const sent = draft;
 		busy = true;
 		error = "";
 		try {
 			const updated = await a.setSystemPrompt(nextPrompt);
+			// This section may have been closed and reopened during the save.
+			if (settingsDrafts.get<string>(key) === sent) settingsDrafts.clear(key);
+			if (mine !== seq) return;
 			info = updated;
-			draft = updated.effective;
+			if (draft === sent) draft = updated.effective;
 			app.toast(updated.saved === null ? t("기본 시스템 프롬프트를 복원했습니다") : t("기본 시스템 프롬프트를 저장했습니다"), "ok");
 		} catch (e) {
-			error = t("기본 시스템 프롬프트를 저장하지 못했습니다: {error}", { error: errorText(e) });
+			// the typed text stays (and stays kept) so the save can be retried
+			if (mine === seq) error = t("기본 시스템 프롬프트를 저장하지 못했습니다: {error}", { error: errorText(e) });
 		} finally {
-			busy = false;
+			if (mine === seq) busy = false;
 		}
 	}
 
@@ -150,6 +175,13 @@
 		font-family: var(--mono);
 		font-size: var(--fs-xs);
 		line-height: 20px;
+	}
+	/* touch: 16px, or iOS Safari zooms the page in when the field takes focus (a mouse keeps the 12px mono line) */
+	@media (pointer: coarse) {
+		.area {
+			font-size: var(--fs-lg);
+			line-height: 24px;
+		}
 	}
 	.locked-box {
 		padding: 8px 12px;

@@ -486,6 +486,15 @@ export const MIGRATIONS: (string | ((db: Database) => void))[] = [
 	WHEN OLD.role = 'toolResult' BEGIN
 		DELETE FROM tool_previews WHERE session_id = OLD.session_id AND seq = OLD.seq;
 	END;`,
+	// v69: queued client input can outlive the run marker (pause or deferred compaction).
+	// Keep it out of the transcript. After a crash it is a draft, never an instruction to execute.
+	`CREATE TABLE IF NOT EXISTS queue_drafts (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+		recovered INTEGER NOT NULL DEFAULT 0,
+		position INTEGER NOT NULL, text TEXT NOT NULL, attachments TEXT NOT NULL
+	);
+	CREATE INDEX IF NOT EXISTS queue_drafts_session ON queue_drafts(session_id, recovered, position);`,
 ];
 
 /** Cap WAL file size after checkpointing (64 MiB) so a burst delete never leaves a multi-hundred-MB -wal behind. */

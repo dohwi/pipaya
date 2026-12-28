@@ -47,6 +47,7 @@ import type { Scheduler } from "./scheduler.ts";
 import { assertUnchanged, displayTitle, homeTarget, quoted, sessionSettings, type SessionEdit } from "./session-admin.ts";
 import { codenamePrefixOf, sameName, SESSION_NAME_RE } from "./member-names.ts";
 import { PeerBatches } from "./peer-batches.ts";
+import { QueueDrafts } from "./queue-drafts.ts";
 import { PeerInbox } from "./peer-inbox.ts";
 import { modelMentions } from "./shared/model-mentions.ts";
 import { HINT_OPEN, PeerService, peerPreflight, type GroupOps, type GroupRef } from "./peers.ts";
@@ -242,7 +243,8 @@ export class SessionManager {
 	/** What a session handed off from another agent tells that agent with its first prompt. */
 	private handoffNotes: HandoffNotes;
 	private inbox: PeerInbox;
-	private batches = new PeerBatches((id, event, item) => this.bus.publish(id, event, item));
+	readonly queueDrafts: QueueDrafts;
+	private batches = new PeerBatches((id, event, item) => this.queueNotice(id, event, item));
 	/** Handoffs by request id, so a repeated request returns the session the first one made. */
 	private handoffRequests = new Map<string, Promise<string>>();
 
@@ -292,6 +294,7 @@ export class SessionManager {
 		this.sweeper.unref?.();
 		this.checkpoints = new FileCheckpoints(store.database);
 		this.inbox = new PeerInbox(store.database);
+		this.queueDrafts = new QueueDrafts(store.database, bus);
 		this.handoffNotes = new HandoffNotes(store.database);
 		this.describer = new SessionDescriber({
 			store,
@@ -1098,19 +1101,47 @@ export class SessionManager {
 		if (this.inflightSends.has(reqKey)) this.recalledRequestKeys.add(reqKey);
 	}
 
-	private dropQueued(id: string, live: Live): void {
-		const dropped = queuedIn(live);
+	private dropQueued(id: string, live: Live, failed = false): void {
+		// A shutdown (including a paused queue) is not a user cancellation. Leave the journal for
+		// startup. Terminal failures park it now, even if the submitting client has disconnected.
+		const cancelled = live.stopCause === "user" || live.stopCause === "close" || live.stopCause === "budget";
+		const shutdown = !cancelled && (this.closing || live.stopCause === "shutdown");
+		const park = shutdown || (failed && !cancelled);
+		// Steers withheld during model hand-off still belong to this run, including on user Stop.
+		if (live.retrySteers?.length) agentQueue(live, "steer")?.unshift(...live.retrySteers.splice(0));
+		const dropped: Waiting[] = [];
 		for (const mode of ["steer", "follow_up"] as const) {
 			for (const m of agentQueue(live, mode) ?? []) {
+				if (!park || !this.queueDrafts.has(m)) dropped.push({ mode: live.acp?.isSteer(m) ? "steer" : mode, text: queuedText(m) });
 				this.releaseRequestKey(this.deferredRequestKey.get(m));
 			}
 		}
 		for (const d of live.deferred ?? []) {
+			const key = d.kind === "message" ? d.message : d;
+			if (!park || !this.queueDrafts.has(key)) dropped.push({ mode: "follow_up", text: d.text, deferred: true });
 			this.releaseRequestKey(d.reqKey ?? (d.kind === "message" ? this.deferredRequestKey.get(d.message) : undefined));
 		}
 		live.agent.clearAllQueues();
 		live.deferred = [];
-		for (const q of dropped) this.bus.publish(id, "message_dequeued", { mode: q.mode, text: q.text, ...(q.deferred ? { deferred: true } : {}), reason: "stopped" });
+		// Never let a journal or notification failure prevent the abort signal and force-stop timer.
+		try {
+			if (!park) this.queueDrafts.cancelWaiting(id);
+			else if (!shutdown) this.queueDrafts.park(id);
+		} catch (e) {
+			console.error(`[sessions] queue cleanup failed for ${id}`, e);
+		}
+		// Automation cannot be restored as a user draft. Notify subscribers of its cancellation.
+		for (const q of dropped) this.queueNotice(id, "message_dequeued", { ...q, reason: "stopped" });
+	}
+
+	/** Admission has already succeeded. Losing an event write must not tell a caller to retry
+	 * a live prompt. Notify connected clients; later snapshots reconcile a missing replay row. */
+	private queueNotice(id: string, type: "message_queued" | "message_dequeued", data: Waiting & { reason?: "stopped" }): void {
+		try { this.bus.publish(id, type, data); }
+		catch (e) {
+			console.error(`[sessions] could not persist ${type} for ${id}`, e);
+			try { this.bus.publish(id, type, data, { ephemeral: true }); } catch { /* snapshots remain authoritative */ }
+		}
 	}
 
 	// ── CRUD ────────────────────────────────────────────────────────────────
@@ -1434,6 +1465,7 @@ export class SessionManager {
 			queued: (live?.agent.hasQueuedMessages() ?? false) || !!live?.deferred?.length,
 			queueCursor: this.bus.latestId(),
 			queuedMessages: this.queuedOf(id),
+			queueRecovery: this.queueDrafts.head(id),
 			lastError: live?.agent.state.errorMessage ?? null,
 			compacting: !!live?.compacting,
 			...(followUpSuggestions.length ? { followUpSuggestions } : {}),
@@ -2510,8 +2542,11 @@ export class SessionManager {
 			const live = this.live.get(id)!;
 			const instructions = input.command.instructions?.trim() || undefined;
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
-			(live.deferred ??= []).push({ kind: "compact", text: input.text, ...(instructions ? { instructions } : {}), ...(reqKey ? { reqKey } : {}) });
-			this.bus.publish(id, "message_queued", { mode: requestedMode, text: input.text, deferred: true });
+			const command: Deferred = { kind: "compact", text: input.text, ...(instructions ? { instructions } : {}), ...(reqKey ? { reqKey } : {}) };
+			const append = () => (live.deferred ??= []).push(command);
+			if (input[clientPromptKey]) this.queueDrafts.admit(id, command, input.text, append);
+			else append();
+			this.queueNotice(id, "message_queued", { mode: requestedMode, text: input.text, deferred: true });
 			return { accepted: requestedMode, deferred: true };
 		}
 		const rawText = input.text;
@@ -2639,7 +2674,7 @@ export class SessionManager {
 			request: question,
 			check: () => this.peers.isQuestionNoticePending(question),
 			onDrop: (queuedAs) => {
-				if (this.store.get(id)) this.bus.publish(id, "message_dequeued", {
+				if (this.store.get(id)) this.queueNotice(id, "message_dequeued", {
 					mode: "follow_up", text: input.text, ...(queuedAs === "deferred" ? { deferred: true } : {}),
 				});
 			},
@@ -2658,12 +2693,18 @@ export class SessionManager {
 			this.queuedModes.set(message, mode);
 			const reqKey = input.clientRequestId ? `${id}\0${input.clientRequestId}` : undefined;
 			if (reqKey) this.deferredRequestKey.set(message, reqKey);
+			// Journal the original client payload, not expanded templates, notes or automation. An
+			// ACP agent may reject admission during shutdown; do not leave a draft for a rejected send.
+			const enqueue = (accept: () => void) => {
+				if (!input[clientPromptKey] || origin !== "user" || delivery || question) return accept();
+				this.queueDrafts.admit(id, message, rawText, accept, input.images, input.files);
+			};
 			if (mode === "steer") {
 				if (delivery && input.onAccepted) this.batches.watchSteer(message, input.onAccepted);
 				else input.onAccepted?.();
-				live.agent.steer(message);
+				enqueue(() => live.agent.steer(message));
 				const queuedAs = this.queueMode(live, mode);
-				this.bus.publish(id, "message_queued", { mode: queuedAs, text: input.text });
+				this.queueNotice(id, "message_queued", { mode: queuedAs, text: input.text });
 				return { accepted: queuedAs };
 			}
 			const notice = questionNotices.get(message);
@@ -2672,22 +2713,22 @@ export class SessionManager {
 			}
 			if (live.deferred?.length) {
 				if (notice) notice.queuedAs = "deferred";
-				live.deferred.push({
+				enqueue(() => live.deferred!.push({
 					kind: "message",
 					text: input.text,
 					message,
 					origin,
 					...(!delivery && input.onAccepted ? { onStart: input.onAccepted } : {}),
 					...(reqKey ? { reqKey } : {}),
-				});
-				this.bus.publish(id, "message_queued", { mode, text: input.text, deferred: true });
+				}));
+				this.queueNotice(id, "message_queued", { mode, text: input.text, deferred: true });
 				if (origin === "user") this.batches.prioritize(id, live);
 				return { accepted: mode, deferred: true };
 			}
 			if (!delivery) input.onAccepted?.();
 			if (notice) notice.queuedAs = "follow_up";
-			live.agent.followUp(message);
-			this.bus.publish(id, "message_queued", { mode, text: input.text });
+			enqueue(() => live.agent.followUp(message));
+			this.queueNotice(id, "message_queued", { mode, text: input.text });
 			if (origin === "user") this.batches.prioritize(id, live);
 			return { accepted: mode };
 		}
@@ -2861,6 +2902,7 @@ export class SessionManager {
 		if (replacement !== undefined) {
 			if (!replacement.trim() || replacement.trimStart().startsWith("/") || /<pipaya-|\/(?:skill|prompt):/i.test(replacement) || rows.includes(replacement) || message.role !== "user") return false;
 			if (this.ext?.has("input")) throw conflict("requeue through the composer to apply input hooks");
+			this.queueDrafts.edit(message, replacement);
 			message.content = [replacement, ...this.peers.hints(id, replacement), ...modelHints(replacement)].map(text => ({ type: "text" as const, text }));
 			sentText.set(message, replacement);
 		} else if (target !== undefined) {
@@ -2878,6 +2920,7 @@ export class SessionManager {
 			const j = rows.indexOf(swap!);
 			const other = queue[j];
 			if (!other || (live.acp && live.acp.isSteer(other) !== (mode === "steer")) || !this.editableQueue.has(other) || rows.lastIndexOf(swap!) !== j || Math.abs(i - j) !== 1) return false;
+			this.queueDrafts.swap(message, other);
 			queue[i] = other;
 			queue[j] = message;
 		}
@@ -2893,12 +2936,12 @@ export class SessionManager {
 		const held = (): boolean => {
 			const j = live.deferred?.findIndex((d) => d.text === text) ?? -1;
 			if (j < 0) return false;
-			const [removed] = live.deferred!.splice(j, 1);
-			if (removed) {
-				this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
-			}
-			this.bus.publish(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
-			if (removed?.kind === "compact") this.batches.commandRemoved(id, live);
+			const removed = live.deferred![j]!;
+			this.queueDrafts.forget(removed.kind === "message" ? removed.message : removed);
+			live.deferred!.splice(j, 1);
+			this.releaseRequestKey(removed.reqKey ?? (removed.kind === "message" ? this.deferredRequestKey.get(removed.message) : undefined));
+			this.queueNotice(id, "message_dequeued", { mode: "follow_up", text, deferred: true });
+			if (removed.kind === "compact") this.batches.commandRemoved(id, live);
 			return true;
 		};
 		if (deferred) return mode === "follow_up" && held();
@@ -2907,9 +2950,10 @@ export class SessionManager {
 		if (!items) return deferred === undefined && mode === "follow_up" && held();
 		const i = items.findIndex((m) => queuedText(m) === text && (!live.acp || live.acp.isSteer(m) === (mode === "steer")));
 		if (i < 0) return deferred === undefined && mode === "follow_up" && held();
+		this.queueDrafts.forget(items[i]!);
 		const [removed] = items.splice(i, 1);
 		if (removed) this.releaseRequestKey(this.deferredRequestKey.get(removed));
-		this.bus.publish(id, "message_dequeued", { mode, text });
+		this.queueNotice(id, "message_dequeued", { mode, text });
 		return true;
 	}
 
@@ -3120,6 +3164,7 @@ export class SessionManager {
 	 * publishes `run_finished(status: "error", cause: "restart")` so sessions never silently become idle.
 	 */
 	recoverInterruptedRuns(): number {
+		this.queueDrafts.recover();
 		const active = this.store.activeRuns();
 		if (!active.length) return 0;
 		const finished: { sessionId: string; origin: RunOrigin; durationMs: number }[] = [];
@@ -3131,6 +3176,7 @@ export class SessionManager {
 				this.store.clearActiveRun(run.sessionId);
 				continue;
 			}
+			this.stopped.add(run.sessionId);
 			this.finalizeErrorTurn(run.sessionId, rec, undefined, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, run.pendingPrompt ?? undefined);
 			this.store.clearActiveRun(run.sessionId);
 			finished.push({ sessionId: run.sessionId, origin: run.origin, durationMs: Math.max(0, Date.now() - run.startedAt) });
@@ -3316,7 +3362,7 @@ export class SessionManager {
 		let releaseCutLoose = () => {};
 		const cutLoosePromise = new Promise<void>((r) => { releaseCutLoose = r; });
 		live.cutLoose = releaseCutLoose;
-		this.store.markRunActive(id, { origin, startedAt: live.runStartedAt, ...(pendingPrompt ? { pendingPrompt } : {}) });
+		this.queueDrafts.consume(pendingPrompt, () => this.store.markRunActive(id, { origin, startedAt: live.runStartedAt, ...(pendingPrompt ? { pendingPrompt } : {}) }));
 		this.bus.publish(id, "run_started", { mode, origin, runId: live.runId, ...(droppedSeq !== undefined ? { droppedSeq } : {}) });
 		this.goals?.onRunStarted(id);
 
@@ -3425,7 +3471,9 @@ export class SessionManager {
 				const status: "ok" | "error" | "aborted" = shutdownStop ? "error" : intentionalAbort ? "aborted" : !failed && !error ? "ok" : "error";
 				// A native loop pause ends at a turn boundary without consuming the queue. Explicit stops still return drafts.
 				const keepQueue = live.stopCause === "limit" && !live.acp && !record.closed && !this.closing;
-				if (!keepQueue && (status === "aborted" || shutdownStop)) this.dropQueued(id, live);
+				// A late steer that missed the failure must not be retried as a fresh prompt by the client.
+				if (status === "error") this.stopped.add(id);
+				if (!keepQueue && status !== "ok") this.dropQueued(id, live, status === "error");
 				this.store.clearActiveRun(id);
 				// The last hop of an agent-to-agent chain the person started (A → B → A, A answers) ends as "user": it notifies.
 				const settledOrigin = this.peers.settleRun(id, live.origin, status);
@@ -3472,6 +3520,8 @@ export class SessionManager {
 				const reason = (unexpected instanceof Error ? unexpected.message : String(unexpected)) || "The run stopped unexpectedly.";
 				const rec = this.store.get(id);
 				if (rec) {
+					this.stopped.add(id);
+					try { this.dropQueued(id, live, true); } catch (e) { console.error(`[sessions] failed to clear queues for ${id}`, e); }
 					try { this.finalizeErrorTurn(id, rec, live, reason, reason); } catch { /* still clear active_runs and publish run_finished */ }
 					try { this.store.clearActiveRun(id); } catch { /* ignore */ }
 					const settledOrigin = this.peers.settleRun(id, live.origin, "error");
@@ -3519,7 +3569,6 @@ export class SessionManager {
 		const prompt = pendingPrompt ?? live?.pendingPrompt;
 		if (prompt) {
 			if (live) live.pendingPrompt = undefined;
-			this.store.clearPendingPrompt(id);
 			append(prompt);
 		}
 
@@ -3550,15 +3599,16 @@ export class SessionManager {
 	 * itself; the messages after it go out as one run, and the next command waits for that run to end.
 	 */
 	private async drainDeferred(id: string, live: Live, status: "ok" | "error" | "aborted"): Promise<void> {
-		if (status === "aborted") return;
+		if (status !== "ok") return;
 		while (live.deferred?.length && !live.running && !this.closing && this.live.get(id) === live) {
 			const rec = this.store.get(id);
 			if (!rec || rec.closed) return;
 			if (this.checkBudget(id, live)) return;
 			const head = live.deferred[0]!;
 			if (head.kind === "compact") {
+				this.queueDrafts.forget(head);
 				live.deferred.shift();
-				this.bus.publish(id, "message_dequeued", { mode: "follow_up", text: head.text, deferred: true });
+				this.queueNotice(id, "message_dequeued", { mode: "follow_up", text: head.text, deferred: true });
 				try {
 					await this.compact(id, head.instructions);
 				} catch (e) {
@@ -3719,10 +3769,12 @@ export class SessionManager {
 		const { agent } = live;
 		const held = agentQueue(live, "steer")?.splice(0) ?? [];
 		if (!held.length) return agent.continue();
+		live.retrySteers = held;
 		const prepare = agent.prepareRequest;
 		const restore = () => {
 			agent.prepareRequest = prepare;
-			if (!live.stopCause && !live.forceStopped) agentQueue(live, "steer")?.unshift(...held.splice(0));
+			live.retrySteers = undefined;
+			if (!live.forceStopped) agentQueue(live, "steer")?.unshift(...held.splice(0));
 		};
 		agent.prepareRequest = (request, signal) => {
 			restore();
@@ -4025,8 +4077,9 @@ export class SessionManager {
 				const mode = this.queuedModes.get(message);
 				if (mode && live.stopCause === "budget") {
 					this.queuedModes.delete(message);
+					this.queueDrafts.forget(message);
 					this.releaseRequestKey(this.deferredRequestKey.get(message));
-					this.bus.publish(record.id, "message_dequeued", { mode, text: queuedText(message), reason: "stopped" });
+					this.queueNotice(record.id, "message_dequeued", { mode, text: queuedText(message), reason: "stopped" });
 					return false;
 				}
 				return questionNotices.has(message) ? !skipQuestionNotice(message) : undefined;
@@ -4139,7 +4192,7 @@ export class SessionManager {
 					return this.automatic(record.id, live) || (acp?.cliApproval === "once" && this.approvalMode(record.id) !== "always");
 				},
 				waitForClose: () => closing ?? Promise.resolve(),
-				onDropQueued: () => this.dropQueued(record.id, live),
+				onDropQueued: () => this.dropQueued(record.id, live, !live.stopCause),
 				guardDispatch: () => this.guardDispatch(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
 				onAcquire: () => this.startingCli.delete(record.id),
@@ -5266,10 +5319,6 @@ export class SessionManager {
 			case "message_end": {
 				// the agent answered: a handoff note it was given has arrived
 				if (event.message.role === "assistant" && hasAssistantOutputOrTools(event.message)) this.handoffNotes.clear(sessionId);
-				if (live.pendingPrompt && event.message.role === "user") {
-					live.pendingPrompt = undefined;
-					this.store.clearPendingPrompt(sessionId);
-				}
 				if (live.stopCause === "shutdown") {
 					if (event.message.role === "assistant" && event.message.stopReason === "aborted") {
 						event.message.stopReason = "error";
@@ -5307,8 +5356,9 @@ export class SessionManager {
 					// Only the stored copy needs the run's accumulated references for retry after restart.
 					if (live.delegateRefs.size) stored = Object.assign({}, event.message, { delegateRefs: [...live.delegateRefs] });
 				}
-				this.store.appendMessage(sessionId, seq, stored);
+				this.queueDrafts.consume(event.message, () => this.store.appendMessage(sessionId, seq, stored));
 				if (event.message.role === "user") {
+					live.pendingPrompt = undefined;
 					this.inbox.ack(sessionId, event.message);
 					const hops = this.batches.hops.get(event.message);
 					if (hops !== undefined) this.peers.received(sessionId, hops);
@@ -5671,7 +5721,7 @@ export class SessionManager {
 	private dispose(id: string): void {
 		const live = this.live.get(id);
 		if (!live) return;
-		if (!live.running && live.stopCause === "limit" && (live.agent.hasQueuedMessages() || live.deferred?.length)) this.dropQueued(id, live);
+		if (!live.running && (this.closing || live.stopCause === "limit") && (live.agent.hasQueuedMessages() || live.deferred?.length)) this.dropQueued(id, live);
 		live.unsubscribe();
 		this.live.delete(id);
 	}

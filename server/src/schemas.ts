@@ -88,7 +88,9 @@ export const Usage = Type.Object({
 	turns: Type.Integer(),
 });
 
+export const RecoveryHead = Type.Object({ id: Type.Integer(), count: Type.Integer() });
 export const SessionStatus = Type.Object({
+	queueRecovery: Type.Optional(RecoveryHead),
 	acp: Type.Optional(AcpState),
 	running: Type.Boolean(),
 	runId: Type.Optional(Type.String({ description: "Identity of the active run, also supplied by run_started" })),
@@ -816,6 +818,12 @@ export const EVENTS: EventDef[] = [
 			answered: Type.Boolean(),
 			source: Type.Union([Type.Literal("user"), Type.Literal("abort")]),
 		}),
+	},
+	{
+		type: "queue_recovery",
+		persisted: true,
+		description: "Unsent input available for manual recovery. Reset clears the dead run's waiting list, not the composer's draft.",
+		data: Type.Object({ head: Nullable(RecoveryHead), reset: Type.Optional(Type.Boolean()) }),
 	},
 	{
 		type: "queue_changed",
