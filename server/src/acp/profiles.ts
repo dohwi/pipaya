@@ -172,6 +172,7 @@ export const AcpProfileView = Type.Object({
 	loginCommand: Type.String({ description: "Run once in a terminal to log this profile in with the official CLI" }),
 	setup: Type.Object({
 		manual: Type.Optional(Type.Boolean()),
+		canInstall: Type.Optional(Type.Boolean()),
 		installed: Type.Boolean({ description: "The agent CLI can be started (installed by the server, or found on PATH)" }),
 		installing: Type.Boolean(),
 		installError: Type.Optional(Type.String()),
@@ -199,7 +200,7 @@ export const AcpProfilesResult = Type.Object({
 export const acpAgentList = () => ACP_AGENT_KINDS.map((id) => ({ id, name: AGENT_SPECS[id].name, provider: acpProviderId(id), icon: AGENT_SPECS[id].icon, logo: AGENT_SPECS[id].logo, compaction: AGENT_SPECS[id].compaction }));
 
 interface AgentSpec {
-	/** PATH installation and interactive provider setup outside pipaya. */
+	/** Interactive provider setup outside pipaya. */
 	manual?: boolean;
 	name: string;
 	/** The provider's name in the model picker. */
@@ -811,16 +812,19 @@ export class AcpProfiles {
 	private resolve(agent: AcpAgentKind, dir: string): AcpLaunch | undefined {
 		const spec = AGENT_SPECS[agent];
 		const path = findBinary(spec.command, this.binDirs);
-		if (spec.manual) {
-			if (!path) return undefined;
+		if (agent === "opencode" || agent === "pi") {
 			const env = agentEnv(spec, dir);
-			if (agent === "pi") {
-				const pi = findBinary("pi", this.binDirs);
-				if (!pi) return undefined;
-				const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
-				env[key] = [dirname(pi), env[key]].filter(Boolean).join(delimiter);
+			if (agent === "opencode") {
+				const command = this.tools.opencodeBinary() ?? path;
+				return command ? { command, args: spec.args(dir), env } : undefined;
 			}
-			return { command: path, args: spec.args(dir), env };
+			const pair = this.tools.piPair();
+			if (pair) return { command: pair.node, args: [pair.adapter], env: { ...env, PI_ACP_PI_COMMAND: pair.cli } };
+			const pi = findBinary("pi", this.binDirs);
+			if (!path || !pi) return undefined;
+			const key = Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+			env[key] = [dirname(pi), env[key]].filter(Boolean).join(delimiter);
+			return { command: path, args: spec.args(dir), env: { ...env, PI_ACP_PI_COMMAND: pi } };
 		}
 		if (this.binDirs.length && path) return { command: path, args: spec.args(dir), env: agentEnv(spec, dir) };
 		if (agent === "agy" || agent === "copilot") {
@@ -1036,9 +1040,10 @@ export class AcpProfiles {
 			model: `${acpProviderId(p.agent)}/${p.id}`,
 			models: this.modelsView(p),
 			binary: { found: Boolean(launch), command: spec.command, ...(launch ? { path: launch.command } : {}), install: spec.install },
-			loginCommand: spec.login(dir),
+			loginCommand: p.agent === "opencode" && launch ? terminalSetup(dir, `${q(launch.command)} auth login`)
+				: p.agent === "pi" && launch?.env.PI_ACP_PI_COMMAND ? terminalSetup(dir, q(launch.env.PI_ACP_PI_COMMAND)) : spec.login(dir),
 			setup: {
-				...(spec.manual ? { manual: true } : {}),
+				...(spec.manual ? { manual: true, canInstall: true } : {}),
 				installed: Boolean(launch), installing: this.tools.installing(p.agent),
 				...(installError ? { installError } : {}),
 				loggedIn: p.pendingSince !== undefined ? false : cached?.loggedIn ?? null,

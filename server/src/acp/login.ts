@@ -88,14 +88,26 @@ export class AcpLogins {
 		if (this.directories.has(binding)) throw conflict("a sign-in is already using this folder; try again shortly");
 		// its own process group: the Claude adapter starts the CLI as a child, which must end with it (cancel, timeout)
 		// Only the owner can opt a managed Copilot profile into the CLI's persistent file store.
+		let configure = plaintext;
 		if (plaintext) {
 			const dir = lstatSync(configDir);
 			if (agent !== "copilot" || !dir.isDirectory() || (process.platform !== "win32" && (dir.mode & 0o077 || dir.uid !== process.getuid?.()))) {
 				throw badRequest("file storage requires a private Copilot profile directory");
 			}
+			// New profiles need only the documented user setting. Older CLIs may support
+			// settings.json but not the config subcommand. Never read or replace an existing file.
+			const settings = join(configDir, "settings.json");
+			try {
+				writeFileSync(settings, '{"storeTokenPlaintext":true}\n', { flag: "wx", mode: 0o600 });
+				configure = false;
+			} catch (error) {
+				const file = (error as NodeJS.ErrnoException).code === "EEXIST" && lstatSync(settings, { throwIfNoEntry: false });
+				if (!file || !file.isFile() || file.nlink !== 1) throw badRequest("Copilot needs a writable profile and a regular settings.json file");
+			}
+			if (folderIdentity() !== binding) throw conflict("the sign-in folder changed; start it again");
 		}
 		const launch = (args: string[]) => Bun.spawn([cmd.command, ...args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
-		let proc = launch(plaintext ? ["config", "storeTokenPlaintext", "true"] : cmd.args);
+		let proc = launch(configure ? ["config", "storeTokenPlaintext", "true"] : cmd.args);
 		const deviceAuth = agent === "codex" || agent === "copilot" ? agent : undefined;
 		const flow: Flow = {
 			id: randomUUID(), profileId, status: "running", needsCode: !deviceAuth, output: [], proc, stream: { stdout: "", stderr: "" },
@@ -111,13 +123,13 @@ export class AcpLogins {
 		// Reserve the folder and track cancellation across both commands. Never parse config output as a challenge.
 		const run = async () => {
 			try {
-				if (plaintext) {
+				if (configure) {
 					void proc.stdout.pipeTo(new WritableStream()).catch(() => {});
 					void proc.stderr.pipeTo(new WritableStream()).catch(() => {});
 					const configured = await proc.exited;
 					if (!this.running(flow)) return;
 					if (configured !== 0 || folderIdentity() !== binding) {
-						this.finish(flow, "error", "Copilot could not enable file storage; check the profile folder and CLI version");
+						this.finish(flow, "error", "Copilot could not update the existing settings.json; check write access and update Copilot CLI");
 						return;
 					}
 					flow.proc = proc = launch(cmd.args);

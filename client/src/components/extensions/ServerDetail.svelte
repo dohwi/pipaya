@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { untrack } from "svelte";
 	import Accordion from "../ui/Accordion.svelte";
+	import ConfirmDialog from "../ui/ConfirmDialog.svelte";
 	import Button from "../ui/Button.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import Notice from "../ui/Notice.svelte";
 	import RemoveExtensionConfirm from "./RemoveExtensionConfirm.svelte";
 	import { app } from "../../lib/store.svelte";
@@ -125,8 +127,19 @@
 	// The source cache isn't reactive. Track the new review state even when the
 	// extension name and status are unchanged between two code revisions.
 	const review = $derived(own.status === "ask" || own.status === "changed"
-		? { ...own, fingerprint: ownPageUis.seenFingerprint(uiServer, ext.name) }
+		? { ...own, settingsId: ext.settingsId, fingerprint: ownPageUis.seenFingerprint(uiServer, ext.name) }
 		: null);
+	// Bind each confirmation to one review, not just a component name or a reusable fingerprint.
+	let pending = $state.raw<typeof review>(null);
+	const canReview = $derived(ext.enabled !== false && !extensions.safeMode && !!review?.fingerprint);
+	$effect(() => {
+		if (pending && (!canReview || pending !== review || busy)) pending = null;
+	});
+	function approve(request: NonNullable<typeof review>) {
+		if (busy || !canReview || request !== pending || request !== review || !request.fingerprint) return;
+		pending = null;
+		void ownPageUis.allow(uiServer, ext.name, request.settingsId, request.fingerprint);
+	}
 	/** Only expose declared fields of this extension's schema (with `secret` values masked) to its Svelte components (`ext.settings` and `props.settings`). */
 	const projectedSettings = $derived.by(() => {
 		const raw = settings ?? {};
@@ -181,15 +194,36 @@
 		{#if ext.enabled === false}<span class="facts">{t("실행 중지됨")}</span>{/if}
 		{#if ext.version}<span class="facts">v{ext.version}</span>{/if}
 	{/snippet}
-	{#snippet control()}
-		{#if !removalProblem}<Button variant="danger" size="sm" disabled={busy} aria-expanded={removing} onclick={onaskremove}>{t("삭제")}</Button>{/if}
-	{/snippet}
 
-	{#if removalProblem}
-		<p class="hint">{removalProblem}</p>
-	{:else if removing}
-		<RemoveExtensionConfirm name={ext.name.split("/")[0] ?? ext.name} busy={busy} onkeep={() => onremove(true)} onwipe={() => onremove(false)} oncancel={oncancelremove} />
+	{#if ext.enabled !== false && ext.ui}
+		<span class="sr-only" role="status">{review?.status === "changed" ? t("코드 변경 · 재승인 필요") : ""}</span>
 	{/if}
+	{#if ext.enabled !== false && !extensions.safeMode && (review || ownReady)}
+		{@const label = t("확장 설정 화면 사용")}
+		<div class="page-permission set-group">
+			<Icon name="shield" />
+			<SettingRow {label} hint={review?.status === "changed" ? t("코드 변경 · 재승인 필요") : t("이 기기에서만 적용됩니다.")}>
+				<Switch {label} checked={!!ownReady} disabled={!ownReady && (busy || !canReview)}
+					onchange={(on) => { if (on) pending = review; else ownPageUis.revoke(uiServer, ext.name); }} />
+			</SettingRow>
+		</div>
+		{#if pending && pending === review && canReview}
+			{@const request = pending}
+			<ConfirmDialog id="extension-page-consent" icon="shield" tone="danger"
+				title={t("‘{name}’의 화면 코드를 허용할까요?", { name: ext.name })}
+				description={t("허용하면 코드가 격리 없이 실행되어 대화와 서버 토큰 등 모든 데이터에 접근할 수 있습니다. 신뢰하는 확장만 허용하세요.")}
+				oncancel={() => pending = null}
+				actions={[
+					{ label: t("이 기기에서 허용"), variant: "danger", onclick: () => approve(request) },
+					{ label: t("취소"), focus: true, onclick: () => pending = null },
+				]}>
+				{#if request.status === "changed"}<p class="hint">{t("이 확장이 화면 코드를 바꿨습니다.")}</p>{/if}
+				<code class="components">{request.names.join(", ")}</code>
+			</ConfirmDialog>
+		{/if}
+	{/if}
+
+	{#if readProblem}<Notice tone="warn" role="status">{readProblem}</Notice>{/if}
 	{#if serverText(ext)}<p class="description">{serverText(ext)}</p>{/if}
 	{#if onconfigure && ext.enabled !== undefined}
 		<SettingRow label={t("서버에서 실행")} hint={t("이 서버의 모든 기기에 적용됩니다. 실행을 중지해도 파일과 설정은 유지됩니다.")}>
@@ -207,9 +241,6 @@
 	{/each}
 	{#if ext.error}<Notice tone="danger" animated role="status">{ext.error}</Notice>{/if}
 	{#if ext.enabled !== false}
-	{#if ext.ui}
-		<span class="sr-only" role="status">{own.status === "changed" ? t("코드 변경 · 재승인 필요") : ""}</span>
-	{/if}
 	<div class="notices">
 		{#if missingClient}
 			<Notice tone="warn" icon="clip" animated role="status">
@@ -230,34 +261,15 @@
 			</Notice>
 		{/if}
 
-		{#if review}
-			{@const shownFp = review.fingerprint}
-			<!-- Keep review separate from consent. New code closes the disclosure and discards the old action. -->
-			{#key shownFp}
-				<Accordion>
-					{#snippet head()}
-						<span class="permission-label">{t("화면 권한")}</span>
-						<span class="summary">{review.status === "changed" ? t("코드 변경 · 재승인 필요") : t("기본 화면 사용 중")}</span>
-					{/snippet}
-					<Notice tone="danger" icon="shield" role="status">
-						<span>
-							{review.status === "changed" ? t("이 확장이 화면 코드를 바꿨습니다.") : t("이 확장은 자기 설정 화면을 직접 그리는 코드를 가지고 있습니다.")}
-							{t("격리 없이 앱 안에서 직접 실행되어 대화와 서버 토큰을 포함한 모든 데이터에 접근합니다. 신뢰하는 확장만 허용하세요.")}
-							<code>{review.names.join(", ")}</code>
-						</span>
-						{#snippet action()}
-							<button type="button" disabled={busy || !shownFp} onclick={() => { if (shownFp) void ownPageUis.allow(uiServer, ext.name, ext.settingsId, shownFp); }}>{t("이 기기에서 허용")}</button>
-						{/snippet}
-					</Notice>
-				</Accordion>
-			{/key}
-		{:else if own.status === "ready"}
-			<Notice tone="info" icon="shield" animated role="status">
-				{t("이 기기에서 이 확장의 화면 코드를 실행 중입니다.")}
-				{#snippet action()}<button type="button" onclick={() => ownPageUis.revoke(uiServer, ext.name)}>{t("허용 취소")}</button>{/snippet}
+		{#if own.status === "error"}
+			<Notice tone="warn" animated role="status">
+				{t("확장의 화면 코드를 실행하지 못했습니다: {message}", { message: own.message })}
+				{#snippet action()}
+					{#if ownPageUis.hasConsent(uiServer, ext.name)}
+						<button type="button" onclick={() => ownPageUis.revoke(uiServer, ext.name)}>{t("허용 취소")}</button>
+					{/if}
+				{/snippet}
 			</Notice>
-		{:else if own.status === "error"}
-			<Notice tone="warn" animated role="status">{t("확장의 화면 코드를 실행하지 못했습니다: {message}", { message: own.message })}</Notice>
 		{/if}
 	</div>
 	{@render top()}
@@ -299,9 +311,36 @@
 		</Accordion>
 	{/if}
 	{/if}
+
+	{#if !readProblem}
+		{#if removalProblem}
+			<p class="hint">{removalProblem}</p>
+		{:else}
+			<div class="btn-row management">
+				<span class="section-label">{t("관리")}</span>
+				<Button variant="danger" size="sm" class="end" disabled={busy} aria-expanded={removing} onclick={onaskremove}>{t("삭제")}</Button>
+			</div>
+			{#if removing}
+				<RemoveExtensionConfirm name={ext.name.split("/")[0] ?? ext.name} busy={busy} onkeep={() => onremove(true)} onwipe={() => onremove(false)} oncancel={oncancelremove} />
+			{/if}
+		{/if}
+	{/if}
 </ExtensionPage>
 
 <style>
+	.page-permission {
+		display: grid;
+		grid-template-columns: 20px minmax(0, 1fr);
+		align-items: center;
+		gap: 12px;
+		background: var(--bg-active);
+		border-color: var(--border-strong);
+	}
+	.page-permission :global(svg) { width: 20px; height: 20px; }
+	.page-permission :global(.text > span) { font-weight: 600; }
+	.management { border-top: 1px solid var(--border); padding-top: 12px; }
+	.management :global(.btn.end) { flex: none; margin-left: auto; }
+
 	/* Match the settings strip below, including horizontal scrolling for long translations. */
 	.status-page :global(.tablist [role="tablist"] > [role="tab"]) { flex: 1 0 0; min-width: max-content; padding-inline: 8px; }
 	/* Keep persistent warnings visible without tinting the entire status page. */
@@ -315,7 +354,7 @@
 	.hint { overflow-wrap: anywhere; }
 	p { margin: 0; }
 	.description { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-dim); }
-	.permission-label { color: var(--text); }
+	.components { max-width: 100%; overflow-wrap: anywhere; white-space: normal; color: var(--text-dim); font-size: var(--fs-xs); }
 	.summary { margin-inline-start: auto; font-size: var(--fs-xs); color: var(--text-dim); }
 	.features { display: flex; flex-wrap: wrap; gap: 4px 12px; padding-bottom: 8px; overflow-wrap: anywhere; }
 	.features > p { flex-basis: 100%; }

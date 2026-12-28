@@ -103,7 +103,7 @@ fi
 if [ "$*" = "login --device-code" ]; then
   [ "$PWD" = "$COPILOT_HOME" ] || exit 2
   note login
-  if [ -f .fake-plaintext-required ] && [ ! -f .fake-plaintext ]; then
+  if [ -f .fake-plaintext-required ] && [ ! -f .fake-plaintext ] && ! grep -qs '"storeTokenPlaintext":true' settings.json; then
     echo "Open https://github.com/login/device and enter WXYZ-9876."
     echo "raw-cli-diagnostic 7d1e: the login token could not be stored in the system keyring" >&2
     sleep 0.2
@@ -964,11 +964,11 @@ describe("agent CLI sessions", () => {
 		const provider = `acp-${agent}`;
 		try {
 			const profile = added.json.profiles.find((p: any) => p.id === key);
-			expect(profile.setup).toMatchObject({ installed: true, manual: true, installing: false, loggedIn: null });
+			expect(profile.setup).toMatchObject({ installed: true, manual: true, canInstall: true, installing: false, loggedIn: null });
 			expect(profile.setup.pending).toBeUndefined();
-			expect(profile.loginCommand).toContain(agent === "pi" ? " pi)" : "opencode auth login");
+			expect(profile.loginCommand).toContain(agent === "pi" ? "/pi')" : "opencode' auth login");
 			expect((await api("POST", `/acp/profiles/${key}/login`)).status).toBe(400);
-			expect((await api("POST", `/acp/tools/${agent}/install`)).status).toBe(400);
+			expect((await api("POST", `/acp/tools/${agent}/install`)).status).toBe(200);
 			expect((await api("POST", "/acp/refresh", { id: key })).status).toBe(200);
 			let ready = profile;
 			for (let i = 0; i < 100 && (ready.setup.loggedIn !== false || ready.models.loading); i++) {
@@ -1112,7 +1112,8 @@ describe("agent CLI sessions", () => {
 			expect(runs()).toEqual([`login|${env}`]);
 			expect(existsSync(join(folder, ".fake-plaintext"))).toBe(false);
 
-			// the explicit opt-in runs the CLI's own switch first, then the same sign-in in the same folder
+			// An existing settings file stays under CLI control.
+			writeFileSync(join(folder, "settings.json"), "{}");
 			const retry = await api("POST", `${login}?plaintext=1`);
 			expect(retry.status).toBe(200);
 			const again = await until(`/acp/logins/${retry.json.id}`, (s) => Boolean(s.userCode));
@@ -1126,6 +1127,29 @@ describe("agent CLI sessions", () => {
 		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
 	}, 15_000);
 
+	test("Copilot can opt in without config support on a fresh profile, never through a symlink", async () => {
+		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added;
+		const folder = join(dir, "acp-profiles", key);
+		const settings = join(folder, "settings.json");
+		const login = `/acp/profiles/${key}/login?plaintext=1`;
+		try {
+			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			const target = join(folder, "unrelated");
+			symlinkSync(target, settings);
+			expect((await api("POST", login)).status).toBe(400);
+			expect(existsSync(target)).toBe(false);
+			rmSync(settings);
+			for (const file of [".fake-config-fail", ".fake-plaintext-required", ".fake-confirm"]) writeFileSync(join(folder, file), "");
+			const started = await api("POST", login);
+			expect(started.status).toBe(200);
+			let state = started.json;
+			for (let i = 0; i < 300 && state.status === "running"; i++) { await Bun.sleep(10); state = (await api("GET", `/acp/logins/${started.json.id}`)).json; }
+			expect(state.status).toBe("done");
+			expect(statSync(settings).mode & 0o777).toBe(0o600);
+			expect(readFileSync(join(folder, ".fake-log"), "utf8")).toMatch(/^login[^\n]+\n$/);
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	});
+
 	test("the explicit plaintext retry stops the sign-in when the CLI's config fails, without its output", async () => {
 		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
 		const key = (await api("POST", "/acp/profiles/add", { agent: "copilot" })).json.added as string;
@@ -1133,6 +1157,7 @@ describe("agent CLI sessions", () => {
 		try {
 			mkdirSync(folder, { recursive: true, mode: 0o700 });
 			writeFileSync(join(folder, ".fake-plaintext-required"), "");
+			writeFileSync(join(folder, "settings.json"), "{}");
 			writeFileSync(join(folder, ".fake-config-fail"), "");
 			const started = await api("POST", `/acp/profiles/${key}/login?plaintext=1`);
 			expect(started.status).toBe(200);
@@ -1155,6 +1180,7 @@ describe("agent CLI sessions", () => {
 		const url = `/acp/profiles/${key}/login?plaintext=1`;
 		try {
 			mkdirSync(folder, { recursive: true, mode: 0o700 });
+			writeFileSync(join(folder, "settings.json"), "{}");
 			writeFileSync(join(folder, ".fake-config-wait"), "");
 			const flow = (await api("POST", url)).json;
 			const log = join(folder, ".fake-log");

@@ -114,7 +114,7 @@ export interface SettingField {
 	 * keeps its value but is never required and never an error, so a choice that hides it never blocks a save.
 	 */
 	when?: SettingCondition;
-	/** Optional server-form presentation, never part of the stored setting. */
+	/** Optional form presentation, never part of the stored setting. */
 	tab?: string;
 	format?: "origin";
 	min?: number;
@@ -122,6 +122,8 @@ export interface SettingField {
 	options?: SettingOption[];
 }
 export const MAX_SETTING_FIELDS = 20;
+export const MAX_SETTING_TABS = 8;
+export const MAX_TAB_LABEL = 40;
 
 export interface ExtensionPackage {
 	manifest: {
@@ -269,10 +271,10 @@ function finite(source: Record<string, unknown>, name: string, path: string): nu
  * what `serverFields` uses to drop a key it does not know instead of failing the field.
  */
 export const SETTING_FIELD_KEYS: readonly string[] = Object.freeze([
-	"key", "type", "label", "description", "placeholder", "default", "required", "secret", "device", "readonly", "component", "when", "format", "min", "max", "options",
+	"key", "type", "label", "description", "placeholder", "default", "required", "secret", "device", "readonly", "component", "when", "tab", "format", "min", "max", "options",
 ]);
 
-function settingField(value: unknown, path: string, keys: Map<string, SettingField>): SettingField {
+function settingField(value: unknown, path: string, keys: Map<string, SettingField>, server = false): SettingField {
 	const source = object(value, path, SETTING_FIELD_KEYS);
 	const key = text(source.key, `${path}.key`, 40);
 	if (!matches(SETTING_KEY, key)) fail(`${path}.key`, "expected a letter followed by letters, digits or underscores (max 40)");
@@ -302,6 +304,16 @@ function settingField(value: unknown, path: string, keys: Map<string, SettingFie
 		const name = text(source.component, `${path}.component`, 40);
 		if (!matches(COMPONENT_NAME, name)) fail(`${path}.component`, "expected a PascalCase component name (max 40)");
 		field.component = name;
+	}
+	if (Object.hasOwn(source, "tab")) {
+		const tab = typeof source.tab === "string" ? source.tab.trim() : "";
+		// A server package may target a newer client. Ignore unsupported layout hints there only.
+		if (!tab || tab.length > MAX_TAB_LABEL) {
+			if (!server) fail(`${path}.tab`, `expected a label of 1–${MAX_TAB_LABEL} characters`);
+		} else {
+			if (!server && (key === "httpOrigin" || key === "httpToken")) fail(`${path}.tab`, `${key} must stay outside tabs`);
+			field.tab = tab;
+		}
 	}
 	if (Object.hasOwn(source, "when")) field.when = settingCondition(source.when, `${path}.when`, keys);
 
@@ -484,7 +496,7 @@ export function describeSettingErrors(fields: readonly SettingField[], errors: R
 
 /** One field of a list parsed field by field; `earlier` carries the fields before it, so `when` can name them. Throws on a bad field. */
 export function parseSettingField(input: unknown, index: number, earlier: Map<string, SettingField>): SettingField {
-	return settingField(input, `settings[${index}]`, earlier);
+	return settingField(input, `settings[${index}]`, earlier, true);
 }
 
 const COMPONENT_NAME = /^[A-Z][A-Za-z0-9]{0,39}$/;
@@ -591,6 +603,9 @@ export function parsePackage(input: unknown): ExtensionPackage {
 	if (Object.hasOwn(manifest, "settings")) {
 		const keys = new Map<string, SettingField>();
 		result.manifest.settings = array(manifest.settings, "manifest.settings", MAX_SETTING_FIELDS).map((value, index) => settingField(value, `manifest.settings[${index}]`, keys));
+		if (new Set(result.manifest.settings.map(f => f.tab).filter(Boolean)).size > MAX_SETTING_TABS) {
+			fail("manifest.settings", `expected at most ${MAX_SETTING_TABS} distinct tabs`);
+		}
 		if (permissions.includes("http-write") && keys.has("httpToken")) {
 			const originField = keys.get("httpOrigin");
 			if (!originField || originField.type !== "string" || originField.format !== "origin") {

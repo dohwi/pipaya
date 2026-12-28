@@ -2,7 +2,7 @@
 
 pipaya can run a chat on an agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`, `acp-opencode`, `acp-pi`. Copilot supports interactive ACP chats only. Use in-app GitHub device sign-in; the local marker is not a live token check. Email and quota readings are unavailable. If device login fails, check GitHub authorization and the server credential store first. File storage is a persistent plaintext opt-in for the owner in Settings, never enable it automatically.
 
-OpenCode and Pi Coding Agent (`setup.manual`) require server PATH installation and provider setup in a server terminal, not in-app login. Use the account card’s commands, then refresh models. Pi uses `pi-acp` and `pi`, not PI SDK; no pipaya MCP tools. Both are chat-only with no account or quota lookup.
+OpenCode and Pi Coding Agent (`setup.manual`) support server installation (`setup.canInstall`) or PATH binaries. Pi needs Node.js 22.19+. Provider setup still runs in a server terminal, not in-app login. Use the account card’s commands, then refresh models. Pi uses `pi-acp` and `pi`, not PI SDK; no pipaya MCP tools. Both are chat-only with no account or quota lookup.
 
 ## Accounts (profiles)
 

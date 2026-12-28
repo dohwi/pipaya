@@ -39,7 +39,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	const installMissing = () => {
 		const agents = new Set(profiles.list().filter((p) => p.enabled).map((p) => p.agent));
 		for (const agent of agents) {
-			if (AGENT_SPECS[agent].manual || profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
+			if (profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 		}
 	};
@@ -268,7 +268,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
-			if (AGENT_SPECS[agent].manual) throw badRequest("install this CLI on the server PATH");
+			if (AGENT_SPECS[agent].manual && profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed) return view();
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 			return view();
 		},

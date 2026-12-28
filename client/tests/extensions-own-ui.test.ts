@@ -168,6 +168,21 @@ describe("a server extension's own page code", () => {
 		await ui.ensure("s1", apiOf(() => SOURCES), "demo", "demo");
 		await ui.allow("s1", "demo", "demo");
 		expect(ui.stateOf("s1", "demo")).toEqual({ status: "error", message: "Top.svelte: boom" });
+		expect(ui.hasConsent("s1", "demo")).toBe(true);
+		ui.revoke("s1", "demo");
+		expect(ui.hasConsent("s1", "demo")).toBe(false);
+		expect(ui.stateOf("s1", "demo").status).toBe("ask");
+	});
+	test("revoking after a failed refresh never offers the previous source", async () => {
+		const ui = make(mem().storage);
+		await ui.ensure("s1", apiOf(() => SOURCES), "demo", "demo");
+		await ui.allow("s1", "demo", "demo");
+		await ui.ensure("s1", apiOf(() => { throw new Error("down"); }), "demo", "demo");
+		expect(ui.hasConsent("s1", "demo")).toBe(true);
+		ui.revoke("s1", "demo");
+		await ui.allow("s1", "demo", "demo");
+		expect(ui.stateOf("s1", "demo").status).toBe("off");
+		expect(ui.hasConsent("s1", "demo")).toBe(false);
 	});
 	test("a slower earlier fetch cannot overwrite a newer one", async () => {
 		const { storage } = mem();

@@ -9,7 +9,7 @@
  * See docs/i18n.md.
  */
 import { getLang, t } from "../i18n";
-import type { SettingField } from "./schema";
+import { MAX_SETTING_TABS, MAX_TAB_LABEL, type SettingField } from "./schema";
 
 /** Language tag -> { source text -> translation }. */
 export type TranslationTable = Record<string, Record<string, string>>;
@@ -59,10 +59,16 @@ export function displayValue(value: unknown, lang = getLang()): string {
 
 /** The fields with every label, hint, placeholder and option label in the language in use. Values and keys are untouched. */
 export function localizeFields(fields: readonly SettingField[], table: TranslationTable | undefined, lang = getLang()): SettingField[] {
-	if (!table) return [...fields];
+	const groups = new Set(fields.flatMap(f => f.tab ? [f.tab] : []));
+	if (!table && !groups.size) return [...fields];
 	const l = (s: string) => localize(s, table, lang);
-	return fields.map((f) => ({
+	const grouped = groups.size >= 2 && groups.size <= MAX_SETTING_TABS;
+	const titles = new Map(Array.from(groups, label => [label, l(label).trim()]));
+	// A translation must never merge distinct tabs or leave one unnamed.
+	const usable = new Set(titles.values()).size === groups.size && [...titles.values()].every(t => t && t.length <= MAX_TAB_LABEL);
+	return fields.map(({ tab, ...f }) => ({
 		...f,
+		...(tab && grouped ? { tab: usable ? titles.get(tab)! : tab } : {}),
 		label: l(f.label),
 		...(f.description !== undefined ? { description: l(f.description) } : {}),
 		...(f.placeholder !== undefined ? { placeholder: l(f.placeholder) } : {}),

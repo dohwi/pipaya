@@ -57,6 +57,11 @@ export class OwnPageUis {
 		return this.states[ownUiKey(serverId, name)] ?? { status: "off" };
 	}
 
+	/** A load failure does not erase an earlier approval. Keep it revocable. */
+	hasConsent(serverId: string, name: string): boolean {
+		return Object.hasOwn(this.consent, ownUiKey(serverId, name));
+	}
+
 	/** The page shows these settings to its components (`ext.settings`). */
 	setSettings(serverId: string, name: string, value: Record<string, unknown>): void {
 		// Called from an effect of the page: reading what it then writes must not make the effect depend on it.
@@ -90,7 +95,11 @@ export class OwnPageUis {
 			}
 			await this.start(key, id, name, sources, run);
 		} catch (cause) {
-			if (this.runs.get(key) === run) this.put(key, { status: "error", message: errorText(cause) });
+			if (this.runs.get(key) === run) {
+				// Revoking after a failed refresh must not offer an obsolete cached source for approval.
+				this.seen.delete(key);
+				this.put(key, { status: "error", message: errorText(cause) });
+			}
 		}
 	}
 
@@ -132,7 +141,7 @@ export class OwnPageUis {
 		writeOwnUiConsent(this.env.storage, this.consent);
 		this.runs.set(key, (this.runs.get(key) ?? 0) + 1);
 		const seen = this.seen.get(key);
-		this.put(key, seen ? { status: "ask", names: Object.keys(seen.sources.components) } : { status: "off" });
+		this.put(key, seen ? { status: "ask", names: Object.keys(seen.sources.components ?? {}) } : { status: "off" });
 	}
 
 	private async start(key: string, id: string, name: string, sources: OwnUiSources, run: number): Promise<void> {

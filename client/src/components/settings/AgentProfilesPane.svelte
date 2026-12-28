@@ -604,7 +604,7 @@
 										<p class="note status"><Spinner size={12} tone="muted" /> {t("서버가 {name}을(를) 설치하고 있습니다. 1~2분 걸릴 수 있습니다.", { name: p.agentName })}</p>
 									{:else if !p.setup.installed}
 										{#if p.setup.installError}<Notice tone="danger" size="sm">{p.setup.installError}</Notice>{/if}
-										<details class="manual" open={p.setup.manual}>
+										<details class="manual" open={p.setup.manual && !p.setup.canInstall}>
 											<summary>{t("직접 설치")}</summary>
 											<div class="cmd">
 												<code>{p.binary.install}</code>
@@ -721,7 +721,7 @@
 										{#if p.setup.installing}
 											<!-- nothing to press while the server installs -->
 										{:else if !p.setup.installed}
-											{#if p.setup.manual}
+											{#if p.setup.manual && !p.setup.canInstall}
 												<Button size="sm" onclick={() => refreshModels(p)}>{t("설치 확인")}</Button>
 											{:else}
 												<Button size="sm" variant="primary" disabled={installingAgent[p.agent]} onclick={() => install(p)}>{p.setup.installError ? t("다시 시도") : t("설치")}</Button>
