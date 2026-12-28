@@ -134,7 +134,12 @@ def android(tile, mark, out):
         # Android tints notification icons from alpha. Derive a white silhouette, not a washed-out colour image.
         size = round(24 * scale)
         icon = Image.new('RGBA', (size, size), 'white')
-        icon.putalpha(centered(square(mark, round(22 * scale)), size).getchannel('A'))
+        # Lift the bottom-heavy silhouette by 0.5dp, rounding down to preserve top padding.
+        glyph = square(mark, round(22 * scale)).getchannel('A')
+        inset = (size - glyph.width) // 2
+        mask = Image.new('L', icon.size)
+        mask.paste(glyph, (inset, inset - int(.5 * scale)))
+        icon.putalpha(mask)
         save(icon, out / f'drawable-{density}' / 'ic_stat_pipaya.png')
 
 
