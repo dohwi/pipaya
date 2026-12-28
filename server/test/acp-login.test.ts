@@ -99,6 +99,10 @@ test("provider failure can end sooner; a cancelled or rebound request cannot com
 		expect(failed.url).toBeUndefined();
 		expect(failed.userCode).toBeUndefined();
 		expect(JSON.stringify(failed)).not.toMatch(/ABCD-EFGHI|private-detail/);
+		// The denial is visible before the child exits. Its directory stays locked until then;
+		// only the unrelated login b should still hold a directory before we reuse a.
+		for (let i = 0; i < 200 && f.logins["directories"].size > 1; i++) await Bun.sleep(10);
+		expect(f.logins["directories"].size).toBe(1);
 		const racing = f.start("a", "claude", "process.exit(0)");
 		expect(f.logins.cancel(racing.id).status).toBe("cancelled");
 		await Bun.sleep(100);
