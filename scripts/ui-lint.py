@@ -279,6 +279,8 @@ def main():
                 hits.append((str(f.relative_to(ROOT)), "picker", "Use Segmented scale for model choices and ordered answers"))
         if f.name == "ModelPickerModal.svelte" and not re.search(r'<PickerModal\s+[^>]*\bwidth=(?:\{[^}]*|)"xl"', text):
             hits.append((str(f.relative_to(ROOT)), "picker", "Use the XL desktop width for the model grid"))
+        if f.name == "ModelPickerModal.svelte" and re.search(r"(?<![-\w])height:\s*[^;]*(?:--sheet-max|--modal-max-h)", text):
+            hits.append((str(f.relative_to(ROOT)), "picker", "Fit the model list up to the shared height cap"))
         if f.name == "ConfirmDialog.svelte" and not re.search(r"\bsheet\s*=\s*false\b", text):
             hits.append((str(f.relative_to(ROOT)), "sheet", "Keep confirmations centered by default"))
         if f.name == "PickerModal.svelte" and not re.search(r"<Modal\s+[^>]*\broomy\b", text):
