@@ -25,6 +25,7 @@
 		onchange,
 		oninput,
 		label,
+		centered = false,
 		id,
 		placeholder = "",
 		disabled = false,
@@ -53,6 +54,7 @@
 		oninput?: (text: string) => void;
 		/** accessible name when no <label for> points at the trigger */
 		label?: string;
+		centered?: boolean;
 		id?: string;
 		placeholder?: string;
 		disabled?: boolean;
@@ -319,6 +321,7 @@
 			type="button"
 			class="trigger"
 			data-tip={indicator?.label}
+			class:centered={centered && !cell}
 			role="combobox"
 			aria-haspopup="listbox"
 			aria-expanded={open}
@@ -433,6 +436,16 @@
 		font-size: var(--fs-md);
 		line-height: 20px;
 	}
+	/* Balance the chevron, letting long labels reclaim the empty leading track. */
+	.trigger.centered {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(28px, 1fr);
+		gap: 0;
+		padding-inline: 8px;
+		text-align: center;
+	}
+	.centered .text { grid-column: 2; }
+	.centered .chev { justify-self: end; }
 	.mono .trigger {
 		font-family: var(--mono);
 		font-size: var(--fs-sm);

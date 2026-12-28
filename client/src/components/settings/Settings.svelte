@@ -446,7 +446,7 @@
 		{:else}
 			{#if chips.length > 1}
 				<div class="target" class:external={server && !server.local}>
-					<Select size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
+					<Select centered size="sm" label={t("설정 범위")} value={server?.id ?? ""} onchange={showServer}
 						indicator={attention ? { tone: app.issueCount(attention.id) ? "danger" : "ok", label: `${app.serverLabel(attention)} · ${serverHint(attention.id)}` } : undefined}
 						leadingIcon={scopeIcon} options={serverOptions} />
 				</div>

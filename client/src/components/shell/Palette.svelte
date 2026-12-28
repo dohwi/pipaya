@@ -249,7 +249,7 @@
 			</div>
 			{#if spec.closeShortcut === "findChat" || workStatus}
 				<div class="filter">
-					<Select options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
+					<Select centered options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
 				</div>
 			{/if}
 			{#if resumable.length}
