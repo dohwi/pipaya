@@ -175,6 +175,9 @@ def main():
                     if abs(int(m.group(1))) > 9:
                         (allowed if ok else hits).append((where, "z-index", line.strip()))
             nc = re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+            # Blocking dialogs share the global scrim, including its reduced-transparency fallback.
+            if f.suffix == ".svelte" and re.search(r"\bbackdrop-filter\s*:\s*blur\(", nc) and f.name != "Lightbox.svelte":
+                hits.append((str(f.relative_to(ROOT)), "backdrop", "use the shared .modal-scrim for blocking dialogs"))
             if f.name == "SessionRow.svelte":
                 for m in re.finditer(r"\.from(?:\.place)?\s*\{([^{}]*)\}", nc):
                     if re.search(r"\b(?:flex-shrink\s*:\s*0|flex\s*:\s*(?:none|\d+\s+0))\b", m[1]):

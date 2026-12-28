@@ -33,7 +33,6 @@
 		maxHeight = "640px",
 		gutter = "var(--modal-gutter)",
 		layer = 1,
-		blurBackdrop = false,
 		elevated = false,
 		sheet = true,
 		roomy = false,
@@ -75,7 +74,6 @@
 		gutter?: string;
 		/** 1 for a modal over the page, +1 for each modal opened from another */
 		layer?: 1 | 2 | 3 | 4 | 5;
-		blurBackdrop?: boolean;
 		/** a raised surface, for pickers that open over another modal */
 		elevated?: boolean;
 		/** false: stays a centred card on phones instead of becoming a bottom sheet */
@@ -230,7 +228,7 @@
 {#snippet body()}
 	<!-- The backdrop is a pointer shortcut for closing; the keyboard closes the dialog with Esc (modalLayer). -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="scrim" class:blurBackdrop style:z-index="var(--z-scrim-{layer})" onpointerdown={press} onclick={dismiss} in:fadeIn|global out:fadeOut|global></div>
+	<div class="scrim modal-scrim" style:z-index="var(--z-scrim-{layer})" onpointerdown={press} onclick={dismiss} in:fadeIn|global out:fadeOut|global></div>
 	<div
 		class="modal {cls}"
 		data-part="modal"
@@ -271,21 +269,6 @@
 {/if}
 
 <style>
-	.scrim {
-		position: fixed;
-		inset: 0;
-		background: var(--scrim);
-	}
-	.scrim.blurBackdrop {
-		-webkit-backdrop-filter: blur(4px);
-		backdrop-filter: blur(4px);
-	}
-	@media (prefers-reduced-transparency: reduce) {
-		.scrim.blurBackdrop {
-			-webkit-backdrop-filter: none;
-			backdrop-filter: none;
-		}
-	}
 	.modal {
 		position: fixed;
 		left: 50%;

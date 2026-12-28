@@ -1496,6 +1496,21 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 	}
 }
 
+/* Shared by blocking dialogs and palettes, not drawers or anchored menus. */
+.modal-scrim {
+	position: fixed;
+	inset: 0;
+	background: var(--scrim);
+	-webkit-backdrop-filter: blur(4px);
+	backdrop-filter: blur(4px);
+}
+@media (prefers-reduced-transparency: reduce) {
+	.modal-scrim {
+		-webkit-backdrop-filter: none;
+		backdrop-filter: none;
+	}
+}
+
 /* Native <dialog> modals: the ::backdrop is not a child, so it fades through a flag set by lib/motion.ts. */
 dialog[open] {
 	animation: dialog-in var(--motion-normal) var(--ease);

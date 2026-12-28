@@ -458,7 +458,7 @@
 	</div>
 {/snippet}
 
-<Modal blurBackdrop onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
+<Modal onlistheading={(page) => (listHeading = page)} listInHeader={detailPhone} closeShortcut="settings" onclose={close} label={t("설정")} width="min(var(--modal-w-2xl), 960px)" height="calc(700px * var(--modal-h-scale))" maxHeight="700px" gutter="48px" safeArea>
 	<ModalHeader detail={detailPhone ? listHeading : null} title={detailPhone ? title : t("설정")} onclose={close} onback={detailPhone ? back : undefined}>
 		{#snippet actions()}
 			{#if server && chips.length > 1 && current.server && !listing && !words.length}

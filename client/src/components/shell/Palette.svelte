@@ -214,9 +214,9 @@
 {#if spec}
 	<!-- The backdrop is a pointer shortcut for closing; the keyboard closes the palette with Esc (modalLayer). -->
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-	<div class="scrim" onpointerdown={pressScrim} onclick={dismissScrim} in:fadeIn out:fadeOut></div>
+	<div class="scrim modal-scrim" style:z-index="var(--z-scrim-1)" onpointerdown={pressScrim} onclick={dismissScrim} in:fadeIn out:fadeOut></div>
 	<!-- Esc, Tab kept inside, focus back to the opener, app shortcuts muted: the same layer every modal uses -->
-	<div class="pal sheet" data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
+	<div class="pal sheet" class:centered={workStatus || spec.closeShortcut === "recentChats"} data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
 		<div class="head" use:sheetPull={{ onclose: close }}>
 			<span class="ttl">{spec.title}</span>
 			{#if chatPalette}
@@ -345,12 +345,6 @@
 {/snippet}
 
 <style>
-	.scrim {
-		position: fixed;
-		inset: 0;
-		z-index: var(--z-scrim-1);
-		background: var(--scrim);
-	}
 	.pal {
 		position: fixed;
 		z-index: var(--z-modal-1);
@@ -366,6 +360,16 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-panel);
 		overflow: hidden;
+	}
+	/* Centre browsing lists on whole pixels; keep search palettes pinned as results change. */
+	@media (width > 640px) {
+		.pal.centered {
+			top: 50%;
+			translate: -50% -50%;
+			left: round(down, 50%, 1px);
+			top: round(down, 50%, 1px);
+			translate: round(-50%, 1px) round(-50%, 1px);
+		}
 	}
 	.head {
 		flex: none;

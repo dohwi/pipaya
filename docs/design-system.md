@@ -252,6 +252,7 @@ When you add an icon or a button to a sidebar row: pick the column it belongs to
   Big screens grow L and up (and every dialog's height cap via `--modal-h-scale`): ≥1440×860 → 640 / 840 / 1040 / 1200, ×1.15;
   ≥1920×1040 → 720 / 960 / 1160 / 1360, ×1.3. Forms (XS–M) keep their width. A list dialog uses L or XL, not S.
   Settings is the exception: `min(2xl, 960px)` (a 680px pane beside the 220px nav), since its rows are a label and a right-aligned control and a wider pane only adds blank room between them.
+- Blocking dialogs and palettes share `.modal-scrim`: dim plus 4px backdrop blur, dim only with reduced transparency. Keep drawers and anchored menus separate.
 - Stacking: page layers `--z-popover` 20, `--z-dock` 25, `--z-droplayer` 30, `--z-notice` 40 (a pane's own toasts), `--z-drawer-scrim` / `--z-drawer` 49 / 50;
   dialogs `--z-scrim-1..5` / `--z-modal-1..5`; above them `--z-toast` 100 (the global toast strip), `--z-dropdown` 110, `--z-lightbox` 120, `--z-tooltip` 130.
   Anything that crosses components uses a token; a raw 0-9 stays inside one component (`ui-lint` flags anything higher without a comment).
