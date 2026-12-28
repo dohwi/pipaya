@@ -343,7 +343,18 @@
 
 	/* Match the settings strip below, including horizontal scrolling for long translations. */
 	.status-page :global(.tablist [role="tablist"] > [role="tab"]) { flex: 1 0 0; min-width: max-content; padding-inline: 8px; }
-	/* Inline warnings already convey tone through their icon and have no box padding. */
+	/* Keep the icon and heading together, independent of the width of the explanation. */
+	.status-page :global(.inline-alert.tone-warning:has(> strong)) {
+		grid-template-columns: minmax(16px, 1fr) minmax(0, max-content) minmax(16px, 1fr);
+		place-content: center;
+		text-align: center;
+		text-wrap: balance;
+		padding: 12px;
+		border-radius: var(--radius-control);
+		background: var(--bg-active);
+	}
+	.status-page :global(.inline-alert.tone-warning > strong + span) { grid-column: 1 / -1; }
+	.status-page :global(.inline-alert.tone-warning:has(> strong) > .alert-icon) { justify-self: end; }
 	.status-page :global(.alert.tone-warning:not(.inline-alert)) {
 		background: var(--bg-active);
 		color: var(--text);
