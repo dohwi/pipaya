@@ -19,11 +19,12 @@
 		if (!link) return;
 		if (choice.kind === "auto") return link.setSidebarIcon(key, null);
 		if (choice.kind === "tile") return link.setSidebarIcon(key, { ...(choice.text ? { text: choice.text } : {}), ...(choice.color ? { color: choice.color } : {}) });
+		if (choice.kind === "glyph" && choice.shape === saved?.shape && choice.color === saved.color) return;
 		const { icon } = await link.api.uploadIcon(choice.kind === "image" ? choice.picture : tileToPng(choice.tile));
-		await link.setSidebarIcon(key, { image: icon });
+		await link.setSidebarIcon(key, choice.kind === "glyph" ? { image: icon, shape: choice.shape, color: choice.color } : { image: icon });
 	}
 </script>
 
-<IconChooser {title} name={face.name} seed={face.seed} saved={saved && { image: !!saved.image, text: saved.text, color: saved.color }} autoNote={t("폴더의 .agents/icon.png나 저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다")} onsave={save} {onclose}>
+<IconChooser {title} name={face.name} seed={face.seed} saved={saved && { image: !!saved.image && !saved.shape, shape: saved.shape, text: saved.text, color: saved.color }} autoNote={t("폴더의 .agents/icon.png나 저장소의 로고를 쓰고, 없으면 이름의 첫 글자를 보여 줍니다")} onsave={save} {onclose}>
 	{#snippet current(which)}<ProjectMark {server} id={face.id} name={face.name} seed={face.seed} dirs={[]} fallback="folder" custom={which === "saved" ? saved : undefined} size={40} />{/snippet}
 </IconChooser>

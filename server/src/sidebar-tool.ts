@@ -17,7 +17,7 @@ import {
 import { SIDEBAR_POLICY, TAB_PIN_HINT } from "./peer-sidebar.ts";
 import { shapeTile } from "./icon-tile.ts";
 import { shapeOf } from "./shared/icon-shapes.ts";
-import { colorOf, ICON_COLOR_NAMES, type IconColor, type SidebarIcon, type SidebarIconMap } from "./shared/sidebar-icons.ts";
+import { colorOf, ICON_COLOR_NAMES, type SidebarIcon, type SidebarIconMap } from "./shared/sidebar-icons.ts";
 import type { ToolDef } from "./tools.ts";
 
 /**
@@ -254,12 +254,14 @@ export const sidebarTool: ToolDef = {
 								signal?.throwIfAborted();
 							} else if (p.shape) {
 								if (p.text) throw new Error("give either `shape` or `text`");
+								const shape = shapeOf(p.shape);
+								const color = colorOf(p.color);
 								const label = key.startsWith("manual:") ? findProject(over.projects, key).name : key.slice(key.lastIndexOf("/") + 1);
-								icon = { image: ops.icons.addPng(shapeTile(shapeOf(p.shape), label, colorOf(p.color))) };
+								icon = { image: ops.icons.addPng(shapeTile(shape, label, color)), shape, ...(color ? { color } : {}) };
 							} else {
 								if (!p.text && !p.color) throw new Error("sidebar set_icon needs `image`, `shape`, `text` or `color`");
-								const { image: _, ...tile } = ops.icons.list()[key] ?? {};
-								icon = { ...tile, ...(p.text ? { text: p.text } : {}), ...(p.color ? { color: p.color as IconColor } : {}) };
+								const held = ops.icons.list()[key];
+								icon = { ...(held?.image ? {} : held), ...(p.text ? { text: p.text } : {}), ...(p.color ? { color: colorOf(p.color) } : {}) };
 							}
 						}
 						const icons = ops.icons.set(key, icon);
