@@ -216,7 +216,7 @@
 	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 	<div class="scrim modal-scrim" style:z-index="var(--z-scrim-1)" onpointerdown={pressScrim} onclick={dismissScrim} in:fadeIn out:fadeOut></div>
 	<!-- Esc, Tab kept inside, focus back to the opener, app shortcuts muted: the same layer every modal uses -->
-	<div class="pal sheet" class:centered={workStatus || spec.closeShortcut === "recentChats"} data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
+	<div class="pal sheet" data-part="palette" role="dialog" aria-modal="true" aria-label={spec.title} use:modalLayer={{ onclose: close, closeBinding: spec.closeShortcut && app.prefs.bindings[spec.closeShortcut] }} in:paletteIn out:paletteOut>
 		<div class="head" use:sheetPull={{ onclose: close }}>
 			<span class="ttl">{spec.title}</span>
 			{#if chatPalette}
@@ -348,9 +348,13 @@
 	.pal {
 		position: fixed;
 		z-index: var(--z-modal-1);
-		top: min(calc(var(--dvh) * 0.14), 120px);
+		/* Centre every palette on whole pixels, including odd-sized windows and results. */
+		top: 50%;
 		left: 50%;
-		translate: -50% 0;
+		translate: -50% -50%;
+		left: round(down, 50%, 1px);
+		top: round(down, 50%, 1px);
+		translate: round(-50%, 1px) round(-50%, 1px);
 		width: min(var(--modal-w-l), calc(var(--vw) - var(--modal-gutter)));
 		max-height: min(560px, calc(var(--dvh) * 0.76));
 		max-height: round(down, min(560px, calc(var(--dvh) * 0.76)), 1px); /* whole pixels: 76% of 900 is 684 but of 844 641.44, and the list took the fraction */
@@ -360,16 +364,6 @@
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-panel);
 		overflow: hidden;
-	}
-	/* Centre browsing lists on whole pixels; keep search palettes pinned as results change. */
-	@media (width > 640px) {
-		.pal.centered {
-			top: 50%;
-			translate: -50% -50%;
-			left: round(down, 50%, 1px);
-			top: round(down, 50%, 1px);
-			translate: round(-50%, 1px) round(-50%, 1px);
-		}
 	}
 	.head {
 		flex: none;
@@ -431,6 +425,8 @@
 		.pal.sheet .listwrap { flex-grow: 1; }
 		.pal.sheet {
 			top: auto;
+			left: 50%;
+			translate: -50% 0;
 			bottom: 0;
 			width: var(--vw);
 			min-height: var(--sheet-min);
