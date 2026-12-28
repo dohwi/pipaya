@@ -25,7 +25,7 @@ export interface UITextNode { type: "text"; id: string; text: string; tone?: UIT
 export interface UIBadgeNode { type: "badge"; id: string; text: string; tone?: UITone }
 export interface UIDividerNode { type: "divider"; id: string }
 export interface UICodeNode { type: "code"; id: string; text: string; language?: string }
-export interface UIAlertNode { type: "alert"; id: string; text: string; title?: string; tone?: UITone }
+export interface UIAlertNode { type: "alert"; id: string; text: string; title?: string; tone?: UITone; inlineIcon?: "lock" | "check" | "info" | "alert" }
 export interface UIProgressNode { type: "progress"; id: string; label: string; value: number; max?: number }
 export interface UIStatNode { type: "stat"; id: string; label: string; value: string; hint?: string }
 export interface UITableColumn { id: string; label: string }
@@ -135,7 +135,7 @@ const NODE_KEYS: Readonly<Record<UINode["type"], readonly string[]>> = {
 	badge: ["type", "id", "text", "tone"],
 	divider: ["type", "id"],
 	code: ["type", "id", "text", "language"],
-	alert: ["type", "id", "text", "title", "tone"],
+	alert: ["type", "id", "text", "title", "tone", "inlineIcon"],
 	progress: ["type", "id", "label", "value", "max"],
 	stat: ["type", "id", "label", "value", "hint"],
 	table: ["type", "id", "columns", "rows", "caption"],
@@ -415,6 +415,7 @@ function parseNode(input: unknown, path: string, ctx: ParseContext, depth: numbe
 				copy(out, source, path, "language", label);
 				break;
 			case "alert":
+				copy(out, source, path, "inlineIcon", (v, p) => oneOf(v, p, ["lock", "check", "info", "alert"] as const));
 				out.text = text(required(source, path, "text"), `${path}.text`, UI_LIMITS.text);
 				copy(out, source, path, "title", (v, p) => text(v, p, UI_LIMITS.title));
 				copy(out, source, path, "tone", tone);

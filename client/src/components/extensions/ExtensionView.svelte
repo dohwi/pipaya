@@ -39,6 +39,7 @@
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import ExtensionView from "./ExtensionView.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import ExtensionIcon from "./ExtensionIcon.svelte";
 	import { fieldsIn, UIValidationError, validateUIEvent, type UIEvent, type UIFieldValue } from "../../lib/extensions/ui";
 
@@ -353,7 +354,8 @@
 	<pre class="code" role="region" tabindex="0" aria-label={node.language ? t("{name} 코드", { name: node.language }) : t("코드")} data-language={node.language}><code>{node.text}</code></pre>
 {:else if node.type === "alert"}
 	{@const tone = node.tone ?? "info"}
-	<div class="alert tone-{tone}" role={tone === "danger" || tone === "warning" ? "alert" : "status"}>
+	<div class="alert tone-{tone}" class:inline-alert={!!node.inlineIcon} role={tone === "danger" || tone === "warning" ? "alert" : "status"}>
+		{#if node.inlineIcon}<span class="alert-icon"><Icon name={node.inlineIcon} /></span>{/if}
 		{#if node.title}<strong>{node.title}</strong>{/if}
 		<span>{node.text}</span>
 	</div>
@@ -557,6 +559,18 @@
 
 	.alert { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--tone-soft); color: var(--tone); font-size: var(--fs-sm); line-height: 1.5; }
 	.alert strong { font-weight: 650; }
+	.alert.inline-alert {
+		display: grid;
+		grid-template-columns: 16px minmax(0, 1fr);
+		gap: 4px 8px;
+		background: none;
+		padding: 0;
+		color: var(--text-dim);
+	}
+	.inline-alert > * { grid-column: 2; }
+	.inline-alert strong { color: var(--text); }
+	.inline-alert .alert-icon { grid-area: 1 / 1; display: flex; color: var(--tone); height: 1.5em; align-items: center; }
+	.alert-icon :global(svg) { width: 16px; height: 16px; }
 	.alert.tone-neutral { color: var(--text); }
 
 	.progress { display: flex; flex-direction: column; gap: 4px; }
