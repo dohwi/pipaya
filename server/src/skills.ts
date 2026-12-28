@@ -11,7 +11,7 @@ export interface SkillRef {
 	description: string;
 	/** Absolute path of SKILL.md as discovered (this is the `location` the model reads). */
 	path: string;
-	/** Directory of SKILL.md; the only extra location the `read` tool may open outside the cwd. */
+	/** Directory of SKILL.md, the base for relative references in the skill. */
 	baseDir: string;
 	/** builtin = ships with the server and is offered in every session (lowest priority, can be switched off). */
 	scope: "global" | "project" | "builtin";
@@ -585,7 +585,7 @@ export function mentionedCalls(text: string, kind: "skill" | "prompt", names: st
 export function skillCallHint(skill: Pick<Skill, "name" | "path">, body: string, openTag: string): string {
 	const cut = body.length > MAX_INLINE_SKILL_CHARS;
 	const text = cut ? `${body.slice(0, MAX_INLINE_SKILL_CHARS)}\n[cut: read the rest from the file]` : body;
-	return `${openTag}The user explicitly invoked the skill "${skill.name}" (written as ${SKILL_CALL_PREFIX}${skill.name}). Follow it for this request. Its file is ${skill.path}; resolve relative paths in it against ${dirname(skill.path)}.\n\n${text}</pipaya-hint>`;
+	return `${openTag}The user explicitly invoked the skill "${skill.name}" (${SKILL_CALL_PREFIX}${skill.name}). Follow the text below for this request. Resolve paths relative to the folder of ${skill.path}.\n\n${text}</pipaya-hint>`;
 }
 
 /** Reads a skill file for inlining; null when it cannot be read. */
@@ -604,7 +604,7 @@ export function skillsPrompt(skills: SkillRef[]): string {
 	const one = (s: string) => xmlEscape(s.replace(/\s+/g, " ").trim());
 	const items = skills.map((s) => `- ${one(s.name)}: ${one(s.description)} (${s.path})`);
 	return [
-		"Skills: when a task matches one, read its file first; resolve relative paths against the file's directory.",
+		"Skills: read matching files first unless already included in full. Resolve relative paths from each file's directory.",
 		"<available_skills>",
 		...items,
 		"</available_skills>",

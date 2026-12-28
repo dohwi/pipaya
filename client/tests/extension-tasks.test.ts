@@ -58,6 +58,14 @@ describe("ExtensionTasks.run", () => {
 		expect(t.error).toBe("");
 		expect(t.result).toEqual({ tone: "danger", title: "Could not load", detail: "bad file" });
 	});
+	test("a rejected update replaces the last success instead of showing both", async () => {
+		const t = new ExtensionTasks();
+		await t.run("srv:first", () => { t.success = "updated"; });
+		expect(t.success).toBe("updated");
+		await t.run("srv:next", () => { throw new Error("denied"); }, "Update failed");
+		expect(t.success).toBe("");
+		expect(t.result?.detail).toBe("denied");
+	});
 	test("a thrown non-Error is shown as text", async () => {
 		const t = new ExtensionTasks();
 		await t.run("a", () => { throw "plain"; });

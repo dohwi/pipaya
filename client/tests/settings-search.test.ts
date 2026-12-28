@@ -56,6 +56,8 @@ describe("settings search", () => {
 			["멘션 미리 보기 카드", ["호버", "hover preview", "미리보기 카드"]],
 			["보내기 키", ["보내기 키", "ctrl+enter", "send key"]],
 			["실행 중 보내기", ["실행 중", "running enter", "steer queue"]],
+			["새 채팅 효과", ["배경 효과", "seasonal"]],
+			["출력 속도 표시", ["output speed", "푸터 평균"]],
 			["동작 줄이기", ["동작 줄이기", "reduced motion", "애니메이션"]],
 		];
 		for (const [title, queries] of cases) {
@@ -180,6 +182,7 @@ describe("모델 sub-tabs", () => {
 		expect(resolveSettingsTab("agent")).toEqual({ tab: "models" });
 		expect(resolveSettingsTab("acp:Bad Id")).toEqual({ tab: "general" });
 		expect(isModelsSub("acp:agy")).toBe(true);
+		expect(resolveSettingsTab("acp:copilot")).toEqual({ tab: "models", sub: "acp:copilot" });
 		expect(isModelsSub("acp:")).toBe(false);
 		expect(isModelsSub(undefined)).toBe(false);
 	});
@@ -195,7 +198,7 @@ describe("모델 sub-tabs", () => {
 	});
 	test("search finds the PI SDK sign-ins and the agent CLI accounts on their own tabs", () => {
 		for (const q of ["oauth", "pi sdk", "구독 로그인"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "pisdk"), q).toBe(true);
-		for (const q of ["agy", "codex", "모델 숨기기"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "acp"), q).toBe(true);
+		for (const q of ["agy", "codex", "copilot", "코파일럿", "모델 숨기기"]) expect(find(q).some((h) => h.target.tab === "models" && h.target.sub === "acp"), q).toBe(true);
 		expect(find("fallback").find((h) => h.title === "폴백 모델")?.target).toEqual({ tab: "models", sub: "defaults" });
 		for (const q of ["시스템 모델", "이미지 모델", "컨텍스트 압축 모델", "새 대화 기본 모델"]) expect(find(q).find((h) => h.title === q)?.target, q).toEqual({ tab: "models", sub: "defaults" });
 		expect(find("모델 연결").find((h) => h.title === "모델 연결")?.target).toEqual({ tab: "models", sub: "api" });

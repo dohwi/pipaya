@@ -73,11 +73,11 @@ const need = <T>(v: T | undefined, what: string, action: Action): T => {
 };
 
 const DESCRIPTION = [
-	"Schedule prompts only when the user requests later or recurring work. Times are server-local unless `at` includes an offset. Busy or closed targets skip due runs; nothing queues.",
-	"list: this session's tasks, timing, next/last runs and server time; all:true includes every session.",
-	"create: prompt + one of at, inMinutes or everyMinutes (first run after one interval). Target this session, another one (session: @name) or a new dedicated chat (newChat:true, same folder and model). Write self-contained instructions: the run sees only its target's conversation, and nobody may be there to clarify.",
-	"update/delete: only tasks owned or created by this session. Keep the schedule type (one-time or repeating); enabled:false pauses.",
-	"run: send now, consuming a one-time task. Refused if the target is busy, including this session during your run.",
+	"Schedule only user-requested later/recurring work. Server time unless offset given. Busy/closed targets skip runs, never queue.",
+	"list: this session's tasks, runs and server time (all:true for all sessions).",
+	"create: self-contained prompt + exactly one of at, inMinutes, everyMinutes (first run after one interval). Target this session, session:@name or newChat:true (same folder/model). Only target history is available; don't rely on clarification.",
+	"update/delete: only tasks this session owns or created. Keep one-time/repeating type. enabled:false pauses.",
+	"run now consumes one-time tasks; refused for busy targets including this session.",
 ].join("\n");
 
 export const scheduleTool: ToolDef = {

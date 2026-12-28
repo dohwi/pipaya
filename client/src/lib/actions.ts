@@ -64,6 +64,8 @@ import { voice, voiceKeyPress } from "./voice.svelte";
 import { takesTier, tierChoices } from "./service-tier";
 import { availableThinkingLevels, createSerialQueue, startingThinkingLevel } from "./thinking";
 import { t, msg } from "./i18n";
+import { paneInput, releaseSidebarFocus } from "./focus-rescue";
+import { isTouch } from "./format";
 import { viewport } from "./viewport.svelte";
 
 
@@ -700,6 +702,9 @@ const RUN: Record<Exclude<ActionId, FollowUpId>, () => void | Promise<void>> = {
 };
 
 export function runAction(id: ActionId, fromKey = false) {
+  if (fromKey && !isTouch() && !topLayer()) {
+    releaseSidebarFocus(document, () => paneInput(app.liveChatPeekId ?? app.activeId));
+  }
   if (fromKey && isNavAction(id)) navChain.mark();
   else navChain.clear();
   if (isFollowUp(id)) {
@@ -1080,6 +1085,6 @@ export function resetKeyboard() {
   navChain.clear();
   resetMouseNav();
   endExtensionHold("blur");
-  // The keyup of a held voice recording will not arrive either: stop it rather than leave the microphone open.
-  voiceKeyPress.cancel();
+  // The keyup may not arrive. Only a confirmed native microphone prompt can take over this hold.
+  voiceKeyPress.blur();
 }

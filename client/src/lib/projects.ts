@@ -1,8 +1,7 @@
 /**
  * Projects in the sidebar: the folders of one git repository (its main checkout, its worktrees and folders inside them)
- * listed together under one header, each folder labelled by the branch checked out there. Folders outside a repository,
- * and a single folder without a workdir move, stay plain folder rows. The server says which repository a folder is in
- * (`POST /fs/repos`, read from `.git` without starting git); a server from before that lists every folder on its own.
+ * listed together under one header. sidebarTree also keeps single checkouts and groups non-repository siblings
+ * by parent after the server resolves their repository status (POST /fs/repos).
  */
 import { dirSessions, tabPanes, type DirBlock } from "./nav";
 import { tilde } from "./format";
@@ -29,7 +28,7 @@ export interface RepoInfo {
 export type RepoMap = Readonly<Record<string, RepoInfo | null | undefined>>;
 
 /** One entry of a server's list: a plain folder, or a project holding folders together. */
-export type SidebarBlock = { kind: "dir"; dir: DirBlock } | { kind: "project"; root: string; dirs: DirBlock[]; manual?: boolean };
+export type SidebarBlock = { kind: "dir"; dir: DirBlock } | { kind: "project"; root: string; dirs: DirBlock[]; manual?: boolean; parent?: boolean };
 
 /** True when `path` is the repository's main checkout (matches `projectBlocks` leading-folder pinning, including symlinked checkouts). */
 export function isMainCheckout(path: string, root: string, repos: RepoMap): boolean {
@@ -87,10 +86,12 @@ export function projectHomeDir(o: {
 	dirs: readonly DirBlock[];
 	repos: RepoMap;
 	manualDirs: readonly string[];
+	parent?: boolean;
 	manualWorkdir?: string;
 	serverRoot?: string;
 }): string {
 	const { root, dirs, repos } = o;
+	if (o.parent && dirs[0]) return dirs[0].path;
 	if (isManualRoot(root)) {
 		const explicit = o.manualWorkdir?.trim();
 		if (explicit) return explicit;
@@ -280,6 +281,42 @@ export function projectBlocks(dirs: readonly DirBlock[], repos: RepoMap, over: P
 		}
 	}
 	return blocks;
+}
+
+/** Keep automatic headers out of saved manual membership. A pending repo lookup, an explicit
+ * opt-out or a path without a real parent stays standalone. Git owns its root on collisions. */
+export function sidebarTree(dirs: readonly DirBlock[], repos: RepoMap, over: ProjectOverrides = {}): SidebarBlock[] {
+	const blocks = projectBlocks(dirs, repos, over);
+	const separate = new Set(over.ungrouped);
+	const roots = new Set(blocks.flatMap((b) => b.kind === "project" ? [b.root] : repos[b.dir.path]?.root ?? []));
+	const parents = new Map<string, DirBlock[]>();
+	const tree: SidebarBlock[] = [];
+	for (const b of blocks) {
+		if (b.kind === "project" || separate.has(b.dir.path)) {
+			tree.push(b);
+			continue;
+		}
+		const { path } = b.dir;
+		const repo = repos[path];
+		if (repo) {
+			tree.push({ kind: "project", root: repo.root, dirs: [b.dir] });
+			continue;
+		}
+		const parent = repo === null && /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(path)
+			? path.replace(/[\\/]+$/, "").replace(/[\\/]+[^\\/]+$/, "") : "";
+		if (!parent || /^[A-Za-z]:$/.test(parent) || roots.has(parent)) {
+			tree.push(b);
+			continue;
+		}
+		const members = parents.get(parent);
+		if (members) members.push(b.dir);
+		else {
+			const siblings = [b.dir];
+			parents.set(parent, siblings);
+			tree.push({ kind: "project", root: parent, parent: true, dirs: siblings });
+		}
+	}
+	return tree;
 }
 
 /** Where a block stands in the saved order: the earliest place of its folders (a borrowed home's for a moved worktree). */

@@ -7,7 +7,7 @@
 
 	/**
 	 * One tile of the limit strip: the maker's mark over a column of mini bars per model pool (5-hour on top, weekly
-	 * under it), neutral bars, warn / danger when low. Pointer and click handling belong to the strip
+	 * under it), brand bars, warn / danger when low. Pointer and click handling belong to the strip
 	 * (one popover for every tile); this only draws and reports.
 	 */
 	let {
@@ -77,7 +77,7 @@
 	{/if}
 	<span class="bars" class:multi={columns.length > 1} aria-hidden="true">
 		{#each columns as col}
-			<span class="col">
+			<span class="col" style:--bar={col.color}>
 				{#each col.bars as b}
 					<span class="track" class:unknown={b.remaining === null}>
 						{#if b.remaining !== null && b.remaining > 0}<span class="fill" data-tone={b.tone} style:width="{b.remaining}%"></span>{/if}
@@ -103,9 +103,6 @@
 		scroll-snap-align: start;
 		transition: background var(--motion-fast) var(--ease);
 	}
-	.meter[aria-expanded="true"] {
-		background: color-mix(in srgb, var(--text) 12%, transparent);
-	}
 	.meter:focus-visible {
 		outline-offset: -2px; /* inside the meter so the sideways scroller never clips the ring */
 	}
@@ -113,6 +110,13 @@
 		.meter:hover {
 			background: color-mix(in srgb, var(--text) 8%, transparent);
 		}
+	}
+	.meter[aria-expanded="true"] {
+		background: var(--info-soft);
+	}
+	.meter[aria-expanded="true"]:not(:focus-visible) {
+		outline: 1px solid var(--info);
+		outline-offset: -1px;
 	}
 	.glyph {
 		display: block;
@@ -160,7 +164,7 @@
 		height: 100%;
 		min-width: 2px;
 		border-radius: inherit;
-		background: var(--text-dim);
+		background: color-mix(in srgb, var(--bar) 60%, var(--text));
 		transition: width var(--motion-normal) var(--ease-std);
 	}
 	.fill[data-tone="warn"] {

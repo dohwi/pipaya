@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from "svelte";
 	import Guard from "../ui/Guard.svelte";
 	import { needsCliChatUpdate } from "../../lib/agent-family";
 	import { sessionTitle } from "../../lib/session-title";
@@ -40,6 +41,7 @@
 	import { viewport } from "../../lib/viewport.svelte";
 	import { holdPrevious } from "../../lib/hold-previous.svelte";
 
+	const loadResults = () => import("../chat/ChatResultsDialog.svelte");
 	const loadTerminal = () => import("../terminal/TerminalView.svelte");
 
 	/**
@@ -51,6 +53,13 @@
 
 	const focused = $derived(peek ? true : (!app.chatPeek && (!grouped || id === app.activeId)));
 	setPane(() => ({ id, focused }));
+	const results = $derived(app.ui.resultsDialog);
+	const showingResults = $derived(!peek && focused && results && results.id === id && results.serverId === app.serverId);
+	$effect(() => {
+		if (!showingResults) return;
+		const target = results;
+		return () => { if (app.ui.resultsDialog === target) app.ui.resultsDialog = null; };
+	});
 
 	// Track mounted panes per session so `/btw` is discarded only when the last pane leaves that session.
 	$effect(() => {
@@ -62,6 +71,19 @@
 	const group = $derived(grouped && id ? app.groupOf(id) : undefined);
 	const full = $derived(app.isFull(group?.id));
 	const zoomed = $derived(grouped && !!id && (full || app.zoomId === id));
+	// Zoom swaps the bar for a corner control. Keep keyboard focus on the equivalent button, including on Esc,
+	// but never take it back from another pane, a dialog or the composer.
+	let zoomButton: HTMLButtonElement | undefined;
+	$effect.pre(() => {
+		if (!grouped) return;
+		const corner = zoomed && !viewport.narrow;
+		if (!zoomButton?.matches(":focus-visible")) return;
+		void tick().then(() => {
+			if (id === app.activeId && document.activeElement === document.body && corner === (zoomed && !viewport.narrow)) {
+				zoomButton?.focus({ preventScroll: true });
+			}
+		});
+	});
 	/** The button: full mode toggles back to the grid, otherwise the temporary zoom. */
 	function toggleZoom() {
 		if (!id) return;
@@ -125,10 +147,24 @@
 	}
 </script>
 
+{#snippet zoomToggle()}
+	<button
+		bind:this={zoomButton}
+		class="x tap"
+		onpointerdown={(e) => e.stopPropagation()}
+		onclick={toggleZoom}
+		aria-label={zoomed ? t("작게 보기") : t("크게 보기")}
+		data-tip={zoomed ? (full ? t("작게 보기") : t("작게 보기 (Esc)")) : t("크게 보기")}
+	><Icon name={zoomed ? "shrink" : "expand"} /></button>
+{/snippet}
+
 <!-- Only listens (capture) to move focus to this pane when something inside it is pressed or focused; it is not itself a control. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
-	<!-- zoomed: the session strip above carries the title, path and shrink button, so this bar would only repeat it -->
+<section class="pane" data-part="pane" data-pane={id ?? undefined} class:grouped class:centered class:kb={viewport.keyboard} class:focused={grouped && focused} class:finished={grouped && !focused && state === "done"} onpointerdowncapture={focusPointer} onfocusincapture={focus}>
+	{#if results && showingResults}
+		{#key results}<Lazy load={loadResults} target={results} onclose={() => (app.ui.resultsDialog = null)} />{/key}
+	{/if}
+	<!-- Zoomed: the strip carries the title; the path and shrink control move to the corner. -->
 	{#if grouped && id && (!zoomed || viewport.narrow)}
 		<header
 			class="bar"
@@ -140,7 +176,7 @@
 				e.preventDefault();
 				rename.start(id, titleNow());
 			}}
-			title={t("끌어서 다른 칸으로 옮기기 · 더블 클릭으로 전체 화면 전환")}
+			data-tip={rename.is(id) ? undefined : t("끌어서 다른 칸으로 옮기기 · 더블 클릭으로 전체 화면 전환")}
 			ondblclick={(e) => {
 				if ((e.target as HTMLElement).closest("button, input, .t")) return;
 				if (group) app.toggleFull(group.id);
@@ -165,17 +201,19 @@
 			<span class="tt">
 				{#if term}
 				<span class="t">{term.title}{#if app.terminalSupport}<span class="os mono">{platformName(app.terminalSupport.platform)}</span>{/if}</span>
-				<span class="cwd mono" title={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
+				<span class="cwd mono" data-tip={term.cwd}>{term.cwd.split(/[\\/]/).slice(-2).join("/")}</span>
 				{:else}
-				{#snippet label()}{#if tag}<span class="who mono {state}" title={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
+				{#snippet label()}{#if tag}<span class="who mono {state}" data-tip={session?.name ? t("이 대화의 이름. 다른 대화에서 @{name}(으)로 부를 수 있습니다", { name: session.name }) : tag.title}>{tag.text}</span>{/if}{session ? sessionTitle(session.title) : t("대화")}{/snippet}
 				<span class="t" use:marquee={`${tag?.text ?? ""}${session ? sessionTitle(session.title) : ""}`}><span class="track"><span class="mq">{@render label()}</span><span class="dup" aria-hidden="true">{@render label()}</span></span></span>
-				{#if session}<span class="cwd mono" title={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
+				{#if session}<span class="cwd mono" data-tip={workDir(session)}>{workDir(session).split(/[\\/]/).slice(-2).join("/")}</span>{/if}
 				{/if}
 			</span>
 			{/if}
-			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={toggleZoom} aria-label={zoomed ? t("작게 보기") : t("크게 보기")} title={zoomed ? (full ? t("작게 보기") : t("작게 보기 (Esc)")) : t("크게 보기")}><Icon name={zoomed ? "shrink" : "expand"} /></button>
-			<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.leaveGroup(id)} aria-label={t("그룹에서 빼기")} title={t("그룹에서 빼기")}><Icon name="unlink" /></button>
-			{#if isTerm}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.closeTerminal(id)} aria-label={t("터미널 닫기")} title={t("터미널 닫기 (셸 종료)")}><Icon name="x" /></button>{/if}
+			<div class="tools">
+				{@render zoomToggle()}
+				<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.leaveGroup(id)} aria-label={t("그룹에서 빼기")} data-tip={t("그룹에서 빼기")}><Icon name="unlink" /></button>
+				{#if isTerm}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={() => app.closeTerminal(id)} aria-label={t("터미널 닫기")} data-tip={t("터미널 닫기 (셸 종료)")}><Icon name="x" /></button>{/if}
+			</div>
 		</header>
 	{/if}
 
@@ -183,8 +221,8 @@
 		<!-- the title bar is hidden while zoomed: the path and the shrink button float in the pane's top-right corner -->
 		{@const dir = term?.cwd ?? (session ? workDir(session) : "")}
 		<div class="corner">
-			{#if dir}<span class="cwd mono" title={dir}>{dir.split(/[\\/]/).slice(-2).join("/")}</span>{/if}
-			<button class="x tap" onclick={toggleZoom} aria-label={t("작게 보기")} title={full ? t("작게 보기") : t("작게 보기 (Esc)")}><Icon name="shrink" /></button>
+			{#if dir}<span class="cwd mono" data-tip={dir}>{dir.split(/[\\/]/).slice(-2).join("/")}</span>{/if}
+			{@render zoomToggle()}
 		</div>
 	{/if}
 
@@ -267,17 +305,24 @@
 		overflow: hidden;
 	}
 	.pane.focused {
-		/* a full-strength accent frame reads far heavier than the 1px --border lines around it; blend toward them */
-		border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+		border-color: var(--info);
 	}
-	/* finished while the user was elsewhere: green frame + title bar until the pane is looked at */
-	.pane.finished {
-		border-color: var(--ok);
-		box-shadow: 0 0 0 1px var(--ok);
+	.focused .bar {
+		background: color-mix(in srgb, var(--info) 9%, var(--bg));
+	}
+	/* A short leading stroke marks the current pane even without colour. A completed neighbour keeps its
+	   green header, not a second, heavier selection frame. */
+	.focused .bar::before {
+		content: "";
+		position: absolute;
+		left: 0;
+		width: 4px;
+		height: 20px;
+		background: var(--info);
+		border-radius: 0 var(--radius-pill) var(--radius-pill) 0;
 	}
 	.pane.finished .bar {
 		background: var(--ok-soft);
-		border-bottom-color: var(--ok);
 	}
 	.pane.finished .t {
 		color: var(--ok);
@@ -287,8 +332,8 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		height: 38px;
-		padding: 0 4px 0 8px;
+		height: 37px; /* 36px content + bottom hairline */
+		padding: 0 4px 0 12px;
 		background: var(--bg-side);
 		border-bottom: 1px solid var(--border);
 		cursor: grab;
@@ -297,7 +342,12 @@
 	.bar:active {
 		cursor: grabbing;
 	}
-	/* takes all the free width so the badge and the unlink button sit at the right edge */
+
+	.tools {
+		display: flex;
+		gap: 4px;
+	}
+	/* Keep room for the title even when the last two folders have long names. */
 	.tt {
 		flex: 1;
 		min-width: 0;
@@ -305,7 +355,12 @@
 		align-items: center;
 		gap: 8px;
 	}
-	/* pushed to the right edge of the title area, next to the badge / unlink button */
+	.tt .cwd {
+		max-width: 36%;
+	}
+	@container (max-width: 360px) {
+		.tt .cwd { display: none; }
+	}
 	.ticon {
 		display: grid;
 		place-items: center;
@@ -337,7 +392,7 @@
 		margin-left: auto;
 		font-size: var(--fs-2xs);
 		line-height: 16px;
-		color: var(--text-faint);
+		color: var(--text-dim);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -348,13 +403,14 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
-		font-size: var(--fs-xs);
-		line-height: 16px;
-		font-weight: 600;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		font-weight: 500;
 		color: var(--text-dim);
 	}
 	.who {
 		margin-right: 4px;
+		font-size: var(--fs-2xs);
 		color: var(--text-dim);
 		font-weight: 700;
 	}
@@ -363,6 +419,7 @@
 	.who.done { color: var(--ok); }
 	.who.failed { color: var(--danger); }
 	.focused .t {
+		font-weight: 600;
 		color: var(--text);
 	}
 	/* a title that does not fit flows by while the pane is focused, looping back to its start */
@@ -407,10 +464,17 @@
 		flex: none;
 		display: grid;
 		place-items: center;
-		width: 24px;
-		height: 24px;
+		width: 28px;
+		height: 28px;
 		border-radius: var(--radius-xs);
-		color: var(--text-faint);
+		color: var(--text-dim);
+	}
+	.x:focus-visible,
+	.bar:focus-visible {
+		outline-offset: -2px;
+	}
+	.x:active {
+		background: var(--bg-active);
 	}
 	@media (hover: hover) {
 		.x:hover {
@@ -419,8 +483,8 @@
 		}
 	}
 	.x :global(svg) {
-		width: 14px;
-		height: 14px;
+		width: 16px;
+		height: 16px;
 		stroke-width: 1.9;
 	}
 	.corner {
@@ -431,18 +495,17 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
+		max-width: calc(100% - 32px);
 		padding-left: 8px;
-		border-radius: var(--radius-xs);
-		background: color-mix(in srgb, var(--bg) 85%, transparent);
-		backdrop-filter: blur(4px);
+		border-radius: var(--radius-sm);
+		background: var(--bg-elev);
+		border: 1px solid var(--border);
+	}
+	.corner .x {
+		color: var(--info);
 	}
 	.corner .cwd {
 		max-width: 240px;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
 	}
 	.body {
 		flex: 1;
@@ -469,10 +532,9 @@
 	/* A touch keyboard took the bottom half: the composer rests on it like in a chat and the greeting centres in what is left above, instead of the whole block sliding up. */
 	.pane.centered.kb > .body { justify-content: center; }
 	.pane.centered.kb::after { content: none; }
-	/* touch: the 44px hit box fills the 8px gap edge to edge (height stays 44px) without covering a neighbour */
 	@media (pointer: coarse) {
-		.bar .x.tap::after {
-			width: calc(100% + 8px);
-		}
+		.bar { height: 45px; /* 44px targets + hairline */ }
+		.x { width: 36px; height: 36px; }
+		.tools { gap: 8px; /* adjacent 44px tap targets meet but never overlap */ }
 	}
 </style>

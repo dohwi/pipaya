@@ -1,12 +1,14 @@
 <script lang="ts">
 	import { savedSecretMask } from "../../lib/connection-form";
 	import Button from "../ui/Button.svelte";
+	import Icon from "../ui/Icon.svelte";
 	import { t } from "../../lib/i18n";
 	import type { Component } from "svelte";
-	import Accordion from "../ui/Accordion.svelte";
+	import Segmented from "../ui/Segmented.svelte";
 	import Select from "../ui/Select.svelte";
 	import Switch from "../ui/Switch.svelte";
 	import { describeSettingErrors, fillSettingDefaults, resolveSettings, settingShown, type SettingField } from "../../lib/extensions/schema";
+	import { edgeFade } from "../../lib/edge-fade";
 	import { collapseIn, collapseOut } from "../../lib/motion";
 	import { displayValue } from "../../lib/extensions/translations";
 	import { extensions } from "../../lib/extensions/host.svelte";
@@ -51,6 +53,8 @@
 	const kept = $derived(extensionDrafts.get(draftKey));
 	const draft = $derived(kept?.fields ?? savedForm);
 	const jsonDraft = $derived(kept?.json ?? null);
+	let advanced = $state(false);
+	const advancedId = $props.id();
 	function edit(key: string, next: unknown) {
 		extensionDrafts.edit(draftKey, { fields: { ...draft, [key]: next } });
 	}
@@ -63,6 +67,61 @@
 	const resolved = $derived(resolveSettings(effectiveFields, clean));
 	/** The fields on the form right now: one with `when` comes and goes with the choice it depends on. */
 	const shown = $derived(fields.filter((field) => settingShown(field, resolved.values)));
+
+	// Navigation is local: visiting a tab must never change a draft or write a setting.
+	let selected = $state("");
+	const grouped = $derived(fields.some(f => f.tab));
+	const changed = (f: SettingField) => {
+		if (f.readonly) return false;
+		const before = savedForm[f.key], after = clean[f.key];
+		// As in resolveSettings, empty text and no value both mean unset.
+		return f.type === "string" || f.type === "select" ? (before ?? "") !== (after ?? "") : before !== after;
+	};
+	// An inactive tab still saves, but a change hidden by a dependency must not silently take effect.
+	const hiddenEdits = $derived(grouped ? fields.filter(f => !shown.includes(f) && changed(f)) : []);
+	function revertHidden() {
+		const next = { ...draft };
+		for (const f of hiddenEdits) {
+			if (Object.hasOwn(savedForm, f.key)) next[f.key] = savedForm[f.key];
+			else delete next[f.key];
+		}
+		extensionDrafts.edit(draftKey, { fields: next });
+	}
+
+	const tabs = $derived.by(() => {
+		const groups = new Map<string, SettingField[]>();
+		for (const f of shown) {
+			if (!f.tab) continue;
+			const items = groups.get(f.tab) ?? [];
+			items.push(f);
+			groups.set(f.tab, items);
+		}
+		return Array.from(groups, ([label, items], i) => {
+			const error = items.some(f => resolved.errors[f.key]);
+			const edited = items.some(changed);
+			return {
+				id: label, label, items, error, edited,
+				domId: `${advancedId}-tab-${i}`, controls: `${advancedId}-panel-${i}`,
+			};
+		});
+	});
+	const current = $derived(tabs.find(tab => tab.id === selected) ?? tabs[0]);
+
+	// Keep a restored tab visible without scrolling the surrounding settings dialog.
+	function tabStrip(node: HTMLElement, _selected: string) {
+		const bar = node.querySelector<HTMLElement>('[role="tablist"]')!;
+		const fade = edgeFade(bar);
+		function reveal() {
+			const tab = bar.querySelector<HTMLElement>('[aria-selected="true"]');
+			if (!tab) return;
+			const bounds = bar.getBoundingClientRect();
+			const rect = tab.getBoundingClientRect();
+			if (rect.left < bounds.left || rect.right > bounds.right) bar.scrollLeft += rect.left - bounds.left + (rect.width - bounds.width) / 2;
+		}
+		const resize = new ResizeObserver(reveal);
+		resize.observe(bar);
+		return { update: () => queueMicrotask(reveal), destroy: () => { resize.disconnect(); fade.destroy(); } };
+	}
 
 	$effect(() => extensionDrafts.followSaved(draftKey, clean, savedForm));
 
@@ -84,7 +143,7 @@
 
 	function saveForm(event: SubmitEvent) {
 		event.preventDefault();
-		if (disabled || !resolved.ok) return;
+		if (disabled || !resolved.ok || hiddenEdits.length) return;
 		onsave({ ...clean });
 	}
 	function saveJson() {
@@ -101,43 +160,49 @@
 		{#if field.description}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
 	{:else}
 		{#if field.type === "boolean"}
-			<!-- on / off is a Switch (DESIGN.md rule 8): label and description on the left, the switch on the right -->
-			<div class="swrow">
-				<span class="swtext">
-					<span class="name">{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</span>
-					{#if field.description}<span class="hint" id={hintId(field.key)}>{field.description}</span>{/if}
-				</span>
+			<div class="choice">
+				<span class="name">{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span>{/if}</span>
 				<Switch checked={draft[field.key] === true} {disabled} label={field.label} describedby={describedBy(field)} onchange={(on) => { edit(field.key, on); }} />
 			</div>
 		{:else}
-			<label class="name" for={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</label>
+			{#snippet fieldLabel()}
+				<label class="name" for={fieldId(field.key)}>{field.label}{#if field.required}<span class="req" aria-hidden="true"> *</span><span class="sr-only"> ({t("필수")})</span>{/if}</label>
+			{/snippet}
 			{#if field.type === "select"}
-				<Select
-					id={fieldId(field.key)}
-					{disabled}
-					required={field.required}
-					invalid={!!error}
-					describedby={describedBy(field)}
-					value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""}
-					onchange={(value) => { edit(field.key, value); }}
-					options={[
-						...(!field.required && field.default === undefined ? [{ value: "", label: t("선택 안 함") }] : typeof draft[field.key] !== "string" || draft[field.key] === "" ? [{ value: "", label: t("선택하세요"), disabled: true }] : []),
-						...(field.options ?? []),
-					]}
-				/>
-			{:else if field.type === "number"}
-				<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
+				<div class="choice">
+					{@render fieldLabel()}
+					<Select
+						size="sm"
+						width="min(60%, 200px)"
+						id={fieldId(field.key)}
+						{disabled}
+						required={field.required}
+						invalid={!!error}
+						describedby={describedBy(field)}
+						value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""}
+						onchange={(value) => edit(field.key, value)}
+						options={[
+							...(!field.required && field.default === undefined ? [{ value: "", label: t("선택 안 함") }] : typeof draft[field.key] !== "string" || draft[field.key] === "" ? [{ value: "", label: t("선택하세요"), disabled: true }] : []),
+							...(field.options ?? []),
+						]}
+					/>
+				</div>
 			{:else}
-				<input id={fieldId(field.key)} class:saved-secret={field.secret && configuredSecretSet.has(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? savedSecretMask() : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
+				{@render fieldLabel()}
+				{#if field.type === "number"}
+					<input id={fieldId(field.key)} type="number" inputmode="decimal" step="any" min={field.min} max={field.max} placeholder={field.placeholder} {disabled} aria-required={field.required ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "number" ? draft[field.key] as number : ""} oninput={(event) => { const el = event.currentTarget; edit(field.key, el.value === "" ? null : el.valueAsNumber); }} />
+				{:else}
+					<input id={fieldId(field.key)} class:saved-secret={field.secret && configuredSecretSet.has(field.key)} type={field.secret ? "password" : "text"} autocomplete="off" autocapitalize="off" spellcheck="false" inputmode={field.format === "origin" ? "url" : undefined} placeholder={field.secret && configuredSecretSet.has(field.key) ? savedSecretMask() : field.placeholder} {disabled} aria-required={field.required && !(field.secret && configuredSecretSet.has(field.key)) ? "true" : undefined} aria-invalid={error ? "true" : undefined} aria-describedby={describedBy(field)} value={typeof draft[field.key] === "string" ? draft[field.key] as string : ""} oninput={(event) => { edit(field.key, event.currentTarget.value); }} />
+				{/if}
 			{/if}
 		{/if}
-		{#if field.description && field.type !== "boolean"}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
+		{#if field.description}<p class="hint" id={hintId(field.key)}>{field.description}</p>{/if}
 		{#if error}<p class="hint danger" id={errorId(field.key)}>{error}</p>{/if}
 	{/if}
 {/snippet}
 
-<form class="settings" novalidate onsubmit={saveForm}>
-	{#each shown as field (field.key)}
+{#snippet rows(items: SettingField[])}
+	{#each items as field (field.key)}
 		{@const error = resolved.errors[field.key]}
 		{@const own = field.component && ownComponents && Object.hasOwn(ownComponents, field.component) ? ownComponents[field.component] : undefined}
 		{@const custom = own ? { owner: id, component: own } : field.component ? extensions.fieldComponent(componentOwners, field.component) : undefined}
@@ -162,40 +227,72 @@
 			{/if}
 		</div>
 	{/each}
-	<div class="btn-row">
-		<Button size="sm" type="submit" disabled={disabled || !resolved.ok}>{saveLabel}</Button>
-		{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
+{/snippet}
+
+<form class="settings" novalidate onsubmit={saveForm}>
+	{#if current && tabs.length > 1}
+		{@render rows(shown.filter(f => !f.tab))}
+		<div class="section-tabs" use:tabStrip={current.id}>
+			<Segmented tabs variant="underline" label={t("확장 설정")} options={tabs} value={current.id}
+				{disabled} onchange={next => selected = next}>
+				{#snippet option(o)}
+					{@const tab = tabs.find(item => item.id === o.id)!}
+					{o.label}
+					{#if tab.error || tab.edited}
+						<span class="mark" class:danger={tab.error} aria-hidden="true"></span>
+						<span class="sr-only">{tab.error ? t("입력값을 확인하세요.") : t("변경됨")}</span>
+					{/if}
+				{/snippet}
+			</Segmented>
+		</div>
+		{#each tabs as tab (tab.id)}
+			<div role="tabpanel" id={tab.controls} aria-labelledby={tab.domId} hidden={tab !== current}>
+				{#if tab === current}
+					<div class="tab-fields">{@render rows(tab.items)}</div>
+				{/if}
+			</div>
+		{/each}
+	{:else}
+		{@render rows(shown)}
+	{/if}
+	{#if hiddenEdits.length}
+		<div class="btn-row">
+			<span class="hint" role="status">{t("현재 조건에서 숨겨진 변경 사항: {fields}", { fields: hiddenEdits.map(f => f.label).join(", ") })}</span>
+			<Button size="sm" {disabled} onclick={revertHidden}>{t("숨겨진 변경 취소")}</Button>
+		</div>
+	{/if}
+	{#if !resolved.ok}<span class="hint" role="status">{t("입력값을 확인하세요.")}</span>{/if}
+	<div class="btn-row actions">
+		<Button size="sm" variant="ghost" class="json-toggle" aria-expanded={advanced} aria-controls={advanced ? advancedId : undefined} title={t("고급: JSON 직접 편집")} onclick={() => advanced = !advanced}>
+			{jsonDraft === null ? t("고급") : `${t("고급")} · ${t("변경됨")}`}
+			<Icon name={advanced ? "chevron-down" : "chevron-right"} />
+		</Button>
+		<Button size="sm" variant="primary" type="submit" disabled={disabled || !resolved.ok || !!hiddenEdits.length}>{saveLabel}</Button>
 	</div>
 </form>
 
-<div class="advanced">
-<Accordion>
-	{#snippet head()}{t("고급: JSON 직접 편집")}{/snippet}
-	<div class="body">
+{#if advanced}
+	<div class="body" id={advancedId}>
 		<label class="name" for={fieldId("$json")}>{t("설정 JSON 객체")}</label>
 		<textarea id={fieldId("$json")} rows="6" spellcheck="false" value={jsonText} {disabled} aria-invalid={jsonProblem ? "true" : undefined} aria-describedby={jsonProblem ? `${fieldId("$json")}-error` : undefined} oninput={(event) => { extensionDrafts.edit(draftKey, { json: event.currentTarget.value }); }}></textarea>
 		{#if jsonProblem}<p class="hint danger" id="{fieldId("$json")}-error">{jsonProblem}</p>{/if}
 		<p class="hint">{t("같은 스키마로 검증하며, 선언되지 않은 키는 저장되지 않습니다 (최대 16KB).")}</p>
-		<div class="btn-row">
+		<div class="btn-row actions">
 			<Button size="sm" disabled={disabled || jsonDraft === null || !!jsonProblem} onclick={saveJson}>{t("JSON 저장")}</Button>
 		</div>
 	</div>
-</Accordion>
-</div>
+{/if}
 
 <style>
-	.settings, .field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-	.settings { gap: 12px; }
-	.name { font-size: var(--fs-xs); font-weight: 550; line-height: 20px; overflow-wrap: anywhere; }
+	.field-row, .body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+	.settings, .tab-fields { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+	.settings { margin: 0; }
+	.name { font-size: var(--fs-sm); font-weight: 550; line-height: 20px; overflow-wrap: anywhere; }
 	.req { color: var(--danger); }
 	.hint { margin: 0; overflow-wrap: anywhere; }
 	/* A value the extension wrote: plain text under its name, so it does not look like a field a person can fill in. */
 	.readonly-value { margin: 0; color: var(--text); font-size: var(--fs-sm); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 	.readonly-value.empty { color: var(--text-faint); }
-	/* a boolean field: one row, the switch centred on the label's 20px line when there is no description, on the text block otherwise */
-	.swrow { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; }
-	.swtext { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-	.swtext .name { line-height: 20px; }
 	input[type="text"], input[type="password"], input[type="number"], textarea {
 		display: block; width: 100%; min-width: 0; box-sizing: border-box; padding: 0 12px; height: var(--control-h);
 		border: 1px solid var(--border-strong); border-radius: var(--radius-control); background: var(--bg-code); color: var(--text);
@@ -207,6 +304,20 @@
 	input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 	.invalid input, textarea[aria-invalid="true"] { border-color: var(--danger); }
 	input:disabled, textarea:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); }
-	.advanced { margin-top: 0; }
+	.actions { justify-content: flex-end; border-top: 1px solid var(--border); padding-top: 12px; }
+	.actions :global(.btn) { flex: 0 1 auto; max-width: 100%; overflow-wrap: anywhere; }
+	/* Offset the disclosure padding and its transparent 1px border so its text starts on the label line. */
+	.actions :global(.json-toggle) { margin-inline: -8px auto; padding-inline: calc(8px - 1px); color: var(--text-dim); gap: 4px; }
+	.section-tabs { min-width: 0; }
+	/* Share the row equally; longer translations keep their intrinsic width and can scroll. */
+	.section-tabs :global([role="tablist"] > [role="tab"]) { flex-basis: 0; min-width: max-content; padding-inline: 8px; }
+	.mark { width: 6px; height: 6px; position: absolute; inset-inline-end: 1px; border-radius: 50%; background: currentColor; }
+	.mark.danger { background: var(--danger); }
+	.choice { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+	.choice .name { min-width: 0; }
+	.choice :global(.sel) { flex: none; }
+	@media (max-width: 640px) {
+		.actions :global(.btn.sm) { min-height: var(--control-h); }
+	}
 	.body { gap: 8px; }
 </style>

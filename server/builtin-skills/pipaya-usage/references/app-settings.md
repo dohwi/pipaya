@@ -11,14 +11,16 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | Action | Does |
 |---|---|
 | `devices` | Lists the devices that have the app open (id, name, OS, client, when each last reported). With multiple devices, select the intended id as below. |
-| `show` (`device?`) | Shows a device's current values and every shortcut action as `id: combo [default] — label`. Actions marked `fixed` cannot change. |
+| `show` (`device?`) | Shows a device's current values and every shortcut action as `id: combo [default] — label`. Actions marked `fixed` cannot change. The result ends with the accepted `values` and `keybindings` formats. |
 | `set` (`device?`, `values?`, `keybindings?`) | Applies the change and reports what the device applied and skipped. Waits up to 15 s for the device to confirm. |
 
 - Leave out `device` to use the focused device, usually the one the user is typing on. With multiple devices, call `devices` first and pass the intended id. Use the focused device if unambiguous; otherwise do not guess.
 - A device must have the app open (desktop, web or phone). If none is open, ask the user to open pipaya.
-- Change only what the user asked for. To change a shortcut, call `show` first to get the action id.
+- Change only what the user asked for. Call `show` before `set` to check current values, shortcut action ids and accepted formats.
 
 ## `values`
+
+Display → Chat appearance / Footer and Input → Open chat / Terminal start collapsed. Search for the setting or use a direct link such as [Terminal](pipaya://settings/terminal) to expand it.
 
 | Key | Values |
 |---|---|
@@ -37,7 +39,7 @@ setters as Settings, saves it on that device, and shows the user a short notice.
 | `tray` | boolean (tray / menu bar icon; Windows and macOS apps only) |
 | `limitStrip` · `limitAlert` | `"auto"` or `"off"` · `0`, `10`, `20`, `30` (remaining percent that shows a toast; 0 = never) |
 | `terminal` | `{ fontFamily, fontSize 8–32, lineHeight 1–2, cursorBlink, scrollback 0–100000, appKeysFirst }`. Name only the fields to change. |
-| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. The counts (`agents skills mcp roles templates commands`) are listed in the menu of one Setup button; a failed MCP server also shows by itself. Name only the fields to change. |
+| `footer` | `{ order, hidden, layout "auto"\|"wrap"\|"scroll", align "center"\|"start", speed "latest"\|"average"\|"both" }`. `speed` picks the output-speed figure: the current or last reply, the average of the loaded replies, or both. Items: `context cost cache speed elapsed agents skills mcp roles templates commands`. The counts (`agents skills mcp roles templates commands`) are listed under More at the right edge, separate from the metrics (left-aligned by default); a failed MCP server also shows by itself. Name only the fields to change. |
 | `launchDefault` | The connection this device's new chats start on, for this server: `"server"` (server default), `"recent"`, or `{ provider }` / `{ provider, profile }` (profile = agent CLI account id) |
 
 ## `keybindings`

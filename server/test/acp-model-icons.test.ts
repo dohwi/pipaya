@@ -80,7 +80,7 @@ describe("agent CLI model icons", () => {
 	});
 
 	test("each CLI names its own logo, apart from its models' maker", () => {
-		expect(acpAgentList().map((a) => [a.id, a.icon, a.logo])).toEqual([["claude", "claude", "claude-code"], ["codex", "openai", "codex"], ["agy", "gemini", "antigravity"]]);
+		expect(acpAgentList().map((a) => [a.id, a.icon, a.logo])).toEqual([["claude", "claude", "claude-code"], ["codex", "openai", "codex"], ["agy", "gemini", "antigravity"], ["copilot", "pipaya", "copilot"]]);
 	});
 
 	test("the shared maker guess: the first text that names one decides", () => {

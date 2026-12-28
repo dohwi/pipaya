@@ -10,7 +10,7 @@
 	import Segmented from "../ui/Segmented.svelte";
 	import { errorText } from "../../lib/api";
 	import { compact } from "../../lib/format";
-	import { localeTag, t } from "../../lib/i18n";
+	import { localeTag, t, tc } from "../../lib/i18n";
 	import { goalLabel, goalLevel, goalTone, goalTotalTime, readGoal, resumable, sameGoal } from "../../lib/goals";
 	import { app } from "../../lib/store.svelte";
 
@@ -32,7 +32,11 @@
 	// a budget set some other way (an API call) that is not a preset stays as one more choice
 	const own = initial?.tokenBudget ?? null;
 	const choices = own && !PRESETS.includes(String(own)) ? [...PRESETS, String(own)].sort((a, b) => Number(a) - Number(b)) : PRESETS;
-	const budgets = $derived([{ id: "none", label: t("제한 없음") }, ...choices.map((v) => ({ id: v, label: compact(Number(v)).replace(/\.0(?=[kM])/, "") }))]);
+	const budgets = $derived([{ id: "none", label: t("제한 없음") }, ...choices.map((v) => ({
+		id: v,
+		label: PRESETS.includes(v) ? compact(Number(v)).replace(/\.0(?=[kM])/, "") : Number(v).toLocaleString(localeTag()),
+		title: t("{n} 토큰", { n: Number(v).toLocaleString(localeTag()) }),
+	}))]);
 	let budget = $state(own === null ? "none" : String(own));
 	const budgetValue = $derived(budget === "none" ? null : Number(budget));
 	const fresh = $derived(!g || g.status === "complete");
@@ -92,29 +96,44 @@
 		});
 	}
 
-	const tokens = $derived(g ? (g.tokenBudget ? t("{used} / {budget} 토큰", { used: compact(g.tokensUsed), budget: compact(g.tokenBudget) }) : t("{n} 토큰", { n: compact(g.tokensUsed) })) : "");
+	// A bound textarea initially places the caret at the end, hiding the start of a long objective.
+	function showStart(field: HTMLTextAreaElement) {
+		field.setSelectionRange(0, 0);
+	}
+
+	const tokens = $derived(g ? (g.tokenBudget
+		? t("{used} / {budget} 토큰", { used: g.tokensUsed.toLocaleString(localeTag()), budget: g.tokenBudget.toLocaleString(localeTag()) })
+		: t("{n} 토큰", { n: g.tokensUsed.toLocaleString(localeTag()) })) : "");
+	const revives = $derived(g?.status === "budget_limited" && (budgetValue === null || budgetValue > g.tokensUsed));
+	const saveLabel = $derived(g?.status === "complete" ? t("새 목표 시작") : fresh ? t("시작") : revives ? t("저장 후 재개") : t("저장"));
+	const budgetHint = $derived.by(() => {
+		if (revives) return t("저장하면 이 예산으로 작업을 재개합니다.");
+		if (g?.status === "budget_limited") return t("사용량보다 큰 예산이나 ‘제한 없음’을 선택하고 저장하면 재개합니다.");
+		if (g?.status === "active" && budgetValue !== null && budgetValue <= g.tokensUsed) return t("이미 사용한 토큰이 이 예산 이상입니다. 저장하면 작업이 멈춥니다.");
+		return budget === "none" ? t("자리를 비울 때 끝없이 돌지 않게 하려면 정해 두세요. 다 쓰면 지금 턴을 정리하고 멈춥니다.") : t("다 쓰면 지금 턴을 정리하고 멈춥니다. 늘리면 이어서 진행합니다.");
+	});
 </script>
 
 <Modal roomy onclose={close} dismissible={!busy} title={t("목표")} width="m" safeArea>
 	<form id="goal-form" onsubmit={save}>
 		<DialogBody gap>
-			{#if g && !fresh}
-				<p class="now">
-					<Badge size="sm" tone={goalTone(g.status)}>{goalLabel(g.status)}</Badge>
-					<span class="mono {goalLevel(g)}">{tokens}</span>
-					<span class="mono">{goalTotalTime(g)}</span>
+			{#if g}
+				<p class="now" role="status">
+					<Badge size="sm" tone={goalTone(g.status)}>{g.status === "paused" ? tc("state", "일시정지") : goalLabel(g.status)}</Badge>
+					<span class={g.status === "complete" ? "" : goalLevel(g)}>{tokens}</span>
+					<span class="elapsed">{goalTotalTime(g)}</span>
 				</p>
 			{/if}
-			<FormField label={t("무엇을 끝낼까요")} hint={t("끝났다고 판단하거나, 같은 문제로 세 번 막히거나, 멈출 때까지 이어서 작업합니다. 컨텍스트가 차면 압축하고 계속합니다.")}>
+			<FormField label={t("무엇을 끝낼까요")} hint={g?.status === "complete" ? t("시작하면 새 목표로 바뀌고 토큰 사용량과 누적 시간이 초기화됩니다.") : t("끝났다고 판단하거나, 같은 문제로 세 번 막히거나, 멈출 때까지 이어서 작업합니다. 컨텍스트가 차면 압축하고 계속합니다.")}>
 				<!-- svelte-ignore a11y_autofocus -->
-				<textarea class="field area" rows="5" maxlength={MAX} bind:value={objective} disabled={busy} placeholder={t("예: 실패하는 테스트를 모두 고치고 bun run test가 통과할 때까지")} required autofocus></textarea>
+				<textarea class="field area" rows="5" maxlength={MAX} bind:value={objective} use:showStart disabled={busy} placeholder={t("예: 실패하는 테스트를 모두 고치고 bun run test가 통과할 때까지")} required autofocus></textarea>
 			</FormField>
-			<FormField label={t("토큰 예산")} hint={budget === "none" ? t("자리를 비울 때 끝없이 돌지 않게 하려면 정해 두세요. 다 쓰면 지금 턴을 정리하고 멈춥니다.") : t("다 쓰면 지금 턴을 정리하고 멈춥니다. 늘리면 이어서 진행합니다.")} group>
-				<Segmented label={t("토큰 예산")} value={budget} options={budgets} onchange={(b) => (budget = b)} />
+			<FormField label={t("토큰 예산")} hint={budgetHint} group>
+				<Segmented scale label={t("토큰 예산")} value={budget} options={budgets} onchange={(b) => (budget = b)} />
 			</FormField>
 		</DialogBody>
 	</form>
-	<DialogFooter rule>
+	<DialogFooter rule wrap>
 		{#snippet start()}
 			{#if g}<ConfirmButton disabled={busy} confirmLabel={t("지울까요?")} onconfirm={clearGoal}>{t("지우기")}</ConfirmButton>{/if}
 		{/snippet}
@@ -123,7 +142,7 @@
 		{:else if g && resumable(g.status)}
 			<Button disabled={busy} onclick={() => setStatus("active")}>{t("재개")}</Button>
 		{/if}
-		<Button variant="primary" type="submit" form="goal-form" disabled={busy || !objective.trim()} title={`${objective.length.toLocaleString(localeTag())} / ${MAX.toLocaleString(localeTag())}`}>{fresh ? t("시작") : t("저장")}</Button>
+		<Button variant="primary" type="submit" form="goal-form" disabled={busy || !objective.trim()} title={`${objective.length.toLocaleString(localeTag())} / ${MAX.toLocaleString(localeTag())}`}>{saveLabel}</Button>
 	</DialogFooter>
 </Modal>
 
@@ -131,16 +150,20 @@
 	form {
 		display: contents;
 	}
-	/* where the goal stands: its state and what it has used, one quiet line above the form */
+	/* Keep the saved usage separate from the budget being edited. */
 	.now {
 		display: flex;
 		align-items: center;
-		gap: 8px;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+		font-variant-numeric: tabular-nums;
+		overflow-wrap: anywhere;
 		margin: 0;
 		font-size: var(--fs-xs);
 		line-height: 20px;
 		color: var(--text-dim);
 	}
+	.elapsed { margin-left: auto; }
 	.now .warn {
 		color: var(--warn);
 	}
@@ -152,12 +175,13 @@
 		padding: 8px 12px;
 		resize: vertical;
 		font-size: var(--fs-sm);
-		line-height: 1.5;
+		line-height: 20px;
 	}
 	/* touch: 16px, or iOS zooms the page in when the field takes focus */
 	@media (pointer: coarse) {
 		.area {
 			font-size: var(--fs-lg);
+			line-height: 24px;
 		}
 	}
 </style>

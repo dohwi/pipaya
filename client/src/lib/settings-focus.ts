@@ -150,6 +150,10 @@ function keepInView(el: HTMLElement, block: ScrollLogicalPosition) {
 
 /** Bring `el` to the middle of its scroller and outline it for a moment so the eye lands on it after the jump. */
 export function flash(el: HTMLElement) {
+	// Reveal only the enclosing settings groups before measuring. Keep unrelated folds and drafts intact.
+	for (let group = el.closest<HTMLDetailsElement>("details.set-group"); group; group = group.parentElement?.closest<HTMLDetailsElement>("details.set-group") ?? null) {
+		group.open = true;
+	}
 	// a whole section taller than half the screen is brought in by its top, or centring it would hide its heading
 	const tall = el.getBoundingClientRect().height > window.innerHeight / 2;
 	const block = tall ? "start" : "center";

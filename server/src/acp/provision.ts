@@ -39,6 +39,7 @@ export function agentLayout(agent: AcpAgentKind, configDir: string): AgentLayout
 	switch (agent) {
 		// CLAUDE_CONFIG_DIR replaces ~/.claude: user memory is <dir>/CLAUDE.md, user skills <dir>/skills
 		case "claude": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "CLAUDE.md") };
+		case "copilot": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "copilot-instructions.md") };
 		// CODEX_HOME replaces ~/.codex: global AGENTS.md and skills live there
 		case "codex": return { skillsDir: join(configDir, "skills"), instructions: join(configDir, "AGENTS.md") };
 		// the profile's folder is Antigravity's HOME: ~/.gemini/GEMINI.md, ~/.agents/skills, ~/.gemini/config/mcp_config.json.

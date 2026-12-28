@@ -615,6 +615,7 @@ export interface SessionDetail extends Session {
 	status: {
 		acp?: AcpState;
 		running: boolean;
+		runId?: string;
 		/** Includes manual and automatic compaction. */
 		compacting: boolean;
 		pendingToolCalls: string[];
@@ -964,6 +965,7 @@ export interface SubagentInput {
 }
 
 export interface ToolsInfo {
+	approvalMode?: "off" | "smart" | "always";
 	delegate?: DelegatePolicy;
 	toggleable: string[];
 	acp?: string[];

@@ -4,14 +4,6 @@ on:
   pull_request:
   push:
     branches: [main, dev]
-    paths:
-      - "server/**"
-      - "client/**"
-      - "logo/felt/**"
-      - "scripts/ui-lint.py"
-      - "scripts/e2e-smoke.py"
-      - "biome.json"
-      - ".github/workflows/ci.yml"
   workflow_dispatch:
 
 permissions:
@@ -121,7 +113,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: bun install --frozen-lockfile
-      - run: bun run check
+      - run: bun run check --fail-on-warnings
       # DESIGN.md: spacing on the 4px scale, px between blocks, z-index through tokens. The same check as before a commit.
       - name: Styles follow DESIGN.md
         run: python3 ../scripts/ui-lint.py
@@ -145,38 +137,39 @@ jobs:
         with:
           persist-credentials: false
       - name: Audit the Tauri lockfile against RustSec
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PREVIOUS_SHA: ${{ github.event.before }}
         shell: bash
         run: |
           set -euo pipefail
-          args=()
-          # One Canary batch only: PR 1056 and its squash onto the reviewed dev base.
-          # A different Rust tree, release workflow or subsequent push gets the full audit.
-          if { [[ "$GITHUB_EVENT_NAME" == pull_request && "$PR_NUMBER" == 1056 && "$GITHUB_BASE_REF" == dev ]] ||
-               [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev &&
-                  "$PREVIOUS_SHA" == 17474a26e1c5eeebaa373cbf38bb17908d5358fa &&
-                  "$(git log -1 --format=%s)" == *'(#1056)' ]]; } &&
-             [[ "$(git rev-parse HEAD:client/src-tauri)" == a31379fa1c1d15749e5bb80fa48b382ef58207d2 &&
-                "$(git rev-parse HEAD:.github/workflows/client-release.yml)" == 6b4ff0c51b63c03be05814f1f0c575d94fc83c1f ]]; then
-            # zbus 5 is used by Linux desktop plugins only. Fail closed on resolution errors,
-            # empty output, or any zbus in a published target, including build dependencies.
-            for target in x86_64-pc-windows-msvc aarch64-apple-darwin aarch64-linux-android; do
-              tree=$(cargo tree --locked --manifest-path client/src-tauri/Cargo.toml --target "$target" \
-                --all-features --edges normal,build --prefix none --format '{p}' --color never)
-              awk '$1 == "pipaya" { root = 1 } $1 == "zbus" { found = 1 } END { exit (!root || found) }' <<< "$tree"
-              echo "Verified $target: no zbus"
-            done
-            args=(--ignore RUSTSEC-2026-0724)
-          fi
           cd "$RUNNER_TEMP"
           release=cargo-audit-x86_64-unknown-linux-gnu-v0.23.0
           curl --fail --silent --show-error --location --retry 3 -o "$release.tgz" \
             "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$release.tgz"
           echo "b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59  $release.tgz" | sha256sum --check
           tar -xzf "$release.tgz" "$release/cargo-audit"
-          "$release/cargo-audit" audit --file "$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock" "${args[@]}"
+          lock="$GITHUB_WORKSPACE/client/src-tauri/Cargo.lock"
+          # Temporary backport recognition: z-galaxy/zbus#2267, RustSec/advisory-db#3841.
+          # Only this integration PR and dev pushes, through 2026-12-31 10:05 UTC.
+          args=()
+          if [[ "$GITHUB_REF" == refs/pull/1057/merge && "$GITHUB_BASE_REF" == dev ||
+                "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/dev ]] &&
+             (( $(date -u +%s) < 1798711500 )) &&
+             [[ $(sha256sum "$lock" | cut -d' ' -f1) == 62f57209c23d2f968e35dd359b39769c0317df4888c6a3c8a154e459fa6caae1 ]]; then
+            status=0
+            "$release/cargo-audit" audit --file "$lock" --json >audit.json || status=$?
+            if (( status == 1 )) && jq -e '
+              .vulnerabilities.count == 1 and (.vulnerabilities.list | length == 1) and
+              (.vulnerabilities.list[0] | .advisory.id == "RUSTSEC-2026-0724" and
+               .package.name == "zbus" and .package.version == "5.19.1" and
+               .package.checksum == "2da099b19fd41254aef284ef9072100ec53f8f456bad64bd819155c333253b0b")
+            ' audit.json >/dev/null; then
+              echo '::warning::Verified zbus 5.19.1 backport; temporary exception expires 2026-12-31 10:05 UTC'
+              args=(--ignore RUSTSEC-2026-0724)
+            elif (( status != 0 )); then
+              exit "$status"
+            fi
+            args+=(--no-fetch)
+          fi
+          "$release/cargo-audit" audit --file "$lock" "${args[@]}"
 
   # The main flows in a real browser (first screen, send, retry notice, phone settings). See scripts/e2e-smoke.py.
   e2e:
@@ -218,3 +211,43 @@ jobs:
           path: ${{ runner.temp }}/e2e-out
           if-no-files-found: ignore
           retention-days: 7
+
+  ci-gate:
+    needs: [server, client, windows-cli, e2e, rust-audit]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Reject failed, cancelled and skipped checks
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'length == 5 and all(.[]; .result == "success")' <<< "$RESULTS"
+
+  # Keep this PR-only check distinct from successful push and manual runs on the same SHA.
+  promotion:
+    name: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && 'promotion-gate' || 'not-a-promotion' }}
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Promote only the tested Canary commit after a full day
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { head } = context.payload.pull_request;
+            if (head.ref !== 'dev') return; // Version bump or hotfix: no Canary promotion.
+            const { data: ref } = await github.rest.git.getRef({ ...context.repo, ref: 'tags/canary' });
+            const { data: release } = await github.rest.repos.getReleaseByTag({ ...context.repo, tag: 'canary' });
+            const age = Date.now() - Date.parse(release.updated_at);
+            if (head.repo.full_name !== context.payload.repository.full_name || head.sha !== ref.object.sha ||
+                !release.prerelease || release.draft || !(release.body || '').split(/\r?\n/).includes(`Commit: ${head.sha}`) ||
+                !(age >= 24 * 3600_000)) throw Error('The PR head is not a verified 24-hour Canary candidate.');
+            // The PR check runs against GitHub's synthetic merge. A squash changes the
+            // commit id, not the tree. Reject untested base changes or a stale merge ref.
+            const get = async commit_sha => (await github.rest.git.getCommit({ ...context.repo, commit_sha })).data;
+            const tip = async branch => (await github.rest.git.getRef({ ...context.repo, ref: `heads/${branch}` })).data.object.sha;
+            const [tested, merge, dev, main] = await Promise.all([get(head.sha), get(context.sha), tip('dev'), tip('main')]);
+            if (dev !== head.sha || main !== context.payload.pull_request.base.sha ||
+                merge.parents.length !== 2 || merge.parents[0].sha !== main ||
+                merge.parents[1].sha !== head.sha || !tested.tree.sha || tested.tree.sha !== merge.tree.sha)
+              throw Error('Promotion would include files outside the tested Canary tree. Update dev and retest.');

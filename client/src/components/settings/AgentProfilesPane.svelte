@@ -564,7 +564,7 @@
 									{#if p.proxy || p.autoSwitch === false || (agentFailover?.enabled && g.profiles.length > 1)}
 										<p class="facts">
 											{#if agentFailover?.enabled && g.profiles.length > 1}<span>{p.autoSwitch === false ? t("자동 전환 제외") : t("우선순위 {n}", { n: i + 1 })}</span>{/if}
-											{#if p.proxy}<span class="mono" title={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
+											{#if p.proxy}<span class="mono" data-tip={p.proxy}><Icon name="globe" /> {p.proxy}</span>{/if}
 										</p>
 									{/if}
 									{#if needsLogin && !signing && p.setup.installed && !p.setup.installing}
@@ -642,7 +642,7 @@
 															{@const caps = capsFor(p, m)}
 															{@const o = p.modelOptions?.[m.value]}
 															<li class="mrow" class:off={m.hidden}>
-																<span class="mname" title={m.description}>
+																<span class="mname" data-tip={m.description}>
 																	<span class="mtitle">{o?.name || m.name}{#if o?.name}<span class="malias">{m.name}</span>{/if}</span>
 																	<span class="mdesc">{offerLine(caps)}</span>{#if choiceLine(o)}<span class="mchoice">{choiceLine(o)}</span>{/if}
 																</span>

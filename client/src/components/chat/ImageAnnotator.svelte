@@ -590,7 +590,7 @@
 		</div>
 		<div class="zoom" class:fit={view.scale <= MEDIA_ZOOM_MIN} role="group" aria-label={t("화면 배율")}>
 			<IconButton icon="minus" class="zstep" label={t("축소")} title={`${t("축소")} (-)`} onclick={() => zoomTo(view.scale / ZOOM_STEP)} disabled={view.scale <= MEDIA_ZOOM_MIN} />
-			<button type="button" class="pct mono" onclick={() => (view = { scale: 1, x: 0, y: 0 })} disabled={view.scale <= MEDIA_ZOOM_MIN} aria-label={t("맞춤")} title={`${t("맞춤")} (0)`}>{Math.round(view.scale * 100)}%</button>
+			<button type="button" class="pct mono" onclick={() => (view = { scale: 1, x: 0, y: 0 })} disabled={view.scale <= MEDIA_ZOOM_MIN} aria-label={t("맞춤")} data-tip={`${t("맞춤")} (0)`}>{Math.round(view.scale * 100)}%</button>
 			<IconButton icon="plus" class="zstep" label={t("확대")} title={`${t("확대")} (+)`} onclick={() => zoomTo(view.scale * ZOOM_STEP)} disabled={view.scale >= MEDIA_ZOOM_MAX} />
 		</div>
 		<div class="ink">

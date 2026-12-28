@@ -893,34 +893,34 @@
 		<div class="bar top">
 			<div class="identity">
 				{#if many}<span class="count mono">{set.index + 1} / {set.images.length}</span>{/if}
-				{#if img.name}<span class="fname" title={img.name}>{img.name}</span>{/if}
+				{#if img.name}<span class="fname" data-tip={img.name}>{img.name}</span>{/if}
 			</div>
-			<button class="ctl zstep tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} title={t("축소") + " (-)"}>−</button>
-			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} title={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
-			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} title={t("확대") + " (+)"}>+</button>
+			<button class="ctl zstep tap" onclick={() => zoomTo(scale / STEP)} disabled={scale <= MIN} aria-label={t("축소")} data-tip={t("축소") + " (-)"}>−</button>
+			<button class="ctl tap pct mono" class:at-fit={scale <= MIN} onclick={reset} aria-label={t("원래 크기로")} data-tip={t("맞춤") + " (0)"}>{Math.round(scale * 100)}%</button>
+			<button class="ctl zstep tap" onclick={() => zoomTo(scale * STEP)} disabled={scale >= MAX} aria-label={t("확대")} data-tip={t("확대") + " (+)"}>+</button>
 			{#if img.onEdit && !isVideo}
-				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} title={t("이미지 편집") + " (E)"}><Icon name="pencil" /></button>
+				<button class="ctl tap" bind:this={editButton} onclick={() => beginEdit()} aria-label={t("이미지 편집")} data-tip={t("이미지 편집") + " (E)"}><Icon name="pencil" /></button>
 			{/if}
 			{#if !isVideo || supportsFileClipboard()}
-				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img || !displaySrc} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} title={shortcutTitle(isVideo ? t("파일 복사") : t("이미지 복사"), "Mod+C")}>
+				<button class="ctl tap" onclick={copy} disabled={copyingTarget === img || !displaySrc} aria-label={isVideo ? t("파일 복사") : t("이미지 복사")} data-tip={shortcutTitle(isVideo ? t("파일 복사") : t("이미지 복사"), "Mod+C")}>
 					<Icon name="copy" />
 				</button>
 			{/if}
 			{#if img.onLocate}
-				<button class="ctl tap" onclick={() => img.onLocate?.()} aria-label={t("대화에서 보기")} title={t("대화에서 보기")}><Icon name="chat" /></button>
+				<button class="ctl tap" onclick={() => img.onLocate?.()} aria-label={t("대화에서 보기")} data-tip={t("대화에서 보기")}><Icon name="chat" /></button>
 			{/if}
-			<button class="ctl tap" onclick={save} disabled={savingTarget === img || !displaySrc} aria-label={t("저장")} title={t("저장")}>
+			<button class="ctl tap" onclick={save} disabled={savingTarget === img || !displaySrc} aria-label={t("저장")} data-tip={t("저장")}>
 				<Icon name="download" />
 			</button>
 			<button
 				class="ctl tap"
 				onclick={toggleFullscreen}
 				aria-label={fullscreen ? t("전체 화면 닫기") : t("전체 화면")}
-				title={fullscreen ? t("전체 화면 닫기") + " (F / Esc)" : t("전체 화면") + " (F)"}
+				data-tip={fullscreen ? t("전체 화면 닫기") + " (F / Esc)" : t("전체 화면") + " (F)"}
 			>
 				<Icon name={fullscreen ? "shrink" : "expand"} />
 			</button>
-			<button class="ctl tap" onclick={closeViewer} aria-label={t("닫기")} title={fullscreen ? t("닫기") : t("닫기") + " (Esc)"}><Icon name="x" /></button>
+			<button class="ctl tap" onclick={closeViewer} aria-label={t("닫기")} data-tip={fullscreen ? t("닫기") : t("닫기") + " (Esc)"}><Icon name="x" /></button>
 		</div>
 
 		{#if many && set.images.length <= 12}
@@ -930,8 +930,8 @@
 		{/if}
 
 		{#if many}
-			<button class="nav prev" onclick={() => step(-1)} aria-label={(isVideo || mixed ? t("이전 미디어") : t("이전 이미지"))} title={t("이전") + " (←)"}><Icon name="chevron-down" /></button>
-			<button class="nav next" onclick={() => step(1)} aria-label={(isVideo || mixed ? t("다음 미디어") : t("다음 이미지"))} title={t("다음") + " (→)"}><Icon name="chevron-down" /></button>
+			<button class="nav prev" onclick={() => step(-1)} aria-label={(isVideo || mixed ? t("이전 미디어") : t("이전 이미지"))} data-tip={t("이전") + " (←)"}><Icon name="chevron-down" /></button>
+			<button class="nav next" onclick={() => step(1)} aria-label={(isVideo || mixed ? t("다음 미디어") : t("다음 이미지"))} data-tip={t("다음") + " (→)"}><Icon name="chevron-down" /></button>
 		{/if}
 		{/if}
 	</div>

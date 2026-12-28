@@ -54,6 +54,7 @@ describe("sidebar tool", () => {
 		const native = new Map(buildTools(["peer", "sidebar"], ws).map((t) => [t.name, t.description]));
 		for (const tools of [native, ACP_BRIDGE_TOOLS]) {
 			expect(tools.get("peer")).toContain("pipaya-peer");
+			expect(tools.get("peer")).toContain("separate:true");
 			expect(tools.get("peer")).toContain("sidebar");
 			expect(tools.get("sidebar")).toContain("already listed under your session");
 			expect(tools.get("sidebar")).toContain("user request");
@@ -100,6 +101,9 @@ describe("sidebar tool", () => {
 		// ungroup down to one folder dissolves the project
 		await call(id, { action: "ungroup", dirs: [b, c] });
 		expect((await stored())!.projects).toEqual([]);
+		expect((await stored())!.ungrouped).toEqual([b, c]);
+		await call(id, { action: "rejoin", dirs: [b] });
+		expect((await stored())!.ungrouped).toEqual([c]);
 	});
 
 	test("rejects bad input without writing", async () => {

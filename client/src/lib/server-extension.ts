@@ -37,7 +37,22 @@ export function serverFields(ext: Pick<ServerExt, "settings"> & { translations?:
 		}
 	});
 	if (problem) return { problem };
-	return fields.length ? { fields: localizeFields(fields, cleanTable(ext.translations)) } : {};
+	if (!fields.length) return {};
+	const table = cleanTable(ext.translations);
+	const localized = localizeFields(fields, table);
+	// Tabs are just layout. Ignore unsupported hints without losing fields, defaults or conditions.
+	const labels = declared.map(raw => {
+		const tab = (raw as Record<string, unknown>).tab;
+		return typeof tab === "string" && tab.trim().length <= 40 ? tab.trim() : "";
+	});
+	const groups = new Set(labels.filter(Boolean));
+	if (groups.size >= 2 && groups.size <= 8) {
+		const titles = new Map(Array.from(groups, label => [label, localize(label, table).trim()]));
+		// Ambiguous or oversized translations must not merge sections or hide their names.
+		const usable = new Set(titles.values()).size === groups.size && [...titles.values()].every(t => t.length <= 40);
+		for (const [i, label] of labels.entries()) if (label) localized[i]!.tab = usable ? titles.get(label)! : label;
+	}
+	return { fields: localized };
 }
 
 /** Its description in the language in use, else the plain one. */

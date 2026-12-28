@@ -2,14 +2,15 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { newTurns } from "../src/acp/transcript.ts";
 import { openDb } from "../src/db.ts";
-import { SessionStore } from "../src/store.ts";
+import { SessionStore, type SessionRecord } from "../src/store.ts";
 
 const count = Number(process.argv[2] ?? 5000);
 if (!Number.isSafeInteger(count) || count < 1) throw Error("expected a positive turn count");
+const session = (id: string): SessionRecord => ({ id, name: id, title: id, purpose: "", cwd: "/", provider: "echo", model: "local", thinkingLevel: "medium", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
 const db = openDb(":memory:");
 const store = new SessionStore(db);
 const id = "bench";
-store.create({ id, name: id, title: id, purpose: "", cwd: "/", provider: "echo", model: "local", thinkingLevel: "medium", systemPrompt: "", tools: [], parentId: null, closed: false, createdAt: 1, updatedAt: 1 });
+store.create(session(id));
 let seq = 0;
 const turn = () => {
 	store.appendMessage(id, seq++, { role: "user", content: "explain the latest change", timestamp: 1 });
@@ -35,6 +36,38 @@ function usage() {
 console.log(`history: ${count} turns, Bun ${Bun.version}`);
 measure("session usage", usage);
 measure("append user + assistant and read usage", () => { turn(); usage(); });
+
+// Measure argument corrections separately from idle graph refreshes.
+{
+	const adb = openDb(":memory:");
+	const astore = new SessionStore(adb);
+	const aid = "delegate";
+	astore.create(session(aid));
+	const call = (i: number, task: string) => ({ role: "assistant", api: "acp",
+		usage: { input: 10, output: 5, totalTokens: 15, cost: { total: 0.001 } },
+		content: [{ type: "text", text: "handing off" }, { type: "toolCall", id: `c${i}`, name: "delegate", arguments: { role: "helper", model: "local", task } }],
+		timestamp: 1 } as unknown as AgentMessage);
+	adb.transaction(() => {
+		for (let i = 0; i < count; i++) {
+			astore.appendMessage(aid, i * 2, call(i, `task ${i}`));
+			astore.appendMessage(aid, i * 2 + 1, { role: "toolResult", toolName: "delegate", toolCallId: `c${i}`,
+				details: { model: "local", turns: 1, usage: { totalTokens: 15 } }, content: [], isError: false, timestamp: 2 } as unknown as AgentMessage);
+		}
+	})();
+	const totals = astore.usage(aid), calls = astore.delegateCalls().length;
+	if (totals.turns !== count || totals.totalTokens !== count * 30 || calls !== count) throw Error("incorrect delegate seed");
+	const last = astore.nextSeq(aid) - 2;
+	let rename = 0;
+	measure("replace last delegate arguments and read usage", () => {
+		astore.replaceMessage(aid, last, call(count - 1, `renamed ${rename++}`));
+		const again = astore.usage(aid);
+		if (again.totalTokens !== totals.totalTokens || again.turns !== totals.turns) throw Error("a tool-argument rewrite moved usage");
+	});
+	measure("unchanged delegate graph", () => {
+		if (astore.delegateCalls().length !== calls) throw Error("incorrect delegate count");
+	});
+	adb.close();
+}
 db.close();
 const history = Array.from({ length: count }, (_, i) => `Review commit ${String(i).padStart(6, "0")} and summarize it.`);
 const replay = history.map((text) => ({ text: `[cli] ${text}`, messages: [] }));

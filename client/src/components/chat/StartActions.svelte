@@ -27,12 +27,12 @@
 		align-items: center;
 		margin-top: 16px;
 		pointer-events: auto;
-		animation: rise var(--motion-slow) var(--ease) 120ms both;
+		animation: rise var(--motion-normal) var(--ease) both;
 	}
 	@keyframes rise {
 		from {
 			opacity: 0;
-			transform: translateY(8px);
+			transform: translateY(4px);
 		}
 	}
 	.start :global(.notice) {

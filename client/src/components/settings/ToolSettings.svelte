@@ -193,12 +193,12 @@
 		if (cur) void saveDelegate({ models: on ? [...cur.models, key] : cur.models.filter((m) => m !== key) });
 	};
 
-	function save(name: string, on: boolean) {
+	function save(name: string, on: boolean, approvalMode?: ToolsInfo["approvalMode"]) {
 		if (!shown?.tools) return;
 		const before = shown.tools;
 		const disabled = on ? before.disabled.filter((n) => n !== name) : [...new Set([...before.disabled, name])];
 		error = "";
-		saveTools({ ...before, disabled }, (a) => a.setDisabledTools(disabled), (m) => (error = m));
+		saveTools({ ...before, disabled, approvalMode: approvalMode ?? before.approvalMode }, (a) => a.setDisabledTools(disabled, approvalMode), (m) => (error = m));
 	}
 	const toolList = $derived(shown?.tools ? groupTools(shown.tools) : null);
 	type AllowlistRow = { key: string; label: string; switchLabel: string; hint: string; on: boolean; missing: boolean };
@@ -235,17 +235,27 @@
 						<div class="hint locked-names">
 							{#each group.locked as name, i (name)}
 								<!-- svelte-ignore a11y_no_noninteractive_tabindex: tool search can focus this summary item, but Tab skips it -->
-								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} title={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
+								<span class="mono" tabindex="-1" data-tool={name} aria-label={`${toolLabel(name)} (${name}) · ${t("항상 켜짐")}`} data-tip={toolTooltip(name)}>{name}</span>{i < group.locked.length - 1 ? ", " : ""}
 							{/each}
 						</div>
 						<Badge size="sm">{t("항상 켜짐")}</Badge>
 					</div>
 				{/if}
 				{#each group.rows as row (row.name)}
-					<div class="tool-row" data-tool={row.name} title={toolTooltip(row.name)}>
-						<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
-							<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
-						</SettingRow>
+					<div class="tool-row" data-tool={row.name} data-tip={row.name === "ask_user" && shown?.tools?.approvalMode ? undefined : toolTooltip(row.name)}>
+						{#if row.name === "ask_user" && shown?.tools?.approvalMode}
+							{@const mode = shown.tools.approvalMode}
+							{@const legacy = !row.on && mode !== "off"}
+							<SettingRow label={t("질문 및 승인")} hint={legacy ? t("기존 설정은 질문만 꺼져 있습니다. 자동 승인하려면 끄기를 선택하세요.") : mode === "always" ? t("도구를 실행할 때마다 서버 소유자에게 묻습니다.") : mode === "off" ? t("소유자가 직접 보낸 요청은 세션 홈·서버 설정 변경과 CLI 일회성 권한까지 자동 승인합니다.") : t("중요한 작업만 묻습니다. 끄면 소유자의 직접 요청은 서버 변경과 CLI 실행까지 자동 승인합니다.")}>
+								<Segmented manual size="sm" full={false} label={t("질문 및 승인")} value={legacy ? null : mode}
+									options={[{ id: "off" as const, label: t("끄기"), title: t("소유자가 직접 보낸 요청은 세션 홈·서버 설정 변경과 CLI 일회성 권한까지 자동 승인합니다.") }, { id: "smart" as const, label: t("필요할 때만") }, { id: "always" as const, label: t("모두 묻기") }]}
+									onchange={(choice) => save(row.name, choice !== "off", choice)} />
+							</SettingRow>
+						{:else}
+							<SettingRow label={toolLabel(row.name)}>
+								<Switch checked={row.on} label={toolLabel(row.name)} onchange={(on) => void save(row.name, on)} />
+							</SettingRow>
+						{/if}
 					</div>
 				{/each}
 			</div>

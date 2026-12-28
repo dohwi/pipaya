@@ -1,13 +1,13 @@
 import { t, msg } from "./i18n";
 import { app } from "./store.svelte";
 import { sessionTitle } from "./session-title";
+import { openChatSearch } from "./open-chat-search";
 import type { PaletteItem, PaletteSpec } from "./store-model";
 
 /** Only send the submitted query to the active server; never broadcast typed drafts to other servers. */
 export function searchMessages() {
   const link = app.link;
   if (!link) return;
-  const targets = [...link.data.sessions].sort((a,b) => b.updatedAt - a.updatedAt);
   const items: PaletteItem[] = [];
   const hits = new Map<string, { id: string; seq: number }>();
   let controller: AbortController | undefined;
@@ -23,32 +23,35 @@ export function searchMessages() {
       items.length = 0;
       hits.clear();
       const ctrl = controller = new AbortController();
-      let incomplete = false;
-      const update = (loading: boolean) => {
-        if (app.palette?.onpick !== spec.onpick || ctrl.signal.aborted) return;
-        app.palette = {...spec, items: [...items], loading, incomplete,
-          empty: submit ? msg("검색 결과가 없습니다") : spec.empty};
+      const current = () => app.palette?.onpick === spec.onpick && app.link === link && !ctrl.signal.aborted;
+      const update = (loading: boolean, incomplete = false, more = false) => {
+        if (!current()) return;
+        app.palette = {...spec, items: [...items], loading, incomplete, more: more ? read : undefined,
+          empty: submit ? (incomplete ? msg("아직 일치하는 메시지를 찾지 못했습니다") : msg("검색 결과가 없습니다")) : spec.empty};
       };
       update(submit);
-      if (!submit) return;
-      const pending = [...targets];
-      async function worker() {
-        while (pending.length && items.length < 200 && !ctrl.signal.aborted) {
-          const session = pending.shift()!;
-          try {
-            const page = await link!.api.searchTranscript(session.id, query, undefined, undefined, ctrl.signal);
-            if (ctrl.signal.aborted) return;
-            for (const hit of page.hits) {
-              if (items.length >= 200) break;
+      if (!submit || !current()) return;
+      const search = openChatSearch(link.api.scoped(ctrl.signal), link.data.sessions, link.sessionsComplete, query, ctrl.signal, () => link.data.sessions);
+      let busy = false;
+      async function read() {
+        if (!current() || busy) return;
+        busy = true;
+        if (app.palette?.more) update(true);
+        try {
+          const result = await search((session, page) => {
+            if (!current()) return;
+            for (const hit of page) {
               const id = `${session.id}:${hit.seq}`;
               hits.set(id, {id: session.id, seq: hit.seq});
               items.push({id, title: sessionTitle(session.title), sub: hit.snippet, tag: hit.role});
             }
-            if (page.hits.length) update(true);
-          } catch { incomplete = true; }
-        }
+            update(true);
+          });
+          update(false, result.incomplete, result.more);
+        } catch { update(false, true); }
+        finally { busy = false; }
       }
-      void Promise.all([worker(), worker()]).then(() => update(false));
+      void read();
     },
     cancel: () => controller?.abort(),
   };

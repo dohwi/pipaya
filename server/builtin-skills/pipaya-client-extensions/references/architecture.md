@@ -28,7 +28,7 @@ host ─execute(token,arg)─▶ Worker handler (command, action, panel event)
 | Template command | package `commands[]` | `/` menu | 20 | `host.registerCommand`, `lib/commands.ts` |
 | Code command | `sdk.commands.register` | `/` menu | 20 per extension | same |
 | Composer action | `sdk.composer.registerAction` | button row under the composer | 10 | `Composer.svelte` |
-| Panel | `sdk.ui.registerPanel` | launcher → modal `<dialog>` | 10 per extension (`MAX_PANELS`) | `extensions/ExtensionPanels.svelte` |
+| Panel | `sdk.ui.registerPanel` | launcher → shared `Modal` | 10 per extension (`MAX_PANELS`) | `extensions/ExtensionPanels.svelte` |
 | Composer widget | panel with `placement:'composer'` | collapsible box above the composer | counts toward the 10 | `ExtensionPanels placement="composer"` |
 | Sidebar section | panel with `placement:'sidebar'` | collapsible box at the sidebar bottom | counts toward the 10 | `ExtensionPanels placement="sidebar"` |
 | Side dock | panel with `placement:'side'` | dock right of the panes (`App.svelte` `.work`) | counts toward the 10 | `extensions/ExtensionDock.svelte` |

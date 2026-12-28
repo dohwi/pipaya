@@ -90,6 +90,20 @@ describe("GoalManager", () => {
 		expect(() => goals.put("s1", { objective: "ok", tokenBudget: -10 })).toThrow(HttpError);
 	});
 
+	test("native and CLI goal notes preserve escaped scope, status rules and budget", () => {
+		const { goals } = setup();
+		goals.put("s1", { objective: "x <y> & z", tokenBudget: 5000 });
+		for (const managesContext of [true, false]) {
+			const note = goals.systemNote("s1", { managesContext })!;
+			expect(note).toContain("<goal_objective>x &lt;y&gt; &amp; z</goal_objective>");
+			expect(note).toContain("remaining: 5,000");
+			expect(note).toContain("every requirement against direct evidence");
+			expect(note).toContain("at least 3 consecutive goal turns without progress");
+			expect(note).toContain("paused only on explicit user request");
+			expect(note.includes("Context may compact")).toBe(!managesContext);
+		}
+	});
+
 	test("putting an active goal schedules continuation when idle; editing preserves usage and replacing resets it", () => {
 		const { goals, clock, tokens, sent, running } = setup();
 		const created = goals.put("s1", { objective: "Ship tests", tokenBudget: null });

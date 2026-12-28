@@ -129,7 +129,7 @@
 	{#if available.length || error}
 	<div class="panel-toolbar">
 		<button class="launcher" class:danger={failing.length > 0} type="button" aria-haspopup="dialog" disabled={!available.length} onclick={() => open(failing[0])}
-			title={failing.length ? t("오류: {names}", { names: failing.map((panel) => ownerName(panel.owner)).join(", ") }) : undefined}>
+			data-tip={failing.length ? t("오류: {names}", { names: failing.map((panel) => ownerName(panel.owner)).join(", ") }) : undefined}>
 			<Icon name="widgets" /><span>{t("확장 화면")}</span><span class="cbadge" class:danger={failing.length > 0}>{failing.length ? "!" : available.length}</span>
 		</button>
 		{#if !available.length}<span class="toolbar-hint">{t("켜진 확장 화면이 없습니다.")}</span>{/if}

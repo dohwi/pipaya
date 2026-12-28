@@ -35,6 +35,10 @@ Do not delete the lock file while a server runs, and never open it from the serv
 
 At startup and every six hours the server scans closed sessions last updated over seven days ago. It replaces inline tool-result images with placeholders, preserving user attachments and text. Each slice reads one payload at a time and resumes after its last committed key, checking eligibility again. The cursor is in memory: restarting repeats the scan safely. Incremental vacuum continues in small batches while it makes progress, even after the scan ends. Shutdown cancels pending batches.
 
+`tool_previews` (v68) holds only small metadata for newly saved large single-text tool results. The source is still `messages.data`. A page can read a preview without transferring the original output from SQLite. Older rows, forks and writes from an older server fall back to normal decoding; there is no backfill. An update invalidates the preview and a delete cascades. New writes save both in the same transaction. Exact output, model context, search and exports still read the original.
+
+On each open, a missing event-log prefix advances the replay floor conservatively, even after an older binary ran retention on the same file. An empty log uses the last assigned ID. Interior holes do not advance the floor, and an existing higher valid floor is preserved. A malformed floor or one outside the assigned ID range is reset to the current head: older cursors must fetch a snapshot, but the fresh cursor can stream immediately. Replay cleanup records the highest discarded event ID in local settings in the same transaction, never in imported settings. `SessionStore` starts a connection-local graph change counter only after the first graph query; its temporary triggers roll back with writes and disappear on close. SQLite `data_version` covers other connections. No committed cache is served inside an open write transaction.
+
 ## Protecting existing data
 
 - Prefer additive changes. Deleting or rewriting rows needs a reason in the comment and a test that shows which rows survive.
@@ -45,7 +49,7 @@ At startup and every six hours the server scans closed sessions last updated ove
 
 - An older server does not refuse a newer database: it finds no steps to run and uses the file as it is. Removing or renaming a column, or tightening a constraint, can therefore break a downgrade.
 - Stable and canary use separate data folders, so a canary migration does not touch stable's database.
-- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. See [canary.md](canary.md).
+- A new canary imports stable's configuration through `server/src/seed.ts`, which copies the columns both sides share. A new configuration table is not copied until it is added there. The `approval_mode` setting stays local: replacing the tool list clears a previous Off preauthorization. Per-chat `cli_restriction:` rows are local too; only Ask or Deny is stored, never an execution grant. Deleting the chat also removes the row. See [canary.md](canary.md).
 
 ## Tables outside `MIGRATIONS`
 

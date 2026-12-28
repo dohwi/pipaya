@@ -13,7 +13,8 @@
 	import AgentBadge from "../shell/AgentBadge.svelte";
 	import Icon from "../ui/Icon.svelte";
 
-	const CARD_W = 320;
+	let cardHeight = $state(0);
+	const CARD_W = 360;
 	const GAP = 8;
 
 	const active = $derived(mentionHover.active);
@@ -26,7 +27,7 @@
 		const link = app.links[serverId];
 		const s = app.sessionAny(active.target.id, serverId);
 		if (!s) return null;
-		const activity = !s.closed && link ? activityOf(link.data, s.id) : "idle";
+		const activity = !s.closed && link ? activityOf(link.data, s.id, serverId) : "idle";
 		const dir = workDir(s);
 		const branch = link?.repos[dir]?.branch ?? null;
 		const dirShort = dir.split(/[\\/]/).slice(-2).join("/");
@@ -56,15 +57,18 @@
 	const mod = isMac ? "⌘" : "Ctrl";
 
 	const pos = $derived.by(() => {
-		if (!active || typeof window === "undefined") return { left: 0, top: 0, above: false };
+		if (!active || typeof window === "undefined") return { left: 0, top: 0 };
 		const r = active.rect;
-		const vw = window.innerWidth;
-		const vh = window.innerHeight;
-		const left = Math.max(8, Math.min(r.left, vw - CARD_W - 8));
-		const spaceBelow = vh - r.bottom - GAP;
-		const above = spaceBelow < 164 && r.top > 164;
-		const top = above ? Math.max(8, r.top - GAP) : Math.min(vh - 8, r.bottom + GAP);
-		return { left, top, above };
+		// The anchor is in viewport pixels. The card, including async snippet changes, is in CSS zoom units.
+		const zoom = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+		const vw = window.innerWidth / zoom;
+		const vh = window.innerHeight / zoom;
+		const left = Math.max(GAP, Math.min(r.left / zoom, vw - CARD_W - GAP));
+		const below = r.bottom / zoom + GAP;
+		const above = r.top / zoom - GAP - cardHeight;
+		const bottomLimit = vh - GAP - cardHeight;
+		const top = below <= bottomLimit ? below : Math.max(GAP, above >= GAP ? above : bottomLimit);
+		return { left, top };
 	});
 
 	const bodyText = $derived.by(() => {
@@ -100,11 +104,13 @@
 		window.addEventListener("mousedown", dismiss, true);
 		window.addEventListener("keydown", onKey, true);
 		window.addEventListener("blur", dismiss);
+		window.addEventListener("resize", dismiss);
 		return () => {
 			window.removeEventListener("scroll", onScroll, true);
 			window.removeEventListener("mousedown", dismiss, true);
 			window.removeEventListener("keydown", onKey, true);
 			window.removeEventListener("blur", dismiss);
+			window.removeEventListener("resize", dismiss);
 		};
 	});
 </script>
@@ -112,7 +118,8 @@
 {#if active && app.prefs.mentionHover && (sessionInfo || groupInfo)}
 	<div
 		class="mhover"
-		class:above={pos.above}
+		bind:offsetHeight={cardHeight}
+		style:width="{CARD_W}px"
 		use:portal
 		style:left="{pos.left}px"
 		style:top="{pos.top}px"
@@ -131,10 +138,16 @@
 					<span class="pill {ACTIVITY_TONE[activity]}">{ACTIVITY_LABEL[activity]}</span>
 				{/if}
 			</div>
-			{@const metaParts = [s.name ? `@${s.name}` : "", dirShort ? `${dirShort}${branch ? ` (${branch})` : ""}` : "", model].filter(Boolean)}
 			<div class="meta mono">
-				{#if isRemote}<span class="srv"><Icon name="server" />{serverName}</span>{#if metaParts.length}<span class="sep" aria-hidden="true">·</span>{/if}{/if}
-				<span>{metaParts.join(" · ")}</span>
+				{#if s.name || isRemote}
+					<div class="identity">
+						{#if s.name}<span class="handle">@{s.name}</span>{/if}
+						{#if isRemote}<span class="srv"><Icon name="server" />{serverName}</span>{/if}
+					</div>
+				{/if}
+				{#if dirShort || model}
+					<span class="context">{[dirShort, branch && `(${branch})`, model].filter(Boolean).join(" · ")}</span>
+				{/if}
 			</div>
 			{#if bodyText}
 				<p class="body">{bodyText}</p>
@@ -158,7 +171,7 @@
 				<div class="members">
 					{#each groupInfo.members.slice(0, 6) as m (m.id)}
 						<span class="member">
-							{#if m.activity !== "idle"}<span class="dot {ACTIVITY_TONE[m.activity]}"></span>{/if}
+							{#if m.activity !== "idle"}<span class="dot {ACTIVITY_TONE[m.activity]}" role="img" aria-label={ACTIVITY_LABEL[m.activity]}></span>{/if}
 							<span>{m.name}</span>
 						</span>
 					{/each}
@@ -173,7 +186,8 @@
 	.mhover {
 		position: fixed;
 		z-index: var(--z-tooltip);
-		width: 320px;
+		max-height: calc(var(--dvh) - 16px);
+		overflow: hidden;
 		max-width: calc(var(--vw) - 16px);
 		padding: 12px;
 		border-radius: var(--radius);
@@ -184,9 +198,6 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-	}
-	.mhover.above {
-		transform: translateY(-100%);
 	}
 	.head {
 		display: flex;
@@ -209,9 +220,12 @@
 		font-weight: 600;
 		line-height: 20px;
 		color: var(--text);
-		white-space: nowrap;
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
 		overflow: hidden;
-		text-overflow: ellipsis;
+		overflow-wrap: anywhere;
 	}
 	.pill {
 		flex: none;
@@ -242,23 +256,33 @@
 		background: var(--bg-hover);
 	}
 	.meta {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: center;
+		display: grid;
 		gap: 4px;
-		font-size: var(--fs-2xs);
+		font-size: var(--fs-xs);
 		line-height: 16px;
-		color: var(--text-faint);
+		color: var(--text-dim);
 		overflow-wrap: anywhere;
 	}
-	.sep {
-		opacity: 0.6;
+	.identity {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+	}
+	.handle { color: var(--peer); font-weight: 600; }
+	.context {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+		line-clamp: 3;
+		overflow: hidden;
 	}
 	.srv {
+		font-family: var(--font);
+		font-size: var(--fs-2xs);
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;
-		color: var(--text-dim);
 	}
 	.srv :global(.ic) {
 		font-size: 12px;
@@ -284,6 +308,7 @@
 		color: var(--text-dim);
 	}
 	.member {
+		overflow-wrap: anywhere;
 		display: inline-flex;
 		align-items: center;
 		gap: 4px;

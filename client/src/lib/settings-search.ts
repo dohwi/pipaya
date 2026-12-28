@@ -105,6 +105,8 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "display", label: msg("테마"), words: "theme dark light 다크 라이트 어둡게 밝게" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("화면 배율"), words: "zoom scale size 배율 확대 축소 크기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("작업 내역 펼쳐 두기"), words: "tool calls work expand collapse verbose ctrl+o 도구 호출 작업 내역 펼치기 접기 자세히" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("새 채팅 효과"), words: "seasonal new chat background effect 배경 효과" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("출력 속도 표시"), words: "footer output speed average 요청별 평균 푸터" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", label: msg("동작 줄이기"), words: "reduced motion animation spark transition 동작 줄이기 애니메이션 모션 효과" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "display", device: "tray", label: msg("트레이 아이콘"), words: "tray menu bar menubar icon status background close window 트레이 메뉴 막대 메뉴바 아이콘 상태 표시 백그라운드 창 닫기" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("@멘션 클릭"), words: "mention tag chip modal peek quick open click 멘션 태그 세션 대화 클릭 모달 미리보기 빠른보기 바로이동" }, // i18n-ok: search words in either language
@@ -117,6 +119,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "general", sub: "input", device: "touchHold", label: msg("길게 눌러 바로 대기열에 넣기"), words: "mobile touch hold long press queue followup follow-up steer send menu 모바일 터치 길게 꾹 대기열 팔로우업 끼워 넣기 전송 선택창" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림 미리보기"), words: "notification previews privacy lock screen push 알림 내용 숨기기 잠금 화면 푸시" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("알림음"), words: "sound volume notification voice recording 소리 볼륨 크기 알림 음성 녹음" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "input", label: msg("마이크 권한"), words: "microphone permission access recording mic 마이크 권한 허용 차단 초기화 녹음" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", device: "voiceDuck", label: msg("녹음 중 미디어 소리 줄이기"), words: "voice stt duck ducking media audio volume lower quiet mute recording 음성 녹음 인식 미디어 소리 볼륨 줄이기 낮추기 음소거 오디오" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("터미널"), words: "terminal font size 글꼴 폰트 글자 크기 maple mono" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "input", label: msg("앱 단축키 우선"), words: "terminal shortcut priority keybinding 터미널 단축키 우선 먹히지" }, // i18n-ok: search words in either language
@@ -136,7 +139,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "tools", label: msg("에이전트 도구"), words: "tools agent permission 도구 에이전트" }, // i18n-ok: search words in either language
 	{ tab: "tools", sub: "guard", label: msg("명령 보호"), words: "guard bash rm find delete mkfs wipefs blkdiscard sgdisk dd tee fork bomb chmod chown chgrp 명령 보호 차단 보안 안전 삭제 디스크 포크 권한" }, // i18n-ok: search words in either language
 	{ tab: "tools", sub: "guard", label: msg("추가 명령 보호"), words: "curl wget sh remote script shutdown reboot poweroff halt systemctl init git push force --force -f 원격 스크립트 종료 재부팅 강제 푸시" }, // i18n-ok: search words in either language
-	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy login account subscription model hide show compaction compact auto threshold token limit 에이전트 CLI 프로필 코덱스 로그인 계정 구독 모델 숨기기 표시 압축 자동 기준 토큰" }, // i18n-ok: search words in either language
+	{ tab: "models", sub: "acp", label: msg("에이전트 CLI 계정"), words: "acp agent cli profile code codex agy github copilot 코파일럿 login account subscription model hide show compaction compact auto threshold token limit 에이전트 CLI 프로필 코덱스 로그인 계정 구독 모델 숨기기 표시 압축 자동 기준 토큰" }, // i18n-ok: search words in either language
 	{ tab: "mcp", label: msg("MCP 서버"), words: "mcp server tool 도구 서버 연결" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("CLI 권한 모드"), words: "cli permission mode accept edits approval 수정 자동 승인 권한 계획 모드" }, // i18n-ok: bilingual search terms
 	{ tab: "sessions", label: msg("새 대화 기본 연결"), words: "new chat session default launch recent connection endpoint cli api model profile 새 대화 기본 연결 최근 모델 프로필" }, // i18n-ok: search words in either language
@@ -149,7 +152,7 @@ export const SETTINGS_ITEMS: { tab: SettingsTabId; sub?: string; device?: Device
 	{ tab: "sessions", sub: "voice", label: msg("음성 입력"), words: "voice stt speech transcribe whisper dictation mic microphone 음성 마이크 받아쓰기 변환 서버 주소 경로 모델 언어 키" }, // i18n-ok: search words in either language
 	{ tab: "srvext", label: msg("확장 마켓플레이스"), words: "marketplace store extensions install plugin 마켓플레이스 스토어 확장 설치" }, // i18n-ok: search words in either language
 	{ tab: "schedules", label: msg("예약 작업"), words: "schedule scheduled task timer cron repeat interval later 예약 반복 정기 주기 자동 실행 알람" }, // i18n-ok: search words in either language
-	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar 화면 하단 상태 아이콘 푸터" }, // i18n-ok: search words in either language
+	{ tab: "general", sub: "display", label: msg("푸터"), words: "footer status bar alignment wrap layout 화면 하단 상태 아이콘 푸터 정렬 줄바꿈 항목" }, // i18n-ok: search words in either language
 	{ tab: "general", sub: "notifications", label: msg("잔량 부족 알림"), words: "limit alert usage 사용량 한도 알림" }, // i18n-ok: search words in either language
 	{ tab: "sessions", label: msg("자동 삭제 범위"), words: "retention delete closed open scope 열린 대화 포함 닫은 대화만 자동 삭제 범위" }, // i18n-ok: search words in either language
 ];
@@ -210,7 +213,7 @@ export function searchSettings(words: readonly string[], opts: { hasServer: bool
 	if (opts.hasServer && opts.serverOnline !== false) {
 		const names = opts.tools ? new Set([...opts.tools.toggleable, ...opts.tools.locked]) : builtInToolNames;
 		for (const name of names) {
-			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
+			const aliases = name === "delegate" ? "subagent sub-agent helper role 역할 도우미" : name === "ask_user" ? "approval auto 승인 자동 모두 묻기" : ""; // i18n-ok: bilingual search terms, including the previous name for subagents
 			if (matches(words, `${toolSearchText(name)} ${aliases}`)) {
 				const hit: Hit = { key: `tool:${name}`, title: toolLabel(name), where: t("에이전트 도구"), target: { tab: "tools", tool: name } };
 				out.push(hit);

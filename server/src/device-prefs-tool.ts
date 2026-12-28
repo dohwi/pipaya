@@ -29,12 +29,21 @@ const ago = (ms: number) => (ms < 90_000 ? `${Math.round(ms / 1000)}s ago` : `${
 
 const BOOL_KEYS = DEVICE_PREF_KEYS.filter((k) => DEVICE_PREF_SPECS[k].kind === "bool");
 
+// Only send the detailed forms on `show`, not with every model request.
 const DESCRIPTION = [
-	"Read or change per-device app settings (zoom, sounds, shortcuts, terminal, footer, voice ducking, account-limit strip, new-chat connection). Changes apply as in Settings.",
-	"devices: id, name, state and last report. show: current values and all shortcut combos/defaults. set: send values and/or keybindings; returns what the device applied.",
-	`values: true/false for ${BOOL_KEYS.join(", ")} · theme system|dark|light · language "system" or a tag the device has (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30 · sendKey enter|mod-enter · runningEnter/cliRunningEnter steer|queue · mentionClick/graphClick/noticeClick peek|open · reducedMotion system|on · limitStrip auto|off · terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst } · footer { order, hidden, layout auto|wrap|scroll, align center|start, speed latest|average|both } (both: only the fields to change) · launchDefault "server" | "recent" | { provider, profile? }.`,
-	"keybindings: { <action id>: combo }, e.g. \"Mod+Shift+K\" or \"Mod+B+V\" (order: Mod [Ctrl/⌘], Alt, Shift, then 1-3 KeyboardEvent.code keys without Key/Digit: K, 1, Comma, BracketLeft, ArrowUp, F6). \"\" unbinds, null restores default. Reusing a combo takes it from its current action.",
-	"If several are open and none is in front, call `devices` and specify one. For server settings (models, tools, MCP, skills, compaction) use server_settings or the dedicated tool; see pipaya-usage. Only change what the user asked for.",
+	"Per-device app settings: theme, language, zoom, sounds, shortcuts, input, terminal, footer, limits and new-chat connection. For server settings use server_settings or the dedicated tool (see pipaya-usage).",
+	"If several devices are open with none foreground, list devices and specify one. Use show before set for values, shortcuts, defaults and syntax. Set only requested changes; check applied/skipped. Reusing a shortcut removes it from its current action.",
+].join("\n");
+
+const HELP = [
+	"set values (terminal and footer: only the fields to change):",
+	`- true/false: ${BOOL_KEYS.join(", ")}`,
+	"- theme system|dark|light · language \"system\" or a tag the device lists (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30",
+	"- sendKey enter|mod-enter · runningEnter, cliRunningEnter steer|queue · mentionClick, graphClick, noticeClick peek|open · reducedMotion system|on · limitStrip auto|off",
+	"- terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst }",
+	"- footer { order, hidden, layout auto|wrap|scroll, align center|start, speed latest|average|both }",
+	"- launchDefault \"server\" | \"recent\" | { provider, profile? }",
+	"set keybindings: { <action id>: combo }, e.g. \"Mod+Shift+K\" or \"Mod+B+V\": optional Mod [Ctrl/⌘], Alt, Shift in that order, then 1-3 KeyboardEvent.code keys without Key/Digit (K, 1, Comma, BracketLeft, ArrowUp, F6). \"\" unbinds, null restores the default. Reusing a combo takes it from its current action.",
 ].join("\n");
 
 function describe(e: DevicePrefsEntry, now: number, label?: string): string {
@@ -91,7 +100,7 @@ export const devicePrefsTool: ToolDef = {
 					}
 					case "show": {
 						const d = pick();
-						return text(describe(d, now, label(d.deviceId)), { action: a, device: d.deviceId });
+						return text(`${describe(d, now, label(d.deviceId))}\n\n${HELP}`, { action: a, device: d.deviceId });
 					}
 					case "set": {
 						const d = pick();

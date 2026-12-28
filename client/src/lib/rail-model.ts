@@ -13,7 +13,7 @@ export const railInitial = (source: string): string => [...source.trim()][0]?.to
 const ASCII_WORD = /^[A-Za-z0-9]+$/;
 
 /**
- * The tile letters of a git member's branch name: its last path segment (`tmp/dev/workspace/shop-web`), and for ASCII
+ * The tile letters of a branch or folder name: its last path segment (`tmp/dev/workspace/shop-web`), and for ASCII
  * hyphen-separated words the first letter of the first two (`shop-web` -> `SW`, `shop-api` -> `SA`) so sibling worktrees
  * stop sharing one letter. A single word, Hangul or emoji still gives one whole code point; the full name stays the tooltip.
  */
@@ -43,27 +43,24 @@ export function dirLabel(path: string, home: string | undefined, customName?: st
 	return label(base);
 }
 
-/** A folder inside a project: git members read as their branch (unless renamed) with compact initials, manual ones as a standalone folder does. */
+/** A folder inside a project: git members read as their branch (unless renamed) with compact initials, manual ones by folder name with the same initials. */
 export function memberLabel(path: string, home: string | undefined, o: { git: boolean; repos: RepoMap; customName?: string }): RailLabel {
 	const custom = o.customName?.trim();
 	if (custom) return label(custom);
 	const repo = o.git ? o.repos[path] : null;
-	if (repo) {
-		const name = branchLabel(path, repo).name;
-		return { name, initial: compactInitials(name) };
-	}
-	return label(leafName(path, home));
+	const name = repo ? branchLabel(path, repo).name : leafName(path, home);
+	return { name, initial: compactInitials(name) };
 }
 
 /** A project's label: a git one by its (custom or short) repository name and folder initial, a manual one by its own name. */
-export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; home: string | undefined; customName?: string; manualName?: string }): RailLabel {
+export function projectLabel(o: { root: string; dirs: readonly DirBlock[]; repos: RepoMap; home: string | undefined; customName?: string; manualName?: string; parent?: boolean }): RailLabel {
 	if (isManualRoot(o.root)) {
 		const name = o.manualName?.trim() || (o.dirs[0] ? leafName(o.dirs[0].path, o.home) : "");
 		return label(name);
 	}
 	const shown = gitDisplayRoot(o.root, o.dirs, o.repos);
 	const custom = o.customName?.trim();
-	return custom ? label(custom) : label(shortName(shown, o.home), leafName(shown, o.home));
+	return custom ? label(custom) : label((o.parent ? leafName : shortName)(shown, o.home), leafName(shown, o.home));
 }
 
 type States = Readonly<Record<string, Activity>>;

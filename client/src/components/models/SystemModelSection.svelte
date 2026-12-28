@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -317,12 +318,28 @@
 		const ok = await savePrompts(defPrompts);
 		if (ok) syncFromConfirmed(true);
 	};
+	const noteId = $props.id();
+	let promptsOpen = $state(false);
+	let actions = $state<HTMLDivElement>();
+
+	// Tab can land behind the sticky save bar when the field is already in the viewport.
+	function revealField(event: FocusEvent) {
+		const field = event.target;
+		if (!(field instanceof HTMLElement) || !(textDirty || setting.error) || !actions || field.closest(".prompt-actions, .reset")) return;
+		if (field.getBoundingClientRect().bottom > actions.getBoundingClientRect().top) {
+			field.scrollIntoView({ block: "center" });
+		}
+	}
 </script>
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("시스템 모델")}</div>
+	<SettingGroup
+		label={t("시스템 모델")}
+		value={setting.busy ? t("저장 중…") : textDirty ? t("저장 전") : info?.name ?? s.model?.model ?? t("사용 안 함")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<ServerModelField
 			{serverId}
 			{models}
@@ -336,7 +353,7 @@
 			label={t("시스템 모델")}
 			onpick={(c) => saveSettings({ model: c })}
 		/>
-		<p class="hint note">
+		<p id={noteId} class="hint note" role="status">
 			{#if !s.model}
 				{t("지정하면 아래에서 켠 작업을 백그라운드에서 자동으로 처리합니다.")}
 			{:else if noKey || (info && !info.configured)}
@@ -350,7 +367,13 @@
 			{/if}
 		</p>
 		{#if supportsTasks}
-			<div class="tasks">
+			<div class="tasks" role="group" aria-describedby={noteId}>
+				{#if !s.model || noKey || !info?.configured}
+					<div class="task-state">
+						<Badge tone={s.model ? "warn" : "neutral"}>{t("비활성")}</Badge>
+						{t("모델을 사용할 수 있을 때만 켜 둔 작업이 실행됩니다.")}
+					</div>
+				{/if}
 				<SettingRow label={t("대화 제목")} hint={t("첫 메시지로 간결한 대화 제목을 짓습니다")} dim={!s.model}>
 					<Switch checked={tasks.sessionTitle} label={t("대화 제목")} disabled={setting.busy || !s.model} onchange={(on) => toggleTask("sessionTitle", on)} />
 				</SettingRow>
@@ -389,14 +412,16 @@
 			</div>
 		{/if}
 		{#if supportsPrompts}
-			<Accordion variant="line">
+			<Accordion variant="line" bind:open={promptsOpen}>
 				{#snippet head()}
 					<span>{t("작업별 프롬프트 설정")}</span>
-					{#if promptsCustomized}<Badge tone="accent">{t("수정됨")}</Badge>{/if}
+					{#if textDirty}<Badge tone="warn">{t("저장 전")}</Badge>
+					{:else if promptsCustomized}<Badge tone="accent">{t("수정됨")}</Badge>{/if}
 				{/snippet}
-				<div class="prompts-body">
+				<div class="prompts-body" onfocusin={revealField}>
 					<p class="hint note">
 						{t("각 작업의 스타일과 추가 지침을 조정합니다. 출력 형식과 기본 보호 규칙은 서버가 자동으로 유지합니다.")}
+						{t("스타일은 바로 저장됩니다. 텍스트를 편집한 뒤에는 ‘지침 저장’을 누르세요.")}
 					</p>
 
 					<SettingRow
@@ -731,10 +756,16 @@
 						</div>
 					</Accordion>
 
-					<div class="prompt-actions">
+					<div class="prompt-actions" bind:this={actions} class:pending={textDirty || setting.busy || Boolean(setting.error)}>
+						{#if setting.error}
+							<p class="hint note danger" role="alert">{setting.error}</p>
+						{/if}
+						<span class="hint" role="status">{setting.busy ? t("저장 중…") : textDirty ? t("저장되지 않은 변경이 있습니다.") : ""}</span>
 						<Button variant="primary" size="sm" disabled={!textDirty || setting.busy} onclick={saveTextDrafts}>
 							{t("지침 저장")}
 						</Button>
+					</div>
+					<div class="reset">
 						<Button variant="ghost" size="sm" disabled={!canResetPrompts || setting.busy} onclick={resetAllPrompts}>
 							{t("기본값 복원")}
 						</Button>
@@ -742,8 +773,9 @@
 				</div>
 			</Accordion>
 		{/if}
-		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
+		{#if setting.error && !promptsOpen}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>
@@ -752,7 +784,20 @@
 		flex-direction: column;
 		gap: 8px;
 	}
+	section > :global(.trigger.field) {
+		height: auto;
+		min-height: var(--control-h);
+		padding-block: 8px;
+	}
+	section > :global(.trigger.field .mname) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	@media (pointer: coarse) {
+		section > :global(.trigger.field) { min-height: 44px; }
+	}
 	.note {
+		overflow-wrap: anywhere;
 		margin: 0;
 	}
 	.bad {
@@ -782,8 +827,42 @@
 		background: var(--item-bg, var(--bg));
 	}
 	.prompt-card.dim {
-		opacity: 0.6;
+		background: transparent;
 	}
+	.task-state {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		font-size: var(--fs-xs);
+		line-height: 18px;
+		color: var(--text-dim);
+	}
+	section :global(.seg.sm) {
+		min-width: min(100%, 216px);
+		max-width: 100%;
+	}
+	section :global(.seg.sm > button) {
+		height: auto;
+		min-height: calc(var(--control-h-sm) - 2px);
+		padding: 4px;
+		white-space: normal;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+	.refresh :global(.seg.sm) { min-width: min(100%, 320px); }
+	.refresh :global(.seg.sm > button) {
+		font-size: var(--fs-sm);
+	}
+	@media (pointer: coarse) {
+		section :global(.seg.sm > button),
+		section :global(.acc.line > .head),
+		.prompts-body :global(.btn.sm),
+		section .prompt-actions :global(.btn.sm),
+		.prompt-card input { min-height: 44px; }
+	}
+	/* Keep the slide clipped without making the fold a separate scrollport. */
+	section > :global(.acc.line > .body) { overflow: clip; }
+	.prompts-body :global(:is(input, textarea, button)) { scroll-margin-bottom: 88px; }
 	.card-title {
 		font-size: var(--fs-sm);
 		line-height: 20px;
@@ -801,6 +880,7 @@
 		gap: 4px;
 	}
 	.over-head {
+		flex-wrap: wrap;
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
@@ -808,6 +888,7 @@
 		min-height: 28px;
 	}
 	.over-label {
+		flex-wrap: wrap;
 		display: inline-flex;
 		align-items: center;
 		gap: 8px;
@@ -848,7 +929,30 @@
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 	}
+	.prompt-actions.pending {
+		position: sticky;
+		bottom: 0;
+		z-index: 1;
+	}
+	.prompt-actions p {
+		flex-basis: 100%;
+		max-height: 20vh;
+		overflow: auto;
+	}
+	.prompt-actions span { flex: 1; }
+	.reset { align-self: flex-start; }
+
+	.prompt-actions :global(.btn.sm) {
+		white-space: normal;
+		height: auto;
+		min-height: var(--control-h-sm);
+		padding: 4px 8px;
+	}
 	.prompt-actions {
+		flex-wrap: wrap;
+		background: var(--bg-set);
+		border-top: 1px solid var(--border);
+		padding-block: 8px;
 		display: flex;
 		align-items: center;
 		gap: 8px;

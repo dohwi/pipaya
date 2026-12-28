@@ -132,7 +132,7 @@ export interface ExtensionSDK {
      */
     current(id: string): Promise<string | null>;
   };
-  /** Needs `dialogs`: modal questions. Resolve to `null` when the user cancels. */
+  /** Needs `dialogs`: modal questions. Cancel resolves to `false` for confirm, `null` for select and input. */
   readonly dialog: {
     confirm(spec: { title: string; message?: string; confirmLabel?: string }): Promise<boolean>;
     select(spec: { title: string; message?: string; options: { value: string; label: string; description?: string }[] }): Promise<string | null>;

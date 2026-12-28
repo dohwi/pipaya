@@ -5,6 +5,7 @@ import { isServerScopedKey } from "./client-settings.ts";
 import { ConnectionKeys } from "./connection-keys.ts";
 import { SqliteCredentialStore } from "./credential-store.ts";
 import { ExtensionPolicies, InvalidExecutionPolicy } from "./extensions/policy.ts";
+import { seedDirectory, seedIcons } from "./seed-icons.ts";
 import { openDb } from "./db.ts";
 
 /**
@@ -14,7 +15,7 @@ import { openDb } from "./db.ts";
  * UI (`inspectSeedSource` / `importFromStable`) in either merge or overwrite mode.
  *
  * Copied: settings rows, API keys, custom providers, client settings (extension list, favourites, sidebar), model
- * icons, extra connection keys, server extensions with their settings, and locale packs. Agent CLI
+ * icons, item icons, extra connection keys, server extensions with their settings, and locale packs. Agent CLI
  * accounts point at the stable server's login folders, so both servers share one login and its token refreshes.
  *
  * Not copied: conversations and everything tied to them, the admin token, paired devices, push registrations, this
@@ -26,7 +27,7 @@ import { openDb } from "./db.ts";
 export const SEED_MARKER = "seeded-from.json";
 
 /** Rows that belong to one installation, or are run state rather than configuration. */
-const SKIPPED_SETTINGS = new Set(["device_id", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
+const SKIPPED_SETTINGS = new Set(["approval_mode", "device_id", "events_pruned_through", "retention_state", "session_retention_state", "acp_tty_migrated", "voice_input_test"]);
 /** Configuration tables copied row by row. */
 const TABLES = ["custom_providers", "client_settings", "model_icons", "connection_keys", "connection_proxies"] as const;
 const SKIPPED_ENTRIES = new Set(["node_modules", ".git"]);
@@ -60,6 +61,7 @@ export interface SeedPreview {
 		settings: number;
 		credentials: number;
 		customProviders: number;
+		icons: number;
 		extensions: number;
 		sharedLogins: number;
 	};
@@ -68,6 +70,7 @@ export interface SeedPreview {
 }
 
 export interface SeedResult {
+	icons: ReturnType<typeof seedIcons>;
 	source: string;
 	settings: number;
 	credentials: number;
@@ -241,7 +244,7 @@ function countVisibleEntries(dir: string): number {
 export function inspectSeedSource(opts: { dataDir: string; sources: string | undefined }): SeedPreview {
 	const { source, reason } = findSeedSource(opts.sources, opts.dataDir);
 	if (!source) return { available: false, reason: reason ?? "unset" };
-	const counts = { settings: 0, credentials: 0, customProviders: 0, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
+	const counts = { settings: 0, credentials: 0, customProviders: 0, icons: seedIcons(source).copied, extensions: countVisibleEntries(join(source, "extensions")), sharedLogins: 0 };
 	const skippedOAuth: string[] = [];
 
 	const src = openSource(join(source, "pipaya.db"));
@@ -250,7 +253,7 @@ export function inspectSeedSource(opts: { dataDir: string; sources: string | und
 		try {
 			if (hasTable(src, "settings")) {
 				for (const row of src.query("SELECT key, data FROM settings").all() as { key: string; data: string }[]) {
-					if (SKIPPED_SETTINGS.has(row.key)) continue;
+					if (SKIPPED_SETTINGS.has(row.key) || row.key.startsWith("cli_restriction:")) continue;
 					if (row.key === "acp_profiles") {
 						try {
 							const list = JSON.parse(row.data);
@@ -313,13 +316,13 @@ export function importFromStable(opts: {
 		extensions: opts.include?.extensions !== false,
 		sharedLogins: opts.include?.sharedLogins !== false,
 	};
-	const result: SeedResult = { source, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
+	const result: SeedResult = { source, icons: { copied: 0, skipped: 0, errors: 0 }, settings: 0, credentials: 0, skippedOAuth: [], extensions: [], sharedLogins: [], errors: [] };
 
 	// Before overwriting, snapshot the current canary DB and extensions/ so the user can recover if needed.
 	if (replace) {
 		const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-		const backupDir = join(opts.dataDir, "backup", `pre-import-${stamp}`);
-		mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+		const backupDir = join(seedDirectory(opts.dataDir, "backup", true)!, `pre-import-${stamp}`);
+		mkdirSync(backupDir, { mode: 0o700 });
 		const dbBackup = join(backupDir, "pipaya.db");
 		opts.db.exec(`VACUUM INTO '${dbBackup.replaceAll("'", "''")}'`);
 		const extDir = join(opts.dataDir, "extensions");
@@ -358,7 +361,11 @@ export function importFromStable(opts: {
 				if ((include.settings || include.sharedLogins) && hasTable(src, "settings") && hasTable(dst, "settings")) {
 					result.settings = copyTable(src, dst, "settings", replace, (row) => {
 						const key = String(row.key);
-						if (SKIPPED_SETTINGS.has(key)) return undefined;
+						if (SKIPPED_SETTINGS.has(key) || key.startsWith("cli_restriction:")) return undefined;
+						// An imported tool list cannot carry or later reactivate local preauthorization.
+						if (key === "disabled_tools" && include.settings && (replace || !dst.query("SELECT 1 FROM settings WHERE key = 'disabled_tools'").get())) {
+							dst.query("DELETE FROM settings WHERE key = 'approval_mode' AND data = ?").run(JSON.stringify("off"));
+						}
 						if (key === "acp_profiles") {
 							if (!include.sharedLogins) return undefined;
 							if (!replace && ownProfiles) return undefined;
@@ -402,6 +409,10 @@ export function importFromStable(opts: {
 		src.close();
 	}
 
+	if (include.settings) {
+		result.icons = seedIcons(source, opts.dataDir, result.backupPath);
+		if (result.icons.errors) result.errors.push(`Item icon import errors: ${result.icons.errors}`);
+	}
 	if (copyExtensions) {
 		copyDirEntries(join(source, "extensions"), join(opts.dataDir, "extensions"), result, "extension", {
 			overwrite: replace,
@@ -412,7 +423,7 @@ export function importFromStable(opts: {
 
 	writeFileSync(
 		join(opts.dataDir, SEED_MARKER),
-		`${JSON.stringify({ source, mode, at: new Date().toISOString(), extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`,
+		`${JSON.stringify({ source, mode, at: new Date().toISOString(), icons: result.icons, extensions: result.extensions, sharedLogins: result.sharedLogins, skippedOAuth: result.skippedOAuth }, null, 2)}\n`,
 		{ mode: 0o600 },
 	);
 	return result;
@@ -438,6 +449,7 @@ export function seedFromStable(opts: { dataDir: string; dbPath: string; sources:
 export function describeSeed(r: SeedResult): string {
 	const parts = [
 		`imported the configuration of ${r.source}: ${r.settings} settings, ${r.credentials} API keys`,
+		`item icons: ${r.icons.copied} copied, ${r.icons.skipped} kept`,
 		r.extensions.length ? `extensions ${r.extensions.join(", ")}` : "",
 		r.sharedLogins.length ? `agent CLI accounts shared with it: ${r.sharedLogins.join(", ")}` : "",
 		r.skippedOAuth.length ? `sign in again here: ${r.skippedOAuth.join(", ")}` : "",

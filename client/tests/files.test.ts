@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cleanWorkdirPath, fileRefOfHref, fileRejection, filePathOf, formatFileLine, isImagePath, isInlineImage, MAX_FILE_BYTES, MAX_FILES, MAX_FILES_TOTAL, MAX_IMAGES, isLocalFilePath, isWorkdirPath, parseInlineCodeFilePath, parseTable, previewKind, previewText, sizeLabel, splitFilePath, splitFileRef } from "../src/lib/files";
+import { PREVIEW_TEXT_LIMIT, previewPrefixBytes, cleanWorkdirPath, fileRefOfHref, fileRejection, filePathOf, formatFileLine, isImagePath, isInlineImage, MAX_FILE_BYTES, MAX_FILES, MAX_FILES_TOTAL, MAX_IMAGES, isLocalFilePath, isWorkdirPath, parseInlineCodeFilePath, parseTable, previewKind, previewText, sizeLabel, splitFilePath, splitFileRef } from "../src/lib/files";
 
 import { readFileSync } from "node:fs";
 import { extname } from "node:path";
@@ -119,6 +119,7 @@ describe("previews", () => {
 		expect(splitFileRef("src/a.ts:0")).toEqual({ path: "src/a.ts" });
 		expect(splitFileRef("src/a.ts:50-42")).toEqual({ path: "src/a.ts", line: 50 });
 		expect(fileRefOfHref("./src/a.ts#L42-L50")).toEqual({ path: "src/a.ts", line: 42, endLine: 50 });
+		expect(fileRefOfHref("./")).toEqual({ path: "./" });
 		expect(fileRefOfHref("./src/a.ts:12")).toEqual({ path: "src/a.ts", line: 12 });
 		expect(fileRefOfHref("src/a.ts?v=1#L15")).toEqual({ path: "src/a.ts", line: 15 });
 		expect(formatFileLine(undefined)).toBe("");
@@ -206,4 +207,13 @@ test("preview scripts and sniff unknown plain text without rendering binary data
 	const prefix = await previewText(new Blob(["한".repeat(100)]), 10, true);
 	expect(prefix!.length).toBeGreaterThan(10);
 	expect(prefix!.length).toBeLessThan(100);
+});
+
+test("unknown link probe agrees with the viewer for late binary bytes and split Unicode", async () => {
+	for (const file of [new Blob(["a".repeat(5000), new Uint8Array([0, 255])]), new Blob(["한".repeat(600000)])]) {
+		const probe = file.slice(0, previewPrefixBytes(PREVIEW_TEXT_LIMIT) + 1);
+		const sniff = await previewText(probe, PREVIEW_TEXT_LIMIT, true);
+		expect(sniff === null).toBe(file.size < 6000);
+		expect(sniff === null).toBe((await previewText(file, PREVIEW_TEXT_LIMIT, true)) === null);
+	}
 });

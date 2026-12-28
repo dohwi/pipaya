@@ -46,7 +46,7 @@ export function streamEvents(
 	bus: EventBus,
 	opts: { sessionId?: string; types?: Set<string>; corsPolicy: CorsPolicy; maxBuffered?: number; drainTimeoutMs?: number; heartbeatMs?: number; probe?: { streams: StreamProbes; device: string | null } },
 ): void {
-	const query = req.query as { after?: string; ping?: string };
+	const query = req.query as { after?: string; ping?: string; recovery?: string };
 	const header = req.headers["last-event-id"];
 	// EventSource reconnects to the original URL; its newer cursor supersedes the initial query.
 	const afterRaw = (Array.isArray(header) ? header[0] : header) ?? query.after;
@@ -166,6 +166,16 @@ export function streamEvents(
 
 	if (after !== undefined) {
 		void (async () => {
+			// Check at the stream boundary, not just at /history: retention can run between requests
+			// or while the socket drains between pages. Never send the surviving suffix after a gap.
+			const reset = () => {
+				if (query.recovery !== "1" || (lastSent >= bus.prunedThrough() && lastSent <= bus.latestId())) return false;
+				res.write("event: replay_reset\ndata: 1\n\n");
+				close();
+				res.end();
+				return true;
+			};
+			if (reset()) return;
 			for (const { events, overflow } of bus.replay(after, opts.sessionId, opts.types)) {
 				for (const e of events) {
 					if (!(await replayOne(e))) return;
@@ -176,7 +186,7 @@ export function streamEvents(
 					return;
 				}
 				await new Promise<void>((resolve) => setImmediate(resolve));
-				if (closed) return;
+				if (closed || reset()) return;
 			}
 			while (buffered.length > 0) {
 				for (const e of buffered.splice(0)) {

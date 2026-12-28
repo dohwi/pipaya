@@ -41,12 +41,12 @@
 
 	<section class="srv band" data-block={`server:${n.server.id}`} data-server="" class:carried={srvMark.carried} class:before={srvMark.before} class:after={srvMark.after} class:cur={n.current} class:off class:stale={n.stale && !off}>
 		<div class="srvhead grabbable" class:folded={sfold} use:sb.dirSource={{ kind: "server", serverId: "", path: n.server.id, paths: [], disabled: single || off || Boolean(n.server.local), menu: (pt) => sb.headMenuAt(pt, n, null, n.server.id) }}>
-			<button class="srvtoggle" disabled={off} onclick={() => app.sidebar.toggleFolded(n.server.id)} aria-expanded={!sfold} title={(n.state === "online" ? "" : `${t(statusText[n.state])}\n`) + (n.root ? `${n.server.baseUrl}\n${n.root}` : n.server.baseUrl)}>
+			<button class="srvtoggle" disabled={off} onclick={() => app.sidebar.toggleFolded(n.server.id)} aria-expanded={!sfold} data-tip={(n.state === "online" ? "" : `${t(statusText[n.state])}\n`) + (n.root ? `${n.server.baseUrl}\n${n.root}` : n.server.baseUrl)}>
 				<span class="chev" class:folded={sfold}><Icon name="chevron-down" /></span>
 				<span class="sicon {n.state}"><Icon name="server" /></span>
 				<span class="sname">{app.serverLabel(n.server)}</span>
 				{#if off}<span class="sstat {n.state}">{t(statusText[n.state])}</span>{/if}
-				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate.state]}" title={sstate.label || t("{n}개", { n: n.total })} aria-label={sstate.label || undefined}>{sstate.count}</span>{/if}
+				{#if sfold && !off && (n.state === "online" || n.loaded)}<span class="cbadge tint {ACTIVITY_TONE[sstate.state]}" data-tip={sstate.label || t("{n}개", { n: n.total })} aria-label={sstate.label || undefined}>{sstate.count}</span>{/if}
 			</button>
 			{#if !off}
 				<FoldAllButton serverId={n.server.id} />
@@ -78,7 +78,7 @@
 					{#if b.kind === "dir"}
 						<DirBlockView {n} d={b.dir} />
 					{:else}
-						<ProjectBlock {n} root={b.root} dirs={b.dirs} />
+						<ProjectBlock {n} root={b.root} dirs={b.dirs} parent={b.parent} />
 					{/if}
 				{/each}
 				{#if n.scheduled}

@@ -24,7 +24,6 @@
 </script>
 
 {#if supported}
-	<div class="section-label">{t("음성 입력")}</div>
 	<SettingRow label={t("녹음 중 미디어 소리 줄이기")} hint={duckHint}>
 		<Switch
 			checked={app.prefs.voiceDuckMedia}
@@ -32,7 +31,7 @@
 			onchange={(on) => app.prefs.setVoiceDuckMedia(on)}
 		/>
 	</SettingRow>
-	{#if hasLevel}
+	{#if hasLevel && app.prefs.voiceDuckMedia}
 		<RangeField
 			label={t("크기")}
 			ariaLabel={t("녹음 중 미디어 소리 크기")}
@@ -40,7 +39,6 @@
 			max={MAX_VOICE_DUCK_LEVEL}
 			step={5}
 			value={app.prefs.voiceDuckLevel}
-			disabled={!app.prefs.voiceDuckMedia}
 			oninput={(v) => app.prefs.setVoiceDuckLevel(v)}
 			onchange={() => app.prefs.applyVoiceDuckLevel()}
 		/>

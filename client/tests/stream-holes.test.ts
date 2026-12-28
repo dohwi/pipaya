@@ -1,36 +1,12 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { compileModule } from "svelte/compiler";
-import ts from "typescript";
+import { expect, test } from "bun:test";
 import type { Api } from "../src/lib/api";
 import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
 import type { PipayaEvent } from "../src/lib/types";
 import { deriveLatestTurnEdits } from "../src/lib/workspace-edits";
+import { loadRunes } from "./compile-runes";
 
-let ChatState: typeof ChatStateType;
-let dir: string;
-beforeAll(async () => {
-	// The real rune module, compiled with Svelte (same approach as wake-catchup.test.ts).
-	dir = await mkdtemp(join(tmpdir(), "pipaya-stream-holes-"));
-	const build = await Bun.build({
-		entrypoints: [resolve("src/lib/chat.svelte.ts")], target: "bun",
-		plugins: [{ name: "runes", setup(builder) {
-			builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
-				const source = ts.transpileModule(await Bun.file(path).text(), {
-					compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-				}).outputText;
-				return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
-			});
-		} }],
-	});
-	if (!build.success) throw new Error(build.logs.join("\n"));
-	const file = join(dir, "chat.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
-	ChatState = (await import(file)).ChatState;
-});
-afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+// The real rune module, compiled with Svelte: the holes this guards against only appear in the real reducer.
+const { ChatState } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte");
 
 const joined = async (streamingMessage: unknown) => {
 	const chat = new ChatState("s", {

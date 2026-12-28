@@ -654,7 +654,7 @@ export async function buildApp(cfg: Config, opts: BuildOptions = {}): Promise<Ap
 		(raw) => internalCalls.has(raw),
 	);
 	registerNotificationRoutes(server, notifications, id => store.get(id) !== undefined, (raw) => deviceOf.get(raw) ?? null);
-	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins);
+	registerConfigurationRoutes(server, configuration, bus, opts.home, providerLogins, owner);
 	registerLlmRoutes(server, modelRoles, llm, bus);
 	registerCompactionRoutes(server, compactionSettings, bus);
 	const retention = new Retention(

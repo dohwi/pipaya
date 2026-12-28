@@ -16,7 +16,10 @@
 	let layerEl = $state<HTMLDivElement | null>(null);
 	let bodyEl = $state<HTMLDivElement | null>(null);
 	let autoFollow = true;
-	let lastEntryId = 0;
+	let questionEl = $state<HTMLParagraphElement>();
+	let answerEl = $state<HTMLDivElement>();
+	let questionScrolls = $state(false);
+	let answerScrolls = $state(false);
 
 	function handleEscape(e: KeyboardEvent, phase: "pane" | "window") {
 		if (!entry) return;
@@ -61,17 +64,22 @@
 	}
 
 	$effect(() => {
-		const currentId = entry?.id ?? 0;
-		if (currentId !== lastEntryId) {
-			lastEntryId = currentId;
-			autoFollow = true;
-		}
-		if (!entry) return;
-		// Keep the latest streamed text in view unless the user scrolled up to read earlier lines.
-		void entry.answer;
-		if (autoFollow && bodyEl) {
-			bodyEl.scrollTop = bodyEl.scrollHeight;
-		}
+		if (!entry || !bodyEl || !answerEl || !questionEl) return;
+		// A new question starts at the top. Streaming Markdown paints on a later frame than
+		// entry.answer changes, so follow rendered growth, not incoming text chunks.
+		autoFollow = true;
+		const question = questionEl;
+		question.scrollTop = 0;
+		const body = bodyEl;
+		const observer = new ResizeObserver(() => {
+			questionScrolls = question.scrollHeight > question.clientHeight;
+			answerScrolls = body.scrollHeight > body.clientHeight;
+			if (autoFollow) body.scrollTop = body.scrollHeight;
+		});
+		observer.observe(question);
+		observer.observe(body);
+		observer.observe(answerEl);
+		return () => observer.disconnect();
 	});
 
 	async function copyAnswer() {
@@ -92,7 +100,8 @@
 		<aside class="btw-card" role="region" aria-label={t("사이드 질문 응답")}>
 			<header class="btw-head">
 				<Badge tone="info" size="sm" mono>/btw</Badge>
-				<p class="btw-q" title={entry.question}>{entry.question}</p>
+				<!-- svelte-ignore a11y_no_noninteractive_tabindex -- long questions scroll independently of streamed answers -->
+				<p class="btw-q" bind:this={questionEl} tabindex={questionScrolls ? 0 : undefined}>{entry.question}</p>
 				<div class="btw-actions">
 					{#if entry.streaming}
 						<IconButton icon="stop" size="sm" label={t("응답 중지")} title={t("응답 중지")} onclick={() => btw.stop(entry.sessionId)} />
@@ -110,28 +119,31 @@
 				</div>
 			</header>
 
-			<div class="btw-body" bind:this={bodyEl} onscroll={onBodyScroll} aria-live="polite">
-				{#if entry.answer}
-					<Markdown text={entry.answer} streaming={entry.streaming} />
-				{:else if entry.streaming}
-					<p class="btw-wait">{t("응답 생성 중…")}</p>
-				{:else if entry.stopped}
-					<p class="btw-wait">{t("응답을 중지했습니다")}</p>
-				{:else if !entry.error}
-					<p class="btw-wait">{t("응답이 비어 있습니다")}</p>
-				{/if}
-				{#if entry.error}
-					<div class="btw-err">
-						<Notice tone="danger">{entry.error}</Notice>
-					</div>
-				{/if}
+			<!-- svelte-ignore a11y_no_noninteractive_tabindex -- allow keyboard scrolling without moving the transcript -->
+			<div class="btw-body" tabindex={answerScrolls ? 0 : undefined} bind:this={bodyEl} onscroll={onBodyScroll} aria-live="polite">
+				<div bind:this={answerEl}>
+					{#if entry.answer}
+						<Markdown text={entry.answer} streaming={entry.streaming} />
+					{:else if entry.streaming}
+						<p class="btw-wait">{t("응답 생성 중…")}</p>
+					{:else if entry.stopped}
+						<p class="btw-wait">{t("응답을 중지했습니다")}</p>
+					{:else if !entry.error}
+						<p class="btw-wait">{t("응답이 비어 있습니다")}</p>
+					{/if}
+					{#if entry.error}
+						<div class="btw-err">
+							<Notice tone="danger">{entry.error}</Notice>
+						</div>
+					{/if}
+				</div>
 			</div>
 
-			<footer class="btw-foot">
+			<footer class="btw-foot" class:streaming={entry.streaming}>
 				<span>
-					{#if entry.streaming}
+					{#if entry.streaming && entry.answer}
 						{t("응답 생성 중 · 대화 기록에 저장되지 않습니다")}
-					{:else if entry.stopped}
+					{:else if entry.stopped && entry.answer}
 						{t("응답 중지됨 · 대화 기록에 저장되지 않습니다")}
 					{:else}
 						{t("대화 기록에 저장되지 않습니다")}
@@ -159,6 +171,7 @@
 
 	.btw-card {
 		pointer-events: auto;
+		min-width: 0;
 		max-width: var(--content-w);
 		width: 100%;
 		margin: 0 auto;
@@ -169,7 +182,7 @@
 		display: flex;
 		flex-direction: column;
 		max-height: min(100%, calc(var(--dvh) * 0.48), 420px);
-		overflow: hidden;
+		overflow-y: auto; /* short split panes: even the header and footer may exceed the space */
 	}
 
 	.btw-head {
@@ -188,9 +201,12 @@
 		font-size: var(--fs-sm);
 		line-height: 20px;
 		color: var(--text);
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
+		font-weight: 500;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		max-height: 60px; /* three lines; leave the answer visible even for a long question */
+		overflow-y: auto;
+		overscroll-behavior: contain;
 	}
 
 	.btw-actions {
@@ -209,10 +225,15 @@
 
 	.btw-body {
 		flex: 1;
-		min-height: 0;
+		min-height: 64px; /* 40px of the answer and 12px padding on either side */
+		overflow-wrap: anywhere;
 		overflow-y: auto;
 		overscroll-behavior: contain;
 		padding: 12px 16px;
+	}
+
+	.btw-body:focus-visible {
+		outline-offset: -2px; /* keep the ring inside the clipped card */
 	}
 
 	.btw-err {
@@ -232,9 +253,13 @@
 
 	.btw-foot {
 		padding: 4px 16px 8px;
-		font-size: var(--fs-2xs);
+		font-size: var(--fs-xs);
 		line-height: 16px;
-		color: var(--text-faint);
+		color: var(--text-dim);
+		overflow-wrap: anywhere;
+	}
+	.btw-foot.streaming {
+		color: var(--info);
 	}
 
 	@media (pointer: coarse) {
@@ -242,6 +267,18 @@
 		.btw-actions :global(.iconbtn.sm) {
 			width: 44px;
 			height: 44px;
+		}
+	}
+
+	@container (max-width: 600px) {
+		.btw-head {
+			flex-wrap: wrap;
+			justify-content: space-between;
+			row-gap: 4px;
+		}
+		.btw-q {
+			order: 1;
+			flex-basis: 100%;
 		}
 	}
 
@@ -253,7 +290,7 @@
 			max-height: min(100%, calc(var(--dvh) * 0.56), 380px);
 		}
 		.btw-head {
-			padding: 8px 12px;
+			padding: 4px 12px 8px;
 		}
 		.btw-body {
 			padding: 12px;

@@ -1,48 +1,15 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { compileModule } from "svelte/compiler";
-import ts from "typescript";
+import { describe, expect, test } from "bun:test";
 import type { Api } from "../src/lib/api";
-import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
+import { loadRunes } from "./compile-runes";
 import { setLang } from "../src/lib/i18n";
 
-let ChatState: typeof ChatStateType;
-let formatRunError: (error: string | undefined | null) => string;
-let dir: string;
-beforeAll(async () => {
-	// The real rune module, compiled with Svelte (same approach as stream-retry.test.ts).
-	dir = await mkdtemp(join(tmpdir(), "pipaya-wake-catchup-"));
-	const build = await Bun.build({
-		entrypoints: [resolve("src/lib/chat.svelte.ts")], target: "bun",
-		plugins: [{ name: "runes", setup(builder) {
-			builder.onResolve({ filter: /\/src\/lib\/(api|i18n)\.ts$/ }, ({ path }) => ({ path, external: true }));
-			builder.onLoad({ filter: /chat\.svelte\.ts$/ }, async ({ path }) => {
-				const source = ts.transpileModule(await Bun.file(path).text(), {
-					compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
-				}).outputText;
-				const linked = source
-					.replace('from "./api"', `from ${JSON.stringify(resolve("src/lib/api.ts"))}`)
-					.replace('from "./i18n"', `from ${JSON.stringify(resolve("src/lib/i18n.ts"))}`);
-				return { contents: compileModule(linked, { filename: path, generate: "client" }).js.code, loader: "js" };
-			});
-		} }],
-	});
-	if (!build.success) throw new Error(build.logs.join("\n"));
-	const file = join(dir, "chat.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
-	const mod = await import(file);
-	ChatState = mod.ChatState;
-	formatRunError = mod.formatRunError;
-});
-afterAll(async () => { if (dir) await rm(dir, { recursive: true, force: true }); });
+const { ChatState, formatRunError } = await loadRunes<typeof import("../src/lib/chat.svelte")>("chat.svelte", ["api", "i18n"]);
 
 const assistant = (text: string, stopReason = "pending") => ({ role: "assistant", content: [{ type: "text", text }], stopReason, timestamp: Date.now() });
 
 /**
  * A chat whose server says what `status()` returns. `running`/`streamingMessage` are what a wake reads back, because the
- * events that would have carried them (`run_started`, `run_finished`, `message_update`) are live-only.
+ * run transitions can be missed on reconnect and `message_update` is live-only.
  */
 const setup = (status: () => Record<string, unknown>) => {
 	const api = {
@@ -61,10 +28,41 @@ describe("catching up after the window was in the background", () => {
 		await chat.load();
 		expect(chat.running).toBe(false);
 
-		// The window was away: run_started was live-only and never arrived.
+		// The window was away and run_started has not arrived.
 		running = true;
 		await chat.catchUp();
 		expect(chat.running).toBe(true);
+	});
+
+	test("a slower wake cannot restore an older run or its partial response", async () => {
+		const status = (runId: string) => ({ ...base, running: true, runId, streamingMessage: assistant(runId) });
+		const chat = setup(() => status("first"));
+		await chat.load();
+		const slow = Promise.withResolvers<unknown>();
+		let requests = 0;
+		Object.assign(chat["api"], { getSession: async () => ++requests === 1 ? slow.promise : { status: status("second") } });
+		const stale = chat.catchUp();
+		await chat.catchUp();
+		slow.resolve({ status: status("first") });
+		await stale;
+		expect(chat.runId).toBe("second");
+		expect(JSON.stringify(chat.items)).toContain("second");
+	});
+
+	test("a second idle wake does not discard the first wake's missing transcript rows", async () => {
+		let running = true;
+		const chat = setup(() => ({ ...base, running }));
+		await chat.load();
+		const reading = Promise.withResolvers<void>();
+		const rows = Promise.withResolvers<unknown[]>();
+		Object.assign(chat["api"], { messagesAfter: () => { reading.resolve(); return rows.promise; } });
+		running = false;
+		const first = chat.catchUp();
+		await reading.promise;
+		await chat.catchUp();
+		rows.resolve([{ seq: 0, createdAt: 10, message: assistant("persisted result", "stop") }]);
+		await first;
+		expect(JSON.stringify(chat.items)).toContain("persisted result");
 	});
 
 	test("a run that ended while away stops the working state and settles the bubble", async () => {

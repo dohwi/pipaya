@@ -176,7 +176,7 @@
 						]} title={!s.modelInvocable ? t("에이전트는 이 스킬을 모릅니다. /skill:이름 으로 직접 부를 때만 쓰입니다.") : undefined} />
 					{/snippet}
 					{#snippet sub()}
-						<span title={s.description || home(s.path)}>{s.description || home(s.path)}</span>
+						<span data-tip={s.description || home(s.path)}>{s.description || home(s.path)}</span>
 					{/snippet}
 					{#snippet trail()}
 						<Switch checked={on} disabled={saving[mode + s.name]} onchange={next => toggle(s, next, mode)}
@@ -185,7 +185,7 @@
 					{#if hasReset}
 						<div class="override">
 							<span>{s.override ? t("프로젝트에서 켬") : t("프로젝트에서 끔")}</span>
-							<button type="button" class="link" aria-label={`${s.name} ${t("되돌리기")}`} onclick={() => reset(s)} disabled={saving[mode + s.name]} title={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
+							<button type="button" class="link" aria-label={`${s.name} ${t("되돌리기")}`} onclick={() => reset(s)} disabled={saving[mode + s.name]} data-tip={t("기본값을 따르도록 되돌리기")}>{t("되돌리기")}</button>
 						</div>
 					{/if}
 				</ListItem>

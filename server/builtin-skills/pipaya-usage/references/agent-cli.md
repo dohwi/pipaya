@@ -1,6 +1,6 @@
-# Agent CLI sessions (Claude Code, Codex, Antigravity)
+# Agent CLI sessions (Claude Code, Codex, Antigravity, GitHub Copilot)
 
-pipaya can run a chat on an official agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`.
+pipaya can run a chat on an official agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`. Copilot supports interactive ACP chats only. Use in-app GitHub device sign-in; the local marker is not a live token check. Email and quota readings are unavailable.
 
 ## Accounts (profiles)
 
@@ -20,14 +20,16 @@ An **agent profile** is one signed-in CLI account. Its `id` (slug `^[a-z0-9][a-z
 
 Use `server_settings` sections `cliCompaction` and `failover` (`server-settings.md`), for every account of a CLI. Accounts, sign-in, proxies and order: `[CLI accounts](pipaya://settings/acp)`.
 
-`failover` → `{agy: {distribute: true}}` (also `claude`, `codex`) enables parallel distribution independently of refusal switching. Default off. New automatic chats and `*/<model>` workers use eligible accounts in priority order, skipping full accounts when possible. Excluded accounts do not participate. Add `roundRobin: true` to alternate eligible accounts per new automatic task rather than filling the first. Only pool accounts trusted with the same work.
+`failover` → `{agy: {distribute: true}}` (also `claude`, `codex`, `copilot`) enables parallel distribution independently of refusal switching. Default off. New automatic chats and `*/<model>` workers use eligible accounts in priority order, skipping full accounts when possible. Excluded accounts do not participate. Add `roundRobin: true` to alternate eligible accounts per new automatic task rather than filling the first. Only pool accounts trusted with the same work.
+
+After a usage reset, open **Work status** and choose **Resume all** beside the status filter. Only the matching visible chats with a usage-limit or temporary-error badge are included. A CLI receives a new instruction to check existing work before continuing. This is manual, not an automatic retry at reset.
 
 ## HTTP reference (authorized integrations only)
 
 | Method | Path | Body / notes |
 |---|---|---|
 | `GET` | `/acp/profiles` | Profiles with `provider`, `model` (the default-model id), `setup` (`installed`, `loggedIn`), `account` and `models` (`defaultModel`, `list`). Paired devices and extensions get no account details |
-| `PUT` | `/acp/profiles` | **Admin.** `{ profiles: [{ id, label, agent: "claude" \| "codex" \| "agy", enabled, configDir?, autoLabel?, hiddenModels?, modelOptions?, maxConcurrent? }] }` (max 30). Replaces the whole list: `GET` first and send every profile back. Add `?base=<ids you read, comma-separated>` to get `409` (`profiles_changed`) instead of overwriting when accounts were added or removed since. `configDir` must be absolute and unique per profile (default `<data>/acp-profiles/<id>`); `hiddenModels` are CLI model values left out of the picker; `modelOptions` maps a CLI model value (`default` = the account's own entry) to `{ name?, defaultThinkingLevel?, defaultServiceTier?: "default" \| "priority" }`: an alias shown instead of the CLI's name, and the strength and fast mode new chats on that model start with. A strength or fast mode the CLI does not offer on that model is rejected (`400`); `GET` shows what each model offers in `models.list[].levels` / `.fast` |
+| `PUT` | `/acp/profiles` | **Admin.** `{ profiles: [{ id, label, agent: "claude" \| "codex" \| "agy" \| "copilot", enabled, configDir?, autoLabel?, hiddenModels?, modelOptions?, maxConcurrent? }] }` (max 30). Replaces the whole list: `GET` first and send every profile back. Add `?base=<ids you read, comma-separated>` to get `409` (`profiles_changed`) instead of overwriting when accounts were added or removed since. `configDir` must be absolute and unique per profile (default `<data>/acp-profiles/<id>`); `hiddenModels` are CLI model values left out of the picker; `modelOptions` maps a CLI model value (`default` = the account's own entry) to `{ name?, defaultThinkingLevel?, defaultServiceTier?: "default" \| "priority" }`: an alias shown instead of the CLI's name, and the strength and fast mode new chats on that model start with. A strength or fast mode the CLI does not offer on that model is rejected (`400`); `GET` shows what each model offers in `models.list[].levels` / `.fast` |
 | `PUT` | `/acp/compaction` | **Admin.** How each CLI compacts its own context, for every account of it: `{ claude?: { auto: boolean, thresholdPercent: 30..95 \| null }, codex?: { tokenLimit: 20000..2000000 \| null } }` (only the CLIs named change; `null` = the CLI's own default). Claude: `auto: false` sets `DISABLE_AUTO_COMPACT`, a percent sets `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (it can only compact earlier than Claude Code's own threshold). Codex: `model_auto_compact_token_limit`. Antigravity has none. Applies to CLIs started afterwards; `GET /acp/profiles` returns the current values in `compaction` |
 | `POST` | `/acp/profiles/:id/models` | **Admin.** Re-read that account's model list |
 | `POST` | `/acp/profiles/:id/check` | **Admin.** Re-check that the CLI starts and is signed in |

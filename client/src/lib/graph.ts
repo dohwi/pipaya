@@ -195,6 +195,8 @@ export interface Graph {
 	cards: Map<string, Card>;
 	edges: Edge[];
 	bands: Band[];
+	/** Wrapped layouts use a smaller frame around the same two text lines. */
+	compact?: boolean;
 	/** Left edge and width of each column. */
 	cols: { x: number; w: number }[];
 	width: number;
@@ -212,9 +214,9 @@ export const CARD_W_MAX = 400;
 export const CARD_H_LIVE = 112;
 export const COL_GAP = 64;
 export const ROW_GAP = 12;
-/** A card with this many chats or more may wrap them into columns (at least 3 rows each, up to `lanes`). */
+/** Short graphs keep the ordinary one-column layout. */
 export const WRAP_MIN = 6;
-const WRAP_ROWS = 3;
+const COMPACT_GAP = 32;
 /** Room above a wrapped block for its bus line: the line runs 18px from the cards above and below it. */
 const BUS_GAP = 24;
 
@@ -526,6 +528,53 @@ export function buildGraph(servers: GraphServer[], opts: LayoutOpts = {}): Graph
 	return layout(cards, activeServers, [...serverProviderPairs.values()], serverOpenCounts, spawnEdges, [...delegateEdges.values()], opts);
 }
 
+/**
+ * Build one model's rows. A branch keeps its depth column, but its first child can sit beside it
+ * instead of consuming another full row. A branch calling a subagent needs clear space to its right.
+ * Fill the remaining cells column-first, in urgency order, with standalone callers nearest the roles.
+ */
+function chatGrid(branches: Card[], leaves: Card[], lanes: number, calls: Set<string>, depth: (id: string) => number) {
+	const rows: Card[][] = [];
+	const reserved = new Set<number>();
+	// Depth-first order keeps siblings together. Only a direct child can join the preceding branch row.
+	let previous: Card | undefined;
+	for (const c of branches) {
+		const caller = calls.has(c.id);
+		if (!previous || previous.id !== c.spawnParent || calls.has(previous.id) || caller) rows.push([]);
+		rows[rows.length - 1]![depth(c.id)] = c;
+		if (caller) reserved.add(rows.length - 1);
+		previous = c;
+	}
+	// Reserve the rightmost cell of a row for each standalone caller before filling the gaps.
+	const callers = leaves.filter((c) => calls.has(c.id));
+	let index = 0;
+	for (const c of callers) {
+		while (index < rows.length && (reserved.has(index) || rows[index]!.length >= lanes)) index++;
+		(rows[index++] ??= [])[lanes - 1] = c;
+	}
+	const grid = leaves.filter((c) => !calls.has(c.id));
+	let free = 0;
+	for (const [r, row] of rows.entries()) {
+		if (reserved.has(r)) continue;
+		for (let i = 0; i < lanes; i++) if (!row[i]) free++;
+	}
+	while (free < grid.length) { rows.push([]); free += lanes; }
+	let i = 0;
+	for (let lane = 0; lane < lanes && i < grid.length; lane++) {
+		for (const [r, row] of rows.entries()) {
+			if (i === grid.length) break;
+			if (!reserved.has(r) && !row[lane]) row[lane] = grid[i++]!;
+		}
+	}
+	return rows;
+}
+
+function busRoute(c: Card, cols: Graph["cols"], dy: number) {
+	// An all-caller block can start in a later column. The bus always leaves through the model gap.
+	const model = cols[c.col - c.lane! - 1]!;
+	return { dy, gx: model.x + model.w + COMPACT_GAP - c.x, sx: cols[c.col]!.x - COMPACT_GAP / 2 - c.x };
+}
+
 function layout(
 	cards: Map<string, Card>,
 	servers: GraphServer[],
@@ -603,16 +652,17 @@ function layout(
 	};
 	let cursor = 0, maxCol = 0;
 	const maxLanes = Math.max(1, Math.floor(opts.lanes ?? 1));
+	const compact = maxLanes > 1 && [...serverOpenCounts.values()].reduce((sum, n) => sum + n, 0) >= WRAP_MIN;
+	const gap = compact ? COMPACT_GAP : COL_GAP;
+	// Two 20px lines in an 8px frame, plus a 32px activity row (GraphView .compact).
+	if (compact) for (const c of cards.values()) c.h = c.h === CARD_H_LIVE ? 88 : 56;
 	const calls = new Set(delegates.map((e) => e.from));
 	/** The bus line's height for each wrapped chat, set once the columns have their x. */
 	const busY = new Map<string, number>();
 	/**
 	 * Leaves take the next row; a card with children aligns horizontally with its first (topmost, highest-urgency) child
 	 * so the active flow runs along a straight top spine while idle/older items deepen downward.
-	 * Child sessions sit in `col + 1 + spawnDepth` on their own dedicated row under their own model, so neither the
-	 * `Model → Session` line nor the `Parent → Child` spawn line crosses any card.
-	 * Many root leaf chats under one model wrap into a block of columns, filled top to bottom so the first column keeps
-	 * the urgency order; the chats that call subagents go last, nearest the subagents, so their lines cross no other column.
+	 * An unwrapped chat gets its own row. In a grid, lines to later columns share a bus above the model's rows.
 	 */
 	const place = (id: string, col: number) => {
 		const c = get(id);
@@ -621,61 +671,50 @@ function layout(
 		if (!c.children.length) { c.y = cursor + c.h / 2; cursor += c.h + ROW_GAP; return; }
 		const top = cursor;
 		if (c.kind === "model") {
-			const wrappable = c.children.filter((k) => spawnDepth(k) === 0 && !(spawnChildren.get(k)?.length));
-			const lanes = wrappable.length >= WRAP_MIN ? Math.min(maxLanes, Math.ceil(wrappable.length / WRAP_ROWS)) : 1;
-			const wrap = lanes >= 2 ? new Set(wrappable) : new Set<string>();
-			const unwrapped = c.children.filter((k) => !wrap.has(k));
-			const unwrappedSet = new Set(unwrapped);
-			const heads = unwrapped.filter((k) => {
+			const leaves: string[] = [], heads: string[] = [], branches: string[] = [];
+			for (const k of c.children) {
 				const sp = get(k).spawnParent;
-				return !sp || !unwrappedSet.has(sp);
-			}).sort(compareCluster);
-			const orderedUnwrapped: string[] = [];
+				if (compact && !sp && !spawnChildren.has(k)) leaves.push(k);
+				else if (!sp || get(sp).parent !== id) heads.push(k);
+			}
 			const emit = (k: string) => {
-				orderedUnwrapped.push(k);
-				const kids = (spawnChildren.get(k) ?? []).filter((x) => unwrappedSet.has(x)).sort(compareCluster);
+				branches.push(k);
+				const kids = (spawnChildren.get(k) ?? []).filter((x) => get(x).parent === id).sort(compareCluster);
 				for (const kid of kids) emit(kid);
 			};
-			for (const h of heads) emit(h);
-			for (const k of orderedUnwrapped) {
-				const kc = get(k);
-				kc.col = col + 1 + spawnDepth(k);
-				maxCol = Math.max(maxCol, kc.col);
-				kc.y = cursor + kc.h / 2;
-				cursor += kc.h + ROW_GAP;
-			}
-			if (lanes < 2) {
-				c.children = orderedUnwrapped;
-			} else {
-				wrappable.sort(order);
-				c.children = [...orderedUnwrapped, ...wrappable];
-				const grid = [...wrappable.filter((k) => !calls.has(k)), ...wrappable.filter((k) => calls.has(k))];
-				const rows = Math.ceil(grid.length / lanes);
-				const bus = cursor + BUS_GAP / 4; // 18 below the cards above (their 12 gap + 6), 18 above the block
-				cursor += BUS_GAP;
-				const rowH = new Array<number>(rows).fill(0);
-				for (let i = 0; i < grid.length; i++) {
-					const r = i % rows;
-					const h = get(grid[i]!).h;
-					if (h > rowH[r]!) rowH[r] = h;
-				}
-				const rowTop: number[] = [];
-				for (const h of rowH) { rowTop.push(cursor); cursor += h + ROW_GAP; }
-				grid.forEach((k, i) => {
-					const kc = get(k), lane = Math.floor(i / rows);
-					kc.col = col + 1 + lane;
-					kc.lane = lane;
-					kc.y = rowTop[i % rows]! + kc.h / 2; // top-aligned rows
-					if (lane) busY.set(k, bus);
+			for (const head of heads.sort(compareCluster)) emit(head);
+			c.children = [...branches, ...leaves.sort(order)];
+			if (!compact) {
+				for (const k of c.children) {
+					const kc = get(k);
+					kc.col = col + 1 + spawnDepth(k);
 					maxCol = Math.max(maxCol, kc.col);
-				});
+					kc.y = cursor + kc.h / 2;
+					cursor += kc.h + ROW_GAP;
+				}
+			} else {
+				const rows = chatGrid(branches.map(get), leaves.map(get), Math.min(maxLanes, c.children.length), calls, spawnDepth);
+				const bus = cursor + BUS_GAP / 4;
+				if (rows.some((row) => row.length > 1)) cursor += BUS_GAP;
+				for (const row of rows) {
+					const h = row.reduce((h, chat) => Math.max(h, chat.h), 0);
+					row.forEach((chat, lane) => {
+						chat.col = col + 1 + lane;
+						if (lane) {
+							chat.lane = lane;
+							busY.set(chat.id, bus);
+						}
+						chat.y = cursor + h / 2;
+						maxCol = Math.max(maxCol, chat.col);
+					});
+					cursor += h + ROW_GAP;
+				}
 			}
 		} else {
 			c.children.sort(order);
 			for (const k of c.children) place(k, col + 1);
 		}
-		const primaryYs = c.children.filter((k) => !get(k).lane).map((k) => get(k).y);
-		c.y = Math.min(...(primaryYs.length ? primaryYs : c.children.map((k) => get(k).y)));
+		c.y = Math.min(...c.children.map((k) => get(k).y));
 		// a card taller than its first child would reach into the rows above:
 		// move what is under it down so it stays level with its top child without overlapping the row above or below
 		const lift = top + c.h / 2 - c.y;
@@ -809,13 +848,13 @@ function layout(
 		cols[c.col] = { x: 0, w: Math.max(cols[c.col]?.w ?? 0, w) };
 	}
 	let x = 0;
-	for (const col of cols) if (col) { col.x = x; x += col.w + COL_GAP; }
+	for (const col of cols) if (col) { col.x = x; x += col.w + gap; }
 	for (const c of cards.values()) {
 		c.w = cols[c.col]!.w;
 		c.x = cols[c.col]!.x + c.w / 2;
 		const by = busY.get(c.id);
 		// the bus enters over the block's first column; the spine runs down the middle of the gap left of this column
-		if (by !== undefined && c.lane) c.bus = { dy: by - c.y, gx: cols[c.col - c.lane]!.x - c.x, sx: cols[c.col]!.x - COL_GAP / 2 - c.x };
+		if (by !== undefined && c.lane) c.bus = busRoute(c, cols, by - c.y);
 		const pin = opts.pins?.[c.id];
 		if (pin) { c.x = pin.x; c.y = pin.y; c.bus = undefined; } // moved by hand: a plain line to wherever it is
 	}
@@ -885,7 +924,7 @@ function layout(
 	// Spawn edges are structural lineage only (always quiet dashed at rest; active handoffs pulse in the overlay).
 	for (const e of spawns) edges.push({ ...e, live: false });
 	edges.push(...delegates);
-	return { cards, edges, bands: [], cols, width: Math.max(0, x - COL_GAP), height: Math.max(0, totalH) };
+	return { cards, edges, bands: [], compact, cols, width: Math.max(0, x - gap), height: Math.max(0, totalH) };
 }
 
 /** A drawn line: cubic curves and straight runs, each from where the last one ended. */
@@ -899,7 +938,7 @@ const TURN = 16;
  * `elbow` (the structure: provider → model → chat) runs square through the middle of the gap with round corners, so the
  * lines out of one card share one spine instead of fanning out; a chat in a wrapped block's later column is reached along
  * its bus above the block and a spine left of its column (see `Card.bus`). `curve` (server → provider merge, or a
- * delegate call) is one S-curve. `p` < 1 draws only the first part (a line growing from `a` toward `b`).
+ * delegate call) is an S-curve; a branch between packed rows turns inside the column gap. `p` < 1 draws only the first part (a line growing from `a` toward `b`).
  */
 export function edgePath(a: Card, b: Card, p = 1, style: "curve" | "elbow" = "curve"): string {
 	let segs = edgeSegs(a, b, style);
@@ -933,15 +972,20 @@ function edgeSegs(a: Card, b: Card, style: "curve" | "elbow"): Seg[] {
 		if (style === "elbow") {
 			const first = b.bus ? b.x + b.bus.gx : bx; // the block's first column: the spine sits in the gap before it
 			// when a model line skips across empty column(s) to a deeper child session, keep its spine in the gap right after `a`
-			const mx = !b.bus && a.col !== undefined && b.col !== undefined && b.col > a.col + 1 && bx - ax > COL_GAP
-				? ax + COL_GAP / 2
+			const gap = b.lane ? COMPACT_GAP : COL_GAP; // a pinned chat keeps its lane but not its bus
+			const mx = !b.bus && a.col !== undefined && b.col !== undefined && b.col > a.col + 1 && bx - ax > gap
+				? ax + gap / 2
 				: (ax + first) / 2;
 			const pts = b.bus
 				? [[ax, a.y], [mx, a.y], [mx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y + b.bus.dy], [b.x + b.bus.sx, b.y], [bx, b.y]]
 				: [[ax, a.y], [mx, a.y], [mx, b.y], [bx, b.y]];
 			segs = squared(pts as [number, number][]);
+		} else if (b.bus && b.spawnParent === a.id && a.y !== b.y) {
+			// Branches share rows with other chats. Stay in the gap instead of curving through a neighbour.
+			const x = ax + (bx - ax) / 3;
+			segs = squared([[ax, a.y], [x, a.y], [x, b.y], [bx, b.y]]);
 		} else {
-			const c = Math.max(32, (bx - ax) / 2);
+			const c = (bx - ax) / 2;
 			segs = [{ c: true, p: [ax, a.y, ax + c, a.y, bx - c, b.y, bx, b.y] }];
 		}
 	} else if (b.x + b.w / 2 < a.x - a.w / 2 - 8) {
@@ -1279,28 +1323,27 @@ export function related(g: Graph, id: string): Set<string> {
 
 /** Room kept around the graph when it is fitted: the same on every side. */
 export const FIT_PAD = { x: 32, y: 32 };
-/** The fitted zoom: never above 100%, never below 50% (names stay legible; zoom in for the rest). */
+const COMPACT_PAD = { x: 16, y: 16 };
+const fitPad = (g: Graph) => g.compact ? COMPACT_PAD : FIT_PAD;
+/** Automatic zoom never goes below 50%. An explicit overview can go lower. */
 export const FIT_MIN = 0.5;
+/** Normal lower bound for manual zoom; only an explicit overview can go below it. */
+export const MIN_ZOOM = 0.3;
 
-/** What the cards take up. */
+/** Include the bus above the top row, not just the cards. */
 function bounds(g: Graph) {
 	let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
 	for (const c of g.cards.values()) {
 		x0 = Math.min(x0, c.x - c.w / 2); x1 = Math.max(x1, c.x + c.w / 2);
-		y0 = Math.min(y0, c.y - c.h / 2); y1 = Math.max(y1, c.y + c.h / 2);
+		y0 = Math.min(y0, c.y - c.h / 2, c.y + (c.bus?.dy ?? 0)); y1 = Math.max(y1, c.y + c.h / 2);
 	}
 	return { x0, y0, w: x1 - x0, h: y1 - y0 };
 }
 /** How much of 100% the whole graph fits a `w` × `h` view at, across and down (above 1: room to spare). */
-function fitScales(g: Graph, w: number, h: number, pad = FIT_PAD) {
+function fitScales(g: Graph, w: number, h: number, pad = fitPad(g)) {
 	const b = bounds(g);
 	return { across: (w - pad.x * 2) / b.w, down: (h - pad.y * 2) / b.h };
 }
-function fitScale(g: Graph, w: number, h: number, pad = FIT_PAD) {
-	const s = fitScales(g, w, h, pad);
-	return Math.min(s.across, s.down);
-}
-
 /** The box around some of the cards, or null when none of them is on the graph. */
 function boxOf(g: Graph, ids: Iterable<string>) {
 	let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
@@ -1323,10 +1366,10 @@ export const focusCards = (g: Graph): string[] => [...g.cards.values()].filter((
  * servers) and too tall stays centred on the middle; too much of both comes to the servers, as the middle of the left
  * edge may hold no card at all.
  */
-export function fitView(g: Graph, w: number, h: number, pad = FIT_PAD, focus: Iterable<string> = []): { k: number; x: number; y: number } {
+export function fitView(g: Graph, w: number, h: number, pad = fitPad(g), focus: Iterable<string> = [], minZoom = FIT_MIN): { k: number; x: number; y: number } {
 	if (!g.cards.size) return { k: 1, x: pad.x, y: pad.y };
 	const b = bounds(g);
-	const k = Math.max(FIT_MIN, Math.min(1, fitScale(g, w, h, pad)));
+	const k = Math.max(minZoom, Math.min(1, (w - pad.x * 2) / b.w, (h - pad.y * 2) / b.h));
 	const f = boxOf(g, focus);
 	const fy = f ?? (b.w * k > w - pad.x * 2 ? boxOf(g, [...g.cards.values()].filter((c) => c.kind === "server").map((c) => c.id)) : null);
 	/** One axis: the view's size, the graph's start and length, the focus box's (if any), the pad. */
@@ -1345,9 +1388,68 @@ export function fitView(g: Graph, w: number, h: number, pad = FIT_PAD, focus: It
 }
 
 /**
- * The layout that fits the view best: many chats under one card wrap into 1 to 4 columns, as many as make the whole
- * graph show largest. Wrapping never makes it wider than the view at the smallest fitted zoom (the subagents on the
- * right must not fall off), and a graph that fits anyway keeps one column (fewer columns win a tie).
+ * Limit long names for each candidate, not just the single column layout. Keep as much room as the
+ * height-limited zoom allows; a screen too narrow even at the minimum widths keeps the full names.
+ * Search over columns + pins only, then move cards and their bus routes once.
+ */
+function fitColumns(g: Graph, pins: LayoutOpts["pins"], w: number, h: number) {
+	const { across, down } = fitScales(g, w, h);
+	const target = g.compact ? Math.max(FIT_MIN, Math.min(1, down)) : FIT_MIN;
+	if (across >= target) return;
+	const gap = g.compact ? COMPACT_GAP : COL_GAP;
+	const fixed: Card[] = [];
+	const free = new Set<number>();
+	const minimum: number[] = [];
+	for (const c of g.cards.values()) {
+		minimum[c.col] = Math.max(minimum[c.col] ?? 0, CARD_W[c.kind]);
+		if (pins?.[c.id]) fixed.push(c);
+		else free.add(c.col);
+	}
+	const width = (i: number, cap: number) => Math.max(minimum[i]!, Math.min(cap, g.cols[i]!.w));
+	const scale = (cap: number) => {
+		let x = 0, left = Infinity, right = -Infinity;
+		g.cols.forEach((_, i) => {
+			const cw = width(i, cap);
+			if (free.has(i)) {
+				left = Math.min(left, x);
+				right = Math.max(right, x + cw);
+			}
+			x += cw + gap;
+		});
+		for (const c of fixed) {
+			const half = width(c.col, cap) / 2;
+			left = Math.min(left, c.x - half);
+			right = Math.max(right, c.x + half);
+		}
+		return (w - fitPad(g).x * 2) / (right - left);
+	};
+	let lo = g.compact ? 0 : Math.max(...Object.values(CARD_W)), hi = CARD_W_MAX;
+	const goal = Math.min(target, scale(lo));
+	if (goal < FIT_MIN || goal <= across) return;
+	while (hi - lo > 1) {
+		const mid = Math.floor((lo + hi) / 2);
+		if (scale(mid) >= goal) lo = mid;
+		else hi = mid;
+	}
+	let x = 0;
+	g.cols.forEach((col, i) => {
+		col.w = width(i, lo);
+		col.x = x;
+		x += col.w + gap;
+	});
+	g.width = x - gap;
+	for (const c of g.cards.values()) {
+		const col = g.cols[c.col]!;
+		c.w = col.w;
+		if (pins?.[c.id]) continue;
+		c.x = col.x + c.w / 2;
+		if (c.bus) c.bus = busRoute(c, g.cols, c.bus.dy);
+	}
+}
+
+/**
+ * Compare the original tree with compact grids of up to four chat columns. Keep the simpler layout
+ * on a tie, and never push the subagent column out of view to save height.
  */
 export function fitGraph(servers: GraphServer[], opts: Omit<LayoutOpts, "lanes" | "maxW">, w: number, h: number): Graph {
 	// Measure each card's raw width once across all candidate layouts (text width does not depend on lanes or maxW).
@@ -1364,76 +1466,20 @@ export function fitGraph(servers: GraphServer[], opts: Omit<LayoutOpts, "lanes" 
 	const baseOpts = { ...opts, widths };
 	let best = buildGraph(servers, { ...baseOpts, lanes: 1 });
 	if (w <= 0 || h <= 0 || !best.cards.size) return best;
-	// Long names widen their columns, but not past the view: the whole graph still fits at the smallest fitted zoom (the
-	// subagents on the right stay in sight). The widest columns give way first; a name that no longer fits ends in "…".
-	// A view too narrow for even the plain widths (a phone) pans anyway: there the names keep their full room.
-	let maxW = CARD_W_MAX;
-	const floor = Math.max(...Object.values(CARD_W));
-	if (fitScales(best, w, h).across < FIT_MIN) {
-		// Changing maxW on a lanes=1 layout only changes column widths and x positions; compute bounds in O(cols + pins)
-		// instead of rebuilding the graph on every binary-search step.
-		const colMinW: number[] = [];
-		const colRawW: number[] = [];
-		const colHasUnpinned: boolean[] = [];
-		const pinnedCards: { col: number; x: number }[] = [];
-		for (const c of best.cards.values()) {
-			colMinW[c.col] = Math.max(colMinW[c.col] ?? 0, CARD_W[c.kind]);
-			colRawW[c.col] = Math.max(colRawW[c.col] ?? 0, rawW.get(c.id) ?? 0);
-			const pin = opts.pins?.[c.id];
-			if (pin) pinnedCards.push({ col: c.col, x: pin.x });
-			else colHasUnpinned[c.col] = true;
-		}
-		const acrossFor = (limit: number): number => {
-			let x = 0, x0 = Infinity, x1 = -Infinity;
-			const cw: number[] = [];
-			for (let i = 0; i < colMinW.length; i++) {
-				if (!colMinW[i]) continue;
-				const width = Math.max(colMinW[i]!, Math.min(limit, colRawW[i] ?? 0));
-				cw[i] = width;
-				if (colHasUnpinned[i]) {
-					x0 = Math.min(x0, x);
-					x1 = Math.max(x1, x + width);
-				}
-				x += width + COL_GAP;
-			}
-			for (const p of pinnedCards) {
-				const half = (cw[p.col] ?? 0) / 2;
-				x0 = Math.min(x0, p.x - half);
-				x1 = Math.max(x1, p.x + half);
-			}
-			return (w - FIT_PAD.x * 2) / (x1 - x0);
-		};
-		if (acrossFor(floor) >= FIT_MIN) {
-			let lo = floor, hi = CARD_W_MAX;
-			while (hi - lo > 4) {
-				const mid = Math.round((lo + hi) / 2);
-				if (acrossFor(mid) >= FIT_MIN) lo = mid;
-				else hi = mid;
-			}
-			maxW = lo;
-			// Apply the narrowed column widths directly to `best` (lanes=1 has no bus routes).
-			let x = 0;
-			for (let i = 0; i < best.cols.length; i++) {
-				const col = best.cols[i];
-				if (!col) continue;
-				col.w = Math.max(colMinW[i]!, Math.min(maxW, colRawW[i] ?? 0));
-				col.x = x;
-				x += col.w + COL_GAP;
-			}
-			for (const c of best.cards.values()) {
-				c.w = best.cols[c.col]!.w;
-				if (!opts.pins?.[c.id]) c.x = best.cols[c.col]!.x + c.w / 2;
-			}
-			best.width = Math.max(0, x - COL_GAP);
-		}
-	}
-	let score = Math.min(1, fitScale(best, w, h));
+	fitColumns(best, opts.pins, w, h);
+	const initial = fitScales(best, w, h);
+	// A deep fork can already be wider than the view at 50%. Reuse those columns if the grid
+	// does not make it wider, but keep the original phone layout when even manual zoom cannot fit it.
+	const minAcross = Math.min(FIT_MIN, Math.max(MIN_ZOOM, initial.across));
+	let score = Math.min(1, initial.across, initial.down);
 	for (let lanes = 2; lanes <= 4 && score < 1; lanes++) {
-		const g = buildGraph(servers, { ...baseOpts, lanes, maxW });
+		const g = buildGraph(servers, { ...baseOpts, lanes });
+		if (!g.compact) break;
+		fitColumns(g, opts.pins, w, h);
 		const f = fitScales(g, w, h);
-		if (f.across < FIT_MIN) break; // wider still would only be worse
+		if (f.across < minAcross) break;
 		const s = Math.min(1, f.across, f.down);
-		if (s > score * 1.03) [best, score] = [g, s]; // a real gain, not a wash
+		if (s > score * 1.03 || (score < FIT_MIN && s >= FIT_MIN)) [best, score] = [g, s];
 	}
 	return best;
 }

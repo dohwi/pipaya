@@ -49,7 +49,7 @@
 		<div class="members fold" in:collapseIn out:collapseOut use:treePath={{ row: ".item.active", lead: 2 }}>
 			<div class="panes">
 				{#if railed}
-					<button class="grprail" onclick={() => app.sidebar.toggleFolded(groupKey(g.id))} aria-expanded="true" aria-label={name} title={pinned ? `${name} · ${t("고정됨")}` : name} use:dropTarget={drop}>
+					<button class="grprail" onclick={() => app.sidebar.toggleFolded(groupKey(g.id))} aria-expanded="true" aria-label={name} data-tip={pinned ? `${name} · ${t("고정됨")}` : name} use:dropTarget={drop}>
 						<span class="tie" aria-hidden="true"></span>
 						{#if pinned}<span class="gpin" aria-hidden="true"><Icon name="pin" /></span>{/if}
 					</button>

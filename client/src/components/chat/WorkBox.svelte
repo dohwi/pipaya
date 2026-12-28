@@ -190,6 +190,16 @@
 	/** The question the waiting call asks the user (ctx.ask); it is answered right here. */
 	const question = $derived(awaitingIdx >= 0 ? runs[awaitingIdx]?.question : undefined);
 
+	// Move the same form between the step and the summary so folding preserves draft answers.
+	let inlineSlot = $state<HTMLDivElement>();
+	function placeQuestion(node: HTMLElement) {
+		const summary = node.parentElement!;
+		$effect(() => {
+			const target = open && inlineSlot ? inlineSlot : summary;
+			if (node.parentElement !== target) target.appendChild(node);
+		});
+		return { destroy: () => node.remove() };
+	}
 </script>
 
 <div class="work" data-fold class:live={active} class:warn={awaitingIdx >= 0}>
@@ -223,7 +233,10 @@
 						{#if thoughtText}<div class="tbody" use:followThought><Markdown text={thoughtText} streaming={!s.done} /></div>{/if}
 					</div>
 				{:else if s.id}
-					<ToolCard id={s.id} name={s.name} args={s.args} />
+					<ToolCard id={s.id} name={s.name} args={s.args} externalQuestion={i === awaitingIdx} />
+					{#if i === awaitingIdx && question}
+						<div class="inline-slot" bind:this={inlineSlot}></div>
+					{/if}
 				{:else}
 					<div class="prep"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span> {t("도구 호출 준비 중…")}</div>
 				{/if}
@@ -257,7 +270,7 @@
 	{/if}
 
 	{#if awaitingCall && question}
-		<div class="ask" in:fadeIn out:fadeOut>{#key `${awaitingCall.id}:${question.requestedAt}`}<QuestionReply id={awaitingCall.id} paneId={pane.id} question={question} />{/key}</div>
+		<div class="ask" use:placeQuestion in:fadeIn out:fadeOut>{#key `${awaitingCall.id}:${question.requestedAt}`}<QuestionReply id={awaitingCall.id} paneId={pane.id} question={question} />{/key}</div>
 	{/if}
 </div>
 
@@ -276,7 +289,7 @@
 			<span class="fail">{tools.length > 1 ? t("{n}개 실패", { n: failed }) : t("실패")}</span>
 		{/if}
 		{#if total}
-			{#if endedAt}<time class="dur" datetime={new Date(endedAt).toISOString()} title={endedTitle}>{duration(total)}</time>
+			{#if endedAt}<time class="dur" datetime={new Date(endedAt).toISOString()} data-tip={endedTitle}>{duration(total)}</time>
 			{:else}<span class="dur">{duration(total)}</span>{/if}
 		{/if}
 	{/if}
@@ -492,6 +505,9 @@
 		border: 1px solid var(--warn);
 		border-radius: var(--radius);
 		overflow: hidden;
+	}
+	.inline-slot :global(.ask) {
+		margin: 0 0 8px 24px;
 	}
 	.ask :global(.reply) {
 		border-top: 0;

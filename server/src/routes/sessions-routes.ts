@@ -1,5 +1,5 @@
 import { searchTranscript } from "../transcript-search.ts";
-import { transcriptImage, transcriptMedia } from "../transcript-media.ts";
+import { transcriptImage, transcriptMedia, transcriptResults } from "../transcript-media.ts";
 import { previewImage } from "../image-resize.ts";
 import { homedir } from "node:os";
 import { isAbsolute, relative } from "node:path";
@@ -12,7 +12,7 @@ import { badRequest, HttpError, notFound } from "../errors.ts";
 import type { QuestionManager } from "../questions.ts";
 import * as S from "../schemas.ts";
 import type { CorsPolicy } from "../security.ts";
-import { clientPromptKey, interactivePromptKey, type SessionManager } from "../sessions.ts";
+import { clientPromptKey, interactivePromptKey, ownerPromptKey, type SessionManager } from "../sessions.ts";
 import { SessionRequests } from "../session-requests.ts";
 import type { SessionStore } from "../store.ts";
 import { stripOversizedToolResultImages, stripToolMessageImages } from "../tool-images.ts";
@@ -58,8 +58,8 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async () => ({ sessions: sessions.activity(), unread: unread.list() }),
 	});
 	app.get("/delegates", {
-		schema: { response: { 200: S.DelegateRuns, ...S.errors(401) } },
-		handler: async () => ({ runs: await sessions.delegateRuns() }),
+		schema: { querystring: Type.Object({ since: Type.Optional(Type.String({ maxLength: 64 })) }), response: { 200: S.DelegateRuns, ...S.errors(401) } },
+		handler: async req => sessions.delegateRuns(req.query.since),
 	});
 	app.post("/sessions/:id/read", {
 		schema: { params: S.IdParams, response: { 200: Type.Object({ ok: Type.Boolean() }), ...S.errors(401) } },
@@ -263,11 +263,26 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			replacement: Type.Optional(Type.String({ minLength: 1, maxLength: 1_000_000 })), swap: Type.Optional(Type.String({ maxLength: 1_000_000 })),
 			target: Type.Optional(Type.Union([Type.Literal("steer"), Type.Literal("follow_up")])),
 		}), response: { 200: Type.Object({ changed: Type.Boolean() }), ...S.errors(400, 401, 404) } },
-		handler: async ({ params, body, headers }) => ({ changed: !headers["x-pipaya-automated"] && sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target) }),
+		handler: async ({ params, body, headers, raw }) => ({
+			// In-place replacement must not transfer the original sender's approval to another device.
+			changed: headers["x-pipaya-automated"] === undefined && (body.replacement === undefined || deps.owner(raw))
+				&& sessions.changeQueued(params.id, body.mode, body.text, body.replacement, body.swap, body.target),
+		}),
 	});
 	app.post("/sessions/:id/queue/cancel", {
 		schema: { params: S.IdParams, body: S.CancelQueuedBody, response: { 200: Type.Object({ cancelled: Type.Boolean() }), ...S.errors(400, 401, 404) } },
 		handler: async (req) => ({ cancelled: sessions.cancelQueued(req.params.id, req.body.mode, req.body.text, req.body.deferred) }),
+	});
+	app.get("/continuations", {
+		schema: { response: { 200: Type.Array(Type.Object({ id: Type.String(), revision: Type.Integer(), reason: Type.Union([Type.Literal("limit"), Type.Literal("transient")]) })), ...S.errors(401) } },
+		handler: async () => sessions.continuations(),
+	});
+	app.post("/sessions/:id/continue", {
+		schema: { params: S.IdParams, body: Type.Object({ revision: Type.Integer({ minimum: 0 }) }), response: { 202: Type.Object({ accepted: Type.Boolean() }), ...S.errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => {
+			await sessions.continueWork(req.params.id, req.body.revision);
+			return reply.status(202).send({ accepted: true });
+		},
 	});
 	app.post("/sessions/:id/retry", {
 		schema: { params: S.IdParams, response: { 202: Type.Object({ accepted: Type.Literal("retry") }), ...S.errors(400, 401, 404, 409) } },
@@ -309,10 +324,12 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		// only the fields the schema names: who a message is from (a peer, a goal, a scheduled task) is the server's to say
 		handler: async (req, reply) => {
 			const { text, mode, command, images, files, clientRequestId } = req.body;
-			const client = !extensionCallerOf?.has(req.raw) && !req.headers["x-pipaya-automated"];
+			const client = !extensionCallerOf?.has(req.raw) && req.headers["x-pipaya-automated"] === undefined;
 			return reply.status(202).send(await sessions.send(req.params.id, {
 				text, mode, command, images, files, clientRequestId,
+				[ownerPromptKey]: client && req.body.interactive === true && deps.owner(req.raw),
 				[clientPromptKey]: client, [interactivePromptKey]: client && req.body.interactive === true,
+				expectedRunId: req.body.expectedRunId,
 			}));
 		},
 	});
@@ -442,6 +459,23 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 			return transcriptMedia(store, req.params.id, req.query.before, () => reply.raw.destroyed);
 		},
 	});
+	app.get("/sessions/:id/results", {
+		schema: {
+			params: S.IdParams,
+			querystring: Type.Object({ before: Type.Optional(Type.Integer({ minimum: 0 })) }),
+			response: {
+				200: Type.Object({
+					items: Type.Array(Type.Object({ seq: Type.Integer(), ts: Type.Number(), href: Type.String() })),
+					before: Type.Union([Type.Integer(), Type.Null()]),
+				}),
+				...S.errors(400, 401, 404),
+			},
+		},
+		handler: async (req, reply) => {
+			sessions.get(req.params.id);
+			return transcriptResults(store, req.params.id, req.query.before, () => reply.raw.destroyed);
+		},
+	});
 	app.get("/sessions/:id/messages/:seq/images/:index", {
 		schema: {
 			params: Type.Object({ id: Type.String(), seq: Type.Integer({ minimum: 0 }), index: Type.Integer({ minimum: 0 }) }),
@@ -468,18 +502,9 @@ export function registerSessionRoutes(server: FastifyInstance, deps: SessionRout
 		handler: async (req) => {
 			sessions.get(req.params.id);
 			const { after, limit, tail, before, turn, omitToolImages, deferToolText } = req.query;
-			const rows = store.messages(req.params.id, tail ? { after, tail, before, wholeTurn: turn === true } : { after, limit: limit ?? 1000 });
-			return { messages: omitToolImages || deferToolText ? rows.map((r) => {
+			const rows = store.messages(req.params.id, { after, limit: limit ?? 1000, tail, before, wholeTurn: turn === true, deferToolText });
+			return { messages: omitToolImages ? rows.map((r) => {
 				const msg = r.message;
-				// Only project ordinary, single-block text results. Test before stripping images:
-				// mixed content, ACP render hints and special tool payloads keep their normal semantics.
-				if (deferToolText && msg.role === "toolResult" && ["read", "bash", "grep"].includes(msg.toolName)
-					&& !(msg.details && typeof msg.details === "object" && ("acp" in msg.details || "image" in msg.details))
-					&& Array.isArray(msg.content) && msg.content.length === 1 && msg.content[0]?.type === "text" && typeof msg.content[0].text === "string") {
-					const bytes = Buffer.byteLength(msg.content[0].text);
-					if (bytes > 4096) return { ...r, deferredTextBytes: bytes, message: { ...msg, content: [] } };
-				}
-				if (!omitToolImages) return r;
 				// ACP can return in-memory images without a corresponding workspace file.
 				const acp = msg.role === "toolResult" && msg.details && typeof msg.details === "object" && "acp" in msg.details;
 				return { ...r, message: acp ? stripOversizedToolResultImages(msg) : stripToolMessageImages(msg) };

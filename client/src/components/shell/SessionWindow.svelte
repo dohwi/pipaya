@@ -17,11 +17,13 @@
 	import Toasts from "./Toasts.svelte";
 	import IconButton from "../ui/IconButton.svelte";
 	import AgentBadge from "./AgentBadge.svelte";
+	import Handle from "../ui/Handle.svelte";
 	import { activityOf } from "../../lib/activity";
 
 	let { route }: { route: { server: string; session: string } } = $props();
 	const session = $derived(app.session(route.session));
 	const chat = $derived(app.chatOf(route.session));
+	const state = $derived(activityOf(app, route.session));
 	const title = $derived(session ? sessionTitle(session.title) : t("연결하는 중…"));
 	onMount(() => {
 		const stop = watchWindows(undefined, prepareDock);
@@ -59,15 +61,15 @@
 <svelte:head><title>{title} · pipaya</title></svelte:head>
 <main>
 	<header>
-		{#if session}<AgentBadge id={route.session} state={activityOf(app, route.session)} size={18} />{/if}
-		{#if session?.name}<span class="mono">@{session.name}</span>{/if}
-		<strong>{title}</strong>
-		<IconButton icon="arrow-left" label={t("메인 창으로 가져오기")} disabled={app.sending} onclick={dock} />
-		{#if !osDrawsClose()}<IconButton icon="x" label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />{/if}
+		{#if session}<AgentBadge id={route.session} {state} size={18} />{/if}
+		{#if session?.name}<Handle text="@{session.name}" {state} />{/if}
+		<strong data-tip={session?.name ? `@${session.name} · ${title}` : title}>{title}</strong>
+		<IconButton icon="arrow-left" tip label={t("메인 창으로 가져오기")} disabled={app.sending} onclick={dock} />
+		{#if !osDrawsClose()}<IconButton icon="x" tip label={t("세션 창 닫기")} disabled={app.sending} onclick={close} />{/if}
 	</header>
 	{#if app.continuedIn}
 		{@const destination = app.continuedIn}
-		<Notice role="status">
+		<Notice role="status" icon="info">
 			{t("새 대화로 이어 보냈습니다. 이 창에서는 원래 대화에 보냅니다.")}
 			{#snippet action()}
 				<Button size="sm" onclick={() => void app.showInMain(route.server, destination)}>{t("이어진 대화 열기")}</Button>
@@ -82,15 +84,38 @@
 	{:else if !app.link || (app.link.loaded && (!session || session.closed)) || app.net === "offline" || app.net === "unauthorized" || app.net === "incompatible"}
 		<Notice tone="danger" onretry={app.link ? () => void app.syncAll() : undefined}>{t("세션이 닫혔거나 연결할 수 없습니다")}</Notice>
 	{:else}
-		<p>{t("연결하는 중…")}</p>
+		<p role="status">{t("연결하는 중…")}</p>
 	{/if}
 </main>
 <ConversationDialogs />
 <Toasts />
 <style>
 	main { display: flex; flex-direction: column; height: 100%; background: var(--bg); }
-	header { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 16px; box-sizing: content-box; height: 44px; flex: none; border-bottom: 1px solid var(--border); }
-	strong { flex: 1; min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-weight: 600; }
-	span, p { color: var(--text-dim); font-size: var(--fs-sm); }
-	p { margin: auto; }
+	header {
+		--handle-max: min(28%, 160px);
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 0 8px 0 16px;
+		box-sizing: content-box;
+		height: 44px;
+		flex: none;
+		border-bottom: 1px solid var(--border);
+	}
+	strong {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+		overflow: hidden;
+		font-weight: 600;
+		line-height: 20px;
+	}
+	header :global(.iconbtn + .iconbtn) {
+		margin-left: -4px; /* 4px between the two actions, 8px after the title */
+	}
+	header :global(.iconbtn:focus-visible) {
+		outline-offset: -2px;
+	}
+	p { margin: auto; color: var(--text-dim); font-size: var(--fs-sm); }
 </style>

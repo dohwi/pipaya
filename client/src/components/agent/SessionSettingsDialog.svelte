@@ -24,6 +24,7 @@
 	const { serverId, id } = untrack(() => target);
 	const link = $derived(app.links[serverId]);
 	const session = $derived(link?.sessionById.get(id));
+	const server = $derived(app.servers.find((item) => item.id === serverId));
 	const initial = untrack(() => session);
 	const initialTitle = untrack(() => sessionTitle(initial?.title));
 	let title = $state(initialTitle);
@@ -98,20 +99,20 @@
 	}
 </script>
 
-<Modal roomy title={t("세션 설정")} width="l" maxHeight="760px" safeArea onclose={close} dismissible={!busy}>
+<Modal roomy title={t("세션 설정")} sub={server && app.servers.length > 1 ? app.serverLabel(server) : null} width="l" maxHeight="760px" safeArea onclose={close} dismissible={!busy}>
 	<form id="session-settings" onsubmit={save}>
 		<DialogBody gap {busy}>
 			{#if session}
 				<div class="identity">
 					<FormField label={t("대화 제목")}>
-						<input class="field" bind:value={title} maxlength="200" required disabled={busy} />
+						<input class="field" bind:value={title} data-tip={title} maxlength="200" required disabled={busy} />
 					</FormField>
 					<FormField label={t("대화 @이름")}>
-						<input class="field mono" bind:value={name} maxlength="30" required disabled={!supported || busy} autocapitalize="none" spellcheck="false" />
+						<input class="field mono" bind:value={name} data-tip={name} maxlength="30" required disabled={!supported || busy} autocapitalize="none" spellcheck="false" />
 					</FormField>
 				</div>
 				<FormField label={t("대화 역할")}>
-					<input class="field" bind:value={purpose} maxlength="200" disabled={busy} />
+					<input class="field" bind:value={purpose} data-tip={purpose} maxlength="200" disabled={busy} />
 				</FormField>
 				<FormField label={t("개인 메모 · 이 기기에만 저장")}>
 					<textarea class="field" rows="3" maxlength="4000" bind:value={note} disabled={busy}></textarea>
@@ -126,7 +127,12 @@
 					<IconButton icon="copy" size="sm" label={t("세션 ID 복사")} tip onclick={copyId} />
 				</div>
 				<div class="intro">
-					<h3>{t("에이전트 도구")}</h3>
+					<div class="tool-head">
+						<h3>{t("에이전트 도구")}</h3>
+						{#if supported}
+							<Button size="sm" variant="ghost" disabled={busy || !Object.keys(overrides).length} onclick={resetTools}>{t("도구 기본값 복원")}</Button>
+						{/if}
+					</div>
 					{#if supported && info}
 						<p class="hint">{t("기본값은 서버 설정을 따릅니다. 켜기와 끄기는 이 세션에만 적용됩니다.")}</p>
 						{#if cli}<p class="hint">{t("CLI 실행 승인은 질문 도구와 별개입니다.")}</p>{/if}
@@ -140,13 +146,13 @@
 							<h4>{t(group.label)}</h4>
 							{#each group.rows as row (row.name)}
 								{@const value = overrides[row.name]}
-								<div class="choice" title={toolTooltip(row.name)}>
+								<div class="choice" data-tip={toolTooltip(row.name)}>
 									<SettingRow label={toolLabel(row.name)} hint={row.name === "ask_user" ? toolTooltip(row.name) : undefined}>
-										<Segmented size="sm" full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
+										<Segmented size="sm" scale full={false} label={toolLabel(row.name)} value={value === undefined ? "inherit" : value ? "on" : "off"}
 											options={[
 												{ id: "inherit", label: row.on ? t("기본값 · 켜짐") : t("기본값 · 꺼짐"), disabled: busy },
-												{ id: "on", label: t("켜기"), disabled: busy },
-												{ id: "off", label: t("끄기"), disabled: busy },
+												{ id: "on", tone: "info", label: t("켜기"), disabled: busy },
+												{ id: "off", tone: "info", label: t("끄기"), disabled: busy },
 											]}
 											onchange={(choice) => (edits[row.name] = choice === "inherit" ? null : choice === "on")} />
 									</SettingRow>
@@ -164,11 +170,6 @@
 		{#snippet above()}
 			{#if error}<Notice tone="danger" size="sm">{error}</Notice>{/if}
 		{/snippet}
-		{#snippet start()}
-			{#if supported && session}
-				<Button disabled={busy || !Object.keys(overrides).length} onclick={resetTools}>{t("도구 기본값 복원")}</Button>
-			{/if}
-		{/snippet}
 		<Button disabled={busy} onclick={close}>{t("취소")}</Button>
 		<Button type="submit" form="session-settings" variant="primary" {busy} disabled={!canSave}>{t("저장")}</Button>
 	</DialogFooter>
@@ -182,7 +183,8 @@
 		gap: 12px;
 	}
 	.session-id {
-		display: flex;
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr) auto;
 		align-items: center;
 		gap: 8px;
 		line-height: 16px;
@@ -191,7 +193,20 @@
 		overflow-wrap: anywhere;
 		user-select: text;
 	}
-	.session-id > :first-child { flex: none; }
+	.session-id :global(.iconbtn) { margin-right: -8px; /* align the 16px copy glyph with the field edge */ }
+	.tool-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 4px 8px;
+	}
+	.tool-head :global(.btn) {
+		/* Align the ghost label with the field edge; keep the focus ring inside the gutter. */
+		padding-inline: 8px;
+		margin-right: -9px; /* 8px inset plus transparent border */
+	}
+	.tool-head :global(.btn:not(:disabled)) { color: var(--info); }
 	.intro {
 		display: grid;
 		gap: 4px;
@@ -219,7 +234,10 @@
 		.choice :global(.seg) { width: 288px; }
 	}
 	@media (max-width: 640px) {
-		.identity { grid-template-columns: minmax(0, 1fr); }
+		.identity { grid-template-columns: minmax(0, 1fr); gap: var(--dlg-gap); }
+		.session-id { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; }
+		.session-id .mono { grid-column: 1; }
+		.session-id :global(.iconbtn) { grid-column: 2; grid-row: 1 / span 2; }
 		section { gap: 12px; }
 	}
 </style>

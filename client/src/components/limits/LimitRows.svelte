@@ -19,11 +19,12 @@
 
 <div class="lrows" class:wide class:off>
 	{#each rows as row, i}
-		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} title={row.pool}>{row.pool}</div>{/if}
+		{#if row.pool && row.pool !== rows[i - 1]?.pool}<div class="pool" class:divider={i > 0} data-tip={row.pool}>{row.pool}</div>{/if}
 		{@const when = resetText(row)}
 		<div class="row-wrap">
 			<div
 				class="row"
+				style:--bar={row.color}
 				role={row.remaining === null ? "group" : "meter"}
 				aria-label={row.pool ? `${row.pool} ${row.label}` : row.label}
 				aria-valuemin={row.remaining === null ? undefined : 0}
@@ -31,7 +32,7 @@
 				aria-valuenow={row.remaining ?? undefined}
 				aria-valuetext={row.remaining === null ? undefined : `${t("잔량")} ${pct(row.remaining)}`}
 			>
-				<span class="label" title={row.label}>{row.label}</span>
+				<span class="label" data-tip={row.label}>{row.label}</span>
 				{#if row.remaining === null}
 					<span class="sr-only">{t("잔량 정보 없음")}</span>
 				{:else if wide}
@@ -48,8 +49,8 @@
 			</div>
 			{#if when || row.amount}
 				<div class="sub">
-					{#if when}<span class="reset" title={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>{/if}
-					{#if row.amount}<span class="amount" title={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
+					{#if when}<span class="reset" data-tip={row.resetsAt && row.resetsAt > now ? fullTime(row.resetsAt) : undefined}>{when}</span>{/if}
+					{#if row.amount}<span class="amount" data-tip={t("사용액 / 한도")}>{amountText(row.amount)}</span>{/if}
 				</div>
 			{/if}
 		</div>
@@ -127,9 +128,14 @@
 		border-radius: inherit;
 		background: currentColor;
 	}
+	/* Match the mini bars, bringing even pale brand colours to 3:1 against the track. */
 	.fill,
 	.arc {
-		color: var(--text-dim);
+		color: color-mix(in srgb, var(--bar) 60%, var(--text));
+	}
+	/* A warm brand on the ring must not turn a healthy percentage amber. */
+	.value[data-tone="ok"] {
+		color: var(--ok);
 	}
 	.value {
 		text-align: right;
@@ -164,7 +170,7 @@
 		overflow-wrap: anywhere;
 		font-variant-numeric: tabular-nums;
 	}
-	/* switched off: the text in the faint grey and the bars a pale wash of what they were, lighter than any live bar, so
+	/* Switched off: faint text and neutral bars, lighter than any live bar, so
 	   a used-up account's full 5-hour window does not outweigh the accounts that can work (warn / danger included) */
 	.off .label,
 	.off .value,
@@ -173,6 +179,7 @@
 	}
 	.off .fill,
 	.off .arc {
+		color: var(--text-dim);
 		opacity: 0.3;
 	}
 	/* Keep the reset and spend in the middle column, outside the accessible meter. */

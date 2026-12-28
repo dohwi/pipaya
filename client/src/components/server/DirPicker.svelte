@@ -191,7 +191,7 @@
 		<input class="mono" bind:this={input} value={browser.typed} oninput={(e) => { browser.typed = e.currentTarget.value; browser.typedChanged(); }} onkeydown={onkey} spellcheck="false" autocomplete="off" aria-label={t("경로")} placeholder="/home/user/project" use:focus />
 		{#if !remote && browser.listing}
 			{@const fav = app.isFavDir(browser.listing.path)}
-			<button type="button" class="favbtn tap" class:on={fav} aria-pressed={fav} onclick={() => app.toggleFavDir(browser.listing!.path)} aria-label={fav ? t("즐겨찾기 해제") : t("즐겨찾기")} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기에 추가")}>
+			<button type="button" class="favbtn tap" class:on={fav} aria-pressed={fav} onclick={() => app.toggleFavDir(browser.listing!.path)} aria-label={fav ? t("즐겨찾기 해제") : t("즐겨찾기")} data-tip={fav ? t("즐겨찾기 해제") : t("즐겨찾기에 추가")}>
 				<Icon name="star" />
 			</button>
 		{/if}
@@ -230,7 +230,7 @@
 				<button class="row wide up" onclick={() => void enter(browser.listing!.parent!)}><Icon name="chevron-down" /><span>{t("상위 폴더")}</span></button>
 			{/if}
 			{#each browser.shown as d, i (d.path)}
-				<button class="row wide" class:hl={i === browser.active} ondblclick={() => void choose(d.path)} onclick={() => void enter(d.path)} title={t("한 번 누르면 열고, 두 번 누르면 바로 선택합니다")}>
+				<button class="row wide" class:hl={i === browser.active} ondblclick={() => void choose(d.path)} onclick={() => void enter(d.path)} data-tip={t("한 번 누르면 열고, 두 번 누르면 바로 선택합니다")}>
 					<Icon name="folder" /><span class="mono name">{d.name}</span>
 				</button>
 			{:else}

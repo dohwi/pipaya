@@ -78,7 +78,7 @@
 			</div>
 		</div>
 		<span class="keys">
-			{#if alone}<span class="opt"><kbd>Enter</kbd>{label(alone.id)}</span>{/if}
+			{#if alone}<span class="opt enter"><kbd>Enter</kbd>{label(alone.id)}</span>{/if}
 			<span class="opt"><kbd>Esc</kbd>{t("취소")}</span>
 		</span>
 	</div>
@@ -93,7 +93,8 @@
 		z-index: var(--z-toast);
 		display: flex;
 		align-items: center;
-		gap: 12px;
+		flex-wrap: wrap;
+		gap: 8px 12px;
 		padding: 8px 16px calc(8px + var(--sab));
 		background: var(--accent);
 		color: var(--accent-fg);
@@ -125,6 +126,8 @@
 		color: inherit;
 	}
 	.now {
+		white-space: normal;
+		overflow-wrap: anywhere;
 		font-weight: 700;
 	}
 	.wait {
@@ -191,12 +194,27 @@
 		gap: 4px;
 		white-space: nowrap;
 	}
-	@media (max-width: 640px) {
+	@media (max-width: 760px) {
 		.wait {
 			display: none;
 		}
+		/* Give the scrollable choices their own row instead of squeezing them between fixed hints. */
+		.next-wrap {
+			order: 1;
+			flex-basis: 100%;
+		}
 		.keys {
-			margin-left: auto;
+			flex: 1;
+			justify-content: flex-end;
+			align-items: center;
+		}
+		.keys .enter {
+			flex-shrink: 1;
+			white-space: normal;
+			overflow-wrap: anywhere;
+		}
+		.keys kbd {
+			flex: none;
 		}
 	}
 </style>

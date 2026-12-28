@@ -100,6 +100,31 @@ describe("removing accounts nobody signed in", () => {
 		expect(profiles.addPending("claude").id).toBe("claude-1");
 	});
 
+	test("Copilot: expiry requires a completed login, and a stale marker cannot override refusal", async () => {
+		const { profiles, advance, idle } = setup();
+		const first = profiles.addPending("copilot");
+		const dir = profiles.configDir(first);
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "settings.json"), "{}");
+		advance(PENDING_PROFILE_MS);
+		expect(await profiles.expirePending(idle)).toEqual([first.id]);
+		expect(existsSync(dir)).toBe(true);
+		const next = profiles.addPending("copilot");
+		expect(next.id).not.toBe(first.id);
+		mkdirSync(profiles.configDir(next), { recursive: true });
+		writeFileSync(join(profiles.configDir(next), LOGIN_MARK), "");
+		advance(PENDING_PROFILE_MS);
+		expect(await profiles.expirePending(idle)).toEqual([]);
+		const p = profiles.get(next.id)!;
+		expect(p.pendingSince).toBeUndefined();
+		profiles.report(p.id, { kind: "auth" });
+		await profiles.refreshStatus(p.id);
+		expect(profiles.view(p).setup.loggedIn).toBe(false);
+		profiles.forgetStatus(p.id);
+		await profiles.refreshStatus(p.id);
+		expect(profiles.view(p).setup.loggedIn).toBe(true);
+	});
+
 	test("a login folder created during expiry is never mistaken for a signed-out account", async () => {
 		const { profiles, advance, idle } = setup();
 		const p = profiles.addPending("claude");

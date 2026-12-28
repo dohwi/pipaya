@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "./SettingGroup.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import Segmented from "../ui/Segmented.svelte";
@@ -40,10 +41,8 @@
 	const changed = $derived(JSON.stringify(f) !== JSON.stringify(DEFAULT_FOOTER));
 </script>
 
-<div class="head">
-	<div class="section-label">{t("푸터")}</div>
-	<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} disabled={!changed} onconfirm={() => app.prefs.resetFooter()}>{t("기본값으로")}</ConfirmButton>
-</div>
+<SettingGroup label={t("푸터")} value={changed ? t("변경됨") : undefined}>
+<div class="fields">
 <span class="hint">{t("입력창 아래 줄에 띄울 항목과 순서입니다. 이 기기에만 적용됩니다")}</span>
 
 <details>
@@ -72,6 +71,12 @@
 	<Segmented size="sm" full={false} label={t("푸터 정렬")} value={f.align} options={aligns.map((o) => ({ id: o.id, label: t(o.label) }))} onchange={(align) => app.prefs.setFooter({ align })} />
 </SettingRow>
 
+{#if changed}
+	<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} onconfirm={() => app.prefs.resetFooter()}>{t("기본값으로")}</ConfirmButton>
+{/if}
+</div>
+</SettingGroup>
+
 <style>
 	summary {
 		display: flex;
@@ -85,12 +90,8 @@
 	.hint {
 		line-height: 16px; /* whole-pixel line: the body's 1.55 left this card 0.6px off the grid from here down */
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-	}
+	.fields { display: flex; flex-direction: column; gap: 12px; }
+	.fields > :global(.btn) { align-self: flex-end; }
 	.list {
 		display: flex;
 		flex-direction: column;

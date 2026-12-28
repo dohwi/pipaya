@@ -55,7 +55,7 @@ beforeAll(async () => {
 	mkdirSync(ws, { recursive: true });
 	mkdirSync(bin, { recursive: true });
 	const fake = join(import.meta.dir, "fixtures", "fake-acp-agent.ts");
-	for (const name of ["claude-agent-acp", "codex-acp", "agy"]) {
+	for (const name of ["claude-agent-acp", "codex-acp", "agy", "copilot"]) {
 		writeFileSync(join(bin, name), `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(join(bin, name), 0o755);
 	}
@@ -341,6 +341,30 @@ describe("automatic account switching in a chat", () => {
 		await api("PUT", "/acp/failover", { claude: { enabled: true, onSignedOut: false }, codex: { enabled: false, onSignedOut: false } });
 	});
 
+	test("Copilot authentication failure switches only to another Copilot account when enabled", async () => {
+		const accounts = ["cp1", "cp2"].map(id => ({ id, label: id, agent: "copilot", enabled: true }));
+		for (const { id } of accounts) {
+			mkdirSync(folder(id), { recursive: true });
+			writeFileSync(join(folder(id), ".pipaya-login"), "ok");
+		}
+		expect((await api("PUT", "/acp/profiles", { profiles: [...PROFILES, ...accounts] })).status).toBe(200);
+		const id = await chat("acp-copilot/cp1");
+		try {
+			await say(id, "first question");
+			spend("cp1", "auth");
+			expect((await api("PUT", "/acp/failover", { copilot: { enabled: true, onSignedOut: true } })).status).toBe(200);
+			await say(id, "second question");
+			expect((await api("GET", `/sessions/${id}`)).json).toMatchObject({ provider: "acp-copilot", model: "cp2" });
+			const all = await transcript(id);
+			expect(all.at(-1)).toMatchObject({ provider: "acp-copilot", model: "cp2", stopReason: "stop" });
+			expect(texts(all).at(-1)).toBe("second question");
+		} finally {
+			await api("DELETE", `/sessions/${id}`);
+			await api("PUT", "/acp/failover", { copilot: { enabled: false, onSignedOut: false } });
+			await api("PUT", "/acp/profiles", { profiles: PROFILES });
+		}
+	});
+
 	test("off by default: a spent account fails the turn and the chat stays where it is", async () => {
 		expect((await api("PUT", "/acp/failover", { claude: { enabled: false } })).json.failover.claude.enabled).toBe(false);
 		const id = await chat();
@@ -384,6 +408,23 @@ describe("automatic account switching in a chat", () => {
 		expect(texts(await transcript(id)).at(-1)).toBe("note without history"); // the note went only with the switched turn
 		unspend("c1");
 		expect((await api("POST", "/acp/profiles/c1/available")).json.profiles.find((p: any) => p.id === "c1").spent).toBeUndefined();
+	});
+
+	test("a CLI denial stays with the chat across account failover even when global questions are Off", async () => {
+		const id = await chat();
+		try {
+			await say(id, "warm");
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			expect((await api("PUT", `/sessions/${id}/acp/approval`, { policy: "deny" })).status).toBe(200);
+			spend("c1");
+			await say(id, "switch account");
+			expect(app.sessions.get(id).model).toBe("c2");
+			expect((await api("GET", `/sessions/${id}/acp/approval`)).json.policy).toBe("deny");
+		} finally {
+			unspend("c1");
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", `/sessions/${id}`);
+		}
 	});
 
 	test("the account it switches to gets the earlier conversation", async () => {
@@ -470,6 +511,52 @@ describe("automatic account switching in a chat", () => {
 		await api("POST", "/acp/profiles/c1/check");
 	});
 
+	test("a retried peer follow-up keeps its question policy until the next user prompt", async () => {
+		const id = await chat();
+		await app.sessions.configureSession(id, { toolOverrides: { ask_user: false } });
+		// The fixture always answers pid, but the next prompt will fail over.
+		spend("c1");
+		await app.sessions.send(id, { text: "pid" });
+		await app.sessions.send(id, { text: "bridge guidance", origin: "peer", mode: "follow_up" });
+		await untilIdle(id);
+		expect(app.sessions.get(id).model).toBe("c2");
+		const guidance = texts(await transcript(id)).at(-1);
+		expect(guidance).toContain("This is a peer run");
+		expect(guidance).toContain("Proceed without asking again");
+		await say(id, "bridge guidance");
+		const user = texts(await transcript(id)).at(-1);
+		expect(user).toContain("The user disabled questions");
+		expect(user).not.toContain("This is a peer run");
+	});
+
+	test("Off does not grant a queued peer a one-time CLI permission across account failover", async () => {
+		const id = await chat();
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			spend("c1", "slow");
+			expect((await api("POST", `${path}/messages`, { text: "say hello", interactive: true })).status).toBeLessThan(300);
+			const sent = await app.sessions.send(id, { text: "ask permission", mode: "follow_up", origin: "peer" });
+			expect(sent.accepted).toBe("follow_up");
+			for (let i = 0; i < 250; i++) {
+				const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+				if (q) {
+					expect(app.sessions.get(id).model).toBe("c2");
+					expect(q.permission).toBe(true);
+					expect((await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" })).status).toBe(200);
+					await untilIdle(id);
+					return;
+				}
+				await Bun.sleep(20);
+			}
+			throw new Error("no peer permission request after failover");
+		} finally {
+			unspend("c1");
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
 	test("messages queued behind the failed turn go over to the next account; nothing is dropped", async () => {
 		const id = await chat();
 		spend("c1", "slow");
@@ -542,7 +629,8 @@ describe("automatic account switching in a chat", () => {
 
 	test("a notice expiring during the new account's startup leaves history for the next prompt", async () => {
 		const [watcher, asker] = [await chat(), await chat()];
-		await say(watcher, "first question");
+		// The fake agent echoes the quoted markup in its reply.
+		await say(watcher, "first question: `<pipaya-hint>example</pipaya-hint>` then more");
 		const { store, questions } = app.sessions as unknown as { store: SessionStore; questions: QuestionManager };
 		store.watch(asker, watcher);
 		spend("c1");
@@ -566,6 +654,10 @@ describe("automatic account switching in a chat", () => {
 			expect((await api("GET", `/sessions/${watcher}`)).json.model).toBe("c2");
 			expect(prompts).toHaveLength(2);
 			expect(prompts[1]).toContain("User: first question");
+			// The CLI can receive other, separate hints (e.g. its tool guide).
+			const carried = (JSON.parse(prompts[1]!) as { text?: string }[]).find(p => p.text?.includes("This chat continues on another account"))?.text;
+			expect(carried).toContain("Agent: first question: `&lt;pipaya-hint>example&lt;/pipaya-hint>` then more");
+			expect(carried?.match(/<\/?pipaya-hint>/g)).toEqual(["<pipaya-hint>", "</pipaya-hint>"]);
 			expect(prompts[1]).not.toContain("expire while switching");
 			const all = await transcript(watcher);
 			expect(all.at(-2).pipayaAccountSwitch).toBeUndefined();

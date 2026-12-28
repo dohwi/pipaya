@@ -1,11 +1,18 @@
+import { isAcpProvider } from "./acp/profiles.ts";
 import { compactionSummarySystemPrompt, SUMMARY_PREFIX, SUMMARY_REQUEST_TEMPLATE, type CompactionPrompt } from "./compaction.ts";
 import { withBytes, type SystemPromptEntry } from "./context.ts";
 import { HINT_OPEN, PEER_MESSAGE_TEMPLATE, READ_NOTE } from "./peers.ts";
+import { HANDOFF_SUMMARY_PROMPT } from "./session-handoff.ts";
 import {
+	describeRefreshRequest,
 	describeRefreshSystemPrompt,
+	describeRequest,
 	describeSystemPrompt,
+	followUpRequest,
 	followUpSystemPrompt,
+	groupNameRequest,
 	groupNameSystemPrompt,
+	labelPreviewFields,
 	type SystemModelPrompts,
 	type SystemModelTasks,
 } from "./system-model.ts";
@@ -13,7 +20,7 @@ import {
 /** What decides which provider-specific wording applies to a session's model. */
 export interface PromptModel {
 	provider: string;
-	api: string;
+	api?: string;
 }
 
 /**
@@ -38,16 +45,8 @@ export function systemPromptEntries(
 	const codex = model?.api === "openai-codex-responses";
 	const summarySystem = compactionSummarySystemPrompt(opts.compactionPrompt);
 	const tasks = opts.systemModelTasks;
-	const describeWant = tasks
-		? tasks.sessionTitle || tasks.sessionPurpose || tasks.sessionName
-			? { title: tasks.sessionTitle, purpose: tasks.sessionPurpose, name: tasks.sessionName }
-			: { title: true, purpose: true, name: false }
-		: { title: true, purpose: true, name: true };
-	const refreshWant = tasks
-		? tasks.sessionTitle || tasks.sessionPurpose
-			? { title: tasks.sessionTitle, purpose: tasks.sessionPurpose }
-			: { title: true, purpose: true }
-		: { title: true, purpose: true };
+	const { describeWant, refreshWant } = labelPreviewFields(tasks);
+	const cli = isAcpProvider(model?.provider);
 	const hasSystemModel = opts.systemModelActive ?? true;
 	const describeActive = hasSystemModel && (!tasks || tasks.sessionTitle || tasks.sessionPurpose || tasks.sessionName);
 	const refreshActive =
@@ -55,11 +54,18 @@ export function systemPromptEntries(
 		(opts.refreshEvery === undefined || opts.refreshEvery > 0) &&
 		(!tasks || tasks.sessionTitle || tasks.sessionPurpose);
 	const groupActive = hasSystemModel && (!tasks || tasks.groupName);
-	const followUpActive = hasSystemModel && (!tasks || tasks.followUpSuggestions);
+	const followUpActive = !cli && hasSystemModel && (!tasks || tasks.followUpSuggestions);
 	const describeSystem = describeSystemPrompt(describeWant, opts.systemModelPrompts);
 	const describeRefreshSystem = describeRefreshSystemPrompt(refreshWant, opts.systemModelPrompts);
 	const groupNameSystem = groupNameSystemPrompt(opts.systemModelPrompts);
 	const followUpSystem = followUpSystemPrompt(opts.systemModelPrompts);
+	const refreshRequest = describeRefreshRequest({
+		cwd: "${cwd}",
+		currentTitle: refreshWant.title ? "${title}" : undefined,
+		currentPurpose: refreshWant.purpose ? "${purpose}" : undefined,
+		first: "${first}",
+		recent: ["${message}"],
+	});
 	return [
 		{
 			id: "sdk-claude-code",
@@ -68,7 +74,8 @@ export function systemPromptEntries(
 			title: "Claude Code identity",
 			when: "pi SDK, Anthropic Messages API: put first in the system prompt, only when the login is an Anthropic subscription token (OAuth, `sk-ant-oat…`); the session prompt follows it as a second block",
 			text: "You are Claude Code, Anthropic's official CLI for Claude.",
-			active: anthropic && opts.anthropicOAuth !== false,
+			// A new-chat preview knows the selected API but may not know the sign-in type.
+			active: anthropic && opts.anthropicOAuth === true,
 		},
 		{
 			id: "sdk-codex-default",
@@ -86,7 +93,7 @@ export function systemPromptEntries(
 			title: "Tool changes",
 			when: "pi SDK agent loop: when the tools of a session differ from the previous request, a system message records which tools were added or removed (names only, no wording)",
 			text: "(system message with `toolsAdded` / `toolsRemoved` lists)",
-			active: true,
+			active: !cli,
 		},
 		{
 			id: "runtime-peer-message",
@@ -113,7 +120,7 @@ export function systemPromptEntries(
 			title: "Compaction summary",
 			when: "After a compaction (automatic or /compact): the summary replaces the earlier messages and goes first in the conversation as a user message",
 			text: `${SUMMARY_PREFIX}\${summary}`,
-			active: true,
+			active: !cli,
 		},
 		{
 			id: "extension-hooks",
@@ -131,7 +138,16 @@ export function systemPromptEntries(
 			title: "Compaction (summarizer)",
 			when: "A separate model call when the conversation is compacted; its system prompt, then the request below",
 			text: `${summarySystem}\n\n--- request ---\n${SUMMARY_REQUEST_TEMPLATE}`,
-			active: true,
+			active: !cli,
+		},
+		{
+			id: "helper-handoff",
+			delivery: "separate" as const,
+			kind: "helper" as const,
+			title: "Handoff summary",
+			when: "When continuing in another agent with a system model, unless taking a snapshot. A missing or failed summary falls back to recent history.",
+			text: `${HANDOFF_SUMMARY_PROMPT}\n\n--- request ---\n\${earlier summary and recent messages}`,
+			active: hasSystemModel,
 		},
 		{
 			id: "helper-describe",
@@ -139,7 +155,7 @@ export function systemPromptEntries(
 			kind: "helper" as const,
 			title: "Session title, purpose, and @name",
 			when: "A separate call to the system model after a session's first message (only for fields enabled in system model settings)",
-			text: `${describeSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nFirst user message:\n\${text}\n\nLatest user message:\n\${text}\n\nReply with the JSON object now.`,
+			text: `${describeSystem}\n\n--- request ---\n${describeRequest("${cwd}", "${first}", "${latest, if different}")}`,
 			active: describeActive,
 		},
 		{
@@ -148,7 +164,7 @@ export function systemPromptEntries(
 			kind: "helper" as const,
 			title: "Periodic session title and purpose refresh",
 			when: "A separate call to the system model every N user messages when periodic refresh is enabled (only for auto-generated title/purpose)",
-			text: `${describeRefreshSystem}\n\n--- request ---\nWorking directory: \${cwd}\n\nCurrent title: \${title}\nCurrent purpose: \${purpose}\n\nFirst user message:\n\${first}\n\nRecent user messages (oldest to newest):\n1. \${message}\n\nReply with the JSON object now.`,
+			text: `${describeRefreshSystem}\n\n--- request ---\n${refreshRequest}`,
 			active: refreshActive,
 		},
 		{
@@ -157,7 +173,7 @@ export function systemPromptEntries(
 			kind: "helper" as const,
 			title: "Group name",
 			when: "A separate call to the system model when a split group needs a name (only when a system model and the group name toggle are on)",
-			text: `${groupNameSystem}\n\n--- request ---\nSessions in the group:\n1. folder: …; title: …; role: …\n\nReply with the group name now.`,
+			text: `${groupNameSystem}\n\n--- request ---\n${groupNameRequest([{ cwd: "${folder}", title: "${title}", purpose: "${purpose}" }])}`,
 			active: groupActive,
 		},
 		{
@@ -166,7 +182,7 @@ export function systemPromptEntries(
 			kind: "helper" as const,
 			title: "Follow-up prompt suggestions",
 			when: "A separate call to the system model after a completed user turn (only when a system model and the follow-up suggestions toggle are on)",
-			text: `${followUpSystem}\n\n--- request ---\n<user_message>\n\${userPrompt}\n</user_message>\n\n<assistant_reply>\n\${assistantReply}\n</assistant_reply>\n\nReply with the JSON object now.`,
+			text: `${followUpSystem}\n\n--- request ---\n${followUpRequest({ userPrompt: "${userPrompt}", assistantReply: "${assistantReply}" })}`,
 			active: followUpActive,
 		},
 	].map(withBytes);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import { installFocusRescue } from "../src/lib/focus-rescue";
+import { installFocusRescue, releaseSidebarFocus } from "../src/lib/focus-rescue";
 
 /** happy-dom has no layout: an element holds focus while it is in the page and not inside [inert] or [hidden]. */
 const holds = (el: Element | null | undefined): el is HTMLElement => !!el && el.isConnected && !el.closest("[inert], [hidden]");
@@ -8,7 +8,10 @@ const holds = (el: Element | null | undefined): el is HTMLElement => !!el && el.
 function setup(enabled = true) {
 	const win = new Window();
 	const doc = win.document as unknown as Document;
-	doc.body.innerHTML = `<textarea id="composer"></textarea><nav><button id="more">⋯</button></nav><div id="menu"><button id="item">rename</button></div>`;
+	doc.body.innerHTML =
+		`<textarea id="composer"></textarea><nav><button id="more">⋯</button></nav><div id="menu"><button id="item">rename</button></div>` +
+		`<aside data-part="sidebar"><button id="side-action">new</button><input id="side-search" /></aside>` +
+		`<aside data-part="rail"><button id="rail-folder">app</button><input id="rail-search" /></aside>`;
 	(doc as unknown as { hasFocus: () => boolean }).hasFocus = () => true;
 	const $ = (id: string) => doc.getElementById(id) as HTMLElement;
 	const off = installFocusRescue(doc, () => $("composer"), () => enabled, holds);
@@ -75,5 +78,47 @@ describe("focus rescue", () => {
 		gone.remove("menu");
 		await gone.frame();
 		expect(gone.doc.activeElement).toBe(gone.doc.body);
+	});
+});
+
+describe("release sidebar focus", () => {
+	test("a focused button in the sidebar goes to the pane's input", () => {
+		const { doc, $ } = setup();
+		$("side-action").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("composer");
+	});
+	test("a focused button in the collapsed rail goes home too", () => {
+		const { doc, $ } = setup();
+		$("rail-folder").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("composer");
+	});
+	test("with no home to go to, the sidebar button is only blurred", () => {
+		const { doc, $ } = setup();
+		$("side-action").focus();
+		releaseSidebarFocus(doc, () => null);
+		expect(doc.activeElement).toBe(doc.body);
+	});
+	test("an input in the sidebar keeps the keyboard (the user is typing, not walking buttons)", () => {
+		const { doc, $ } = setup();
+		$("side-search").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("side-search");
+	});
+	test("an input in the rail keeps the keyboard", () => {
+		const { doc, $ } = setup();
+		$("rail-search").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("rail-search");
+	});
+	test("a button outside the sidebar and the rail is left where it is", () => {
+		const { doc, $ } = setup();
+		$("more").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("more");
+		$("item").focus();
+		releaseSidebarFocus(doc, () => $("composer"));
+		expect(doc.activeElement?.id).toBe("item");
 	});
 });

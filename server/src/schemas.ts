@@ -91,6 +91,7 @@ export const Usage = Type.Object({
 export const SessionStatus = Type.Object({
 	acp: Type.Optional(AcpState),
 	running: Type.Boolean(),
+	runId: Type.Optional(Type.String({ description: "Identity of the active run, also supplied by run_started" })),
 	pendingToolCalls: Type.Array(Type.String()),
 	pendingQuestions: Type.Integer(),
 	streamingMessage: Type.Unknown({ description: "Partial assistant message while a run is streaming, else null. Lets late joiners catch up." }),
@@ -111,6 +112,7 @@ export const CompactResult = Type.Object({
 });
 
 export const DelegateRuns = Type.Object({
+	revision: Type.Optional(Type.String()),
 	runs: Type.Array(
 		Type.Object({
 			sessionId: Type.String(),
@@ -377,6 +379,7 @@ export const SendBody = Type.Object({
 	interactive: Type.Optional(Type.Boolean({ description: "Explicit send from the composer; defaults to false. Never inherited by extension requests." })),
 	text: Type.String({ minLength: 1, maxLength: 1_000_000 }),
 	mode: Type.Optional(PromptMode),
+	expectedRunId: Type.Optional(Type.String({ minLength: 1, maxLength: 128, description: "For steer and follow_up, reject a different active run with 409 run_changed" })),
 	command: Type.Optional(Type.Object({ name: Type.Literal("compact"), instructions: Type.Optional(Type.String({ maxLength: 2000 })) }, { description: "Queue a command instead of a message (mode follow_up only): it runs when the run has ended, in order with the other follow-ups. `text` is what the queue shows" })),
 	images: Type.Optional(
 		Type.Array(
@@ -588,7 +591,9 @@ export const PipayaEventSchema = Type.Object(
 	{ description: "Event envelope" },
 );
 
+const recovery = Type.Optional(Type.String({ description: "Set to '1' to return prunedThrough in the activity view or signal replay_reset on SSE when the cursor needs a new snapshot" }));
 export const StreamQuery = Type.Object({
+	recovery,
 	after: Type.Optional(Type.Integer({ minimum: 0, description: "Replay persisted events with id > after, then go live. Same as the Last-Event-ID header." })),
 	types: Type.Optional(Type.String({ description: "Comma-separated event types to receive" })),
 	token: Type.Optional(Type.String({ description: "Auth token, for EventSource which cannot set headers" })),
@@ -596,12 +601,13 @@ export const StreamQuery = Type.Object({
 	probe: Type.Optional(Type.String({ description: "With ping=1 on /events, set to '1' to request stream_id and enable POST /events/probe" })),
 });
 export const HistoryQuery = Type.Object({
+	recovery,
 	view: Type.Optional(Type.Literal("activity", { description: "Return the cursor and live activity instead of historical events" })),
 	sessionId: Type.Optional(Type.String()),
 	after: Type.Optional(Type.Integer({ minimum: 0, default: 0 })),
 	limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, default: 200 })),
 });
-export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer(), activity: Type.Optional(ActivityInfo) });
+export const HistoryResult = Type.Object({ events: Type.Array(PipayaEventSchema), latestId: Type.Integer(), prunedThrough: Type.Optional(Type.Integer()), activity: Type.Optional(ActivityInfo) });
 
 const Message = Type.Unknown({ description: "pi-agent-core AgentMessage" });
 const ToolRef = { toolCallId: Type.String(), toolName: Type.String() };
@@ -722,7 +728,7 @@ export const EVENTS: EventDef[] = [
 	{ type: "run_model_switched", persisted: false, description: "A retryable failure on provider/model is being retried immediately on the session's newly selected target. Clears the retry countdown.", data: Type.Object({ provider: Type.String(), model: Type.String(), target: Type.Object({ provider: Type.String(), model: Type.String() }) }) },
 	{ type: "run_queued", persisted: false, description: "The model call waits for a free slot: its connection or CLI account (`scope` provider) or model (`scope` model) already runs `limit` requests (`maxConcurrent`), so it is sent when one ends instead of failing with 429. `queued: false` when it got its slot or gave up. Live only", data: Type.Object({ queued: Type.Boolean(), active: Type.Integer(), limit: Type.Integer(), scope: Type.Union([Type.Literal("provider"), Type.Literal("model")]) }) },
 	{ type: "session_budget", persisted: true, description: "Non-cache token usage reached 80% or paused the session at its threshold", data: Type.Object({ used: Type.Number(), budget: Type.Integer(), paused: Type.Boolean() }) },
-	{ type: "run_started", persisted: true, description: "The agent began working. `origin` peer = started by another session's message or a server report to a watcher, schedule = started by a scheduled task, goal = automatic goal continuation (absent in older records = user)", data: Type.Object({ mode: Type.String(), origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")])) }) },
+	{ type: "run_started", persisted: true, description: "The agent began working. `origin` peer = started by another session's message or a server report to a watcher, schedule = started by a scheduled task, goal = automatic goal continuation (absent in older records = user)", data: Type.Object({ mode: Type.String(), runId: Type.Optional(Type.String()), origin: Type.Optional(Type.Union([Type.Literal("user"), Type.Literal("peer"), Type.Literal("schedule"), Type.Literal("goal")])) }) },
 	{
 		type: "run_finished",
 		persisted: true,

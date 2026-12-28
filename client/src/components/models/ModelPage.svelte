@@ -88,40 +88,43 @@
 	const fallbackLevel = $derived<"auto" | ThinkingLevel>(levels.includes(r.defaultThinkingLevel as ThinkingLevel) ? r.defaultThinkingLevel! : "auto");
 </script>
 
-	<section class="fsec set-group">
+	<section class="fsec set-group" tabindex="-1" use:focusOnDesktop={!fresh} aria-label={t("모델 설정")}>
 		<label>
-			<span class="idlabel">{t("모델 ID")}{#if upstream}<Badge tone="neutral" size="sm"><Icon name="server" />{t("업스트림 제공")}</Badge>{/if}</span>
-			<input class="field mono" bind:value={r.id} placeholder="upstream-model-id" autocomplete="off" autocapitalize="off" spellcheck="false" use:focusOnDesktop={fresh} />
-			<small class="hint">{t("업스트림이 제공하는 ID입니다. 요청에 그대로 쓰이므로 OpenRouter 선택으로 바뀌지 않습니다.")}</small>
+			<span class="idlabel" id="{uid}-id">{t("모델 ID")}{#if upstream}<Badge tone="neutral" size="sm"><Icon name="server" />{t("업스트림 제공")}</Badge>{/if}</span>
+			<input class="field mono" bind:value={r.id} aria-labelledby="{uid}-id" placeholder="upstream-model-id" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="{uid}-help" use:focusOnDesktop={fresh} />
+			<small id="{uid}-help" class="hint">{t("업스트림이 제공하는 ID입니다. 요청에 그대로 쓰이므로 OpenRouter 선택으로 바뀌지 않습니다.")}</small>
 		</label>
 		{#if catalogLoaded}
 			{@const hit = matched}
-						<div class="matchrow">
-				<span class="mlabel">{t("OpenRouter에서 찾은 모델")}</span>
-				<button type="button" class="mtrigger wide" onclick={onpickmatch}>
+			<div class="matchrow">
+				<span class="mlabel" id="{uid}-match">
+					{t("OpenRouter에서 찾은 모델")}
+					{#if hit}<Badge tone="info" size="sm">{r.catalogId === undefined ? t("자동") : t("선택됨")}</Badge>{/if}
+				</span>
+				<button type="button" class="mtrigger wide" aria-haspopup="dialog" aria-labelledby="{uid}-match {uid}-value" onclick={onpickmatch}>
 					{#if hit}
 						<Icon name="check" />
-						<span class="mono mtext">{hit.id}</span>
+						<span id="{uid}-value" class="mono mtext">{hit.id}</span>
 					{:else}
 						<Icon name="unlink" />
-						<span class="mtext dim">{t("수동 입력")}</span>
+						<span id="{uid}-value" class="mtext dim">{t("수동 입력")}</span>
 					{/if}
 					<Icon name="chevron-down" />
 				</button>
+				{#if hit && r.imageGeneration}
+					<p class="hint note src ok"><Icon name="check" /> {t("이미지를 만드는 모델입니다")}</p>
+				{:else if hit && hit.reasoning && r.reasoning}
+					<p class="hint note src ok"><Icon name="check" /> <span>{t("추론 강도:")} <span class="mono">{hit.levels.join(", ")}</span></span></p>
+				{:else if !hit && r.catalogId === undefined && r.id.trim() && !r.imageGeneration}
+					<p class="hint note src bad"><Icon name="alert" /> {t("OpenRouter에서 자동으로 찾지 못했습니다. 모델을 직접 고르거나 아래 값을 입력하세요.")}</p>
+				{/if}
 			</div>
-			{#if hit && r.imageGeneration}
-				<p class="hint note src ok"><Icon name="check" /> {t("이미지를 만드는 모델입니다")}</p>
-			{:else if hit && hit.reasoning && r.reasoning}
-				<p class="hint note src ok"><Icon name="check" /> {t("추론 강도:")} <span class="mono">{hit.levels.join(", ")}</span></p>
-			{:else if !hit && r.catalogId === undefined && r.id.trim() && !r.imageGeneration}
-				<p class="hint note src bad"><Icon name="alert" /> {t("OpenRouter에서 자동으로 찾지 못했습니다. 모델을 직접 고르거나 아래 값을 입력하세요.")}</p>
-			{/if}
 			{#if !router && !proxyTiers && hit && !r.imageGeneration && catalogApi}
 				{#key hit.id}<TierOptions api={catalogApi} model={hit.id} />{/key}
 			{/if}
 		{/if}
 		<div class="namerow">
-			<button type="button" class="iconpick" onclick={onpickicon} aria-label={`${t("아이콘")}: ${iconName}`} title={`${t("아이콘")}: ${iconName}`}>
+			<button type="button" class="iconpick" onclick={onpickicon} aria-label={`${t("아이콘")}: ${iconName}`} data-tip={`${t("아이콘")}: ${iconName}`}>
 				<span class="mlogo"><ModelLogo conn={connection} icon={r.icon} provider={providerId} model={r.id} size={20} /></span>
 				<Icon name="chevron-down" />
 			</button>
@@ -214,6 +217,9 @@
 					{t("프록시가 속도 지정(service_tier)을 처리하는 모델만 켜세요. CLIProxyAPI는 GPT 모델에서 fast를 처리합니다.")}
 				{/if}
 			</p>
+			{#if follows && (offered.includes("priority") || offered.includes("ultrafast"))}
+				<p class="hint note src cost"><Icon name="alert" /> {t("고속 등급은 추가 요금이 들 수 있습니다.")}</p>
+			{/if}
 			</div>
 			{#if offered.length && catalogApi}
 				<div class="next">
@@ -254,13 +260,14 @@
 	}
 	.src {
 		display: flex;
-		align-items: center;
+		align-items: flex-start;
 		gap: 4px;
 		line-height: 16px;
+		overflow-wrap: anywhere;
 	}
 	.src :global(svg) {
 		width: 14px;
-		height: 14px;
+		height: 16px;
 		flex: none;
 		stroke-width: 2;
 	}
@@ -270,6 +277,10 @@
 		gap: 4px;
 	}
 	.mlabel {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 4px 8px;
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		font-weight: 600;
@@ -280,8 +291,8 @@
 		align-items: center;
 		gap: 8px;
 		width: 100%;
-		height: var(--control-h);
-		padding: 0 12px;
+		min-height: var(--control-h);
+		padding: 8px 12px;
 		background: var(--bg);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-control);
@@ -331,9 +342,8 @@
 	.mtext {
 		flex: 1;
 		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		white-space: normal;
 		font-size: var(--fs-sm);
 	}
 	.mtext.dim {
@@ -411,12 +421,15 @@
 	.src.ok :global(svg) {
 		color: var(--text);
 	}
+	.src.cost {
+		color: var(--warn);
+	}
 	.src.bad {
 		color: var(--danger);
 	}
 	.grid2 {
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
 		gap: 8px;
 	}
 	label {
@@ -463,14 +476,5 @@
 		line-height: 16px; /* whole pixels: 1.55 gave 18.59 and put the field under it on a fraction */
 		font-weight: 600;
 		color: var(--text-dim);
-	}
-	@media (max-width: 640px) {
-		/* name/ID and model ID/display name stack; the two numbers stay side by side */
-		.grid2 {
-			grid-template-columns: 1fr;
-		}
-		.fsec .grid2:has(input[inputmode="numeric"]) {
-			grid-template-columns: 1fr 1fr;
-		}
 	}
 </style>

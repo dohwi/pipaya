@@ -14,7 +14,7 @@
 {#snippet fallback()}
 	<h1>{t("무엇을 해볼까요?")}</h1>
 	{#if !paneId}
-		<button class="where tap" disabled={app.net !== "online"} title={path} aria-label={t("작업 폴더: {path}", { path })} onclick={() => (app.dirPicker = true)}>
+		<button class="where tap" disabled={app.net !== "online"} data-tip={path} aria-label={t("작업 폴더: {path}", { path })} onclick={() => (app.dirPicker = true)}>
 			<Icon name="folder" />
 			<span>{t("{folder}에서 시작", { folder })}</span>
 			<Icon name="chevron-down" />

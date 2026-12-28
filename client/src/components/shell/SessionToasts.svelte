@@ -22,7 +22,8 @@
 		top: 0;
 		left: 0;
 		right: 0;
-		padding: 8px 12px 0;
+		padding: 8px 16px 0;
+		max-height: 100%;
 		display: flex;
 		flex-direction: column;
 		pointer-events: none;

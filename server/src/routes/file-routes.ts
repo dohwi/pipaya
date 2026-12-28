@@ -153,9 +153,9 @@ export function registerFileRoutes(
 				}
 			}
 			if (!info) throw notFound("file");
+			if (location && location.length <= 8192) reply.header("x-pipaya-file-path", location);
 			if (info.size > MAX_FILE_BYTES) throw new HttpError(413, "too_large", "file is too large to preview");
 
-			if (location && location.length <= 8192) reply.header("x-pipaya-file-path", location);
 			const origMime = mimeOf(abs);
 			const maxDim = req.query.max;
 			const usePreview = maxDim !== undefined && PREVIEW_MIME.has(origMime) && info.size > PREVIEW_MIN_BYTES;

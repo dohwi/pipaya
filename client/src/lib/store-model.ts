@@ -37,6 +37,7 @@ export interface PaletteSpec {
   onpick: (item: PaletteItem) => void | Promise<void>;
   loading?: boolean;
   incomplete?: boolean;
+  more?: () => Promise<void>;
 }
 
 export interface Draft {

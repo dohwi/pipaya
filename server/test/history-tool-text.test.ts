@@ -31,6 +31,11 @@ test("whole-turn pages defer only heavy plain tool text, preserving boundaries, 
 			store.appendMessage(id, 1001, assistant);
 		})();
 		const page = "tail=12&turn=true&omitToolImages=true";
+		const count = () => store.database.query("SELECT COUNT(*) AS n FROM tool_previews").get();
+		expect(count()).toEqual({ n: 500 });
+		const meta = store.messages(id, { tail: 12, wholeTurn: true, deferToolText: true });
+		expect(meta.filter(m => m.deferredTextBytes === 16384)).toHaveLength(500);
+		expect(JSON.stringify(meta)).not.toContain("line\\nline");
 		const full = await get(page), slim = await get(`${page}&deferToolText=true`);
 		const rows = slim.json().messages;
 		expect(rows).toHaveLength(1002);
@@ -42,5 +47,18 @@ test("whole-turn pages defer only heavy plain tool text, preserving boundaries, 
 		const cases: AgentMessage[] = [ { ...result, toolName: "peer" }, { ...result, details: { acp: {} } }, { ...result, details: { image: true } }, { ...result, content: [...result.content, { type: "image" as const, mimeType: "image/png", data: "AA" }] }, { ...result, content: [{ type: "text" as const, text: "x".repeat(4096) }] } ];
 		cases.forEach((m, i) => store.appendMessage(id, 1002 + i, m));
 		expect((await get("after=1001&deferToolText=true")).json()).toEqual((await get("after=1001")).json());
+		expect(count()).toEqual({ n: 500 });
+		// Older binaries rewrite messages without knowing about projections. A full read
+		// is still exact and the next page must never serve a stale preview.
+		store.database.query("UPDATE messages SET data = data WHERE session_id = ? AND seq = 2").run(id);
+		expect(count()).toEqual({ n: 499 });
+		expect(store.messages(id, { before: 3, tail: 1, deferToolText: true })[0]?.deferredTextBytes).toBe(16384);
+		store.replaceMessage(id, 2, result);
+		expect(count()).toEqual({ n: 500 });
+		store.replaceMessage(id, 2, cases[0]!);
+		expect(count()).toEqual({ n: 499 });
+		expect(store.messages(id, { before: 3, tail: 1, deferToolText: true })[0]?.message).toEqual(cases[0]!);
+		store.truncateFrom(id, 3);
+		expect(count()).toEqual({ n: 0 });
 	} finally { await app.close(); rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import ConfirmButton from "../ui/ConfirmButton.svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
@@ -21,10 +22,8 @@
 		app.prefs.setTerminal({ [key]: +(e.currentTarget as HTMLInputElement).value });
 </script>
 
-<div class="head">
-	<div class="section-label">{t("터미널")}</div>
-	<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} disabled={!changed} onconfirm={() => app.prefs.resetTerminal()}>{t("기본값으로")}</ConfirmButton>
-</div>
+<SettingGroup label={t("터미널")} value={changed ? t("변경됨") : undefined}>
+<div class="fields">
 <SettingRow label={t("글꼴")} for="terminal-font">
 	<Select
 		id="terminal-font"
@@ -55,11 +54,13 @@
 	<Switch checked={p.appKeysFirst} label={t("앱 단축키 우선")} onchange={(on) => app.prefs.setTerminal({ appKeysFirst: on })} />
 </SettingRow>
 
+{#if changed}
+	<ConfirmButton size="sm" confirmLabel={t("정말 초기화")} onconfirm={() => app.prefs.resetTerminal()}>{t("기본값으로")}</ConfirmButton>
+{/if}
+</div>
+</SettingGroup>
+
 <style>
-	.head {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 8px;
-	}
+	.fields { display: flex; flex-direction: column; gap: 12px; }
+	.fields > :global(.btn) { align-self: flex-end; }
 </style>

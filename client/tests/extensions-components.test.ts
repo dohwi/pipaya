@@ -129,3 +129,43 @@ describe("loadComponents", () => {
 		expect(js).toMatch(/x-[a-z0-9]+/);
 	});
 });
+
+describe("trusted UI integration", () => {
+	test("a sample package can mount in each composer position and replace just the bubble", async () => {
+		const slots = UI_SLOTS.filter(slot => slot.startsWith("composer."));
+		const sample = parsePackage(pkg({
+			components: {
+				Mark: `<script>let { paneId } = $props();</script><span>{paneId ?? "new"}</span>`,
+				Bubble: `<script>let { item, working, paneId, fallback } = $props();</script>
+					<div data-pane={paneId} aria-busy={working} title={item.text}>{@render fallback()}</div>`,
+			},
+			mounts: slots.map(slot => ({ slot, component: "Mark" })),
+			replaces: { "message.user.bubble": "Bubble" },
+		}));
+		const { loadComponents } = await import("../src/lib/extensions/components");
+		expect(Object.keys(loadComponents(sample, {})).sort()).toEqual(["Bubble", "Mark"]);
+		// The schema alone used to accept these names even when the host didn't supply the props or render the part.
+		const composer = await Bun.file("src/components/chat/Composer.svelte").text();
+		for (const slot of slots) expect(composer).toContain(`slot="${slot}" props={{ paneId: pane.id }}`);
+		const message = await Bun.file("src/components/chat/UserMessage.svelte").text();
+		expect(message).toContain('<ExtensionPart part="message.user.bubble"');
+		expect(message).toContain('data-part="message.user.bubble"');
+	});
+
+	test("the documented dialog and kit imports stay usable in trusted components", async () => {
+		const docs = await Bun.file("../server/builtin-skills/pipaya-client-extensions/references/trusted-ui.md").text();
+		const example = docs.split("## Shared controls")[1]!.split("```svelte\n")[1]!.split("```")[0]!;
+		const controls = ["DialogBody", "DialogFooter", "ConfirmDialog", "PickerModal", "PickerOption", "FormField", "SettingRow",
+			"ListGroup", "ListItem", "ListBack", "ExtrasIntro", "EmptyState"];
+		const kit = await Bun.file("src/lib/extensions/kit.ts").text();
+		for (const name of controls) {
+			expect(kit).toContain(`import ${name} from "../../components/ui/${name}.svelte"`);
+			expect(kit.slice(kit.indexOf("export function kit("))).toMatch(new RegExp(`\\b${name}\\b`));
+			expect(docs).toContain(name);
+		}
+		const { loadComponents } = await import("../src/lib/extensions/components");
+		const samples = JSON.parse(docs.split("## Components\n```json\n")[1]!.split("```")[0]!);
+		const parsed = parsePackage(pkg({ ...samples, components: { ...samples.components, Filter: example } }));
+		expect(Object.keys(loadComponents(parsed, {})).sort()).toEqual(["Chip", "Filter", "Send"]);
+	});
+});

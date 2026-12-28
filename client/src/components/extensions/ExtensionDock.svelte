@@ -2,6 +2,10 @@
 	import { tick } from "svelte";
 	import { manifestName } from "../../lib/extensions/translations";
 	import IconButton from "../ui/IconButton.svelte";
+	import Modal from "../ui/Modal.svelte";
+	import DialogBody from "../ui/DialogBody.svelte";
+	import PickerOption from "../ui/PickerOption.svelte";
+	import { rovingKeys } from "../../lib/roving";
 	import Segmented from "../ui/Segmented.svelte";
 	import { t } from "../../lib/i18n";
 	import { formatCombo } from "../../lib/keys";
@@ -82,10 +86,47 @@
 		return frozenDockW;
 	});
 
+	let tabs = $state<HTMLDivElement>();
+	let overflow = $state(false);
+	let choosing = $state(false);
+	$effect(() => {
+		if (collapsed || !overflow || !current) choosing = false;
+	});
+	const options = $derived(shown.map((p) => ({ id: key(p), label: p.title, title: `${p.title} · ${ownerName(p.owner)}` })));
+	// Measure against the whole slot, not the space left after showing the switcher.
+	// Keep the selected tab in view on placement, width changes and unfolding.
+	$effect(() => {
+		if (!tabs || collapsed || !current || !options.length) return;
+		const slot = tabs;
+		const row = slot.querySelector<HTMLElement>('[role="tablist"]');
+		const selected = row?.querySelector<HTMLElement>('[aria-selected="true"]');
+		if (!row || !selected) return;
+		const buttons = row.querySelectorAll<HTMLElement>('[role="tab"]');
+		const last = buttons[buttons.length - 1];
+		const measure = () => {
+			overflow = buttons.length > 1 && last.offsetLeft + last.offsetWidth > slot.clientWidth;
+			const left = selected.offsetLeft;
+			if (left < row.scrollLeft) row.scrollLeft = left;
+			else if (left + selected.offsetWidth > row.scrollLeft + row.clientWidth) {
+				row.scrollLeft = left + selected.offsetWidth - row.clientWidth;
+			}
+		};
+		const observer = new ResizeObserver(measure);
+		observer.observe(row);
+		buttons.forEach((button) => observer.observe(button));
+		measure();
+		return () => observer.disconnect();
+	});
+
 	let edgeEl = $state<HTMLElement>();
 	function foldDock(e: MouseEvent) {
 		app.sidebar.setDockCollapsed(true);
 		if (e.detail === 0) void tick().then(() => edgeEl?.focus({ preventScroll: true }));
+	}
+	function resizeKey(e: KeyboardEvent) {
+		const unfolding = collapsed && (e.key === "Enter" || e.key === " ");
+		resize.key(e);
+		if (unfolding) void tick().then(() => tabs?.querySelector<HTMLElement>('[aria-selected="true"]')?.focus({ preventScroll: true }));
 	}
 	function hide(p: ExtensionPanel) {
 		try { extensions.setPanelOpen(p.owner, p.id, false); } catch { /* gone */ }
@@ -109,6 +150,12 @@
 		usable: isShown,
 		up: (from) => !isShown(from),
 	});
+
+	function focusSelected(list: HTMLElement) {
+		const selected = list.querySelector<HTMLElement>('[aria-pressed="true"]');
+		selected?.focus({ preventScroll: true });
+		selected?.scrollIntoView({ block: "nearest" });
+	}
 </script>
 
 {#if current}
@@ -135,12 +182,12 @@
 				aria-valuemin={DOCK_MIN_W}
 				aria-valuenow={collapsed ? 0 : width}
 				tabindex="0"
-				title={collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
+				data-tip={collapsed ? t("끌어서 펼치기 · 클릭으로 펼치기") : t("끌어서 너비 조절 · 밀어넣어 접기 · 클릭으로 접기/펼치기")}
 				onpointerdown={resize.down}
 				onpointermove={resize.move}
 				onpointerup={resize.up}
 				onpointercancel={resize.up}
-				onkeydown={resize.key}
+				onkeydown={resizeKey}
 			></div>
 		{/if}
 		<div class="dock-content" inert={collapsed}>
@@ -148,9 +195,15 @@
 				{#if !viewport.narrow}
 					<IconButton icon="sidebar" class="foldbtn flip-x" label={t("확장 패널 접기")} title={t("확장 패널 접기") + dockHint} onclick={foldDock} />
 				{/if}
-				<div class="tabs">
+				<div class="tabs" bind:this={tabs}>
 					<Segmented tabs variant="underline" full={false} label={t("확장 패널")} value={key(current)} onchange={(id) => (picked = id)}
-						options={shown.map((p) => ({ id: key(p), label: p.title, title: ownerName(p.owner) }))} />
+						{options}>
+						{#snippet option(o)}<span class="tab-label">{o.label}</span>{/snippet}
+					</Segmented>
+					{#if overflow && !collapsed}
+						<IconButton class="switcher" icon="chevron-down" label={t("확장 패널 선택")} tip aria-haspopup="dialog" aria-expanded={choosing}
+							onclick={() => (choosing = true)} />
+					{/if}
 				</div>
 				{#if viewport.narrow}
 					<IconButton icon="x" label={t("확장 패널 닫기")} onclick={() => hide(current)} />
@@ -166,6 +219,20 @@
 			</div>
 		</div>
 	</aside>
+	{#if choosing}
+		<Modal portal width="s" title={t("확장 패널 선택")} onclose={() => (choosing = false)}>
+			<DialogBody>
+				<div use:focusSelected use:rovingKeys={{ item: "button", axis: "y", manual: true }}>
+					{#each shown as panel (key(panel))}
+						<PickerOption selected={key(panel) === key(current)} onclick={() => { picked = key(panel); choosing = false; }}>
+							{#snippet name()}<span class="panel-name">{panel.title}</span>{/snippet}
+							{#snippet meta()}<span class="panel-name">{ownerName(panel.owner)} ({panel.owner})</span>{/snippet}
+						</PickerOption>
+					{/each}
+				</div>
+			</DialogBody>
+		</Modal>
+	{/if}
 {/if}
 
 <style>
@@ -199,15 +266,18 @@
 	header > :global(.iconbtn.foldbtn) { flex: none; width: 32px; height: 38px; margin-left: -6.5px; }
 	header > :global(.iconbtn.foldbtn:focus-visible) { outline-offset: -2px; }
 	/* narrow close button: the 19px glyph of the 38px button lands on the body's 12px right edge: 12 - 9.5 bleed */
-	header :global(.iconbtn:last-child:not(.foldbtn)) { margin-right: -9.5px; }
-	header :global(.iconbtn:last-child:not(.foldbtn):focus-visible) { outline-offset: -2px; }
+	header > :global(.iconbtn:last-child:not(.foldbtn)) { margin-right: -9.5px; }
+	header > :global(.iconbtn:last-child:not(.foldbtn):focus-visible) { outline-offset: -2px; }
 	/* Mirror the sidebar glyph so its panel divider faces right */
 	header :global(.iconbtn.flip-x svg) { transform: scaleX(-1); }
-	.tabs { flex: 1; min-width: 0; }
+	.tabs { display: flex; align-items: center; flex: 1; min-width: 0; gap: 4px; }
 	/* the tabs fill the 44px header, and the header's own border is the hairline: the tabs' inset one would draw a second, 1px above it */
-	.tabs :global(.utabs) { box-shadow: none; }
-	.tabs :global(.utabs > button) { height: 44px; }
-	.tabs :global(.utabs > button) { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+	.tabs :global(.utabs) { flex: 1; min-width: 0; box-shadow: none; }
+	.tabs :global(.utabs > button) { height: 44px; max-width: min(180px, 100%); }
+	.tabs :global(.utabs > button:only-of-type) { max-width: 100%; }
+	.panel-name { white-space: normal; overflow-wrap: anywhere; }
+	.tab-label { overflow: hidden; text-overflow: ellipsis; }
+	.tabs :global(.switcher) { flex: none; }
 	.bodywrap { flex: 1; min-height: 0; --fade-bg: var(--bg-side); }
 	.body { flex: 1; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 	.desc { margin: 0 0 12px; font-size: var(--fs-xs); color: var(--text-dim); line-height: 1.6; overflow-wrap: anywhere; }

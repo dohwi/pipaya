@@ -292,6 +292,7 @@ export class ChatState {
 	/** Consumed once the completed conversation is on screen, including in an already mounted split pane. */
 	showLatestPrompt = $state(false);
 	requestBottom(): void {
+		this.returnToLatest();
 		this.showLatestPrompt = false;
 		this.bottomRequest++;
 	}
@@ -397,14 +398,152 @@ export class ChatState {
 	/** Bumped after older messages were put in front, so the list can keep the reader where they were. */
 	earlierRevision = $state(0);
 
+	// A distant hit has its own transcript and tool map. Only the real chat receives SSE,
+	// optimistic sends and status updates. The two ranges never masquerade as adjacent.
+	private window = $state.raw<ChatState | null>(null);
+	private jumpRevision = 0;
+	get reading(): ChatState { return this.window ?? this; }
+	get historyBusy(): boolean { return this.syncing; }
+	loadingNewer = $state(false);
+	newerFailed = $state(false);
+
+	returnToLatest(): void {
+		this.jumpRevision++;
+		this.window?.dispose();
+		this.window = null;
+		this.loadingNewer = this.newerFailed = false;
+	}
+
+	async readAt(seq: number, alive: () => boolean): Promise<boolean> {
+		const revision = ++this.jumpRevision;
+		if (!alive() || !Number.isSafeInteger(seq) || seq < 0 || seq > this.lastSeq) return false;
+		if (seq >= this.firstSeq) {
+			this.returnToLatest();
+			return true;
+		}
+		if (this.window && seq >= this.window.firstSeq && seq <= this.window.lastSeq) return true;
+		// before is exclusive. The server extends the head back to its prompt (including
+		// the call for a tool result). Leave room on both sides for reading context.
+		const before = Math.min(this.firstSeq, Math.max(EARLIER_PAGE, seq + EARLIER_PAGE / 2));
+		try {
+			const rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
+			if (revision !== this.jumpRevision || !alive() || !rows.some(row => row.seq === seq)) return false;
+			// An older server can ignore before/turn. Only fall back if ordinary paging
+			// actually moves the head; never insert a repeated tail or loop on a gap.
+			const unaligned = rows.length <= EARLIER_PAGE && rows[0]!.seq > 0 && rows[0]!.message.role !== "user";
+			if (rows.at(-1)!.seq >= before || unaligned) {
+				while (this.firstSeq > seq) {
+					const head = this.firstSeq;
+					await this.loadEarlier();
+					if (revision !== this.jumpRevision || !alive() || this.firstSeq >= head) return false;
+				}
+				this.returnToLatest();
+				return true;
+			}
+			if (seq >= this.firstSeq) { this.returnToLatest(); return true; }
+			const view = new ChatState(this.id, this.api);
+			view.ready = true;
+			view.firstSeq = rows[0]!.seq;
+			view.hasEarlier = view.firstSeq > 0;
+			this.appendWindow(view, rows, seq, before);
+			return true;
+		} catch { return false; }
+	}
+
+	/** Continue from the window's exclusive edge; whole-turn reads can repeat the head. */
+	async loadNewer(): Promise<void> {
+		const view = this.window;
+		if (!view || this.loadingNewer || view.loadingEarlier) return;
+		this.loadingNewer = true;
+		const revision = this.jumpRevision;
+		try {
+			// At most one page of sequence numbers lies between the two bounds, so the
+			// server cannot truncate the gap even if some seqs were deleted.
+			let before = Math.min(this.firstSeq, view.lastSeq + 1 + EARLIER_PAGE);
+			let rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
+			if (this.window !== view || revision !== this.jumpRevision) return;
+			if (rows.length && rows.at(-1)!.seq <= view.lastSeq && before < this.firstSeq) {
+				// No progress across a sparse range. Seek one row by index, then resume whole-turn paging.
+				const [first] = await this.api.messagesAfter(this.id, view.lastSeq, 1, true);
+				if (this.window !== view || revision !== this.jumpRevision) return;
+				if (!first || first.seq < before || first.seq > this.firstSeq) throw new Error("Invalid history boundary");
+				before = Math.min(this.firstSeq, first.seq + EARLIER_PAGE);
+				rows = await this.api.tailMessages(this.id, EARLIER_PAGE, before);
+				if (this.window !== view || revision !== this.jumpRevision) return;
+				if (first.seq < before && !rows.some(row => row.seq === first.seq)) throw new Error("History changed");
+			}
+			const next = rows.filter(row => row.seq > view.lastSeq);
+			if (!rows.length || rows.at(-1)!.seq >= before || (!next.length && before !== this.firstSeq)) {
+				this.newerFailed = true;
+				return;
+			}
+			this.newerFailed = false;
+			this.appendWindow(view, next, next[0]?.seq ?? before, before);
+		} catch {
+			if (this.window === view && revision === this.jumpRevision) this.newerFailed = true;
+		} finally {
+			if (this.window === view) this.loadingNewer = false;
+		}
+	}
+
+	private appendWindow(view: ChatState, rows: StoredMessage[], target: number, before: number): void {
+		// turn=true aligns the left edge only. If possible leave the last, potentially
+		// partial turn for the next page instead of drawing an orphaned pending call.
+		let end = this.firstSeq;
+		if (before < end) {
+			for (let i = rows.length - 1; i >= 0 && rows[i]!.seq > target; i--) {
+				if (rows[i]!.message.role === "user") { end = rows[i]!.seq; break; }
+			}
+		}
+		for (const row of rows) {
+			if (row.seq >= end) break;
+			view.ingest(view.items, view.tools, row);
+			view.lastSeq = row.seq;
+		}
+		if (before < this.firstSeq) {
+			if (this.window !== view) {
+				// A prepend requested by the outgoing list must not move the live boundary into this range.
+				if (this.loadingEarlier) {
+					this.earlierToken++;
+					this.loadingEarlier = false;
+					this.clearAhead();
+				}
+				this.returnToLatest();
+				this.window = view;
+			}
+			return;
+		}
+		// The ranges meet at a whole-turn boundary. Preserve live object identity and
+		// invalidate the previous head's in-flight prepend and prefetch.
+		this.earlierToken++;
+		this.clearAhead();
+		this.loadingEarlier = this.earlierFailed = false;
+		this.firstSeq = view.firstSeq;
+		this.hasEarlier = view.hasEarlier;
+		this.items = [...view.items, ...this.items];
+		this.tools = { ...view.tools, ...this.tools };
+		// Keep ownership of any in-flight deferred reads after the window disappears.
+		view.joined = { chat: this, token: this.token };
+		this.toolPositions.clear();
+		this.returnToLatest();
+	}
+
 	/** The page before `firstSeq`, already on its way or arrived, so scrolling back never waits for the network. */
-	private ahead: { before: number; token: number; req: Promise<StoredMessage[]> } | null = null;
+	private ahead: { before: number; token: number; req: Promise<StoredMessage[]>; controller: AbortController } | null = null;
+
+	private clearAhead() {
+		this.ahead?.controller.abort();
+		this.ahead = null;
+	}
 
 	private fetchAhead(): Promise<StoredMessage[]> {
 		const before = this.firstSeq, token = this.earlierToken;
 		if (this.ahead && this.ahead.before === before && this.ahead.token === token) return this.ahead.req;
-		const req = this.api.tailMessages(this.id, EARLIER_PAGE, before);
-		const entry = { before, token, req };
+		this.clearAhead();
+		const controller = new AbortController();
+		const api = this.api.scoped?.(controller.signal) ?? this.api;
+		const req = api.tailMessages(this.id, EARLIER_PAGE, before);
+		const entry = { before, token, req, controller };
 		this.ahead = entry;
 		req.catch(() => { if (this.ahead === entry) this.ahead = null; }); // a failed prefetch is retried on demand
 		return req;
@@ -425,6 +564,7 @@ export class ChatState {
 
 	/** Invalidate in-flight reads when a transcript leaves the cache or a preview unmounts. */
 	dispose(): void {
+		this.returnToLatest();
 		this.token++;
 		this.acpRevision++;
 		this.contextRefreshToken++;
@@ -432,14 +572,14 @@ export class ChatState {
 		this.loading?.abort();
 		this.entriesLoad?.abort();
 		this.earlierToken++;
-		this.ahead = null;
+		this.clearAhead();
 		this.buffer = [];
 		this.supersededBuffer = [];
 	}
 
 	/** Start fetching the next older page in the background (no-op when there is none or it is already fetched). */
 	prefetchEarlier(): void {
-		if (this.hasEarlier && !this.syncing) void this.fetchAhead().catch(() => {});
+		if (this.hasEarlier && !this.syncing && !this.window) void this.fetchAhead().catch(() => {});
 	}
 
 	/** Fetch the page before the oldest loaded message and put it in front. */
@@ -455,6 +595,12 @@ export class ChatState {
 		try {
 			const msgs = await this.fetchAhead();
 			if (earlierToken !== this.earlierToken) return;
+			// Deleted or rewound messages can leave sparse sequence numbers. Reject overlap, not gaps.
+			if (msgs.length && msgs.at(-1)!.seq >= this.firstSeq) {
+				this.ahead = null;
+				this.earlierFailed = true;
+				return;
+			}
 			const items: ChatItem[] = [];
 			const tools: Record<string, ToolRun> = {};
 			for (const row of msgs) this.ingest(items, tools, row);
@@ -492,8 +638,12 @@ export class ChatState {
 		if (e.id > 0) this.queueCursor = e.id;
 		this.queued = applyQueueEvent(this.queued, type, data);
 	}
+	/** A run can change while disconnected without a visible idle transition. Older servers omit this. */
+	runId?: string;
+	private lastCatchUpRevision = 0;
 	/** Monotonic counters incremented on live SSE transitions so a slow `catchUp()` never overwrites newer live state. */
 	private runRev = 0;
+	get runRevision(): number { return this.runRev; }
 	private streamRev = 0;
 	/** Server timestamp of the current stream, absent for a role-only replay or a late first delta. */
 	private streamStartedAt?: number;
@@ -550,11 +700,13 @@ export class ChatState {
 	}
 
 	async load(options?: { firstPrompt?: boolean; readingDepth?: number }): Promise<void> {
+		this.returnToLatest();
 		const checkpointRevision = this.checkpointsToken;
 		this.awaitingFirstPrompt = !!options?.firstPrompt && !this.ready;
 		const token = ++this.token;
 		const acpRevision = ++this.acpRevision;
 		this.earlierToken++;
+		this.clearAhead();
 		this.loadingEarlier = false;
 		if (this.syncing && this.buffer.length > 0) {
 			this.supersededBuffer.push(...this.buffer);
@@ -630,7 +782,9 @@ export class ChatState {
 			this.hasEarlier = msgs.length > 0 && this.firstSeq > 0;
 			this.earlierFailed = false;
 			this.running = st.running;
-			if (!st.running) this.stopping = false;
+			this.runId = st.running ? st.runId : undefined;
+			if (st.running) this.stopped = false;
+			else this.stopping = false;
 			this.settled = !st.running;
 			// Whatever ended these while the stream was down is not replayed after a full read.
 			this.retrying = null;
@@ -652,7 +806,7 @@ export class ChatState {
 					: [];
 			this.ready = true;
 			this.loadedAt = Date.now();
-			this.ahead = null;
+			this.clearAhead();
 			fetched = true;
 			setTimeout(() => { if (token === this.token) this.prefetchEarlier(); }, 0);
 			// A run ending during this load already started a newer checkpoint read.
@@ -693,10 +847,9 @@ export class ChatState {
 	}
 
 	/**
-	 * The window was in the background and the stream replayed what it missed. Two things a replay cannot carry are read
-	 * here, and only when they are actually out of step, so a wake never rebuilds the transcript:
+	 * A wake reconciles two things without rebuilding the transcript:
 	 *
-	 *  - a run that started or finished while we were away (its `run_started`/`run_finished` were not persisted), which
+	 *  - a run that started or finished while we were away (replay can be late or expired), which
 	 *    would otherwise leave the typing indicator, the running outline and the stop button on a run that is over;
 	 *  - a reply that streamed while we were away: `message_update` is live-only, so the bubble would sit at the text it
 	 *    had when the window went to the background. The server keeps the partial message, so it is taken from there.
@@ -719,18 +872,23 @@ export class ChatState {
 		} catch {
 			return; // offline again: the next wake tries
 		}
-		if (token !== this.token || !this.ready) return;
+		// Overlapping wakes can finish out of order. Only a successful newer read supersedes this one.
+		if (token !== this.token || !this.ready || usageRevision < this.lastCatchUpRevision) return;
+		this.lastCatchUpRevision = usageRevision;
 		const st = detail.status;
 		this.selection = detail;
 		if (this.acpRevision === acpRevision) this.acp = st.acp;
 		const wasRunning = this.running;
 		// If a live run_started/run_finished arrived while getSession() was in flight, trust the newer live stream.
 		if (this.runRev === startRunRev) {
+			this.runId = st.running ? st.runId : undefined;
 			this.settled = !st.running;
 			if (st.running !== this.running) {
 				this.running = st.running;
-				if (st.running) this.runStartedAt = this.runStartedAt ?? Date.now();
-				else {
+				if (st.running) {
+					this.stopped = false;
+					this.runStartedAt = this.runStartedAt ?? Date.now();
+				} else {
 					this.stopping = false;
 					this.runStartedAt = null;
 					const s = this.streamItem();
@@ -761,6 +919,7 @@ export class ChatState {
 		if (this.runRev === startRunRev && wasRunning && !st.running && typeof api.messagesAfter === "function") {
 			try {
 				const missed = await api.messagesAfter(this.id, this.lastSeq, 100);
+				// A later idle wake has no running → idle transition, so it won't re-read these rows.
 				if (token !== this.token || !this.ready) return;
 				for (const row of missed) {
 					this.reduce({ id: 0, sessionId: this.id, type: "message_end", ts: row.createdAt, data: { seq: row.seq, message: row.message } });
@@ -827,6 +986,8 @@ export class ChatState {
 		}
 	}
 
+	private joined?: { chat: ChatState; token: number };
+
 	/** Fetch the persisted result, not the current workspace file. A missing/reused seq is not this call. */
 	async loadToolText(id: string): Promise<void> {
 		const run = this.tools[id], body = run?.deferredText, seq = run?.resultSeq;
@@ -835,7 +996,8 @@ export class ChatState {
 		const token = this.token;
 		try {
 			const [row] = await this.api.messagesAfter(this.id, seq - 1, 1);
-			if (this.tools[id] !== run || token !== this.token) return;
+			const owner = this.joined?.chat ?? this;
+			if (owner.tools[id] !== run || (this.joined?.token ?? token) !== owner.token) return;
 			const m = row?.message;
 			if (row?.seq !== seq || m?.role !== "toolResult" || m.toolCallId !== id || m.toolName !== run.toolName
 				|| m.timestamp !== run.endedAt || m.content.length !== 1 || m.content[0]?.type !== "text") {
@@ -1017,6 +1179,7 @@ export class ChatState {
 	}
 
 	private applyTruncate(fromSeq: number): void {
+		this.returnToLatest();
 		this.optimistic = [];
 		this.toolPositions.clear();
 		this.usageRevision++;
@@ -1033,8 +1196,8 @@ export class ChatState {
 		}
 		if (this.lastSeq >= fromSeq) this.lastSeq = fromSeq - 1;
 		// Invalidate earlier-page prefetch cache & in-flight pagination generation without invalidating `load()`'s token.
-		this.ahead = null;
 		this.earlierToken++;
+		this.clearAhead();
 		this.loadingEarlier = false;
 		this.earlierFailed = false;
 		let minSeq: number | null = null;
@@ -1222,6 +1385,7 @@ export class ChatState {
 				break;
 
 			case "run_started":
+				this.runId = d.runId;
 				this.runRev++;
 				this.retrying = null;
 				this.waitingSlot = null;
@@ -1249,6 +1413,7 @@ export class ChatState {
 				break;
 
 			case "run_finished": {
+				this.runId = undefined;
 				this.contextRevision++;
 				this.usageRevision++;
 				if (d.usage) this.usage = d.usage;

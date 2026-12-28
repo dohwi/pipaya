@@ -71,6 +71,17 @@ beforeAll(async () => {
 		writeFileSync(target, `#!/bin/sh\nexec bun ${JSON.stringify(fake)} "$@"\n`);
 		chmodSync(target, 0o755);
 	}
+	writeFileSync(join(bin, "copilot"), `#!/bin/sh
+[ -n "$COPILOT_HOME" ] || exit 1
+if [ "$*" = "login --device-code" ]; then
+  [ "$PWD" = "$COPILOT_HOME" ] || exit 2
+  echo "Enter ABCD-1234 at https://github.com/login/device"
+  while [ ! -f .fake-confirm ]; do sleep 0.05; done
+  exit 0
+fi
+[ "$*" = "--acp --stdio" ] || exit 1
+exec bun ${JSON.stringify(fake)} "$@"
+`, { mode: 0o755 });
 	copyFileSync(fake, join(bin, "fake.ts"));
 	const cfg: Config = { host: "0.0.0.0", port: 0, dataDir: dir, dbPath: join(dir, "db.sqlite"), token: "test-token", workspaceRoot: ws, logLevel: "silent" };
 	const extension = join(dir, "bridge-policy.js");
@@ -108,7 +119,7 @@ describe("agent profiles", () => {
 		const claude = put.json.profiles.find((p: any) => p.id === "claude1");
 		expect(claude).toMatchObject({ provider: "acp-claude", model: "acp-claude/claude1", binary: { found: true }, configDir: join(dir, "acp-profiles", "claude1") });
 		expect(claude.loginCommand).toContain("CLAUDE_CONFIG_DIR=");
-		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"]]);
+		expect(put.json.agents.map((a: any) => [a.id, a.provider])).toEqual([["claude", "acp-claude"], ["codex", "acp-codex"], ["agy", "acp-agy"], ["copilot", "acp-copilot"]]);
 		const models = (await api("GET", "/models")).json.models.filter((m: any) => m.provider.startsWith("acp"));
 		// before any model list was read, each account has its CLI's default model only
 		expect(models.filter((m: any) => !m.id.includes("/")).map((m: any) => `${m.provider}/${m.id}`).sort()).toEqual(["acp-claude/claude1", "acp-codex/codex1"]);
@@ -122,7 +133,7 @@ describe("agent profiles", () => {
 		]);
 		// each with its CLI's own logo, beside its name (never on its models)
 		expect(listed.map((p: any) => p.icon)).toEqual(["claude-code", "codex"]);
-		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity"]);
+		expect(put.json.agents.map((a: any) => a.logo)).toEqual(["claude-code", "codex", "antigravity", "copilot"]);
 		expect((await api("PUT", "/providers/acp-claude/credential", { key: "x" })).status).toBe(404);
 		// a custom connection cannot take a CLI's id
 		expect((await api("PUT", "/configuration/providers/acp-codex", { name: "x", baseUrl: "http://127.0.0.1:1/v1", api: "openai-completions", models: [{ id: "m" }] })).status).toBe(400);
@@ -155,6 +166,7 @@ describe("agent profiles", () => {
 		const redeemed = await app.server.inject({ method: "POST", url: "/pairing/redeem", headers: { "content-type": "application/json" }, payload: { code: made.json.code } });
 		const phone = redeemed.json().token as string;
 		expect((await api("GET", "/acp/profiles", undefined, phone)).status).toBe(200);
+		expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/profiles", { profiles: [] }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, phone)).status).toBe(403);
 		expect((await api("PUT", "/acp/settings", { sessionMode: "terminal" }, "test-token", { [EXTENSION_CALLER_HEADER]: "test-extension" })).status).toBe(403);
@@ -911,6 +923,69 @@ describe("agent CLI sessions", () => {
 		} finally { await api("DELETE", `/sessions/${id}`); }
 	});
 
+	test("Copilot device sign-in can be cancelled, retried and used for a resumable chat", async () => {
+		expect((await api("PUT", "/acp/profiles", { profiles: PROFILES })).status).toBe(200);
+		const added = await api("POST", "/acp/profiles/add", { agent: "copilot" });
+		expect(added.status).toBe(200);
+		const key = added.json.added;
+		const profile = async () => (await api("GET", "/acp/profiles")).json.profiles.find((p: any) => p.id === key);
+		const login = `/acp/profiles/${key}/login`;
+		try {
+			const pending = await profile();
+			expect(pending.setup).toMatchObject({ pending: true, loggedIn: false });
+			expect(pending.loginCommand).toContain("copilot login --device-code");
+			const first = await api("POST", login);
+			expect(first.status).toBe(200);
+			expect((await api("POST", login)).json.id).toBe(first.json.id);
+			expect((await api("DELETE", `/acp/logins/${first.json.id}`)).json.status).toBe("cancelled");
+			expect((await profile()).setup.pending).toBe(true);
+			let retry = await api("POST", login);
+			for (let i = 0; i < 50 && retry.status === 409; i++) { await Bun.sleep(20); retry = await api("POST", login); }
+			expect(retry.status).toBe(200);
+			expect(retry.json.id).not.toBe(first.json.id);
+			const path = `/acp/logins/${retry.json.id}`;
+			let state = retry.json;
+			for (let i = 0; i < 100 && !state.userCode; i++) { await Bun.sleep(20); state = (await api("GET", path)).json; }
+			expect(state).toMatchObject({ url: "https://github.com/login/device", userCode: "ABCD-1234", needsCode: false });
+			expect((await api("POST", `${path}/answer`, { code: "wrong-flow" })).status).toBe(409);
+			writeFileSync(join(dir, "acp-profiles", key, ".fake-confirm"), "");
+			for (let i = 0; i < 100 && state.status === "running"; i++) { await Bun.sleep(20); state = (await api("GET", path)).json; }
+			expect(state.status).toBe("done");
+			expect(state.userCode).toBeUndefined();
+			let ready = await profile();
+			for (let i = 0; i < 100 && !ready.models.list.length; i++) { await Bun.sleep(20); ready = await profile(); }
+			expect(ready.setup.loggedIn).toBe(true);
+			const providers = (await api("GET", "/providers")).json.providers;
+			expect(providers.find((p: any) => p.id === "acp-copilot")).toMatchObject({ name: "GitHub Copilot CLI", icon: "copilot" });
+			expect(ready.setup.pending).toBeUndefined();
+			expect(ready.models.list.map((m: any) => m.id)).toEqual([`${key}/big`, `${key}/small`]);
+			expect((await api("GET", `/acp/usage?id=${key}`)).json.quotas[0]).toMatchObject({ status: "unavailable", windows: [] });
+			const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-copilot", model: key })).json.id;
+			const chat = `/sessions/${id}`;
+			const send = async (text: string) => {
+				expect((await api("POST", `${chat}/messages`, { text, interactive: true })).status).toBe(202);
+				await untilIdle(id);
+				return (await transcript(id)).at(-1);
+			};
+			try {
+				expect(await send("say hello")).toMatchObject({ provider: "acp-copilot", model: key, content: [{ type: "text", text: "hello" }] });
+				expect((await api("GET", `${chat}/acp/approval`)).json.policy).toBe("ask");
+				await api("POST", `${chat}/messages`, { text: "ask permission" });
+				await asked(id);
+				await api("POST", `${chat}/abort`);
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).stopReason).toBe("aborted");
+				expect((await api("PUT", `${chat}/acp/approval`, { policy: "deny" })).status).toBe(200);
+				expect((await send("ask permission")).content[0].text).toBe("cancelled");
+				expect((await send("use tool")).content[0].text).toBe("finished");
+				expect((await transcript(id)).at(-2)).toMatchObject({ role: "toolResult", isError: false, toolCallId: "a" });
+				expect((await api("PATCH", chat, { model: `${key}/big` })).status).toBe(200);
+				expect((await send("use pipaya with model")).content[0].text).toBe("load/big: No goal is currently set for this session.");
+				expect(await api("PATCH", chat, { provider: "acp-claude", model: "claude1" })).toMatchObject({ status: 400, json: { error: { code: "agent_locked" } } });
+			} finally { await api("DELETE", chat); }
+		} finally { await api("PUT", "/acp/profiles", { profiles: PROFILES }); }
+	}, 15_000);
+
 	test("a prompt streams through the agent and is stored like any reply", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;
 		expect((await api("POST", `/sessions/${id}/messages`, { text: "say hello" })).status).toBe(202);
@@ -1007,6 +1082,63 @@ describe("agent CLI sessions", () => {
 			await untilIdle(id);
 		} finally { await api("DELETE", path); }
 	});
+
+	test("owner opt-in auto-approves one-time CLI permissions but never persistent grants or explicit denial", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		try {
+			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" })).status).toBe(200);
+			for (const [text, expected, policy] of [["ask permission", "yes"], ["ask permanent", "cancelled"], ["ask permission", "cancelled", "deny"]]) {
+				if (policy) expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				await api("POST", `${path}/messages`, { text, interactive: true });
+				await untilIdle(id);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(expected);
+			}
+			expect((await api("PUT", `${path}/acp/approval`, { policy: "ask" })).json.policy).toBe("ask");
+			await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+			await asked(id);
+			const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+			expect(q.permission).toBe(true);
+			await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+			await untilIdle(id);
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+	});
+
+	test("Off retains CLI restrictions but never a grant when idle eviction replaces the agent", async () => {
+		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id;
+		const path = `/sessions/${id}`;
+		const sessions = app.sessions as any;
+		try {
+			await api("PUT", "/configuration/tools", { disabled: ["ask_user"], approvalMode: "off" });
+			await api("POST", `${path}/messages`, { text: "warm" });
+			await untilIdle(id);
+			for (const policy of ["deny", "ask", "once"]) {
+				expect((await api("PUT", `${path}/acp/approval`, { policy })).status).toBe(200);
+				const expected = policy === "once" ? "ask" : policy;
+				expect(sessions.store.cliRestriction(id)).toBe(expected);
+				sessions.live.get(id).lastActive = 0;
+				sessions.evictIdle();
+				expect(sessions.live.has(id)).toBe(false);
+				await api("POST", `${path}/messages`, { text: "ask permission", interactive: true });
+				if (expected === "ask") {
+					await asked(id);
+					const q = (await api("GET", `/questions?sessionId=${id}`)).json.questions[0];
+					expect(q.permission).toBe(true);
+					await api("POST", `${path}/questions/${q.toolCallId}`, { answer: "Allow" });
+				}
+				await untilIdle(id);
+				expect((await api("GET", `${path}/acp/approval`)).json.policy).toBe(expected);
+				expect((await transcript(id)).at(-1).content[0].text).toBe(expected === "deny" ? "cancelled" : "yes");
+			}
+		} finally {
+			await api("PUT", "/configuration/tools", { disabled: [], approvalMode: "smart" });
+			await api("DELETE", path);
+		}
+		expect(sessions.store.cliRestriction(id)).toBeUndefined();
+	}, 15000);
 
 	test("disabling questions never grants CLI permissions, globally or for one chat", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-claude", model: "claude1" })).json.id as string;

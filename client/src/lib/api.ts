@@ -1,3 +1,4 @@
+import { PREVIEW_TEXT_LIMIT, previewPrefixBytes } from "./files";
 import { EVENT_TYPES as SHARED_EVENT_TYPES } from "@shared/events";
 import type { SidebarIcon, SidebarIconMap } from "@shared/sidebar-icons";
 import type { ExtensionSaveResult, StoredExtensionSettings } from "./extensions/settings-store";
@@ -292,6 +293,7 @@ export function transcribeTimeoutMs(bytes: number): number {
 }
 
 export interface SendOptions {
+	expectedRunId?: string;
 	interactive?: boolean;
 	/** Client-generated idempotency key so retries after a lost ACK do not duplicate prompts. */
 	clientRequestId?: string;
@@ -396,7 +398,25 @@ export type CheckedFileResult =
 	| { status: "ok"; blob: Blob; etag: string | null; localPath?: string };
 
 export interface TrashEntry { id: string; path: string; dir: boolean; time: number }
-export interface EntryInfo { version: string; dir: boolean; size: number; modified: number }
+export interface ChatResult { seq: number; ts: number; href: string }
+export interface EntryInfo { zip?: boolean; version: string; dir: boolean; size: number; modified: number }
+
+/** Local OS actions must never receive a network share, device namespace or relative path. */
+export function localDiskPath(path: string): boolean {
+	return /^(?:\/(?![\/\\])|[a-z]:[\\/])/i.test(path) && !/[\x00-\x1f\x7f]/.test(path);
+}
+function fileLocation(res: Response) {
+	const location = !res.redirected && res.headers.get("x-pipaya-file-path");
+	if (location) {
+		try {
+			const path = decodeURIComponent(location);
+			if (localDiskPath(path)) return path;
+		} catch { /* malformed optional header must not break the preview */ }
+	}
+	return undefined;
+}
+
+export interface Continuation { id: string; revision: number; reason: "limit" | "transient" }
 
 export class Api {
 	constructor(
@@ -652,7 +672,7 @@ export class Api {
 		this.req<StableSeedImportResult>("POST", "/server/import-stable", body, undefined, 60_000);
 
 	/** Older servers ignore the view: bound their history response and read activity separately. */
-	eventHead = () => this.req<{ latestId: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity");
+	eventHead = () => this.req<{ latestId: number; prunedThrough?: number; activity?: ActivityInfo }>("GET", "/events/history?after=0&limit=1&view=activity&recovery=1");
 
 	tools = (signal?: AbortSignal) => this.req<{ tools: ToolInfo[]; defaults: string[] }>("GET", "/tools", undefined, signal);
 	models = () => this.req<{ models: ModelInfo[] }>("GET", "/models?configured=true").then((r) => r.models);
@@ -859,7 +879,7 @@ export class Api {
 
 	activity = () => this.req<ActivityInfo>("GET", "/activity");
 	/** Every delegate call of the active sessions (the graph view). Absent on servers from before it: a 404. */
-	delegates = () => this.req<{ runs: DelegateRun[] }>("GET", "/delegates").then((r) => r.runs);
+	delegates = (since?: string) => this.req<{ runs: DelegateRun[]; revision?: string }>("GET", since ? `/delegates?since=${encodeURIComponent(since)}` : "/delegates");
 	/** Marks the session read for every device (the server drops its unread mark). */
 	markRead = (id: string) => this.req<{ ok: boolean }>("POST", `/sessions/${encodeURIComponent(id)}/read`, {}, AbortSignal.timeout(3500));
 
@@ -884,7 +904,7 @@ export class Api {
 		this.req<{endpointDefaults: EndpointDefault[]}>("PUT", "/configuration/endpoint-default", {...ref, model: choice?.model ?? null, ...(choice?.thinkingLevel ? { thinkingLevel: choice.thinkingLevel } : {}), ...(choice?.serviceTier ? { serviceTier: choice.serviceTier } : {})});
 	setDefaultModel = (sel: DefaultModelSelection | null) =>
 		this.req<Pick<ConfigurationInfo, "defaults" | "effectiveDefaults">>("PUT", "/configuration/defaults", sel);
-	setDisabledTools = (disabled: string[]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled });
+	setDisabledTools = (disabled: string[], approvalMode?: ToolsInfo["approvalMode"]) => this.req<ToolsInfo>("PUT", "/configuration/tools", { disabled, approvalMode });
 	/** `cwd` = the folder whose `.agents/subagents` is the project scope; the server's default working folder when left out. */
 	subagents = (cwd?: string, signal?: AbortSignal) => this.req<SubagentList>("GET", `/configuration/subagents${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, undefined, signal);
 	createSubagent = (name: string, scope: "global" | "project", b: SubagentInput, cwd?: string) => this.req<SubagentList>("POST", `/configuration/subagents${cwd ? `?${new URLSearchParams({ cwd })}` : ""}`, { name, scope, ...b });
@@ -1085,6 +1105,8 @@ export class Api {
 		this.req<RewindResult>("POST", `/sessions/${encodeURIComponent(id)}/rewind`, body);
 	usage = (id: string) => this.req<Usage>("GET", `/sessions/${id}/usage`);
 
+	chatResults = (id: string, before: number | undefined, signal: AbortSignal) =>
+		this.req<{ items: ChatResult[]; before: number | null }>("GET", `/sessions/${encodeURIComponent(id)}/results${before === undefined ? "" : `?before=${before}`}`, undefined, signal);
 	/** Pictures and videos of a conversation, newest message first; `before` continues from the last page. */
 	chatMedia = (id: string, before: number | undefined, signal: AbortSignal) =>
 		this.req<{ items: ChatMedia[]; before: number | null }>("GET", `/sessions/${encodeURIComponent(id)}/media${before !== undefined ? `?before=${before}` : ""}`, undefined, signal);
@@ -1118,8 +1140,8 @@ export class Api {
 	recentMessages = (id: string, n: number, signal?: AbortSignal) =>
 		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?tail=${n}&omitToolImages=true`, undefined, signal).then((r) => r.messages);
 	/** Persisted messages strictly after `after`, oldest first (used to fill any gap when catching up a finished run). */
-	messagesAfter = (id: string, after: number, limit = 200) =>
-		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true`).then((r) => r.messages);
+	messagesAfter = (id: string, after: number, limit = 200, deferToolText = false) =>
+		this.req<{ messages: StoredMessage[] }>("GET", `/sessions/${id}/messages?after=${after}&limit=${limit}&omitToolImages=true${deferToolText ? "&deferToolText=true" : ""}`).then((r) => r.messages);
 	send = (
 		id: string,
 		text: string,
@@ -1135,6 +1157,7 @@ export class Api {
 			...(files?.length ? { files: files.map((f) => ({ name: f.name, data: f.data, ...(f.media ? { media: f.media, mediaTarget: f.mediaTarget } : {}) })) } : {}),
 			...(opts?.clientRequestId ? { clientRequestId: opts.clientRequestId } : {}),
 			...(opts?.interactive ? { interactive: true } : {}),
+			...(opts?.expectedRunId ? { expectedRunId: opts.expectedRunId } : {}),
 		};
 		const timeoutMs = sendTimeoutMs(images, files);
 		if (opts?.onProgress && typeof XMLHttpRequest !== "undefined") {
@@ -1163,6 +1186,35 @@ export class Api {
 	setSidebarIcon = (key: string, icon: SidebarIcon | null) => this.req<{ icons: SidebarIconMap }>("PUT", "/sidebar/icons", { key, icon });
 	/** Icon values of the images already uploaded to this server, newest first. */
 	listIcons = () => this.req<{ icons: string[] }>("GET", "/configuration/icons");
+	async downloadFolder(id: string, workDir: string, path: string, version: string) {
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/workspace/folder.zip`, {
+			method: "POST", headers: this.authHeaders({ "Content-Type": "application/json" }),
+			body: JSON.stringify({ workDir, path, version }), signal: this.signalFor(this.defaultTimeout(120_000)),
+		});
+		if (!res.ok) throw this.toApiError(res, await res.json().catch(() => undefined));
+		if (res.headers.get("content-type")?.split(";")[0] !== "application/zip") throw new Error(t("저장하지 못했습니다"));
+		return res.blob();
+	}
+	/** No full-file fallback on servers without range support. Request a single byte when checking only existence/location. */
+	async fileSample(id: string, path: string, signal: AbortSignal, text = true, location = false) {
+		const params = new URLSearchParams({ path });
+		if (location) params.set("location", "1");
+		const end = text ? previewPrefixBytes(PREVIEW_TEXT_LIMIT) : 0;
+		const res = await this.sendFetch(`/sessions/${encodeURIComponent(id)}/files?${params}`, {
+			signal: this.signalFor(this.deadline(signal)), headers: this.authHeaders({ Range: `bytes=0-${end}` }), cache: "no-store",
+		});
+		const localPath = location ? fileLocation(res) : undefined;
+		if (res.status === 413) {
+			await res.body?.cancel();
+			return { blob: null, localPath, tooLarge: true };
+		}
+		if (res.status === 206 && text) return { blob: await res.blob(), localPath };
+		if (res.ok || res.status === 416) {
+			await res.body?.cancel();
+			return { blob: null, localPath };
+		}
+		throw this.toApiError(res, await res.json().catch(() => undefined));
+	}
 	/** A file of the session's working directory (an upload, or something the agent wrote), as bytes. */
 	async fetchFile(id: string, path: string, signal?: AbortSignal, opts?: { max?: number; timeoutMs?: number }): Promise<Blob> {
 		const res = await this.fetchFileChecked(id, path, signal, opts);
@@ -1199,15 +1251,7 @@ export class Api {
 			const json = await res.json().catch(() => undefined);
 			throw this.toApiError(res, json);
 		}
-		const location = opts?.location && !res.redirected && res.headers.get("x-pipaya-file-path");
-		let localPath: string | undefined;
-		if (location) {
-			try {
-				const path = decodeURIComponent(location);
-				// Reject network shares, device names and relative paths.
-				if (/^(?:\/(?![\/\\])|[a-z]:[\\/])/i.test(path) && !path.includes("\0")) localPath = path;
-			} catch { /* malformed optional header must not break the preview */ }
-		}
+		const localPath = opts?.location ? fileLocation(res) : undefined;
 		return { status: "ok", blob: await res.blob(), etag: res.headers.get("etag"), ...(localPath ? { localPath } : {}) };
 	}
 	abort = (id: string) => this.req<{ aborted: boolean }>("POST", `/sessions/${id}/abort`);
@@ -1216,12 +1260,15 @@ export class Api {
 	cancelQueued = (id: string, mode: "steer" | "follow_up", text: string, deferred?: boolean) =>
 		this.req<{ cancelled: boolean }>("POST", `/sessions/${id}/queue/cancel`, { mode, text, ...(deferred !== undefined ? { deferred } : {}) });
 	/** Queue a command behind the current run (it runs when the run ends, in order with the follow-ups). */
-	queueCommand = (id: string, text: string, instructions?: string) =>
+	queueCommand = (id: string, text: string, instructions?: string, expectedRunId?: string) =>
 		this.req<{ accepted: SendMode }>("POST", `/sessions/${id}/messages`, {
 			text,
 			mode: "follow_up",
+			...(expectedRunId ? { expectedRunId } : {}),
 			command: { name: "compact", ...(instructions?.trim() ? { instructions: instructions.trim() } : {}) },
 		});
+	continuations = () => this.req<Continuation[]>("GET", "/continuations");
+	continueWork = (id: string, revision: number) => this.req<{ accepted: true }>("POST", `/sessions/${id}/continue`, { revision });
 	retry = (id: string) => this.req<{ accepted: "retry" }>("POST", `/sessions/${id}/retry`);
 	/** Resolves only after the server has durably committed the compacted model context. */
 	compactSession = (id: string, customInstructions?: string) =>
@@ -1334,8 +1381,8 @@ export class Api {
 		}>("GET", `/sessions/${encodeURIComponent(sessionId)}/workspace/file?path=${encodeURIComponent(path)}`, undefined, signal);
 	}
 
-	workspaceStat(sessionId: string, workDir: string, path: string) {
-		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path });
+	workspaceStat(sessionId: string, workDir: string, path: string, signal?: AbortSignal) {
+		return this.req<EntryInfo>("POST", `/sessions/${encodeURIComponent(sessionId)}/workspace/entry`, { workDir, action: "stat", path }, signal);
 	}
 
 	workspaceTrash(sessionId: string, workDir: string) {
@@ -1402,7 +1449,7 @@ export class Api {
 	 * because a dropped stream also loses live-only deltas and needs a full resync rather than a replay.
 	 */
 	subscribe(
-		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void },
+		handlers: { onEvent: (e: PipayaEvent) => void; onOpen?: () => void; onError?: () => void; onReset?: () => void },
 		after: number,
 	): EventSubscription {
 		let dead = false;
@@ -1478,7 +1525,7 @@ export class Api {
 		};
 		void this.streamCredential(this.combineSignals(ctl.signal, AbortSignal.timeout(12_000))).then((credential) => {
 			if (dead) return;
-			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&probe=1&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
+			es = new EventSource(`${this.conn.baseUrl}/events?after=${after}&ping=1&probe=1${handlers.onReset ? "&recovery=1" : ""}&${PROTOCOL_QUERY}=${PROTOCOL_VERSION}&${credential}`);
 			if (openTimeoutMs > 0) openTimer = setTimeout(fail, openTimeoutMs);
 			es.onopen = () => {
 				if (dead) return;
@@ -1486,6 +1533,11 @@ export class Api {
 				handlers.onOpen?.();
 			};
 			es.onerror = fail;
+			if (handlers.onReset) es.addEventListener("replay_reset", () => {
+				if (dead) return;
+				stop();
+				handlers.onReset?.();
+			});
 			es.addEventListener("ping", onPing as EventListener);
 			es.addEventListener("stream_id", (e) => {
 				const stream = (e as MessageEvent<string>).data;
@@ -1594,6 +1646,7 @@ export interface StableSeedPreview {
 		settings: number;
 		credentials: number;
 		customProviders: number;
+		icons?: number;
 		extensions: number;
 		sharedLogins: number;
 	};
@@ -1612,6 +1665,7 @@ export interface StableSeedImportOptions {
 }
 
 export interface StableSeedImportResult {
+	icons?: { copied: number; skipped: number; errors: number };
 	source: string;
 	settings: number;
 	credentials: number;

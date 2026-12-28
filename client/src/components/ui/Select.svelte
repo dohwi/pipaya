@@ -1,6 +1,7 @@
 <script lang="ts" generics="T extends string | number">
 	import { tick, untrack } from "svelte";
-	import Icon from "./Icon.svelte";
+	import StatusDot from "./StatusDot.svelte";
+	import Icon, { type IconName } from "./Icon.svelte";
 	import { verticalFade } from "../../lib/edge-fade";
 	import { portal } from "../../lib/dialog";
 	import { backSteps } from "../../lib/back-steps.svelte";
@@ -24,6 +25,7 @@
 		onchange,
 		oninput,
 		label,
+		centered = false,
 		id,
 		placeholder = "",
 		disabled = false,
@@ -36,6 +38,8 @@
 		mono = false,
 		cell = false,
 		prefix,
+		indicator,
+		leadingIcon,
 		note,
 		autoopen = false,
 		anchor,
@@ -50,6 +54,7 @@
 		oninput?: (text: string) => void;
 		/** accessible name when no <label for> points at the trigger */
 		label?: string;
+		centered?: boolean;
 		id?: string;
 		placeholder?: string;
 		disabled?: boolean;
@@ -69,6 +74,10 @@
 		cell?: boolean;
 		/** cell: the setting's name before the choice ("계정") */
 		prefix?: string;
+		/** Identifies the selection on the standard trigger. */
+		leadingIcon?: IconName;
+		/** Notice about the choices, not the selected value. Shown beside the standard trigger's arrow. */
+		indicator?: { tone: "ok" | "danger"; label: string };
 		/** a line at the bottom of the open list (what the choices mean, a cost) */
 		note?: string;
 		/** open (and focus) on mount: a click on a part of another control that stands for this choice */
@@ -311,6 +320,8 @@
 			{id}
 			type="button"
 			class="trigger"
+			data-tip={indicator?.label}
+			class:centered={centered && !cell}
 			role="combobox"
 			aria-haspopup="listbox"
 			aria-expanded={open}
@@ -319,7 +330,7 @@
 			aria-label={label}
 			aria-invalid={invalid ? "true" : undefined}
 			aria-required={required ? "true" : undefined}
-			aria-describedby={describedby}
+			aria-describedby={indicator ? [describedby, `${uid}-notice`].filter(Boolean).join(" ") : describedby}
 			{disabled}
 			bind:this={trigger}
 			onclick={() => (open ? hide() : show())}
@@ -330,10 +341,13 @@
 				{#if prefix}<span class="pre">{prefix}</span>{/if}
 				<span class="text val" data-level={tint?.level} style:--lv={tint?.color}>{tint?.short ?? (shown || placeholder)}</span>
 			{:else}
+				{#if leadingIcon}<span class="lead"><Icon name={leadingIcon} /></span>{/if}
 				<span class="text" class:ph={!shown}>{shown || placeholder}</span>
+				{#if indicator}<span class="signal"><StatusDot size={6} tone={indicator.tone} /></span>{/if}
 			{/if}
 			<span class="chev"><Icon name="chevron-down" /></span>
 		</button>
+		{#if indicator}<span hidden id="{uid}-notice">{indicator.label}</span>{/if}
 	{/if}
 </div>
 {/if}
@@ -422,6 +436,20 @@
 		font-size: var(--fs-md);
 		line-height: 20px;
 	}
+	/* Balance the chevron, letting long labels reclaim the empty leading track. */
+	.trigger.centered {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(28px, 1fr);
+		gap: 0;
+		padding-inline: 8px;
+		text-align: center;
+	}
+	.signal { display: flex; }
+	.centered:has(.lead) { grid-template-columns: minmax(24px, 1fr) minmax(0, max-content) minmax(28px, 1fr); }
+	.centered:has(.signal) { grid-template-columns: minmax(32px, 1fr) minmax(0, max-content) minmax(32px, 1fr); }
+	.centered .signal { grid-area: 1 / 3; justify-self: end; margin-right: 24px; }
+	.centered .text { grid-area: 1 / 2; }
+	.centered .chev { grid-area: 1 / 3; justify-self: end; }
 	.mono .trigger {
 		font-family: var(--mono);
 		font-size: var(--fs-sm);
@@ -516,6 +544,11 @@
 		color: inherit;
 		font: inherit;
 		outline: none;
+	}
+	.lead {
+		flex: none;
+		color: var(--sel-icon, var(--text-dim));
+		font-size: 16px;
 	}
 	.chev {
 		flex: none;

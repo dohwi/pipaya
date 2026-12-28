@@ -68,11 +68,14 @@
 	const orderedServerSide = $derived(sortActiveFirst(serverSide, (ext) => ext.enabled !== false && !ext.error && !missingClient(ext.companion)));
 	/** The server being listed, whether or not it is the open one: its events (settings saved, page changed, reloaded) keep the pages current. */
 	const listed = $derived(serverId ?? app.serverId);
+	const tasks = new ExtensionTasks();
 	let canManage = $state<boolean>();
 	let readProblem = $state("");
 	let latestRead: Promise<ServerExt[] | undefined> | undefined;
 	const serverSettings = $derived(new PageSettings(listed, srvApi));
 	let owner = $state.raw<PageSettings | null>(null);
+	const mayInstall = $derived(!!srvApi && owner === serverSettings && canManage === true);
+	const adminHint = $derived(t("서버 확장 설치와 업데이트는 관리자만 할 수 있습니다."));
 	const openServer = $derived(owner === serverSettings && selected?.startsWith("srv:") ? serverSide.find((e) => srvKey(e.name) === selected) : undefined);
 	let alive = true;
 	onDestroy(() => { alive = false; });
@@ -84,7 +87,7 @@
 		async function readServerSide(): Promise<ServerExt[] | undefined> {
 			const here = serverSettings;
 			const api = srvApi;
-			if (owner !== here) { owner = here; serverSide = []; canManage = undefined; readProblem = ""; }
+			if (owner !== here) { owner = here; tasks.success = ""; serverSide = []; canManage = undefined; readProblem = ""; }
 			if (!api) return;
 			// Do not expose a new form with defaults while its saved settings are still on the way.
 			const [list, settings] = await Promise.allSettled([api.serverExtensions(), here.load()]);
@@ -127,7 +130,7 @@
 			}
 			const failed = entries.filter((ext) => ext.error).length;
 			if (failed) tasks.notice = t("서버 확장 {n}개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.", { n: failed });
-			else app.toast(reload ? t("서버 확장을 다시 불러왔습니다.") : t("서버 확장 목록을 새로고쳤습니다."), "ok");
+			else tasks.success = reload ? t("서버 확장을 다시 불러왔습니다.") : t("서버 확장 목록을 새로고쳤습니다.");
 		});
 	}
 
@@ -214,24 +217,45 @@
 	const clientUpdate = (entry: Installed) => newerEntry(entry.package.manifest.id, "client", entry.package.manifest.version);
 	const serverUpdate = (ext: ServerExt) => newerEntry(ext.name, "server", ext.version);
 	let updating = $state<Record<string, boolean>>({});
+	const updatingAny = $derived(Object.keys(updating).length > 0 || !!tasks.busy.$all);
+	async function installServerEntry(entry: MarketEntry) {
+		const target = serverSettings;
+		const api = srvApi;
+		if (!alive || !api || owner !== target) throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
+		if (!mayInstall) throw new LocalizedError(readProblem || adminHint);
+		if (entry.source.type !== "git") throw new LocalizedError(t("이 확장은 앱에서 설치할 수 없습니다."));
+		const { repo, dir, ref, commit } = entry.source;
+		try {
+			await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
+		} catch (cause) {
+			if (alive && serverSettings === target && cause instanceof ApiError && cause.status === 403) canManage = false;
+			throw new LocalizedError(errorText(cause));
+		}
+	}
 	/** Client: download, then the usual preview (permissions) before replacing. Server: reinstall at the catalog's commit. */
 	function update(entry: MarketEntry) {
+		if (updatingAny || (entry.kind === "server" && !mayInstall)) return;
+		const target = serverSettings;
 		const key = entry.kind === "server" ? srvKey(entry.id) : entry.id;
 		void run(key, async () => {
 			updating[key] = true;
 			try {
 				if (entry.kind === "client") {
 					const pkg = await fetchPackage(entry);
+					if (!alive || target !== serverSettings) return;
 					preview = pkg;
 					filename = `${entry.id}.json`;
 					return;
 				}
-				const api = srvApi;
-				if (!api || entry.source.type !== "git") throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
-				const { repo, dir, ref, commit } = entry.source;
-				await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
-				await reloadServer();
-				app.toast(t("{name}을(를) v{version}(으)로 업데이트했습니다.", { name: entry.name, version: entry.version }), "ok");
+				await installServerEntry(entry);
+				if (!alive || target !== serverSettings) return;
+				const [entries, refreshed] = await reloadServer();
+				if (!alive || target !== serverSettings || !entries || readProblem) return;
+				if (!refreshed) tasks.notice = t("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.");
+				else if (!entries.some(e => e.name === entry.id && !e.error)) tasks.notice = t("서버 확장 {n}개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.", { n: 1 });
+				else tasks.success = t("{name}을(를) v{version}(으)로 업데이트했습니다.", { name: entry.name, version: entry.version });
+			} catch (cause) {
+				if (alive && target === serverSettings) throw cause;
 			} finally {
 				delete updating[key];
 			}
@@ -240,7 +264,7 @@
 	/** Every extension of this tab that has a newer catalog entry. */
 	const pending = $derived<MarketEntry[]>([
 		...list.map(clientUpdate),
-		...serverSide.map(serverUpdate),
+		...(mayInstall ? serverSide.map(serverUpdate) : []),
 	].filter((e): e is MarketEntry => !!e));
 	/**
 	 * Update everything at once. A client extension whose new version asks for no permission it did not already have is
@@ -248,16 +272,19 @@
 	 * user consents to the new permissions.
 	 */
 	function updateAll() {
-		const targetServer = serverId;
+		if (updatingAny) return;
+		const targetServer = serverSettings;
 		void run("$all", async () => {
 			let done = 0, needsConsent = 0, failed = 0;
+			let denied = false;
+			const updatedServers = new Set<string>();
 			for (const entry of pending) {
-				if (serverId !== targetServer) break;
+				if (!alive || serverSettings !== targetServer) break;
 				try {
 					if (entry.kind === "client") {
 						const old = src.find(entry.id);
 						const pkg = await fetchPackage(entry);
-						if (serverId !== targetServer) break;
+						if (!alive || serverSettings !== targetServer) break;
 						if (!old || !pkg.manifest.permissions.every((p) => old.package.manifest.permissions.includes(p))) { needsConsent++; continue; }
 						const resume = src.canResume(pkg);
 						const wasEnabled = old.enabled;
@@ -269,22 +296,33 @@
 							continue;
 						}
 					} else {
-						const api = srvApi;
-						if (!api || entry.source.type !== "git") throw new LocalizedError(t("서버에 연결되어 있지 않습니다."));
-						const { repo, dir, ref, commit } = entry.source;
-						await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
+						await installServerEntry(entry);
+						updatedServers.add(entry.id);
 					}
 					done++;
-				} catch { failed++; }
+				} catch {
+					failed++;
+					if (entry.kind === "server" && canManage === false) denied = true;
+				}
 			}
-			if (serverId === targetServer) await reloadServer();
+			if (!alive || serverSettings !== targetServer) return;
+			const [entries, refreshed] = denied ? [undefined, true] as const : await reloadServer();
+			if (!alive || serverSettings !== targetServer) return;
+			// A completed install can still fail to load; count only the extensions we updated.
+			if (entries) {
+				for (const ext of entries) if (!ext.error) updatedServers.delete(ext.name);
+				failed += updatedServers.size;
+				done -= updatedServers.size;
+			}
 			const summary = [
 				t("{n}개를 업데이트했습니다.", { n: done }),
 				needsConsent ? t("새 권한이 필요한 {n}개는 각각 확인해 주세요.", { n: needsConsent }) : "",
 				failed ? t("{n}개는 실패했습니다.", { n: failed }) : "",
+				denied ? adminHint : "",
+				!refreshed ? t("확장 목록은 갱신했지만 명령과 도구를 불러오지 못했습니다. 다시 시도하세요.") : "",
 			].filter(Boolean).join(" ");
-			if (needsConsent || failed) tasks.notice = summary;
-			else if (done) app.toast(summary, "ok");
+			if (needsConsent || failed || !refreshed) tasks.notice = summary;
+			else if (done && !readProblem) tasks.success = summary;
 		}, t("업데이트하지 못했습니다"));
 	}
 	/** A package picked in the marketplace goes through the same preview (permissions) as an imported file. */
@@ -314,7 +352,6 @@
 		if (!catalog) await extensionUpdates.loadCatalog();
 		return fetchCompanion(id, extensionUpdates.catalog);
 	}
-	const tasks = new ExtensionTasks();
 	/** The server extension that carries the open client extension as its client half. */
 	const bundleOwner = $derived(selected ? serverSide.find((e) => e.companion === selected && e.clientPackage) : undefined);
 	/** The server extension on the open server that pairs with the open client extension */
@@ -537,7 +574,7 @@
 {/snippet}
 
 {#snippet updateButton(upd: MarketEntry, disabled: boolean)}
-	<Button size="sm" variant="update" {disabled} aria-label={t("v{version}으로 업데이트", { version: upd.version })} onclick={() => update(upd)}>{t("업데이트")}</Button>
+	<Button size="sm" variant="update" disabled={disabled || updatingAny || (upd.kind === "server" && !mayInstall)} aria-label={t("v{version}으로 업데이트", { version: upd.version })} onclick={() => update(upd)}>{t("업데이트")}</Button>
 {/snippet}
 
 {#snippet needLine(text: string, disabled: boolean, onclick: () => void)}
@@ -588,6 +625,7 @@
 
 <div class="extensions" use:listDetail={openEntry || openServer ? `extension-${selected}` : null}>
 	<div class="feedback" aria-live="polite" aria-atomic="true">
+		{#if tasks.success && !tasks.result && !tasks.error && !tasks.notice && !readProblem}<Notice tone="ok">{tasks.success}</Notice>{/if}
 		{#if tasks.error}<Notice tone="danger" animated>{tasks.error}</Notice>{/if}
 		{#if tasks.notice}<Notice tone="warn" animated>{tasks.notice}</Notice>{/if}
 	</div>
@@ -604,7 +642,7 @@
 			{src}
 			{tasks}
 			{draftKey}
-			upgrade={(() => { const u = clientUpdate(openEntry); return u ? { version: u.version, busy: !!updating[id], disabled: !!tasks.busy[id] || !!tasks.busy.$import || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
+			upgrade={(() => { const u = clientUpdate(openEntry); return u ? { version: u.version, busy: !!updating[id], disabled: !!tasks.busy[id] || !!tasks.busy.$import || updatingAny, onclick: () => update(u) } : undefined; })()}
 			pairedServer={pairedServer ? serverTitle(pairedServer) : undefined}
 			bundledBy={bundleOwner ? serverTitle(bundleOwner) : undefined}
 			needsServer={extensionUpdates.missingServerFor(id, serverId ?? app.serverId)}
@@ -624,6 +662,7 @@
 		{/key}
 	{:else if openServer}
 		{@const draftKey = serverDraftKey(listed, openServer)}
+		{#if canManage === false && serverUpdate(openServer)}<p class="hint">{adminHint}</p>{/if}
 		{#key draftKey}
 		<ServerDetail
 			ext={openServer}
@@ -640,7 +679,7 @@
 			onpageevent={sendPageEvent.bind(null, openServer)}
 			busy={!!tasks.busy[srvKey(openServer.name)]}
 			previewDisabled={!!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all}
-			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !!tasks.busy[srvKey(openServer.name)] || !!tasks.busy.$all, onclick: () => update(u) } : undefined; })()}
+			upgrade={(() => { const u = serverUpdate(openServer); return u ? { version: u.version, busy: !!updating[srvKey(openServer.name)], disabled: !mayInstall || updatingAny || !!tasks.busy[srvKey(openServer.name)], onclick: () => update(u) } : undefined; })()}
 			onback={closeDetail}
 			onsave={saveServerSettings.bind(null, openServer)}
 			oninstallclient={installCompanion}
@@ -653,7 +692,7 @@
 		/>
 		{/key}
 	{:else}
-	<button type="button" class="market-btn wide" disabled={tasks.busy.$import || tasks.busy.$all} onclick={() => (market = true)}>
+	<button type="button" class="market-btn wide" disabled={tasks.busy.$import || updatingAny} onclick={() => { tasks.success = ""; market = true; }}>
 		<span class="market-ico" aria-hidden="true"><Icon name="store" /></span>
 		<span class="market-copy">
 			<span class="market-head">
@@ -673,7 +712,7 @@
 					{#if tasks.busy.$reload}{t("불러오는 중…")}{:else}<Icon name="retry" /> {canManage ? t("서버 확장 다시 불러오기") : t("목록 새로고침")}{/if}
 				</Button>
 			{/if}
-			{#if pending.length > 1}<Button size="sm" variant="update" class="add" disabled={!!tasks.busy.$reload || !!tasks.busy.$all || tasks.busy.$import} onclick={updateAll}><Icon name="download" /> {tasks.busy.$all ? t("업데이트하는 중…") : t("모두 업데이트 ({n})", { n: pending.length })}</Button>{/if}
+			{#if pending.length > 1}<Button size="sm" variant="update" class="add" disabled={!!tasks.busy.$reload || updatingAny || tasks.busy.$import} onclick={updateAll}><Icon name="download" /> {tasks.busy.$all ? t("업데이트하는 중…") : t("모두 업데이트 ({n})", { n: pending.length })}</Button>{/if}
 		</div>
 		{#if tasks.busy.$import}<p class="hint" role="status">{t("파일을 읽는 중…")}</p>{/if}
 		{#if extensions.safeMode}
@@ -692,7 +731,7 @@
 		{:else if canManage === undefined}
 			<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>
 		{:else}
-			<p class="hint">{canManage ? t("{name}에서 서버를 재시작하지 않고 새로 추가하거나 변경한 확장을 모든 기기에 적용합니다.", { name: serverName }) : t("서버 확장을 다시 불러오려면 관리자 권한이 필요합니다. 이 기기에서는 목록만 새로고칠 수 있습니다.")}</p>
+			<p class="hint">{canManage ? t("{name}에서 서버를 재시작하지 않고 새로 추가하거나 변경한 확장을 모든 기기에 적용합니다.", { name: serverName }) : t("서버 확장을 다시 불러오려면 관리자 권한이 필요합니다. 설치와 업데이트도 관리자만 할 수 있습니다.")}</p>
 		{/if}
 		{#each list as entry (entry.package.manifest.id)}
 			<div class="ext-slot" animate:reflow>
@@ -741,7 +780,9 @@
 </div>
 
 {#if market}
-	<Marketplace api={srvApi} onservers={(entries) => (serverSide = entries)} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
+	{#key serverSettings}
+	<Marketplace api={srvApi} servers={serverSide} {readProblem} {mayInstall} {adminHint} installEntry={installServerEntry} readServer={loadServerSide} {serverId} {src} onchanged={async () => { await reloadServer(); }} initialQuery={marketQuery} onclose={() => (market = false)} onpick={pickFromMarket} />
+	{/key}
 {/if}
 
 <ImportDialogs {preview} result={tasks.result} {replacement} {willResume} {filename} {serverName} busy={tasks.busy} oncancel={cancelPreview} onimport={importPackage} onclose={closeResult} onshow={showInstalled} />

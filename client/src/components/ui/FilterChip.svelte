@@ -40,7 +40,7 @@
 	class:on
 	class:danger
 	class:mono
-	{title}
+	data-tip={title}
 	aria-current={current && on ? "page" : undefined}
 	aria-pressed={current ? undefined : on}
 	{onclick}

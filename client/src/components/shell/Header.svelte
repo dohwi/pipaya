@@ -138,6 +138,7 @@
 			items.push({ icon: "pencil", label: group && !crumb ? t("그룹 이름 바꾸기") : t("이름 바꾸기"), title: "", run: () => startRename(id, name) });
 			if (targetChat) {
 				items.push({ icon: "settings", label: t("세션 설정"), title: "", run: () => app.openSessionSettings(id) });
+				items.push({ icon: "folder", label: t("결과물 모아보기"), title: "", run: () => app.openResults(id) });
 				items.push({ icon: "image", label: t("미디어 모아보기"), title: "", extra: true, run: () => app.openChatMedia(id) });
 				items.push({ icon: "copy", label: t("이 설정으로 새 대화"), extra: true, title: t("대화 기록 없이 모델·역할·도구·작업 폴더를 복사합니다"), run: () => void app.startWithSettings(id) });
 			}
@@ -145,6 +146,8 @@
 			if (group && crumb && groupTarget) items.push({ icon: "pencil", label: t("그룹 이름 바꾸기"), title: "", run: () => rename.start(groupTarget.id, groupTarget.name) });
 		}
 		if (wdLabel) items.push({ icon: wd.kind === "move" ? "fork" : "folder", label: wdLabel, title: "", extra: true, run: openWorkdir });
+		// Keep the existing title shortcuts one click away. Only the grouped/detached variants need folding.
+		if (items.length === 7) for (const item of items) item.extra = false;
 		openContextMenu(pt, `title:${target?.id ?? "new"}`, items);
 		return closeContextMenu;
 	}
@@ -167,7 +170,7 @@
 		type="button"
 		class="where mono tap"
 		disabled={wd.disabled}
-		title={whereTitle}
+		data-tip={whereTitle}
 		aria-label={t("작업 폴더: {path}", { path: whereLabel })}
 		onpointerdown={(e) => e.stopPropagation()}
 		onclick={(e) => {
@@ -185,7 +188,7 @@
 	<div class="capsule">
 		<!-- the extension parts of the bar move to the graph view's header while it covers this one (GraphView .head) -->
 		{#if !app.graphOpen}<ExtensionMount slot="header.start" />{/if}
-		<button class="tool menu tap" onclick={() => (app.sidebar.open = true)} aria-label={t("사이드바 열기")} aria-expanded={app.sidebar.open} aria-controls="app-sidebar" title={t("사이드바 열기") + hint + (needsUser && ` · ${needsUser}`)}>
+		<button class="tool menu tap" onclick={() => (app.sidebar.open = true)} aria-label={t("사이드바 열기")} aria-expanded={app.sidebar.open} aria-controls="app-sidebar" data-tip={t("사이드바 열기") + hint + (needsUser ? ` · ${needsUser}` : "")}>
 			<span class="mico"><Icon name="sidebar" />{#if needsUser}<Pin tone={ACTIVITY_TONE[elsewhere.state]} />{/if}</span>
 		</button>
 
@@ -195,7 +198,7 @@
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div class="title" data-part="header.title" tabindex="-1" onkeydown={(e) => e.key === RENAME_KEY && target && !rename.is(target.id) && (e.preventDefault(), startRename(target.id, target.name))} use:pressMenu={titleMenu}>
 			{#if activeFile}
-				<span class="t fhead" title={activeFile}>
+				<span class="t fhead" data-tip={activeFile}>
 					{#if !merged}
 						<FileIcon name={fileName} />
 						<span class="fname mono">{fileName}</span>
@@ -204,13 +207,13 @@
 						<span class="edirty">{t("수정됨")}</span>
 					{/if}
 					{#if !fileCtrl?.editing && fileChange && (fileChange.additions > 0 || fileChange.deletions > 0)}
-						<span class="fstat mono" title="+{fileChange.additions.toLocaleString(localeTag())} / -{fileChange.deletions.toLocaleString(localeTag())}">
+						<span class="fstat mono" data-tip="+{fileChange.additions.toLocaleString(localeTag())} / -{fileChange.deletions.toLocaleString(localeTag())}">
 							{#if fileChange.additions > 0}<span class="fadd">+{formatCompactCount(fileChange.additions)}</span>{/if}
 							{#if fileChange.deletions > 0}<span class="fdel">-{formatCompactCount(fileChange.deletions)}</span>{/if}
 						</span>
 					{/if}
 				</span>
-				{#if fileSub}<span class="sub mono" title={activeFile}>{fileSub}</span>{/if}
+				{#if fileSub}<span class="sub mono" data-tip={activeFile}>{fileSub}</span>{/if}
 			{:else if (target && rename.is(target.id)) || (groupTarget && rename.is(groupTarget.id))}
 				{@const renamingGroup = !!groupTarget && rename.is(groupTarget.id)}
 				<InlineRenameField
@@ -257,9 +260,9 @@
 					{:else}
 						{#if fileCtrl.showChangeNav}
 							<div class="fcnav">
-								<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} onclick={() => fileCtrl.onJumpChange(fileCtrl.activeChangeIdx - 1)} />
+								<IconButton icon="arrow-up" size="sm" label={t("이전 변경")} tip onclick={() => fileCtrl.onJumpChange(fileCtrl.activeChangeIdx - 1)} />
 								<span class="fcidx mono">{fileCtrl.activeChangeIdx + 1}/{fileCtrl.changeCount}</span>
-								<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} onclick={() => fileCtrl.onJumpChange(fileCtrl.activeChangeIdx + 1)} />
+								<IconButton icon="arrow-down" size="sm" label={t("다음 변경")} tip onclick={() => fileCtrl.onJumpChange(fileCtrl.activeChangeIdx + 1)} />
 							</div>
 						{/if}
 						{#if fileCtrl.modeOptions.length > 0}
@@ -314,7 +317,7 @@
 				onclick={() => app.toggleFiles()}
 				aria-label={t("파일 뷰어")}
 				aria-expanded={app.filesOpen}
-				title={t("파일 뷰어") + filesHint}
+				data-tip={t("파일 뷰어") + filesHint}
 			>
 				<span class="fico">
 					<Icon name="folder" />
@@ -359,6 +362,10 @@
 			:global(.app.has-tabbar) header .where:hover:not(:disabled) {
 				background: var(--bg-tabbar-hover);
 			}
+		}
+		:global(.app.has-tabbar) header .tool:active,
+		:global(.app.has-tabbar) header .where:active:not(:disabled) {
+			background: var(--bg-tabbar-on);
 		}
 	}
 	.capsule {
@@ -562,8 +569,8 @@
 	}
 	.where {
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (pointer: coarse) {
 		/* Keep touch hit box inside the 44px header and below `.t` so title rename and tab-bar taps stay unobstructed */
@@ -615,6 +622,9 @@
 			color: currentColor;
 		}
 	}
+	.where:active:not(:disabled) {
+		background: var(--bg-active);
+	}
 	.tool {
 		display: grid;
 		place-items: center;
@@ -623,8 +633,8 @@
 		border-radius: 50%;
 		color: var(--text-dim);
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	/* 40px in a 44px bar: an outer ring would run into the window's top edge, so it is drawn inside */
 	.tool:focus-visible {
@@ -635,6 +645,10 @@
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	.tool:active {
+		background: var(--bg-active);
+		color: var(--text);
 	}
 	.tool :global(svg) {
 		width: 19px;

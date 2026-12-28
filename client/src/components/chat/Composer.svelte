@@ -81,7 +81,7 @@
 	import { mediaAttachments } from "../../lib/composer/media-attachments";
 	import { K } from "../../lib/persist";
 	import { claimLegacyDraft, consumeDraft, draftStorageKey, freshDraft, loadDraft, saveDraft } from "../../lib/composer/saved-drafts";
-	import { draftReadable, registerDraftWriter } from "../../lib/composer/draft-flush";
+	import { verifyDraftWrite, registerDraftWriter } from "../../lib/composer/draft-flush";
 	import { clearLiveDraft, setLiveDraft } from "../../lib/composer/draft-state.svelte";
 	import { attachmentsSignature, loadAttachments, saveAttachments } from "../../lib/composer/saved-attachments";
 
@@ -267,8 +267,7 @@
 			const scope = draftScope, snapshot = lastSaved, sig = attachSaved, files = fileWrite;
 			const unchanged = () => scope === draftScope && fileWrite === files && signature() === snapshot &&
 				attachmentsSignature(attached.images, attached.files) === sig && !busy();
-			if (!await files || !unchanged()) return false;
-			return await draftReadable(storageKey, revision, text, reply, sig) && unchanged();
+			return verifyDraftWrite({ key: storageKey, revision, text, reply, signature: sig, files }, unchanged);
 		});
 		const leaving = () => void saveNow();
 		window.addEventListener("pagehide", leaving);
@@ -1486,7 +1485,9 @@
 			},
 			onfailure: (reason, error) => {
 				stopCapture(true);
-				app.toast(t(FAILURE_TEXT[reason === "device" ? micFailure(error) : reason]), "error", id);
+				const failure = reason === "device" ? micFailure(error) : reason;
+				app.toast(t(FAILURE_TEXT[failure]), failure === "micDenied" ? "info" : "error", id, failure === "micDenied"
+					? { label: t("마이크 권한"), run: () => app.openSettings("input") } : undefined);
 			},
 		});
 		capture = rec;
@@ -1580,9 +1581,10 @@
 		});
 	}
 
-	async function onDropWorkspaceFile(path: string, dir: boolean) {
-		const scope = draftScope, api = app.api, id = pane.id;
-		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api;
+	async function onDropWorkspaceFile(path: string, dir: boolean, fromLink = false) {
+		const scope = draftScope, api = app.api, id = pane.id, root = app.memberDir(id);
+		const current = () => !!scope && scope === draftScope && id === pane.id && api === app.api
+			&& (!fromLink || (root === app.memberDir(id) && pane.focused && !composerReadonly && !composerDisabled && !ime.composing));
 		// Images dropped onto a vision-capable model attach as real inline image thumbnails so the model can see them directly.
 		if (!attachLoading && !dir && vision && attached.images.length < MAX_IMAGES && api && id && previewKind(baseName(path)) === "image") {
 			try {
@@ -1599,6 +1601,16 @@
 		}
 		if (current()) attachWorkspacePath(path, dir);
 	}
+
+	$effect(() => {
+		if (!pane.focused || !pane.id || composerReadonly || composerDisabled || attachLoading) return;
+		const scope = draftScope;
+		pane.insertPath = (path, dir) => {
+			if (!scope || scope !== draftScope || !pane.focused || composerReadonly || composerDisabled || ime.composing) return;
+			void onDropWorkspaceFile(path, dir, true);
+		};
+		return () => { pane.insertPath = undefined; };
+	});
 
 	let inputBox = $state<HTMLDivElement>();
 	let composerWidth = $state(0);
@@ -1712,7 +1724,7 @@
 {#if dragging === "pane"}<DropZone pane />{/if}
 
 <div class="wrap" bind:clientWidth={composerWidth} class:centered data-part="composer" use:keepKeyboard={() => editor?.settleComposition()}>
-	<ExtensionMount slot="composer.top" />
+	<ExtensionMount slot="composer.top" props={{ paneId: pane.id }} />
 	<div class="extension-widgets"><ExtensionPanels placement="composer" /></div>
 	{#if chat?.retrying}<RetryNotice retrying={chat.retrying} />{:else if chat?.waitingSlot}<SlotWaitNotice waiting={chat.waitingSlot} />{/if}
 	{#if acp?.plan.length}<AcpPlan plan={acp.plan} />{/if}
@@ -1803,7 +1815,7 @@
 			{#key app.link}
 				{#key pane.id}<ModelPicker {locked} />{/key}
 			{/key}
-			<ExtensionMount slot="composer.toolbar" />
+			<ExtensionMount slot="composer.toolbar" props={{ paneId: pane.id }} />
 			</div>
 			{#if !locked}
 				<VoiceInput paneId={pane.id ?? ""} {nativeDraft} />
@@ -1855,7 +1867,7 @@
 		</div>
 	{/if}
 	<ExtensionPart part="statusline"><Guard name="statusline" shape="line"><StatusLine /></Guard></ExtensionPart>
-	<ExtensionMount slot="composer.bottom" />
+	<ExtensionMount slot="composer.bottom" props={{ paneId: pane.id }} />
 </div>
 
 <style>

@@ -99,3 +99,29 @@ test("only the live tail is parsed and decorated until a block or its decoration
 	action.update("<p>replaced</p>");
 	expect(el.innerHTML).toBe("<p>replaced</p>");
 });
+
+
+test("new paragraphs never reparse a previously settled prefix", () => {
+	const el = host();
+	const parsed: number[] = [];
+	const action = patchHtml(el, "");
+	let settled = "<p>first</p>\n";
+	const apply = (tail: string, key = "same") => action.update({
+		html: settled + tail, settled, decorationKey: key,
+		decorate: frag => { parsed.push(frag.childNodes.length); },
+	});
+	apply("<p>one</p>\n");
+	const first = el.firstChild;
+	for (let i = 0; i < 500; i++) {
+		settled += `<p>${i}</p>\n`;
+		apply("<p>typing</p>\n");
+	}
+	expect(el.firstChild).toBe(first);
+	expect(el.innerHTML).toBe(settled + "<p>typing</p>\n");
+	expect(Math.max(...parsed)).toBeLessThanOrEqual(2);
+	apply("<p>new labels</p>", "changed");
+	expect(Math.max(...parsed)).toBeGreaterThan(500);
+	settled = "<p>edited</p>\n";
+	apply("<p>replacement</p>", "changed");
+	expect(el.innerHTML).toBe(settled + "<p>replacement</p>");
+});

@@ -68,13 +68,13 @@
 				/>
 			{:else}
 				<span class="gitem">
-				<button class="gchip wide tap" tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} title="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
+				<button class="gchip wide tap" tabindex={open && x.id === app.activeId ? 0 : -1} class:on={open && x.id === app.activeId} aria-current={open && x.id === app.activeId ? "true" : undefined} onclick={() => (workspaceViewer.deactivateFile(), app.openSession(x.id))} onkeydown={(e) => e.key === RENAME_KEY && (e.preventDefault(), rename.start(x.id, x.title))} class:carried={drag.id === x.id} use:dragSource={{ id: x.id, menu: (pt) => chipMenu(pt, x.id, x.title) }} data-tip="{who ? `${who.title} · ` : ''}{sessionTitle(x.title)} · {ACTIVITY_LABEL[st]}{drafting ? ` · ${t('작성 중')}` : ''}">
 					{#if app.terminal(x.id)}<span class="tico"><Icon name="terminal" /></span>{:else}<AgentBadge id={x.id} state={st} size={16} />{/if}
 					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{sessionTitle(x.title)}</span>{#if drafting}<span class="gdraft" aria-hidden="true"><DraftMark /></span>{/if}
 				</button>
 				<!-- a pane steps out into a tab of its own, like the × of a pane's title bar (Pane.svelte). A sibling of the chip, not
 				     inside it (no button in a button), laid over its right end like a tab's × (TabBar.svelte) -->
-				<button class="leave tap" tabindex="-1" onpointerdown={(e) => e.stopPropagation()} onclick={() => void app.leaveGroup(x.id)} aria-label={t("그룹에서 빼기")} title={t("그룹에서 빼기")}><Icon name="unlink" /></button>
+				<button class="leave tap" tabindex="-1" onpointerdown={(e) => e.stopPropagation()} onclick={() => void app.leaveGroup(x.id)} aria-label={t("그룹에서 빼기")} data-tip={t("그룹에서 빼기")}><Icon name="unlink" /></button>
 				</span>
 			{/if}
 		{/each}
@@ -109,7 +109,8 @@
 		stroke-width: 1.9;
 	}
 	/* the chips sit edge to edge in a strip that clips: an outer ring lost its sides (scripts/ui-focus.py) */
-	.gchip:focus-visible {
+	.gchip:focus-visible,
+	.leave:focus-visible {
 		outline-offset: -2px;
 	}
 	.gitem {
@@ -151,6 +152,17 @@
 		background: var(--bg-active);
 		color: var(--text);
 		font-weight: 600;
+	}
+	/* Keep the tab bar's sliding fill; this stroke ties the selected chip to its pane and remains visible
+	   on phones where the grid and pane title bar aren't shown. */
+	.gchip.on::before {
+		content: "";
+		position: absolute;
+		inset-inline: 8px;
+		bottom: 0;
+		height: 2px;
+		border-radius: var(--radius-pill);
+		background: var(--info);
 	}
 	/* "그룹에서 빼기" at the chip's right end, shown while the pointer is on the chip (or the button has focus): over the end
 	   of the title, on a backing of the chip's own colour (--xbg, set by the tab bar) with a fade, so the chip keeps its

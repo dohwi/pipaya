@@ -114,7 +114,7 @@
 				</svg>
 				{/if}
 			{/if}
-			<span class="name" title={account?.name ?? tile.label}>{account?.name ?? name}</span>
+			<span class="name" data-tip={account?.name ?? tile.label}>{account?.name ?? name}</span>
 			{#if exhausted}
 				<Badge size="sm">{t("소진")}</Badge>
 				<span class="sr-only">{t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다")}</span>
@@ -122,12 +122,12 @@
 		</div>
 		{#if subText || index !== undefined}
 			<div class="sub">
-				<span class="source" title={subText}>{subText}</span>
+				<span class="source" data-tip={subText}>{subText}</span>
 				{#if index !== undefined}<span class="count">{t("계정 {i}/{n}", { i: index + 1, n: total })}</span>{/if}
 			</div>
 		{/if}
 	</div>
-	<div class="body" class:off={exhausted} title={exhausted ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
+	<div class="body" class:off={exhausted} data-tip={exhausted ? t("한도 중 하나가 0%라 초기화될 때까지 쓸 수 없습니다") : undefined}>
 		{#if summary.length}
 			<LimitRows rows={summary} {now} off={exhausted} />
 		{:else}
@@ -245,7 +245,7 @@
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		font-weight: 600;
-		color: var(--text);
+		color: var(--info);
 	}
 	.issue { color: var(--warn); }
 	@media (pointer: coarse) {

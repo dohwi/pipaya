@@ -46,6 +46,9 @@
 	.mark.round { width: 48px; height: 48px; border: none; border-radius: 50%; }
 	.mark.round.ok { background: var(--ok-soft); }
 	.mark.round.bad { background: var(--danger-soft); }
+	/* Checking, downloading and restarting still have a progress bar, unlike a completed action. */
+	.card:has(:global(progress)) .mark.round.ok { color: var(--info); background: var(--info-soft); }
+	.card :global(progress) { accent-color: var(--info); }
 	.mark.bad { color: var(--danger); border-color: var(--danger); }
 	.mark :global(svg:not(.logo)) { width: 28px; height: 28px; stroke-width: 2; }
 	h2 { margin: 4px 0 0; font-size: var(--fs-xl); }

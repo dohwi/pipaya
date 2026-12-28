@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import Type, { type Static } from "typebox";
 import Value from "typebox/value";
+import { ACP_AGENT_KINDS } from "../shared/cli-kinds.ts";
 import { RpcError } from "./rpc.ts";
 import type { AcpQuotaReading } from "./quota.ts";
 
@@ -17,7 +18,7 @@ import type { AcpQuotaReading } from "./quota.ts";
  * (`pickAccount` in profiles.ts), whatever `enabled` says about moving a running chat.
  */
 
-export const ACP_FAILOVER_KINDS = ["claude", "codex", "agy"] as const;
+export const ACP_FAILOVER_KINDS = ACP_AGENT_KINDS;
 type Kind = (typeof ACP_FAILOVER_KINDS)[number];
 
 const Entry = Type.Object({
@@ -27,10 +28,10 @@ const Entry = Type.Object({
 	distribute: Type.Optional(Type.Boolean({ description: "Start a new chat on the account of this CLI with free turns (least over its limit when all are full) instead of always the first one; absent = off, and independent of `enabled`" })),
 }, { additionalProperties: false });
 export type AcpFailoverEntry = Static<typeof Entry>;
-export const AcpFailoverSchema = Type.Object({ claude: Entry, codex: Entry, agy: Entry }, { additionalProperties: false });
+export const AcpFailoverSchema = Type.Object({ claude: Entry, codex: Entry, agy: Entry, copilot: Entry }, { additionalProperties: false });
 export type AcpFailoverSettings = Record<Kind, AcpFailoverEntry>;
 const Patch = Type.Optional(Type.Partial(Entry));
-export const AcpFailoverBody = Type.Object({ claude: Patch, codex: Patch, agy: Patch }, { additionalProperties: false });
+export const AcpFailoverBody = Type.Object({ claude: Patch, codex: Patch, agy: Patch, copilot: Patch }, { additionalProperties: false });
 export type AcpFailoverPatch = Partial<Record<Kind, Partial<AcpFailoverEntry>>>;
 export const DEFAULT_ACP_FAILOVER = (): AcpFailoverSettings => Object.fromEntries(ACP_FAILOVER_KINDS.map((k) => [k, { enabled: false, onSignedOut: false }])) as AcpFailoverSettings;
 

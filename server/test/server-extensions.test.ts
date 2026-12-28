@@ -138,18 +138,28 @@ test("one extension can bridge peer requests; inbound dispatch is local and boun
 		expect(get).toEqual({ action: "manage", op: "get", server: "dev", sender, senderId: id, hops: 0, name: sender });
 		expect(JSON.parse((await api("POST", "/server-extensions/bridge/methods/authenticated", get)).json.result).name).toBe(sender);
 		expect((await inbound(get)).status).toBe(409);
-		expect(remote().notify.description).toContain("local send, create only");
+		expect(remote().notify.description).toContain("no automatic watch");
 		expect(JSON.parse(await run({ action: "list", server: "@dev" })).server).toBe("dev");
 		expect(JSON.parse(await run({ action: "send", server: "@dev", to: "@dev/A1", message: "ok", notify: false })).name).toBe("A1");
 		expect(JSON.parse(await run({ action: "read", server: "@dev", name: "dev/A1" })).server).toBe("dev");
-		const defaults = { mode: "follow_up", notify: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
+		const defaults = { mode: "follow_up", notify: false, separate: false, detail: false, wake: true, answer: null, answers: [], name: "", to: "" };
 		expect(JSON.parse(await run({ action: "create", server: "dev", message: "ok", ...defaults }))).toEqual({ action: "create", server: "dev", sender, senderId: id, hops: 0, message: "ok" });
+		for (const params of [{ action: "create", model: "m" }, { action: "send", to: "A1" }]) {
+			const result = await run({ ...params, server: "dev", message: "work", notify: true });
+			expect(result).toContain("no automatic watch");
+			const request = JSON.parse(result.split("\n")[0]);
+			expect(request.message).toMatch(/^work\n\nWhen finished or blocked/);
+			expect(request).not.toHaveProperty("notify");
+			if (params.action === "create") expect(request).toMatchObject({ action: "manage", op: "create", options: { model: "m" } });
+			else expect(request).toMatchObject({ action: "send", name: "A1" });
+		}
 		const calls = async () => (await api("POST", "/server-extensions/bridge/methods/calls")).json.result;
 		const before = await calls();
 		expect(await run({ action: "list", server: "@@dev" })).toContain("one leading @");
 		expect(await run({ action: "read", server: "@other", name: "@dev/A1" })).toContain("conflicting");
-		expect(await run({ action: "create", server: "dev", message: "no", notify: true, model: "m" })).toMatch(/notify:true.*ask for a reply/);
-		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", notify: true })).toMatch(/notify:true.*ask for a reply/);
+		expect(await run({ action: "create", server: "dev", message: "no", separate: true })).toContain("separate");
+		expect(await run({ action: "list", server: "dev", notify: true })).toContain("No request was sent");
+		expect(await run({ action: "send", server: "dev", to: "A1", message: "no", wake: false, notify: true })).toContain("wake:false");
 		for (const key of ["sender", "senderId", "source", "hops"]) {
 			expect(await run({ action: "send", server: "dev", to: "A1", message: "no", [key]: "forged" })).toMatch(/unknown field|Unsupported remote|Validation failed/);
 		}
@@ -393,18 +403,29 @@ describe("server extensions", () => {
 		expect(JSON.stringify(sys)).toContain("EXTENSION-PROMPT");
 	});
 
-	test("the live model follows ask_user overrides, not just the tool list or extension prompt", async () => {
+	test("the live model follows ask_user overrides in the system prompt, not just the tool list or extension prompt", async () => {
 		const id = await newSession({ tools: ["read"] });
 		const path = `/sessions/${id}`;
-		for (const [setting, expected] of [[null, "unavailable, not disabled"], [false, "direct user reply"], [true, "Only ask via"]] as const) {
+		const cases = [
+			{ setting: null, guidance: "unavailable, not disabled", optOut: false },
+			{ setting: false, guidance: "Proceed without asking again", optOut: true },
+			{ setting: true, guidance: "Only ask via", optOut: false },
+		] as const;
+		for (const { setting, guidance, optOut } of cases) {
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: setting } })).status).toBe(200);
 			expect((await api("POST", `${path}/messages`, { text: "hello" })).status).toBe(202);
 			await untilIdle(id);
 			const system = upstream.requests.at(-1)!.body.messages.find((m: any) => m.role === "system").content;
 			expect(system).toContain("EXTENSION-PROMPT");
-			expect(system).toContain(expected);
+			expect(system).toContain(guidance);
+			expect(system).toContain("Never bypass a refusal");
+			expect(system.includes("Proceed without asking again")).toBe(optOut);
+			expect(system.includes("require explicit approval for the exact scope")).toBe(!optOut);
+			expect(system).not.toContain("direct user reply");
 			expect(system.split("Pipaya: make reasonable assumptions")).toHaveLength(2);
-			expect((await api("GET", `${path}/context`)).json.effectiveSystemPrompt).toContain(expected);
+			const prompt = (await api("GET", `${path}/context`)).json.effectiveSystemPrompt;
+			expect(prompt).toContain(guidance);
+			expect(prompt.includes("require explicit approval for the exact scope")).toBe(!optOut);
 		}
 	});
 

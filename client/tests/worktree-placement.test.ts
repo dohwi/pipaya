@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { moveManualProject } from "../src/lib/dir-drop";
+import { includeClosedMembers, moveProjectBlock } from "../src/lib/dir-drop";
 import { findSessionNeighbour } from "../src/lib/store/groups-ops";
 import { orderWithHomes, sidebarDirs } from "../src/lib/nav";
-import { flattenBlocks, projectBlocks, worktreePlacement, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
+import { flattenBlocks, projectBlocks, sidebarTree, worktreePlacement, type ProjectOverrides, type RepoMap } from "../src/lib/projects";
 import type { Session } from "../src/lib/types";
 
 const home = "/app", wt = "/app-x", other = "/notes";
@@ -87,7 +87,7 @@ test("dragging a manual project past a visitor to a sibling checkout survives re
 		return { dirs, blocks: projectBlocks(dirs, info, over) };
 	}
 	const { dirs, blocks } = draw([other, wt, sibling, "/end"], sibling);
-	const moved = moveManualProject(blocks, dirs.map(d => d.path), "manual:work", { id: `project:${home}`, place: "after" }, members)!;
+	const moved = moveProjectBlock(blocks, dirs.map(d => d.path), "manual:work", { id: `project:${home}`, place: "after" }, members)!;
 	const saved = orderWithHomes(moved, dirs);
 	expect(flattenBlocks(draw(saved, sibling).blocks).map(d => d.path)).toEqual([sibling, other, "/end"]);
 	expect(flattenBlocks(draw(saved, null).blocks).map(d => d.path)).toEqual([other, wt, "/end"]);
@@ -101,3 +101,22 @@ test("closing a conversation follows the rendered order, including a separated w
 function dirForLast() {
 	return sidebarDirs([session("/last")], [])[0]!;
 }
+
+test("a closed home stays with its visitor when moving either header", () => {
+	const sibling = "/app-y", src = "/src/a";
+	const info = { ...repos, [sibling]: { root: home, top: sibling, branch: "feature" }, [src]: null };
+	function draw(dirOrder: string[]) {
+		const dirs = sidebarDirs([session(home, wt), session(sibling), session(other), session(src)], [], [], {
+			dirOrder, mayFollowHome: worktreePlacement(info, {}),
+		});
+		return { dirs, blocks: sidebarTree(dirs, info) };
+	}
+	function drag(saved: string[], root: string, id: string) {
+		const { dirs, blocks } = draw(saved);
+		const order = moveProjectBlock(blocks, dirs.map(d => d.path), root, { id, place: "after" }, [])!;
+		const result = includeClosedMembers(orderWithHomes(order, dirs), root, id, saved, info, {});
+		return flattenBlocks(draw(result).blocks).map(d => d.path);
+	}
+	expect(drag([home, other, sibling, wt, src], "/src", `project:${home}`)).toEqual([wt, sibling, src, other]);
+	expect(drag([home, sibling, wt, other, src], home, `dir:${other}`)).toEqual([other, wt, sibling, src]);
+});

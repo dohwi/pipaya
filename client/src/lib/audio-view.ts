@@ -70,7 +70,8 @@ function button(className: string, name: Glyph, onpress: () => void): HTMLButton
 
 function label(el: HTMLElement, text: string) {
 	el.setAttribute("aria-label", text);
-	el.title = text;
+	// The mute button already reveals its volume control on hover.
+	if (!el.classList.contains("wd-audio-mute")) el.dataset.tip = text;
 }
 
 /** Finger drift (px) that turns a long press into a scroll or swipe. */

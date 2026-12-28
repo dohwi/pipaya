@@ -5,6 +5,7 @@ import { barProjectRoot } from "../src/lib/bar-dirs";
 
 const dir = (path: string): DirBlock => ({ path, tabs: [] });
 const proj = (root: string, ...paths: string[]): SidebarBlock => ({ kind: "project", root, dirs: paths.map(dir) });
+const parent = (root: string, ...paths: string[]): SidebarBlock => ({ kind: "project", root, parent: true, dirs: paths.map(dir) });
 const lone = (path: string): SidebarBlock => ({ kind: "dir", dir: dir(path) });
 
 const APP = proj("/r/app", "/r/app", "/r/app-web");
@@ -36,5 +37,32 @@ describe("barProjectRoot", () => {
 		// on a phone the project around the open folder stands in for it
 		expect(barProjectRoot(blocks, "/r/other", "/r/app", true)).toBe("/r/other");
 		expect(barProjectRoot(blocks, "/r/solo", "/r/app", true)).toBeNull();
+	});
+});
+
+describe("barProjectRoot: an automatic parent group", () => {
+	const SIBLINGS = parent("/r/plain", "/r/plain/one", "/r/plain/two");
+	const tree: SidebarBlock[] = [SIBLINGS, APP, lone("/r/solo")];
+
+	test("opening one folder does not add its siblings to the phone bar", () => {
+		expect(barProjectRoot(tree, "/r/plain/two", null, true)).toBeNull();
+		expect(barProjectRoot(tree, "/r/plain/two", null, false)).toBeNull();
+	});
+	test("joins once the user picks it", () => {
+		expect(barProjectRoot(tree, "/r/plain/two", "/r/plain", true)).toBe("/r/plain");
+		expect(barProjectRoot(tree, "/r/plain/one", "/r/plain", false)).toBe("/r/plain");
+	});
+	test("a pick that no longer holds the open folder falls back to the git project around it", () => {
+		expect(barProjectRoot(tree, "/r/app-web", "/r/plain", true)).toBe("/r/app");
+		expect(barProjectRoot(tree, "/r/plain/gone", "/r/plain", true)).toBeNull();
+	});
+	test("leaves the git project around another open folder in charge", () => {
+		expect(barProjectRoot(tree, "/r/app-web", null, true)).toBe("/r/app");
+		expect(barProjectRoot(tree, null, null, true)).toBeNull();
+	});
+	test("a manual project still groups its tabs on phones", () => {
+		const manual: SidebarBlock = { kind: "project", root: "manual:m", manual: true, dirs: [dir("/r/m1"), dir("/r/m2")] };
+		expect(barProjectRoot([manual], "/r/m2", null, true)).toBe("manual:m");
+		expect(barProjectRoot([manual], "/r/m2", null, false)).toBeNull();
 	});
 });

@@ -24,18 +24,46 @@ The mark and the "pipaya" wordmark (sidebar, folded rail, empty and welcome scre
 
 ## Components
 ```json
-{ "components": { "Chip": "<script>import { Icon, ext } from 'pipaya'; let { slot } = $props();</script><Icon name=\"bolt\" /> {ext.data?.text}" },
+{ "components": { "Chip": "<script>import { Icon, ext } from 'pipaya';</script><Icon name=\"bolt\" /> {ext.data?.text}",
+                  "Send": "<script>let { fallback } = $props();</script>{@render fallback()}" },
   "mounts": [{ "slot": "header.end", "component": "Chip", "order": 0 }],
   "replaces": { "composer.send": "Send" } }
 ```
 - Imports allowed: `svelte`, `svelte/{transition,animate,easing,motion,store,reactivity,events,attachments}`, `./Name.svelte` (sibling component), and `pipaya`.
-- `pipaya` exports (`kit.ts`): `ext` (`id`, `data`, `settings`, `language`, `dark`, `assets`; getters, read inside the component), `app`, `extensions`, `shortcuts` (with `register` and the reactive `currentShortcut(id)`), `t`, `tc`, `getPane`; components `Icon Button IconButton Badge Switch Pin StatusDot Modal ModalHeader Select Segmented Accordion Notice Markdown SearchField`; `ExtensionView` (draws declarative nodes); `motion` (`fadeIn fadeOut surfaceIn surfaceOut collapseIn collapseOut reduced`, the app's transitions).
+- `pipaya` exports (`kit.ts`): `ext` (`id`, `data`, `settings`, `language`, `dark`, `assets`; getters, read inside the component), `app`, `extensions`, `shortcuts.register`, `currentShortcut(id)` (reactive), `t`, `tc`, `getPane`; components `Icon Button IconButton Badge Switch Pin StatusDot Modal ModalHeader DialogBody DialogFooter ConfirmDialog PickerModal PickerOption FormField SettingRow ListGroup ListItem ListBack ExtrasIntro EmptyState Select Segmented Accordion Notice Markdown SearchField`; `ExtensionView` (draws declarative nodes); `motion` (`fadeIn fadeOut surfaceIn surfaceOut collapseIn collapseOut reduced`, the app's transitions).
 - `shortcuts.register({id, label, combo?}, { down?, up? })` registers a keyboard shortcut and returns a function that removes it (released with the component when called during init or in an `$effect`). `up` makes it a hold. `combo` is optional: without it the shortcut starts unbound and the user gives it one in Settings > Shortcuts. Needs the `shortcuts` permission **in addition to** `ui-components`: a component could already listen to `window` keys, but only a registered shortcut is checked against the app's own (app wins), appears in Settings > Shortcuts with its owner, and stops on disable, safe mode, IME composition and shortcut recording. Handler argument, rules, the user's own combos and `up` reasons: [sdk.md](sdk.md#shortcuts-down-hold-up-and-the-users-own-combos). Do not listen to `window` keydown/keyup instead.
 - `sdk.components.setData(json)` (≤256KB) from the extension's Worker code becomes `ext.data`. Keep fetching and secrets in the Worker (`code`); components draw.
-- **Slots** (`UI_SLOTS`): `app.overlay header.start header.end header.below sidebar.top sidebar.bottom pane.top pane.bottom composer.top composer.toolbar composer.bottom message.user.after message.assistant.after extension.page.top`. Pane, message and composer slots receive `paneId` (messages also `item`, assistant `turn last live`).
+- **Slots** (`UI_SLOTS`): `app.overlay header.start header.end header.below sidebar.top sidebar.bottom pane.top pane.bottom composer.top composer.toolbar composer.bottom message.user.after message.assistant.after extension.page.top`. Pane, message and composer slots receive `paneId` (the session ID, `null` before a new chat has a session) (messages also `item`, assistant `turn last live`).
 - **Replaceable parts** (`UI_PARTS`): `header.title pane.empty pane.welcome composer.send statusline message.user message.user.bubble message.assistant extension.settings`. `pane.empty` and `pane.welcome` replace the greeting and start actions above the centered composer in an empty chat and a new, sessionless pane respectively; neither replaces the composer. The component gets the part's props plus `fallback`, a snippet drawing the original (`{@render fallback()}`). If active replacements conflict, the app keeps the original until the user chooses a provider in the extension details. This choice is local to the device and server; it never starts a stopped extension.
+- `message.user.bubble` replaces only the bubble (`item`, `working`, `level`, `paneId`, `fallback`). The app retains the row, timestamp and actions. Render `fallback()` to preserve the built-in attachments, quote and text. A `message.user` replacement takes over the whole row; the bubble hook runs only if that replacement renders its own fallback.
 - A component that throws is logged to the extension's log and dropped (mounts) or replaced by the original (parts); the app keeps running. It is not protection against hostile code.
 - **Your own page**: `extension.settings` (part), `extension.page.top` (slot) and a settings field's `component` draw an extension's page in Settings. They are for the owner only; see "An extension's own page" below.
+
+## Shared controls
+
+These are Svelte components, not Worker nodes. Import them from `pipaya` in an approved client component or a server extension’s approved settings UI. They use the current theme and language without extra activation or permissions. For a package supporting older apps, check a named import for `undefined` before rendering a new control.
+
+```svelte
+<script>
+  import { Button, DialogBody, DialogFooter, FormField, Modal } from "pipaya";
+  let open = $state(false);
+  let query = $state("");
+  const close = () => { open = false; };
+</script>
+<Button onclick={() => open = true}>Filter</Button>
+{#if open}
+  <Modal title="Filter" onclose={close} portal safeArea>
+    <DialogBody gap>
+      <FormField label="Contains"><input class="field" bind:value={query} /></FormField>
+    </DialogBody>
+    <DialogFooter rule><Button onclick={close}>Done</Button></DialogFooter>
+  </Modal>
+{/if}
+```
+
+- `Modal` supplies the title, close action, Esc/Back, keyboard containment and return focus. Use `safeArea` **or** `DialogFooter safe` on a phone sheet, not both. `DialogBody` scrolls; keep `DialogFooter` outside it. For destructive choices give Cancel `focus: true` in `ConfirmDialog`’s `actions` and pass `oncancel`.
+- `FormField` labels one input (`group` for multiple controls); `SettingRow` puts a control beside its `label` and optional `hint`. Use `ExtrasIntro what="…"`, `ListGroup title="…"`, `ListItem` with a `title` snippet and `onopen`, `ListBack` with `title` and `onclick`, and `EmptyState` for loading or no results.
+- `PickerModal` takes `title`, `onclose`, `bind:query` and a `list` snippet. Filter your own data with `query`. Give each `PickerOption` a `name` snippet, `onclick` and `selected`; a pick does not close automatically.
 
 ## An extension's own page (`extension.settings`, `extension.page.top`, a field's `component`)
 

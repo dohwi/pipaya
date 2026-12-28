@@ -117,7 +117,16 @@
 			padding-inline: 4px;
 		}
 	}
-	@container model-slot (min-width: 138px) {
+	/* The merged send circles take another 28px. Drop the logo before hiding a usable option. */
+	@container model-slot (min-width: 78px) and (max-width: 133px) {
+		.model-slot > :global(.trigger.inline:has(.think) .mlogo) {
+			display: none;
+		}
+		.model-slot > :global(.trigger.inline) {
+			padding-inline: 0;
+		}
+	}
+	@container model-slot (min-width: 106px) {
 		.model-slot > :global(.trigger.inline .tag.speed[data-tier="auto"]) {
 			display: inline-flex;
 		}
@@ -127,7 +136,7 @@
 			display: grid;
 		}
 	}
-	@container model-slot (min-width: 110px) {
+	@container model-slot (min-width: 78px) {
 		.model-slot > :global(.trigger.inline .tag.think) {
 			display: inline-flex;
 		}

@@ -327,9 +327,9 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 
 	test("a peer-made session is listed under its maker, one level deep; forks are not, /clear keeps the list, PATCH takes it out", async () => {
 		const boss = await mk();
-		const make = async (by: string) => {
+		const make = async (by: string, separate?: boolean) => {
 			const before = (await api("GET", "/sessions?limit=200")).json.sessions.map((x: any) => x.id);
-			await api("POST", `/sessions/${by}/messages`, { text: `!peer ${JSON.stringify({ action: "create", message: "work", notify: false })}` });
+			await api("POST", `/sessions/${by}/messages`, { text: `!peer ${JSON.stringify({ action: "create", message: "work", notify: false, separate })}` });
 			await idle(by);
 			const kid = (await api("GET", "/sessions?limit=200")).json.sessions.find((x: any) => !before.includes(x.id));
 			await idle(kid.id);
@@ -338,6 +338,9 @@ describe("peer sessions: names, peer / peer read and @mentions", () => {
 		const under = async (id: string) => (await api("GET", `/sessions/${id}`)).json.listedUnder ?? null;
 		const kid = await make(boss);
 		expect(kid.listedUnder).toBe(boss);
+		const independent = await make(kid.id, true);
+		expect(independent.parentId).toBe(kid.id);
+		expect(await under(independent.id)).toBeNull();
 		const grandkid = await make(kid.id);
 		expect(grandkid).toMatchObject({ parentId: kid.id, listedUnder: boss });
 		const fork = (await api("POST", `/sessions/${kid.id}/fork`, {})).json;

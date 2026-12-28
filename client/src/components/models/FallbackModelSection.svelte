@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import { t } from "../../lib/i18n";
 	import { app } from "../../lib/store.svelte";
 	import { modelSetting } from "../../lib/model-setting.svelte";
@@ -24,8 +25,12 @@
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("폴백 모델")}</div>
+	<SettingGroup
+		label={t("폴백 모델")}
+		value={setting.busy ? t("저장 중…") : info?.name ?? s.model?.model ?? t("사용 안 함")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<ServerModelField
 			{serverId}
 			{models}
@@ -50,8 +55,9 @@
 				{t("모델이 응답 없이 반복해서 끊기면 이 모델로 자동 전환해 이어갑니다.")}
 			{/if}
 		</p>
-		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
+		{#if setting.error}<p class="hint note danger" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>
@@ -60,7 +66,20 @@
 		flex-direction: column;
 		gap: 8px;
 	}
+	section > :global(.trigger.field) {
+		height: auto;
+		min-height: var(--control-h);
+		padding-block: 8px;
+	}
+	section > :global(.trigger.field .mname) {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+	@media (pointer: coarse) {
+		section > :global(.trigger.field) { min-height: 44px; }
+	}
 	.note {
+		overflow-wrap: anywhere;
 		margin: 0;
 	}
 	.bad {

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from "svelte";
+  import { topLayer } from "../../lib/dialog";
   import Button from "../ui/Button.svelte";
   import DialogBody from "../ui/DialogBody.svelte";
   import DialogFooter from "../ui/DialogFooter.svelte";
@@ -7,10 +9,11 @@
   import { app } from "../../lib/store.svelte";
 
   /**
-   * `ui.confirm` / `ui.select` / `ui.input` from an extension. The shared Modal gives it the scrim, the layering, Esc / back /
+   * `sdk.dialog.confirm` / `sdk.dialog.select` / `sdk.dialog.input` from an extension. The shared Modal gives it the scrim, the layering, Esc / back /
    * scrim dismissal (each cancels) and the exit motion; the request going away closes it, whoever settled it.
    */
   type Pending = NonNullable<typeof app.extensionRequests.dialog>;
+  const dialogId = $props.id();
   /** The last request, so the text stays on screen while the exit plays after the request was settled. */
   let last = $state<Pending | null>(null);
   let typed = $state("");
@@ -22,6 +25,16 @@
     last = pending;
     typed = pending.request.kind === "input" ? (pending.request.value ?? "") : "";
     picked = pending.request.kind === "select" ? (pending.request.options[0]?.value ?? "") : "";
+
+    // A queued request can reverse the previous outro and reuse the same modal and fields.
+    // Re-focus on request change, not just on mount. Never take focus from a higher layer.
+    void tick().then(() => {
+      if (pending !== app.extensionRequests.dialog) return;
+      const panel = topLayer();
+      if (!panel?.contains(document.getElementById(dialogId))) return;
+      const field = panel.querySelector<HTMLElement>('input[type="text"], textarea, input[type="radio"]:checked');
+      (field ?? panel).focus();
+    });
   });
 
   const cancel = () => app.extensionRequests.answer(app.extensionRequests.dialog?.request.kind === "confirm" ? false : null);
@@ -37,8 +50,6 @@
       ok();
     }
   }
-  const autofocus = (node: HTMLElement) => { queueMicrotask(() => node.focus()); };
-  const focusFirst = (node: HTMLElement, first: boolean) => { if (first) autofocus(node); };
 </script>
 
 {#if app.extensionRequests.dialog}
@@ -49,9 +60,9 @@
       {#if r.message}<pre class="message">{r.message}</pre>{/if}
       {#if r.kind === "select"}
         <div class="options" role="radiogroup" aria-label={r.title}>
-          {#each r.options as option, i (option.value)}
+          {#each r.options as option (option.value)}
             <label class:on={picked === option.value}>
-              <input type="radio" name="extension-dialog" value={option.value} bind:group={picked} onkeydown={enter} use:focusFirst={i === 0} />
+              <input type="radio" name="extension-dialog" value={option.value} bind:group={picked} onkeydown={enter} />
               <span class="label">{option.label}</span>
               {#if option.description}<span class="desc">{option.description}</span>{/if}
             </label>
@@ -59,14 +70,14 @@
         </div>
       {:else if r.kind === "input"}
         {#if r.multiline}
-          <textarea class="field area" bind:value={typed} placeholder={r.placeholder} aria-label={r.title} rows="5" onkeydown={enter} use:autofocus></textarea>
+          <textarea class="field area" bind:value={typed} placeholder={r.placeholder} aria-label={r.title} rows="5" onkeydown={enter}></textarea>
         {:else}
-          <input class="field" type="text" bind:value={typed} placeholder={r.placeholder} aria-label={r.title} onkeydown={enter} use:autofocus />
+          <input class="field" type="text" bind:value={typed} placeholder={r.placeholder} aria-label={r.title} onkeydown={enter} />
         {/if}
       {/if}
     </DialogBody>
     <DialogFooter rule safe={sheet}>
-      <Button class="extension-cancel" onclick={cancel}>{t("취소")}</Button>
+      <Button id={dialogId} class="extension-cancel" onclick={cancel}>{t("취소")}</Button>
       <Button variant="primary" class="extension-confirm" onclick={ok}>{r.kind === "confirm" && r.confirmLabel ? r.confirmLabel : t("확인")}</Button>
     </DialogFooter>
   </Modal>

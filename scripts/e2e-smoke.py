@@ -124,7 +124,7 @@ def main():
         # server
         sport = free_port()
         # PIPAYA_SELF_UPDATE=0: a CI runner looks supervised (INVOCATION_ID) and a pushed main is ahead of the release tag, so the
-        # server offers itself an update; the settings button then reads "설정 서버 업데이트 있음" and the exact name lookup fails.
+        # server offers itself an update; the settings button then reads "설정 · 서버 업데이트 있음" and the exact name lookup fails.
         server_env = {"PIPAYA_HOST": "127.0.0.1", "PIPAYA_PORT": str(sport), "PIPAYA_DATA_DIR": str(data), "PIPAYA_PUSH_FCM": "0", "PIPAYA_LOG_LEVEL": "warn", "PIPAYA_SELF_UPDATE": "0"}
         for k in ("PIPAYA_TOKEN", "PIPAYA_WORKSPACE", "PIPAYA_DB", "PIPAYA_PROVIDER", "PIPAYA_MODEL", "PIPAYA_RESTRICT_WORKSPACE"):
             server_env[k] = None  # the developer's own settings must not leak into the run
@@ -253,6 +253,61 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
             check_centered_input()
+
+        def shared_tooltips():
+            search = page.locator('.side .brandrow .iconbtn').first
+            tip = page.locator('#pipaya-tooltip[role="tooltip"]')
+            expect(search).to_have_accessible_name("대화 찾기")
+            assert search.get_attribute("title") is None
+            search.hover()
+            # Auto-scrolling replies are a sibling, not an ancestor of the trigger. Exercise both the dwell and open hint.
+            transcript = page.locator("main").first
+            transcript.dispatch_event("scroll")
+            expect(tip.locator("kbd")).to_have_text("Ctrl+K")
+            expect(tip.locator("span")).to_have_text("대화 찾기")
+            transcript.dispatch_event("scroll")
+            expect(search).to_have_attribute("aria-describedby", "pipaya-tooltip")
+            assert tip.bounding_box()["y"] >= search.bounding_box()["y"] + search.bounding_box()["height"]
+            page.keyboard.press("Escape")
+            expect(tip).to_have_count(0)
+            assert search.get_attribute("aria-describedby") is None
+            search.focus()
+            page.keyboard.press("Tab")
+            expect(tip.locator("span")).to_have_text("사이드바 접기")
+            page.locator(".side .brandrow").first.dispatch_event("scroll")
+            expect(tip).to_have_count(0)
+            search.click()
+            dialog = page.locator('[data-part="palette"]')
+            expect(dialog).to_be_visible()
+            page.mouse.move(0, 0)  # closing the scrim must not re-hover the search button during the touch check
+            page.keyboard.press("Escape")
+            expect(dialog).to_have_count(0)
+            composer().focus()
+            expect(tip).to_have_count(0)
+            # Replacing a trigger must not leave a floating label, or overwrite an existing accessible description.
+            page.evaluate("""() => {
+                const host = document.createElement('button');
+                host.id = 'tip-test'; host.dataset.tip = 'outer';
+                host.style.cssText = 'position:fixed;bottom:0;right:0;z-index:999';
+                const child = document.createElement('span');
+                child.dataset.tip = 'inner'; child.textContent = 'hint';
+                child.setAttribute('aria-describedby', 'existing');
+                host.append(child); document.body.append(host);
+            }""")
+            child = page.locator('#tip-test span')
+            try:
+                child.dispatch_event('pointerover', {'pointerType': 'touch'})
+                page.wait_for_timeout(500)
+                expect(tip).to_have_count(0)
+                child.hover()
+                expect(tip).to_have_text('inner')
+                expect(child).to_have_attribute('aria-describedby', 'existing')
+                child.evaluate("e => e.dataset.tip = 'updated'")
+                expect(tip).to_have_text('updated')
+                child.evaluate('e => e.remove()')
+                expect(tip).to_have_count(0)
+            finally:
+                page.locator('#tip-test').evaluate('e => e.remove()')
 
         def check_centered_input():
             pane = page.locator('.pane.centered')
@@ -470,6 +525,128 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
 
+        def b_chat_paths():
+            import zipfile
+            out = work / "data/workspace/nested/결과 폴더"
+            out.mkdir()
+            (out / "report.txt").write_text("one\ntwo\nthree")
+            (out / "README").write_text("extensionless text")
+            (out / "bundle.zip").write_bytes(b"PK\x03\x04binary")
+            (out / "mixed.bin").write_bytes(b"a" * 5000 + b"\x00\xff")
+            path = "nested/결과%20폴더"
+            external = work / "other.vue"
+            external.write_text("one\nother worktree")
+            composer().fill(f"[결과]({path}/) [보고서]({path}/report.txt#L2) [압축]({path}/bundle.zip) "
+                            f"[설명]({path}/README) [외부](<{external.as_posix()}#L2>) [혼합]({path}/mixed.bin)\n\n[폴더]({path})")
+            page.get_by_role("button", name="보내기", exact=True).click()
+            links = page.locator('[data-part="message.assistant"] .wd-file')
+            expect(links).to_have_count(7)
+            expect(links.last.locator(".result-path")).to_have_text("nested/결과 폴더")
+            results = page.get_by_role("button", name="결과물 모아보기", exact=True).last
+            results.click()
+            dialog = page.get_by_role("dialog", name="결과물 모아보기")
+            expect(dialog.locator("[data-list-key]")).to_have_count(7)
+            dialog.locator('[data-list-key$="report.txt:2"]').click()
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_contain_text("two")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            results.click()
+            dialog.get_by_role("button", name="원본 메시지로 이동").first.click()
+            page.get_by_role("button", name="모아보기로 돌아가기").click()
+            expect(dialog).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            tree = page.locator('[data-part="workspace-tree"]')
+            folder = tree.locator('[data-file="nested/결과 폴더"].on')
+            links.first.click()
+            expect(folder).to_have_attribute("aria-expanded", "true")
+            expect(folder).to_be_focused()
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            links.nth(1).press("Enter")
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_have_text(re.compile("two"))
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            item = lambda label: page.get_by_role("menuitem", name=label, exact=True)
+            links.nth(1).click(button="right")
+            item("파일 위치 열기").click()
+            expect(tree.locator('[data-file="nested/결과 폴더/report.txt"].on')).to_be_focused()
+            links.last.click()  # no slash, drawer already open
+            expect(folder).to_be_focused()
+            tree.get_by_role("button", name="파일 뷰어 접기").click()
+            composer().fill("existing")
+            links.last.click(button="right")
+            expect(item("시스템 탐색기에서 보기")).to_have_count(0)
+            with page.expect_download() as folder_saved:
+                item("폴더 ZIP 다운로드").click()
+            assert folder_saved.value.suggested_filename == "결과 폴더.zip"
+            with zipfile.ZipFile(folder_saved.value.path()) as archive:
+                assert archive.read("결과 폴더/report.txt") == (out / "report.txt").read_bytes()
+            links.last.click(button="right")
+            expect(item("폴더 열기")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            expect(item("파일 다운로드")).to_have_count(0)
+            item("입력창에 넣기").click()
+            expect(composer()).to_have_attribute("data-value", re.compile("existing #nested/결과 폴더/"))
+            composer().fill("")
+            links.nth(2).click()
+            expect(item("파일 다운로드")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            # A committed download must finish even if the user opens another preview.
+            delayed = []
+            pattern = "**/sessions/*/files?*bundle.zip*"
+            page.route(pattern, lambda route: delayed.append(route) if route.request.method == "GET" else route.continue_())
+            try:
+                with page.expect_request(lambda req: req.method == "GET" and "bundle.zip" in req.url):
+                    item("파일 다운로드").click()
+                links.nth(1).click()
+                expect(page.locator(".file-preview")).to_be_visible()
+                with page.expect_download() as saved:
+                    delayed[0].continue_()
+                page.keyboard.press("Escape")
+                expect(page.locator(".file-preview")).to_have_count(0)
+            finally:
+                page.unroute(pattern)
+            assert saved.value.suggested_filename == "bundle.zip"
+            assert saved.value.path().read_bytes() == (out / "bundle.zip").read_bytes()
+            links.nth(3).click()
+            expect(page.locator(".file-preview")).to_contain_text("extensionless text")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+
+            links.nth(5).click()
+            expect(item("파일 다운로드")).to_be_visible()
+            expect(item("미리보기")).to_have_count(0)
+            page.keyboard.press("Escape")
+            links.nth(4).click(button="right")
+            expect(item("절대 경로 복사")).to_be_visible()
+            expect(item("파일 위치 열기")).to_have_count(0)
+            item("입력창에 넣기").click()
+            expect(composer()).to_have_attribute("data-value", re.compile(re.escape(external.as_posix())))
+            composer().fill("")
+            links.nth(4).click()
+            expect(page.locator('.file-preview .hl[data-ln="2"]')).to_contain_text("other worktree")
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
+            sid = page.locator('[data-part="pane"][data-pane]').first.get_attribute("data-pane")
+            with page.expect_popup() as opened:
+                page.evaluate("""sid => { window.open('#conversation?' + new URLSearchParams({
+                    session: sid, server: JSON.parse(localStorage.getItem('pipaya.server'))
+                }), '_blank'); }""", sid)
+            detached = opened.value
+            try:
+                detached_links = detached.locator('[data-part="message.assistant"] .wd-file')
+                detached_links.first.click()
+                expect(detached.locator(".file-preview .entries")).to_contain_text("report.txt")
+                detached.keyboard.press("Escape")
+                expect(detached.locator(".file-preview")).to_have_count(0)
+                detached_links.nth(1).click(button="right")
+                expect(detached.get_by_role("menuitem", name="미리보기")).to_be_visible()
+                expect(detached.get_by_role("menuitem", name="파일 위치 열기")).to_have_count(0)
+            finally:
+                detached.close()
+
         def updated_models(route, *, available=True):
             response = route.fetch()
             body = response.json()
@@ -547,6 +724,14 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     edit = settings.locator('[data-provider="seer"]').get_by_role("button", name="수정", exact=True)
                     edit.click()
                     editor = page.get_by_role("dialog", name="연결 수정")
+                    info_tab = editor.get_by_role("tab", name="연결 정보", exact=True)
+                    keys_tab = editor.get_by_role("tab", name="API 키와 프록시", exact=True)
+                    models_tab = editor.get_by_role("tab", name="모델 (1)", exact=True)
+                    expect(info_tab).to_have_attribute("aria-selected", "true")
+                    keys_tab.click()
+                    expect(editor.get_by_role("tabpanel", name="API 키와 프록시")).to_be_visible()
+                    models_tab.click()
+                    expect(models_tab).to_have_attribute("aria-selected", "true")
                     expect(editor.locator(".mname")).to_have_text("Seer")
                     provider_path = "/configuration/providers/seer"
                     replacement = {"name": "Seer upstream", "api": "openai-completions", "baseUrl": DEAD_URL,
@@ -564,6 +749,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                         editor.get_by_role("button", name="취소", exact=True).click()
                         expect(editor).to_have_count(0)
                         edit.click()
+                        expect(info_tab).to_have_attribute("aria-selected", "true")
+                        models_tab.click()
                         expect(editor.locator(".mname")).to_have_text("Replacement")
                         with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith(provider_path) and r.status == 200):
                             save.click()
@@ -707,6 +894,17 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(reload_ext).to_be_enabled()
             expect(demo).to_have_count(0)
             assert not fixture.exists()
+            # A generic server extension works with the built-in form before any optional page code runs.
+            ext["tools"] = ["diagnostic_tool"]
+            ext["settings"] = [{"key": "mode", "label": "Demo mode", "type": "select", "default": "off",
+                                "options": [{"value": "off", "label": "Off"}, {"value": "on", "label": "On"}]},
+                               {"key": "extra", "label": "Demo extra", "description": "Help for this option", "type": "boolean", "tab": "General", "when": {"key": "mode", "equals": "on"}},
+                               {"key": "title", "label": "Demo title", "type": "string", "tab": "General"},
+                               {"key": "note", "label": "Demo note", "type": "string", "tab": "Options"}]
+            ext["ui"] = {"components": ["Demo"], "mounts": [], "replaces": {"extension.settings": "Demo"}}
+            ui_path = endpoint + "/demo/ui"
+            demo_sources = {**ext["ui"], "components": {"Demo": "<p>Demo view</p>"}}
+            page.route(ui_path, lambda r: r.fulfill(json=demo_sources))
             page.route(endpoint, lambda r: r.fulfill(json={"extensions": [ext], "commands": []}))
             reload_ext.click()
             opener = settings.get_by_role("article", name=ext["title"]).locator(".expand")
@@ -725,6 +923,72 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                     const t = h.getBoundingClientRect();
                     return b.right <= t.left && Math.abs(b.top + b.bottom - t.top - t.bottom) < 1;
                 }"""), "extension Back must sit beside the detail title"
+                detail = settings.locator('[id="extension-srv:demo"]')
+                expect(detail.get_by_text("diagnostic_tool", exact=True)).to_have_count(0)
+                expect(detail.locator("textarea")).to_have_count(0)
+                permission = detail.get_by_role("button", name=re.compile("^화면 권한"))
+                expect(permission).to_have_attribute("aria-expanded", "false")
+                expect(detail.get_by_role("button", name="이 기기에서 허용")).to_have_count(0)
+                if not from_search:
+                    # An inert fixture in this isolated browser. The next visit has different code.
+                    permission.click()
+                    expect(detail.get_by_text("Demo view", exact=True)).to_have_count(0)
+                    detail.get_by_role("button", name="이 기기에서 허용").click()
+                    expect(detail.get_by_text("Demo view", exact=True)).to_be_visible()
+                    demo_sources["components"]["Demo"] = "<p>Not approved</p>"
+                else:
+                    expect(permission).to_contain_text("코드 변경")
+                    permission.click()
+                    expect(detail.get_by_text(re.compile("서버 토큰"))).to_be_visible()
+                    expect(detail.get_by_role("button", name="이 기기에서 허용")).to_be_visible()
+                    expect(detail.get_by_text("Not approved")).to_have_count(0)
+                    detail.get_by_role("button", name=re.compile("^제공 기능")).click()
+                    expect(detail.get_by_text("diagnostic_tool", exact=True)).to_be_visible()
+                    detail.get_by_role("combobox", name="Demo mode").click()
+                    page.get_by_role("option", name="On", exact=True).click()
+                    expect(detail.get_by_role("switch", name="Demo extra")).to_be_visible()
+                    tabs = detail.get_by_role("tablist", name="확장 설정")
+                    # Control edges and title centres share a grid even with help text below the switch.
+                    assert tabs.evaluate("""bar => {
+                        const form = bar.closest('form'), bounds = form.getBoundingClientRect();
+                        const rect = el => el.getBoundingClientRect();
+                        const last = rect(form.querySelector('button[type=submit]'));
+                        const choices = [...form.querySelectorAll('.choice')];
+                        return choices.length === 2 && Math.abs(last.right - bounds.right) < 1 &&
+                            Math.abs(last.bottom - bounds.bottom) < 1 && choices.every(row => {
+                                const label = rect(row.firstElementChild), control = rect(row.lastElementChild);
+                                return Math.abs(label.left - bounds.left) < 1 && Math.abs(control.right - bounds.right) < 1 &&
+                                    Math.abs((label.top + label.bottom) - (control.top + control.bottom)) < 2;
+                            });
+                    }""")
+                    detail.get_by_label("Demo title").fill("draft")
+                    tabs.get_by_role("tab", name="General").press("ArrowRight")
+                    expect(tabs.get_by_role("tab", name="Options")).to_have_attribute("aria-selected", "true")
+                    expect(detail.get_by_label("Demo note")).to_be_visible()
+                    tabs.get_by_role("tab", name="General").click()
+                    expect(detail.get_by_label("Demo title")).to_have_value("draft")
+                    detail.get_by_role("switch", name="Demo extra").click()
+                    detail.get_by_role("combobox", name="Demo mode").click()
+                    page.get_by_role("option", name="Off", exact=True).click()
+                    submit = detail.get_by_role("button", name="설정 저장", exact=True)
+                    expect(submit).to_be_disabled()
+                    detail.get_by_role("button", name="숨겨진 변경 취소").click()
+                    expect(submit).to_be_enabled()
+                    expect(detail.get_by_label("Demo title")).to_have_value("draft")
+                    advanced = detail.get_by_role("button", name=re.compile("^고급"))
+                    advanced.click()
+                    detail.locator("textarea").fill("{")
+                    expect(detail.get_by_role("button", name="JSON 저장")).to_be_disabled()
+                    advanced.click()
+                    advanced.click()
+                    expect(detail.locator("textarea")).to_have_value("{")
+                    detail.locator("textarea").fill("{}")
+                    expect(detail.get_by_role("button", name="JSON 저장")).to_be_enabled()
+                    detail.get_by_role("button", name="이 기기에서 허용").click()
+                    expect(detail.get_by_text("Not approved", exact=True)).to_be_visible()
+                    detail.get_by_role("button", name="허용 취소").click()
+                    expect(permission).to_have_attribute("aria-expanded", "false")
+                    expect(detail.get_by_role("combobox", name="Demo mode")).to_be_visible()
                 back.click()
                 expect(opener).to_be_focused()
                 expect(settings.locator(".phead h3")).to_have_text("서버 확장")
@@ -733,12 +997,13 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(search).to_be_focused()
             search.fill("")
             page.unroute(endpoint)
+            page.unroute(ui_path)
             page.keyboard.press("Escape")
             expect(dialog).to_have_count(0)
             # the shortcut and the sidebar button open the same list (idle chats hidden), and the shortcut closes it again
             work_dialog = page.get_by_role("dialog", name="작업 현황")
             entry = page.get_by_role("button", name="작업 현황").first
-            expect(entry).to_have_attribute("title", re.compile(r"작업 현황 \(.+J\)"))
+            expect(entry).to_have_attribute("data-tip", re.compile(r"작업 현황 \(.+J\)"))
             for open_work in (lambda: page.keyboard.press("Control+Alt+j"), entry.click):
                 open_work()
                 expect(work_dialog.get_by_text("작업이 있는 대화")).to_be_visible()
@@ -755,11 +1020,20 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.route(tpl_url, lambda r: r.fulfill(json={"projectDir": "/demo", "globalDir": "/global", "templates": templates, "warnings": []}))
             page.reload()
             # The counts are listed by name behind one button, at every width of the pane and of the window.
-            setup = page.get_by_role("button", name="이 대화의 구성", exact=True)
+            setup = page.locator(".statusline").get_by_role("button", name="기타", exact=True)
             role_count = page.get_by_role("menuitem", name="서브에이전트 역할 1개", exact=True)
             for width, height in [(1280, 800), (390, 844)]:
                 page.set_viewport_size({"width": width, "height": height})
                 expect(setup).to_be_visible()
+                assert setup.evaluate("""b => {
+                    const line = b.closest('.statusline');
+                    const metrics = line.querySelector('.metrics');
+                    const bounds = line.getBoundingClientRect(), menu = b.getBoundingClientRect();
+                    // Check the content edge, not the scroller's extra focus-ring gutter.
+                    const first = metrics.firstElementChild?.getBoundingClientRect();
+                    return Math.abs(menu.right - bounds.right) < 1 && (!first || Math.abs(first.left - bounds.left) < 1)
+                        && metrics.getBoundingClientRect().right <= menu.left && line.scrollWidth <= line.clientWidth + 1;
+                }"""), "only metrics may scroll, and the More button must stay clear of them"
                 expect(role_count).to_have_count(0)
                 setup.click()
                 expect(role_count).to_be_visible()
@@ -867,7 +1141,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             # choices in reverse order and verify the submitted answer retains option order.
             questions = [
                 {"question": "강도", "options": ["low", "medium", "high"], "scale": True, "recommended": "medium"},
-                {"question": "포함 범위", "options": ["1", "2", "3"], "scale": True, "multiple": True},
+                {"question": "포함 범위", "options": ["1", "2", "3"], "scale": True, "multiple": True, "allowFreeText": True},
             ]
             composer().fill("!ask_user " + json.dumps({"questions": questions}, ensure_ascii=False))
             composer().press("Enter")
@@ -888,6 +1162,18 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(last).to_be_focused()
             many.get_by_role("button", name="1").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+            question_box = page.locator(".work.warn").filter(has=many)
+            draft = question_box.locator(".reply .free input")
+            draft.fill("추가 초안")
+            toggle = question_box.locator(".sumrow")
+            for expanded in (True, False):
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-expanded", str(expanded).lower())
+                expect(question_box.locator(".reply")).to_have_count(1)
+                expect(question_box.locator(".steps .reply" if expanded else ":scope > .ask .reply")).to_be_visible()
+                expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
+                expect(draft).to_have_value("추가 초안")
+            draft.fill("")
             page.get_by_role("tab", name="1. 강도").click()
             page.get_by_role("tab", name="2. 포함 범위").click()
             expect(many.locator('[aria-pressed="true"]')).to_have_count(2)
@@ -1589,7 +1875,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             view = page.locator(f'[data-pane="{sid}"] [data-part="messages"]')
             for text in ("previous", "!long"):
                 api.call("POST", f"/sessions/{sid}/messages", {"text": text, "mode": "prompt"})
-                expect(tab).to_have_attribute("title", re.compile("작업 완료"))
+                expect(tab).to_have_attribute("data-tip", re.compile("작업 완료"))
                 tab.click()
                 expect(view.get_by_text("Paragraph 1" if text == "!long" else "Echo: previous", exact=True)).to_be_in_viewport()
                 if text == "previous":
@@ -1790,6 +2076,11 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             page.locator(f'[data-tab="{sid}"]').click()
             pane = page.locator(f'[data-pane="{sid}"]')
             expect(pane.get_by_role("textbox")).to_be_visible()
+            page.locator('[data-part="header.title"]').click(button="right")
+            page.get_by_role("menuitem", name="결과물 모아보기").click()
+            expect(page.get_by_text("아직 답변에 연결된 파일이나 폴더가 없습니다.", exact=True)).to_be_visible()
+            page.keyboard.press("Escape")
+            expect(page.get_by_role("dialog")).to_have_count(0)
             history = pane.locator('[data-part="messages"]')
             start = history.get_by_role("separator", name=re.compile("^목표로 대화 시작 · "))
             path = f"/sessions/{sid}/goal"
@@ -1830,9 +2121,10 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             def check_owner_preview(response):
                 if response.url in owner_previews and (response.request.method != "GET" or response.status != 403):
                     errors.append(f"unexpected owner preview response to paired device: {response.status}")
+            installs = []
             pp.on("response", check_owner_preview)
             pp.on("console", lambda m: m.type == "error" and not (
-                m.location["url"] in owner_previews and "403 (Forbidden)" in m.text
+                (m.location["url"] in owner_previews or (installs == ["sample", "sample"] and m.location["url"] == api_base + "/server-extensions/install")) and "403 (Forbidden)" in m.text
             ) and errors.append(f"console.error(phone): {scrub(m.text)[:300]}"))
             # A running extension with an update, beside one without. No real package, download or install.
             ext = {"name": "sample", "title": "Sample", "settingsId": "sample", "version": "1.0.0-canary.120",
@@ -1840,7 +2132,19 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             other = {**ext, "name": "other", "title": "Other", "settingsId": "other", "version": "1.0.0"}
             update = {"id": "sample", "name": "Sample", "kind": "server", "version": "1.0.1-canary.121",
                       "source": {"type": "git", "repo": "example/sample", "ref": "main", "commit": "a" * 40}}
-            pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json={"extensions": [ext, other], "commands": []}))
+            # The paired reader can see versions, not install. Later change only this mock response
+            # to exercise a previously allowed update that is denied by the server at click time.
+            access = {"extensions": [ext, other], "commands": [], "canManage": False}
+            pp.route(api_base + "/server-extensions", lambda r: r.fulfill(json=access))
+            def mock_install(route):
+                installs.append(route.request.post_data_json["id"])
+                if len(installs) == 1:
+                    # Transport success isn't a successful update if the reloaded entry errored.
+                    ext["error"] = "Demo failed to load"
+                    route.fulfill(json={"extensions": [ext, other]})
+                    return
+                route.fulfill(status=403, json={"error": {"code": "admin_only", "message": "fixture owner only"}})
+            pp.route(api_base + "/server-extensions/install", mock_install)
             stable = {**update, "version": "1.0.0"}
             second = {**stable, "id": "other", "name": "Other"}
             catalog = {"name": "Demo", "extensions": [stable, second],
@@ -1852,13 +2156,26 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             state["phone"] = pp
             pp.goto(client_url + "/")
             pp.get_by_role("button", name="사이드바 열기").tap()
-            pp.get_by_role("button", name=re.compile(r"^(?:업데이트 있음 )?설정$")).tap()
+            pp.get_by_role("button", name=re.compile(r"^설정(?: · 업데이트 있음)?$")).tap()
             settings = pp.get_by_role("dialog", name="설정")
             tabs = settings.get_by_role("tab")
             expect(settings.get_by_role("tab", name="모델")).to_be_visible()
             expect(settings.get_by_role("tab", name="확장")).to_be_visible()
             assert tabs.count() >= 5, f"expected a list of sections, found {tabs.count()}"
             expect(settings.get_by_role("button", name="뒤로")).to_have_count(0)
+            # A folded row remains searchable. Back returns to those results, not the list or the chat.
+            settings.get_by_role("tab", name="입력", exact=True).tap()
+            terminal = settings.locator("details.set-group").filter(has_text="앱 단축키 우선")
+            expect(terminal.locator("summary")).to_be_visible()
+            expect(terminal.get_by_role("switch", name="앱 단축키 우선")).to_have_count(0)
+            settings.get_by_role("button", name="뒤로").tap()
+            search = settings.locator(".searchbar input")
+            search.fill("앱 단축키 우선")
+            settings.get_by_role("option", name=re.compile("^앱 단축키 우선")).first.tap()
+            expect(terminal.get_by_role("switch", name="앱 단축키 우선")).to_be_in_viewport()
+            settings.get_by_role("button", name="뒤로").tap()
+            expect(search).to_have_value("앱 단축키 우선")
+            search.fill("")
             settings.get_by_role("tab", name="모델").tap()
             expect(settings.get_by_role("button", name="뒤로")).to_be_visible()
             expect(settings.get_by_role("heading", name="모델")).to_be_visible()
@@ -1887,6 +2204,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             back = settings.get_by_role("button", name="뒤로", exact=True)
             card.locator(".expand").tap()
             expect(settings.locator(".mh h2")).to_have_text("Sample")
+            expect(settings.get_by_role("button", name="v1.0.0으로 업데이트")).to_be_disabled()
             expect(settings.get_by_role("button", name="삭제", exact=True)).to_have_count(0)
             expect(settings.locator(".layout [data-detail-start]")).to_have_count(0)
             expect(back).to_be_focused()
@@ -1902,6 +2220,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(opt).to_be_checked()
             back.tap()
             expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_visible()
+            expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_disabled()
             assert card.evaluate("""el => {
                 const name = el.querySelector('.who');
                 const open = el.querySelector('.expand').getBoundingClientRect();
@@ -1912,6 +2231,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             market = pp.get_by_role("dialog", name="마켓플레이스", exact=True)
             market_opt = market.get_by_role("switch", name="Sample 프리뷰 버전 사용")
             expect(market_opt).to_be_checked()
+            expect(market.get_by_role("button", name="업데이트", exact=True).first).to_be_disabled()
             auto = market.get_by_role("switch", name="공식 마켓 자동 조회")
             expect(auto).to_be_checked()
             auto.tap()
@@ -1925,7 +2245,24 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(other_opt).not_to_be_checked()
             other_opt.tap()
             market.get_by_role("button", name="닫기").tap()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)
+            assert not installs
+            access["canManage"] = True
+            settings.get_by_role("button", name="목록 새로고침", exact=True).tap()
             expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_be_visible()
+            card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트").tap()
+            expect(settings.get_by_text("서버 확장 1개를 불러오지 못했습니다. 목록에서 오류를 확인하세요.")).to_be_visible()
+            expect(pp.get_by_text(re.compile("Sample.*업데이트했습니다"))).to_have_count(0)
+            ext.pop("error")
+            card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트").tap()
+            denied = pp.get_by_role("alertdialog", name="업데이트하지 못했습니다", exact=True)
+            expect(denied.get_by_text(re.compile("페어링 기기에서는 서버 정책상"))).to_be_visible()
+            expect(pp.get_by_text("서버 확장 목록을 새로고쳤습니다.", exact=True)).to_have_count(0)
+            assert installs == ["sample", "sample"]
+            denied.get_by_role("button", name="확인", exact=True).tap()
+            expect(card.get_by_role("button", name="v1.0.1-canary.121으로 업데이트")).to_be_disabled()
+            expect(settings.get_by_role("button", name="모두 업데이트 (2)")).to_have_count(0)
+            access["canManage"] = False
             settings.get_by_role("button", name=re.compile("확장 마켓플레이스")).tap()
             catalog["previews"] = []
             market.get_by_role("button", name="새로고침").tap()
@@ -1998,6 +2335,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             back.tap()
             pp.unroute(api_base + "/mcp")
             settings.get_by_role("tab", name="입력", exact=True).tap()
+            terminal.locator("summary").tap()
             font = settings.locator("#terminal-font")
             font.press("ArrowDown")
             font.fill("Smoke Mono")
@@ -2060,7 +2398,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(menu.get_by_role("menuitem", name=re.compile("(채팅|터미널)으로 보기"))).to_have_count(0)
             page.keyboard.press("Escape")
             entry = pane.get_by_role("textbox", name="메시지 보내기 · / 명령 · @ 파일")
-            trigger = pane.locator('button[title="모델 선택"]')
+            trigger = pane.locator('button[data-tip="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)", timeout=10000)
             trigger.locator(".mname").click()
             initial_picker = page.get_by_role("dialog").last
@@ -2095,7 +2433,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(other_editor).to_be_focused()
             expect(pane.locator("[data-terminal]")).to_have_count(0)
             expect(pane.locator('[data-part="message.assistant"]')).to_contain_text("/")  # fixture replies with model/effort
-            trigger = pane.locator('button[title="모델 선택"]')
+            trigger = pane.locator('button[data-tip="모델 선택"]')
             expect(trigger).to_contain_text("Default (recommended)")  # live session model, not its account label
             trigger.locator(".mname").click()
             picker = page.get_by_role("dialog").last
@@ -2398,9 +2736,9 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(second.locator(".suggestion").first.locator(".shortcut")).to_have_count(0)
             expect(row.locator(".shortcut")).to_have_text("Alt+7")
             expect(send).to_have_attribute("aria-keyshortcuts", "Alt+7")
-            expect(send).to_have_attribute("title", "바로 보내기: Show changes (Alt+7)")
+            expect(send).to_have_attribute("data-tip", "바로 보내기: Show changes (Alt+7)")
             expect(fill).to_have_attribute("aria-keyshortcuts", "Control+Enter")
-            expect(fill).to_have_attribute("title", "입력창에 채우기 (Ctrl+Enter)")
+            expect(fill).to_have_attribute("data-tip", "입력창에 채우기 (Ctrl+Enter)")
             draft = second.locator("[data-composer]")
             draft.fill("draft")
             for combo in ("Control+1", "Control+2", "Control+Shift+2"):
@@ -2583,6 +2921,21 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             expect(alpha).to_have_class(re.compile(r"\bactive\b"))
             expect(pair.locator(".proj.shown")).to_have_count(0)
 
+            # A short viewport simulates a long multi-server list. Browsing the last folder
+            # must not pull the user back up to the selected conversation.
+            nav = panel.locator("nav.list")
+            nav.evaluate("e => { e.style.maxHeight = '100px'; e.scrollTop = e.scrollHeight }")
+            toggle = panel.locator(".schedblock .dirfold")
+            expect(toggle).to_be_in_viewport()
+            expect(alpha).not_to_be_in_viewport()
+            for expanded in ("true", "false"):
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-expanded", expanded)
+                page.wait_for_timeout(500)  # include the delayed post-transition reveal
+                expect(toggle).to_be_in_viewport()
+                expect(alpha).not_to_be_in_viewport()
+            nav.evaluate("e => e.style.removeProperty('max-height')")
+
         def recover_project_picture():
             # Use the manual project from e5. Lose both attempts to read its picture, not the saved choice.
             png = page.evaluate("() => document.createElement('canvas').toDataURL().split(',')[1]")
@@ -2604,18 +2957,47 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             }""" % icon.removeprefix("img:"))
             page.reload()
             mark = page.locator('[data-block="project:manual:pair"] .projtoggle .dicon')
+            # Both views stay mounted. The rail must share the fallback, recovered picture and live edits.
+            rail = page.locator('[data-part="rail"] .agent[aria-label^="QA pair,"]')
             page.wait_for_function("window.pictureReads === 2")
+            expect(rail.locator(".tile")).to_have_text("Q")
             expect(mark).to_have_text("Q")
             page.evaluate("window.stream.dispatchEvent(new Event('error'))")
             expect(mark.locator("img")).to_have_js_property("complete", True)
             assert mark.locator("img").evaluate("img => img.naturalWidth > 0")
+            expect(rail.locator("img")).to_have_attribute("src", mark.locator("img").get_attribute("src"))
             choose({"text": "P"})
+            expect(rail.locator(".tile")).to_have_text("P")
             expect(mark).to_have_text("P")
             choose({"image": icon})
             expect(mark.locator("img")).to_be_visible()
             assert page.evaluate("window.pictureReads") == 3  # reuses the recovered blob
             choose(None)
+            expect(rail.locator(".tile")).to_have_text("Q")
             expect(mark).to_have_text("Q")
+
+        def parent_folder_rail():
+            # The same non-git folder must keep its icon when a parent header appears.
+            parent = work / "data/workspace/rail-demo"
+            folder = parent / "team-tools"
+            folder.mkdir(parents=True, exist_ok=True)
+            def no_repo(route):
+                route.fulfill(json={"repos": {p: None for p in route.request.post_data_json["paths"]}})
+            page.route(api_base + "/fs/repos", no_repo)
+            try:
+                api.call("POST", "/sessions", {"provider": "echo", "model": "echo-model", "title": "QA rail", "cwd": str(folder)})
+                api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": {"text": "Z"}})
+                group = page.locator(f'[data-part="sidebar"] [data-block="project:{parent}"]')
+                child = group.locator(".dirblock .dirtoggle")
+                expect(child.locator(".tile")).to_have_text("Z")
+                expect(group.locator(".proj .dirnew")).to_have_count(0)
+                child.click()
+                rail = page.locator('[data-part="rail"] .agent.member[aria-label^="team-tools"]')
+                expect(rail.locator(".tile")).to_have_text("Z")
+                api.call("PUT", "/sidebar/icons", {"key": str(folder), "icon": None})
+                expect(rail.locator(".ini")).to_have_text("TT")
+            finally:
+                page.unroute(api_base + "/fs/repos", no_repo)
 
         def phone_composer_fit():
             # Match a keyboard-sized viewport with all three running actions, voice and both model tags.
@@ -2713,6 +3095,8 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
 
         try:
             step("a. first screen -> connect", a_first_screen)
+            if not a.webkit_lifecycle:  # run before reload so the lock test starts with a fresh focus history
+                step("a0t. shared hover and keyboard hints", shared_tooltips)
             step("a0. presence survives reload and the layout crosses phone widths", reload_and_resize)
             if a.webkit_lifecycle:
                 step("a2. thought scroll follows growth unless reading above", thought_scroll)
@@ -2723,6 +3107,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("b0m. folder transfers stay behind More", folder_menu)
             step("b0f. three clicks during a slow fork create one complete branch", b_fork_once)
             step("b0s. chat link opens shortcut settings", b_settings_link)
+            step("b0p. chat paths open the explorer, preserve line links and offer only usable actions", b_chat_paths)
             step("b1. view shortcuts open and close", b_shortcut_toggles)
             step("b1s. open populated scope tabs and keep manual choices", b_scope_tabs)
             step("b1a. rebound arrows close pickers from search or list", b_picker_shortcuts)
@@ -2748,6 +3133,7 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
             step("e4. thought scroll follows growth unless reading above", thought_scroll)
             step("e5. reorder manual projects without changing membership", drag_manual_project)
             step("e6. recover a project picture after reconnect, change it and reset it", recover_project_picture)
+            step("e6p. parent-group folder icon matches the rail", parent_folder_rail)
             step("e7. phone composer keeps running controls inside the box", phone_composer_fit)
             step("f. no page or console errors", f_no_errors)
             return None

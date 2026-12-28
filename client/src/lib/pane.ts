@@ -13,6 +13,8 @@ export interface PaneCtx {
 	readonly server?: string | null;
 	/** Standalone `ChatState` provided by `ReadonlyPane` when the session is not in `app.chats`. */
 	readonly chat?: ChatState | null;
+	/** The composer in this pane only. Unregistered while locked or read-only. */
+	insertPath?: (path: string, dir: boolean) => void;
 }
 
 /** A remote preview must not resolve model names against the open server's catalog. */
@@ -23,6 +25,8 @@ export function paneModels(pane: PaneCtx) {
 const KEY = Symbol("pane");
 
 export function setPane(get: () => PaneCtx): void {
+	// A transcript range overrides chat, not the enclosing pane's live composer registration.
+	let insertPath: PaneCtx["insertPath"];
 	setContext<PaneCtx>(KEY, {
 		get id() {
 			return get().id;
@@ -35,6 +39,12 @@ export function setPane(get: () => PaneCtx): void {
 		},
 		get server() {
 			return get().server ?? app.serverId;
+		},
+		get insertPath() {
+			return insertPath ?? get().insertPath;
+		},
+		set insertPath(handler: PaneCtx["insertPath"]) {
+			insertPath = handler;
 		},
 		get chat() {
 			return get().chat ?? null;

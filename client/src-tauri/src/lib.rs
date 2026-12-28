@@ -1,3 +1,7 @@
+#[cfg(windows)]
+mod microphone;
+#[cfg(any(windows, test))]
+mod microphone_core;
 #[cfg(any(windows, target_os = "macos"))]
 mod tray;
 #[cfg(any(windows, target_os = "macos", test))]
@@ -136,7 +140,7 @@ mod local_server {
     use tauri::Manager;
 
     /// Bundle identifier of canary builds (`client/scripts/release-config.ts`).
-    const CANARY_ID: &str = "work.pipaya.app.canary";
+    pub(super) const CANARY_ID: &str = "work.pipaya.app.canary";
     /// Bundle identifier of stable builds (`tauri.conf.json`).
     const STABLE_ID: &str = "work.pipaya.app";
 
@@ -853,6 +857,16 @@ pub fn run() {
     #[cfg(any(windows, target_os = "macos"))]
     let context = {
         let mut context = context;
+        #[cfg(windows)]
+        {
+            // Use a small, pre-rendered window icon instead of the largest frame in the EXE's ICO.
+            let icon = if context.config().identifier == local_server::CANARY_ID {
+                tauri::include_image!("icons-canary/32x32.png")
+            } else {
+                tauri::include_image!("icons/32x32.png")
+            };
+            context.set_default_window_icon(Some(icon));
+        }
         if background {
             for window in &mut context.config_mut().app.windows {
                 if window.label == "main" {
@@ -871,6 +885,11 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_pipaya_push::init())
         .plugin(tauri_plugin_deep_link::init());
+
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri::plugin::Builder::<tauri::Wry>::new("pipaya-mic")
+        .on_webview_ready(microphone::install)
+        .build());
 
     // Before the page can call a tray command.
     #[cfg(any(windows, target_os = "macos"))]
@@ -895,6 +914,12 @@ pub fn run() {
 
     builder
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            microphone::microphone_language,
+            #[cfg(windows)]
+            microphone::microphone_prompt_open,
+            #[cfg(windows)]
+            microphone::reset_microphone,
             graph_window,
             session_window,
             show_toast,
@@ -912,6 +937,8 @@ pub fn run() {
             media_duck::set_media_duck
         ])
         .on_page_load(|window, _payload| {
+            #[cfg(windows)]
+            if _payload.event() == tauri::webview::PageLoadEvent::Started { microphone::cancel(window.label()); }
             #[cfg(desktop)]
             {
                 use tauri::Manager;
@@ -926,6 +953,8 @@ pub fn run() {
         .on_window_event(|window, event| {
             #[cfg(desktop)]
             if let tauri::WindowEvent::Destroyed = event {
+                #[cfg(windows)]
+                microphone::cancel(window.label());
                 use tauri::Manager;
                 if window.label() != "main" { return; }
                 for (label, child) in window.app_handle().webview_windows() {

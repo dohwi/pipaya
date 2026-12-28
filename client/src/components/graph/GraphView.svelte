@@ -15,7 +15,7 @@
 	import { graphRuns } from "../../lib/graph-runs.svelte";
 	import { GRAPH_PINS_KEY, moveGraphPin, onGraphPinForgotten, onGraphPinTransferred, readGraphPins, writeGraphPins } from "../../lib/graph-pins";
 	import { pairKey, prunePulses, pulseVisual, recordPulse, type PeerPulse } from "../../lib/graph-pulses";
-	import { isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
+	import { MIN_ZOOM, isMouseWheel, edgeLength, edgePath, edgePoint, edgeTip, neighborCard, sparkPlan, fitGraph, growthPlan, leavePlan, quietCards, related, coastStep, springStep, allRoleCards, type Card, type Edge, type Graph, type GraphServer } from "../../lib/graph";
 	import { frameGraph } from "./graph-framing";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import Icon from "../ui/Icon.svelte";
@@ -450,8 +450,9 @@
 		ro.observe(el);
 		return () => ro.disconnect();
 	});
-	const MIN_ZOOM = 0.3, MAX_ZOOM = 2;
-	const clampK = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k));
+	const MAX_ZOOM = 2;
+	// A full overview may be below the manual floor. Zoom back in one step at a time, without a jump.
+	const clampK = (k: number, from = view.k) => Math.min(MAX_ZOOM, Math.max(Math.min(MIN_ZOOM, from), k));
 	/** Zoom right now about a point (a pinch: the fingers lead, nothing may lag behind them). */
 	const zoomAt = (k: number, cx: number, cy: number) => {
 		touched = true;
@@ -464,7 +465,8 @@
 	function zoomStep(f: number, cx: number, cy: number) {
 		coast = null;
 		touched = true;
-		const nk = clampK((goal?.k ?? view.k) * f);
+		const from = goal?.k ?? view.k;
+		const nk = clampK(from * f, from);
 		const px = (cx - view.x) / view.k, py = (cy - view.y) / view.k;
 		if (!motion) return void (view = { k: nk, x: cx - px * nk, y: cy - py * nk });
 		goal = { k: nk, x: cx - px * nk, y: cy - py * nk, at: { cx, cy, px, py } };
@@ -1195,13 +1197,13 @@
 		{#if !detached}<ExtensionMount slot="header.start" />{/if}
 		<div class="ttl">
 			<span class="t">{t("그래프 뷰")}</span>
-			<span class="sub" title={summary}>{summary}</span>
+			<span class="sub" data-tip={summary}>{summary}</span>
 		</div>
 		{#if !detached}
 			<NavbarItems />
 			<ExtensionMount slot="header.end" />
 			{#if isDesktopTauri() || (!isTauri() && !viewport.phone)}
-				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} onclick={popOut} />
+				<IconButton icon="pop-out" label={t("그래프 뷰를 새 창에서 열기")} tip onclick={popOut} />
 			{/if}
 		{/if}
 		<IconButton icon="settings" label={t("그래프 설정")} tip class={{ on: settingsOpen }} aria-expanded={settingsOpen} onclick={() => (settingsOpen = !settingsOpen)} />
@@ -1236,7 +1238,7 @@
 		style:background-size="{24 * view.k}px {24 * view.k}px"
 		style:background-position="{viewX}px {viewY}px"
 	>
-		<div class="world" style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
+		<div class="world" class:compact={graph.compact} style:transform="translate({viewX}px, {viewY}px) scale({view.k})">
 			<svg class="edges" aria-hidden="true">
 				<defs>
 				</defs>
@@ -1345,7 +1347,7 @@
 					class:ghost
 					class:arriving={u < 1}
 					data-card={ghost ? undefined : c.id}
-					title={ghost ? undefined : c.kind === "session" ? openHint : detailHint}
+					data-tip={ghost ? undefined : c.kind === "session" ? openHint : detailHint}
 					style:--in={u}
 					style:width="{c.w}px"
 					style:height="{p.h}px"
@@ -1353,41 +1355,46 @@
 				>
 					{#if c.kind === "server"}
 						<span class="lead"><Icon name="server" /></span>
-						<span class="nm fl" title={c.label}>{@render flow(c.label)}</span>
-						<span class="meta"><span class="give fl mid" title={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
+						<span class="nm fl" data-tip={c.label}>{@render flow(c.label)}</span>
+						<span class="meta"><span class="give fl mid" data-tip={c.host}>{@render flow(c.host ?? "", true)}</span><i>·</i>{#if c.online}<span>{t("대화 {n}개", { n: c.count })}</span>{:else}<em class="bad">{t("연결 안 됨")}</em>{/if}</span>
 					{:else if c.kind === "provider"}
 						<span class="lead"><Icon name="plug" /></span>
-						<span class="nm fl" title={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
-						<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
+						<span class="nm fl" data-tip={c.name !== c.label && !isAcpProvider(c.label) ? `${c.name} · ${c.label}` : c.name}>{@render flow(c.name)}</span>
+						{#if graph.compact}
+							{@const counts = metaOf(c).parts.map((p) => p.text).join("·")}
+							<span class="meta fl counts" data-tip={counts}>{@render flow(counts)}</span>
+						{:else}
+							<span class="meta">{#if c.servers && c.servers.length > 1}<span>{t("서버 {n}개", { n: c.servers.length })}</span><i>·</i>{/if}<span>{t("모델 {n}개", { n: c.children.length })}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
+						{/if}
 					{:else if c.kind === "model"}
 						<span class="lead"><ModelLogo conn={linkOf(c)?.conn} icon={iconOf(c.server, c.provider, c.label, c.servers)} provider={c.provider} model={c.label} size={24} colored /></span>
 						{@const hint = modelRefHint(c.provider, c.label)}
-						{#if c.name === c.label}<span class="nm mono fl mid" title={c.name}>{@render flow(c.name, true)}</span>
-						{:else}<span class="nm fl" title={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
+						{#if c.name === c.label}<span class="nm mono fl mid" data-tip={c.name}>{@render flow(c.name, true)}</span>
+						{:else}<span class="nm fl" data-tip={hint ? `${c.name} · ${hint}` : c.account ? `${c.name} · ${c.account}` : c.name}>{@render flow(c.name)}</span>{/if}
 						<span class="meta"><span class="give fl">{@render flow(modelSource(c))}</span><i>·</i><span>{t("대화 {n}개", { n: c.count })}</span></span>
 					{:else if c.kind === "subagent"}
 						{@const m = c.model}
 						{@const ref = m ? splitModelRef(m.model) : null}
 						<span class="lead"><Icon name="bot" /></span>
-						<span class="nm fl mid" title={c.label}>{@render flow(c.label, true)}</span>
+						<span class="nm fl mid" data-tip={c.label}>{@render flow(c.label, true)}</span>
 						<span class="meta">
 							{#if m}
-								<span class="model" title={m.name !== ref?.id ? modelRefHintOf(m.model) || undefined : undefined}>
+								<span class="model" data-tip={m.name !== ref?.id ? modelRefHintOf(m.model) || undefined : undefined}>
 									<ModelLogo conn={app.links[c.server]?.conn} icon={iconOf(c.server, ref?.provider, ref?.id ?? "")} provider={ref?.provider} model={ref?.id} size={14} colored />
 									<span class="mn fl" class:mono={m.name === ref?.id} class:mid={m.name === ref?.id}>{@render flow(m.name, m.name === ref?.id)}</span>
 								</span><i>·</i>
 							{/if}
 							<span>{t("{n}회", { n: c.count })}</span>
-							{#if c.free}<i>·</i><span title={t("역할 파일 없이 에이전트가 이름을 정한 서브에이전트입니다. 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다")}>{t("즉석")}</span>{/if}
+							{#if c.free}<i>·</i><span data-tip={t("역할 파일 없이 에이전트가 이름을 정한 서브에이전트입니다. 읽기 전용 도구만 쓰고 작업 내용이 곧 지침입니다")}>{t("즉석")}</span>{/if}
 							{#if multiServer}<i>·</i><span>{serverNames.get(c.server) ?? c.server}</span>{/if}
 						</span>
 						{#if c.running && c.calls?.length}
 							<!-- who runs it now (the card says on what model): the newest caller's handle in the working colour -->
 							{@const k = c.calls[0]!}
-							<span class="doing" in:glowFade={{ delay: 120 }} title={c.calls.map((x) => x.who).join("\n")}>
+							<span class="doing" in:glowFade={{ delay: 120 }} data-tip={c.calls.map((x) => x.who).join("\n")}>
 								<Icon name="bolt" /><b class="by fl">{@render flow(k.who)}</b>
 								<span class="what">{t("실행 중")}</span>
-								{#if c.calls.length > 1}<span class="q" title={t("실행 중 {n}", { n: c.calls.length })}>{t("외 {n}", { n: c.calls.length - 1 })}</span>{/if}
+								{#if c.calls.length > 1}<span class="q" data-tip={t("실행 중 {n}", { n: c.calls.length })}>{t("외 {n}", { n: c.calls.length - 1 })}</span>{/if}
 							</span>
 						{/if}
 					{:else}
@@ -1395,15 +1402,15 @@
 						{@const tool = toolNow(c)}
 						{@const busy = c.activity === "working" || c.activity === "asking"}
 						<span class="lead"><AgentBadge id={s.id} server={c.server} state={c.activity} size={24} /></span>
-						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} title={c.label}>{@render flow(c.label)}</span>
+						<span class="nm fl" class:alone={!s.name} class:who={!!s.name} data-tip={c.label}>{@render flow(c.label)}</span>
 						{@const separate = inWindow(c.server, s.id)}
 						{#if separate || !busy || multiServer || c.group}
 							<span class="when">
-								{#if separate}<span class="separate" title={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
-								{#if c.group}<span class="grp" title={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" title={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
+								{#if separate}<span class="separate" role="img" aria-label={t("세션 창으로 이동")} data-tip={t("세션 창으로 이동")}><Icon name="pop-out" /></span>{/if}
+								{#if c.group}<span class="grp" data-tip={t("그룹 @{name}", { name: c.group })}>@{c.group}</span>{/if}{#if c.group && (multiServer || !busy)}<i>·</i>{/if}{#if multiServer}<span class="srv" data-tip={serverNames.get(c.server)}>{serverNames.get(c.server) ?? c.server}</span>{/if}{#if multiServer && !busy}<i>·</i>{/if}{#if !busy}{livePast(s.updatedAt, { time: false })}{/if}
 							</span>
 						{/if}
-						{#if s.name}<span class="title fl" title={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
+						{#if s.name}<span class="title fl" data-tip={sessionTitle(s.title)}>{@render flow(sessionTitle(s.title))}</span>{/if}
 						{#if busy}
 							<span class="doing" class:ask={c.activity === "asking"} in:glowFade={{ delay: 120 }}>
 								{#if c.activity === "asking"}
@@ -1413,7 +1420,7 @@
 								{:else}
 									<Icon name="brain" /><span class="what">{t("생각 중")}</span>
 								{/if}
-								{#if c.queued}<span class="q" title={t("전달 대기 중인 메시지")}><Icon name="list" />{c.queued}</span>{/if}
+								{#if c.queued}<span class="q" data-tip={t("전달 대기 중인 메시지")}><Icon name="list" />{c.queued}</span>{/if}
 							</span>
 						{/if}
 					{/if}
@@ -1440,23 +1447,23 @@
 				<div class="lopt">
 					<span class="lopt-lbl">{t("배율")}</span>
 					<div class="zoom">
-						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k <= MIN_ZOOM} onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} title={t("축소")}><Icon name="minus" /></button>
-						<button class="tbtn pct mono tap" disabled={!graph.cards.size} title={t("원래 크기로")} aria-label={`${Math.round(view.k * 100)}% · ${t("원래 크기로")}`} onclick={() => zoomBy(1 / (goal?.k ?? view.k))}>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k <= MIN_ZOOM} onclick={() => zoomBy(1 / ZOOM_STEP)} aria-label={t("축소")} data-tip={t("축소")}><Icon name="minus" /></button>
+						<button class="tbtn pct mono tap" disabled={!graph.cards.size} data-tip={t("원래 크기로")} aria-label={`${Math.round(view.k * 100)}% · ${t("원래 크기로")}`} onclick={() => zoomBy(1 / (goal?.k ?? view.k))}>
 							{Math.round(view.k * 100)}%
 						</button>
-						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k >= MAX_ZOOM} onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} title={t("확대")}><Icon name="plus" /></button>
-						<button class="tbtn icon tap" disabled={!graph.cards.size} onclick={refit} aria-label={t("전체 보기")} title={t("전체 보기 (F)")}><Icon name="expand" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size || view.k >= MAX_ZOOM} onclick={() => zoomBy(ZOOM_STEP)} aria-label={t("확대")} data-tip={t("확대")}><Icon name="plus" /></button>
+						<button class="tbtn icon tap" disabled={!graph.cards.size} onclick={refit} aria-label={t("전체 보기")} data-tip={t("전체 보기 (F)")}><Icon name="expand" /></button>
 					</div>
 				</div>
 				<div class="lopt">
 					<span class="lopt-lbl">{t("카드 위치")}</span>
-					<button class="tbtn tap" onclick={arrange} disabled={!Object.keys(pins).length} title={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
+					<button class="tbtn tap" onclick={arrange} disabled={!Object.keys(pins).length} data-tip={t("옮긴 카드를 제자리로")}>{t("다시 배치")}</button>
 				</div>
-				<div class="lopt" title={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
+				<div class="lopt" data-tip={t("작업 중이거나 답을 기다리는 세션과 아직 읽지 않은 완료 세션 표시")}>
 					<span class="lopt-lbl">{t("진행 중만 표시")}</span>
 					<Switch checked={activeOnly} label={t("진행 중인 세션만 보기")} onchange={toggleActiveOnly} />
 				</div>
-				<div class="lopt" class:off={activeOnly} title={activeOnly ? t("'진행 중만 표시'가 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
+				<div class="lopt" class:off={activeOnly} data-tip={activeOnly ? t("'진행 중만 표시'가 켜져 있으면 꺼집니다") : t("완료된 서브에이전트도 캔버스에 표시")}>
 					<div class="lopt-txt">
 						<span class="lopt-lbl">{t("지난 서브에이전트")}</span>
 						{#if activeOnly}
@@ -1806,6 +1813,14 @@
 			opacity var(--motion-slow) var(--ease-std),
 			border-color var(--motion-slow) var(--ease-std);
 	}
+	.compact .card {
+		padding: 7px 8px; /* 8px vertical frame including the hairline, matching the compact graph heights */
+		column-gap: 8px;
+		grid-auto-rows: 32px;
+	}
+	.compact .meta i {
+		margin: 0 4px;
+	}
 	@media (hover: hover) {
 		.card:hover {
 			border-color: var(--text-faint);
@@ -1922,6 +1937,10 @@
 		font-size: var(--fs-xs);
 		line-height: 20px;
 		color: var(--text-faint);
+	}
+	.meta.counts {
+		display: block;
+		text-overflow: ellipsis;
 	}
 	.meta > * {
 		flex: none;

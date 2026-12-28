@@ -54,7 +54,7 @@
 	<RowOpen renaming={interactive && sb.groupRename.is(g.id)} onopen={() => app.openSidebarTab(n.server.id, members[0]!.id, g.id)} title={g.name}>
 		<span class="lead"><Icon name="group" />{#if pinned}<PinMark />{/if}</span>
 		<RowTitle text={g.name} />
-		{#if folded}<span class="cbadge tint {ACTIVITY_TONE[gstate]}" title={t("{n}개", { n: members.length }) + (gstate !== "idle" ? ` · ${ACTIVITY_LABEL[gstate]}` : "")}>{members.length}</span>{/if}
+		{#if folded}<span class="cbadge tint {ACTIVITY_TONE[gstate]}" data-tip={t("{n}개", { n: members.length }) + (gstate !== "idle" ? ` · ${ACTIVITY_LABEL[gstate]}` : "")}>{members.length}</span>{/if}
 	</RowOpen>
 </RowShell>
 

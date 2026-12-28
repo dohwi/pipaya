@@ -1,10 +1,13 @@
 <script lang="ts">
+	import Button from "../ui/Button.svelte";
+	import type { Continuation } from "../../lib/api";
+	import type { ServerLink } from "../../lib/server-link.svelte";
 	import EmptyState from "../ui/EmptyState.svelte";
 	import { modalLayer } from "../../lib/dialog";
 	import { backTrail } from "../../lib/back-steps.svelte";
 	import Select from "../ui/Select.svelte";
 	import { untrack } from "svelte";
-	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, URGENCY, type Activity } from "../../lib/activity";
+	import { ACTIVITY_ICON, ACTIVITY_LABEL, ACTIVITY_TONE, activitySummary, URGENCY, type Activity } from "../../lib/activity";
 	import type { PaletteChatStatus, PaletteItem } from "../../lib/store-model";
 	import { findChat, showWorkStatus, showRecentChats } from "../../lib/commands";
 	import { chatSearchMatches } from "../../lib/chat-search";
@@ -43,13 +46,65 @@
 
 	const chatPalette = $derived(spec?.closeShortcut === "findChat" || spec?.closeShortcut === "workStatus" || spec?.closeShortcut === "recentChats");
 	const workStatus = $derived(spec?.closeShortcut === "workStatus");
+	type Target = Continuation & { link: ServerLink };
+	let targets = $state.raw(new Map<string, Target>());
+	let busy = $state(false);
+	let refresh = $state(0);
+	// Fetch only while this list is open. Older servers keep their usual work list.
+	$effect(() => {
+		if (!workStatus) { targets = new Map(); return; }
+		void refresh;
+		const links = Object.values(app.links).filter(l => l.online && !l.cached);
+		for (const link of links) void link.continuationRevision;
+		let current = true;
+		const load = () => {
+			const found = new Map<string, Target>();
+			void Promise.all(links.map(async link => {
+				const rows = await link.api.continuations().catch(() => []);
+				for (const row of rows) found.set(`${link.id}:${row.id}`, { ...row, link });
+			})).then(() => { if (current) targets = found; });
+		};
+		const timer = setTimeout(load, 100);
+		// A known reset can expire without a session event. Never start work on a clock tick.
+		const clock = setTimeout(() => refresh++, 60_000);
+		return () => { current = false; clearTimeout(timer); clearTimeout(clock); };
+	});
+	function target(item: PaletteItem) {
+		if (!workStatus) return;
+		const row = targets.get(item.id);
+		if (!row || !row.link.online || row.link.cached || row.link !== app.links[row.link.id]) return;
+		const d = row.link.data;
+		if (!d.running[row.id] && !d.awaiting[row.id] && !d.compacting[row.id] && !d.queued[row.id]?.length) return row;
+	}
+	// Reading a failure clears its inbox badge, not the interruption itself.
+	const workItems = $derived((workStatus ? spec?.items ?? [] : []).map(item =>
+		target(item) ? { ...item, status: "failed" as const } : item));
+	const summary = $derived(activitySummary(workItems.map(activity)));
+	async function resume(rows: Target[]) {
+		if (busy) return;
+		busy = true;
+		let started = 0;
+		try {
+			for (const { link, id, revision } of rows) {
+				if (!link.online || link.cached || app.links[link.id] !== link) continue;
+				try {
+					await link.api.continueWork(id, revision);
+					started++;
+				} catch { /* A newer turn or another device may have claimed this one. */ }
+			}
+			app.toast(t("재개 요청 {count}건 · 건너뜀 {skipped}건", { count: started, skipped: rows.length - started }), started === rows.length ? "ok" : "warn");
+		} finally {
+			busy = false;
+			refresh++;
+		}
+	}
 	const workFilters = $derived<{ value: Filter; label: string }[]>([
-		{ value: "active", label: `${t("작업이 있는 대화")} · ${app.workSummary.active}` },
-		...URGENCY.map(value => ({ value, label: `${ACTIVITY_LABEL[value]} · ${app.workSummary.counts[value]}` })),
+		{ value: "active", label: `${t("작업이 있는 대화")} · ${summary.active}` },
+		...URGENCY.map(value => ({ value, label: `${ACTIVITY_LABEL[value]} · ${summary.counts[value]}` })),
 		{ value: "all", label: `${t("모든 상태")} · ${app.workChats.length}` },
 	]);
 	const matches = $derived.by(() => {
-		const all = uniqueBy(spec?.items ?? [], (i) => i.id);
+		const all = uniqueBy(workStatus ? workItems : spec?.items ?? [], (i) => i.id);
 		if (spec?.onquery) return all;
 		if (chatPalette) {
 			return all.filter((i) => (!workStatus || i.status !== "closed") &&
@@ -71,14 +126,17 @@
 		let offset = 0;
 		return URGENCY.map((value) => {
 			const rows = buckets.get(value) ?? [];
+			// Preserve newest-first within each set, and keep all actionable failures together.
+			if (value === "failed") rows.sort((a, b) => Number(!!target(b)) - Number(!!target(a)));
 			const start = offset;
 			offset += rows.length;
 			return { value, rows, start };
 		});
 	});
 	const items = $derived(workStatus ? groups.flatMap((x) => x.rows) : matches);
+	const resumable = $derived(workStatus ? items.flatMap(it => target(it) ?? []) : []);
 	const index = $derived(Math.max(0, items.findIndex((i) => i.id === selected)));
-	const activity = (it: PaletteItem): Activity => (!it.status || it.status === "closed" ? "idle" : it.status);
+	function activity(it: PaletteItem): Activity { return !it.status || it.status === "closed" ? "idle" : it.status; }
 	const select = (i: number) => (selected = items[i]?.id ?? null);
 
 	/** The header buttons swap one chat list for another: Back returns to the list before, as it was left. */
@@ -168,7 +226,7 @@
 			{/if}
 			<IconButton icon="x" size="sm" label={t("닫기")} onclick={close} />
 		</div>
-		<div class="controls">
+		<div class="controls" class:work={workStatus}>
 			<div class="sw">
 				<Icon name="search" />
 				<!-- A combobox (WAI-ARIA): the field keeps focus and names the highlighted option, so a screen reader reads each one as the arrows move. -->
@@ -178,7 +236,7 @@
 					maxlength={spec.onquery ? 512 : undefined}
 					oninput={() => { selected = null; spec?.onquery?.("", false); }}
 					onkeydown={onKey}
-					placeholder={chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
+					placeholder={workStatus ? t("제목, @이름, 폴더 검색") : chatPalette ? t("제목, @이름, 역할, 프로젝트, 폴더, 서버, 모델 검색") : t("검색…")}
 					spellcheck="false"
 					autocomplete="off"
 					role="combobox"
@@ -191,8 +249,14 @@
 			</div>
 			{#if spec.closeShortcut === "findChat" || workStatus}
 				<div class="filter">
-					<Select options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
+					<Select centered options={workStatus ? workFilters : filters} value={filter} label={t("상태")} size="sm" onchange={(value) => { filter = value; selected = null; if (listEl) listEl.scrollTop = 0; }} />
 				</div>
+			{/if}
+			{#if resumable.length}
+				<Button size="sm" variant="primary" {busy} onclick={() => resume(resumable)}>
+					{#if !busy}<Icon name="play" />{/if}
+					{resumable.length === 1 ? t("이어서 진행하기") : t("모두 이어하기 · {count}", { count: resumable.length })}
+				</Button>
 			{/if}
 		</div>
 		<div class="listwrap vfade">
@@ -200,8 +264,10 @@
 			{#if workStatus}
 				{#each groups as group (group.value)}
 					{#if group.rows.length}
-						<div role="group" aria-labelledby="{uid}-{group.value}">
-							<div class="group-title" id="{uid}-{group.value}"><Icon name={ACTIVITY_ICON[group.value]} />{ACTIVITY_LABEL[group.value]} <span class="cbadge tint {group.value === "idle" ? "neutral" : ACTIVITY_TONE[group.value as Activity]}">{group.rows.length}</span></div>
+						<div class="bucket" role="group" aria-labelledby="{uid}-{group.value}">
+							<div class="group-title" id="{uid}-{group.value}">
+								<span class="gico {ACTIVITY_TONE[group.value as Activity]}"><Icon name={ACTIVITY_ICON[group.value]} /></span>{ACTIVITY_LABEL[group.value]} <span class="cbadge tint {group.value === "idle" ? "neutral" : ACTIVITY_TONE[group.value as Activity]}">{group.rows.length}</span>
+							</div>
 							{#each group.rows as it, i (it.id)}{@render row(it, group.start + i)}{/each}
 						</div>
 					{/if}
@@ -217,7 +283,10 @@
 		</div>
 		</div>
 		{#if spec.loading && items.length || spec.incomplete}
-			<div class="feedback" role="status">{spec.loading ? t("목록을 불러오는 중…") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}</div>
+			<div class="feedback" role="status">
+				{spec.loading ? t("목록을 불러오는 중…") : spec.onquery ? t("검색 결과가 일부만 표시됩니다") : t("일부 서버의 대화 목록을 불러오지 못했습니다")}
+				{#if spec.more}<Button size="sm" variant="ghost" onclick={spec.more}>{t("계속 검색")}</Button>{/if}
+			</div>
 		{/if}
 		<div class="foot mono"><span>↑↓ {t("이동")}</span><span>Enter {t("선택")}</span><span>Esc {t("닫기")}</span></div>
 	</div>
@@ -228,6 +297,8 @@
 		class="it"
 		class:on={i === index}
 		class:dim={it.dim}
+		class:talk={!!it.chat}
+		class:task={workStatus}
 		id={optionId(i)}
 		role="option"
 		tabindex={i === index ? 0 : -1}
@@ -255,12 +326,19 @@
 			{/if}
 			{#if it.chat}<AgentBadge id={it.chat.id} server={it.chat.server} state={activity(it)} size={16} />{/if}
 			<span class="main">
-				{#if it.chat?.handle}<span class="name"><Handle text={it.chat.handle} state={activity(it)} /><span class="t">{it.title}</span></span>{:else}<span class="t">{it.title}</span>{/if}
-				{#if it.sub || it.when}<span class="s" title={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} title={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
+				{#if workStatus || it.chat?.handle}
+					<span class="name">
+						{#if it.chat?.handle}<Handle text={it.chat.handle} state={activity(it)} />{/if}
+						<span class="t">{it.title}</span>
+						{#if workStatus && it.current}<span class="cur"><Icon name="check" /></span>{/if}
+					</span>
+				{:else}<span class="t">{it.title}</span>{/if}
+				{#if it.sub || it.when}<span class="s" data-tip={it.sub}>{#if it.sub}<span class="mono">{it.sub}</span>{/if}{#if it.when}<time datetime={new Date(it.when).toISOString()} data-tip={fullTime(it.when)}>{livePast(it.when, { time: false })}</time>{/if}</span>{/if}
 			</span>
 			<!-- under a status heading the state is said already; a tag there is only for what the heading leaves out -->
-			{#if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}
-			{#if it.current}<span class="cur"><Icon name="check" /></span>{/if}
+			{#if target(it)}<Badge tone="warn" size="sm">{target(it)?.reason === "limit" ? t("사용 한도") : t("일시적 오류")}</Badge>
+			{:else if it.tag && !(workStatus && it.status !== "idle")}<Badge tone={it.chat ? ACTIVITY_TONE[activity(it)] : "neutral"} variant="outline" size="sm">{it.tag}</Badge>{/if}
+			{#if it.current && !workStatus}<span class="cur"><Icon name="check" /></span>{/if}
 		</div>
 
 	</div>
@@ -366,24 +444,63 @@
 			line-height: 20px;
 		}
 	}
+	.work :global(.btn) { flex: none; }
+	.work :global(.btn svg) { width: 14px; height: 14px; }
+	.work .sw:focus-within { border-color: var(--text-dim); }
+	@media (max-width: 640px) {
+		.controls.work { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+		.work .sw, .work .filter:last-child { grid-column: 1 / -1; }
+		.work .filter { min-width: 0; }
+	}
+	.bucket + .bucket {
+		margin-top: 8px;
+		padding-top: 8px;
+		border-top: 1px solid var(--border);
+	}
+	/* the glyph and name stand on the rows' logo and title columns */
 	.group-title {
 		display: flex;
 		align-items: center;
-		gap: 4px;
-		line-height: 18px; /* the count badge's height */
-		padding: 8px;
-		font-size: var(--fs-xs);
+		gap: 8px;
+		min-height: 36px;
+		line-height: 20px;
+		padding: 4px 8px;
+		font-size: var(--fs-sm);
 		font-weight: 600;
-		color: var(--text-dim);
+		color: var(--text);
 	}
+	.gico {
+		display: flex;
+		flex: none;
+		color: var(--text-faint);
+	}
+	.gico :global(svg) {
+		width: 16px;
+		height: 16px;
+	}
+	.gico.info { color: var(--info); }
+	.gico.ok { color: var(--ok); }
+	.gico.warn { color: var(--warn); }
+	.gico.danger { color: var(--danger); }
 	.feedback {
 		flex: none;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
 		margin: 0 16px 8px;
-	}
-	.feedback {
 		font-size: var(--fs-xs);
 		line-height: 16px;
 		color: var(--text-faint);
+	}
+	/* Give the ghost button its own gutter, so the label aligns with the field. */
+	.feedback:has(:global(button)) {
+		margin-inline-end: 4px;
+	}
+	@media (pointer: coarse) {
+		.feedback :global(.btn.sm) {
+			min-height: 44px;
+		}
 	}
 	.listwrap {
 		flex: 0 1 auto;
@@ -486,6 +603,41 @@
 		display: grid;
 		color: var(--text-dim);
 	}
+	/* phone: a chat's place, model and time wrap under its title instead of being cut; the marks stay on the title's line */
+	@media (max-width: 640px) {
+		.talk .hit { align-items: flex-start; }
+		.talk .hit > :global(.agent) { margin-top: 2px; /* off-scale: 16px logo centred on the 20px title line */ }
+		.talk .hit > :global(.badge) { margin-top: 1px; /* off-scale: 18px badge centred on the 20px title line */ }
+		.talk .cur { margin-top: 2px; /* off-scale: 16px check centred on the 20px title line */ }
+		.talk .s {
+			display: block;
+			width: 100%;
+			white-space: normal;
+			text-wrap: balance;
+			overflow-wrap: anywhere;
+		}
+		.talk .s time { white-space: nowrap; }
+	}
+	/* A shared second line spans under the badge so it never steals space from the path. */
+	.task .hit {
+		display: grid;
+		grid-template-columns: 16px minmax(0, 1fr) auto;
+		row-gap: 0;
+		align-items: center;
+	}
+	.task .main { display: contents; }
+	.task .name { grid-column: 2; grid-row: 1; }
+	.task .hit > :global(.agent), .task .hit > :global(.badge), .task .cur { margin-top: 0; }
+	.task .hit > :global(.badge) { grid-area: 1 / 3; justify-self: end; }
+	.task .s {
+		grid-area: 2 / 2 / 3 / -1;
+		display: flex;
+		justify-content: space-between;
+		gap: 8px;
+		white-space: nowrap;
+		text-wrap: nowrap;
+	}
+	.task .s .mono + time::before { content: none; }
 	.lprev {
 		display: block;
 		flex: none;

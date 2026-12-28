@@ -22,7 +22,7 @@ import { OptionalTier, Thinking, Tier } from "./schemas.ts";
 import { usesResponsesForMedia } from "./media-input.ts";
 import { createOpenRouterCatalog, type OpenRouterCatalog } from "./openrouter-catalog.ts";
 import { ModelIcons } from "./model-icons.ts";
-import { DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
+import { ASK_USER_TOOL, DEFAULT_TOOLS, TOGGLEABLE_TOOLS, isInside } from "./tools.ts";
 import { DEFAULT_STALL_MINUTES, MAX_CONCURRENT_SUBAGENTS, MAX_SUBAGENT_MINUTES, MAX_SUBAGENT_TURNS, NO_LIMIT } from "./subagents.ts";
 import { THINKING_LEVELS, type SqliteCredentialStore, type ThinkingLevel } from "./store.ts";
 import { AcpProfileSchema, isAcpProvider } from "./acp/profiles.ts";
@@ -218,7 +218,17 @@ export const SystemPromptInfo = Type.Object({
 	fallback: Type.String({ description: "Built-in DEFAULT_SYSTEM_PROMPT" }),
 });
 export const DefaultsResult = Type.Object({ defaults: DefaultsBody, effectiveDefaults: DefaultsBody });
-export const ToolsBody = Type.Object({ disabled: Type.Array(Type.String(), { description: "Switchable tools off by default unless overridden in a session. Unknown or locked names are rejected" }) }, { additionalProperties: false });
+/** A separate owner preference: legacy tool switches never grant automatic approval. */
+export const ApprovalMode = Type.Union([Type.Literal("off"), Type.Literal("smart"), Type.Literal("always")], {
+	description: "off: never ask, ask_user switched off; smart: ask for significant or irreversible work; always: ask before every gated tool. Only the owner changes it.",
+});
+export type ApprovalModeValue = Static<typeof ApprovalMode>;
+const APPROVAL_MODES: readonly ApprovalModeValue[] = ["off", "smart", "always"];
+const DEFAULT_APPROVAL_MODE: ApprovalModeValue = "smart";
+export const ToolsBody = Type.Object({
+	disabled: Type.Array(Type.String(), { description: "Switchable tools off by default unless overridden in a session. Unknown or locked names are rejected" }),
+	approvalMode: Type.Optional(ApprovalMode),
+}, { additionalProperties: false });
 export const DelegatePolicy = Type.Object({
 	// Optional so settings saved before the role policy existed (and older clients) still validate; they read as `defined`.
 	roles: Type.Optional(Type.Union([Type.Literal("defined"), Type.Literal("any")], { description: "defined: `role` must name a role file (the default); any: a role name with no file is a general read-only subagent that takes the task as its instructions" })),
@@ -246,6 +256,7 @@ function readDelegatePolicy(saved: Record<string, unknown>): Record<string, unkn
 }
 export const ToolsInfo = Type.Object({
 	delegate: Type.Optional(DelegatePolicy),
+	approvalMode: ApprovalMode,
 	toggleable: Type.Array(Type.String(), { description: "Tools that can be switched off" }),
 	acp: Type.Optional(Type.Array(Type.String(), { description: "Switchable pipaya tools available on CLI chats" })),
 	locked: Type.Array(Type.String(), { description: "Built-in tools that always stay on" }),
@@ -439,14 +450,44 @@ export class Configuration {
 		return [];
 	}
 
-	setDisabledTools(disabled: string[]) {
+	/**
+	 * The saved approval mode, else `smart`. Switched-off `ask_user` (legacy and current alike) never opts anyone in:
+	 * a database without a saved mode reads as `smart`, which only ever asks, so nothing is loosened by an upgrade.
+	 */
+	approvalMode(): ApprovalModeValue {
+		const row = this.db.query("SELECT data FROM settings WHERE key = 'approval_mode'").get() as { data: string } | null;
+		if (!row) return DEFAULT_APPROVAL_MODE;
+		try {
+			const saved: unknown = JSON.parse(row.data);
+			// Imports or older clients can replace only the server tool list. Session overrides cannot restore a stale grant.
+			if (saved === "off" && !this.disabledTools().includes(ASK_USER_TOOL)) return DEFAULT_APPROVAL_MODE;
+			return APPROVAL_MODES.includes(saved as ApprovalModeValue) ? (saved as ApprovalModeValue) : DEFAULT_APPROVAL_MODE;
+		} catch { return DEFAULT_APPROVAL_MODE; }
+	}
+
+	/**
+	 * Save the tool switches and, when given, the approval mode, in one transaction. `approvalMode` left out keeps the
+	 * saved mode, except that flipping `ask_user` without naming a mode resets it to `smart`: the two settings must agree
+	 * (`off` <=> `ask_user` off), and an older client that only knows the switches cannot be trusted to say which mode it meant.
+	 */
+	setDisabledTools(disabled: string[], approvalMode?: ApprovalModeValue) {
 		const can = this.toggleable();
 		const bad = disabled.find((n) => !can.includes(n));
 		if (bad) throw badRequest(`${bad} cannot be switched off`);
+		const before = this.disabledTools();
 		// Saving unrelated switches must not undo a preference for an extension that is temporarily stopped.
-		const absent = this.disabledTools().filter(n => !can.includes(n) && !DEFAULT_TOOLS.includes(n));
-		const data = JSON.stringify([...absent, ...can.filter((n) => disabled.includes(n))]);
-		this.db.query("INSERT INTO settings (key, data) VALUES ('disabled_tools', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data });
+		const absent = before.filter(n => !can.includes(n) && !DEFAULT_TOOLS.includes(n));
+		const next = [...absent, ...can.filter((n) => disabled.includes(n))];
+		const askOff = next.includes(ASK_USER_TOOL);
+		if (approvalMode === "off" && !askOff) throw badRequest("approvalMode off needs ask_user switched off too");
+		if (approvalMode !== undefined && approvalMode !== "off" && askOff) throw badRequest(`approvalMode ${approvalMode} needs ask_user switched on`);
+		const current = this.approvalMode();
+		const mode = approvalMode ?? (askOff === before.includes(ASK_USER_TOOL) ? current : DEFAULT_APPROVAL_MODE);
+		const data = JSON.stringify(next);
+		this.db.transaction(() => {
+			this.db.query("INSERT INTO settings (key, data) VALUES ('disabled_tools', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data });
+			this.db.query("INSERT INTO settings (key, data) VALUES ('approval_mode', $data) ON CONFLICT(key) DO UPDATE SET data = $data").run({ data: JSON.stringify(mode) });
+		})();
 		return this.toolsInfo();
 	}
 
@@ -493,7 +534,8 @@ export class Configuration {
 
 	toolsInfo() {
 		const can = this.toggleable();
-		return { delegate: this.delegatePolicy(), toggleable: can, acp: can.filter((name) => ACP_BRIDGE_TOOLS.has(name)), locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled: this.disabledTools().filter((n) => can.includes(n)) };
+		const disabled = this.disabledTools().filter((n) => can.includes(n));
+		return { delegate: this.delegatePolicy(), approvalMode: this.approvalMode(), toggleable: can, acp: can.filter((name) => ACP_BRIDGE_TOOLS.has(name)), locked: DEFAULT_TOOLS.filter((n) => !can.includes(n)), disabled };
 	}
 
 	list(): CustomProvider[] {

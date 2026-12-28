@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { getLang } from "../src/lib/i18n";
 import { removalHint, flagVariable, serverFields, serverProvides, srvKey } from "../src/lib/server-extension";
 
 describe("server extension helpers", () => {
@@ -48,6 +49,34 @@ describe("server extension helpers", () => {
 		expect(r.fields![1]!.when).toEqual({ key: "role", equals: "b" });
 		const later = serverFields({ settings: [{ key: "url", type: "string", label: "주소", when: { key: "role", equals: "b" } }, role] } as never);
 		expect(later.problem).toMatch(/^settings\[0\]\.when\.key/);
+	});
+	test("tab labels are translated and trimmed without changing conditions or defaults", () => {
+		const settings = [
+			{ key: "enabled", type: "boolean", label: "Enabled", default: false, tab: "  Basic  " },
+			{ key: "host", type: "string", label: "Host", tab: "Network", when: { key: "enabled", equals: true } },
+		];
+		const tabs = (Network: string) => serverFields({ settings, translations: { [getLang()]: { Basic: "General", Network } } }).fields!;
+		const fields = tabs("Connection");
+		expect(fields.map(f => f.tab)).toEqual(["General", "Connection"]);
+		expect(fields[0]!.default).toBe(false);
+		expect(fields[1]!.when).toEqual(settings[1]!.when);
+		for (const ambiguous of ["General", "y".repeat(41)]) expect(tabs(ambiguous).map(f => f.tab)).toEqual(["Basic", "Network"]);
+	});
+	test("unsupported tab hints leave a usable form; only 2–8 distinct labels form tabs", () => {
+		const tabs = (...labels: unknown[]) => {
+			const settings = labels.map((tab, i) => ({ key: `f${i}`, label: `Field ${i}`, type: "string", tab }));
+			const result = serverFields({ settings });
+			expect(result.problem).toBeUndefined();
+			expect(result.fields!.map(f => f.key)).toEqual(settings.map(f => f.key));
+			return result.fields!.map(f => f.tab);
+		};
+		const invalid = [null, 7, {}, "", "   ", "x".repeat(41)];
+		const valid = ["Basic", "Basic", "x".repeat(40)];
+		expect(tabs(...invalid, ...valid)).toEqual([...invalid.map(() => undefined), ...valid]);
+		expect(tabs("Only", "Only")).toEqual([undefined, undefined]);
+		const eight = Array.from({ length: 8 }, (_, i) => `Tab ${i}`);
+		expect(tabs(...eight)).toEqual(eight);
+		expect(tabs(...eight, "Extra")).toEqual(Array(9).fill(undefined));
 	});
 	test("a broken form is reported as text instead of throwing", () => {
 		const r = serverFields({ settings: [{ key: "x", type: "nope", label: "X" }] });

@@ -11,7 +11,7 @@
 	const load = () => import("./ItemIconDialog.svelte");
 </script>
 
-<button type="button" class="edit" aria-label={t("아이콘 바꾸기")} title={t("아이콘 바꾸기")} onclick={() => (open = true)}>
+<button type="button" class="edit" aria-label={t("아이콘 바꾸기")} data-tip={t("아이콘 바꾸기")} onclick={() => (open = true)}>
 	<ItemIcon {serverId} {kind} {id} {cwd} {refresh} {off} {placeholder} large />
 	<span class="pen"><Icon name="pencil" /></span>
 </button>

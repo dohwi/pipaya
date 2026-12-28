@@ -36,13 +36,13 @@
 	import type { Point } from "../../lib/press-menu";
 	import { drag } from "../../lib/dnd.svelte";
 	import { blockDrag, type DirSrc } from "../../lib/block-drag";
-	import { applyDirDrop, leaveToStandalone, moveManualProject, resolveDirDrop, resolveGapDrop, type BlockDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
+	import { applyDirDrop, leaveToStandalone, moveProjectBlock, includeClosedMembers, resolveDirDrop, resolveGapDrop, type BlockDrop, type DirDropHit, type TopBlockGeometry } from "../../lib/dir-drop";
 	import { InlineRename } from "../../lib/inline-rename.svelte";
 	import { registerRenamePlace } from "../../lib/rename-places";
 	import { DragMarks } from "../../lib/drag-marks.svelte";
-	import { dirPaneCount, isScheduledDir, orderWithHomes, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
+	import { dirPaneCount, isScheduledDir, orderWithHomes, tabOf, underOf, workDir, type DirBlock, type Tab } from "../../lib/nav";
 	import { dissolveProject, flattenBlocks, isManualRoot, projectHomeDir, projectKey, type SidebarBlock } from "../../lib/projects";
-	import { dirKey, connectionState, edgeOf, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
+	import { dirKey, connectionState, edgeOf, listingAction, headMenuEntries, leafName, newKey, newMenuEntries, orderServers, projectMenuEntries, rowMenuEntries, targetId, type RowActions } from "../../lib/sidebar-model";
 	import type { Group, Session } from "../../lib/types";
 	import { isTerminalId, platformName } from "../../lib/terminal";
 	import { indexFolderLabels, indexProjectLabels } from "../../lib/sidebar-labels";
@@ -118,6 +118,13 @@
 		return orderServers(list);
 	});
 
+	// Carry local folds before the newly wrapped rows paint, without editing shared settings.
+	$effect.pre(() => {
+		for (const n of nodes) {
+			if (n.loaded) untrack(() => app.sidebar.carryTreeFolds(n.server.id, n.dirs, n.repos));
+		}
+	});
+
 	/* Freeze the order as listed, so nothing jumps when tabs close or group. */
 	$effect(() => {
 		for (const n of nodes)
@@ -152,23 +159,29 @@
 	// of sliding a separate rectangle across the moving siblings. Resume with a fresh placement.
 	const SLIDE_ROW = `:scope:not(:has(.folding)) ${OPEN_ROW}`;
 	/** The open row, when the list has it out of view (null while it is visible or missing). */
-	function offscreen(host: HTMLElement): HTMLElement | null {
-		const row = host.querySelector<HTMLElement>(OPEN_ROW);
+	function offscreen(host: HTMLElement, selector: string): HTMLElement | null {
+		const row = host.querySelector<HTMLElement>(selector);
 		if (!row) return null;
 		const box = host.getBoundingClientRect();
 		const r = row.getBoundingClientRect();
 		return r.top >= box.top && r.bottom <= box.bottom ? null : row;
 	}
+	// A late session_updated rebuilds activeTab. Only an actual change of location should restart scrolling.
+	const activeLocation = $derived(JSON.stringify([app.serverId, app.activeTab?.dir.path ?? app.workdirAbs, app.activeTab?.tab.id, app.activeTab?.tab.kind === "session" && app.activeTab.tab.under]));
+	let lastMove = untrack(() => app.movedRow);
 	$effect(() => {
+		// Follow the moved row through its opening transition, even if another chat is active.
+		const moved = app.movedRow !== lastMove ? app.movedRow : null;
 		void app.activeId;
-		void app.sidebar.folded;
-		void app.sidebar.openDirs;
 		void app.tabProject;
-		void app.activeTab;
+		void activeLocation;
+		void app.sidebar.revealTick;
 		const host = listEl;
 		if (!host) return;
+		lastMove = app.movedRow;
+		const selector = moved ? `.dirblock[data-server="${CSS.escape(moved.server)}"] .item[data-sidebar-tab="${CSS.escape(moved.id)}"]:not(.fold[inert] *)` : OPEN_ROW;
 		schedule(host, () => {
-			const row = offscreen(host);
+			const row = offscreen(host, selector);
 			return row ? () => row.scrollIntoView({ block: "nearest" }) : undefined;
 		});
 		// A folder unfolds over `normal` and the open row keeps moving under it: look once more when it has settled. The
@@ -176,7 +189,7 @@
 		// end of each (`introend` / `outroend`, caught on the way down since they do not bubble) is the real cue; the timer
 		// covers a change with no transition. Only until the user takes the list in hand (or a few seconds pass): a folder
 		// they open later must not pull the list back to the open row.
-		const look = () => offscreen(host)?.scrollIntoView({ block: "nearest" });
+		const look = () => offscreen(host, selector)?.scrollIntoView({ block: "nearest" });
 		// an outro ends before its block leaves the DOM (and the gaps around it change with it): look on the next frame
 		let frame = 0;
 		const later = () => {
@@ -284,6 +297,12 @@
 		const j = ids.indexOf(x);
 		return i >= 0 && j >= 0 && (edge === "before" ? j === i + 1 : j === i - 1);
 	};
+	function listingAt(n: Node, x: Tab, id: string, pt: { x: number; y: number }) {
+		const action = listingAction(tabOf(n.dirs, id)?.tab, x, app.sidebar.isTabPinned(n.server.id, id), (key) => app.session(key));
+		if (!action) return null;
+		const r = document.elementFromPoint(pt.x, pt.y)?.closest(".item")?.getBoundingClientRect();
+		return r ? { action, split: pt.x >= r.left + r.width * 0.65 } : null;
+	}
 	const tabHover = (n: Node, d: DirBlock, x: Tab) => (pt: { x: number; y: number } | null) => {
 		const raw = pt ? reorderEdge(d, x.id, pt) : null;
 		const blocked = !!raw && (acrossPins(n, d, x.id, drag.id) || acrossNest(d, x.id, drag.id) || inPlace(d, x.id, drag.id, raw));
@@ -292,6 +311,7 @@
 		const carriedScheduled = Boolean(drag.id && app.session(drag.id)?.scheduled);
 		const pairs = !!pt && !raw && !isScheduledDir(d.path) && !carriedScheduled && !isGroupId(drag.id) && !(x.kind === "group" && x.members.some((m) => m.id === drag.id));
 		marks.hover(x.id, pairs);
+		marks.listing = pairs && pt && drag.id ? listingAt(n, x, drag.id, pt) : null;
 	};
 	const tabDropAt = (n: Node, d: DirBlock, x: Tab) => async (id: string, pt: { x: number; y: number }) => {
 		// drag.id is already cleared when drop runs, so pass the dropped id explicitly
@@ -304,7 +324,11 @@
 			app.sidebar.moveTab(n.server.id, now, id, x.id, edge === "after");
 		} else if (isScheduledDir(d.path) || isGroupId(id) || app.session(id)?.scheduled) return;
 		else if (x.kind === "group") void app.addToGroup(id, x.id);
-		else void app.groupWith(id, x.id);
+		else {
+			const action = listingAt(n, x, id, pt);
+			if (action && !action.split) await app.setListedUnder(id, action.action === "nest" ? x.id : null, true, n.server.id);
+			else void app.groupWith(id, x.id);
+		}
 	};
 	/** A row inside a group: something dropped on it joins that group. */
 	const memberTarget = (n: Node, m: { id: string }) => ({
@@ -320,10 +344,12 @@
 		const sid = n.server.id;
 		const rawDirOrder = (app.rawDirsByServer[sid] ?? n.dirs).map((d) => d.path);
 		if (kind === "project") {
-			const members = n.projectLabels.get(dragPath)?.manual?.dirs;
-			if (!members) return;
-			const order = moveManualProject(n.blocks, rawDirOrder, dragPath, drop, members);
-			if (order) app.sidebar.setDirOrder(sid, orderWithHomes(order, n.dirs));
+			const members = n.projectLabels.get(dragPath)?.manual?.dirs ?? [];
+			const order = moveProjectBlock(n.blocks, rawDirOrder, dragPath, drop, members);
+			if (order) {
+				const placed = includeClosedMembers(orderWithHomes(order, n.dirs), dragPath, drop.id, app.sidebar.dirOrder[sid] ?? [], n.repos, app.sidebar.overrides(sid));
+				app.sidebar.setDirOrder(sid, placed);
+			}
 			return;
 		}
 		const res = applyDirDrop(
@@ -547,10 +573,15 @@
 		const to = n.repos[path];
 		return !!from && !!to && from.root === to.root && to.top === path && from.top !== path;
 	};
+	const detaches = (n: Node, path: string, id: string) => {
+		const at = tabOf(n.dirs, id);
+		return at?.tab.kind === "session" && !!at.tab.under && (at.dir.path === path || workDir(at.tab.session) === path);
+	};
 	/** Let go on a folder: a split-tab pane steps out of its group, as a tab of its own; a lone conversation moves to work there. */
-	const acceptsOnDir = (n: Node, path: string) => (id: string) => n.current && (!!app.groupOf(id) || movesTo(n, id, path));
+	const acceptsOnDir = (n: Node, path: string) => (id: string) => n.current && (!!app.groupOf(id) || detaches(n, path, id) || movesTo(n, id, path));
 	const dropOnDir = (n: Node, path: string) => (id: string) => {
 		if (app.groupOf(id)) void app.leaveGroup(id);
+		else if (detaches(n, path, id)) void app.setListedUnder(id, null, true, n.server.id);
 		else if (movesTo(n, id, path)) void app.moveWorkdir(id, path);
 	};
 	/** The "+" of a server or directory: a conversation or a terminal, both starting in that place. */
@@ -664,7 +695,7 @@
 			pinned: app.sidebar.isPinned(n.server.id, path),
 			rename: () => dirRename.start(key, shortLabel(n, path)),
 			// a git project's folders show their branch, not an icon
-			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || manualProj)
+			setIcon: canSetIcon(n) && n.repos[path] !== undefined && (!proj || proj.parent || manualProj)
 				? () => (iconEdit = { server: n.server.id, key: folderIconKey(path, n.repos[path]), title: shortLabel(n, path), face: markOf(path, n.repos[path]?.root, n.home, givenName(n)) })
 				: undefined,
 			copyPath: () => void copyText(path).then((ok) => app.toast(ok ? t("경로를 복사했습니다") : t("복사하지 못했습니다"), ok ? "ok" : "error")),
@@ -819,19 +850,18 @@
 	/** Scheduled tasks of the open server: the button shows for any server that has the feature, even with none (so it can be found). */
 	const scheduled = $derived(app.schedules.all(app.serverId));
 	const workTip = $derived([app.prefs.bindings.workStatus ? `${t("작업 현황")} (${formatCombo(app.prefs.bindings.workStatus)})` : t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · "));
-	/**
-	 * Room for the work status badges. The idle one is last and wraps out by itself; the states worth a look never may. When
-	 * they need more than the row has, the row's name goes first (its icon, tooltip and label stay), then the badges' glyphs.
-	 */
+	// Measure the actual digits (including 99+). Idle alone may wrap out of view; keep the other glyphs even at 220px.
 	let workW = $state(0);
 	let workNameW = $state(0);
+	let numberWidths = $state<Partial<Record<Activity, number>>>({});
 	const workFit = $derived.by(() => {
 		const digits = URGENCY.flatMap((s) => (s !== "idle" && app.workSummary.counts[s] ? [String(Math.min(app.workSummary.counts[s], 100)).length] : []));
 		if (!workW || !digits.length) return "";
-		const need = (box: number) => digits.reduce((w, d) => w + box + d * 7, (digits.length - 1) * 4);
-		const room = workW - 48; // the row's padding (24), its icon (16) and the gap after it (8)
-		if (need(21) <= room - workNameW - 8) return "";
-		return need(21) <= room ? "nameless" : "nameless bare";
+		const need = (icon: number) => digits.reduce((w, d) => w + 8 + icon + 2 + d * 7, (digits.length - 1) * 4);
+		const room = workW - 44;
+		if (need(12) <= room - workNameW - 4) return "";
+		if (need(12) <= room) return "nameless";
+		return need(10) <= room ? "nameless small-icons" : "nameless bare";
 	});
 	const schedulesShown = $derived(!!app.serverId && app.schedules.supported(app.serverId));
 	// Measure the actual translation and optional count, even while labels are out of flow.
@@ -840,17 +870,20 @@
 	let scheduleWidth = $state(0);
 	let settingsWidth = $state(0);
 	let badgeWidth = $state(0);
-	// Per button: 16px padding, 16px icon and 8px gap. Allow for the first inset and rounding.
+	// Equal cells need room for the widest translation, 16px icon, 8px gap, 4px inner and 12px outer padding.
 	const navNeed = $derived(
-		6 + 40 * (schedulesShown ? 3 : 2) + graphWidth + settingsWidth +
-		(schedulesShown ? scheduleWidth + (scheduled.count ? badgeWidth + 8 : 0) : 0),
+		(schedulesShown ? 3 : 2) * (24 + Math.max(
+			graphWidth + 16, settingsWidth + 16,
+			schedulesShown ? 8 + scheduleWidth + (scheduled.count ? badgeWidth + 4 : 0) : 0,
+		)) + 2, // rounding allowance
 	);
 	const graphTip = $derived(app.prefs.bindings.openGraph ? `${t("그래프 뷰")} (${formatCombo(app.prefs.bindings.openGraph)})` : t("그래프 뷰"));
-	const schedulesTip = $derived(scheduled.next === null ? t("예약 작업") : `${t("예약 작업")} · ${t("다음 실행: {when}", { when: liveNext(scheduled.next) })}`);
+	const schedulesLabel = $derived([t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" "));
+	const schedulesTip = $derived(scheduled.next === null ? schedulesLabel : `${schedulesLabel} · ${t("다음 실행: {when}", { when: liveNext(scheduled.next) })}`);
 	/** Only an optional update is green; a version mismatch (the app and server cannot work together) stays amber. A saved model that no longer works (`problems`) outranks an update. */
 	const alertTone = $derived(problems ? "danger" : app.compat === "ok" ? "ok" : "warn");
 	/** Something in settings needs the user: a newer app or server build, or the two out of step. Connection state is not here: the sidebar's server block already shows it. */
-	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : "");
+	const settingsAlert = $derived(problems ? t("설정 문제 {n}", { n: problems }) : app.compat !== "ok" ? t("업데이트 필요") : updater.visible ? t("업데이트 있음") : serverUpdater.available ? t("서버 업데이트 있음") : extensionUpdates.any ? t("업데이트 있음") : "");
 	const settingsTip = $derived([t("설정"), settingsAlert, updater.current ? `v${updater.current}` : ""].filter(Boolean).join(" · "));
 	/** Elements inside the sidebar whose hover state is tracked explicitly (avoids sticky CSS `:hover` across overlays/WebViews). */
 	const SIDEBAR_HOVER_TARGETS = ".srvhead, .dir, .proj, .item, .grprow, .dirnew, .more, .gfold, .navbtn";
@@ -887,32 +920,34 @@
 		<ExtensionPanels placement="sidebar" />
 		<ExtensionMount slot="sidebar.bottom" />
 		<!-- the work status takes a whole row: up to five states can count at once. The other three share the row under it -->
-		<button class="navbtn wide work {workFit}" bind:clientWidth={workW} onclick={showWorkStatus} title={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
+		<button class="navbtn wide work {workFit}" bind:clientWidth={workW} onclick={showWorkStatus} data-tip={workTip} aria-label={[t("작업 현황"), app.workSummary.label].filter(Boolean).join(" · ")}>
 			<span class="sico"><Icon name="inbox" /></span> <span class="wname" bind:offsetWidth={workNameW}>{t("작업 현황")}</span>
 			<!-- one badge per state, most urgent first: what does not fit wraps out of the one-line box, so the quietest goes first (the tooltip has them all) -->
 			<span class="wcounts">
 				{#each URGENCY as state (state)}
 					{@const count = app.workSummary.counts[state]}
 					{#if count}
-						<span class="wcount {ACTIVITY_TONE[state]}" title="{ACTIVITY_LABEL[state]} {count}"><Icon name={ACTIVITY_ICON[state]} />{count > 99 ? "99+" : count}</span>
+						<span class="wcount {ACTIVITY_TONE[state]}" data-tip="{ACTIVITY_LABEL[state]} {count}">
+							<Icon name={ACTIVITY_ICON[state]} /><span bind:offsetWidth={numberWidths[state]}>{count > 99 ? "99+" : count}</span>
+						</span>
 					{/if}
 				{/each}
 			</span>
 		</button>
 		<div class="navrow" class:compact={navWidth > 0 && navWidth < navNeed} bind:clientWidth={navWidth}>
-		<button class="navbtn part" class:on={app.graphOpen} onclick={() => app.toggleGraph()} title={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
-			<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
-		</button>
-		{#if schedulesShown}
-			<button class="navbtn part" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} title={schedulesTip} aria-label={[t("예약 작업"), scheduled.count || ""].filter(Boolean).join(" ")}>
-				<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
-				{#if scheduled.count}<span class="cbadge neutral" bind:offsetWidth={badgeWidth}>{scheduled.count}</span>{/if}
+			<button class="navbtn part wide" class:on={app.graphOpen} onclick={() => app.toggleGraph()} data-tip={graphTip} aria-label={t("그래프 뷰")} aria-pressed={app.graphOpen} aria-current={app.graphOpen ? "page" : undefined}>
+				<span class="sico"><Icon name="fork" /></span><span class="nname" bind:offsetWidth={graphWidth}>{tc("nav", "그래프")}</span>
 			</button>
-		{/if}
-		<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
-		<button class="settings navbtn part" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} title={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
-			<span class="sico"><Icon name="settings" />{#if settingsAlert || extensionUpdates.any}<Pin tone={alertTone} label={settingsAlert || t("업데이트 있음")} />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
-		</button>
+			{#if schedulesShown}
+				<button class="navbtn part wide" onclick={() => ((app.schedulesDialog = true), (app.sidebar.open = false))} data-tip={schedulesTip} aria-label={schedulesLabel}>
+					<span class="sico"><Icon name="clock" /></span><span class="nname" bind:offsetWidth={scheduleWidth}>{tc("nav", "예약")}</span>
+					{#if scheduled.count}<span class="cbadge" bind:offsetWidth={badgeWidth}>{scheduled.count > 99 ? "99+" : scheduled.count}</span>{/if}
+				</button>
+			{/if}
+			<!-- the phone drawer steps aside for the sheet (like the graph view does): it was left open behind it, two layers deep -->
+			<button class="settings navbtn part wide" aria-label={settingsAlert ? `${t("설정")} · ${settingsAlert}` : t("설정")} data-tip={settingsTip} onclick={() => (app.openSettings(), (app.sidebar.open = false))}>
+				<span class="sico"><Icon name="settings" />{#if settingsAlert}<Pin tone={alertTone} size="sm" />{/if}</span><span class="nname" bind:offsetWidth={settingsWidth}>{t("설정")}</span>
+			</button>
 		</div>
 	</div>
 </aside>
@@ -1138,11 +1173,11 @@
 	:global(:where(.side) .list .item.active) {
 		background: transparent;
 	}
-	/* the open tab: a soft wash that fades out to the right and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
+	/* the open tab: a soft even wash and a lifted title; no bar and no outline (a framed row inside the framed card read as a box in a box) */
 	:global(:where(.side) .list .slide-ind),
 	:global(:where(.side) .list:not([data-indicator-ready]) .srv:not(.off) :is(.item.active, .dir.folded.cur, .dir.empty.cur, .proj.shown):not(.fold[inert] *, .proj.shown ~ .fold *)) {
 		border-radius: var(--radius-control) !important;
-		background: linear-gradient(90deg, color-mix(in srgb, var(--text) 13%, transparent), color-mix(in srgb, var(--text) 5%, transparent));
+		background: color-mix(in srgb, var(--text) 9%, transparent);
 	}
 	:global(:where(.side) .list .slide-ind) {
 		z-index: 1; /* above the server band's own background, which would otherwise hide it; the wash is translucent */
@@ -1163,18 +1198,26 @@
 		text-align: left;
 		outline-offset: -1px;
 	}
+	.navbtn.work {
+		position: relative;
+		overflow: clip;
+		gap: 4px;
+	}
 	.wname {
 		flex: none;
+		padding-right: 4px; /* keep 8px between the name and the first badge */
+		white-space: nowrap;
 	}
 	/* out of the row but still measured, so it comes back as soon as there is room */
 	.nameless .wname {
 		position: absolute;
+		right: 0; /* a long translation must not extend the scrollable edge */
 		visibility: hidden;
 	}
 	.wcounts {
 		flex: 1;
 		min-width: 0;
-		height: 18px;
+		height: 20px;
 		overflow: hidden;
 		display: flex;
 		flex-wrap: wrap;
@@ -1186,26 +1229,28 @@
 		align-items: center;
 		justify-content: center;
 		box-sizing: border-box;
-		min-width: 18px;
-		height: 18px;
+		min-width: 20px;
+		height: 20px;
 		padding: 0 4px;
-		border-radius: var(--radius-pill);
+		border-radius: var(--radius-xs);
 		background: var(--bg-active);
 		color: var(--text-dim);
 		font-size: var(--fs-2xs);
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
-		line-height: 18px;
+		line-height: 20px;
 	}
 	.wcount :global(svg) {
 		width: 12px;
 		height: 12px;
-		margin-right: 1px; /* optical: the glyph keeps 1.5px of its own box clear, so the digits stand about 2px off it */
+		margin-right: 2px; /* optical: leave about 4px between the glyph ink and digit */
+		flex: none;
 	}
 	.wcount.info { background: var(--info-soft); color: var(--info); }
 	.wcount.ok { background: var(--ok-soft); color: var(--ok); }
 	.wcount.warn { background: var(--warn-soft); color: var(--warn); }
 	.wcount.danger { background: var(--danger-soft); color: var(--danger); }
+	.small-icons .wcount :global(svg) { width: 10px; height: 10px; }
 	/* the last resort: until then the glyphs stay, so colour is never the only cue */
 	.bare .wcount :global(svg) {
 		display: none;
@@ -1215,34 +1260,49 @@
 		border-top: 1px solid var(--border);
 	}
 	.navrow {
-		display: flex;
+		display: grid;
+		grid-auto-flow: column;
+		grid-auto-columns: minmax(0, 1fr);
 		align-items: center;
 	}
-	/* graph view, scheduled tasks, settings: they share the row's width; if one label would clip, keep only icons and the count */
 	.navbtn.part {
-		flex: 0 1 auto;
-		min-width: 0; /* as wide as its name, 16px from name to next glyph: sharing out the leftover width put the glyphs on thirds of a pixel */
-		width: auto;
-		padding: 0 8px;
-		font-size: var(--fs-sm);
-	}
-	.navbtn.part:first-child {
-		padding-left: 12px; /* the glyph stays on the work status glyph's column */
-	}
-	.nname { flex: none; white-space: nowrap; }
-	.navrow.compact { position: relative; overflow: clip; }
-	.compact .nname { position: absolute; visibility: hidden; }
-	.compact .navbtn.part {
-		flex: 1;
+		position: relative;
+		min-width: 0;
 		justify-content: center;
 		padding: 0 4px;
+		font-size: var(--fs-sm);
 		outline-offset: -2px;
 	}
+	.navbtn.part:first-child {
+		justify-content: flex-start;
+		padding-left: 12px;
+	}
+	.navbtn.part:last-child {
+		justify-content: flex-end;
+		padding-right: 12px;
+	}
+	.navbtn.part + .navbtn.part::before {
+		content: "";
+		position: absolute;
+		inset-inline-start: 0;
+		width: 1px;
+		height: 12px;
+		background: var(--border);
+		pointer-events: none;
+	}
+	.nname { flex: none; white-space: nowrap; }
+	.navbtn.part .cbadge {
+		min-width: 0;
+		padding-inline: 0;
+		margin-left: -4px; /* halve the 8px button gap to group the count with its label or clock */
+	}
+	.navrow.compact { position: relative; overflow: clip; }
+	.compact .nname { position: absolute; visibility: hidden; }
 	.navbtn.part > .sico {
 		flex: none;
 	}
-	/* the bottom row's buttons are 32px tall like the list's rows; the first 16px glyph sits 12 in, on the search magnifier's column (x 28) */
 	.navbtn {
+		outline-offset: -2px;
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -1253,7 +1313,9 @@
 		font-size: var(--fs-md);
 		line-height: 20px;
 		color: var(--text-dim);
-		transition: background var(--motion-fast) var(--ease-std);
+		transition:
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.navbtn:global([data-hovered]) {
@@ -1261,9 +1323,17 @@
 			color: var(--text);
 		}
 	}
+	.navbtn:active {
+		background: var(--bg-active);
+		color: var(--text);
+	}
 	.navbtn.on {
 		background: var(--bg-active);
 		color: var(--text);
+	}
+	.navbtn.work {
+		height: 40px;
+		margin-bottom: 4px;
 	}
 	.sico {
 		position: relative;
@@ -1295,6 +1365,9 @@
 		}
 		.navbtn {
 			height: 40px;
+		}
+		.navbtn.work {
+			height: 44px;
 		}
 	}
 

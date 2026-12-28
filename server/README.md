@@ -83,6 +83,8 @@ Register endpoints and models through `/configuration/providers/:id` (or the cli
 | GET | `/sessions/:id/usage` | Token/cost totals |
 | POST | `/sessions/:id/abort` | `{aborted}` |
 | POST | `/sessions/:id/queue/cancel` | Body `{mode: steer|follow_up, text, deferred?}`; removes one undelivered queued message → `{cancelled}` |
+| GET | `/continuations` | Open chats eligible to resume after a limit or temporary error |
+| POST | `/sessions/:id/continue` | Resume the listed history `revision` once; `202`, or `409` if stale |
 | POST | `/sessions/:id/retry` | Retry after failure/abort; `202` |
 | POST | `/sessions/:id/fork` | Optional `{atSeq,title}` |
 | GET | `/skills?cwd=` | Skills visible from `cwd` (default: server default directory) with global/project on-off state |

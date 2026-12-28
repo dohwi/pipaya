@@ -29,7 +29,7 @@
 	import ChatSkeleton from "./ChatSkeleton.svelte";
 	import { promptDuration } from "../../lib/prompt-duration";
 	import { app } from "../../lib/store.svelte";
-	import { getPane } from "../../lib/pane";
+	import { getPane, setPane } from "../../lib/pane";
 	import { backSteps } from "../../lib/back-steps.svelte";
 	import { canContinueRun, hasUnansweredPrompt } from "../../lib/reply-blocks";
 
@@ -37,15 +37,19 @@
 	/** `late`: the pane already waited on this conversation (it held the previous one), so its skeleton shows at once */
 	let { chat, held = false, late = false }: { chat: ChatState; held?: boolean; late?: boolean } = $props();
 	const pane = getPane();
+	const view = $derived(chat.reading);
+	const detached = $derived(view !== chat);
+	// Tool cards (including deferred text) must resolve against the displayed range.
+	setPane(() => ({ ...pane, chat: view }));
 	const session = $derived(app.sessionAny(pane.id, pane.server));
 	const canContinue = $derived(
 		!pane.readonly &&
 			!isAcpChat(session) &&
 			canContinueRun({
-				ready: chat.ready,
-				running: chat.running,
-				retrying: Boolean(chat.retrying),
-				compacting: chat.compacting,
+				ready: view.ready,
+				running: view.running,
+				retrying: Boolean(view.retrying),
+				compacting: view.compacting,
 				closed: Boolean(session?.closed),
 			}),
 	);
@@ -63,8 +67,8 @@
 	let stuck = true;
 	/** Browser scroll anchoring only while the user is reading above the bottom (see .scroller); pinned, we place the scroll ourselves. */
 	function setStuck(v: boolean) {
-		stuck = v;
-		if (scroller) scroller.style.overflowAnchor = v ? "none" : "auto";
+		stuck = v && !detached;
+		if (scroller) scroller.style.overflowAnchor = stuck ? "none" : "auto";
 	}
 	let lastTop = 0;
 	let dragging = false;
@@ -110,11 +114,12 @@
 		// The older page (already fetched ahead) goes in front only while the view is at rest or has reached the top:
 		// writing scrollTop in the middle of a fling cuts its momentum and makes the view jump. A fling that reaches the
 		// top simply stops there, the page is put in front, and the reader stays on the same message.
-		if (chat.hasEarlier && !chat.earlierFailed && scroller.scrollTop < EARLIER_ZONE()) {
+		if (view.hasEarlier && !view.earlierFailed && scroller.scrollTop < EARLIER_ZONE()) {
 			if (scroller.scrollTop <= 1) void loadEarlier();
 			else {
 				clearTimeout(restTimer);
-				restTimer = setTimeout(() => { if (scroller && scroller.scrollTop < EARLIER_ZONE()) void loadEarlier(); }, 120);
+				const page = view;
+				restTimer = setTimeout(() => { if (scroller && view === page && scroller.scrollTop < EARLIER_ZONE()) void loadEarlier(); }, 120);
 			}
 		}
 	}
@@ -127,7 +132,7 @@
 	// force another layout and include its height in the scroll correction for a single tick.
 	let showEarlierWait = $state(false);
 	$effect(() => {
-		if (!chat.loadingEarlier) {
+		if (!view.loadingEarlier) {
 			showEarlierWait = false;
 			return;
 		}
@@ -137,16 +142,17 @@
 
 	/** Put the next older page in front without moving what the reader is looking at (Safari has no scroll anchoring). */
 	async function loadEarlier() {
-		if (!scroller || !chat.hasEarlier || chat.loadingEarlier) return;
+		if (!scroller || !view.hasEarlier || view.loadingEarlier || chat.loadingNewer) return;
+		const page = view;
 		let before = -1;
-		await chat.loadEarlier(() => {
+		await page.loadEarlier(() => {
 			// Browser anchoring and our correction must not both move the view: ours alone, by exactly the height added.
-			if (!scroller) return;
+			if (!scroller || view !== page) return;
 			before = scroller.scrollHeight;
 			scroller.style.overflowAnchor = "none";
 		});
 		await tick();
-		if (!scroller) return;
+		if (!scroller || view !== page) return;
 		if (before >= 0) {
 			scroller.scrollTop += scroller.scrollHeight - before;
 			lastTop = scroller.scrollTop;
@@ -156,7 +162,7 @@
 
 	// A short transcript that does not fill the view has nothing to scroll: fetch the older page right away.
 	$effect(() => {
-		if (!chat.ready || sk.showing || !chat.hasEarlier || chat.loadingEarlier || chat.earlierFailed || !scroller) return; // after a failure the retry button waits for the reader
+		if (!chat.ready || sk.showing || chat.loadingNewer || !view.hasEarlier || view.loadingEarlier || view.earlierFailed || !scroller) return; // after a failure the retry button waits for the reader
 		void tick().then(() => {
 			if (scroller && scroller.scrollHeight <= scroller.clientHeight + 40) void loadEarlier();
 		});
@@ -274,25 +280,30 @@
 	});
 
 	export function toBottom(smooth = false) {
+		const switching = detached;
+		jumpRun++;
+		jumping = false;
+		chat.returnToLatest();
 		if (!scroller) return;
 		cameFrom = null;
 		cancelAnimationFrame(holdRaf);
 		hold = null;
 		setStuck(true);
 		if (!held) leftAt.delete(chat.id);
-		if (smooth) {
+		if (smooth && !switching) {
 			smoothing = true;
 			scroller.scrollTo({ top: scroller.scrollHeight, behavior: "smooth" });
 			return;
 		}
 		smoothing = false;
 		showJump = false;
-		pin();
+		if (switching) void tick().then(() => stuck && pin());
+		else pin();
 	}
 
 	let firstOpen = true;
 	function remember() {
-		if (firstOpen || held || !scroller || !content || !scroller.clientHeight) return;
+		if (firstOpen || held || detached || !scroller || !content || !scroller.clientHeight) return;
 		if (stuck) return void leftAt.delete(chat.id);
 		// Binary search the laid-out rows, not every message on every scroll frame.
 		const units = content.children;
@@ -342,10 +353,14 @@
 	$effect(() => {
 		if (!chat.ready || sk.showing || held || !scroller || !content) return;
 		const completed = chat.showLatestPrompt;
+		if (completed && detached) {
+			untrack(() => chat.returnToLatest());
+			return;
+		}
 		if (firstOpen || completed) untrack(() => restore(completed));
 	});
 
-	/** Going to a message from elsewhere (the media gallery): older pages are fetched until it is there. */
+	/** Going to a message from elsewhere (the media gallery): render the target range before locating its row. */
 	let jumping = $state(false);
 	let jumpRun = 0;
 	/** The gallery item the reader came here from, until they go back to it, close the offer or leave for the end. */
@@ -353,11 +368,17 @@
 	function backToGallery() {
 		const at = cameFrom;
 		cameFrom = null;
-		if (at) app.openChatMedia(chat.id, pane.server ?? app.serverId, at);
+		if (at?.results) app.openResults(chat.id, at);
+		else if (at) app.openChatMedia(chat.id, pane.server ?? app.serverId, at);
 	}
 	backSteps(() => (cameFrom ? 1 : 0), backToGallery);
 	/** The picture or player drawn for this file, else the message. Asked again every frame: a placeholder is swapped for its picture. */
 	function mediaIn(row: HTMLElement, to: MessageTarget): HTMLElement {
+		if (to.results && to.path) {
+			const links = row.querySelectorAll<HTMLElement>(`.wd-file[data-file="${CSS.escape(to.path)}"]`);
+			const exact = [...links].find(el => (Number(el.dataset.line) || undefined) === to.line && (Number(el.dataset.endLine) || undefined) === to.endLine);
+			if (exact) return exact;
+		}
 		const el = to.image !== undefined
 			? row.querySelectorAll<HTMLElement>(".imgs > .imgwrap")[to.image]
 			: to.path !== undefined ? row.querySelector<HTMLElement>(`[data-wd-src="${CSS.escape(to.path)}"]`) : null;
@@ -370,12 +391,15 @@
 		jumping = true;
 		cameFrom = null;
 		release();
-		const found = await loadBackTo(chat, to.seq, () => run === jumpRun);
+		const target = chat;
+		const found = await loadBackTo(target, to.seq, () => run === jumpRun && chat === target && !held);
+		await tick();
 		if (run !== jumpRun) return;
 		jumping = false;
+		if (held || chat !== target) return;
 		const row = content && rowOfSeq(content, to.seq);
 		if (!found || !row) return app.toast(t("메시지 위치를 찾지 못했습니다"), "error");
-		if (to.gallery) cameFrom = to;
+		if (to.gallery || to.results) cameFrom = to;
 		let marked: Element | null = null;
 		// Pictures above and in the message still load after the first scroll: keep it centred until they settle.
 		holdAt(
@@ -403,7 +427,13 @@
 		// asked for long ago (the chat could not be opened then): do not move a reader who came back later
 		if (Date.now() - to.at < 30_000) untrack(() => void goTo(to));
 	});
-	$effect(() => () => void jumpRun++);
+	$effect(() => {
+		const target = chat;
+		return () => {
+			jumpRun++;
+			if (target.reading !== target) target.returnToLatest();
+		};
+	});
 
 	// The user just sent something (prompt / steer / queue): go to the bottom once, even if they had scrolled up.
 	let seenRequest = untrack(() => chat.bottomRequest);
@@ -439,10 +469,10 @@
 	});
 
 	/** The run has started but the model has not produced anything yet: nothing to attach the status to, so show it here */
-	const waitingFirst = $derived(chat.running && chat.ready && chat.items[chat.items.length - 1]?.kind === "user");
+	const waitingFirst = $derived(view.running && chat.ready && view.items[view.items.length - 1]?.kind === "user");
 
 	const reconcileRows = transcriptRows();
-	const rows = $derived(reconcileRows(chat.items, type => !!extensions.messageRendererFor(type), chat.running));
+	const rows = $derived(reconcileRows(view.items, type => !!extensions.messageRendererFor(type), view.running));
 
 	function heading(ts: number, previousTs: number) {
 		if (!ts) return null;
@@ -453,9 +483,10 @@
 
 	// A compaction is shown as a "/compact" command to the agent, so its bubble gets the same working wave as a prompt.
 	const lastUserKey = $derived.by(() => {
+		if (detached) return undefined;
 		if (chat.compacting && chat.compactKey) return chat.compactKey;
 		if (!chat.running) return undefined;
-		for (let i = chat.items.length - 1; i >= 0; i--) if (chat.items[i]!.kind === "user") return chat.items[i]!.key;
+		for (let i = view.items.length - 1; i >= 0; i--) if (view.items[i]!.kind === "user") return view.items[i]!.key;
 		return undefined;
 	});
 
@@ -487,10 +518,10 @@
 				<Button onclick={() => chat.load()}>{t("다시 시도")}</Button>
 			</div>
 		{:else}
-			{#if chat.hasEarlier && (chat.loadingEarlier ? showEarlierWait : chat.earlierFailed)}
+			{#if view.hasEarlier && (view.loadingEarlier ? showEarlierWait : view.earlierFailed)}
 				<!-- older pages arrive by themselves while scrolling; only a loading hint, or a retry after a failure, is shown -->
 				<div class="earlier">
-					{#if chat.loadingEarlier}
+					{#if view.loadingEarlier}
 						<span class="earlier-wait" role="status">{t("불러오는 중…")}</span>
 					{:else}
 						<Button onclick={loadEarlier}>{t("이전 대화 더 보기")}</Button>
@@ -501,7 +532,7 @@
 				{@const u = row.unit}
 				{@const seq = u.kind === "turn" ? u.items[0]?.seq : u.kind === "user" ? u.item.seq : null}
 				{@const day = heading(timestampOf(u), row.previousTs)}
-				{@const end = row.last}
+				{@const end = row.last && !detached}
 				{#if day}<div class="day" role="separator" aria-label={day}><span>{day}</span></div>{/if}
 				<div class="unit" data-row={seq != null ? `m${seq}` : row.key} data-seq={seq} data-prompt={row.span ? "" : undefined} class:live={end && chat.running}>
 					<svelte:boundary>
@@ -525,7 +556,7 @@
 							<!-- A goal can start an empty session. Only seq 0 starts the conversation, not the first row of a page. -->
 							{@const start = u.item.seq === 0}
 							{@const label = start ? t("목표로 대화 시작 · {time}", { time: timeOfDay(u.item.ts, localeTag()) }) : t("목표를 이어서 진행")}
-							<div class="cont" role="separator" aria-label={label} title={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
+							<div class="cont" role="separator" aria-label={label} data-tip={fullTime(u.item.ts)}><span class="cl"><Icon name="target" />{label}</span></div>
 							{#if start}
 								<!-- The transcript stores only the automatic prompt. Never attribute a replacement goal to this turn. -->
 								{@const goal = app.goals.of(pane.server, chat.id)}
@@ -537,9 +568,9 @@
 							<!-- the same message asked again on another account after automatic switching: a line naming both accounts -->
 							{@const sw = u.item.switched}
 							{@const why = sw.reason === "auth" ? t("로그아웃되어 다른 계정으로 전환했습니다.") : t("사용량 한도에 도달해 다른 계정으로 전환했습니다.")}
-							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} title={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
+							<div class="cont" role="separator" aria-label={`${t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}. ${why}`} data-tip={`${why} ${fullTime(u.item.ts)}`}><span class="cl"><Icon name="arrow-right" />{t("계정 전환 · {from} → {to}", { from: sw.from, to: sw.to })}</span></div>
 						{:else if u.kind === "user"}
-							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={row.span && promptDuration(row.span, id => chat.tools[id]?.endedAt, row.open && chat.running)} />
+							<Message item={u.item} working={u.item.key === lastUserKey} elapsed={row.span && promptDuration(row.span, id => view.tools[id]?.endedAt, row.open && view.running)} />
 						{:else}
 							<Message item={u.items[u.items.length - 1]!} turn={u.items} sameModel={row.sameModel} last={end} live={end && chat.running} />
 							{#if end && canContinue && !waitingFirst && !chat.awaitingQuestion && chat.suggestions.length > 0 && u.items[u.items.length - 1]?.stopReason === "stop"}
@@ -575,11 +606,16 @@
 					</svelte:boundary>
 				</div>
 			{/each}
-			{#each chat.unattachedQuestions as q (`${q.id}:${q.question.requestedAt}`)}
+			{#if detached}
+				<div class="earlier newer">
+					<Button size="sm" disabled={chat.loadingNewer || view.loadingEarlier} onclick={() => void chat.loadNewer()}>{chat.newerFailed ? t("다시 시도") : t("더 보기")}</Button>
+				</div>
+			{/if}
+			{#each view.unattachedQuestions as q (`${q.id}:${q.question.requestedAt}`)}
 				<QuestionReply id={q.id} paneId={pane.id} question={q.question} />
 			{/each}
-			{#if chat.acp?.bridgeWarning}
-				<div class="notice-row"><Notice tone="warn" role="status">{chat.acp.bridgeWarning === "not_listed" ? t("이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.") : t("이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.")}</Notice></div>
+			{#if view.acp?.bridgeWarning}
+				<div class="notice-row"><Notice tone="warn" role="status">{view.acp.bridgeWarning === "not_listed" ? t("이 대화에서는 아직 pipaya 도구 연결을 확인하지 못했어요. 새 대화는 대화 목록에서 직접 만들 수 있어요.") : t("이 대화에는 pipaya 도구가 연결되지 않았어요. 여기서는 작업을 예약할 수 없지만, 새 대화는 대화 목록에서 직접 만들 수 있어요.")}</Notice></div>
 			{/if}
 			{#if waitingFirst}
 				<div class="row wait">
@@ -590,17 +626,17 @@
 	</div>
 </div>
 
-{#if chat.ready && chat.items.length > 0}<div class="fade" aria-hidden="true"></div>{/if}
+{#if chat.ready && view.items.length > 0}<div class="fade" aria-hidden="true"></div>{/if}
 
 {#if jumping}<div class="seeking" role="status"><Spinner size={14} />{t("메시지 위치로 이동 중…")}</div>
 {:else if cameFrom}
 	<div class="seeking back" in:fadeIn out:fadeOut>
 		<button type="button" class="tap" onclick={backToGallery}><Icon name="arrow-left" />{t("모아보기로 돌아가기")}</button>
-		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} title={t("닫기")}><Icon name="x" /></button>
+		<button type="button" class="tap close" onclick={() => (cameFrom = null)} aria-label={t("닫기")} data-tip={t("닫기")}><Icon name="x" /></button>
 	</div>
 {/if}
-{#if showJump}
-	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")}>
+{#if showJump || detached}
+	<button class="jump tap" onclick={() => toBottom(true)} in:fadeIn out:fadeOut aria-label={t("최신 메시지로 이동")} data-tip={t("최신 메시지로 이동")}>
 		<Icon name="arrow-down" />
 	</button>
 {/if}
@@ -615,6 +651,9 @@
 		display: flex;
 		justify-content: center;
 		padding: 8px 0;
+	}
+	.newer {
+		margin-bottom: 32px; /* clear the jump-to-latest button */
 	}
 	.earlier-wait {
 		line-height: 20px;

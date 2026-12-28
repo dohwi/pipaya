@@ -9,6 +9,7 @@ import { classifyAcpFailure, quotaNotice, type AcpFailure, type AcpLimitMark } f
 import type { AcpState } from "./live-state.ts";
 import { CodexOutcomes, explicitOutput, finalStatus, mergeTool, parentCall } from "./native-tools.ts";
 import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCallEntry, type ReplayedTurn } from "./transcript.ts";
+import type { AcpAgentKind } from "./profiles.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
 /** After a stop, how long the run waits for the CLI to confirm it before it ends anyway. */
@@ -24,7 +25,7 @@ function bridgeKey(name: string, args: unknown): string {
 }
 
 type ImportCursor = { prompts: string[]; sameConversation: boolean };
-export type AcpAgentKind = "claude" | "codex" | "agy";
+export type { AcpAgentKind } from "./profiles.ts";
 export type AcpMcpServer =
 	| { type: "http"; name: string; url: string; headers: { name: string; value: string }[] }
 	| { name: string; command: string; args: string[]; env: { name: string; value: string }[] };
@@ -199,11 +200,17 @@ export class AcpAgent {
 	/** Calls first seen in a permission request: the CLI's later `tool_call` for them updates the card instead of being dropped. */
 	private askedFirst = new Set<string>();
 	private liveState?: AcpState;
-	/** Owner preference belongs to a single RPC connection, never to the long-lived chat. */
-	private approval: "ask" | "deny" | "once" = "ask";
-	get cliApproval() { return this.ready && this.rpc && !this.rpc.dead ? this.approval : "ask"; }
-	setCliApproval(value: "ask" | "deny" | "once") {
+	/** Only the grant is connection-local. New agents restore the chat's restriction. */
+	private approval?: "ask" | "deny" | "once";
+	get explicitAsk() { return this.approval === "ask"; }
+	get cliApproval() {
+		if (this.approval === "deny") return "deny";
+		return this.ready && this.rpc && !this.rpc.dead && this.approval === "once" ? "once" : "ask";
+	}
+	restoreCliRestriction(value: "ask" | "deny") { this.approval = value; }
+	setCliApproval(value: "ask" | "deny" | "once", persist: (restriction: "ask" | "deny") => void) {
 		if (!this.ready || !this.rpc || this.rpc.dead) throw conflict("the agent CLI is not open anymore");
+		persist(value === "once" ? "ask" : value);
 		this.approval = value;
 	}
 	private modeOption?: string;
@@ -763,7 +770,8 @@ export class AcpAgent {
 		return fresh;
 	}
 	private async connectOnce(cursor?: ImportCursor): Promise<AcpConnection> {
-		this.approval = "ask";
+		// Reconnect may drop a grant, never an explicit restriction back to automatic.
+		if (this.approval === "once") this.approval = "ask";
 		// The run this start belongs to: it may be stopped, and another one begin, while the start is still being torn down.
 		const run = this.controller?.signal;
 		// A failed/cancelled connection can have a subprocess still winding down.

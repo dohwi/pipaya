@@ -301,15 +301,15 @@
 		{#snippet trailing()}
 			{#if inFavs && movable}
 				{@const i = starred.indexOf(m)}
-				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} title={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
+				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === 0} onclick={() => move(m, -1)} aria-label={t("{name} 위로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i > 0 ? moveUpKey : "")} data-tip={shortcutTitle(t("위로"), i > 0 ? moveUpKey : "")}>
 					<Icon name="arrow-up" />
 				</button>
-				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} title={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
+				<button type="button" class="mv tap" class:editing tabindex={editing ? 0 : -1} disabled={i === starred.length - 1} onclick={() => move(m, 1)} aria-label={t("{name} 아래로 이동", { name: m.name })} aria-keyshortcuts={ariaShortcut(i < starred.length - 1 ? moveDownKey : "")} data-tip={shortcutTitle(t("아래로"), i < starred.length - 1 ? moveDownKey : "")}>
 					<Icon name="arrow-down" />
 				</button>
 			{/if}
 			{#if onfav}
-				<button type="button" class="fav tap" class:on={fav} onclick={() => onfav(m.provider, m.id)} aria-pressed={fav} aria-label={t("{name} 즐겨찾기", { name: m.name })} title={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
+				<button type="button" class="fav tap" class:on={fav} onclick={() => onfav(m.provider, m.id)} aria-pressed={fav} aria-label={t("{name} 즐겨찾기", { name: m.name })} data-tip={fav ? t("즐겨찾기 해제") : t("즐겨찾기")}>
 					<Icon name="star" />
 				</button>
 			{/if}
@@ -376,7 +376,7 @@
 		     as matching choice bars, one tap away; accounts as a dropdown) -->
 		<div class="opts" class:folded={multiple && !expanded} role="group" aria-label={t("모델 옵션")}>
 			{#if auto && accountChoices.length}
-				<span class="opt-label" title={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
+				<span class="opt-label" data-tip={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
 				<div class="acct">
 					<Select size="sm" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
 						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />

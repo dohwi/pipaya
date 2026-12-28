@@ -25,7 +25,8 @@ import type { ServiceTier } from "./openrouter-catalog.ts";
 import { anchoredContextTokens, attachTouchedFiles, compactionSummarySystemPrompt, completeSummaryWithShrinkRetry, contextTokens, effectiveContextTokens, estimateTokens, incomingTokens, keepRecentFor, pickCut, summaryMessage, thresholdFor, type CompactionSettings, type CompactionSettingsValue } from "./compaction.ts";
 import { CompactionAhead } from "./compaction-ahead.ts";
 import { formatMcpSkillsPrompt, MCP_SKILL_TOOL } from "./mcp-skills.ts";
-import { THINKING_LEVELS, type DelegateCall, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
+import { DelegateGraph } from "./delegate-graph.ts";
+import { THINKING_LEVELS, type PeerOrigin, type SessionPatch, type SessionRecord, type SessionStore, type StoredMessage, type ThinkingLevel, type UsageTotals } from "./store.ts";
 import { formatMcpGuidesPrompt, formatMcpInstructionsPrompt, MCP_SEARCH_TOOL, type McpCallInstructions, type McpInstructionsAtDispatch, type McpManager } from "./mcp.ts";
 import { BackgroundBashManager, BG_BASH_JOB_TOOL } from "./bg-bash.ts";
 import { ALWAYS_TOOLS, ASK_USER_TOOL, buildTools, DEFAULT_TOOLS, DELEGATE_TOOL, isInside, modelList, PEER_TOOLS, REMOTE_PEER_HELP, TOOL_DEFS, WORKDIR_TOOL, withAskLock, type ReadTrackEntry, type ToolContext, type ToolDef } from "./tools.ts";
@@ -58,7 +59,7 @@ import { stripOversizedToolResultImages, stripToolMessageImages, stripToolResult
 import { describeTools, enabledTools, planTools } from "./tool-plan.ts";
 import { afterTurn, FORCE_STOP_ERROR, hasAssistantOutputOrTools, isEmptyFailedReply, RESTART_RUN_ERROR, RESTART_TOOL_ERROR, runawayReason, SHUTDOWN_RUN_ERROR, SHUTDOWN_TOOL_ERROR, type RunStopCause } from "./run-guard.ts";
 import { capSubagentOutput, chooseModel, DelegateLimits, finalText, freeRole, repeatedToolSignature, runDelegateWithinDeadline, subagentReport, subagentReportReserveMs, subagentUsage, limitOf, loadSubagents, StallWatch, SUBAGENT_NAME, SUBAGENT_WRAP_UP, subagentSystem, type SubagentDef, type SubagentLimit } from "./subagents.ts";
-import { classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
+import { KEYS_FREE_AT, classifyUpstreamError, type RetryModel, COMPLETION_RETRY, completeWithUpstreamRetry, DEFAULT_UPSTREAM_RETRY, isImageLimitError, isPayloadTooLargeError, isZeroOutputError, retryReason, sleepAbortable, withUpstreamRetry } from "./upstream-retry.ts";
 import { recoverWithFallback, retryDroppedMidStream } from "./stream-runner.ts";
 import { DEFAULT_NETWORK_WAIT, type NetworkWait } from "./internet-check.ts";
 import { autoTitle, type SystemModelSettings } from "./system-model.ts";
@@ -74,9 +75,9 @@ import { AgyDelegateSession, cliContextTokens, cliDelegate } from "./acp/delegat
 import { AgyReady } from "./acp/delegate-agy.ts";
 import { ACP_BRIDGE_TOOLS } from "./acp/bridge.ts";
 import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./acp/profiles.ts";
-import { modelOnAccount, type AcpFailure } from "./acp/failover.ts";
+import { classifyAcpFailure, modelOnAccount, type AcpFailure, type AcpLimitMark } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
-import { HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
+import { escapeHandoffHints, HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
 import { isElevatedMode } from "./acp/agent.ts";
 import { AcpStandby } from "./acp/standby.ts";
 import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
@@ -129,8 +130,7 @@ function modelHints(text: string): string[] {
 	return [`${HINT_OPEN}$[provider/model] identifies an exact model, not a command. Only when the user asks to delegate to it, pass the entire bracket contents (without brackets) as delegate.model. If policy requires a role's own model, omit model only for a matching role. Respect tool and model restrictions. If unavailable or denied, report it; do not substitute another model.</pipaya-hint>`];
 }
 
-/** A `delegate` call as the graph view shows it (see `SessionManager.delegateRuns`). */
-export type DelegateRun = DelegateCall & { free: boolean; running: boolean; model: string };
+export type { DelegateRun } from "./delegate-graph.ts";
 
 // A JSON message body cannot tag itself as a server-generated notice.
 // Only PeerHost can mark a delivery. Remote work carries hop depth, but has no local inbox access.
@@ -146,13 +146,17 @@ export const interactivePromptKey = Symbol("interactivePrompt");
 
 /** Only the authenticated interactive transports set this, not extensions, schedules, or peer deliveries. */
 export const clientPromptKey = Symbol("clientPrompt");
+/** Authenticated owner composer send only. Never copied from a JSON body. */
+export const ownerPromptKey = Symbol("ownerPrompt");
 
 type SendInput = {
 	[clientPromptKey]?: boolean;
+	[ownerPromptKey]?: boolean;
 	text: string;
 	images?: ImageContent[];
 	files?: Upload[];
 	mode?: PromptMode | "auto";
+	expectedRunId?: string;
 	busyMode?: "steer" | "follow_up";
 	origin?: RunOrigin;
 	command?: { name: "compact"; instructions?: string };
@@ -189,6 +193,8 @@ export class SessionManager {
 	private editableQueue = new WeakSet<AgentMessage>();
 	/** A user run can drain peer / goal messages. Approval must follow the individual prompt. */
 	private readonly userPrompts = new WeakSet<AgentMessage>();
+	private readonly automaticTurns = new WeakSet<Live>();
+	private readonly promptOrigins = new WeakMap<AgentMessage, RunOrigin>();
 	private readonly userCliTurns = new WeakSet<Live>();
 	private queuedModes = new WeakMap<AgentMessage, Waiting["mode"]>();
 	/** Last MCP catalog revision baked into each Live session's tool list. */
@@ -255,7 +261,7 @@ export class SessionManager {
 		private compaction?: CompactionSettings,
 		private ext?: ExtensionHost,
 		/** Server defaults; a session may override switchable tools only. */
-		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys">>,
+		private toolSettings?: Pick<Configuration, "disabledTools" | "toggleable"> & Partial<Pick<Configuration, "keys" | "approvalMode">>,
 		/** The light model that writes session titles and roles; none = titles stay the first message cut short. */
 		private systemModel?: SystemModelSettings,
 		/** The image model; while one is set every session gets the generate_image tool. */
@@ -374,7 +380,8 @@ export class SessionManager {
 			},
 			questions: (id) => this.questions?.list(id) ?? [],
 			answer: (id, toolCallId, a) => this.questions?.answer(id, toolCallId, a) ?? "not_found",
-			create: (input, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, remote, signal }),
+			// `separate` only skips the sidebar nesting; the parent link and the owner speed check stay in `create`.
+			create: ({ separate, ...input }, parentId, remote, signal) => this.create(input, parentId, { listUnderParent: true, separate, remote, signal }),
 			busy: id => this.adminBusy(id),
 			empty: created => this.isEmpty(created.id, created.purpose),
 			atCapacity: () => this.atCapacity(),
@@ -474,30 +481,23 @@ export class SessionManager {
 		return live;
 	}
 
-	/** Owner-only changes: ask even when a CLI is set to auto-approve. Recheck immediately before committing. */
-	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal, requireAsk = false) {
+	/** Only the owner can preauthorize a direct turn. Recheck immediately before committing. */
+	private async confirmOwnerChange(self: string, tool: "peer" | typeof DELEGATE_TOOL | typeof SERVER_SETTINGS_TOOL, question: string, signal?: AbortSignal) {
 		const q = this.questions, live = this.interactiveChange(self, tool, signal), run = live.settled, generation = this.ext?.generation;
-		// Model changes use a server-generated permission, not an agent question. Keep home moves tied to ask_user.
 		const check = () => {
 			if (live !== this.interactiveChange(self, tool, signal) || live.settled !== run || generation !== this.ext?.generation) {
 				throw conflict("The user run or loaded extensions changed. The previous approval is no longer valid; do not reuse it.");
 			}
-			if (!requireAsk) return;
-			if (this.disabledTools(self).includes(ASK_USER_TOOL)) {
-				throw conflict(`Home changes require enabled questions. ${this.disabledToolReason(self, ASK_USER_TOOL)} Chat consent cannot replace ask_user.`);
-			}
-			if (this.sessionToolDefs(self)[ASK_USER_TOOL] !== TOOL_DEFS[ASK_USER_TOOL]) {
-				throw conflict("Home changes require enabled questions from the built-in ask_user, not an extension replacement. Chat consent cannot override this.");
-			}
-			if (!(live.acp ? this.bridgeToolNames(self).includes(ASK_USER_TOOL) : live.agent.state.tools.some(t => t.name === ASK_USER_TOOL))) {
-				throw conflict("Home changes require enabled questions: built-in ask_user is missing from this run's tool list, not switched off. Chat consent cannot override this.");
-			}
+		};
+		if (this.automatic(self, live)) return () => {
+			check();
+			if (!this.automatic(self, live)) throw conflict("Automatic approval no longer applies");
 		};
 		if (!q) throw conflict("Server approval service unavailable; chat consent cannot authorize this change.");
 		const allow = "변경 승인";
 		return withAskLock(self, signal, async () => {
 			check();
-			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true, independentApproval: !requireAsk,
+			const outcome = await q.ask({ sessionId: self, toolCallId: `session-change-${randomUUID()}`, sessionChange: true, independentApproval: true,
 				question, options: ["거절", allow], allowFreeText: false, permission: true }, signal);
 			if (outcome.status !== "answered" || outcome.answer !== allow) {
 				if (live.settled === run) live.clientPrompt = false;
@@ -564,7 +564,7 @@ export class SessionManager {
 				"파일은 옮기지 않습니다. 다음 대화와 기존 예약 작업은 새 폴더의 지침과 설정을 사용합니다. 서버 소유자만 승인할 수 있습니다.",
 				...(isAcpProvider(target.provider) ? ["CLI가 새 위치에서 대화를 다시 열지 못하면 원래 폴더로 되돌려야 합니다."] : []),
 			].join("\n");
-			const check = await this.confirmOwnerChange(self, "peer", question, signal, true);
+			const check = await this.confirmOwnerChange(self, "peer", question, signal);
 			check();
 			assertUnchanged(before, prepare());
 		}
@@ -750,11 +750,22 @@ export class SessionManager {
 		return { disabled: [...off], pinned };
 	}
 
+	private approvalMode(id?: string) {
+		const mode = this.toolSettings?.approvalMode?.() ?? "smart";
+		if (mode === "off" && !this.disabledTools(id).includes(ASK_USER_TOOL)) return "smart";
+		return mode;
+	}
+
+	private automatic(id: string, live: Live) {
+		return live.running && live.clientPrompt && live.origin === "user" && !live.unattended && !live.stopCause
+			&& this.automaticTurns.has(live) && this.approvalMode(id) === "off";
+	}
+
 	private questionGuidance(id: string | undefined, available: boolean): string {
 		const live = id ? this.live.get(id) : undefined;
 		const disabled = this.disabledTools(id).includes(ASK_USER_TOOL);
 		const hint = disabled && id && id !== "preview" ? ` ${this.disabledToolReason(id, ASK_USER_TOOL)} Chat consent cannot enable a tool or replace mandatory server approvals.` : "";
-		return "\n\n" + questionPolicy(live?.running ? live.origin : "user", disabled, available) + hint;
+		return "\n\n" + questionPolicy(live?.running ? live.promptOrigin ?? live.origin : "user", disabled, available, !live?.running || !!live.clientPrompt, this.approvalMode(id) === "always") + hint;
 	}
 
 	private disabledToolReason(id: string, name: string): string {
@@ -1116,7 +1127,7 @@ export class SessionManager {
 		if (this.atCapacity(max)) throw conflict(`session limit reached (${max} active sessions); close or delete one first`);
 	}
 
-	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
+	async create(input: CreateSessionInput, parentId: string | null = null, opts?: { extensionCaller?: boolean; warm?: boolean; clearFrom?: string; copyFrom?: string; fork?: { from: string; atSeq?: number }; listUnderParent?: boolean; separate?: boolean; signal?: AbortSignal; remote?: { origin?: PeerOrigin; purpose?: string } }): Promise<SessionRecord> {
 		const extConfined = opts?.extensionCaller === true ? this.checkExtensionCwd(input.cwd) : undefined;
 		this.assertRoom();
 		// "provider/*/x" in `model` alone is "any account" too: it must not keep a pin
@@ -1170,8 +1181,9 @@ export class SessionManager {
 		// it moves too, but stays open to automatic naming.
 		const pinName = !independent && source && Boolean(source.namePinned || source.parentId || this.store.listedUnder(source.id).length);
 		const keepName = !independent && source?.name && (pinName || codenamePrefixOf(source.name) !== null) ? source.name : undefined;
-		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there
-		const maker = opts?.listUnderParent && parentId ? this.store.get(parentId) : undefined;
+		// /clear keeps the chat's place; a peer's own peers join the same list, so closing the one in the middle leaves them there.
+		// A peer create with separate:true asks for its own place, but keeps its maker as parent.
+		const maker = opts?.listUnderParent && !opts.separate && parentId ? this.store.get(parentId) : undefined;
 		const makerHost = maker?.listedUnder ? this.store.get(maker.listedUnder) : undefined;
 		const listedUnder = opts?.clearFrom ? source?.listedUnder : maker && (makerHost && !makerHost.closed ? makerHost.id : maker.id);
 		const record: SessionRecord = {
@@ -1320,7 +1332,7 @@ export class SessionManager {
 				envContext,
 				renderedMcpGuides,
 			) + policy,
-			// baseDir is an internal read allow-list entry, not part of the API.
+			// baseDir is internal metadata, not part of the API.
 			skills: skills.map(({ name, description, path, scope }) => ({ name, description, path, scope })),
 			state: snapshot ? "applied" : "preview",
 			capturedAt: snapshot?.capturedAt ?? null,
@@ -1354,7 +1366,7 @@ export class SessionManager {
 			state: "preview",
 			capturedAt: null,
 			toolSpecs,
-			systemPrompts: this.systemPromptList(),
+			systemPrompts: this.systemPromptList(selection?.provider, selection?.model),
 			readFiles: [],
 			breakdown: buildContextBreakdown({
 				systemPrompt: base.systemPrompt + policy,
@@ -1371,8 +1383,14 @@ export class SessionManager {
 		const record = this.get(id);
 		const live = this.live.get(id);
 		if (record.runtime !== "acp" || record.closed || !live?.acp) throw conflict("the agent CLI is not open yet");
-		if (change) live.acp.setCliApproval(change);
-		return { policy: live.acp.cliApproval };
+		if (change) live.acp.setCliApproval(change, value => this.store.setCliRestriction(id, value));
+		const mode = this.approvalMode(id);
+		const policy = live.acp.cliApproval;
+		if (policy !== "deny") {
+			if (mode === "always") return { policy: "ask" as const };
+			if (mode === "off" && !live.acp.explicitAsk) return { policy: "once" as const };
+		}
+		return { policy };
 	}
 
 	async setAcpMode(id: string, modeId: string): Promise<void> {
@@ -1399,6 +1417,7 @@ export class SessionManager {
 		return {
 			...(acp ? { acp } : {}),
 			running: live?.running ?? false,
+			...(live?.running && live.runId ? { runId: live.runId } : {}),
 			pendingToolCalls: live ? [...live.agent.state.pendingToolCalls] : [],
 			pendingQuestions,
 			streamingMessage: (live?.running && live.agent.state.streamingMessage) || null,
@@ -2449,6 +2468,10 @@ export class SessionManager {
 			if (input.command?.name === "compact") throw badRequest("the agent CLI manages its own context; /compact is not available here");
 		}
 		const requestedMode = input.mode ?? "prompt";
+		// Check before processing commands, then again after hooks and uploads (assertJoinable).
+		if (input.expectedRunId && (requestedMode === "steer" || requestedMode === "follow_up")) {
+			this.assertJoinable(id, requestedMode, input.expectedRunId);
+		}
 		const isAuto = requestedMode === "auto";
 		const busyMode: "steer" | "follow_up" = input.busyMode ?? "follow_up";
 		const preMode: PromptMode = isAuto ? (this.live.get(id)?.running ? busyMode : "prompt") : requestedMode;
@@ -2488,7 +2511,7 @@ export class SessionManager {
 			if (!isAuto && job.signal.aborted) throw conflict("the compaction it waited for was stopped; send it again", { reason: "stopped" });
 		}
 		if (!isAuto) {
-			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode);
+			if (requestedMode !== "prompt") this.assertJoinable(id, requestedMode, input.expectedRunId);
 			const running = this.live.get(id);
 			if (requestedMode === "prompt" && running?.running && !(running.acp && running.stopCause)) throw conflict('session is busy; send with mode "steer" or "follow_up"');
 		}
@@ -2579,6 +2602,7 @@ export class SessionManager {
 		if (origin === "goal" && mode !== "steer") content.push({ type: "text", text: GOAL_NOTE });
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		const delivery = input[peerDeliveryKey];
+		this.promptOrigins.set(message, origin);
 		if (input[interactivePromptKey] && origin === "user" && !delivery && !question) this.userPrompts.add(message);
 		const hops = delivery?.hops;
 		if (delivery?.remote) this.batches.remote.add(message);
@@ -2594,12 +2618,13 @@ export class SessionManager {
 		});
 
 		if (mode === "steer" || mode === "follow_up") {
-			if (!isAuto) this.assertJoinable(id, mode); // again: the uploads above took a while, the run may have ended or been stopped
+			if (!isAuto) this.assertJoinable(id, mode, input.expectedRunId); // again: the uploads above took a while, the run may have ended or been stopped
 			// A person joining a run that another session started makes it a run for the person; a peer never takes it back.
 			if (origin === "user") live.origin = "user";
 			// anything else joining an unattended scheduled run (a person, a peer, a goal nudge) brings the approvals back to a person
 			live.unattended = false;
 			if (!input[clientPromptKey]) live.clientPrompt = false;
+			if (!input[ownerPromptKey]) this.automaticTurns.delete(live);
 			sentText.set(message, input.text);
 			if (origin === "user" && !delivery && !question && !cliCommand && rawText === input.text && !extraParts.length && !moved && !input.files?.length && !input.images?.length && !rawText.trimStart().startsWith("/") && !rawText.includes(SKILL_CALL_PREFIX) && !rawText.includes(TEMPLATE_CALL_PREFIX)) this.editableQueue.add(message);
 			this.queuedModes.set(message, mode);
@@ -2675,6 +2700,7 @@ export class SessionManager {
 		// the scheduler's own prompt of an owner-made task, nothing else: approvals go unanswered by a person until one joins
 		if (origin === "schedule" && input[ownerScheduledKey]) live.unattended = true;
 		live.clientPrompt = input[clientPromptKey] === true;
+		if (input[ownerPromptKey] && live.clientPrompt && origin === "user" && this.approvalMode(id) === "off") this.automaticTurns.add(live);
 		return { accepted: "prompt" };
 	}
 
@@ -2728,8 +2754,11 @@ export class SessionManager {
 	 * A steer / follow_up needs a run that is going and not being stopped (a stopped run takes nothing more). The 409
 	 * says `reason: "stopped"` when the run was stopped, so a client keeps the text instead of starting a new run with it.
 	 */
-	private assertJoinable(id: string, mode: "steer" | "follow_up"): void {
+	private assertJoinable(id: string, mode: "steer" | "follow_up", expectedRunId?: string): void {
 		const live = this.live.get(id);
+		if (expectedRunId && live?.running && live.runId !== expectedRunId) {
+			throw conflict("the active run changed; review the message before sending again", { reason: "run_changed" });
+		}
 		if (live?.running && !live.stopCause && !live.acp?.finishing) return;
 		if (live?.running && live.acp?.finishing && !live.stopCause) throw conflict("the run is finishing; send again to start a new one");
 		if (live?.running || this.stopped.has(id)) throw conflict(`the run was stopped; send again with mode "prompt" to start a new one`, { reason: "stopped" });
@@ -2851,6 +2880,35 @@ export class SessionManager {
 		if (removed) this.releaseRequestKey(this.deferredRequestKey.get(removed));
 		this.bus.publish(id, "message_dequeued", { mode, text });
 		return true;
+	}
+
+	continuations(only?: string) {
+		return this.store.failedTails(only).flatMap(id => {
+			const record = this.get(id);
+			const live = this.live.get(id);
+			if (record.scheduled || record.parentId || live?.running || live?.compacting || live?.deferred?.length ||
+				live?.agent.hasQueuedMessages() || this.questions?.list(id).length || this.rewinding.has(id) || this.activeSends.has(id)) return [];
+			const goal = this.goals?.get(id);
+			if (goal && goal.status !== "complete" && goal.status !== "usage_limited") return [];
+			const last = this.store.lastMessages(id, 1)[0]?.message;
+			if (last?.role !== "assistant" || last.stopReason !== "error" || last.provider !== record.provider || last.model !== record.model) return [];
+			const { pipayaLimit: mark, [KEYS_FREE_AT]: freeAt } = last as { pipayaLimit?: AcpLimitMark; [KEYS_FREE_AT]?: number };
+			if (Math.max(mark?.resetsAt ?? 0, freeAt ?? 0) > Date.now()) return [];
+			const limit = mark || classifyAcpFailure({ message: last.errorMessage }).kind === "limit";
+			if (!limit && classifyUpstreamError(last) !== "transient") return [];
+			return [{ id, revision: this.store.historyRevision(id), reason: limit ? "limit" as const : "transient" as const }];
+		});
+	}
+
+	/** Claim one displayed failure, never whatever newer turn happens to be idle now. */
+	async continueWork(id: string, revision: number) {
+		if (this.continuations(id)[0]?.revision !== revision) throw conflict("work has changed");
+		if (this.goals?.get(id)?.status === "usage_limited") {
+			if (this.goals.patch(id, { status: "active" }).status !== "active") throw conflict("goal budget exhausted");
+		} else if (isAcpProvider(this.get(id).provider)) {
+			// The CLI owns its transcript. Do not replay a prompt that may have already run tools.
+			await this.send(id, { mode: "prompt", text: "Continue the interrupted task. Check the current state first and do not repeat completed steps. Reply in the original language." });
+		} else this.retry(id);
 	}
 
 	/** Retry after an error/abort: drops the failed assistant message and re-requests. */
@@ -3059,30 +3117,12 @@ export class SessionManager {
 		return finished.length;
 	}
 
-	/**
-	 * The `delegate` calls of the active sessions, for the graph view. Each says whether its role has a file (a free role
-	 * has none) and the model it ran on; for a call still running (no result yet) that is the model it would get by the same
-	 * rule as `delegate`: the `model` argument when the policy takes one, else the role file's, else the session's own.
-	 */
-	async delegateRuns(): Promise<DelegateRun[]> {
-		const pol = this.delegatePolicy();
-		const disabled = this.disabledSubagents();
-		const roles = new Map<string, Map<string, SubagentDef>>(); // per cwd, read once per request
-		const configured = new Map<string, Promise<boolean | undefined>>();
-		return Promise.all(this.store.delegateCalls().map(async ({ cwd, provider, sessionModel, ...c }) => {
-			let defs = roles.get(cwd);
-			if (!defs) roles.set(cwd, (defs = loadSubagents(cwd, this.home, disabled)));
-			const def = defs.get(c.role);
-			const running = c.doneAt === null && (this.live.get(c.sessionId)?.agent.state.pendingToolCalls.has(c.callId) ?? false);
-			let model = c.model;
-			if (!model) {
-				const asked = c.asked && pol.policy !== "defined" ? c.asked : undefined;
-				const spec = asked ?? def?.model;
-				const target = await this.delegateTarget(provider, sessionModel, spec, !!asked && pol.policy === "any", configured);
-				model = `${target.provider}/${target.model}`;
-			}
-			return { ...c, free: !def, running, model };
-		}));
+	private graph = new DelegateGraph();
+
+	delegateRuns(since?: string) {
+		return this.graph.read(this.store.delegateCalls(), this.home, this.disabledSubagents(), this.delegatePolicy().policy,
+			(id, call) => this.live.get(id)?.agent.state.pendingToolCalls.has(call) ?? false,
+			this.delegateTarget.bind(this), since);
 	}
 
 	/** Live state of every session that is running or waiting on the user (idle sessions are omitted). */
@@ -3204,10 +3244,12 @@ export class SessionManager {
 		}
 		this.freshAuto.delete(id);
 		live.running = true;
+		live.runId = randomUUID();
 		live.retrySelection = undefined;
 		this.stopped.delete(id);
 		this.userCliTurns.delete(live);
-		live.origin = origin;
+		this.automaticTurns.delete(live);
+		live.origin = live.promptOrigin = origin;
 		live.unattended = false;
 		live.clientPrompt = false;
 		live.runStartedAt = Date.now();
@@ -3231,7 +3273,7 @@ export class SessionManager {
 		const cutLoosePromise = new Promise<void>((r) => { releaseCutLoose = r; });
 		live.cutLoose = releaseCutLoose;
 		this.store.markRunActive(id, { origin, startedAt: live.runStartedAt, ...(pendingPrompt ? { pendingPrompt } : {}) });
-		this.bus.publish(id, "run_started", droppedSeq !== undefined ? { mode, origin, droppedSeq } : { mode, origin });
+		this.bus.publish(id, "run_started", { mode, origin, runId: live.runId, ...(droppedSeq !== undefined ? { droppedSeq } : {}) });
 		this.goals?.onRunStarted(id);
 
 		const settled = (async () => {
@@ -4036,6 +4078,7 @@ export class SessionManager {
 		const bridge = deps.bridge?.open(record.id);
 		let acp: ReturnType<typeof createAcpAgent>;
 		try {
+			const restriction = this.store.cliRestriction(record.id);
 			acp = createAcpAgent(deps, {
 				standby: newChat ? this.standby : undefined,
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
@@ -4043,7 +4086,11 @@ export class SessionManager {
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
 				// Disabling conversational questions must never grant execution rights.
 				denyRequests: () => acp?.cliApproval === "deny",
-				autoAllowOnce: () => !!live.unattended || (acp?.cliApproval === "once" && this.userCliTurns.has(live)),
+				autoAllowOnce: () => {
+					if (live.unattended) return true;
+					if (!this.userCliTurns.has(live) || acp?.explicitAsk) return false;
+					return this.automatic(record.id, live) || (acp?.cliApproval === "once" && this.approvalMode(record.id) !== "always");
+				},
 				waitForClose: () => closing ?? Promise.resolve(),
 				onDropQueued: () => this.dropQueued(record.id, live),
 				promptNote: () => this.goals?.systemNote(record.id, { managesContext: true }) ?? null,
@@ -4073,6 +4120,7 @@ export class SessionManager {
 				// the queue waits for the next account only when there is one to switch to
 				holdQueueOn: (f) => !!this.failoverTarget(record.id, live, f),
 			});
+			if (restriction) acp.restoreCliRestriction(restriction);
 		} catch (error) {
 			bridge?.revoke();
 			throw error;
@@ -4194,10 +4242,11 @@ export class SessionManager {
 			const body = firstDelivery ? undefined : (Array.isArray(prompt.content) ? prompt.content : [{ type: "text" as const, text: String(prompt.content) }])
 				.filter((b) => !(b.type === "text" && b.text.startsWith(`${HINT_OPEN}${SWITCH_HINT_HEAD}`)));
 			const retry = body ? { role: "user" as const, content: body, timestamp: Date.now(), pipayaAccountSwitch: { from: fromName, to: toName, reason: failure.kind } } : undefined;
+			if (retry) this.promptOrigins.set(retry, this.promptOrigins.get(prompt) ?? live.origin);
 			if (retry && notice) questionNotices.set(retry, { request: notice.request, check: notice.check });
 			acp.handoffOnNextPrompt = (delivered) => {
 				if (retry && delivered !== retry && noticeSeq !== undefined) expiredNoticeTurns.add(noticeSeq);
-				return `${HINT_OPEN}${delivered === retry ? carried : withoutRetry}</pipaya-hint>`;
+				return `${HINT_OPEN}${escapeHandoffHints(delivered === retry ? carried : withoutRetry)}</pipaya-hint>`;
 			};
 			try { await live.agent.prompt(retry ?? prompt); }
 			catch (e) { return { attempted, error: e instanceof Error ? e.message : String(e) }; }
@@ -4373,7 +4422,7 @@ export class SessionManager {
 		const m = provider && modelId ? this.registry.models.getModel(provider, modelId) : undefined;
 		const hooks = (["before_agent_start", "context", "input"] as const).filter((h) => this.ext?.has(h));
 		const sm = this.systemModel?.get();
-		return systemPromptEntries(m ? { provider: m.provider, api: m.api } : null, {
+		return systemPromptEntries(provider ? { provider, api: m?.api } : null, {
 			hasExtensions: !!this.ext,
 			extensionHooks: hooks,
 			anthropicOAuth,
@@ -4744,7 +4793,7 @@ export class SessionManager {
 				repeatCount = !read ? 0 : read === lastRead ? repeatCount + 1 : 1;
 				lastRead = read;
 			},
-			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate }),
+			beforeToolCall: async (c, signal) => stopping ? { block: true, reason: "The subagent was stopped" } : this.extensionToolCall(sessionId, c, signal, { instructionsGate, role: def.name }),
 			afterToolCall: async (c) => { if (!stopping) return this.extensionToolResult(sessionId, c); },
 		});
 		const report = (activity = "") => {
@@ -4920,7 +4969,7 @@ export class SessionManager {
 	}
 
 	/** `tool_call` hooks + built-in bash guard. Shared by the session agent and its subagents so a policy cannot be sidestepped. */
-	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState } = {}): Promise<{ block: true; reason: string } | undefined> {
+	private async extensionToolCall(sessionId: string, { toolCall, args, assistantMessage }: { toolCall: { id: string; name: string }; args: unknown; assistantMessage?: unknown }, signal?: AbortSignal, opts: { instructionsGate?: McpInstructionsGateState; role?: string } = {}): Promise<{ block: true; reason: string } | undefined> {
 		// Never let an unloaded policy hook turn an in-flight decision into an implicit approval.
 		const revision = this.ext?.generation;
 		const changing = { block: true as const, reason: "Server extensions are changing; retry the tool call" };
@@ -4932,6 +4981,25 @@ export class SessionManager {
 			}, signal);
 			if (blocked) return blocked;
 			if (this.ext.changing || revision !== this.ext.generation) return changing;
+		}
+		const live = this.live.get(sessionId);
+		if (live?.running && live.origin === "user" && toolCall.name !== ASK_USER_TOOL && this.approvalMode(sessionId) === "always") {
+			const run = live.settled;
+			const fields = args && typeof args === "object" ? args as Record<string, unknown> : {};
+			// Never copy arbitrary arguments (file contents, credentials, etc.) into notifications.
+			const commandNotice = toolCall.name === "bash" ? "\n알림에는 명령 내용을 표시하지 않습니다. 대화에서 명령을 확인한 뒤 승인하세요." : "";
+			const summary = ["action", "path", "cwd", "section"].flatMap(key => {
+				const value = fields[key];
+				return typeof value === "string" ? [`\n${key}: ${quoted(value.slice(0, 180))}${value.length > 180 ? "…" : ""}`] : [];
+			}).join("");
+			const allowed = await withAskLock(sessionId, signal, async () => {
+				if (!this.questions || live.settled !== run || live.stopCause) return false;
+				const result = await this.questions.ask({ sessionId, toolCallId: `tool-approval-${randomUUID()}`, sessionChange: true,
+					question: `${opts.role ? `${quoted(opts.role)} · ` : ""}${quoted(toolCall.name)} 도구를 실행할까요?\n${quoted(toolCall.id.slice(0, 80))}${summary}${commandNotice}`, options: ["거절", "실행 승인"], allowFreeText: false, permission: true }, signal);
+				return result.status === "answered" && result.answer === "실행 승인";
+			});
+			if (!allowed || live.settled !== run || live.stopCause || signal?.aborted) return { block: true, reason: "Tool approval declined or expired; do not retry" };
+			if (this.ext?.changing || revision !== this.ext?.generation) return changing;
 		}
 		// A prior model request can still contain a tool just switched off here or on the server.
 		if (this.disabledTools(sessionId).includes(toolCall.name)) return { block: true, reason: this.disabledToolReason(sessionId, toolCall.name) };
@@ -5110,6 +5178,8 @@ export class SessionManager {
 				pub("tool_execution_update", { toolCallId: event.toolCallId, toolName: event.toolName, args: event.args, partialResult: stripOversizedToolResultImages(event.partialResult) }, { ephemeral: true });
 				return;
 			case "message_start":
+				// A queued peer can join a user run. Change guidance on consumption, not on enqueue.
+				if (event.message.role === "user") live.promptOrigin = this.promptOrigins.get(event.message) ?? live.origin;
 				if (live.acp && event.message.role === "user") {
 					if (this.userPrompts.has(event.message)) this.userCliTurns.add(live);
 					else this.userCliTurns.delete(live);
@@ -5428,7 +5498,7 @@ export class SessionManager {
 		if (provider && isAcpProvider(provider) && !model && this.distributes(provider)) model = "*";
 		// A CLI chosen without an explicit account starts on the highest-priority eligible account. An explicit
 		// profile (including the server's default model when no provider was selected) remains a deliberate pin.
-		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as "agy" | "claude" | "codex"]?.enabled) {
+		if (provider && isAcpProvider(provider) && !model && this.acp?.failover?.get()[provider.slice(4) as AcpAgentKind]?.enabled) {
 			const first = this.acp.profiles.failoverCandidates().find(c => `acp-${c.agent}` === provider && c.enabled && c.autoSwitch && !c.pending && !c.broken && !c.signedOut && !this.acp?.failover?.spentUntil(c.id) && !this.registry.isModelHidden?.(provider!, c.id));
 			if (!first) throw badRequest("no account is currently available for automatic switching");
 			return { provider, model: first.id };

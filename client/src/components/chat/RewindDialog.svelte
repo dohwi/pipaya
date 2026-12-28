@@ -115,23 +115,21 @@
 
 	const hasConflicts = $derived((preview?.conflicts.length ?? 0) > 0);
 	const actionableCount = $derived(preview ? preview.files.filter((f) => f.action !== "skip").length : 0);
+	const deleteCount = $derived(preview?.files.filter((f) => f.action === "delete").length ?? 0);
+	const restoreCount = $derived(actionableCount - deleteCount);
+	const skipCount = $derived((preview?.files.length ?? 0) - actionableCount);
 	const canSubmit = $derived(!loading && !applying && !!preview && !loadErr && (mode === "files_and_chat" || actionableCount > 0));
 	const dialogTitle = $derived(mode === "files_and_chat" ? t("대화 및 파일 되돌리기") : t("파일 되돌리기"));
-	const dialogSub = $derived(
-		mode === "files_and_chat"
-			? t("이 턴부터 이후 대화와 수정된 파일을 이전 상태로 되돌립니다.")
-			: t("이 턴과 이후 턴에서 수정된 파일을 이전 상태로 되돌립니다."),
-	);
 	const modeOptions = $derived([
-		{ id: "files_only" as const, label: t("파일만 되돌리기"), disabled: applying },
-		{ id: "files_and_chat" as const, label: t("대화 + 파일 되돌리기"), disabled: applying },
+		{ id: "files_only" as const, label: t("파일만"), disabled: applying },
+		{ id: "files_and_chat" as const, label: t("대화 + 파일"), disabled: applying },
 	]);
 </script>
 
 {#if app.rewindDialog && kept}
 	<Modal
 		title={dialogTitle}
-		sub={dialogSub}
+		class="rewind"
 		width="m"
 		onclose={close}
 		dismissible={!applying}
@@ -147,9 +145,11 @@
 			/>
 
 			{#if mode === "files_and_chat"}
-				<Notice tone="warn" size="sm">
-					{t("이 메시지부터 이후 대화 기록도 함께 삭제되며, 메시지는 입력창에 다시 채워집니다.")}
+				<Notice tone="warn" role="alert">
+					{t("이 메시지부터 변경된 파일을 되돌리고 대화 기록을 삭제합니다. 이 메시지는 입력창에 다시 채워집니다.")}
 				</Notice>
+			{:else}
+				<p class="scope">{t("이 메시지부터 변경된 파일만 되돌립니다. 대화는 그대로 유지됩니다.")}</p>
 			{/if}
 
 			{#if loading}
@@ -161,22 +161,28 @@
 				<p class="track-note">{t("bash 등 외부 도구가 수정한 파일은 추적되지 않을 수 있습니다.")}</p>
 			{:else}
 				{#if hasConflicts}
-					<Notice tone="warn" size="sm" role="alert">
+					<Notice tone="warn" role="alert">
 						{t("외부에서 변경된 파일이 {n}개 있습니다. 강제로 되돌리면 외부 변경 사항을 덮어씁니다.", { n: preview.conflicts.length })}
 					</Notice>
 				{/if}
 
 				<ListGroup
-					title={t("영향받는 파일")}
-					count={String(preview.files.length)}
+					title={t("파일 변경 미리보기")}
 					hint={t("bash 등 외부 도구가 수정한 파일은 추적되지 않을 수 있습니다.")}
 				>
+					{#snippet extra()}
+						<div class="summary">
+							{#if restoreCount}<span class="restore">{t("복원 {n}개", { n: restoreCount })}</span>{/if}
+							{#if deleteCount}<span class="delete">{t("삭제 {n}개", { n: deleteCount })}</span>{/if}
+							{#if skipCount}<span>{t("건너뜀 {n}개", { n: skipCount })}</span>{/if}
+						</div>
+					{/snippet}
 					<ul class="file-list">
 						{#each preview.files as f (f.id)}
 							<li>
 								<ListItem off={f.action === "skip"}>
 									{#snippet title()}
-										<span class="name file-path" title={f.path}>{f.path}</span>
+										<span class="name file-path" data-tip={f.path}>{f.path}</span>
 										{#if f.conflict}
 											<Badge size="sm" tone="warn">{conflictLabel(f)}</Badge>
 										{/if}
@@ -202,16 +208,19 @@
 		<DialogFooter rule safe wrap>
 			<Button onclick={close} disabled={applying}>{t("취소")}</Button>
 			<Button
-				variant={hasConflicts || mode === "files_and_chat" ? "danger" : "primary"}
+				class="rewind-submit"
+				variant={hasConflicts || deleteCount > 0 || mode === "files_and_chat" ? "danger" : "primary"}
 				disabled={!canSubmit}
 				onclick={() => void run(hasConflicts)}
 			>
 				{#if applying}
 					{t("되돌리는 중…")}
 				{:else if hasConflicts}
-					{t("충돌 무시하고 되돌리기")}
+					{mode === "files_and_chat" ? t("대화 삭제 및 덮어쓰기") : t("덮어쓰고 되돌리기")}
+				{:else if mode === "files_and_chat"}
+					{actionableCount > 0 ? t("대화 기록 삭제 및 파일 되돌리기") : t("대화 기록 삭제")}
 				{:else}
-					{mode === "files_and_chat" ? t("대화 + 파일 되돌리기") : t("파일만 되돌리기")}
+					{t("파일만 되돌리기")}
 				{/if}
 			</Button>
 		</DialogFooter>
@@ -219,6 +228,30 @@
 {/if}
 
 <style>
+	.scope,
+	.track-note {
+		margin: 0;
+		font-size: var(--fs-sm);
+		line-height: 20px;
+		color: var(--text-dim);
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+	.track-note { font-size: var(--fs-xs); }
+	.summary {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 12px;
+		margin-left: auto;
+		font-size: var(--fs-xs);
+		font-weight: 600;
+		line-height: 20px;
+		color: var(--text-dim);
+	}
+	.summary span { overflow-wrap: anywhere; word-break: keep-all; }
+	.restore { color: var(--info); }
+	.delete { color: var(--danger); }
+	/* The dialog body owns the scroll, including long paths, so the footer stays reachable. */
 	.file-list {
 		list-style: none;
 		margin: 0;
@@ -226,21 +259,29 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		max-height: 280px;
-		overflow-y: auto;
 	}
 	.file-path {
 		font-family: var(--mono);
 		min-width: 0;
 		flex: 1 1 auto;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
+		overflow-wrap: anywhere;
+		white-space: pre-wrap;
 	}
-	.track-note {
-		margin: 0;
-		font-size: var(--fs-2xs);
-		line-height: 16px;
-		color: var(--text-faint);
+	:global(.rewind .seg > button) { height: 36px; }
+	:global(.rewind .df .rewind-submit) {
+		min-width: 0;
+		max-width: 100%;
+		height: auto;
+		min-height: var(--control-h);
+		line-height: 20px;
+		padding-block: 4px;
+		white-space: normal;
+		word-break: keep-all;
+		overflow-wrap: anywhere;
+	}
+	@media (max-width: 640px) {
+		:global(.rewind .df .grow) { display: none; }
+		:global(.rewind .df .btn) { padding-inline: 12px; font-size: var(--fs-sm); }
+		:global(.rewind .df .rewind-submit) { flex: 1; }
 	}
 </style>

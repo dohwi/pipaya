@@ -26,6 +26,7 @@ import {
 import { compat, compareVersions, type Compat, type ServerVersions } from "./protocol";
 import { serverUpdater } from "./server-update.svelte";
 import { hostOf, uid } from "./format";
+import { chatRecovered, invalidateChat, recoverChat } from "./chat-recovery";
 import { ChatState, type Outgoing } from "./chat.svelte";
 import { ExtensionRequests } from "./extension-requests.svelte";
 import { backupServers, restoreServers } from "./server-backup";
@@ -42,8 +43,8 @@ import { readRecentChats } from "./recent-chats";
 import { projectLabel } from "./rail-model";
 import { barProjectRoot } from "./bar-dirs";
 import { isScheduledDir, scheduledDir, sidebarDirs, tabOf, tabPanes, workDir, type DirBlock, type Tab } from "./nav";
-import { flattenBlocks, manualRoot, projectBlocks, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
-import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
+import { flattenBlocks, manualRoot, sidebarTree, projectKey, projectLanding, withEmptyProjects, worktreePlacement, type SidebarBlock } from "./projects";
+import { collectSidebarFoldTargets, connectionState, dirKey, nestKey, rowFolds, sidebarFoldSummary, unreachable, type SidebarFoldServer } from "./sidebar-model";
 import { MAX_PANES, append, has as layoutHas, pair, panesOf, place, remove as layoutRemove, replaceSession, worthKeeping, type Layout, type Zone } from "./layout";
 import { findPreset, type LayoutPreset, type LayoutPresetId } from "./layout-presets";
 import { extensions } from "./extensions/host.svelte";
@@ -161,6 +162,7 @@ export interface SendingState {
   /** True after a short anti-flicker delay (150 ms) so instant LAN uploads do not flash the toolbar. */
   visible: boolean;
   cancel: () => void;
+  cancelCatalogWait?: () => void;
 }
 
 type LaunchFocus = { server: string | null; focus: string | null; peek: PeekTarget | null };
@@ -698,6 +700,9 @@ class AppStore {
   openSessionSettings(id: string, serverId = this.serverId) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.sessionSettings = { serverId, id };
   }
+  openResults(id: string, at?: MessageTarget) {
+    if (this.serverId && this.activeId === id && !this.chatPeek) this.ui.resultsDialog = { id, serverId: this.serverId, at };
+  }
   openChatMedia(id: string, serverId = this.serverId, at?: MessageTarget) {
     if (serverId && this.sessionAny(id, serverId)) this.ui.mediaDialog = { serverId, id, at };
   }
@@ -941,6 +946,7 @@ class AppStore {
     let key = this.sendKey(serverId, sessionId);
     const abort = new AbortController();
     let disposed = false;
+    let verifying = false;
     const initial: SendingState = {
       progress: null,
       loaded: 0,
@@ -949,6 +955,7 @@ class AppStore {
       hasAttachments,
       visible: false,
       cancel: () => abort.abort(),
+      cancelCatalogWait: () => { if (verifying) abort.abort(); },
     };
     this.sendingMap = { ...this.sendingMap, [key]: initial };
     const revealTimer = hasAttachments
@@ -984,7 +991,12 @@ class AppStore {
         this.sendingMap = rest;
       }
     };
-    return { abort, onProgress, migrate, dispose };
+    const verify = async (link: ServerLink) => {
+      verifying = true;
+      try { return await link.waitForCatalog(undefined, abort.signal); }
+      finally { verifying = false; }
+    };
+    return { abort, onProgress, migrate, dispose, verify };
   }
 
   /** The open server's connection. */
@@ -1416,7 +1428,8 @@ class AppStore {
     this.activeId = id;
     this.serverPrefs.load(server);
     const link = unowned(() => new ServerLink(conn, {
-      ready: (l) => {
+      ready: (l, _warm, reset) => {
+        if (reset && this.chats[id]) invalidateChat(this.chats[id]);
         this.syncServerBooks(l, true);
         this.schedulesTick++;
         this.goalsTick++;
@@ -1453,6 +1466,7 @@ class AppStore {
       this.schedules.forget(server);
       this.goals.forget(server);
       for (const chat of Object.values(this.chats)) chat.dispose();
+      this.hoverChat = undefined;
       this.chats = {};
       this.links = {};
       this.continuedIn = null;
@@ -1719,13 +1733,23 @@ class AppStore {
       const link = unowned(() => new ServerLink(s, {
         mobile: ["android", "ios"].includes(notificationPlatform()),
         catchUpChats: (l) => {
-          if (l === this.link) for (const id of this.visibleIds) void this.chats[id]?.catchUp();
+          if (l === this.link) for (const id of this.visibleIds) void (this.recoverVisible(id) ?? this.chats[id]?.catchUp());
+        },
+        catalog: (l) => {
+          if (this.links[l.id] !== l) return;
+          void l.refreshLaunchProfiles();
+          if (this.link === l) this.ensureDraftModel();
         },
         event: (l, e) => this.onLinkEvent(l, e),
         // Pushed pages, scheduled tasks and goals use ephemeral events (never replayed by SSE): refresh them on every
         // connect/reconnect for every server so reboot/update/wake never leaves sidebar badges or settings stale.
-        ready: (l, warm) => {
-          void l.refreshLaunchProfiles();
+        ready: (l, warm, reset) => {
+          if (reset) {
+            this.invalidateBootstrap(l);
+            const chats = l === this.link ? this.chats : this.parkedChats[l.id] ?? {};
+            for (const chat of Object.values(chats)) invalidateChat(chat);
+          }
+          if (warm && l.catalogReady) void l.refreshLaunchProfiles();
           this.serverExtensionFeed.onEvent(l.id, "extensions_updated", {});
           this.syncServerBooks(l, !warm);
           this.schedulesTick++;
@@ -1742,7 +1766,7 @@ class AppStore {
             if (existing) void existing.reconnect().catch(() => {});
             else this.startSidebarSync(l.api, l.id, l.versions?.version);
           }
-          void this.attach(l, warm);
+          void this.attach(l, warm, reset);
         },
         shape: (l) => this.sidebarShape(l.id),
         extraPaths: (l) => {
@@ -1836,6 +1860,7 @@ class AppStore {
     const back = !!(want && parked[want]?.ready && (same || (link?.loaded && this.shows(want))));
     this.activeId = back ? want : null;
     this.restoreTarget = link && !back && !pending?.chat && !pending?.terminal ? want : null;
+    this.hoverChat = undefined;
     this.chats = back || same ? parked : this.keepLocalInput(parked);
     this.sidebar.open = false;
     if (!link) return;
@@ -1863,6 +1888,7 @@ class AppStore {
     this.ui.closeChatPeek();
     this.activeId = null;
     for (const chat of Object.values(this.chats)) chat.dispose();
+    this.hoverChat = undefined;
     this.chats = {};
     try {
       localStorage.removeItem(K.currentServer);
@@ -2080,7 +2106,7 @@ class AppStore {
    * so the lists and the open transcript are already current. Reloading them anyway re-rendered every message and every
    * sidebar row for nothing (that was the "wriggle" on coming back to the window, worst on Windows).
    */
-  private async attach(link: ServerLink, warm = false): Promise<void> {
+  private async attach(link: ServerLink, warm = false, reset = false): Promise<void> {
     if (link !== this.link) return;
     const token = ++this.attachToken;
     const api = link.api;
@@ -2114,13 +2140,19 @@ class AppStore {
     } else if (!creating) {
       this.restoreTarget = null;
       if (!launch && want && this.shows(want)) {
-        if (!warm || !this.activeId || !this.chats[want]) restoring = this.openSession(want, !warm, false);
+        if (reset && this.activeId === want && this.chats[want]) restoring = this.recoverVisible(want);
+        else if (!warm || !this.activeId || !this.chats[want]) restoring = this.openSession(want, !warm, false);
       } else if (!launch && !warm && this.activeId) this.newChat();
     }
     // Parked chats missed the stream. A status-only catch-up can miss an entire completed turn.
     for (const id of had) {
       const chat = this.chats[id];
-      if (!chat || this.visibleIds.includes(id)) continue;
+      if (!chat) continue;
+      if (this.visibleIds.includes(id)) {
+        if (reset && id !== this.activeId) void this.recoverVisible(id);
+        continue;
+      }
+      if (reset && !chat.held.length) continue;
       if (!chat.hasLocalInput && !this.isSending(id)) {
         // Nothing of the user's is in it: drop it, so opening it reads the turns it missed.
         if (!warm && id !== this.liveChatPeekId) {
@@ -2135,7 +2167,7 @@ class AppStore {
     }
     void this.refreshServerExtensions(undefined, { skipTools: !warm });
     void this.syncLocales(); // language packs: never blocks connecting, and a server without them just has none
-    this.ensureDraftModel();
+    if (link.catalogReady) this.ensureDraftModel();
     await Promise.all([restoring, this.attachSettings(link, token, warm)]);
     if (link.id !== this.serverId || token !== this.attachToken) return;
     if (this.pendingTerminal !== null) {
@@ -2144,7 +2176,7 @@ class AppStore {
       void this.openTerminal(dir);
     }
     // Warm panes already started catching up in catchUpChats(); a cold reconnect reloads them.
-    if (!warm) for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
+    if (!warm && !reset) for (const id of this.visibleIds) if (id !== this.activeId && had.includes(id)) void this.ensureChat(id, true);
     const retry = () => this.links[link.id] === link && link.online;
     this.schedules.ensure(link.id, api, { retry });
     this.goals.ensure(link.id, api, { retry });
@@ -2240,6 +2272,13 @@ class AppStore {
   /* ---------- events ---------- */
 
   private readonly draftLoads = new Map<ServerLink, ChatState>();
+
+  private invalidateBootstrap(link: ServerLink) {
+    const chat = this.draftLoads.get(link);
+    if (!chat) return;
+    this.draftLoads.delete(link);
+    chat.dispose();
+  }
 
   private handle(e: PipayaEvent) {
     const link = this.link;
@@ -2482,6 +2521,7 @@ class AppStore {
   /** When each transcript was last on screen, and which were on screen at the previous sync (see syncChats). */
   private chatUsed = new Map<string, number>();
   private lastVisible = new Set<string>();
+  private hoverChat?: ChatState;
   /** Transcripts of servers not in view, kept from when they were last open (see openServer); dropped with their link. */
   private parkedChats: Record<string, Record<string, ChatState>> = {};
 
@@ -2619,7 +2659,7 @@ class AppStore {
       const link = this.links[id];
       if (!link) continue;
       const over = this.sidebar.overrides(id);
-      out[id] = withEmptyProjects(projectBlocks(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
+      out[id] = withEmptyProjects(sidebarTree(dirs, link.repos, over), over.projects ?? [], this.sidebar.dirOrder[id]);
     }
     return out;
   });
@@ -2646,7 +2686,7 @@ class AppStore {
     const blocks = this.blocksByServer[serverId] ?? [];
     const block = blocks.find((b) => b.kind === "project" && b.dirs.some((d) => d.path === path));
     if (block?.kind === "project") {
-      return projectLabel({ root: block.root, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
+      return projectLabel({ root: block.root, parent: block.parent, dirs: block.dirs, repos: link.repos, home: link.workspace?.home,
         customName: this.sidebar.projectName(serverId, block.root), manualName: overrides.projects?.find((p) => manualRoot(p.id) === block.root)?.name }).name;
     }
     const manual = overrides.projects?.find((p) => p.dirs.includes(path));
@@ -2790,7 +2830,7 @@ class AppStore {
 
   /**
    * The project whose folders' tabs the bar lists, or null: the one picked in the sidebar while it holds the open folder,
-   * and on a phone the whole project around the open folder even when none was picked.
+   * and on a phone its Git or manual project even when none was picked. Parent-only groups require an explicit pick.
    */
   get barProject(): { serverId: string; root: string } | null {
     const sid = this.serverId;
@@ -3334,7 +3374,7 @@ class AppStore {
   /** A launch menu opened or typing began in a session-less draft. Never wait for this hint. */
   prepareChat(serverId: string | null, cwd: string, source: "chat" | "menu" | "draft" = "chat") {
     const link = serverId && this.links[serverId];
-    if (!link || !link.online || !link.loaded) return;
+    if (!link || !link.online || !link.loaded || link.catalogStale) return;
     const draft = source === "draft";
     if (!draft && this.waitingForLaunch(link)) return;
     const choice = draft ? this.draft : resolveLaunch(this.launchPrefsOf(link.id), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
@@ -3371,10 +3411,16 @@ class AppStore {
     task.allowReclaim(true);
     try {
       this.preparingChat = undefined;
+      if (link.catalogReady === false) {
+        const verified = await link.waitForCatalog();
+        if (!current()) return;
+        if (!verified) return this.toast(t("목록을 불러오지 못했습니다"), "error");
+      }
       if (!selection && this.waitingForLaunch(link)) {
         await link.waitForLaunchProfiles();
         if (!current()) return;
       }
+      if (link.catalogReady === false) return;
       const d = selection ?? resolveLaunch(this.launchPrefsOf(sid), link.launchChoices, link.models, link.serverDefault, undefined, link.endpointDefaults);
       if (!d?.model) return replaceEmpty ? this.toastNoModel() : this.newChat();
       if (replaceEmpty) this.folderLaunch = { launch, source: replaceEmpty };
@@ -3619,7 +3665,25 @@ class AppStore {
     // The creation event can expose the draft's row before POST /sessions returns its id.
     // Don't let a speculative hover take ownership while a first send is preparing its transcript.
     if (this.isSending(null)) return;
-    void this.ensureChat(id);
+    // A pointer can traverse the entire sidebar without changing visibleIds, so the
+    // ordinary navigation eviction never runs. Keep one extra speculative slot.
+    if (this.hoverChat) this.dropHover(this.hoverChat);
+    const loading = this.ensureChat(id);
+    const chat = this.chatOf(id);
+    if (!chat) return;
+    this.hoverChat = chat;
+    void loading.then(() => {
+      if (!chat.ready && this.hoverChat === chat) this.dropHover(chat);
+    });
+  }
+
+  private dropHover(chat: ChatState) {
+    this.hoverChat = undefined;
+    const id = chat.id;
+    if (this.chats[id] !== chat || chat.hasLocalInput || this.isSending(id) || this.visibleIds.includes(id)) return;
+    chat.dispose();
+    const { [id]: _old, ...rest } = this.chats;
+    this.chats = rest;
   }
 
   /** Keep the server's sidebar/tab activity aligned with what a session load or catch-up just read. */
@@ -3631,6 +3695,7 @@ class AppStore {
     if (Boolean(link.data.running[chat.id]) !== active) link.data.running[chat.id] = active;
     if (!active) delete link.data.compacting[chat.id];
     if (kind === "load") {
+      chatRecovered(chat);
       const awaiting = Object.values(chat.tools).filter((t) => t.state === "awaiting_input").length;
       if ((link.data.awaiting[chat.id] ?? 0) !== awaiting) link.data.awaiting[chat.id] = awaiting;
     }
@@ -3642,12 +3707,22 @@ class AppStore {
     return new ChatState(id, api, (chat, kind) => this.syncChatStatus(chat, kind));
   }
 
+  private recoverVisible(id: string) {
+    const chat = this.chats[id], link = this.link;
+    if (!chat || !link) return;
+    return recoverChat(chat, () => this.link === link && link.online && this.chats[id] === chat &&
+      (this.visibleIds.includes(id) || !!chat.held.length), () => this.isSending(id));
+  }
+
   /** Make sure a session's transcript is loaded. `fresh` reloads it from the server. */
   async ensureChat(id: string, fresh = false, created = false): Promise<void> {
     const api = this.api;
     const link = this.link;
     if (!api || !link) return;
-    if (needsCliChatUpdate(this.session(id)) || (this.chats[id] && !fresh)) return;
+    if (needsCliChatUpdate(this.session(id))) return;
+    const recovery = this.recoverVisible(id);
+    if (recovery) return recovery;
+    if (this.chats[id] && !fresh) return;
     // Coming back to a conversation already on screen: reload it in place so the old transcript stays visible
     // (no skeleton) until the new one replaces it.
     const shown = this.chats[id];
@@ -3684,6 +3759,7 @@ class AppStore {
    */
   syncChats(ids: string[]) {
     const keep = new Set(ids);
+    if (this.hoverChat && (keep.has(this.hoverChat.id) || this.chats[this.hoverChat.id] !== this.hoverChat)) this.hoverChat = undefined;
     // Recently seen transcripts stay in memory (events keep applying to them), so switching back is instant.
     const now = Date.now();
     for (const id of ids) this.chatUsed.set(id, now);
@@ -3699,6 +3775,7 @@ class AppStore {
     for (const id of ids) {
       // One read moments ago (a prefetch on hover) is current: events have kept it so since.
       const chat = this.chats[id];
+      if (chat && !this.lastVisible.has(id) && this.recoverVisible(id)) continue;
       if (chat?.ready && !this.lastVisible.has(id) && !chat.fresh) {
         if (this.link?.online) void chat.catchUp();
         else void chat.load();
@@ -3708,6 +3785,7 @@ class AppStore {
     if (stale.length) {
       const next = { ...this.chats };
       for (const id of stale) {
+        if (this.hoverChat === next[id]) this.hoverChat = undefined;
         next[id]?.dispose();
         delete next[id];
       }
@@ -3804,6 +3882,11 @@ class AppStore {
     return true;
   }
 
+  private runChanged(id: string): false {
+    this.toast(t("진행 중인 작업이 바뀌어 보내지 않았습니다. 내용을 확인하고 다시 보내세요."), "error", id);
+    return false;
+  }
+
   /** `to`: the session to send to (a pane's own); omitted = the focused one. null starts a new chat. */
   async send(
     text: string,
@@ -3837,9 +3920,23 @@ class AppStore {
     const tx = this.beginSend(link.id, to, hasAttachments, estimatedTotal);
     const sourceId = to;
     const pending = this.nextConnection(to);
+    const expectedRunId = !pending && to ? this.chatOf(to)?.runId : undefined;
     let destination: string | undefined;
     let seeded = false;
     try {
+      // Existing sessions may flush held input after a successful status read without making a model choice.
+      // A new session or handoff must also wait for the first catalog, even with a saved model in the draft.
+      if (link.catalogStale || ((!to || pending || !link.online) && link.catalogReady === false)) {
+        const focus = this.activeId, cwd = this.workdir;
+        const verified = await tx.verify(link);
+        if (tx.abort.signal.aborted || this.link !== link || (!to && (focus !== this.activeId || cwd !== this.workdir))) return false;
+        if (!verified) {
+          this.toast(t("목록을 불러오지 못했습니다"), "error", to);
+          return false;
+        }
+        if (pending?.requestId !== this.nextConnection(sourceId)?.requestId || !this.canSendMarkedMedia(files, to)) return false;
+        if (!to) this.ensureDraftModel();
+      }
       if (sourceId && pending) {
         const { session, kind } = pending.destination
           ? { session: await api.getSession(pending.destination), kind: "handedOff" }
@@ -3866,14 +3963,6 @@ class AppStore {
       if (!to) {
         const focus = this.activeId, cwd = this.workdir;
         const stillHere = () => this.activeId === focus && this.workdir === cwd;
-        // The composer is usable a moment before the server's model list is read: a message typed and sent in that window
-        // used to be refused as "no model". Wait for the first load (bounded), then let the draft resolve from it.
-        if (!this.draft.model && !this.sessionsLoaded) {
-          await this.link?.waitForLoaded();
-          if (tx.abort.signal.aborted || this.link !== link) return false;
-          if (!stillHere()) return false;
-          this.ensureDraftModel();
-        }
         const d = this.draft;
         if (!d.model) {
           this.toastNoModel();
@@ -3894,12 +3983,12 @@ class AppStore {
         this.draftLoads.set(link, fresh);
         try {
           await fresh.load({ firstPrompt: true });
-          if (tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
+          if (this.draftLoads.get(link) !== fresh || tx.abort.signal.aborted || this.link !== link || !this.session(s.id) || !stillHere() || this.chats[s.id] || this.isSending(s.id)) return false;
           if (!fresh.ready) throw new Error(fresh.loadError || t("불러오지 못했습니다"));
           this.chats = { ...this.chats, [s.id]: fresh };
           this.syncChatStatus(fresh, "load");
         } finally {
-          this.draftLoads.delete(link);
+          if (this.draftLoads.get(link) === fresh) this.draftLoads.delete(link);
           if (this.chats[s.id] !== fresh) fresh.dispose();
         }
         if (!fresh.running && !fresh.compacting) {
@@ -3914,6 +4003,11 @@ class AppStore {
       }
       const chat = this.chatOf(to);
       if (!chat || !this.canSendMarkedMedia(files, to)) return false;
+      if (expectedRunId && chat.running && chat.runId !== expectedRunId) return this.runChanged(chat.id);
+      if (expectedRunId && (chat.stopped || chat.stopping)) {
+        this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id);
+        return false;
+      }
       // A short-lived window cannot acknowledge a send by putting it in a memory-only queue.
       if (pending && !this.canSendFromWindow(sourceId)) return false;
       if (this.conversation && chat.compacting) {
@@ -3940,6 +4034,7 @@ class AppStore {
       try {
         await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
           ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
+          ...(mode === "follow_up" && chat.runId ? { expectedRunId: chat.runId } : {}),
           signal: tx.abort.signal,
           ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
         });
@@ -3974,6 +4069,7 @@ class AppStore {
       return true;
     } catch (e) {
       if (tx.abort.signal.aborted && (e as Error)?.name === "AbortError") return false;
+      if (to && e instanceof ApiError && e.data?.reason === "run_changed") return this.runChanged(to);
       this.probeIfNetwork(link, e);
       this.fail(e, t("보내지 못했습니다"), sourceId ?? to);
       return false;
@@ -4032,21 +4128,38 @@ class AppStore {
     const api = link?.api;
     text = promptInputText(text, verbatim);
     if (!api || !link || !chat || (!text && !images.length && !files.length)) return false;
-    if (!this.canSendMarkedMedia(files, to)) return false;
+    if (this.isSending(to)) return void this.toast(t("이전 메시지를 보내는 중입니다. 잠시 후 다시 시도하세요"), "error", to), false;
     if (!text) text = files.length && !images.length ? t("(첨부한 파일을 봐 주세요)") : t("(첨부한 이미지를 봐 주세요)");
     const hasAttachments = images.length > 0 || files.length > 0;
     const estimatedTotal =
       images.reduce((n, img) => n + img.data.length, 0) +
       files.reduce((n, f) => n + f.data.length, 0);
     const tx = this.beginSend(link.id, chat.id, hasAttachments, estimatedTotal);
-    chat.requestBottom();
-    // Kept until delivered: a stop drops it on the server, and then it goes back to the input with its attachments.
+    // Never put unverified input in `mine`: only a message actually submitted can be returned by a stop.
     const own: Outgoing = { text, images, files, at: Date.now(), pending: true, ...(reply ? { reply, replyBody } : {}) };
-    chat.mine.push(own);
+    const expectedRunId = chat.runId;
+    const replaced = () => !!expectedRunId && chat.running && chat.runId !== expectedRunId;
     const notSent = () => (this.toast(t("작업이 중지되어 보내지 않았습니다"), "error", chat.id), false);
     try {
+      if (link.catalogStale) {
+        const run = chat.runRevision;
+        const verified = await tx.verify(link);
+        if (tx.abort.signal.aborted || this.link !== link || this.chatOf(to) !== chat || this.nextConnection(to)) return false;
+        if (replaced()) return this.runChanged(chat.id);
+        // A normal finish still takes the existing 409 → prompt path. Never join a replacement run.
+        if (chat.stopping || chat.stopped || (chat.runRevision !== run && (chat.running || chat.runRevision !== run + 1))) return notSent();
+        if (!this.canSendFromWindow(to)) return false;
+        if (!verified) {
+          this.toast(t("목록을 불러오지 못했습니다"), "error", to);
+          return false;
+        }
+      }
+      if (!this.canSendMarkedMedia(files, to)) return false;
+      chat.requestBottom();
+      chat.mine.push(own);
       await api.send(chat.id, text, mode, images.length ? images : undefined, files.length ? files : undefined, {
         ...(clientRequestId ? { clientRequestId } : {}), ...(interactive ? { interactive } : {}),
+        ...(expectedRunId ? { expectedRunId } : {}),
         signal: tx.abort.signal,
         ...(hasAttachments ? { onProgress: tx.onProgress } : {}),
       });
@@ -4066,12 +4179,14 @@ class AppStore {
       // The run was stopped: it takes nothing more, and starting a new run with this text is not what was asked.
       // The caller keeps the text (this returns false), to send again on purpose.
       if (e instanceof ApiError && e.data?.reason === "session_budget") return void this.toast(errorText(e), "error", chat.id), false;
+      if (e instanceof ApiError && e.status === 409 && (e.data?.reason === "run_changed" || replaced())) return this.runChanged(chat.id);
       if (e instanceof ApiError && e.status === 409 && (e.data?.reason === "stopped" || chat.stopped)) return notSent();
       if (e instanceof ApiError && e.status === 409) {
         // The run ended a moment ago: start a new one. Release our sending slot first so `send` can take it.
         tx.dispose();
         for (let i = 0; i < 40 && this.isSending(to); i++) await new Promise((r) => setTimeout(r, 50));
         if (this.link !== link || this.chatOf(to) !== chat) return false;
+        if (replaced()) return this.runChanged(chat.id);
         return this.send(text, images, to, files, clientRequestId, reply, replyBody, onRecalled, verbatim, undefined, interactive);
       }
       this.probeIfNetwork(link, e);
@@ -4168,6 +4283,8 @@ class AppStore {
   async abort(id: string | null = this.activeId) {
     const link = this.link;
     if (!link || !id) return;
+    // Cancel only local verification, not a POST that might already have been accepted.
+    this.sendingOf(id)?.cancelCatalogWait?.();
     // Messages held back for a compaction being stopped would otherwise go out the moment it ends.
     const chat = this.chatOf(id);
     if (chat) {
@@ -4203,9 +4320,10 @@ class AppStore {
     if (chat.ready && !chat.loadError && chat.running && !chat.compacting) {
       const label = customInstructions?.trim() ? `/compact ${customInstructions.trim()}` : "/compact";
       try {
-        await api.queueCommand(chat.id, label, customInstructions);
+        await api.queueCommand(chat.id, label, customInstructions, chat.runId);
         return true;
       } catch (e) {
+        if (e instanceof ApiError && e.data?.reason === "run_changed") return this.runChanged(chat.id);
         // The run ended a moment ago: nothing to wait for, compact right away.
         if (!(e instanceof ApiError && e.status === 409)) {
           this.fail(e, t("대기열에 추가하지 못했습니다"), chat.id);
@@ -4302,6 +4420,9 @@ class AppStore {
     return at?.tab.kind === "session" && !!at.tab.under;
   }
 
+  /** One-shot scroll request; moving an inactive row must not change the active chat. */
+  movedRow = $state<{ server: string; id: string } | null>(null);
+
   /** List a conversation under another one (`host`), or in its own folder (null). */
   async setListedUnder(id: string, host: string | null, undo = true, serverId?: string | null): Promise<void> {
     const link = this.linkOf(serverId);
@@ -4312,8 +4433,15 @@ class AppStore {
       const updated = await link.api.patchSession(id, { listedUnder: host });
       if (this.links[link.id] !== link) return;
       const i = link.data.sessions.findIndex((x) => x.id === id);
-      if (i >= 0) link.data.sessions[i] = updated;
-      if (undo) this.toast(t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title: sessionTitle(s.title) }), "ok", null,
+      if (i < 0) return;
+      link.data.sessions[i] = updated;
+      const folds = rowFolds(link.id, this.blocksByServer[link.id] ?? [], this.dirsByServer[link.id] ?? [], id);
+      if (folds) {
+        this.sidebar.expandAll(folds);
+        this.movedRow = { server: link.id, id };
+      }
+      const title = sessionTitle(s.title);
+      if (undo) this.toast(host ? t("‘{title}’ 대화를 하위에 묶었습니다", { title }) : t("‘{title}’ 대화를 작업 폴더로 옮겼습니다", { title }), "ok", null,
         { label: t("되돌리기"), run: () => void this.setListedUnder(id, from, false, link.id) });
     } catch (e) {
       this.probeIfNetwork(link, e);

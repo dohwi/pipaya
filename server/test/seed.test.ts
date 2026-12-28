@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import Fastify from "fastify";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { openDb } from "../src/db.ts";
 import { HttpError } from "../src/errors.ts";
 import { EventBus } from "../src/events.ts";
@@ -26,8 +26,10 @@ function makeStable(): void {
 	const db = openDb(join(stable, "pipaya.db"));
 	new ConnectionKeys(db, new SqliteCredentialStore(db));
 	setting(db, "default_model", { provider: "x", id: "y" });
+	setting(db, "events_pruned_through", 54321);
 	setting(db, "mcp_servers", [{ name: "search" }]);
 	setting(db, "device_id", "stable-device");
+	setting(db, "approval_mode", "off");
 	setting(db, "retention_state", { at: 1 });
 	setting(db, "acp_profiles", [
 		{ id: "claude-1", label: "Claude", agent: "claude", enabled: true },
@@ -91,6 +93,20 @@ const emptyDir = () => {
 	return dir;
 };
 
+/** A real 1×1 PNG, the same bytes tool-icons.test.ts uses. */
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+/** The automatic item icons of a data folder: an MCP server, a built-in tool and a client extension. */
+const SEED_ICONS = ["icons/mcp/search.png", "icons/tools/bash.png", "icons/client/paper.png"];
+const iconFiles = (data: string | Buffer) => Object.fromEntries(SEED_ICONS.map((p) => [p, data]));
+
+/** Writes files below `base`, creating their folders. */
+function put(base: string, files: Record<string, string | Buffer>): void {
+	for (const [path, data] of Object.entries(files)) {
+		mkdirSync(dirname(join(base, path)), { recursive: true });
+		writeFileSync(join(base, path), data);
+	}
+}
+
 describe("seedFromStable", () => {
 	test("copies configuration, keeps per-server state out", () => {
 		const r = run(stable);
@@ -98,7 +114,9 @@ describe("seedFromStable", () => {
 		const db = openDb(join(canary, "pipaya.db"));
 		const keys = (db.query("SELECT key FROM settings ORDER BY key").all() as { key: string }[]).map((k) => k.key);
 		expect(keys).toEqual(expect.arrayContaining(["default_model", "mcp_servers", "acp_profiles"]));
+		expect(keys).not.toContain("events_pruned_through");
 		expect(keys).not.toContain("device_id");
+		expect(keys).not.toContain("approval_mode");
 		expect(keys).not.toContain("retention_state");
 		expect(db.query("SELECT provider_id FROM credentials").all()).toEqual([{ provider_id: "openai" }]);
 		expect(r?.skippedOAuth).toEqual(["anthropic"]);
@@ -109,6 +127,27 @@ describe("seedFromStable", () => {
 		expect(db.query("SELECT COUNT(*) AS n FROM sessions").get()).toEqual({ n: 0 });
 		db.close();
 		expect(existsSync(join(canary, "token"))).toBe(false);
+	});
+
+	test("overwriting the tool list clears local Off and never imports per-chat restrictions", () => {
+		const src = openDb(join(stable, "pipaya.db"));
+		setting(src, "disabled_tools", []);
+		setting(src, "cli_restriction:other", "ask");
+		src.close();
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			setting(db, "approval_mode", "off");
+			setting(db, "disabled_tools", ["ask_user"]);
+			setting(db, "cli_restriction:mine", "deny");
+			const value = (key: string) => db.query("SELECT data FROM settings WHERE key = ?").get(key);
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "merge" });
+			expect(value("approval_mode")).toEqual({ data: JSON.stringify("off") });
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(value("approval_mode")).toBeNull();
+			expect(value("disabled_tools")).toEqual({ data: "[]" });
+			expect(value("cli_restriction:other")).toBeNull();
+			expect(value("cli_restriction:mine")).toEqual({ data: JSON.stringify("deny") });
+		} finally { db.close(); }
 	});
 
 	test("agent CLI accounts point at the stable login folders; pending ones are left out", () => {
@@ -155,6 +194,110 @@ describe("seedFromStable", () => {
 		expect(existsSync(join(canary, "extensions", "single.ts"))).toBe(true);
 		expect(existsSync(join(canary, "extension-data"))).toBe(false);
 		expect(existsSync(join(canary, "locales", "fr.json"))).toBe(true);
+	});
+
+	test("automatic item icons come with the first seed, once; a manual merge repairs only the missing ones", () => {
+		put(stable, iconFiles(PNG));
+		expect(run(stable)?.icons).toEqual({ copied: 3, skipped: 0, errors: 0 });
+		for (const path of SEED_ICONS) expect(readFileSync(join(canary, path))).toEqual(PNG);
+		// The marker stops the automatic import, so a file deleted afterwards stays gone until a manual import.
+		rmSync(join(canary, "icons", "mcp", "search.png"));
+		expect(run(stable)).toBeUndefined();
+		expect(existsSync(join(canary, "icons", "mcp", "search.png"))).toBe(false);
+		// A manual merge adds the missing icon and keeps the canary's own artwork.
+		put(canary, { "icons/tools/bash.png": "mine" });
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			expect(importFromStable({ dataDir: canary, db, sources: stable, mode: "merge" }).icons).toEqual({ copied: 1, skipped: 2, errors: 0 });
+		} finally { db.close(); }
+		expect(readFileSync(join(canary, "icons", "mcp", "search.png"))).toEqual(PNG);
+		expect(readFileSync(join(canary, "icons", "tools", "bash.png"), "utf8")).toBe("mine");
+	});
+
+	test("overwrite backs the canary's icons up at the same paths, replaces them and deletes nothing", () => {
+		put(stable, { "icons/tools/bash.png": PNG });
+		put(canary, { "icons/tools/bash.png": "mine", "icons/client/mine.png": "keep" });
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			const r = importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(r.icons).toEqual({ copied: 1, skipped: 0, errors: 0 });
+			expect(readFileSync(join(r.backupPath!, "icons", "tools", "bash.png"), "utf8")).toBe("mine");
+		} finally { db.close(); }
+		expect(readFileSync(join(canary, "icons", "tools", "bash.png"))).toEqual(PNG);
+		expect(readFileSync(join(canary, "icons", "client", "mine.png"), "utf8")).toBe("keep");
+	});
+
+	test.skipIf(process.platform === "win32")("an unusable icon is counted and skipped without stopping the import or following a link", () => {
+		put(stable, { "icons/tools/bash.png": PNG, "icons/tools/read.png": "invalid", "icons/tools/grep.png": Buffer.alloc(65537) });
+		symlinkSync(join(stable, "icons/tools/bash.png"), join(stable, "icons/tools/edit.png"));
+		const r = run(stable);
+		expect(r?.icons.copied).toBe(1);
+		expect(r?.icons.errors).toBe(3);
+		expect(r?.settings).toBeGreaterThan(0); // the rest of the import still runs
+		expect(readFileSync(join(canary, "icons/tools/bash.png"))).toEqual(PNG);
+		expect(existsSync(join(canary, "icons/tools/read.png"))).toBe(false);
+		expect(existsSync(join(canary, "icons/tools/grep.png"))).toBe(false);
+		expect(existsSync(join(canary, "icons/tools/edit.png"))).toBe(false);
+		// A link in the canary's own folder is never written through either.
+		const outside = join(root, "outside.png");
+		writeFileSync(outside, "keep me");
+		rmSync(join(canary, "icons"), { recursive: true, force: true });
+		mkdirSync(join(canary, "icons", "tools"), { recursive: true });
+		symlinkSync(outside, join(canary, "icons", "tools", "bash.png"));
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+		} finally { db.close(); }
+		expect(readFileSync(outside, "utf8")).toBe("keep me");
+	});
+
+	test.skipIf(process.platform === "win32")("linked icon directories never redirect reads, writes or backups", () => {
+		put(stable, { "icons/mcp/search.png": PNG, "icons/tools/bash.png": PNG });
+		put(root, { "outside/paper.png": PNG });
+		symlinkSync(join(root, "outside"), join(stable, "icons/client"));
+		mkdirSync(join(canary, "icons"));
+		symlinkSync(join(root, "outside"), join(canary, "icons/mcp"));
+		expect(run(stable)?.icons).toEqual({ copied: 1, skipped: 0, errors: 2 });
+		expect(existsSync(join(root, "outside/search.png"))).toBe(false);
+		symlinkSync(join(root, "outside"), join(canary, "backup"));
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			expect(() => importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" })).toThrow("Unsafe import directory");
+		} finally { db.close(); }
+	});
+
+	test("truncated PNGs and failed backups leave the original artwork intact", () => {
+		put(stable, { "icons/mcp/search.png": PNG.subarray(0, -12), "icons/tools/bash.png": PNG });
+		put(canary, { "icons/mcp/search.png": "mine", "icons/tools/bash.png": Buffer.alloc(65537) });
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			const r = importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(r.icons).toEqual({ copied: 0, skipped: 0, errors: 2 });
+			expect(readFileSync(join(canary, "icons/mcp/search.png"), "utf8")).toBe("mine");
+			expect(readFileSync(join(canary, "icons/tools/bash.png"))).toHaveLength(65537);
+		} finally { db.close(); }
+	});
+
+	test("include.settings false leaves the canary without item icons", () => {
+		put(stable, iconFiles(PNG));
+		expect(inspectSeedSource({ dataDir: canary, sources: stable }).counts?.icons).toBe(3);
+		const db = openDb(join(canary, "pipaya.db"));
+		try {
+			expect(importFromStable({ dataDir: canary, db, sources: stable, include: { settings: false } }).icons).toEqual({ copied: 0, skipped: 0, errors: 0 });
+		} finally { db.close(); }
+		expect(existsSync(join(canary, "icons"))).toBe(false);
+	});
+
+	test("model icons come along, and the canary's own uploads survive an overwrite", () => {
+		const srcDb = openDb(join(stable, "pipaya.db"));
+		srcDb.query("INSERT INTO model_icons (id, mime, data, created_at) VALUES ('from-stable', 'image/png', 'a', 1)").run();
+		srcDb.close();
+		const db = openDb(join(canary, "pipaya.db"));
+		db.query("INSERT INTO model_icons (id, mime, data, created_at) VALUES ('mine', 'image/png', 'b', 2)").run();
+		try {
+			importFromStable({ dataDir: canary, db, sources: stable, mode: "overwrite" });
+			expect(db.query("SELECT id, data FROM model_icons ORDER BY id").all()).toEqual([{ id: "from-stable", data: "a" }, { id: "mine", data: "b" }]);
+		} finally { db.close(); }
 	});
 
 	test("runs once: the marker stops a second import", () => {
@@ -211,7 +354,7 @@ describe("seedFromStable", () => {
 		const preview = inspectSeedSource({ dataDir: canary, sources: stable });
 		expect(preview.available).toBe(true);
 		expect(preview.source).toBe(stable);
-		expect(preview.counts).toEqual({ settings: 2, credentials: 1, customProviders: 1, extensions: 2, sharedLogins: 3 });
+		expect(preview.counts).toEqual({ settings: 2, credentials: 1, customProviders: 1, extensions: 2, sharedLogins: 3, icons: 0 });
 		expect(preview.skippedOAuth).toEqual(["anthropic"]);
 		expect(preview.lastImportedAt).toBeNull();
 		expect(existsSync(join(canary, "pipaya.db"))).toBe(false);
@@ -388,6 +531,21 @@ describe("seedFromStable", () => {
 			expect(imported.statusCode).toBe(200);
 			expect(imported.json()).toMatchObject({ source: stable, settings: 3, credentials: 1, restartRecommended: true });
 			expect(db.query("SELECT COUNT(*) AS n FROM settings WHERE key = 'default_model'").get()).toEqual({ n: 1 });
+		} finally {
+			await server.close();
+			db.close();
+		}
+	});
+
+	test("GET and POST /server/import-stable carry the icon counts through the response schemas", async () => {
+		put(stable, iconFiles(PNG));
+		const { server, db } = seedApp(stable);
+		try {
+			const preview = (await server.inject({ method: "GET", url: "/server/import-stable" })).json();
+			expect(preview.counts.icons).toBe(3);
+			const imported = await server.inject({ method: "POST", url: "/server/import-stable", payload: { mode: "merge" } });
+			expect(imported.statusCode).toBe(200);
+			expect(imported.json().icons).toEqual({ copied: 3, skipped: 0, errors: 0 });
 		} finally {
 			await server.close();
 			db.close();

@@ -4,22 +4,27 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { compileModule } from "svelte/compiler";
 import ts from "typescript";
+import { ApiError } from "../src/lib/api";
+import { chatRecovered, invalidateChat, recoverChat } from "../src/lib/chat-recovery";
+import type { ChatState as ChatStateType } from "../src/lib/chat.svelte";
 import type { ServerLink as ServerLinkType } from "../src/lib/server-link.svelte";
 
 let ServerLink: typeof ServerLinkType;
 let dir: string;
+let ChatState: typeof ChatStateType;
 
 beforeAll(async () => {
 	dir = await mkdtemp(join(tmpdir(), "pipaya-link-reconnect-"));
 	const srcPath = resolve("src/lib/server-link.svelte.ts");
 	const build = await Bun.build({
-		entrypoints: [srcPath],
+		entrypoints: [srcPath, resolve("src/lib/chat.svelte.ts")],
 		target: "bun",
 		plugins: [
 			{
 				name: "runes",
 				setup(builder) {
-					builder.onLoad({ filter: /server-link\.svelte\.ts$/ }, async ({ path }) => {
+					builder.onResolve({ filter: /\/src\/lib\/api$/ }, ({ path }) => ({ path: `${path}.ts`, external: true }));
+					builder.onLoad({ filter: /(?:server-link|chat)\.svelte\.ts$/ }, async ({ path }) => {
 						const raw = await Bun.file(path).text();
 						const rewritten = raw.replace(/from "(\.\/[^"]+)"/g, (_, rel) => `from ${JSON.stringify(resolve("src/lib", rel))}`);
 						const source = ts.transpileModule(rewritten, {
@@ -33,7 +38,10 @@ beforeAll(async () => {
 	});
 	if (!build.success) throw new Error(build.logs.join("\n"));
 	const file = join(dir, "server-link.mjs");
-	await writeFile(file, await build.outputs[0]!.text());
+	await writeFile(file, await build.outputs.find(o => o.path.includes("server-link"))!.text());
+	const chat = join(dir, "chat.mjs");
+	await writeFile(chat, await build.outputs.find(o => o.path.includes("chat.svelte"))!.text());
+	ChatState = (await import(chat)).ChatState;
 	ServerLink = (await import(file)).ServerLink;
 });
 
@@ -47,7 +55,7 @@ describe("foreground recovery", () => {
 		const link = new ServerLink({ id: "wake", name: "Phone", baseUrl: "http://srv", token: "tok" }, {
 			mobile, event: () => {}, ready: (_, warm) => { ready.push(warm); },
 		});
-		const streams: { onOpen?: () => void; onError?: () => void; onEvent: (event: { id: number; type: string }) => void }[] = [];
+		const streams: { onReset?: () => void; onOpen?: () => void; onError?: () => void; onEvent: (event: { id: number; type: string }) => void }[] = [];
 		const cursors: number[] = [];
 		let activityReads = 0;
 		const api = {
@@ -68,6 +76,99 @@ describe("foreground recovery", () => {
 		});
 		return { link, state, api, streams, cursors, ready, finish: (live: boolean) => complete(live), counts: () => ({ probes, closed, activityReads }) };
 	}
+
+	for (const [name, latestId, prunedThrough] of [
+		["fully expired", 42, 42], ["partly expired", 44, 42], ["rewound database", 10, 0], ["legacy after a day", 44, undefined],
+	] as const) test(`${name}: recover from the requested cursor despite a racing replay`, async () => {
+		const { link, state, streams, cursors, api } = setup();
+		const ready: boolean[] = [];
+		state.hooks.ready = (_: unknown, _warm: boolean, reset: boolean) => ready.push(!!reset);
+		state.lastContact = Date.now() - 86_400_000;
+		state.refreshModelSettings = async () => {};
+		Object.assign(api, {
+			scoped: () => api, health: async () => ({}), listSessions: async () => ({ sessions: [] }),
+			workspace: async () => null, groups: async () => [], models: async () => [], providers: async () => [],
+			configuration: async () => null, tools: async () => ({ tools: [] }), eventHead: async () => ({ latestId, prunedThrough }),
+		});
+		try {
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			streams[0]!.onEvent({ type: "message_end", id: 44 });
+			await Bun.sleep(0);
+			expect(cursors).toEqual([40, latestId]);
+			streams[0]!.onReset!(); // delayed from the old socket
+			streams[1]!.onOpen!();
+			expect(ready).toEqual([false, true]);
+			expect(state.cursor).toBe(latestId);
+		} finally { link.stop(); }
+	});
+
+	test("a reset survives failed snapshots and renewed disconnects; replay is ordered and unique", async () => {
+		const { link, api, streams, state, cursors } = setup();
+		const ids: number[] = [];
+		state.hooks.event = (_: unknown, e: { id: number }) => ids.push(e.id);
+		state.refreshModelSettings = async () => {};
+		let lists = 0;
+		Object.assign(api, {
+			scoped: () => api, health: async () => ({}), listSessions: async (_limit: number, closed: boolean) => {
+				if (!closed && ++lists === 1) throw new Error("offline");
+				return { sessions: [] };
+			}, workspace: async () => null, groups: async () => [], models: async () => [], providers: async () => [],
+			configuration: async () => null, tools: async () => ({ tools: [] }), eventHead: async () => ({ latestId: 45, prunedThrough: 40 }),
+		});
+		try {
+			await link.resume(true, true);
+			streams[0]!.onOpen!();
+			for (const id of [41, 41, 43, 0, 0]) streams[0]!.onEvent({ id, type: "message_end" });
+			await Bun.sleep(0);
+			expect(ids).toEqual([41, 43, 0, 0]);
+			streams[0]!.onReset!();
+			await Bun.sleep(0);
+			expect(link.net).toBe("offline");
+			await link.resume(true, true);
+			streams[1]!.onError!();
+			await link.resume(true, true);
+			streams[2]!.onOpen!();
+			expect(lists).toBe(3);
+			expect(cursors).toEqual([40, 45, 45]);
+		} finally { link.stop(); }
+	});
+
+	test("a stale chat retries a failed read, restores more than 100 messages, then survives rewind without losing drafts", async () => {
+		let n = 2, fail = false, running = true, sending = false;
+		const rows = (length: number) => Array.from({ length }, (_, seq) => ({ seq, message: { role: "user", content: String(seq) } }));
+		const api = {
+			tailMessages: async (_: string, count: number, before = n) => {
+				if (fail) throw new Error("offline");
+				return rows(before).slice(-count);
+			},
+			getSession: async () => ({ status: { running, pendingQuestions: 0, pendingToolCalls: [] }, chat: { hasCheckpoints: false, hasEntries: false } }),
+		};
+		const chat = new ChatState("s", api as any, (chat, kind) => { if (kind === "load") chatRecovered(chat); });
+		await chat.load();
+		chat.restored.push({ text: "draft", images: [], files: [] });
+		invalidateChat(chat);
+		const refresh = () => recoverChat(chat, () => true, () => sending);
+		n = 238; running = false; sending = true;
+		await refresh();
+		expect(chat.historyTail).toBe(1);
+		sending = false; fail = true;
+		await refresh();
+		expect(chat.historyTail).toBe(1);
+		fail = false;
+		const pending = refresh();
+		expect(refresh()).toBe(pending);
+		await pending;
+		expect(chat.items.map(i => "seq" in i ? i.seq : -1)).toEqual(rows(n).map(r => r.seq));
+		expect(chat.running).toBe(false);
+		n = 1;
+		invalidateChat(chat);
+		await refresh();
+		expect(chat.historyTail).toBe(0);
+		expect(chat.restored[0]?.text).toBe("draft");
+		expect(refresh()).toBeUndefined();
+		chat.dispose();
+	});
 
 	test("a slower catalog read cannot hide models from a later picker open", async () => {
 		const { link, api } = setup();
@@ -143,21 +244,96 @@ describe("foreground recovery", () => {
 		} finally { link.stop(); }
 	});
 
-	test("reconnecting with an unreadable catalog keeps the last models but marks them unverified", async () => {
-		const { link, api } = setup();
+	function boot() {
+		const fixture = setup();
+		const { state, api } = fixture;
+		state.net = "connecting";
+		state.loaded = false;
+		state.refreshModelSettings = async () => {};
 		Object.assign(api, {
 			scoped: () => api, health: async () => ({}), listSessions: async () => ({ sessions: [] }),
 			workspace: async () => null, groups: async () => [], providers: async () => [],
-			configuration: async () => null, tools: async () => ({}),
-			models: async () => { throw new Error("catalog offline"); },
+			configuration: async () => null, tools: async () => ({ tools: [] }), models: async () => [],
 		});
-		link.loaded = true;
+		return fixture;
+	}
+
+	test("a catalog failure leaves the transcript online, then a catalog-only retry verifies a send", async () => {
+		const { link, api, streams, ready } = boot();
+		let reads = 0;
+		Object.assign(api, { models: async () => {
+			if (!reads++) throw new Error("catalog offline");
+			return [{ id: "new" }];
+		} });
 		link.models = [{ id: "old" }] as typeof link.models;
 		try {
 			await link.sync();
-			expect(link.netError).toContain("catalog offline");
+			streams[0]!.onOpen!();
+			await Bun.sleep(0);
+			expect(ready).toEqual([false]);
+			expect(link.online).toBe(true);
+			expect(link.netError).toBe("");
+			expect(link.catalogReady).toBe(false);
 			expect(link.models[0]?.id).toBe("old");
 			expect(link.catalogStale).toBe(true);
+			expect(await link.waitForCatalog()).toBe(true);
+			expect(link.models[0]?.id).toBe("new");
+			expect(streams).toHaveLength(1);
+		} finally { link.stop(); }
+	});
+
+	for (const outcome of ["success", "offline", "denied"] as const) test(`a settings refresh cannot finish a pending full catalog: ${outcome}`, async () => {
+		const { link, api, state, streams } = boot();
+		const tools = Promise.withResolvers<{ tools: { name: string }[] }>();
+		let notified = 0, reads = 0;
+		state.hooks.catalog = () => notified++;
+		Object.assign(api, { tools: () => tools.promise, models: async () => [{ id: ++reads === 1 ? "old" : "new" }] });
+		try {
+			await link.sync();
+			streams[0]!.onOpen!();
+			// The store can adopt the updated default without letting a send skip verification.
+			expect(await link.refreshCatalog()).toBe(true);
+			expect(link.catalogReady).toBe(false);
+			if (outcome === "success") tools.resolve({ tools: [{ name: "read" }] });
+			else tools.reject(new ApiError(outcome === "offline" ? 0 : 403, "failed", "failed"));
+			await Bun.sleep(0);
+			expect(link.models[0]?.id).toBe("new");
+			expect(notified).toBe(outcome === "success" ? 1 : 0);
+			expect(link.catalogReady).toBe(outcome === "success");
+			expect(link.net).toBe(outcome === "denied" ? "unauthorized" : "online");
+			if (outcome === "success") expect(link.tools[0]?.name).toBe("read");
+			if (outcome === "offline") expect(state.catalogRetry).toBeDefined();
+		} finally { link.stop(); }
+	});
+
+	for (const status of [401, 403, 426]) test(`catalog ${status} closes an open stream and blocks queued callbacks`, async () => {
+		const { link, api, streams, ready } = boot();
+		const gate = Promise.withResolvers<never>();
+		Object.assign(api, { configuration: () => gate.promise });
+		try {
+			await link.sync();
+			streams[0]!.onOpen!();
+			gate.reject(new ApiError(status, status === 426 ? "client_too_old" : "denied", "denied"));
+			await Bun.sleep(0);
+			streams[0]!.onOpen!();
+			streams[0]!.onError!();
+			expect(link.net).toBe(status === 426 ? "incompatible" : "unauthorized");
+			expect(await link.waitForCatalog()).toBe(false);
+			expect(ready).toEqual([false]);
+		} finally { link.stop(); }
+	});
+
+	test("a denied snapshot never subscribes; missing configuration on an older server is optional", async () => {
+		const { link, api, streams } = boot();
+		Object.assign(api, { eventHead: async () => { throw new ApiError(401, "denied", "denied"); } });
+		try {
+			await link.sync();
+			expect(streams).toHaveLength(0);
+			expect(link.net).toBe("unauthorized");
+			Object.assign(api, { eventHead: async () => ({ latestId: 1 }), configuration: async () => { throw new ApiError(404, "not_found", "route not found"); } });
+			await link.sync();
+			streams[0]!.onOpen!();
+			expect(await link.waitForCatalog()).toBe(true);
 		} finally { link.stop(); }
 	});
 
@@ -922,10 +1098,11 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		link.stop();
 	});
 
-	test("sync stages catalog after sidebar lists and waits for SSE onOpen before marking online", async () => {
+	test("session snapshot and stream open independently of a stalled catalog; obsolete opens are ignored", async () => {
 		const order: string[] = [];
 		let openStream: (() => void) | undefined;
 		let readyCount = 0;
+		const catalogs: PromiseWithResolvers<{ id: string }[]>[] = [];
 		const link = new ServerLink(
 			{ id: "srv10", name: "Dev", baseUrl: "http://127.0.0.1:9999", token: "tok" },
 			{ event: () => {}, ready: () => { readyCount++; } },
@@ -940,7 +1117,12 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			terminalSupport: async () => null,
 			activity: async () => ({ sessions: [], unread: [] }),
 			eventHead: async () => ({ latestId: 5 }),
-			models: async () => { order.push("models"); return []; },
+			models: () => {
+				order.push("models");
+				const gate = Promise.withResolvers<{ id: string }[]>();
+				catalogs.push(gate);
+				return gate.promise;
+			},
 			providers: async () => [],
 			tools: async () => ({ tools: [], defaults: [] }),
 			configuration: async () => null,
@@ -948,6 +1130,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 			systemModelSettings: async () => null,
 			repos: async () => ({ repos: {} }),
 			subscribe: (handlers: { onOpen?: () => void }) => {
+				order.push("subscribe");
 				openStream = handlers.onOpen;
 				return () => {};
 			},
@@ -959,7 +1142,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		await Promise.all([link.ensureConnected(), link.resume(true)]);
 		// The initial EventSource handshake is still pending. Don't tear it down for a focus event.
 		await link.resume(false);
-		expect(order).toEqual(["listSessions", "models"]);
+		expect(order).toEqual(["listSessions", "subscribe", "models"]);
 		expect(link.listed).toBe(true);
 		expect(link.loaded).toBe(true);
 		const first = openStream;
@@ -969,7 +1152,7 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		await link.sync();
 		first?.();
 		second?.();
-		expect(order).toEqual(["listSessions", "models", "listSessions", "models", "listSessions", "models"]);
+		expect(order).toEqual(["listSessions", "subscribe", "models", "listSessions", "subscribe", "models", "listSessions", "subscribe", "models"]);
 		// Must not claim "online" or fire ready() before EventSource opens.
 		expect(link.online).toBe(false);
 		expect(readyCount).toBe(0);
@@ -977,6 +1160,16 @@ describe("ServerLink stream drop and automatic reconnect", () => {
 		openStream?.();
 		expect(link.online).toBe(true);
 		expect(readyCount).toBe(1);
+		expect(link.catalogReady).toBe(false);
+		expect(await link.waitForCatalog(0)).toBe(false);
+		const sending = link.waitForCatalog(1000);
+		catalogs[2]!.resolve([{ id: "current" }]);
+		expect(await sending).toBe(true);
+		catalogs[1]!.resolve([{ id: "old" }]);
+		catalogs[0]!.reject(new ApiError(401, "unauthorized", "old"));
+		await Bun.sleep(0);
+		expect(link.models[0]?.id).toBe("current");
+		expect(link.online).toBe(true);
 		link.stop();
 	});
 

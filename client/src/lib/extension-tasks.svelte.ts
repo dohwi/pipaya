@@ -10,6 +10,7 @@ export class ExtensionTasks {
 	busy = $state<Record<string, boolean>>({});
 	error = $state("");
 	notice = $state("");
+	success = $state("");
 	/** Which card asks about removal: the extension id, or `unreadable:<index>` for an unreadable entry. */
 	removing = $state<string | null>(null);
 	/** What came of the last import, shown in a dialog of its own: the inline notice was easy to miss. */
@@ -47,6 +48,7 @@ export class ExtensionTasks {
 		this.busy[key] = true;
 		this.error = "";
 		this.notice = "";
+		this.success = "";
 		try {
 			await task();
 		} catch (cause) {

@@ -9,6 +9,7 @@ import type { app as store } from "../src/lib/store.svelte";
 import type { PipayaEvent, Session } from "../src/lib/types";
 
 let app: typeof store;
+let ApiError: typeof import("../src/lib/api").ApiError;
 let dir: string;
 const storage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 beforeAll(async () => {
@@ -18,7 +19,9 @@ beforeAll(async () => {
 	const build = await Bun.build({ entrypoints: [resolve("src/lib/store.svelte.ts")], target: "bun", define: { "document.visibilityState": '"hidden"', "import.meta.env.VITE_PIPAYA_CHANNEL": '"stable"' }, plugins: [{ name: "runes", setup(builder) {
 		builder.onLoad({ filter: /\.svelte\.ts$/ }, async ({ path }) => {
 			const source = ts.transpileModule(await Bun.file(path).text(), { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext } }).outputText;
-			return { contents: compileModule(source, { filename: path, generate: "client" }).js.code, loader: "js" };
+			const compiled = compileModule(source, { filename: path, generate: "client" }).js.code;
+			// Use the same error constructor as the bundled store for instanceof checks.
+			return { contents: compiled + (path.endsWith("store.svelte.ts") ? '\nexport { ApiError } from "./api";' : ""), loader: "js" };
 		});
 	} }] });
 	if (!build.success) throw new Error(build.logs.join("\n"));
@@ -27,7 +30,7 @@ beforeAll(async () => {
 	const previous = [Object.getOwnPropertyDescriptor(globalThis, "localStorage"), Object.getOwnPropertyDescriptor(globalThis, "sessionStorage")];
 	try {
 		for (const key of ["localStorage", "sessionStorage"]) Object.defineProperty(globalThis, key, { configurable: true, value: storage });
-		({ app } = await import(file));
+		({ app, ApiError } = await import(file));
 	} finally {
 		for (const [i, key] of ["localStorage", "sessionStorage"].entries()) {
 			if (previous[i]) Object.defineProperty(globalThis, key, previous[i]!); else Reflect.deleteProperty(globalThis, key);
@@ -181,12 +184,13 @@ test("a first POST waits for the transcript, not display-only records; late entr
 	expect(chat.items.map(item => item.kind === "entry" ? item.id : item.kind === "user" ? item.text : item.kind)).toEqual(["bootstrap", 1, 2, "hello"]);
 });
 
-for (const cause of ["cancel", "navigate", "delete", "folder"] as const) {
+for (const cause of ["cancel", "navigate", "delete", "folder", "replay reset"] as const) {
 	test(`${cause} during bootstrap never posts or changes focus`, async () => {
 		const { ctx, snapshot, loading, calls, loadingChat } = setup();
 		const sending = ctx.send("keep this draft");
 		await loading.promise;
 		if (cause === "cancel") ctx.cancelSend(null);
+		if (cause === "replay reset") (ctx as any).invalidateBootstrap(ctx.link);
 		if (cause === "navigate") ctx.activeId = "other";
 		if (cause === "delete") ctx.sessions.splice(0);
 		if (cause === "folder") ctx.workdir = "another";
@@ -350,7 +354,6 @@ test("continue with another model after a spent limit only prepares the composer
 	// nothing was sent and the server was never called
 	expect(calls.filter((x) => x === "send" || x.startsWith("api."))).toEqual([]);
 });
-
 
 test("opening the launch menu and typing share one CLI hint, not a chat or a prompt", async () => {
 	const { ctx, calls } = setup();
@@ -516,7 +519,6 @@ test("a new chat starts during a profile refresh if the selected CLI account is 
 	await ctx.startChat();
 	expect(calls).toEqual(["hint", "create", "wait", "create"]);
 });
-
 
 test("a pending folder switch cannot send to or retire the source after navigation, failure or a concurrent edit", async () => {
 	for (const cause of ["navigation", "failure", "edit", "empty"] as const) {
@@ -849,4 +851,151 @@ test("a delayed clear replaces the active source before close without cancelling
 		expect(ctx.activeId).toBe(next === "create" ? "made" : next === "other" ? "other" : "replacement");
 		expect(ctx.chatPeek?.session).toBe(next === "preview" ? "preview" : undefined);
 	}
+});
+
+test("an unverified catalog leaves a queued draft unsent and reports why", async () => {
+	const { ctx, calls } = setup();
+	const messages: string[] = [];
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: async () => false });
+	Object.assign(ctx, { chatOf: () => chat, toast: (msg: string) => messages.push(msg) });
+	const chat = { id: "s" };
+	expect(await (ctx as any).during("follow_up", "keep", [], "failed", "s", [])).toBe(false);
+	expect(messages).toHaveLength(1);
+	expect(calls).toEqual([]);
+});
+
+for (const action of ["send", "cancel", "stop", "restart", "handoff", "finish", "remote stop"] as const) test(`queued input owns its slot throughout catalog verification: ${action}`, async () => {
+	const { ctx, api, snapshot, calls } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.apply(event("run_started", {}));
+	const wait = gate<boolean>();
+	Object.assign(api, { abort: async () => ({ aborted: true }) });
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: () => wait.promise });
+	const notices: string[] = [];
+	Object.assign(ctx, { toast: (message: string) => notices.push(message) });
+	const queue = () => (ctx as any).during("follow_up", "keep", [], "failed", "s");
+	const pending = queue();
+	expect(ctx.isSending("s")).toBe(true);
+	expect(await queue()).toBe(false);
+	notices.length = 0;
+	if (action === "finish" || action === "remote stop") chat.apply(event("run_finished", { status: action === "finish" ? "ok" : "aborted" }));
+	if (action === "cancel") ctx.cancelSend("s");
+	if (action === "stop") await ctx.abort("s");
+	if (action === "restart") {
+		chat.apply(event("run_finished", { status: "aborted" }));
+		chat.apply(event("run_started", {}));
+	}
+	if (action === "handoff") Object.assign(ctx, { nextConnection: () => ({ requestId: "next" }) });
+	ctx.link!.catalogStale = false;
+	wait.resolve(true);
+	const submitted = action === "send" || action === "finish";
+	expect(await pending).toBe(submitted);
+	if (action === "remote stop" || action === "restart") expect(notices).toHaveLength(1);
+	expect(calls).toEqual(submitted ? ["follow_up:keep"] : []);
+	expect(chat.mine).toHaveLength(calls.length);
+	expect(ctx.isSending("s")).toBe(false);
+});
+
+for (const refresh of ["load", "catchUp"] as const) for (const mode of ["send", "queue"] as const) {
+	test(`${mode} never crosses a replacement run visible only in ${refresh}`, async () => {
+		const { ctx, api, snapshot, calls } = setup();
+		snapshot.resolve();
+		await ctx.ensureChat("s");
+		const chat = ctx.chats.s!;
+		chat.apply(event("run_started", { runId: "first" }));
+		const wait = gate<boolean>();
+		Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: () => wait.promise });
+		const pending = mode === "send" ? ctx.send("keep", [], "s") : (ctx as any).during("follow_up", "keep", [], "failed", "s");
+		Object.assign(api, { getSession: async () => ({ status: { running: true, runId: "replacement", pendingToolCalls: [], pendingQuestions: 0 } }) });
+		await chat[refresh]();
+		ctx.link!.catalogStale = false;
+		wait.resolve(true);
+		expect(await pending).toBe(false);
+		expect(calls).toEqual([]);
+		expect(chat.mine).toEqual([]);
+		expect(ctx.isSending("s")).toBe(false);
+	});
+}
+
+for (const outcome of ["same", "run_changed", "idle", "new-before-retry", "legacy"] as const) test(`run guard keeps a queued draft or safely retries: ${outcome}`, async () => {
+	const { ctx, api, snapshot } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	const runId = outcome === "legacy" ? undefined : "first";
+	chat.apply(event("run_started", { runId }));
+	const calls: unknown[] = [];
+	Object.assign(api, { send: async (_id: string, _text: string, mode: string, _images: unknown, _files: unknown, opts: { expectedRunId?: string }) => {
+		calls.push([mode, opts.expectedRunId]);
+		if (calls.length !== 1 || outcome === "same" || outcome === "legacy") return;
+		if (outcome === "run_changed") throw new ApiError(409, "conflict", "different run", { reason: "run_changed" });
+		chat.apply(event("run_finished", { status: "ok" }));
+		if (outcome === "new-before-retry") chat.apply(event("run_started", { runId: "second" }));
+		throw new ApiError(409, "conflict", "idle");
+	} });
+	const result = await (ctx as any).during("steer", "keep", [], "failed", "s");
+	expect(result).toBe(outcome !== "run_changed" && outcome !== "new-before-retry");
+	expect(calls).toEqual([["steer", runId], ...(outcome === "idle" ? [["prompt", undefined]] : [])]);
+	if (!result) expect(chat.mine).toEqual([]);
+	expect(ctx.isSending("s")).toBe(false);
+});
+
+for (const refresh of ["load", "catchUp"] as const) test(`a running ${refresh} snapshot supersedes the previous stop`, async () => {
+	const { ctx, api, snapshot, calls } = setup();
+	snapshot.resolve();
+	await ctx.ensureChat("s");
+	const chat = ctx.chats.s!;
+	chat.apply(event("run_finished", { status: "aborted" }));
+	expect(chat.stopped).toBe(true);
+	Object.assign(api, { getSession: async () => ({ status: { running: true, pendingToolCalls: [], pendingQuestions: 0 } }) });
+	await chat[refresh]();
+	expect(chat.running).toBe(true);
+	expect(chat.stopped).toBe(false);
+	Object.assign(ctx.link!, { catalogStale: true, waitForCatalog: async () => true });
+	expect(await (ctx as any).during("steer", "new", [], "failed", "s")).toBe(true);
+	expect(calls).toEqual(["steer:new"]);
+});
+
+test("500 hover intents without navigation keep one speculative read and protect visible and unsent chats", async () => {
+	const { ctx, api, snapshot } = setup();
+	const seed = await api.createSession();
+	const signals: AbortSignal[] = [];
+	Object.assign(api, { scoped: (signal: AbortSignal) => { signals.push(signal); return api; } });
+	Object.assign(ctx, { chatUsed: new Map(), lastVisible: new Set(["visible"]) });
+	Object.defineProperty(ctx, "visibleIds", { value: ["visible"] });
+	const opening = ctx.ensureChat("visible");
+	const visible = ctx.chats.visible;
+	for (let i = 0; i < 500; i++) {
+		const id = `hover-${i}`;
+		ctx.sessions.push({ ...seed, id });
+		ctx.prefetchChat("test", id);
+		if (i === 0) ctx.chats[id]!.held.push({ text: "keep", files: [], images: [] });
+	}
+	expect(Object.keys(ctx.chats).sort()).toEqual(["hover-0", "hover-499", "visible"]);
+	expect(signals.filter(s => !s.aborted)).toHaveLength(3);
+	expect(ctx.chats.visible).toBe(visible);
+	const last = ctx.chats["hover-499"];
+	ctx.syncChats(["hover-499"]);
+	snapshot.resolve();
+	await opening;
+	expect(ctx.chats["hover-499"]).toBe(last);
+	expect(last?.ready).toBe(true);
+	expect(ctx.chats["hover-0"]?.held[0]?.text).toBe("keep");
+});
+
+test("an unsuccessful hover is not the final result of opening a conversation", async () => {
+	const { ctx, api, snapshot } = setup();
+	const s = await api.createSession();
+	ctx.sessions.push(s);
+	const detail = api.getSession;
+	let reads = 0;
+	api.getSession = async () => { if (++reads === 1) throw Error("offline"); return detail(); };
+	ctx.prefetchChat("test", s.id);
+	await Bun.sleep(0);
+	snapshot.resolve();
+	await ctx.ensureChat(s.id);
+	expect(reads).toBe(2);
+	expect(ctx.chats[s.id]?.ready).toBe(true);
 });

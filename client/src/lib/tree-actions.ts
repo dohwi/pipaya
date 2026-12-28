@@ -1,5 +1,6 @@
 import { errorText, type Api, type EntryInfo } from "./api";
 import { t } from "./i18n";
+import { isAbs, isWinAbs } from "./workdir-path";
 import type { WorkspaceEntry } from "./workspace-edits";
 
 export interface TreeScope { api: Api; sid: string; root: string }
@@ -12,6 +13,28 @@ export const absolute = (root: string, path: string) => {
 	const sep = root.includes("\\") ? "\\" : "/";
 	return path ? root.replace(/[\\/]+$/, "") + sep + path.replaceAll("/", sep) : root;
 };
+
+/** Map an already decoded link to a tree row, not a filesystem permission check. "" means the root. */
+export function treeLinkPath(root: string, path: string): string | null {
+	if (!path || !isAbs(root) || /[\x00-\x1f\x7f]/.test(root + path)) return null;
+	const win = isWinAbs(root);
+	if (win) {
+		root = root.replaceAll("\\", "/");
+		path = path.replaceAll("\\", "/");
+		if (!/^[a-z]:\//i.test(root) || path.startsWith("/")) return null;
+	} else if (root.includes("\\") || path.includes("\\")) return null;
+	if (root.startsWith("//") || path.includes("//")) return null;
+	if (isAbs(path)) {
+		const base = root.replace(/\/+$/, "");
+		const prefix = path.slice(0, base.length);
+		if (win ? prefix.toLowerCase() !== base.toLowerCase() : prefix !== base) return null;
+		if (path.length > base.length && path[base.length] !== "/") return null;
+		path = path.slice(base.length + 1);
+	}
+	const parts = path.split("/").filter(p => p && p !== ".");
+	if (parts.some(p => p === ".." || p.toLowerCase() === ".git" || p.includes(":"))) return null;
+	return parts.join("/");
+}
 
 /** Inserts between requests can push the last row onto the next page. Keep keyed rows unique. */
 export function mergeEntries(entries: WorkspaceEntry[], more: WorkspaceEntry[]) {

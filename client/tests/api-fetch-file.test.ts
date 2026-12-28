@@ -12,7 +12,11 @@ beforeAll(() => {
 		hostname: "127.0.0.1",
 		fetch: (req) => {
 			const query = new URL(req.url).searchParams;
-			if (query.has("location")) return new Response(body, { headers: { "x-pipaya-file-path": encodeURIComponent(query.get("path")!) } });
+			if (query.has("location")) return new Response(body, { status: query.get("path") === "/home/large" ? 413 : 200, headers: { "x-pipaya-file-path": encodeURIComponent(query.get("path")!) } });
+			if (query.get("path") === "denied") return Response.json({ error: { message: "denied" } }, { status: 403 });
+			if (req.headers.has("range") && query.get("path") === "dir/a #b") {
+				return new Response(req.headers.get("range"), { status: 206 });
+			}
 			const inm = req.headers.get("if-none-match");
 			seenIfNoneMatch.push(inm);
 			if (inm && inm === etag) {
@@ -91,4 +95,14 @@ test("optional file locations accept absolute local paths only", async () => {
 		const result = await api.fetchFileChecked("s", path, undefined, { location: true });
 		expect(result.status === "ok" && result.localPath).toBe(path.startsWith("C:") || path.startsWith("/home") ? path : undefined);
 	}
+});
+
+test("chat preview probes cover the viewer prefix plus one byte, not a full response from a legacy server", async () => {
+	const api = new Api({ baseUrl: `http://127.0.0.1:${server.port}`, token: "t" });
+	const { signal } = new AbortController();
+	expect(await (await api.fileSample("s", "dir/a #b", signal)).blob?.text()).toBe("bytes=0-1600007");
+	expect((await api.fileSample("s", "ignored", signal)).blob).toBeNull();
+	expect((await api.fileSample("s", "/home/user/a", signal, false, true)).localPath).toBe("/home/user/a");
+	expect(await api.fileSample("s", "/home/large", signal, false, true)).toEqual({ localPath: "/home/large", tooLarge: true, blob: null });
+	await expect(api.fileSample("s", "denied", signal)).rejects.toThrow("denied");
 });

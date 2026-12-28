@@ -62,11 +62,11 @@
 		</span>
 	</span>
 	{#if drafting || locked || sched.count}<span class="marks">
-		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} title={t("작성 중")}><DraftMark /></span>{/if}
-		{#if locked}<span class="lock" role="img" aria-label={t("입력창 잠김")} title={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
-		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} title={schedTip}><Icon name="clock" /></span>{/if}
+		{#if drafting}<span class="draft" role="img" aria-label={t("작성 중")} data-tip={t("작성 중")}><DraftMark /></span>{/if}
+		{#if locked}<span class="lock" role="img" aria-label={t("입력창 잠김")} data-tip={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
+		{#if sched.count}<span class="clock" role="img" aria-label={schedTip} data-tip={schedTip}><Icon name="clock" /></span>{/if}
 	</span>{/if}
-	{#if folded}<span class="cbadge tint {ACTIVITY_TONE[kidState]}" title={t("{n}개", { n: kids.length }) + (kidState !== "idle" ? ` · ${ACTIVITY_LABEL[kidState]}` : "")}>{kids.length}</span>{/if}
+	{#if folded}<span class="cbadge tint {ACTIVITY_TONE[kidState]}" data-tip={t("{n}개", { n: kids.length }) + (kidState !== "idle" ? ` · ${ACTIVITY_LABEL[kidState]}` : "")}>{kids.length}</span>{/if}
 {/snippet}
 
 <TabRow {n} {x} target={{ kind: "session", x }} {tip} {drop} {member} {under} {foldKey} holdsOpen={kids.some((k) => k.id === app.activeId)} {body} />

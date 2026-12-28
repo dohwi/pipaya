@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { untrack } from "svelte";
+	import { onDestroy, untrack } from "svelte";
 	import { backTrail } from "../../lib/back-steps.svelte";
 	import { removalHint, type ServerExt } from "../../lib/server-extension";
 	import IconButton from "../ui/IconButton.svelte";
@@ -36,7 +36,24 @@
 	}
 
 	const catalog = $derived(extensionUpdates.catalog);
-	let { onservers, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: { onservers: (entries: ServerExt[]) => void; /** Connection of the server being listed (the one picked in settings), not necessarily the open one */ api: Api | null; /** Id of that server; the open one when unset */ serverId?: string | null; /** Where client extensions are removed from: the host, or that server's idle list */ src: ExtensionSource; /** A server extension was installed or removed there: the caller reads its own lists again */ onchanged: () => void | Promise<void>; onclose: () => void; onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void; initialQuery?: string } = $props();
+	let { servers, mayInstall, adminHint, readProblem, installEntry, readServer, api, serverId = null, src, onchanged, onclose, onpick, initialQuery = "" }: {
+		servers: ServerExt[];
+		mayInstall: boolean;
+		adminHint: string;
+		readProblem: string;
+		installEntry: (entry: MarketEntry) => Promise<void>;
+		readServer: () => Promise<ServerExt[] | undefined>;
+		/** The server picked in settings, not necessarily the open one. */
+		api: Api | null;
+		serverId?: string | null;
+		src: ExtensionSource;
+		onchanged: () => Promise<void>;
+		onclose: () => void;
+		onpick: (pkg: ExtensionPackage, entry: MarketEntry) => void;
+		initialQuery?: string;
+	} = $props();
+	let alive = true;
+	onDestroy(() => { alive = false; });
 
 	// svelte-ignore state_referenced_locally
 	let query = $state(initialQuery);
@@ -45,13 +62,11 @@
 	let loading = $state(false);
 	let error = $state("");
 	let working = $state("");
-	let canManage = $state(false);
-	let serverHave = $state.raw(new Map<string, ServerExt>());
-	let serverError = $state("");
+	const serverHave = $derived(new Map(servers.map(e => [e.name, e])));
 	let readingServer = $state(false);
 	const busy = $derived(!!working || loading || readingServer);
 	backTrail({ place: () => source, key: (p) => p, restore: (p) => (source = p), ready: () => !working });
-	const serverReady = $derived(!!api && !serverError);
+	const serverReady = $derived(!!api && mayInstall && !readingServer);
 
 	/** Whether a client extension is installed on the listed server */
 	const installed = (id: string) => (void app.extensionStoreTick, app.clientExtensionsOf(serverId ?? app.serverId)).find((e) => e.id === id);
@@ -101,17 +116,15 @@
 		askingServer = "";
 		const s = both ? serverOf(entry) : undefined;
 		if (s) {
-			if (!api || s.source.type !== "git") return;
 			working = entry.id;
 			error = "";
 			try {
-				const { repo, dir, ref, commit } = s.source;
-				await api.installServerExtension({ id: s.id, repo, ...(dir ? { dir } : {}), ref, commit });
-				await Promise.all([refreshServer(), onchanged()]);
+				if (!await install(s)) return;
 			} catch (cause) {
 				error = errorText(cause);
-				working = "";
 				return;
+			} finally {
+				working = "";
 			}
 		}
 		await pick(entry);
@@ -121,7 +134,8 @@
 		working = entry.id;
 		error = "";
 		try {
-			onpick(await fetchPackage(entry), entry);
+			const pkg = await fetchPackage(entry);
+			if (alive) onpick(pkg, entry);
 		} catch (cause) {
 			error = errorText(cause);
 		} finally {
@@ -130,21 +144,16 @@
 	}
 
 	async function refreshServer() {
-		const target = api;
-		serverError = "";
-		readingServer = !!target;
-		if (!target) return;
-		try {
-			const { extensions, canManage: admin } = await target.serverExtensions();
-			if (target !== api) return;
-			canManage = admin === true;
-			serverHave = new Map(extensions.map((e) => [e.name, e]));
-			onservers(extensions);
-		} catch (cause) {
-			if (target === api) serverError = errorText(cause);
-		} finally {
-			if (target === api) readingServer = false;
-		}
+		readingServer = true;
+		try { await readServer(); }
+		finally { readingServer = false; }
+	}
+
+	async function install(entry: MarketEntry) {
+		if (!alive || !serverReady || !api || entry.source.type !== "git") return false;
+		await installEntry(entry);
+		if (alive) await onchanged();
+		return alive;
 	}
 
 	function refresh() {
@@ -162,6 +171,7 @@
 	const confirming = $derived(catalog?.extensions.find((e) => e.id === (asking || askingServer)));
 
 	function startServer(entry: MarketEntry) {
+		if (!serverReady) return;
 		const c = companionOf(entry);
 		if (c && !installed(c.id)) asking = entry.id;
 		else void installServer(entry, false);
@@ -169,16 +179,13 @@
 
 	/** With `both`, the client half goes through the usual preview (permissions) right after the server half is in. */
 	async function installServer(entry: MarketEntry, both: boolean) {
-		if (!api || entry.source.type !== "git") return;
 		asking = "";
 		working = entry.id;
 		error = "";
 		try {
-			const { repo, dir, ref, commit } = entry.source;
-			await api.installServerExtension({ id: entry.id, repo, ...(dir ? { dir } : {}), ref, commit });
-			await Promise.all([refreshServer(), onchanged()]);
+			if (!await install(entry)) return;
 			const c = both ? companionOf(entry) : undefined;
-			if (c) onpick(await fetchPackage(c), c);
+			if (c) await pick(c);
 		} catch (cause) {
 			error = errorText(cause);
 		} finally {
@@ -195,11 +202,11 @@
 		try {
 			if (entry.kind === "server") {
 				if (!api) throw new Error(t("서버에 연결되어 있지 않습니다."));
-				if (!canManage || serverHave.get(entry.id)?.removal !== "managed") { removing = ""; return; }
+				if (!serverReady || serverHave.get(entry.id)?.removal !== "managed") { removing = ""; return; }
 				try { await api.removeServerExtension(entry.id, keepSettings); }
 				finally {
 					removing = "";
-					await Promise.all([refreshServer(), onchanged()]);
+					if (alive) await onchanged();
 				}
 			} else {
 				await src.remove(entry.id, { keepSettings });
@@ -218,7 +225,7 @@
 		untrack(() => { if (!catalog) void load(); });
 		return leave;
 	});
-	$effect(() => { if (source === "official") { serverHave = new Map(); void refreshServer(); } });
+	$effect(() => { if (source === "official") { untrack(() => { void refreshServer(); }); } });
 </script>
 
 <Modal {onclose} title={t("마켓플레이스")} width="3xl" maxHeight="var(--dvh)" layer={3} portal safeArea>
@@ -227,7 +234,9 @@
 		<SettingRow label={autoCheckLabel} hint={t("이 기기에서 백그라운드 및 확장 목록 자동 조회를 설정합니다. 꺼도 마켓을 직접 열거나 새로고침할 수 있습니다.")}>
 			<Switch label={autoCheckLabel} checked={extensionUpdates.autoCheck} onchange={extensionUpdates.setAutoCheck} />
 		</SettingRow>
-		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working} />
+		<Segmented label={t("카탈로그 선택")} value={source} options={[{ id: "official", label: t("공식 마켓") }, { id: "custom", label: t("사용자 카탈로그") }]} onchange={(value) => (source = value)} disabled={!!working}>
+			{#snippet option(item)}<span class:chosen={!working && source === item.id}>{item.label}</span>{/snippet}
+		</Segmented>
 		{#if source === "official"}
 		<div class="hints">
 			<p class="hint">{catalog?.description || t("공개 카탈로그에서 확장을 찾아 설치합니다. 설치 전에 권한을 다시 확인합니다.")}</p>
@@ -235,13 +244,15 @@
 		</div>
 		<SearchField label={t("확장 검색")} bind:value={query} />
 		{#if error}<Notice tone="danger" animated role="alert">{error}</Notice>{/if}
-		{#if serverError}<Notice tone="danger" animated role="alert">{serverError}</Notice>{/if}
+		{#if readProblem}<Notice tone="danger" animated role="alert">{readProblem}</Notice>
+		{:else if !api}<p class="hint">{t("서버에 연결되어 있지 않습니다.")}</p>
+		{:else if !readingServer && !mayInstall}<p class="hint">{adminHint}</p>{/if}
 		{#if loading}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 		<ul class="list">
 			{#each shown as entry (entry.id)}
 				{@const serverEntry = entry.kind === "server" ? serverHave.get(entry.id) : undefined}
 				{@const have = entry.kind === "server" ? serverEntry : installed(entry.id)}
-				{@const removalProblem = serverEntry ? removalHint(serverEntry, canManage) : ""}
+				{@const removalProblem = serverEntry ? removalHint(serverEntry, mayInstall) : ""}
 				{@const repo = repoLoc(entry)?.repo}
 				{@const star = repo ? stars[repo] : undefined}
 				{@const page = entryPageUrl(entry)}
@@ -254,10 +265,10 @@
 						<div class="identity">
 							<strong class="name">{entry.name}</strong>
 							{#if pairOf(entry)}{@const other = pairOf(entry)}
-								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} title={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
+								<span class="pair" role="img" aria-label={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })} data-tip={t("‘{name}’ 확장과 함께 작동합니다.", { name: other?.name ?? "" })}><Icon name="clip" /></span>
 							{/if}
 							{#if entry.deprecated}<Badge tone="warn" title={entry.deprecated}>{t("지원 종료")}</Badge>{/if}
-							{#if have && !newer}<Badge>{t("설치됨")}</Badge>{/if}
+							{#if have && !newer}<Badge tone="info">{t("설치됨")}</Badge>{/if}
 						</div>
 						{#if newer && have?.version}<span class="ver"><VersionBump from={have.version} to={entry.version} /></span>{:else}<span class="ver">v{entry.version}</span>{/if}
 					</div>
@@ -269,8 +280,8 @@
 						<p class="facts">
 							{#if entry.author}<span>{entry.author}</span>{/if}
 							{#if entry.license}<span>{entry.license}</span>{/if}
-							{#if star !== undefined}<span class="star" title={t("GitHub 스타")}><Icon name="star" />{formatStars(star)}</span>{/if}
-							{#if page}<a class="page" href={page} target="_blank" rel="noopener noreferrer" title={page} onclick={(e) => openPage(e, page)}><Icon name={onGithub ? "repo" : "globe"} />{onGithub ? "GitHub" : t("홈페이지")}</a>{/if}
+							{#if star !== undefined}<span class="star" data-tip={t("GitHub 스타")}><Icon name="star" />{formatStars(star)}</span>{/if}
+							{#if page}<a class="page" href={page} target="_blank" rel="noopener noreferrer" data-tip={page} onclick={(e) => openPage(e, page)}><Icon name={onGithub ? "repo" : "globe"} />{onGithub ? "GitHub" : t("홈페이지")}</a>{/if}
 						</p>
 						{#if entry.kind === "client"}
 							<div class="acts">
@@ -310,10 +321,10 @@
 					{/if}
 					{#if entry.kind === "client" && have && askingServer !== entry.id}
 						{@const s = serverOf(entry)}
-						{#if s && !serverHave.has(s.id) && serverReady}
+						{#if s && !serverHave.has(s.id) && api && !readingServer}
 							<Notice tone="warn" size="sm" role="status">
 								{t("‘{name}’ 확장 필요", { name: s.name })}
-								{#snippet action()}<button type="button" disabled={busy} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
+								{#snippet action()}<button type="button" disabled={busy || !serverReady} onclick={() => installServer(s, false)}>{t("설치")}</button>{/snippet}
 							</Notice>
 						{/if}
 					{/if}
@@ -356,6 +367,7 @@
 {/if}
 
 <style>
+	.chosen { color: var(--info); }
 	.hints { display: flex; flex-direction: column; gap: 4px; }
 	.hints .hint { margin: 0; }
 	.hint { overflow-wrap: anywhere; }
@@ -372,9 +384,8 @@
 	.foot .facts { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; min-width: 0; min-height: var(--control-h-sm); align-content: center; }
 	.star { display: inline-flex; align-items: center; gap: 4px; }
 	.star :global(svg) { width: 12px; height: 12px; fill: currentColor; stroke: none; }
-	/* the code link reads as a link: same grey as the facts, underlined on hover */
-	.page { display: inline-flex; align-items: center; gap: 4px; color: inherit; text-decoration: none; border-radius: 4px; }
-	.page:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+	.page { display: inline-flex; align-items: center; gap: 4px; color: var(--info); text-decoration: none; border-radius: var(--radius-xs); }
+	@media (hover: hover) { .page:hover { text-decoration: underline; text-underline-offset: 2px; } }
 	.page :global(svg) { width: 12px; height: 12px; }
 	.list :global(.btn svg) { width: 14px; height: 14px; flex: none; stroke-width: 2; }
 	.desc { margin: 0; flex: 1; color: var(--text-dim); overflow-wrap: anywhere; }

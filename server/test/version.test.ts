@@ -553,6 +553,22 @@ describe("SelfUpdater", () => {
 			}
 		});
 
+		test("Canary verifies dev on existing installations, never falling back to main", async () => {
+			const tag = { PIPAYA_RELEASE_TAG: "canary" };
+			const answer = (k: string) => k === "ls-remote --tags origin refs/tags/canary" ? { code: 0, out: `${NEW}\trefs/tags/canary` } : undefined;
+			const missing = await attempt(answer, tag);
+			expect(missing.result).toMatchObject({ error: { code: "update_unverified" } });
+			expect(missing.moved).toEqual([]);
+			for (const branch of ["dev", "custom"]) {
+				const lookup = `ls-remote origin refs/heads/${branch}`;
+				const r = await attempt(k => k === lookup ? { code: 0, out: `${TIP}\trefs/heads/${branch}` } : answer(k),
+					{ ...tag, PIPAYA_RELEASE_BRANCH: branch === "dev" ? "" : branch });
+				expect(r.result).toMatchObject({ ok: { to: NEW } });
+				expect(r.calls).toContain(lookup);
+				expect(r.calls).not.toContain("ls-remote --symref origin HEAD");
+			}
+		});
+
 		test("a fork names the branch its releases are cut from", async () => {
 			const r = await attempt((k) => (k === "ls-remote origin refs/heads/release" ? { code: 0, out: `${TIP}\trefs/heads/release` } : undefined), { PIPAYA_RELEASE_BRANCH: "release" });
 			expect(r.result).toMatchObject({ ok: { to: NEW } });

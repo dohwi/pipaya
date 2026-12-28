@@ -5,7 +5,7 @@ import { getLang, t } from "./i18n";
 import { remoteImageHost } from "./remote-image";
 import { filePathOf, fileRefOfHref, formatFileLine, isImagePath, isLocalFilePath, isWorkdirPath, mediaKindOf, splitFilePath } from "./files";
 import { groupPictures } from "./gallery";
-import { BARE_URL_END, MARKED_OPTIONS, NO_INDENTED_CODE, blocksOf, hideFenceTail, hideMarkerTail, streamSplit } from "./markdown-split";
+import { BARE_URL_END, MARKED_OPTIONS, NO_INDENTED_CODE, blocksOf, hideFenceTail, hideMarkerTail, largeRowTail, streamSplit } from "./markdown-split";
 import { FAST_SETEXT } from "./markdown-stream-lex";
 import { highlightCode } from "./code-highlight";
 
@@ -69,7 +69,7 @@ md.use({
 		},
 		link({ href, title, text, tokens }) {
 			const inner = this.parser.parseInline(tokens);
-			const t = title ? ` title="${escapeHtml(title)}"` : "";
+			const t = title ? ` data-tip="${escapeHtml(title)}"` : "";
 			if (href.startsWith("pipaya:")) {
 				return settingsLink(href) ? `<a href="#" data-settings="${escapeHtml(href)}"${t}>${inner}</a>` : inner;
 			}
@@ -98,7 +98,7 @@ md.use({
 			if (local) {
 				const ref = fileRefOfHref(href);
 				const display = `${ref.path}${formatFileLine(ref.line, ref.endLine)}`;
-				const tip = title ? ` title="${escapeHtml(title)}"` : ` title="${escapeHtml(display)}"`;
+				const tip = title ? ` data-tip="${escapeHtml(title)}"` : ` data-tip="${escapeHtml(display)}"`;
 				const fp = !inner.includes("<") ? splitFilePath(inner) : null;
 				const body = fp
 					? `<span class="wd-path"><span class="wd-dir">${fp.dir}</span><span class="wd-base">${fp.base}</span></span>`
@@ -154,7 +154,10 @@ function purifier(): DOMPurify {
 			node.removeAttribute("data-skill");
 			node.removeAttribute("data-prompt");
 			const tag = node.tagName?.toUpperCase();
+			// Only links may contribute a plain-text hint; never display an additional browser tooltip.
+			node.removeAttribute("title");
 			if (tag !== "A") {
+				node.removeAttribute("data-tip");
 				node.removeAttribute("data-file");
 				node.removeAttribute("data-line");
 				node.removeAttribute("data-end-line");
@@ -208,7 +211,7 @@ export function renderMarkdown(src: string, opts: { cache?: boolean } = {}): str
 	}
 	const html = groupPictures(purifier().sanitize(parsed, {
 		ALLOWED_URI_REGEXP: SAFE_URI_REGEXP,
-		ADD_ATTR: ["data-settings", "data-copy", "data-ext", "data-img-src", "data-alt", "data-file", "data-line", "data-end-line", "data-wd-src", "data-kind", "data-hl-wait"],
+		ADD_ATTR: ["data-tip", "data-settings", "data-copy", "data-ext", "data-img-src", "data-alt", "data-file", "data-line", "data-end-line", "data-wd-src", "data-kind", "data-hl-wait"],
 		FORBID_ATTR: ["data-mention-id", "data-mention-kind", "data-mention-self", "data-mention-closed", "data-mention-server", "data-activity", "data-skill", "data-prompt"],
 		FORBID_TAGS: ["style", "form", "input", "iframe", "object", "embed", "img", "picture", "source", "video", "audio", "link", "meta"],
 	}));
@@ -234,6 +237,13 @@ export function renderStreaming(full: string): string {
 
 /** Preserve the boundary between independently sanitized blocks for incremental DOM updates. */
 export function renderStreamingParts(full: string): { html: string; settled: string; tailChars: number } {
+	const preview = largeRowTail(full);
+	if (preview !== undefined) {
+		// No untrusted markup: a literal text preview until the block settles. The normal parser and
+		// sanitizer still own every formatted block, including this one on stop or completion.
+		const settled = preview ? renderHead(full.slice(0, preview)) : "";
+		return { html: `${settled}<pre>${escapeHtml(full.slice(preview))}</pre>`, settled, tailChars: full.length - preview };
+	}
 	const src = hideMarkerTail(hideFenceTail(full));
 	const cut = streamSplit(src);
 	const settled = cut ? renderHead(src.slice(0, cut)) : "";

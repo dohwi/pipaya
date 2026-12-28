@@ -1,6 +1,6 @@
 # Agent CLI internals (ACP)
 
-How `server/src/acp/` runs a chat on an official agent CLI (Claude Code, Codex, Antigravity). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
+How `server/src/acp/` runs a chat on an official agent CLI (Claude Code, Codex, Antigravity, Copilot). For what users see and configure, read [agent-clis.md](agent-clis.md). For the rest of the server, read [architecture.md](architecture.md).
 
 ## The idea
 
@@ -14,7 +14,7 @@ The CLI owns its context, retries and model calls. pipaya's compaction, overflow
 
 | Name | Meaning |
 |---|---|
-| kind | `claude`, `codex` or `agy` (`shared/cli-kinds.ts`) |
+| kind | `claude`, `codex`, `agy` or `copilot` (`shared/cli-kinds.ts`) |
 | profile | One account: a CLI bound to its own config folder |
 | provider | `acp-<kind>` |
 | model id | `<profile>` or `<profile>/<CLI model>` |
@@ -44,6 +44,8 @@ The CLI owns its context, retries and model calls. pipaya's compaction, overflow
 A stop sends `session/cancel` and ends the run after at most 0.5 seconds, whether or not the CLI has confirmed it. A CLI that is still cancelling winds down behind the ended run: it keeps its account slot, the next prompt waits for it, and its process is closed 5 seconds after the stop. A stop during start-up closes the process at once.
 
 A running CLI cannot change its working folder. A requested move waits in `live.acpMove` until the run ends normally.
+
+`SessionManager` checks the owner’s approval mode at execution time. Off applies only to a direct owner turn that started with that preference. CLI Deny and explicit Ask take precedence over Off; only a plain one-time grant is eligible. On reconnect the agent clears a one-time grant back to Ask, retaining explicit restrictions. Unattended schedules have their own policy.
 
 ## The bridge
 
@@ -87,16 +89,20 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 - Mask secrets in CLI error output before showing it (`redactSecrets`).
 - On Windows, keep the preload in `tools.ts` and `windowsHide: true`.
 
+## GitHub Copilot
+
+`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
+
 ## Adding a CLI
 
-1. Add the kind to `shared/cli-kinds.ts` and to the places that list kinds explicitly: `AcpAgentKind` in `agent.ts`, `ACP_FAILOVER_KINDS` and the schemas in `failover.ts`, and the compaction schema in `profiles.ts`.
+1. Add the kind to `shared/cli-kinds.ts` and to the places that list kinds explicitly: the schemas in `failover.ts`, and the compaction schema in `profiles.ts`.
 2. Describe it in `AGENT_SPECS`: command, profile environment, variables to scrub, login, compaction switches.
 3. Add installation in `tools.ts` and the skill and instruction paths in `agentLayout()` (`provision.ts`).
 4. Add its limit reader (`quota.ts`, `quotaCommandOf` in `profiles.ts`) and its failure wording (`failover.ts`).
 5. Map its tool calls in `transcript.ts`, `native-tools.ts` and `bridge.ts`.
 6. Leave subagent use off in `delegate-capability.ts` until its own tools can be blocked.
 7. In the client, check `acp-profiles.ts`, `brand.ts` and `limit-strip.ts`.
-8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy)"' server/src client/src`.
+8. Search for the existing kinds to find anything this list misses: `grep -rnE '"(claude|codex|agy|copilot)"' server/src client/src`.
 9. Test with the real CLI: login, a chat with a tool call, a permission question, stop, resume after a server restart, and a spent limit if you can.
 
 The automated tests are `server/test/acp-*.test.ts`.

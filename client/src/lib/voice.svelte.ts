@@ -13,6 +13,7 @@ import { sendLocked } from "./composer/send-lock.svelte";
 import { t } from "./i18n";
 import { isVoiceKeyEvent } from "./keys";
 import { swallowClick } from "./press-menu";
+import { microphonePromptOpen, restoredMicFocus, windowsMicrophone } from "./microphone";
 import { mediaDuck } from "./media-duck";
 import { REC_START_MS, routeSettleMs } from "./sound";
 import { capturePcm, PhraseList, realtimeSocketUrl, type RealtimeMessage } from "./voice-realtime";
@@ -196,6 +197,23 @@ class VoiceStore extends VoiceRemote {
 	private opening = $state(false);
 	/** A stop or cancel came while the microphone was still opening: close it as soon as it opens instead of recording. */
 	private stopRequested = false;
+	private waitingForDevice = false;
+	private promptOnBlur: Promise<boolean> | null = null;
+
+	private async finishDeviceWait() {
+		this.waitingForDevice = false;
+		const prompt = this.promptOnBlur;
+		this.promptOnBlur = null;
+		if (prompt && !(await prompt)) this.stopRequested = true;
+		// A tap may have ended before blur. Direct keyboard activation has no PressToTalk at all.
+		if (!this.stopRequested && windowsMicrophone() && !(await restoredMicFocus())) this.stopRequested = true;
+	}
+
+	/** Native Allow explicitly starts a toggle recording. Ordinary blur and all explicit stops still win. */
+	pressBlur() {
+		if (!this.waitingForDevice || !windowsMicrophone()) return this.stop();
+		this.promptOnBlur = microphonePromptOpen();
+	}
 	/** The pane the recording belongs to: the text goes back into that composer. */
 	paneId = $state<string | null>(null);
 	/** Locked mode for the active recording so mid-recording settings sync never misroutes stop()/cancel(). */
@@ -242,28 +260,36 @@ class VoiceStore extends VoiceRemote {
 		this.paneId = paneId;
 		this.opening = true;
 		this.stopRequested = false;
+		this.promptOnBlur = null;
+		this.waitingForDevice = true;
+		const api = this.api, server = app.serverId, active = app.activeId;
+		const stale = () => this.stopRequested || this.api !== api || app.serverId !== server || app.activeId !== active
+			|| (windowsMicrophone() && !document.hasFocus());
 		let stream: MediaStream;
 		try {
 			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
 		} catch (cause) {
+			this.waitingForDevice = false;
 			this.opening = false;
+			if (stale()) return null;
 			const failure = micFailure(cause);
 			this.fail(failure);
 			return failure;
 		}
+		await this.finishDeviceWait();
 		// The microphone is open: say so, and start recording once the cue has rung, so it is not in the recording.
 		// The cue follows the notification sound setting (off: no cue, no wait).
-		if (app.prefs.soundOn && !this.stopRequested) {
+		if (app.prefs.soundOn && !stale()) {
 			const settle = routeSettleMs();
 			if (settle) await new Promise((resolve) => setTimeout(resolve, settle));
-			if (!this.stopRequested) {
+			if (!stale()) {
 				app.prefs.cue("recStart");
 				await new Promise((resolve) => setTimeout(resolve, REC_START_MS));
 			}
 		}
 		this.opening = false;
 		// let go (or cancelled) while the permission prompt or the cue was up: nothing of what was meant to be said got recorded
-		if (this.stopRequested) {
+		if (stale()) {
 			this.stopRequested = false;
 			for (const track of stream.getTracks()) track.stop();
 			return null;
@@ -655,8 +681,9 @@ class VoiceStore extends VoiceRemote {
 		this.failure = failure;
 		// severity: nothing heard or too short is a nudge (warn); a rejected key, a timeout, a server error is an error,
 		// and a settings problem carries the way to Settings > Voice
-		const tone = failureTone(failure);
-		const fix = failureHasFix(failure) ? { label: t("설정에서 고치기"), run: () => app.openSettings("voice") } : undefined;
+		const tone = failure === "micDenied" ? "info" : failureTone(failure);
+		const fix = failure === "micDenied" ? { label: t("마이크 권한"), run: () => app.openSettings("input") }
+			: failureHasFix(failure) ? { label: t("설정에서 고치기"), run: () => app.openSettings("voice") } : undefined;
 		const text = detail ? t("{text} (서버 응답: {detail})", { text: t(FAILURE_TEXT[failure]), detail }) : t(FAILURE_TEXT[failure]);
 		app.toast(text, tone, this.paneId ?? undefined, fix);
 		// The server records a settings failure it finds itself (see POST /voice/transcribe), so every device hides the
@@ -679,11 +706,11 @@ function readTest(test: VoiceView["test"] | undefined): Tested | null {
 export const voice = new VoiceStore();
 
 /** The voice shortcut's press (see `onShortcut` / `onShortcutUpCapture`): it records into the open pane. */
-export const voiceKeyPress = new PressToTalk({ busy: () => voice.busy, start: () => voice.start(app.activeId ?? ""), stop: () => voice.stop() });
+export const voiceKeyPress = new PressToTalk({ busy: () => voice.busy, start: () => voice.start(app.activeId ?? ""), stop: () => voice.stop(), blur: () => voice.pressBlur() });
 
 /** The composer the microphone button was pressed in. */
 let buttonPane = "";
-const buttonPress = new PressToTalk({ busy: () => voice.busy, start: () => voice.start(buttonPane), stop: () => voice.stop() });
+const buttonPress = new PressToTalk({ busy: () => voice.busy, start: () => voice.start(buttonPane), stop: () => voice.stop(), blur: () => voice.pressBlur() });
 
 /**
  * The microphone button went down. The press is followed here, on the window, not on the button: the button leaves the
@@ -725,7 +752,7 @@ export function pressMic(e: PointerEvent, paneId: string) {
 	};
 	const lost = () => {
 		off();
-		buttonPress.cancel();
+		buttonPress.blur();
 	};
 	if (e.pointerType === "touch") {
 		node?.addEventListener("touchend", touchEnd);

@@ -14,6 +14,22 @@ export async function draftReadable(key: string, revision: string | undefined, t
 	return !!files && attachmentsSignature(files.images, files.files) === signature && freshDraft(key)?.revision === revision;
 }
 
+interface PendingDraft {
+	key: string;
+	revision: string | undefined;
+	text: string;
+	reply: SavedDraft["reply"];
+	signature: string;
+	files: Promise<boolean>;
+}
+
+/** The editor can change both while IndexedDB writes and while we verify the write.
+ * Never hand off a stale body or a file set belonging to a different conversation. */
+export async function verifyDraftWrite(draft: PendingDraft, unchanged: () => boolean): Promise<boolean> {
+	if (!await draft.files || !unchanged()) return false;
+	return await draftReadable(draft.key, draft.revision, draft.text, draft.reply, draft.signature) && unchanged();
+}
+
 const writers = new Map<() => Promise<boolean>, () => string>();
 
 export function registerDraftWriter(key: () => string, writer: () => Promise<boolean>) {

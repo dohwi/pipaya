@@ -63,7 +63,7 @@
 	const globalModelName = $derived(global?.model ? (globalModel?.name ?? global.model.model) : t("대화 모델"));
 	const own = $derived(value?.model ? models.find((m) => m.provider === value!.model!.provider && m.id === value!.model!.model) : undefined);
 	const ownBroken = $derived(Boolean(value?.model) && (!own || !own.configured));
-	const k = (v: number) => `${Math.round(v / 1000)}k`;
+	const tokens = (v: number) => v.toLocaleString();
 </script>
 
 {#if supported && global}
@@ -89,7 +89,7 @@
 			{:else if value?.model}
 				{t("이 모델로 대화할 때는 고른 모델이 요약합니다.")}
 			{:else}
-				{t("모델 설정의 컨텍스트 압축 모델을 따릅니다.")}
+				{g.model ? t("기본 설정 따름 ({model})", { model: globalModelName }) : t("모델 설정의 컨텍스트 압축 모델을 따릅니다.")}
 			{/if}
 		</p>
 		<SettingRow label={t("자동 압축")} hint={autoMode === "follow" ? t("기본 설정 따름 ({state})", { state: g.auto ? t("켜짐") : t("꺼짐") }) : t("이 모델에만 적용")}>
@@ -119,7 +119,7 @@
 			trailing={value?.thresholdPercent !== undefined ? pctReset : undefined}
 		/>
 		<p class="hint note">
-			{value?.thresholdPercent !== undefined
+			{pctDrag !== null || value?.thresholdPercent !== undefined
 				? t("컨텍스트가 {percent}%를 넘으면 압축합니다 (기본 {default}%)", { percent: pctDrag ?? pct, default: g.thresholdPercent })
 				: t("기본 설정 따름: 컨텍스트가 {percent}%를 넘으면 압축합니다", { percent: pctDrag ?? pct })}
 		</p>
@@ -128,7 +128,7 @@
 			min={4000}
 			max={100000}
 			step={2000}
-			format={k}
+			format={tokens}
 			value={keepDrag ?? keep}
 			oninput={(v) => (keepDrag = v)}
 			onchange={(v) => { keepDrag = null; set("keepRecentTokens", v); }}
@@ -136,9 +136,9 @@
 			trailing={value?.keepRecentTokens !== undefined ? keepReset : undefined}
 		/>
 		<p class="hint note">
-			{value?.keepRecentTokens !== undefined
-				? t("압축 후 최근 대화 약 {tokens} 토큰을 원문 그대로 남깁니다 (기본 {default})", { tokens: k(keepDrag ?? keep), default: k(g.keepRecentTokens ?? 20_000) })
-				: t("기본 설정 따름: 최근 대화 약 {tokens} 토큰을 원문 그대로 남깁니다", { tokens: k(keepDrag ?? keep) })}
+			{keepDrag !== null || value?.keepRecentTokens !== undefined
+				? t("압축 후 최근 대화 약 {tokens} 토큰을 원문 그대로 남깁니다 (기본 {default})", { tokens: tokens(keepDrag ?? keep), default: tokens(g.keepRecentTokens ?? 20_000) })
+				: t("기본 설정 따름: 최근 대화 약 {tokens} 토큰을 원문 그대로 남깁니다", { tokens: tokens(keepDrag ?? keep) })}
 		</p>
 	</section>
 {/if}
@@ -151,11 +151,37 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+		container-type: inline-size;
 	}
 	.note {
+		overflow-wrap: anywhere;
 		margin: 0;
 	}
 	.bad {
 		color: var(--danger);
+	}
+
+	.fsec :global(.range.act) {
+		grid-template-columns: minmax(0, 1fr) 64px 88px;
+	}
+	/* Keep the track usable even in a narrow settings pane with a wide viewport. */
+	@container (max-width: 480px) {
+		.fsec :global(.range.act) {
+			grid-template-columns: minmax(0, 1fr) 80px;
+			row-gap: 4px;
+		}
+		.fsec :global(.range > label) {
+			display: contents;
+		}
+		.fsec :global(.range input) {
+			grid-row: 2;
+			width: 100%;
+			height: 36px;
+		}
+	}
+	@container (max-width: 320px) {
+		.fsec :global(.row > .seg) {
+			width: 100%;
+		}
 	}
 </style>

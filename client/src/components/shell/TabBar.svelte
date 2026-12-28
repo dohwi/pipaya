@@ -302,7 +302,7 @@
 				role="tab"
 				tabindex={on ? 0 : -1}
 				aria-selected={on}
-				title="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{locked ? ` · ${t('입력창 잠김')}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
+				data-tip="{who ? `${who.title} · ` : ''}{titleOf(x)}{parent ? ` · ${parent.title}` : ''}{locked ? ` · ${t('입력창 잠김')}` : ''}{sched.count ? ` · ${t('예약 {n}개', { n: sched.count })}` : ''}{x.kind === 'session' ? ` · ${ACTIVITY_LABEL[st]}` : ''}{drafting ? ` · ${t('작성 중')}` : ''}"
 				use:dragSource={{ id: x.id, outside: x.kind === "session" ? () => popOutTab(app.serverId, targetOf(x)) : undefined, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 				use:dropTarget={tabTarget(x)}
 				onclick={() => {
@@ -340,12 +340,12 @@
 						stopClick
 					/>
 				{:else}
-					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono" title={parent.title}><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}
+					{#if who}<Handle text={who.text} state={st} />{/if}<span class="t">{titleOf(x)}</span>{#if on && parent}<span class="from mono"><Icon name="fork" /><span class="fn">{parent.text}</span></span>{/if}
 					{#if locked}<span class="tlock" role="img" aria-label={t("입력창 잠김")}><Icon name="lock" /></span>{/if}
 					{#if sched.count}<span class="tclock" aria-hidden="true"><Icon name="clock" /></span>{/if}{#if drafting}<span class="tdraft" aria-hidden="true"><DraftMark /></span>{/if}
 				{/if}
 				{#if x.kind === "group"}<span class="n mono">{x.members.length}</span>{/if}
-				{#if x.kind !== "group"}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} title={closeTip(x)}><Icon name="x" /></button>{/if}
+				{#if x.kind !== "group"}<button class="x tap" onpointerdown={(e) => e.stopPropagation()} onclick={(e) => (e.stopPropagation(), close(x))} aria-label={closeLabel(x)} data-tip={closeTip(x)}><Icon name="x" /></button>{/if}
 			</div>
 {/snippet}
 
@@ -359,7 +359,7 @@
 				{@const on = x.id === activeTab}
 				{@const st = stateOf(x)}
 				{@const lead = leads[x.id]}
-				{#if lead}<span class="lead" class:sep={lead.sep} title={lead.title}><Icon name={lead.icon} /></span>{/if}
+				{#if lead}<span class="lead" class:sep={lead.sep} data-tip={lead.title}><Icon name={lead.icon} /></span>{/if}
 				<!-- a group is a tray of its sessions' chips, laid out inline with the other tabs (its name is in the page
 				     header's "group › session" and the sidebar) -->
 				{#if x.kind === "group"}
@@ -372,7 +372,7 @@
 						class:carried={drag.id === x.id}
 						class:menuopen={menuId === x.id}
 						data-tab={x.id}
-						title={x.group.name}
+						data-tip={rename.is(x.id) ? undefined : x.group.name}
 						use:dragSource={{ id: x.id, disabled: rename.is(x.id), menu: (pt) => tabMenu(pt, x) }}
 						use:dropTarget={groupTarget(x)}
 					>
@@ -415,7 +415,7 @@
 					role="tab"
 					tabindex={on ? 0 : -1}
 					aria-selected={on}
-					title={fp}
+					data-tip={fp}
 					onclick={() => void workspaceViewer.activateFile(fp)}
 					onauxclick={(e) => e.button === 1 && workspaceViewer.closeFile(fp)}
 					onkeydown={(e) => {
@@ -437,7 +437,7 @@
 							workspaceViewer.closeFile(fp);
 						}}
 						aria-label={t("닫기")}
-						title={fCloseTip}
+						data-tip={fCloseTip}
 					>
 						<Icon name="x" />
 					</button>
@@ -593,8 +593,8 @@
 		user-select: none;
 		-webkit-user-select: none;
 		transition:
-			background var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std),
+			background-color var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std),
 			margin var(--motion-fast) var(--ease-std);
 	}
 	/* the active tab alone carries the parent mark (.from, up to 96px): the handle gives way to it as --tab-max shrinks,
@@ -627,7 +627,7 @@
 		background: var(--bg-tabbar-hover);
 		opacity: 0;
 		pointer-events: none;
-		transition: opacity var(--motion-fast) var(--ease-std);
+		transition: opacity var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.tab:not(.on):hover {
@@ -638,6 +638,9 @@
 		}
 	}
 	.tab.menuopen:not(.on) .fill {
+		opacity: 1;
+	}
+	.tab:not(.on):active .fill {
 		opacity: 1;
 	}
 	.tab.carried {
@@ -855,8 +858,8 @@
 		color: var(--text-dim);
 		opacity: 0;
 		transition:
-			opacity var(--motion-fast) var(--ease-std),
-			color var(--motion-fast) var(--ease-std);
+			opacity var(--motion-feedback) var(--ease-std),
+			color var(--motion-feedback) var(--ease-std);
 	}
 	.x::before {
 		content: "";
@@ -868,10 +871,15 @@
 		background: linear-gradient(to right, color-mix(in srgb, var(--xbg) 0%, transparent), color-mix(in srgb, var(--xbg) 60%, transparent) 50%, var(--xbg));
 		pointer-events: none;
 	}
-	.tab:hover .x,
 	.tab.menuopen .x,
 	.x:focus-visible {
 		opacity: 1;
+	}
+	/* a real pointer only: on touch the × is always there (below), and a sticky :hover must not be what draws it */
+	@media (hover: hover) {
+		.tab:hover .x {
+			opacity: 1;
+		}
 	}
 	.x:focus-visible {
 		outline-offset: -2px; /* inside the 20px target so the outer ring is never clipped by the scrolling .tabs strip */
@@ -915,6 +923,10 @@
 			color: var(--text);
 		}
 	}
+	.x:active {
+		background-image: linear-gradient(color-mix(in srgb, var(--text) 14%, transparent), color-mix(in srgb, var(--text) 14%, transparent));
+		color: var(--text);
+	}
 
 	/* A phone keeps the compact strip it had: rounded chips of their own width on the page colour, the selection a soft fill
 	   (the sidebar rows and the drawer look the same way). "+" and the count are in the header there. */
@@ -945,6 +957,11 @@
 		.tab.on {
 			background: var(--bg-active);
 		}
+		/* the pill (.fill) is out here, so a press is the tab's own tint, one step under the selected tab */
+		.tab:not(.on):active {
+			background: var(--bg-hover);
+			color: var(--text);
+		}
 		.t {
 			flex: 0 1 auto;
 		}
@@ -969,7 +986,7 @@
 		.gbox:first-child {
 			margin-left: 0;
 		}
-		/* the phone strip keeps its × after the title (shown on the front tab, under a mouse, always on touch) */
+		/* The active phone tab and all touch tabs keep a visible × after the title. */
 		.x {
 			position: relative; /* in flow, and still the box its touch area (.tap) is centred on */
 			right: auto;
@@ -998,6 +1015,23 @@
 		.tail.over::before {
 			top: 4px;
 			bottom: 4px;
+		}
+	}
+
+	/* In a narrow mouse window, overlay the inactive × as on desktop. The phone strip has no hover fill. */
+	@media (max-width: 600px) and (pointer: fine) {
+		.tab:not(.on) {
+			--xbg: var(--bg);
+			padding-right: 8px;
+		}
+		.tab:not(.on) .x {
+			position: absolute;
+			top: 3px; /* centre 22px in the 28px pill */
+			right: 4px; /* 14px glyph ends 8px from the edge */
+			background-color: var(--xbg);
+		}
+		.tab:not(.on) .x::before {
+			display: block;
 		}
 	}
 

@@ -20,7 +20,7 @@
 		selected?: boolean;
 		disabled?: boolean;
 		onclick: () => void;
-		/** the row's native tooltip (`title`), like the status line's readouts: extra facts stay out of the row */
+		/** the row's tooltip, like the status line's readouts: extra facts stay out of the row */
 		tip?: string;
 		/** a logo or icon before the name */
 		lead?: Snippet;
@@ -32,8 +32,8 @@
 	} = $props();
 </script>
 
-<div class="pk-row" class:sel={selected} title={tip}>
-	<button type="button" class="pk-opt wide" class:has-aside={!!aside} class:dim={disabled} aria-pressed={selected} aria-disabled={disabled} onclick={() => !disabled && onclick()}>
+<div class="pk-row" class:sel={selected}>
+	<button type="button" class="pk-opt wide" data-tip={tip} class:has-aside={!!aside} class:dim={disabled} aria-pressed={selected} aria-disabled={disabled} onclick={() => !disabled && onclick()}>
 		{#if lead}<span class="lead">{@render lead()}</span>{/if}
 		<span class="main">
 			<span class="name">{@render name()}</span>
@@ -51,7 +51,7 @@
 		align-items: center;
 		padding: 0 12px;
 		border-radius: var(--radius);
-		transition: background-color var(--motion-fast) var(--ease-std);
+		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
 		.pk-row:hover:not(.sel) {
@@ -166,7 +166,7 @@
 		margin-left: 8px;
 		flex: none;
 		opacity: 0;
-		scale: 0.6;
+		scale: 0.9;
 		transition:
 			opacity var(--motion-fast) var(--ease-std),
 			scale var(--motion-fast) var(--ease);

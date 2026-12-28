@@ -34,19 +34,19 @@
 </script>
 
 <section class="fsec">
-	<div class="section-label">{t("연결 정보")}</div>
-	<div class="namerow">
-		{#if onpicklogo}
-			<!-- the connection's own logo, beside its name in the model picker and the connection list (its models keep their makers') -->
-			<button type="button" class="logopick" onclick={onpicklogo} aria-label={`${t("연결 로고")}: ${logoName}`} title={`${t("연결 로고")}: ${logoName}`}>
-				<ConnectionLogo conn={connection} icon={form.icon} size={20} />
-				<Icon name="chevron-down" />
-			</button>
-		{/if}
-		<FormField label={t("이름")}>
-			<input class="field" value={form.name} oninput={(e) => onname(e.currentTarget.value)} placeholder={t("예: 내 프록시")} autocomplete="off" />
-		</FormField>
-	</div>
+	{#if form.isNew}<div class="section-label">{t("연결 정보")}</div>{/if}
+	<FormField group label={t("이름")}>
+		<div class="namerow">
+			{#if onpicklogo}
+				<!-- the connection's own logo, beside its name in the model picker and the connection list (its models keep their makers') -->
+				<button type="button" class="logopick" onclick={onpicklogo} aria-label={`${t("연결 로고")}: ${logoName}`} data-tip={`${t("연결 로고")}: ${logoName}`}>
+					<ConnectionLogo conn={connection} icon={form.icon} size={20} />
+					<Icon name="chevron-down" />
+				</button>
+			{/if}
+			<input aria-label={t("이름")} class="field" value={form.name} oninput={(e) => onname(e.currentTarget.value)} placeholder={t("예: 내 프록시")} autocomplete="off" />
+		</div>
+	</FormField>
 	<FormField label={t("엔드포인트 (Base URL)")}>
 		<input class="field mono" bind:value={form.baseUrl} placeholder="https://host.example/v1" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 	</FormField>
@@ -83,12 +83,12 @@
 				spellcheck="false"
 			/>
 		</FormField>
-		<FormField label={t("동시 요청 수")} hint={t("이 연결로 한 번에 보낼 수 있는 최대 요청 수입니다. 모든 대화·서브에이전트·보조 호출에 함께 적용되고, 넘치는 요청은 차례를 기다립니다. 비워 두면 제한하지 않습니다.")}>
+		<FormField label={t("동시 요청 수")} hint={t("모든 대화와 보조 호출에 적용됩니다. 한도를 넘으면 대기합니다.")}>
 			<input class="field mono" inputmode="numeric" bind:value={form.maxConcurrent} placeholder={t("제한 없음")} autocomplete="off" />
 		</FormField>
 	</div>
 	{#if form.isNew}
-		<FormField label={t("프록시")} hint={t("이 연결의 모든 요청이 이 주소를 거쳐 나갑니다. API 연결은 http:// 와 https:// 프록시만 쓸 수 있습니다. 비워 두면 서버에서 바로 나갑니다.")}>
+		<FormField label={t("프록시")} hint={t("HTTP 또는 HTTPS 프록시 주소입니다. 비워 두면 서버에서 직접 연결합니다.")}>
 			<input class="field mono" bind:value={form.proxy} placeholder="http://host:port" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" />
 		</FormField>
 	{/if}
@@ -136,7 +136,7 @@
 		align-items: flex-end;
 		gap: 8px;
 	}
-	.namerow > :global(:last-child) {
+	.namerow .field {
 		flex: 1;
 		min-width: 0;
 	}

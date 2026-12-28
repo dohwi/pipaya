@@ -249,6 +249,7 @@ describe("extension & device security boundaries", () => {
 			["GET", "/sessions/any-id/files?path=/etc/hostname"],
 			["GET", "/sessions/any-id/workspace/file?path=README.md"],
 			["PUT", "/sessions/any-id/workspace/file", { path: "a.txt", content: "x" }],
+			["POST", "/sessions/any-id/workspace/folder.zip", { path: "out", workDir: "/", version: "1" }],
 			["POST", "/sessions/any-id/workspace/entry", { action: "delete", path: "a.txt", workDir: "/" }],
 			["GET", "/fs/dirs"],
 			["GET", "/skills/demo/source"],

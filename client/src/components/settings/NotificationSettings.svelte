@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { collapseIn, collapseOut } from "../../lib/motion";
   import { notifications, type TestOutcome } from "../../lib/notifications";
+  import type { NotificationStatus } from "../../lib/notification-contract";
   import { app } from "../../lib/store.svelte";
   import Switch from "../ui/Switch.svelte";
   import SettingRow from "../ui/SettingRow.svelte";
@@ -15,16 +16,27 @@
   let busy = $state(false);
   let error = $state("");
   let background = $state(false);
+  let permission = $state<NotificationStatus["permission"]>();
+  async function refreshStatus() {
+    const status = await notifications.status();
+    background = status.pushConfigured;
+    if (permission !== status.permission) outcome = null;
+    permission = status.permission;
+  }
   onMount(() => {
-    void notifications.status().then(s => { background = s.pushConfigured; });
+    void refreshStatus();
     const refresh = () => { previews = notifications.previews; };
     window.addEventListener("storage", refresh);
-    return () => window.removeEventListener("storage", refresh);
+    window.addEventListener("focus", refreshStatus);
+    return () => {
+      window.removeEventListener("storage", refresh);
+      window.removeEventListener("focus", refreshStatus);
+    };
   });
   async function toggle(on: boolean) {
     if (busy) return;
-    busy = true; error = "";
-    try { await notifications.setEnabled(on); enabled = notifications.enabled; background = (await notifications.status()).pushConfigured; }
+    busy = true; error = ""; outcome = null;
+    try { await notifications.setEnabled(on); enabled = notifications.enabled; await refreshStatus(); }
     catch (e) { error = e instanceof Error ? e.message : t("알림 설정을 변경하지 못했습니다"); }
     finally { busy = false; }
   }
@@ -34,14 +46,19 @@
       const report = notifications.setPreviews(on);
       previews = notifications.previews;
       await report;
-      background = (await notifications.status()).pushConfigured;
+      await refreshStatus();
     } catch { error = t("알림 설정을 변경하지 못했습니다"); }
     finally { savingPreviews = false; }
   }
   let testing = $state(false);
   let outcome = $state<TestOutcome | null>(null);
+  const unsupported = $derived(permission === "unsupported");
+  const sendHint = $derived(unsupported || (enabled && permission !== "granted") ? undefined
+    : background ? t("작업 완료 · 실패 · 승인 필요 때. 앱이 닫혀 있어도 받습니다")
+    : t("작업 완료 · 실패 · 승인 필요 때. 앱을 보고 있으면 보내지 않습니다"));
+  const canTest = $derived(enabled && permission === "granted" && !!app.api);
   async function runTest() {
-    if (testing) return;
+    if (testing || !canTest) return;
     testing = true; outcome = null;
     try { outcome = await notifications.test(); } finally { testing = false; }
   }
@@ -60,9 +77,20 @@
   };
 </script>
 <div class="section-label">{t("시스템 알림")}</div>
-<SettingRow label={t("알림 보내기")} hint={background ? t("작업 완료 · 실패 · 승인 필요 때. 앱이 닫혀 있어도 받습니다") : t("작업 완료 · 실패 · 승인 필요 때. 앱을 보고 있으면 보내지 않습니다")}><Switch checked={enabled} label={t("시스템 알림")} onchange={toggle} /></SettingRow>
-{#if busy}<p class="hint" in:collapseIn out:collapseOut>{t("알림 권한을 확인하는 중…")}</p>{/if}
-{#if error}<Notice tone="danger" size="sm" raised animated>{error}</Notice>{/if}
+<SettingRow label={t("알림 보내기")} hint={sendHint}>
+  <Switch checked={enabled} disabled={busy || (unsupported && !enabled)} label={t("시스템 알림")} onchange={toggle} />
+</SettingRow>
+{#if busy}
+  <p class="hint" role="status" in:collapseIn out:collapseOut>{t("알림 권한을 확인하는 중…")}</p>
+{:else if error}
+  <Notice tone="danger" size="sm" raised animated>{error}</Notice>
+{:else if unsupported}
+  <Notice tone="warn" size="sm" raised>{t("이 클라이언트는 시스템 알림을 지원하지 않습니다")}</Notice>
+{:else if enabled && permission === "denied"}
+  <Notice tone="warn" size="sm" raised>{t("운영체제 알림 권한을 허용해 주세요")}</Notice>
+{:else if enabled && permission === "default"}
+  <Notice tone="warn" size="sm" raised>{t("알림 권한이 없습니다. 알림 보내기를 껐다 켜서 권한을 요청하세요")}</Notice>
+{/if}
 
 <SettingRow label={t("알림 미리보기")} hint={t("끄면 이 기기에서 대화 이름과 내용을 숨기고 알림 종류만 표시합니다")}>
   <Switch checked={previews} disabled={savingPreviews} label={t("알림 미리보기")} onchange={togglePreviews} />
@@ -74,10 +102,12 @@
 {:else if !previews && $previewSync === "legacy"}
   <Notice tone="warn" size="sm" raised>{t("이전 버전 서버의 푸시를 중지했습니다. 서버를 업데이트하면 다시 받을 수 있습니다")}</Notice>
 {/if}
-<SettingRow label={t("시험 알림")}>
-  <Button size="sm" onclick={runTest} disabled={testing || !app.api}>{testing ? t("보내는 중…") : t("시험")}</Button>
-</SettingRow>
-{#if outcome}
+{#if canTest}
+  <SettingRow label={t("시험 알림")}>
+    <Button size="sm" onclick={runTest} disabled={testing || busy}>{testing ? t("보내는 중…") : t("시험")}</Button>
+  </SettingRow>
+{/if}
+{#if enabled && outcome}
   <div class="outcome" in:collapseIn out:collapseOut>
     <Notice tone={outcome.step === "shown" ? "ok" : "danger"} size="sm" raised role="status">{verdict(outcome)}</Notice>
     {#if outcome.server}

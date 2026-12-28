@@ -69,7 +69,7 @@
 			note={hint} {autoopen} {anchor} {onclose}
 			onchange={id => onchange?.(id === "auto" ? null : id)} />
 	{:else if inline}
-		<span class="opt-label" title={hint}>{label}</span>
+		<span class="opt-label" data-tip={hint}>{label}</span>
 		{@render bar()}
 		{#if value && paid(value)}<small class="hint tier-note">{cli ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
 	{:else}

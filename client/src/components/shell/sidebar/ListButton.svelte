@@ -9,7 +9,7 @@
 	let { serverId, filter = null, name, tip }: { serverId: string; filter?: { cwd?: string } | null; name: string; tip: string } = $props();
 </script>
 
-<button class="dirnew listbtn tap" onclick={() => app.openSessions(serverId, filter)} aria-label={name} title={tip}><Icon name="list" /></button>
+<button class="dirnew listbtn tap" onclick={() => app.openSessions(serverId, filter)} aria-label={name} data-tip={tip}><Icon name="list" /></button>
 
 <style>
 	/* flush against the "+" beside it: 20px buttons, centres 20px apart (x 236 and 256), so it takes no margin of its own */

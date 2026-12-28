@@ -2,6 +2,10 @@
 
 The desktop app is a Tauri shell (`client/src-tauri/`) around the web client. It carries its own copy of the server, the **sidecar**, so it works without a separate install. Mobile builds have no sidecar.
 
+Windows builds keep the executable and installer names stable. Native Bun builds embed the channel icon and `Pipaya Server` or `Pipaya Canary Server` in the sidecar, including when it runs as a helper. Tauri windows use the channel’s 32px PNG independently of the executable’s multi-size ICO. Task Manager controls grouping; the server and WebView2 may appear separately.
+
+The chat file menu can reveal a verified item in the system file manager only in a desktop window using its own bundled server. A remote connection never supplies paths to the OS opener.
+
 ## Files
 
 | File | Role |
@@ -59,6 +63,18 @@ Changing the address in the settings restarts the sidecar. If the new address fa
 - Only one instance runs; starting the app again shows the existing window.
 
 Linux has no tray: closing the window follows the normal exit path. Only one instance runs there too, as long as there is a D-Bus session bus. Without one, the second server still refuses the data folder ([database.md](database.md#one-server-per-database)).
+
+## Microphone access
+
+Voice input and audio attachments open the microphone only on a recording action. Settings → Input reads
+`navigator.permissions` without opening a stream and refreshes when focus returns. It never grants permission.
+The installed Windows app handles a WebView2 microphone request from the focused bundled main or conversation
+window with a native pipaya dialog. Only explicit approval can allow access. WebView2 stores a remembered
+decision in the current profile, not in synced settings. When the dialog takes focus from a held microphone
+button or shortcut, explicit approval starts a toggle recording instead; unrelated focus loss still cancels the hold.
+Ask again clears only this origin's microphone decision
+for future recordings; it does not stop an active stream. OS privacy controls still apply. Development servers,
+other platforms and runtimes without the required request metadata keep their platform prompt.
 
 ## Canary
 

@@ -50,9 +50,9 @@
 	}
 </script>
 
-<p class="hint custom-hint">{t("주소는 저장되지 않습니다. 사용자 카탈로그는 탐색과 홈페이지 링크만 제공하며, 앱에서 설치하거나 업데이트할 수 없습니다.")}</p>
+<p class="hint custom-hint">{t("주소는 저장하지 않습니다. 목록과 홈페이지만 볼 수 있으며 앱에서 설치·업데이트할 수 없습니다.")}</p>
 <form class="catalog-form" onsubmit={load} autocomplete="off">
-	<FormField label={t("카탈로그 주소")} hint={t("CORS가 허용된 공개 HTTPS JSON 주소가 필요합니다.")}>
+	<FormField label={t("카탈로그 주소") + " (" + t("필수") + ")"} hint={t("CORS가 허용된 공개 HTTPS JSON 주소가 필요합니다.")}>
 		<input class="field" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck={false} maxlength={MAX_CUSTOM_CATALOG_URL} bind:value={address} disabled={loading} required placeholder="https://example.com/catalog.json" />
 	</FormField>
 	<div><Button size="sm" type="submit" disabled={!address.trim()} busy={loading}>{t("목록 불러오기")}</Button></div>
@@ -60,12 +60,14 @@
 {#if error}<Notice tone="danger" animated role="alert">{error}</Notice>{/if}
 {#if loading}<p class="hint" role="status">{t("목록을 불러오는 중…")}</p>{/if}
 {#if result}
-	<div class="catalog-meta">
+	<div class="catalog-meta" role="status">
 		<strong>{result.name}</strong>
 		<p class="hint">{t("카탈로그 출처: {origin}", { origin: result.origin })}</p>
 		{#if result.description}<p class="hint">{result.description}</p>{/if}
 	</div>
-	<SearchField label={t("확장 검색")} bind:value={query} />
+	{#if result.entries.length}
+		<SearchField label={t("확장 검색")} bind:value={query} />
+	{/if}
 	{#if shown.length}
 		<ListGroup title={t("검색 결과")} count={String(shown.length)}>
 			{#each shown as entry (entry.id)}
@@ -82,7 +84,7 @@
 			{/each}
 		</ListGroup>
 	{:else}
-		<EmptyState tone="plain" compact>{t("일치하는 확장이 없습니다")}</EmptyState>
+		<EmptyState tone="plain" compact>{result.entries.length ? t("일치하는 확장이 없습니다") : t("이 카탈로그에는 확장이 없습니다")}</EmptyState>
 	{/if}
 {/if}
 

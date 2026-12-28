@@ -2,10 +2,11 @@
  * The sidebar's own state: drawer open (phone), collapsed and width (desktop), which tree nodes are folded, and the
  * order the user dragged folders and tabs into (per server). Persisted on this device.
  */
+import type { DirBlock } from "./nav";
 import { clampTo } from "./number";
 import { K, read, remove, write } from "./persist";
-import type { SidebarFoldTargets } from "./sidebar-model";
-import { cleanManualProjects, manualRoot, placeProjects, projectKey, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides, type SidebarBlock } from "./projects";
+import { dirKey, type SidebarFoldTargets } from "./sidebar-model";
+import { cleanManualProjects, isManualRoot, manualRoot, placeProjects, projectBlocks, projectKey, type RepoMap, setProjectWorkdir as applyProjectWorkdir, type ManualProject, type ProjectOverrides, type SidebarBlock } from "./projects";
 
 export const SIDEBAR_W = { min: 220, max: 560, def: 288 };
 const clamp = (n: number) => clampTo(Number.isFinite(n) ? Math.round(n) : n, SIDEBAR_W.min, SIDEBAR_W.max, SIDEBAR_W.def);
@@ -141,11 +142,63 @@ export class SidebarState {
    */
   foldedProjectDirs = $state<string[]>(read<string[]>(K.foldedProjectDirs, []));
   dirOrder = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.dirOrder, {}));
+  // Snapshot only paths this device knew before single-folder headers. Later server syncs
+  // must not make new folders look old, even if repo discovery is delayed across restarts.
+  private readonly savedTreeFolds = read<Record<string, string[]> | null>(K.pendingTreeFolds, null);
+  private pendingTreeFolds = this.savedTreeFolds ?? Object.fromEntries(
+    Object.entries(this.dirOrder).map(([id, paths]) => [id, strs(paths).filter((p) => !isManualRoot(p))]),
+  );
+  private treeFoldsSaved = this.savedTreeFolds !== null;
+
+  private saveTreeFolds() {
+    write(K.pendingTreeFolds, this.pendingTreeFolds);
+    this.treeFoldsSaved = true;
+  }
+
+  private saveDirOrder() {
+    // Record the old paths before the first order write, including an empty snapshot on a new device.
+    if (!this.treeFoldsSaved) this.saveTreeFolds();
+    write(K.dirOrder, this.dirOrder);
+  }
+
+  /** Only formerly standalone rows used openDirs; existing projects already have their own folds. */
+  carryTreeFolds(serverId: string, dirs: readonly DirBlock[], repos: RepoMap) {
+    const paths = this.pendingTreeFolds[serverId];
+    if (!Array.isArray(paths) || !paths.length || !dirs.length) return;
+    const pending = new Set(paths);
+    if (!dirs.some((d) => pending.has(d.path) && repos[d.path] !== undefined)) return;
+    const folded = new Set(this.foldedProjectDirs);
+    const open = new Set(this.openDirs);
+    const before = pending.size;
+    const over = this.overrides(serverId);
+    const separate = new Set(over.ungrouped);
+    const unresolved = dirs.some((d) => repos[d.path] === undefined);
+    for (const b of projectBlocks(dirs, repos, over)) {
+      if (b.kind === "project") {
+        for (const d of b.dirs) pending.delete(d.path);
+      } else {
+        const path = b.dir.path;
+        // A pending sibling can still turn a single checkout into an existing Git project.
+        if ((unresolved && repos[path] !== null) || !pending.delete(path) || separate.has(path)) continue;
+        const key = dirKey(serverId, path);
+        if (!open.has(key)) folded.add(key);
+      }
+    }
+    if (pending.size === before) return;
+    if (folded.size !== this.foldedProjectDirs.length) {
+      this.foldedProjectDirs = [...folded];
+      write(K.foldedProjectDirs, this.foldedProjectDirs);
+    }
+    if (pending.size) this.pendingTreeFolds[serverId] = [...pending];
+    else delete this.pendingTreeFolds[serverId];
+    this.saveTreeFolds();
+  }
+
   /** Folders pinned per server: they stay listed with no tabs in them. */
   pinned = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.pinnedDirs, {}));
   /** Names given to folders per server, shown in place of the folder's default label. */
   dirNames = $state<Record<string, Record<string, string>>>(read<Record<string, Record<string, string>>>(K.dirNames, {}));
-  /** Names given to git repository projects per server (keyed by repo root), kept apart from folder names so renaming a project does not rename its main checkout row. */
+  /** Names given to automatic projects per server (keyed by root), kept apart from folder names so renaming a project does not rename its main checkout row. */
   projectNames = $state<Record<string, Record<string, string>>>(read<Record<string, Record<string, string>>>(K.projectNames, {}));
   /** Tabs pinned per server: they sit at the top of their folder, in their own order. A split tab is pinned as a whole. */
   pinnedTabs = $state<Record<string, string[]>>(read<Record<string, string[]>>(K.pinnedTabs, {}));
@@ -326,12 +379,16 @@ export class SidebarState {
     return changed;
   }
 
+  /** Explicit navigation can uncover the already-selected row without changing its identity. */
+  revealTick = $state(0);
+
   /**
    * Unfold the one node that holds `key` (a server's id or a project's key), so the row it stands for can be seen when
    * something opens in it. Folders are left as they are: the open folder's row is marked, and the tab bar lists its tabs.
    */
   reveal(key: string) {
     if (!this.folded.includes(key)) return;
+    this.revealTick++;
     this.folded = this.folded.filter((p) => p !== key);
     write(K.folded, this.folded);
   }
@@ -365,7 +422,7 @@ export class SidebarState {
     return map && Object.hasOwn(map, root) ? map[root] : undefined;
   }
 
-  /** Name a git repository project; a blank name goes back to the repository's default label. */
+  /** Name an automatic project; a blank name goes back to the repository's default label. */
   setProjectName(serverId: string, root: string, name: string) {
     const trimmed = name.trim();
     const cur = Object.hasOwn(this.projectNames, serverId) ? this.projectNames[serverId]! : {};
@@ -538,7 +595,7 @@ export class SidebarState {
     const next = [...merged];
     for (let k = 0; k < slots.length && k < uniq.length; k++) next[slots[k]!] = uniq[k]!;
     this.dirOrder = { ...this.dirOrder, [serverId]: next };
-    write(K.dirOrder, this.dirOrder);
+    this.saveDirOrder();
     this.onEdit(serverId);
   }
 
@@ -570,7 +627,7 @@ export class SidebarState {
     const nextDirs = placeProjects(placed ?? this.dirOrder[serverId] ?? [], blocks) ?? placed;
     if (nextDirs) {
       this.dirOrder = { ...this.dirOrder, [serverId]: nextDirs };
-      write(K.dirOrder, this.dirOrder);
+      this.saveDirOrder();
     }
     const t = this.tabOrder[serverId] ?? [];
     const haveTabs = new Set(t);
@@ -802,7 +859,7 @@ export class SidebarState {
     this.dropProjectFoldKeys(serverId, prevProjects, nextProjects);
     write(K.pinnedDirs, this.pinned);
     write(K.pinnedTabs, this.pinnedTabs);
-    write(K.dirOrder, this.dirOrder);
+    this.saveDirOrder();
     write(K.tabOrder, this.tabOrder);
     write(K.dirNames, this.dirNames);
     write(K.projectNames, this.projectNames);
@@ -831,8 +888,12 @@ export class SidebarState {
     const nextFoldedProj = this.foldedProjectDirs.filter((k) => !k.startsWith(prefix));
     if (nextFoldedProj.length !== this.foldedProjectDirs.length) { this.foldedProjectDirs = nextFoldedProj; write(K.foldedProjectDirs, this.foldedProjectDirs); }
 
+    if (Object.hasOwn(this.pendingTreeFolds, serverId)) {
+      delete this.pendingTreeFolds[serverId];
+      this.saveTreeFolds();
+    }
     const [dirOrder, cDirOrder] = dropFromRecord(this.dirOrder);
-    if (cDirOrder) { this.dirOrder = dirOrder; write(K.dirOrder, this.dirOrder); }
+    if (cDirOrder) { this.dirOrder = dirOrder; this.saveDirOrder(); }
     const [pinned, cPinned] = dropFromRecord(this.pinned);
     if (cPinned) { this.pinned = pinned; write(K.pinnedDirs, this.pinned); }
     const [dirNames, cDirNames] = dropFromRecord(this.dirNames);

@@ -1,35 +1,19 @@
 import type { FastifyInstance } from "fastify";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import Type from "typebox";
 import { badRequest } from "../errors.ts";
 import { isValidExtensionId } from "../extension-settings.ts";
 import type { ExtensionHost } from "../extensions/host.ts";
-import { MAX_ICON, usableIcon, type ItemIcons, type ItemIconSources } from "../item-icons.ts";
+import { BUILTIN_ICON_TOOLS, MAX_ICON, readIconFile, type ItemIcons, type ItemIconSources } from "../item-icons.ts";
 import { errors } from "../schemas.ts";
 import { listSubagents, subagentIconPath } from "../subagents.ts";
-import { DEFAULT_TOOLS, isInside } from "../tools.ts";
+import { isInside } from "../tools.ts";
 import type { TypeBoxProvider } from "../typebox-provider.ts";
 
 // A small raster beside an installed definition. Never accept a filename or a URL from the request.
 const MAX_TOTAL = 2 * 1024 * 1024;
-function png(path: string): Buffer | null {
-	try {
-		const st = lstatSync(path, { throwIfNoEntry: false });
-		if (!st?.isFile() || st.size > MAX_ICON || st.size < 45) return null;
-		const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-		try {
-			const file = fstatSync(fd);
-			if (!file.isFile() || file.size !== st.size || file.ino !== st.ino || file.dev !== st.dev) return null;
-			const bytes = Buffer.alloc(file.size);
-			return readSync(fd, bytes, 0, bytes.length, 0) === bytes.length && usableIcon(bytes) ? bytes : null;
-		} finally {
-			closeSync(fd);
-		}
-	} catch { return null; }
-}
-
 interface Sources extends ItemIconSources {
 	extensions: Pick<ExtensionHost, "iconSources">;
 }
@@ -42,14 +26,14 @@ function toolIcons({ dataDir, home = homedir(), confineTo, config, skills, mcp, 
 	let remaining = MAX_TOTAL;
 	const add = (file: string, names: string[]) => {
 		if (remaining < 45) return;
-		const bytes = png(file);
+		const bytes = readIconFile(file);
 		if (!bytes || bytes.length > remaining) return;
 		remaining -= bytes.length;
 		const index = images.push(bytes.toString("base64")) - 1;
 		for (const name of names) keys[name] = index;
 	};
 	const local = (group: string, name: string) => join(dataDir, "icons", group, `${name}.png`);
-	for (const name of [...DEFAULT_TOOLS, "generate_image", "mcp_search"]) add(local("tools", name), [`tool:${name}`]);
+	for (const name of BUILTIN_ICON_TOOLS) add(local("tools", name), [`tool:${name}`]);
 	for (const server of mcp.info().servers) {
 		if (!/^[\w-]+$/.test(server.name)) continue;
 		for (const tool of server.tools) owners[tool.name] = server.name;

@@ -12,10 +12,11 @@
 	 * meanwhile) never moves: starting or stopping a recording changes one row, not the chat or the box.
 	 *
 	 * Recording:    [x cancel] ● Recording 0:04  [wave fills the rest]  [✓ finish]
-	 * Transcribing: [x cancel] ◌ Transcribing… 0:03  [dots sweep]
+	 * Transcribing: [x cancel] ◌ Transcribing 0:03
 	 */
 	let canvas = $state<HTMLCanvasElement | null>(null);
-	let frame = 0;
+	const cancelLabel = $derived(voice.recording ? t("녹음 취소") : t("변환 취소"));
+	const status = $derived(voice.transcribing ? t("변환 중") : voice.realtime ? t("실시간 받아쓰기") : t("녹음 중"));
 	const BAR = 3; // px: bar width
 	const PITCH = 7; // px between bar centres: a 3px bar and a 4px gap, so the bars read one by one, not as a stripe
 	const SAMPLE_MS = 60; // one bar per 60ms: the wave crosses a 300px row in about 6s
@@ -35,8 +36,9 @@
 	let waited = $state(0);
 	$effect(() => {
 		if (!voice.transcribing) return;
-		waited = 0;
-		const timer = setInterval(() => (waited = performance.now() - voice.transcribeStartedAt), 500);
+		const update = () => (waited = performance.now() - voice.transcribeStartedAt);
+		update();
+		const timer = setInterval(update, 500);
 		return () => clearInterval(timer);
 	});
 
@@ -54,13 +56,18 @@
 		const data = new Uint8Array(node.fftSize);
 		const history: number[] = [];
 		let cur = 0;
+		let frame: number;
 		let last = performance.now();
 		const draw = (now: number) => {
 			const el = canvas;
 			if (!el) return;
+			frame = requestAnimationFrame(draw);
+			const sample = reduced ? 250 : SAMPLE_MS;
+			if (reduced && now - last < sample && history.length) return;
 			const ratio = window.devicePixelRatio || 1;
 			const w = el.clientWidth, h = el.clientHeight;
-			if (el.width !== w * ratio || el.height !== h * ratio) { el.width = w * ratio; el.height = h * ratio; }
+			const width = Math.round(w * ratio), height = Math.round(h * ratio);
+			if (el.width !== width || el.height !== height) { el.width = width; el.height = height; }
 			const g = el.getContext("2d");
 			if (!g) return;
 			node.getByteTimeDomainData(data);
@@ -69,9 +76,10 @@
 			// RMS, lifted (a laptop or phone microphone is quiet) and capped; fast attack, slower release
 			const target = Math.min(1, Math.pow(Math.sqrt(sum / data.length) * 6, 0.7));
 			cur += (target - cur) * (target > cur ? 0.6 : 0.2);
-			const sample = reduced ? SAMPLE_MS * 2 : SAMPLE_MS;
-			while (now - last >= sample) { history.push(cur); last += sample; }
 			const keep = Math.ceil(w / PITCH) + 2;
+			// A background tab can resume minutes later. Never replay more than one visible width.
+			if (now - last > keep * sample) last = now - keep * sample;
+			while (now - last >= sample) { history.push(cur); last += sample; }
 			while (history.length < keep) history.unshift(0);
 			if (history.length > keep) history.splice(0, history.length - keep);
 			const slide = reduced ? 0 : 1 - Math.min(1, (now - last) / sample); // 1 = the newest bar still to the right
@@ -84,15 +92,17 @@
 			for (let i = 0; i < history.length; i++) {
 				const x = w - PITCH / 2 - (history.length - 1 - i) * PITCH + slide * PITCH;
 				if (x < -BAR || x > w + BAR) continue;
-				g.globalAlpha = Math.min(1, Math.max(0.15, x / 48)); // the left edge fades the oldest away
-				const half = 1 + history[i]! * (reach - 1);
+				// Quiet samples form a faint baseline; on short waves only the oldest third fades.
+				const level = history[i]!;
+				const fade = Math.min(1, Math.max(0.2, x / Math.min(48, w / 3)));
+				g.globalAlpha = fade * (0.25 + Math.min(0.75, level * 2));
+				const half = 0.5 + level * (reach - 0.5);
 				g.beginPath();
 				g.moveTo(x, h / 2 - half);
 				g.lineTo(x, h / 2 + half);
 				g.stroke();
 			}
 			g.globalAlpha = 1;
-			frame = requestAnimationFrame(draw);
 		};
 		frame = requestAnimationFrame(draw);
 		return () => {
@@ -103,191 +113,133 @@
 </script>
 
 <div class="rec-row" data-part="composer.recording" role="group" aria-label={t("음성 녹음")}>
-	<button class="cancel tap" onclick={voice.recording ? cancel : cancelTranscribe} title={voice.recording ? t("녹음 취소") : t("변환 취소")} aria-label={voice.recording ? t("녹음 취소") : t("변환 취소")}>
+	<button type="button" class="cancel tap" onclick={voice.recording ? cancel : cancelTranscribe} data-tip={cancelLabel} aria-label={cancelLabel}>
 		<Icon name="x" />
+		<span>{t("취소")}</span>
 	</button>
-	{#if voice.recording}
-		<span class="mark"><span class="dot" aria-hidden="true"></span></span>
-		<span class="meta">
-			<span class="label">{voice.realtime ? t("실시간 받아쓰기") : t("녹음 중")}</span>
-			<span class="time" aria-label={t("녹음 중 {time}", { time: formatTime(voice.elapsed) })}>{formatTime(voice.elapsed)}</span>
+	<span class="mark" aria-hidden="true">
+		{#if voice.recording}<span class="dot"></span>{:else}<Spinner size={14} />{/if}
+	</span>
+	<span class="meta">
+		<span class="label" class:waiting={voice.transcribing} role="status" data-tip={status}>{status}</span>
+		<span class="time" role="timer" aria-label={voice.recording ? t("녹음 중 {time}", { time: formatTime(voice.elapsed) }) : undefined}>
+			{formatTime(voice.recording ? voice.elapsed : waited)}
 		</span>
+	</span>
+	{#if voice.recording}
 		<canvas bind:this={canvas} class="wave" aria-hidden="true"></canvas>
-		<button class="done tap" onclick={stop} title={t("녹음 끝내기")} aria-label={t("녹음 끝내기")}>
+		<button type="button" class="done tap" onclick={stop} data-tip={t("녹음 끝내기")} aria-label={t("녹음 끝내기")}>
 			<Icon name="check" />
 		</button>
-	{:else if voice.transcribing}
-		<span class="mark"><Spinner size={12} tone="muted" /></span>
-		<span class="meta">
-			<span class="label" role="status" aria-live="polite">{t("변환 중")}<span class="ellipsis" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></span>
-			<span class="time" aria-hidden="true">{formatTime(waited)}</span>
-		</span>
-		<span class="ghost" aria-hidden="true"></span>
 	{/if}
 </div>
 
 <style>
-	/* Same padding and 38px control height as the toolbar (`.bar` in Composer): the box does not change size. */
+	/* Match Composer's toolbar, including the text-line inset in narrow panes. */
 	.rec-row {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 4px 8px 8px 7px; /* the toolbar's own: the 19px glyph in its 38px button lands on the text line */
+		padding: 4px 8px 8px calc(var(--composer-line) - 9px);
 		min-width: 0;
-	}
-	/* narrow pane: the toolbar's own narrow padding, so the box is still the idle height */
-	@container (max-width: 480px) {
-		.rec-row {
-			gap: 4px;
-			padding: 4px 4px 4px 3px;
-		}
-	}
-	/* label + clock are one unit (8px apart); the row's gap separates the units */
-	.meta {
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
-		flex: none;
-	}
-	.label {
-		flex: none;
 		font-size: var(--fs-sm);
 		line-height: 20px;
-		font-weight: 500;
-		color: var(--text);
-		white-space: nowrap;
 	}
-	/* the three dots of "Transcribing…" pulse one after the other, so the word itself never gets cut by an ellipsis */
-	.ellipsis i {
-		font-style: normal;
-		animation: blink 1.2s infinite both;
-	}
-	.ellipsis i:nth-child(2) {
-		animation-delay: 0.2s;
-	}
-	.ellipsis i:nth-child(3) {
-		animation-delay: 0.4s;
-	}
-	@keyframes pulse {
-		50% {
-			opacity: 0.35;
-		}
-	}
-	@keyframes blink {
-		0%, 80%, 100% {
-			opacity: 0.2;
-		}
-		30% {
-			opacity: 1;
-		}
-	}
-	.time {
-		font-size: var(--fs-sm);
-		line-height: 20px;
-		font-variant-numeric: tabular-nums;
-		color: var(--text-dim);
-		min-width: 32px; /* "0:04" never changes width, and "10:00" does not push the wave */
-	}
-	/* the row arrives with a short fade and rise, so the swap from the toolbar is not a cut */
-	.rec-row {
-		animation: arrive var(--motion-fast, 150ms) var(--ease, ease-out);
-	}
-	@keyframes arrive {
-		from {
-			opacity: 0;
-			transform: translateY(4px);
-		}
-	}
-	/* One 16px slot for the mark, so the label starts on the same line whether the 8px dot or the 12px spinner is in it */
 	.mark {
 		display: grid;
 		place-items: center;
 		width: 16px;
-		height: 16px;
 		flex: none;
+		color: var(--info);
 	}
 	.dot {
-		animation: pulse 1.6s ease-in-out infinite;
 		width: 8px;
 		height: 8px;
 		border-radius: 50%;
 		background: var(--danger);
 	}
-	/* A fixed height, not flex: the canvas sets its own width/height attributes from the box it is drawn into, and
-	   with `height: auto` the browser derives the CSS height from those attributes, which grows the box every frame.
-	   The wave takes the room the row leaves. */
-	.wave {
-		flex: 1;
-		min-width: 64px; /* the wave always has room to read, even at 360px */
-		height: 38px;
-		margin-right: 4px; /* the wave ends 4px before the finish button, the 8px gap + this = 12px of air */
-		/* calm: the wave is the room's ink, red stays on the dot (the one "live" signal) */
+	.meta {
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+		min-width: 0;
+		white-space: nowrap;
+	}
+	.label {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		font-weight: 600;
+		color: var(--text);
+	}
+	.waiting {
+		color: var(--info);
+	}
+	.time {
+		flex: none;
+		font-variant-numeric: tabular-nums;
 		color: var(--text-dim);
 	}
-	/* Transcribing keeps the wave's footprint as a row of dots with a light passing along it. */
-	.ghost {
+	/* Give the clock and actions priority over the canvas's intrinsic width and long translations. */
+	.wave {
 		flex: 1;
-		min-width: 0;
-		height: 8px;
-		margin-right: 8px; /* the dots end on the row's own 16px inset (8 + the row's 8), never at the box edge */
-		/* round dots on the wave's 7px pitch: 3px across, centred in each cell */
-		mask-image: radial-gradient(circle at 3.5px 50%, #000 1.5px, transparent 2px);
-		mask-size: 7px 100%;
-		mask-repeat: repeat-x;
-		background: linear-gradient(90deg, var(--border-strong) 0 35%, var(--text-dim) 50%, var(--border-strong) 65% 100%) 100% 0 / 300% 100%;
-		animation: sweep 1.6s linear infinite;
+		min-width: 32px;
+		height: 28px;
+		margin-inline: 4px;
+		color: var(--info);
 	}
 	.cancel,
 	.done {
-		display: grid;
-		place-items: center;
-		width: 38px;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		gap: 4px;
+		min-width: 38px;
 		height: 38px;
 		flex: none;
-		border-radius: 50%;
+		border-radius: var(--radius-pill);
 	}
 	.cancel {
+		padding: 0 8px;
 		color: var(--text-dim);
-		background: transparent;
+	}
+	.cancel :global(svg) {
+		width: 18px;
+		height: 18px;
+	}
+	.done {
+		background: var(--ok);
+		color: var(--ok-fg);
+	}
+	.done :global(svg) {
+		width: 20px;
+		height: 20px;
+		stroke-width: 2.5;
 	}
 	@media (hover: hover) {
 		.cancel:hover {
-			background: var(--bg-hover);
-			color: var(--text);
+			background: var(--danger-soft);
+			color: var(--danger);
 		}
-	}
-	/* The finish button: the send button's twin in size (38px round) but a tint, not the accent slab, so "this is the answer" reads the same */
-	.done {
-		background: var(--accent-soft);
-		color: var(--text);
-	}
-	@media (hover: hover) {
 		.done:hover {
-			background: var(--bg-active);
+			background: color-mix(in srgb, var(--ok) 88%, var(--text));
 		}
 	}
-	.cancel :global(svg),
-	.done :global(svg) {
-		width: 19px;
-		height: 19px;
+	.cancel:active {
+		background: var(--danger-soft);
+		color: var(--danger);
 	}
-	@keyframes sweep {
-		to {
-			background-position: 0 0;
-		}
+	.done:active {
+		background: color-mix(in srgb, var(--ok) 76%, var(--text));
 	}
-	@media (prefers-reduced-motion: reduce) {
-		.dot,
-		.ellipsis i,
-		.ghost,
+	@container (max-width: 480px) {
 		.rec-row {
-			animation: none;
+			gap: 4px;
+			padding: 4px 4px 4px calc(var(--composer-line) - 9px);
 		}
 	}
-	:global(html[data-reduced-motion="true"]) .dot,
-	:global(html[data-reduced-motion="true"]) .ellipsis i,
-	:global(html[data-reduced-motion="true"]) .ghost,
-	:global(html[data-reduced-motion="true"]) .rec-row {
-		animation: none;
+	@container (max-width: 360px) {
+		.cancel span {
+			display: none;
+		}
 	}
 </style>

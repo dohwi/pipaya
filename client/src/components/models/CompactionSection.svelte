@@ -1,4 +1,5 @@
 <script lang="ts">
+	import SettingGroup from "../settings/SettingGroup.svelte";
 	import Accordion from "../ui/Accordion.svelte";
 	import Badge from "../ui/Badge.svelte";
 	import Button from "../ui/Button.svelte";
@@ -16,6 +17,7 @@
 	const FALLBACK_PROMPT: CompactionPrompt = { style: "default", instructions: "", override: null };
 	const DEFAULT_KEEP_RECENT = 20_000;
 	const DEFAULT_SUMMARY_MAX = 4_096;
+	const tokens = (v: number) => v.toLocaleString();
 
 	/**
 	 * Which model writes the summary when a conversation is compacted, whether that happens on its own when the
@@ -134,8 +136,12 @@
 
 {#if settings}
 	{@const s = settings}
-	<section class="set-group">
-		<div class="section-label">{t("컨텍스트 압축 모델")}</div>
+	<SettingGroup
+		label={t("컨텍스트 압축 모델")}
+		value={setting.busy ? t("저장 중…") : promptDirty ? t("저장 전") : s.auto ? t("자동 압축 {percent}%", { percent: s.thresholdPercent }) : t("수동 압축")}
+		attention={!!setting.error || (!!s.model && (noKey || !info?.configured))}
+	>
+	<section>
 		<div class="crow">
 			<div class="cfield">
 				<ServerModelField
@@ -187,7 +193,11 @@
 			<Accordion variant="line">
 				{#snippet head()}
 					<span>{t("요약 프롬프트 및 고급 설정")}</span>
-					{#if advancedCustomized}<Badge tone="accent">{t("수정됨")}</Badge>{/if}
+					{#if promptDirty}
+						<Badge tone="accent">{t("작성 중")}</Badge>
+					{:else if advancedCustomized}
+						<Badge tone="accent">{t("수정됨")}</Badge>
+					{/if}
 				{/snippet}
 				<div class="adv-body">
 					{#if supportsPrompt}
@@ -223,7 +233,7 @@
 							min={4000}
 							max={100000}
 							step={2000}
-							format={(v) => `${Math.round(v / 1000)}k`}
+							format={tokens}
 							value={keepRecentDrag ?? keepRecent}
 							disabled={setting.busy}
 							oninput={(v) => (keepRecentDrag = v)}
@@ -233,14 +243,14 @@
 							}}
 						/>
 						<p class="hint note">
-							{t("압축 시 최근 대화를 원문 그대로 남길 대략적인 토큰 수 (기본 {default})", { default: def?.keepRecentTokens ?? 20000 })}
+							{t("압축 시 최근 대화를 원문 그대로 남길 대략적인 토큰 수 (기본 {default})", { default: tokens(defKeepRecent) })}
 						</p>
 						<RangeField
 							label={t("요약 최대 길이")}
 							min={1024}
 							max={16384}
 							step={512}
-							format={(v) => (v % 1024 === 0 ? `${v / 1024}k` : `${(v / 1024).toFixed(1)}k`)}
+							format={tokens}
 							value={summaryMaxDrag ?? summaryMax}
 							disabled={setting.busy}
 							oninput={(v) => (summaryMaxDrag = v)}
@@ -250,11 +260,11 @@
 							}}
 						/>
 						<p class="hint note">
-							{t("요약 응답의 최대 출력 토큰 수 (기본 {default})", { default: def?.summaryMaxTokens ?? 4096 })}
+							{t("요약 응답의 최대 출력 토큰 수 (기본 {default})", { default: tokens(defSummaryMax) })}
 						</p>
 					{/if}
 					{#if supportsPrompt}
-						<Accordion variant="text">
+						<Accordion variant="line">
 							{#snippet head()}
 								<span>{t("고급: 전체 요약 프롬프트 직접 편집")}</span>
 								{#if overrideActive}<Badge tone="accent">{t("직접 편집됨")}</Badge>{/if}
@@ -294,6 +304,7 @@
 							</div>
 						</Accordion>
 					{/if}
+					{#if promptDirty}<p class="hint note" role="status">{t("저장되지 않은 변경이 있습니다.")}</p>{/if}
 					<div class="adv-actions">
 						{#if supportsPrompt}
 							<Button variant="primary" size="sm" disabled={!promptDirty || setting.busy} onclick={savePromptDrafts}>
@@ -307,8 +318,9 @@
 				</div>
 			</Accordion>
 		{/if}
-		{#if setting.error}<p class="hint note" role="alert">{setting.error}</p>{/if}
+		{#if setting.error}<p class="hint note bad" role="alert">{setting.error}</p>{/if}
 	</section>
+	</SettingGroup>
 {/if}
 
 <style>
@@ -316,6 +328,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
+		container-type: inline-size;
 	}
 	.crow {
 		display: flex;
@@ -349,6 +362,7 @@
 	.over-head {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		justify-content: space-between;
 		gap: 8px;
 		min-height: 28px;
@@ -369,6 +383,7 @@
 	}
 	.adv-actions {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 8px;
 	}
@@ -394,5 +409,45 @@
 		color: var(--text-dim);
 		white-space: pre-wrap;
 		word-break: break-word;
+	}
+
+	section :global(.range) {
+		grid-template-columns: minmax(0, 1fr) 64px;
+	}
+	/* Keep the track usable even in a narrow settings pane with a wide viewport. */
+	@container (max-width: 360px) {
+		section :global(.range) {
+			grid-template-columns: minmax(0, 1fr) auto;
+			row-gap: 4px;
+		}
+		section :global(.range > label) {
+			display: contents;
+		}
+		section :global(.range input) {
+			grid-row: 2;
+			grid-column: 1 / -1;
+			width: 100%;
+			height: 36px;
+		}
+	}
+	/* The outer accordion already supplies the inset for this nested section. */
+	.adv-body :global(.line .head),
+	.adv-body :global(.line .inner) {
+		padding-inline: 0;
+	}
+	@container (max-width: 300px) {
+		.adv-actions :global(.btn) {
+			width: 100%;
+		}
+	}
+	@container (max-width: 360px) {
+		.adv-body :global(.seg.sm) {
+			width: 100%;
+			grid-auto-columns: auto;
+		}
+		.adv-body :global(.seg.sm > button) {
+			padding: 0 4px;
+			font-size: var(--fs-sm);
+		}
 	}
 </style>

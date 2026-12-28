@@ -125,7 +125,7 @@ export function registerMetaRoutes(server: FastifyInstance, deps: MetaRoutesDeps
 			// to /activity, or reading and decoding an arbitrary (possibly large) first history row.
 			const latestId = bus.latestId();
 			if (req.query.view === "activity") {
-				return { latestId, events: [], activity: { sessions: sessions.activity(), unread: deps.unread.list() } };
+				return { latestId, ...(req.query.recovery === "1" ? { prunedThrough: bus.prunedThrough() } : {}), events: [], activity: { sessions: sessions.activity(), unread: deps.unread.list() } };
 			}
 			return { latestId, events: bus.history({ sessionId: req.query.sessionId, after: req.query.after ?? 0, limit: req.query.limit ?? 200 }) };
 		},

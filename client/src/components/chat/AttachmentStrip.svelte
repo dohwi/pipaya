@@ -25,10 +25,10 @@
 	}
 </script>
 
-<ComposerStrip>
+<ComposerStrip reveal={attachments.at(-1)?.id}>
 	{#each attachments as a (a.id)}
-		<div class="thumb" animate:reflow in:chipIn out:chipOut>
-			<button class="open" onclick={() => open(a.id)} aria-label={t("{name} 크게 보기", { name: a.name })}>
+		<div class="thumb" class:dense={attachments.length > 4} animate:reflow in:chipIn out:chipOut>
+			<button type="button" class="open" data-tip={a.name} onclick={() => open(a.id)} aria-label={t("{name} 크게 보기", { name: a.name })}>
 				<img src={a.preview} alt={a.name} />
 			</button>
 			<RemoveBadge label={t("{name} 제거", { name: a.name })} onclick={() => onremove(a.id)} />
@@ -47,6 +47,7 @@
 		cursor: zoom-in;
 		border-radius: var(--radius);
 	}
+	.open, .thumb :global(.rm) { scroll-margin-inline: 12px; }
 	/* Keeps the image's own shape (within limits), so a wide screenshot is not cut down to its middle square */
 	.thumb img {
 		display: block;
@@ -57,5 +58,12 @@
 		object-fit: cover;
 		border-radius: var(--radius);
 		border: 1px solid var(--border);
+	}
+	/* A fixed slot also keeps reveal accurate before a batch of previews finishes decoding. */
+	.dense img {
+		width: 48px;
+		height: 48px;
+		object-fit: contain;
+		background: var(--bg-hover);
 	}
 </style>

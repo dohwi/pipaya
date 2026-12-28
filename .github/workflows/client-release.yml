@@ -32,7 +32,10 @@ env:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       should_release: ${{ steps.gate.outputs.should_release }}
@@ -43,10 +46,10 @@ jobs:
           CHANNEL: ${{ inputs.channel || 'stable' }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Stable ships from main only; canary from the `dev` integration branch (or main).
+          # A channel cannot be dispatched from a tag or from the other branch.
           case "$CHANNEL:$GITHUB_REF" in
-            stable:refs/heads/main | canary:refs/heads/main | canary:refs/heads/dev) ;;
-            *) echo "::error::$CHANNEL builds only from main$([ "$CHANNEL" = canary ] && echo ' or dev'), not $GITHUB_REF"; exit 1 ;;
+            stable:refs/heads/main | canary:refs/heads/dev) ;;
+            *) echo "::error::Expected stable on main or canary on dev"; exit 1 ;;
           esac
           [ "$CHANNEL" = canary ] || exit 0
           # Installed canaries update only to a higher version: the base must not fall behind stable.
@@ -136,6 +139,12 @@ jobs:
       - name: App and server carry the same version
         if: steps.gate.outputs.should_release == 'true'
         run: bun scripts/check-versions.ts
+      - name: Require the exact branch CI before signing
+        if: steps.gate.outputs.should_release == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            await require('./.github/scripts/release-ci.cjs')({ github, context, attempts: 81 });
       - name: Read the app version
         id: version
         if: steps.gate.outputs.should_release == 'true'
@@ -198,7 +207,7 @@ jobs:
           name: windows-release
           path: client/release-assets/${{ env.PRODUCT }}-windows-x64-setup.exe*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
 
   macos:
     needs: validate
@@ -266,7 +275,7 @@ jobs:
           name: macos-release
           path: client/release-assets/${{ env.PRODUCT }}-macos-arm64.*
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
 
   android:
     needs: validate
@@ -359,19 +368,23 @@ jobs:
           name: android-release
           path: client/release-assets/*.apk
           if-no-files-found: error
-          retention-days: 3
+          retention-days: 7
       - name: Remove signing key
         if: always()
         run: rm -f "$ANDROID_KEYSTORE_PATH"
 
   publish:
     needs: [validate, windows, macos, android]
-    if: (github.ref == 'refs/heads/main' || (inputs.channel == 'canary' && github.ref_type == 'branch')) && needs.validate.outputs.should_release == 'true'
+    if: needs.validate.outputs.should_release == 'true' && ((inputs.channel == 'canary' && github.ref == 'refs/heads/dev') || (inputs.channel != 'canary' && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: write
+      actions: read
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "*-release"
@@ -386,6 +399,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           BASE: https://github.com/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}
         run: |
+          # Re-running just the publish job must reproduce the exact manifest bytes.
+          COMMIT_EPOCH="$(git show -s --format=%ct HEAD)"
+          export COMMIT_EPOCH
           python3 - <<'PY'
           import json, os
           from datetime import datetime, timezone
@@ -401,91 +417,24 @@ jobs:
               "windows-x86_64": {"signature": sig(f"{product}-windows-x64-setup.exe"), "url": f"{base}/{product}-windows-x64-setup.exe"},
               "darwin-aarch64": {"signature": sig(f"{product}-macos-arm64.app.tar.gz"), "url": f"{base}/{product}-macos-arm64.app.tar.gz"},
           }
-          manifest = {"version": os.environ["VERSION"].removeprefix("v"), "pub_date": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "platforms": platforms}
+          manifest = {"version": os.environ["VERSION"].removeprefix("v"), "pub_date": datetime.fromtimestamp(int(os.environ["COMMIT_EPOCH"]), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "platforms": platforms}
           Path("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
-      - name: Point the latest release at this version
+      # Immutable per attempt; never included in the *-release download pattern.
+      - name: Archive the signed release set before replacing rolling assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-${{ env.RELEASE_TAG }}-${{ needs.validate.outputs.version }}-${{ github.sha }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: release-assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ inputs.channel == 'canary' && 7 || 90 }}
+      - name: Verify and replace the channel release
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.validate.outputs.version }}
         with:
           script: |
-            const fs = require('node:fs');
-            const { owner, repo } = context.repo;
-            const sha = context.sha;
-            const version = process.env.VERSION.replace(/^v/, '');
-            const tag = process.env.RELEASE_TAG;
-            const canary = tag === 'canary';
-            const title = `${canary ? 'Canary' : 'Stable'} client build (v${version})`;
-            const names = ['pipaya-windows-x64-setup.exe', 'pipaya-windows-x64-setup.exe.sig', 'pipaya-macos-arm64.dmg', 'pipaya-macos-arm64.app.tar.gz', 'pipaya-macos-arm64.app.tar.gz.sig', 'pipaya-android-arm64.apk', 'SHA256SUMS.txt', 'latest.json'].map(n => n.replace(/^pipaya-/, `${process.env.PRODUCT}-`));
-            // Validate every payload before touching the existing release.
-            const payloads = names.map(name => ({ name, data: fs.readFileSync(`release-assets/${name}`) }));
-            if (payloads.some(asset => asset.data.length === 0)) throw new Error('Empty release asset');
-            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
-            const body = [
-              `Rolling ${canary ? 'canary' : 'stable'} build. Previous assets are replaced.`,
-              '',
-              `Commit: ${sha}`,
-              `Version: ${version}`,
-              `Build: [GitHub Actions](${run})`,
-              '',
-              '- Windows x64: `pipaya-windows-x64-setup.exe` (unsigned installer; SmartScreen may warn).',
-              '- macOS Apple Silicon: `pipaya-macos-arm64.dmg` (ad-hoc signed, not notarized; Gatekeeper may block the first launch).',
-              '- Android ARM64: `pipaya-android-arm64.apk` (release APK signed with the persistent project key).',
-              '- macOS: copy the app to Applications, then use System Settings → Privacy & Security → Open Anyway if blocked (only for a trusted download).',
-              '- Verify downloads using `SHA256SUMS.txt`.',
-              '',
-              'Windows and macOS apps bundle a local server ("This PC") that starts with the app, so no server install is needed. Android connects to a server: enter its URL and authentication token.',
-              'Windows and macOS apps update themselves (Settings → General → App updates); Android detects new builds and opens the APK download. Unsigned installs update by reinstalling.'
-            ].map(line => line.replace(/`pipaya-/g, '`' + process.env.PRODUCT + '-')).join('\n');
-            let release;
-            try {
-              release = (await github.rest.repos.getReleaseByTag({ owner, repo, tag })).data;
-            } catch (error) {
-              if (error.status !== 404) throw error;
-            }
-            if (!release) {
-              // GitHub creates the lightweight tag along with the first release.
-              release = (await github.rest.repos.createRelease({
-                owner, repo, tag_name: tag, target_commitish: sha,
-                name: title, body, draft: true, prerelease: canary
-              })).data;
-            }
-            // Stage new files under unique names first. A failed upload preserves old assets.
-            const staged = [];
-            for (const asset of payloads) {
-              const result = await github.rest.repos.uploadReleaseAsset({
-                owner, repo, release_id: release.id,
-                name: `pending-${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}-${asset.name}`,
-                data: asset.data, headers: { 'content-type': 'application/octet-stream' }
-              });
-              staged.push({ id: result.data.id, name: asset.name });
-            }
-            const { data: current } = await github.rest.repos.listReleaseAssets({
-              owner, repo, release_id: release.id, per_page: 100
-            });
-            for (const asset of staged) {
-              for (const old of current.filter(item => item.name === asset.name)) {
-                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: old.id });
-              }
-              await github.rest.repos.updateReleaseAsset({ owner, repo, asset_id: asset.id, name: asset.name });
-            }
-            try {
-              await github.rest.git.updateRef({ owner, repo, ref: `tags/${tag}`, sha, force: true });
-            } catch (error) {
-              if (error.status !== 404 && error.status !== 422) throw error;
-              // A new draft release may not create its tag until it is published.
-              await github.rest.git.createRef({ owner, repo, ref: `refs/tags/${tag}`, sha });
-            }
-            await github.rest.repos.updateRelease({
-              owner, repo, release_id: release.id, name: title, body,
-              draft: false, prerelease: canary, make_latest: canary ? 'false' : 'true'
-            });
-            // Remove leftovers from interrupted uploads, but never touch other releases.
-            const keep = new Set(staged.map(asset => asset.id));
-            for (const asset of current) {
-              if (!keep.has(asset.id) && !names.includes(asset.name)) {
-                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
-              }
-            }
-            core.notice(`Published ${context.serverUrl}/${owner}/${repo}/releases/tag/${tag}`);
+            await require('./.github/scripts/release-ci.cjs')({ github, context });
+            const publish = require('./.github/scripts/rolling-release.cjs');
+            await publish({ github, context, core, tag: process.env.RELEASE_TAG, version: process.env.VERSION });

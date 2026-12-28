@@ -43,7 +43,7 @@
 	role={label ? "img" : undefined}
 	aria-label={label}
 	aria-hidden={label ? undefined : "true"}
-	title={label}
+	data-tip={label}
 	use:syncAnim={`${pulse}${ping}`}>{count !== undefined ? (count > 99 ? "99+" : count) : ""}</span
 >
 

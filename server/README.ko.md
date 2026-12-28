@@ -83,6 +83,8 @@ Bun은 서버 작업 디렉터리의 `.env`를 읽습니다. `.env.example`을 �
 | GET | `/sessions/:id/usage` | 토큰/비용 합계 |
 | GET | `/sessions/:id/context` | 컨텍스트 스냅샷(AGENTS.md 파일, 활성 스킬, 실제 시스템 프롬프트) |
 | POST | `/sessions/:id/abort` | `{aborted}` |
+| GET | `/continuations` | 한도·일시 오류 후 재개할 수 있는 열린 대화 |
+| POST | `/sessions/:id/continue` | 목록에서 받은 `revision`의 작업 재개. 수락 시 `202`, 상태 변경 시 `409` |
 | POST | `/sessions/:id/retry` | 실패/중단 후 재시도; `202` |
 | POST | `/sessions/:id/fork` | 선택 `{atSeq,title}` |
 | GET | `/activity` | 사이드바 표시용: 세션별 실행 중/승인 대기 상태 |
