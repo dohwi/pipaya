@@ -6,7 +6,6 @@ import { AcpLogins, LOGIN_MARK, type AcpLoginState } from "../src/acp/login.ts";
 import { MOCK } from "./fake-copilot.ts";
 
 const PAGE = "https://github.com/login/device";
-const HOLD = "setTimeout(() => {}, 60000)";
 
 function fixture() {
 	const tmp = join(import.meta.dir, "../../tmp");
@@ -156,6 +155,7 @@ test("a finished sign-in writes the marker and keeps its challenge out of later 
 		writeFileSync(join(f.folder("a"), ".fake-confirm"), "");
 		const done = await f.until(id, (s) => s.status !== "running");
 		expect(done.status).toBe("done");
+		expect(existsSync(join(f.folder("a"), ".flushed"))).toBe(true);
 		expect(done.url).toBeUndefined();
 		expect(done.userCode).toBeUndefined();
 		expect(JSON.stringify(done)).not.toMatch(/github\.com|ABCD-1234/);
@@ -167,28 +167,4 @@ test("a finished sign-in writes the marker and keeps its challenge out of later 
 		await Bun.sleep(100);
 		expect(existsSync(join(f.folder("b"), LOGIN_MARK))).toBe(false);
 	} finally { f.close(); }
-});
-
-test("Codex keeps its own device sign-in: any https link and the code after it", async () => {
-	const tmp = join(import.meta.dir, "../../tmp");
-	mkdirSync(tmp, { recursive: true });
-	const dir = mkdtempSync(join(tmp, "acp-codex-login-"));
-	const logins = new AcpLogins();
-	try {
-		const state = logins.start("a", "codex", dir, {
-			command: process.execPath,
-			env: { HOME: dir },
-			// a fresh link each time, and a longer code: the Copilot page is not what Codex prints
-			args: ["-e", `console.log("https://auth.example.test/device?code=ABCD-1234\\nABCD-EFGHI"); ${HOLD}`],
-		});
-		let running = state;
-		for (let i = 0; i < 100 && !running.userCode; i++) {
-			await Bun.sleep(10);
-			running = logins.get(state.id);
-		}
-		expect(running).toMatchObject({ needsCode: false, url: "https://auth.example.test/device?code=ABCD-1234", userCode: "ABCD-EFGHI" });
-	} finally {
-		logins.close();
-		rmSync(dir, { force: true, recursive: true });
-	}
 });

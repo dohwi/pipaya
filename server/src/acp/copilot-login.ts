@@ -6,7 +6,7 @@ const MAX_BYTES = 1024 * 1024;
 /** Copilot SDK stdio transport. One outstanding call, no host tools, no raw CLI diagnostics in errors. */
 async function* frames(stdout: ReadableStream<Uint8Array>) {
 	let pending = Buffer.alloc(0);
-	for await (const chunk of stdout) {
+	for await (const chunk of stdout.values({ preventCancel: true })) {
 		pending = Buffer.concat([pending, chunk]);
 		for (;;) {
 			const end = pending.indexOf("\r\n\r\n");
@@ -80,5 +80,6 @@ export async function copilotLogin(stdin: Bun.FileSink, stdout: ReadableStream<U
 			finally { await call("session.delete", { sessionId }); }
 		}
 	}
+	await replies.return(undefined);
 	return undefined;
 }

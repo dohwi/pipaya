@@ -128,7 +128,16 @@ export function mergePerModel(before: AcpCatalog | undefined, next: Omit<AcpCata
 export class AcpCatalogs {
 	private probes = new Map<string, Promise<AcpCatalog | null>>();
 	private rpcs = new Map<string, AcpRpc>();
+	private bindings = new Map<string, symbol>();
+	private superseded = new WeakSet<Promise<AcpCatalog | null>>();
 	private closed = false;
+
+	/** A retiring process may finish its chat, but cannot publish state for a different login. */
+	bind(profileId: string) {
+		const binding = this.bindings.get(profileId) ?? Symbol();
+		this.bindings.set(profileId, binding);
+		return () => !this.closed && this.bindings.get(profileId) === binding;
+	}
 
 	/** Ends every running probe (server shutdown); later probes do nothing. */
 	async close(): Promise<void> {
@@ -151,17 +160,34 @@ export class AcpCatalogs {
 	}
 
 	set(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">, fromProbe = false): AcpCatalog {
-		const previous = fromProbe ? undefined : this.get(profileId);
+		// A live session supersedes any earlier background read, even if only the selection changed.
+		const probe = this.probes.get(profileId);
+		if (probe) this.superseded.add(probe);
+		return this.store(profileId, catalog, fromProbe);
+	}
+
+	private store(profileId: string, catalog: Omit<AcpCatalog, "fetchedAt">, fromProbe: boolean): AcpCatalog {
+		const known = this.get(profileId);
+		const previous = fromProbe ? undefined : known;
 		const now = Date.now();
-		const before = this.get(profileId);
-		const perModel = mergePerModel(before, catalog);
+		const perModel = mergePerModel(known, catalog);
 		// Config-only updates don't repeat session metadata; a fresh session replaces it even if absent.
 		const full = { ...(previous?.agyPlan ? { agyPlan: previous.agyPlan } : {}), ...catalog, ...(perModel ? { perModel } : {}), defaultModel: fromProbe ? catalog.currentModel : previous?.defaultModel, defaultCheckedAt: fromProbe ? now : previous?.defaultCheckedAt, fetchedAt: now };
+		return this.save(profileId, full);
+	}
+
+	private save(profileId: string, full: AcpCatalog) {
 		this.db.query("INSERT INTO settings (key, data) VALUES ($k, $d) ON CONFLICT(key) DO UPDATE SET data = $d").run({ k: key(profileId), d: JSON.stringify(full) });
 		return full;
 	}
 
 	cancel(profileId: string): void {
+		this.bindings.delete(profileId);
+		this.cancelProbe(profileId);
+	}
+
+	/** Disabling pauses background reads but does not replace a live chat’s credentials. */
+	cancelProbe(profileId: string): void {
 		this.probes.delete(profileId);
 		void this.rpcs.get(profileId)?.close();
 	}
@@ -182,8 +208,10 @@ export class AcpCatalogs {
 		if (running) return running;
 		if (this.closed) return Promise.resolve(null);
 		const run: Promise<AcpCatalog | null> = Promise.resolve().then(async () => {
-			if (this.closed || this.probes.get(profileId) !== run) return null;
-			const health = (h: AcpProbeHealth) => { if (!this.closed && this.probes.get(profileId) === run) onHealth?.(h); };
+			// A live update wins, but the probe can still fill missing defaults and per-model capabilities.
+			const current = () => !this.closed && this.probes.get(profileId) === run;
+			if (!current()) return null;
+			const health = (h: AcpProbeHealth) => { if (current() && !this.superseded.has(run)) onHealth?.(h); };
 			let rpc: AcpRpc;
 			// a missing or unrunnable binary throws while spawning, before there is a connection to close
 			try { rpc = new AcpRpc(launch, cwd, () => {}, async () => { throw new RpcError(-32601, "Method not found"); }); }
@@ -207,7 +235,7 @@ export class AcpCatalogs {
 				health({ kind: "ok" });
 				read = readCatalog(res);
 				if (typeof res?.sessionId === "string") {
-					await readEachModel(rpc, res.sessionId, read, () => timedOut || this.closed || this.probes.get(profileId) !== run);
+					await readEachModel(rpc, res.sessionId, read, () => timedOut || !current());
 					await rpc.request("session/close", { sessionId: res.sessionId }).catch(() => {});
 				}
 			} catch (e) {
@@ -220,7 +248,23 @@ export class AcpCatalogs {
 				await rpc.close();
 			}
 			// Publish the cache only after teardown: a live session may register the same list in the meantime.
-			return !this.closed && this.probes.get(profileId) === run && (read.models.length || read.efforts.length) ? this.set(profileId, read, true) : null;
+			if (!current() || !(read.models.length || read.efforts.length)) return null;
+			if (!this.superseded.has(run)) return this.store(profileId, read, true);
+			const live = this.get(profileId);
+			if (!live) return null;
+			const listed = (key: string) => live.models.some(m => m.value === key);
+			let added = false;
+			if (!live.defaultCheckedAt && read.currentModel && listed(read.currentModel)) {
+				live.defaultModel = read.currentModel;
+				live.defaultCheckedAt = Date.now();
+				added = true;
+			}
+			for (const [model, caps] of Object.entries(read.perModel ?? {})) {
+				if (!listed(model) || Object.hasOwn(live.perModel ?? {}, model)) continue;
+				live.perModel = { ...live.perModel, [model]: caps };
+				added = true;
+			}
+			return added ? this.save(profileId, live) : null;
 		}).finally(() => { if (this.probes.get(profileId) === run) this.probes.delete(profileId); });
 		this.probes.set(profileId, run);
 		return run;

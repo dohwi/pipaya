@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,6 +28,25 @@ function setup(status = 1) {
 	profiles.now = () => now;
 	return { profiles, db, advance: (ms: number) => { now += ms; }, idle: () => false };
 }
+
+test("disabling stops probes without orphaning live chat health after re-enable", async () => {
+	const { profiles, db } = setup();
+	const p = { id: "work", agent: "claude" as const, enabled: true, label: "Work" };
+	try {
+		profiles.set([p]);
+		const currentLogin = profiles.catalogs.bind(p.id);
+		const probe = profiles.catalogs.probe(p.id, { command: process.execPath, args: ["-e", "process.exit(1)"], env: {} }, root);
+		profiles.set([{ ...p, enabled: false }]);
+		expect(profiles.catalogs.probing(p.id)).toBe(false);
+		expect(await probe).toBeNull();
+		profiles.set([p]);
+		expect(currentLogin()).toBe(true);
+		if (currentLogin()) profiles.report(p.id, { kind: "auth" });
+		expect(profiles.cachedLogin(p)).toBe(false);
+		profiles.set([{ ...p, proxy: "http://127.0.0.1:9999" }]);
+		expect(currentLogin()).toBe(false);
+	} finally { await profiles.close(); db.close(); }
+});
 
 describe("adding an account", () => {
 	test("hands back the one still waiting instead of adding another, per CLI", () => {
@@ -278,6 +297,13 @@ describe("adding an account after deleting another of the same CLI", () => {
 		writeIdentity(profiles.configDir(kept), agent, "current@example.test");
 		expect(profiles.view(kept)).toMatchObject({ label: "Work", sameAccountAs: [made.id] });
 		expect(profiles.view(signed).sameAccountAs).toEqual([kept.id]);
+		const identities = spyOn(profiles, "account");
+		try {
+			expect(profiles.views().every(v => !v.account && !v.sameAccountAs.length)).toBe(true);
+			expect(identities).not.toHaveBeenCalled();
+			expect(profiles.views(() => undefined).map(v => v.sameAccountAs)).toEqual([[made.id], [kept.id]]);
+			expect(identities).toHaveBeenCalledTimes(2);
+		} finally { identities.mockRestore(); }
 		expect(profiles.account(gone)?.email).toBe("old@example.test");
 	});
 
