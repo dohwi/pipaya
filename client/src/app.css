@@ -275,6 +275,7 @@
 	--sar: env(safe-area-inset-right, 0px);
 
 	--sidebar-w: 288px;
+	--split-grip-length: min(50%, clamp(48px, 10%, 120px));
 	--rail-w: 56px;
 	--content-w: 760px;
 	/* a tab of the strip under the pointer: a step from the strip toward the text, so it reads on either theme (and on a theme
