@@ -93,7 +93,7 @@
 		padding-top: 8px;
 		border-top: 1px solid var(--border);
 	}
-	/* the sheet's card already frames the account: the next pool needs only room and its name, not another rule */
+	/* Pool names and spacing separate readings in the sheet. */
 	.wide .pool.divider {
 		margin-top: 12px;
 		padding-top: 0;
@@ -184,7 +184,7 @@
 		grid-template-columns: fit-content(32%) minmax(0, 1fr) 40px 20px;
 		column-gap: 8px;
 	}
-	/* Short period names share a reset column across cards. Longer labels can still take up to 32%. */
+	/* Short period names share a reset column across accounts. Longer labels can still take up to 32%. */
 	.wide .label {
 		min-width: 48px;
 	}

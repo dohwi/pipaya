@@ -1,48 +1,26 @@
 import { expect, test } from "bun:test";
-import { fullWidthGroups, poolBlocks } from "../src/lib/limit-layout";
-import type { SummaryRow } from "../src/lib/limit-meter";
+import { limitGroups } from "../src/lib/limit-layout";
+import { limitTiles, type LimitAccount } from "../src/lib/limit-strip";
 
-const row = (pool = ""): SummaryRow => ({ pool, label: "Weekly", remaining: 50, tone: "none", color: "", resetsAt: null, stale: false, amount: null });
-const group = (n: number, rows = [row(), row()]) => ({ accounts: Array.from({ length: n }, () => ({ blocks: poolBlocks(rows) })) });
-const pools = [row("A"), row("A"), row("B"), row("B")];
+function account(tile: string, name: string, pools: string[]): LimitAccount {
+	return {
+		key: name, name, tile, source: "acp", agent: tile, profileId: name, status: pools.length ? "ok" : "unavailable",
+		windows: pools.map((group) => ({ label: "Weekly", group, usedPercent: 25, windowMinutes: 10080 })),
+	};
+}
 
-test("split only named pools, preserving window order and the empty status", () => {
-	expect(poolBlocks([])).toEqual([]);
-	expect(poolBlocks(pools)).toEqual([pools.slice(0, 2), pools.slice(2)]);
-	expect(poolBlocks([row(), ...pools])).toEqual([[row(), ...pools]]);
+test("each account appears once with all its readings, including accounts without data", () => {
+	const tiles = limitTiles([account("alpha", "idle", []), account("beta", "other", ["B"]), account("alpha", "main", ["A", "B"])]);
+	const groups = limitGroups(tiles, new Set(), Date.now());
+	expect(groups.map((g) => g.accounts.map((a) => a.key))).toEqual([["main", "idle"], ["other"]]);
+	expect(groups[0]!.accounts[0]!.rows.map((r) => r.pool)).toEqual(["A", "B"]);
+	expect(groups[0]!.accounts[1]!.rows).toEqual([]);
+	expect(limitGroups([{ ...tiles[0]!, accounts: [] }], new Set(), Date.now())).toEqual([]);
 });
 
-test("single provider, uneven stacks and three providers with a two-pool account", () => {
-	expect(fullWidthGroups([])).toEqual([]);
-	for (let n = 1; n <= 9; n++) expect(fullWidthGroups([group(n, pools)])).toEqual([true]);
-	expect(fullWidthGroups([group(1, pools), group(1)])).toEqual([true, true]);
-	expect(fullWidthGroups([group(1, pools), group(2)])).toEqual([false, false]);
-	expect(fullWidthGroups([group(1, pools), group(1), group(1, [row()])])).toEqual([true, false, false]);
-	expect(fullWidthGroups([group(1), group(6)])).toEqual([true, true]);
-});
-
-test("match exhaustive packing for one to five providers with one to five accounts each", () => {
-	// Two standard windows give a 106px card, with 8px between cards and 52px of section overhead.
-	const cost = (n: number) => 52 + n * 106 + (n - 1) * 8;
-	function best([a, b, ...rest]: number[]): number {
-		if (!a) return 0;
-		const alone = cost(Math.ceil(a / 2));
-		if (!b) return alone;
-		return Math.min(alone + best([b, ...rest]), cost(Math.max(a, b)) + best(rest));
-	}
-	function check(counts: number[]) {
-		const full = fullWidthGroups(counts.map((n) => group(n)));
-		let total = 0;
-		for (let i = 0; i < counts.length; i++) {
-			if (full[i]) total += cost(Math.ceil(counts[i]! / 2));
-			else {
-				expect(full[i + 1]).toBe(false);
-				total += cost(Math.max(counts[i]!, counts[i + 1]!));
-				i++;
-			}
-		}
-		expect(total).toBe(best(counts));
-		if (counts.length < 5) for (let n = 1; n <= 5; n++) check([...counts, n]);
-	}
-	check([]);
+test("multiple windows stay on the same account in period order", () => {
+	const a = account("alpha", "main", ["A"]);
+	a.windows.push({ label: "5-hour", group: "A", usedPercent: 10, windowMinutes: 300, resetsAt: 5000 });
+	const rows = limitGroups(limitTiles([a]), new Set(), 1000)[0]!.accounts[0]!.rows;
+	expect(rows.map((r) => [r.remaining, r.resetsAt])).toEqual([[90, 5000], [75, null]]);
 });
