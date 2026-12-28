@@ -856,7 +856,8 @@ export class SessionStore {
 			AND (SELECT CASE WHEN m.role = 'assistant' THEN json_extract(m.data, '$.stopReason') END
 				FROM messages m WHERE m.session_id = s.id ORDER BY m.seq DESC LIMIT 1) = 'error'
 			AND (SELECT e.type = 'run_finished' AND json_extract(e.data, '$.status') = 'error'
-				AND json_extract(e.data, '$.cause') IS NULL AND json_extract(e.data, '$.origin') IN ('user', 'goal')
+				AND coalesce(json_extract(e.data, '$.cause'), '') IN ('', 'shutdown', 'restart')
+				AND json_extract(e.data, '$.origin') IN ('user', 'goal')
 				FROM events e WHERE e.session_id = s.id AND e.type IN ('run_started','run_finished','session_rewound')
 				ORDER BY e.id DESC LIMIT 1)`).all(...(id === undefined ? [] : [id])) as { id: string }[];
 		return rows.map(row => row.id);

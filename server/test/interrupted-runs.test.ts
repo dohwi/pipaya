@@ -135,6 +135,8 @@ describe("graceful server shutdown (SIGTERM / app.close)", () => {
 		const activity = (await api2("GET", "/activity")).json;
 		expect(activity.unread).toContainEqual({ sessionId: id, kind: "failed" });
 
+		expect((await api2("GET", "/continuations")).json).toContainEqual(expect.objectContaining({ id, reason: "transient" }));
+
 		// Retry continues cleanly from the interrupted toolResult.
 		expect((await api2("POST", `/sessions/${id}/retry`)).status).toBe(202);
 		await untilIdle(app2, id);
@@ -303,6 +305,10 @@ describe("hard crash / SIGKILL / sudden reboot recovery on startup", () => {
 		const app = await buildApp(cfg, { strictResponses: true });
 		cleanups.push(() => app.close());
 		const api = clientFor(app);
+
+		const candidates = (await api("GET", "/continuations")).json;
+		expect(candidates).toContainEqual(expect.objectContaining({ id: sPrompt, reason: "transient" }));
+		expect(candidates).not.toContainEqual(expect.objectContaining({ id: sTool })); // Peer runs stay excluded.
 
 		// Verify sPrompt
 		const promptMsgs = (await api("GET", `/sessions/${sPrompt}/messages`)).json.messages as any[];
