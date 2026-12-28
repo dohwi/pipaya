@@ -12,7 +12,7 @@ bun run typecheck && bun test
 bun run start
 ```
 
-간편 설치(서비스 등록 포함)는 [프로젝트 README](../README.ko.md#설치)를, 컨테이너 격리 실행은 [설치 안내](https://pipaya.dohwi.com/ko/w/installation)를 참고하세요.
+서버를 서비스로 등록하거나 컨테이너에서 실행하려면 [설치 안내](https://pipaya.app/ko/w/installation)를 참고하세요.
 
 ## Authentication
 

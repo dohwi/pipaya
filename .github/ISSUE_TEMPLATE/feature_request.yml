@@ -1,7 +1,12 @@
 name: Feature request
 description: Suggest an improvement
-labels: [enhancement, needs-triage]
+labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Search existing issues first. English and Korean are welcome.
+        [Report security problems privately](https://github.com/dohwi/pipaya/security/advisories/new). Remove credentials, pairing codes and personal data before posting.
   - type: textarea
     id: problem
     attributes:
@@ -12,7 +17,11 @@ body:
     id: idea
     attributes:
       label: What would you like to happen?
+      description: Give a concrete example and explain how to tell whether the change solves the problem.
+    validations:
+      required: true
   - type: textarea
     id: alternatives
     attributes:
       label: Alternatives you considered
+      description: Could a setting, workaround or extension meet this need?

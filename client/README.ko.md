@@ -17,7 +17,7 @@ bun run tauri android init   # 모바일. Android SDK/NDK를 준비한 뒤 한 �
 
 ## 네이티브 빌드와 다운로드
 
-모든 플랫폼의 다운로드와 체크섬을 검증하는 설치 스크립트는 프로젝트 README의 [설치](../README.ko.md#설치) 절에 있습니다.
+플랫폼별 다운로드와 설치 방법은 [설치 안내](https://pipaya.app/ko/w/installation)를 참고하세요.
 `main`에 푸시된 클라이언트 변경은 네 플랫폼을 자동으로 빌드하고, 모든 검증이 성공하면 하나뿐인 `latest` 릴리스의 파일을 교체합니다. 설치된 Windows·macOS 앱은 스스로 업데이트하고, Android는 새 빌드를 알려 줍니다(자세히).
 
 툴체인, GitHub Secrets, 로컬 빌드 명령, 서버 연결은 빌드·서명·릴리스 안내를 참고하세요.
