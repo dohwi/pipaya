@@ -516,13 +516,15 @@
 				<Button onclick={() => chat.load()}>{t("다시 시도")}</Button>
 			</div>
 		{:else}
-			{#if view.hasEarlier && (view.loadingEarlier ? showEarlierWait : view.earlierFailed)}
+			{#if view.hasEarlier && (view.earlierFailed || (view.loadingEarlier && showEarlierWait))}
 				<!-- older pages arrive by themselves while scrolling; only a loading hint, or a retry after a failure, is shown -->
 				<div class="earlier">
 					{#if view.loadingEarlier}
-						<span class="earlier-wait" role="status">{t("불러오는 중…")}</span>
+						<span role="status">{t("불러오는 중…")}</span>
 					{:else}
-						<Button onclick={loadEarlier}>{t("이전 대화 더 보기")}</Button>
+						<Button variant="ghost" size="sm" onclick={loadEarlier} aria-label={t("이전 메시지 불러오기")}>
+							<Icon name="arrow-up" />{t("불러오기")}
+						</Button>
 					{/if}
 				</div>
 			{/if}
@@ -605,7 +607,7 @@
 				</div>
 			{/each}
 			{#if detached}
-				<div class="earlier newer">
+				<div class="newer">
 					<Button size="sm" disabled={chat.loadingNewer || view.loadingEarlier} onclick={() => void chat.loadNewer()}>{chat.newerFailed ? t("다시 시도") : t("더 보기")}</Button>
 				</div>
 			{/if}
@@ -645,17 +647,11 @@
 	.unit.live {
 		overflow-anchor: none;
 	}
-	.earlier {
+	.newer {
 		display: flex;
 		justify-content: center;
 		padding: 8px 0;
-	}
-	.newer {
 		margin-bottom: 32px; /* clear the jump-to-latest button */
-	}
-	.earlier-wait {
-		line-height: 20px;
-		color: var(--text-dim);
 	}
 	.row.wait {
 		display: flex;
@@ -700,9 +696,25 @@
 		padding: 16px 16px 28px;
 	}
 	/* a day's heading: centred small text between two hairlines across the conversation column */
+	.earlier,
 	.day {
 		display: flex;
 		align-items: center;
+	}
+	.earlier {
+		gap: 12px;
+		min-height: var(--control-h-sm);
+		margin-bottom: 8px;
+		color: var(--text-dim);
+		font-size: var(--fs-sm);
+	}
+	.earlier > :global(.btn) {
+		gap: 4px;
+		border-radius: var(--radius-pill);
+		background: var(--bg-group);
+		color: var(--text);
+	}
+	.day {
 		gap: 12px;
 		margin: 16px 0 8px;
 		font-size: var(--fs-2xs);
@@ -712,6 +724,8 @@
 	.day:first-child {
 		margin-top: 0;
 	}
+	.earlier::before,
+	.earlier::after,
 	.day::before,
 	.day::after {
 		content: "";
