@@ -351,6 +351,8 @@
 	--mark-mention-self: #7dd3fc; /* sky-300: cool accent so tagging the current chat stands apart from neutral @mentions (7.7:1+ on --user-bg tint) */
 	--mark-mention-closed: #a1a1aa; /* zinc-400: softer muted chip for closed sessions so finished workers remain clickable without competing with live ones */
 	--preset-blue: #5aa9ff;
+	--custom-info-dark: var(--preset-blue);
+	--custom-info-light: var(--preset-blue);
 	--preset-teal: #3dcec9;
 	--preset-green: #86d36b;
 	--preset-violet: #bb9dff;
@@ -463,6 +465,8 @@
 }
 
 /* Activity and links follow the device preset. --accent is the neutral button pair. */
+:root[data-accent-color^="#"] { --info: var(--custom-info-light); }
+:root[data-theme="dark"][data-accent-color^="#"] { --info: var(--custom-info-dark); }
 :root[data-accent-color="teal"] { --info: var(--preset-teal); }
 :root[data-accent-color="green"] { --info: var(--preset-green); }
 :root[data-accent-color="violet"] { --info: var(--preset-violet); }

@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { ACCENT_COLORS } from "@shared/device-prefs";
+	import { ACCENT_COLORS, isCustomAccent } from "@shared/device-prefs";
+	import AccentPicker from "./AccentPicker.svelte";
 	import SettingGroup from "./SettingGroup.svelte";
 	import type { DeviceSection } from "../../lib/settings-search";
 	import { app, type ThemePref } from "../../lib/store.svelte";
@@ -39,6 +40,7 @@
 	const desktopSend = $derived(showDesktopSendKeys(device));
 	const touchHold = $derived(showTouchHoldToQueue(device));
 	const canVoiceDuck = $derived(showVoiceDucking(device));
+	const accent = $derived(app.prefs.accentColor);
 	const accentLabels = {
 		blue: msg("블루"),
 		teal: msg("틸"),
@@ -121,8 +123,8 @@
 			{#snippet option(o)}<span class="topt"><Icon name={themes.find((th) => th.id === o.id)!.icon} />{o.label}</span>{/snippet}
 		</Segmented>
 	</SettingRow>
-	<SettingRow label={t("강조 색상")} hint={t(accentLabels[app.prefs.accentColor])}>
-		<div class="accent-picker" role="radiogroup" aria-label={t("강조 색상")}>
+	<SettingRow label={t("강조 색상")} hint={isCustomAccent(accent) ? accent.toUpperCase() : t(accentLabels[accent])}>
+		<div class="accent-picker" role="group" aria-label={t("강조 색상")}>
 			{#each ACCENT_COLORS as color (color)}
 				<label data-tip={t(accentLabels[color])}>
 					<input type="radio" name="accent-color" value={color} aria-label={t(accentLabels[color])}
@@ -132,6 +134,7 @@
 					</span>
 				</label>
 			{/each}
+			<AccentPicker />
 		</div>
 	</SettingRow>
 	<div class="zoom">
@@ -254,16 +257,17 @@
 		height: 36px;
 	}
 	@media (max-width: 640px) {
-		/* Keep the short caption and six swatches together; wrap only when the content needs it. */
+		/* Keep the short caption and swatches together; wrap only when the content needs it. */
 		:global(.row):has(> .accent-picker) {
 			gap: 4px 8px;
 		}
 		:global(.row):has(> .accent-picker) > :global(.text) {
 			flex-basis: max-content;
 		}
-		.accent-picker[role="radiogroup"] {
+		.accent-picker[role="group"] {
 			margin-left: 0;
 		}
+		.accent-picker label { width: 32px; }
 	}
 	@media (pointer: coarse), (max-width: 640px) {
 		.accent-picker label {

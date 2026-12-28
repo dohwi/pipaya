@@ -283,8 +283,10 @@ def main():
             markup = re.sub(r'<!--.*?-->', '', text, flags=re.S)
             if not re.search(r"<Segmented\s+[^>]*?\bscale\b", markup) or "<Ladder" in markup:
                 hits.append((str(f.relative_to(ROOT)), "picker", "Use Segmented scale for model choices and ordered answers"))
-        if f.name == "ModelPickerModal.svelte" and not re.search(r'<PickerModal\s+[^>]*\bwidth=(?:\{[^}]*|)"xl"', text):
-            hits.append((str(f.relative_to(ROOT)), "picker", "Use the XL desktop width for the model grid"))
+        if f.name == "ModelPickerModal.svelte":
+            rows = re.findall(r"\.model-rows\s*\{([^}]*)\}", f.read_text(encoding="utf-8"))
+            if 'min(var(--modal-w-l), 560px)' not in text or len(rows) != 1 or "flex-direction: column;" not in rows[0]:
+                hits.append((str(f.relative_to(ROOT)), "picker", "Keep the model picker compact with one model per row"))
         if f.name == "ModelPickerModal.svelte" and re.search(r"(?<![-\w])height:\s*[^;]*(?:--sheet-max|--modal-max-h)", text):
             hits.append((str(f.relative_to(ROOT)), "picker", "Fit the model list up to the shared height cap"))
         if f.name == "Settings.svelte" and "serverPicker" in text:

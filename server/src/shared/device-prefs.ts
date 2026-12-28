@@ -9,6 +9,7 @@ type Spec =
 	| { kind: "bool" }
 	| { kind: "enum"; values: readonly (string | number)[] }
 	| { kind: "num"; min: number; max: number }
+	| { kind: "accent" }
 	| { kind: "lang" }
 	| { kind: "object"; fields: Record<string, Spec | { kind: "string"; max: number } | { kind: "strings"; values: readonly string[] }> }
 	| { kind: "launch" };
@@ -17,8 +18,12 @@ export const FOOTER_ITEM_IDS = ["context", "cost", "cache", "speed", "elapsed", 
 
 export const ACCENT_COLORS = ["blue", "teal", "green", "violet", "rose", "mono"] as const;
 
+export function isCustomAccent(value: unknown): value is `#${string}` {
+	return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value);
+}
+
 export const DEVICE_PREF_SPECS = {
-	accentColor: { kind: "enum", values: ACCENT_COLORS },
+	accentColor: { kind: "accent" },
 	theme: { kind: "enum", values: ["system", "dark", "light"] },
 	language: { kind: "lang" },
 	sound: { kind: "bool" },
@@ -86,6 +91,8 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 
 function check(path: string, spec: Spec | { kind: "string"; max: number } | { kind: "strings"; values: readonly string[] }, v: unknown): string | null {
 	switch (spec.kind) {
+		case "accent":
+			return isCustomAccent(v) || ACCENT_COLORS.some((c) => c === v) ? null : `${path} must be a preset or #RRGGBB`;
 		case "bool":
 			return typeof v === "boolean" ? null : `${path} must be true or false`;
 		case "enum":

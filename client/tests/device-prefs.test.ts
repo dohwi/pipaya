@@ -169,7 +169,7 @@ describe("accent colour", () => {
 	test("every colour the app offers is accepted, and nothing else is", () => {
 		expect(ACCENT_COLORS).toContain("blue");
 		for (const c of ACCENT_COLORS) expect(devicePrefChangeProblem({ values: { accentColor: c } })).toBeNull();
-		for (const bad of ["rainbow", "Blue", "", 1, null, {}, ["teal"]]) {
+		for (const bad of ["rainbow", "Blue", "#fff", "#abcdef00", "#gg0000", "", 1, null, {}, ["teal"]]) {
 			expect(devicePrefChangeProblem({ values: { accentColor: bad } })).not.toBeNull();
 		}
 	});
@@ -199,8 +199,22 @@ describe("accent colour", () => {
 		expect(accentAttr()).toBe("rose");
 	});
 
+	test("custom RGB persists, adapts for contrast and clears on preset selection", () => {
+		const h = host();
+		const style = (g.document as Window["document"]).documentElement.style;
+		for (const hex of ["#aB12F0", "#ffffff", "#000000"]) {
+			expect(applyDevicePrefChange(h, "s1", { values: { accentColor: hex } }).applied).toEqual(["accentColor"]);
+			expect(new Preferences().accentColor).toBe(hex);
+			expect(accentAttr()).toBe(hex);
+		}
+		expect(style.getPropertyValue("--custom-info-light")).toBe("#000000");
+		expect(style.getPropertyValue("--custom-info-dark")).toStartWith("rgb(");
+		h.prefs.setAccentColor("rose");
+		expect(style.getPropertyValue("--custom-info-dark")).toBe("");
+	});
+
 	test("old, malformed or missing stored values are blue", () => {
-		for (const raw of ['"#ff0000"', '"dark"', '{"name":"teal"}', '"TEAL"', "null", "true", "{"]) {
+		for (const raw of ['"#ff000"', '"dark"', '{"name":"teal"}', '"TEAL"', "null", "true", "{"]) {
 			mem.set("pipaya.accentColor", raw);
 			expect(new Preferences().accentColor).toBe("blue");
 		}

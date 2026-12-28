@@ -2,7 +2,8 @@
  * Device preferences: theme, accent colour, notification sound, keyboard shortcuts. Kept on this device only
  * (localStorage + durable mirror); a settings file or backup carries them through `capture` / `apply`.
  */
-import { ACCENT_COLORS } from "@shared/device-prefs";
+import { ACCENT_COLORS, isCustomAccent } from "@shared/device-prefs";
+import { luminance, parseColor } from "./pipaya-logo";
 import { MAX_VOLUME, play, preview, volumeGain, type Cue } from "./sound";
 import { ACTIONS, canonCombo, bindingsFrom, DEFAULT_BINDINGS, fixedActionFor, isActionId, type ActionId } from "./keys";
 import { extensions } from "./extensions/host.svelte";
@@ -49,10 +50,22 @@ function reserveSend(bindings: Record<ActionId,string>, mode: SendKeyMode) {
 }
 const readBindings = () => reserveSend(bindingsFrom(read<Record<string, unknown> | null>(K.keys, null)), parseSendKeyMode(read(K.sendKey, "enter")));
 
-export type AccentColor = (typeof ACCENT_COLORS)[number];
+export type AccentColor = (typeof ACCENT_COLORS)[number] | `#${string}`;
+
+// Preserve the chosen RGB unless text needs more contrast against the theme surface.
+function readableAccent(hex: string, dark: boolean): string {
+  const rgb = parseColor(hex)!.slice(0, 3);
+  for (let step = 0; step <= 100; step++) {
+    const [r, g, b] = rgb.map((c) => Math.round(c + ((dark ? 255 : 0) - c) * step / 100));
+    const light = luminance(r, g, b);
+    if (dark ? light >= 0.22 : light <= 0.16) return step ? `rgb(${r}, ${g}, ${b})` : hex;
+  }
+  return hex;
+}
 
 /** A stored accent colour; anything else (no choice yet, an older app, a hand-edited backup, a broken write) is blue. */
 function parseAccentColor(raw: unknown): AccentColor {
+  if (isCustomAccent(raw)) return raw;
   return ACCENT_COLORS.find((color) => color === raw) ?? "blue";
 }
 
@@ -249,7 +262,14 @@ export class Preferences {
 
   private applyAccentColor() {
     if (typeof document === "undefined") return;
-    document.documentElement.dataset.accentColor = this.accentColor;
+    const root = document.documentElement;
+    const color = this.accentColor;
+    root.dataset.accentColor = color;
+    for (const theme of ["dark", "light"]) {
+      const key = `--custom-info-${theme}`;
+      if (isCustomAccent(color)) root.style.setProperty(key, readableAccent(color, theme === "dark"));
+      else root.style.removeProperty(key);
+    }
   }
 
   /* ---------- zoom ---------- */

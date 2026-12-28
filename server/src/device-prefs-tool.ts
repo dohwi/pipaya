@@ -38,7 +38,7 @@ const DESCRIPTION = [
 const HELP = [
 	"set values (terminal and footer: only the fields to change):",
 	`- true/false: ${BOOL_KEYS.join(", ")}`,
-	`- accentColor ${ACCENT_COLORS.join("|")}`,
+	`- accentColor ${ACCENT_COLORS.join("|")}|#RRGGBB`,
 	"- theme system|dark|light · language \"system\" or a tag the device lists (en, ko, ...) · volume 0-200 · uiScale 50-200 (steps of 10) · voiceDuckLevel 0-80 · limitAlert 0|10|20|30",
 	"- sendKey enter|mod-enter · runningEnter, cliRunningEnter steer|queue · mentionClick, graphClick, noticeClick peek|open · reducedMotion system|on · limitStrip auto|off",
 	"- terminal { fontFamily, fontSize 8-32, lineHeight 1-2, cursorBlink, scrollback 0-100000, appKeysFirst }",

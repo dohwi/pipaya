@@ -535,6 +535,11 @@ export const en: Record<string, string> = {
 	/* ---- extensions ---- */
 	"테마": "Theme",
 	"강조 색상": "Accent color",
+	"색조": "Hue",
+	"채도": "Saturation",
+	"명도": "Brightness",
+	"색상 코드": "Hex color",
+	"색상 직접 선택": "Choose a custom color",
 	"블루": "Blue",
 	"틸": "Teal",
 	"그린": "Green",

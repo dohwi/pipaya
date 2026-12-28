@@ -3,7 +3,7 @@
 	import { ariaShortcut, shortcutTitle, type ActionId } from "../../lib/keys";
 	import type { Api } from "../../lib/api";
 	import TierOptions from "./TierOptions.svelte";
-	import { takesTier, tierLabel } from "../../lib/service-tier";
+	import { takesTier } from "../../lib/service-tier";
 	import type { ServiceTier } from "../../lib/types";
 	import { tick } from "svelte";
 	import { localeTag, t } from "../../lib/i18n";
@@ -139,15 +139,44 @@
 	const moveDownKey = favoriteMoveKey("Down");
 	const movable = $derived(!!onmove && !!onfav && starred.length > 1);
 	let editing = $state(false);
-	// svelte-ignore state_referenced_locally
-	let expanded = $state(!!focus);
 	let marker = $state<HTMLElement>();
-	async function toggleOptions() {
-		expanded = !expanded;
-		await tick();
-		const body = marker?.closest(".pk-body");
-		if (body) body.scrollTop = expanded ? body.scrollHeight : 0;
-	}
+	let tucked = $state(false);
+	// Only user navigation counts: opening the picker can centre a late-arriving favourite.
+	$effect(() => {
+		const list = marker?.closest<HTMLElement>(".pk-list");
+		void filter;
+		tucked = false;
+		if (!list) return;
+		let anchor: number | undefined;
+		const start = () => { anchor ??= list.scrollTop; };
+		const keys = (e: KeyboardEvent) => {
+			if (e.key === "Tab") tucked = false;
+			else start();
+		};
+		const scroll = () => {
+			if (anchor === undefined) return;
+			const top = Math.max(0, list.scrollTop);
+			if (tucked) {
+				anchor = Math.max(anchor, top);
+				if (top > 0 && anchor - top < 12) return;
+				tucked = false;
+			} else {
+				anchor = Math.min(anchor, top);
+				if (top - anchor < 32) return;
+				// Don't let a growing viewport clamp scrollTop and reverse the animation.
+				const panel = list.closest(".pk-body")?.querySelector<HTMLElement>(".option-panel");
+				if (!panel || panel.matches(":focus-within") || list.scrollHeight - list.clientHeight - top < panel.offsetHeight + 12) return;
+				tucked = true;
+			}
+			anchor = top;
+		};
+		const controller = new AbortController();
+		const options = { passive: true, signal: controller.signal };
+		for (const event of ["wheel", "pointerdown", "touchstart"]) list.addEventListener(event, start, options);
+		list.addEventListener("keydown", keys, options);
+		list.addEventListener("scroll", scroll, options);
+		return () => controller.abort();
+	});
 	const noModels = $derived(concreteOnly && !options.length);
 	const hasAccount = $derived(!!auto && accountChoices.length > 0);
 	const hasLevel = $derived(!!reasoning && !!sel);
@@ -206,8 +235,6 @@
 	const selectedTier = $derived(spd !== undefined ? spd : sameValue ? tier : (info?.defaultServiceTier ?? null));
 	/** the speed row: only where the saved choice keeps a speed, and only for a model that takes one (or has one saved) */
 	const showsTier = $derived(!!tierApi && !!info && (takesTier(info) || !!selectedTier) && !info.imageGeneration);
-	const multiple = $derived(Number(hasAccount) + Number(hasLevel) + Number(showsTier) > 1);
-	const paired = $derived(hasLevel && showsTier && !hasAccount);
 	const paid = $derived(selectedTier === "priority" || selectedTier === "ultrafast");
 	/**
 	 * Saves go out one by one, in order: a choice made while the previous one is still saving (a strength
@@ -227,7 +254,9 @@
 		void queue(() => onpick(choice));
 	}
 	function choose(m: ModelInfo) {
-		if (!m.configured || m.available === false || same(m)) return;
+		if (!m.configured || m.available === false) return;
+		tucked = false;
+		if (same(m)) return;
 		sel = { provider: m.provider, model: m.id };
 		pin = false; // a model row (one for all accounts, or one account's) starts with the account picked automatically
 		spd = undefined;
@@ -308,7 +337,7 @@
 
 <!-- opened from the composer (over the page) or from settings: the top layer works for both -->
 <!-- Fit the list and options up to the desktop cap; phones use the shared roomy sheet. -->
-<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "xl"} maxHeight="820px" {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
+<PickerModal {closeShortcut} title={title ?? t("모델 선택")} width={noModels ? "m" : "min(var(--modal-w-l), 560px)"} {onclose} bind:query={filter} placeholder={t("모델 검색")} empty={!noModels && !starred.length && !shown.length ? t("일치하는 모델이 없습니다") : undefined}>
 	{#snippet list()}
 		<span class="picker-marker" class:empty={noModels} bind:this={marker} hidden></span>
 		{#if noModels}
@@ -329,7 +358,7 @@
 				{t("즐겨찾기")}
 				{#if movable}<button class="order" type="button" aria-pressed={editing} onclick={() => (editing = !editing)}>{editing ? t("완료") : t("순서 편집")}</button>{/if}
 			</div>
-			<!-- Keep the saved order across columns, including Alt+arrow reordering. -->
+			<!-- Keep the saved order, including Alt+arrow reordering. -->
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="model-rows" bind:this={favEl} onkeydown={favKeys}>
 				{#each starred as m (key(m.provider, m.id))}
@@ -351,37 +380,28 @@
 		{:else if retrying}<p class="section-label">{t("재시도 중입니다. 호환되는 모델로 변경하면 현재 요청을 새 모델로 다시 시도합니다.")}</p>
 		{:else if nextTurn}<p class="section-label">{t("모델 변경은 다음 메시지부터 적용됩니다.")}</p>{/if}
 		{#if hasLevel || showsTier || hasAccount}
-		{#if multiple}
-			<button class="summary" class:paired class:expanded type="button" aria-expanded={expanded} onclick={toggleOptions}>
-				{#if expanded}{t("모델 옵션")}
-				{:else}
-					{#if hasAccount}<span class="account">{pin && info ? `${t("계정 고정")} · ${accountLabel(info)}` : `${t("계정")} ${t("자동")}`}</span>{/if}
-					{#if hasLevel}<span><span class="strength-label">{t("추론")}</span>{shownLvl}</span>{/if}
-					{#if showsTier}<span>{t("속도")} {selectedTier ? tierLabel(selectedTier) : t("자동")}</span>{/if}
-				{/if}
-				<Icon name="chevron-down" />
-			</button>
-			{#if !expanded && showsTier && paid}<small class="hint price">{info?.api === "acp" ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
-		{/if}
-		<!-- the chosen model's options under the list, one row each: the name, then every choice laid out beside it (strength and speed
-		     as matching choice bars, one tap away; accounts as a dropdown) -->
-		<div class="opts" class:paired class:folded={multiple && !expanded} role="group" aria-label={t("모델 옵션")}>
-			{#if auto && accountChoices.length}
-				<span class="opt-label" data-tip={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
-				<div class="acct">
-					<Select size="sm" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
-						note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
-					{#if pin && sel}<Badge size="sm" tone="warn">{t("계정 고정")}</Badge>{/if}
+		<div class="option-panel" class:tucked inert={tucked}>
+			<div class="option-clip">
+				<div class="opts" role="group" aria-label={t("모델 옵션")}>
+					{#if auto && accountChoices.length}
+						<span class="opt-label" data-tip={pin && concreteOnly ? t("사용량 한도에 도달해도 다른 계정으로 전환하지 않습니다.") : undefined}>{t("계정")}</span>
+						<div class="acct">
+							<Select size="sm" label={t("계정")} options={accountOptions} value={pin && sel ? sel.model : "auto"} onchange={account} autoopen={opening === "account"}
+								note={concreteOnly ? t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 한도에 도달해도 그 계정을 계속 사용합니다.") : t("자동은 설정에 지정한 계정 순서대로, 사용할 수 있는 계정에서 실행합니다. 계정을 고르면 그 계정에서 실행합니다.")} />
+							{#if pin && sel}<Badge size="sm" tone="warn">{t("계정 고정")}</Badge>{/if}
+						</div>
+					{/if}
+					{#if reasoning && sel}
+						<span class="opt-label">{t("추론")}</span>
+						<Segmented scale size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id, level: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
+					{/if}
+					{#if showsTier && info}
+						{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
+					{/if}
 				</div>
-			{/if}
-			{#if reasoning && sel}
-				<span class="opt-label">{t("추론")}</span>
-				<Segmented scale size="sm" label={t("추론 강도")} options={available.map(id => ({ id, label: id, level: id }))} value={shownLvl} onchange={strength} autofocus={opening === "level"} />
-			{/if}
-			{#if showsTier && info}
-				{#key info.provider + ":" + info.id}<TierOptions inline label={t("속도")} api={tierApi} model={info.tierCatalogId ?? info.id} lookup={!!info.openRouterTiers || !!info.tierCatalogId} offered={info.serviceTiers} proxy={!info.openRouterTiers} cli={info.api === "acp"} value={selectedTier} onchange={speed} autoopen={opening === "tier"} />{/key}
-			{/if}
+			</div>
 		</div>
+		{#if tucked && showsTier && paid}<small class="hint">{info?.api === "acp" ? t("요금제에 따라 사용량이 더 빨리 줄 수 있습니다.") : t("고속 등급은 추가 요금이 들 수 있습니다.")}</small>{/if}
 		{/if}
 	{/snippet}
 
@@ -405,10 +425,7 @@
 		gap: 12px;
 		padding-block: 24px;
 	}
-	@media (max-width: 360px) {
-		.summary .strength-label { display: none; }
-	}
-	.order, .summary, .price { display: none; }
+	.order { display: none; }
 	@media (pointer: coarse) {
 		.order {
 			display: block;
@@ -419,27 +436,6 @@
 			color: var(--text);
 		}
 	}
-	@media (max-width: 640px), (max-height: 560px) {
-		.opts.folded { display: none; }
-		.summary {
-			display: flex;
-			align-items: center;
-			gap: 8px;
-			flex: none;
-			min-height: 44px;
-			font-size: var(--fs-sm);
-			color: var(--text);
-			border-top: 1px solid var(--border);
-		}
-		.summary span { white-space: nowrap; }
-		.strength-label { margin-inline-end: 4px; }
-		.summary .account { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-		.summary :global(svg) { margin-left: auto; flex: none; width: 16px; height: 16px; }
-		.summary.expanded :global(svg) { rotate: 180deg; }
-		.summary + .opts { padding-top: 0; border-top: none; }
-		.price { display: block; }
-	}
-
 	.favslot {
 		flex: none;
 		width: 34px;
@@ -491,14 +487,8 @@
 		fill: currentColor;
 	}
 	.model-rows {
-		display: grid;
-		grid-template-columns: minmax(0, 1fr);
-	}
-	@container (min-width: 712px) {
-		.model-rows {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			column-gap: 16px;
-		}
+		display: flex;
+		flex-direction: column;
 	}
 	/* reorder arrows: same reveal as the star, a step smaller so the star stays the row's main control */
 	.mv {
@@ -541,48 +531,47 @@
 		height: 14px;
 		stroke-width: 1.8;
 	}
-	/* Two scales fit directly on a tall phone; reserve the disclosure for shorter sheets. */
-	@media (max-width: 640px) and (min-height: 720px) {
-		.summary.paired, .summary.paired + .price { display: none; }
-		.opts.paired.folded { display: grid; }
-		.summary.paired + .opts { padding-top: 12px; border-top: 1px solid var(--border); }
+	.option-panel {
+		flex: none;
+		display: grid;
+		grid-template-rows: 1fr;
+		margin-top: -4px; /* 8px after the note instead of the body’s 12px gap */
+		transition: grid-template-rows var(--motion-normal) var(--ease), opacity var(--motion-normal) var(--ease), margin-top var(--motion-normal) var(--ease);
+	}
+	.option-panel.tucked {
+		grid-template-rows: 0fr;
+		margin-top: -12px; /* remove the empty panel’s flex gap */
+		opacity: 0;
+		transition-duration: var(--motion-fast);
+	}
+	.option-clip { min-height: 0; overflow: clip; }
+	@media (prefers-reduced-motion: reduce) {
+		.option-panel { transition: none; }
 	}
 
 	/* One label column and one shared track, regardless of the number of choices. */
 	.opts {
 		flex: none;
-		container: model-options / inline-size;
+		container-type: inline-size;
 		display: grid;
 		grid-template-columns: minmax(40px, max-content) minmax(0, 1fr);
 		align-items: center;
 		gap: 8px 16px;
 		padding-top: 12px;
-		margin-top: -4px; /* 8px under the note, 12px above the first control */
 		border-top: 1px solid var(--border);
+	}
+	.opts :global(.opt-label), .opts :global(.seg.scale > button) {
+		font-weight: 500;
 	}
 	.opts :global(.opt-label) {
 		font-size: var(--fs-md);
 		line-height: 20px;
-		font-weight: 500;
 		color: var(--text);
 		white-space: nowrap;
 	}
 	/* Size the controls together, but let dense scales keep their own narrow-track rules. */
 	.opts :global(.seg.scale), .acct {
 		--control-h-sm: var(--control-h);
-	}
-	@container model-options (min-width: 712px) {
-		.opts :global(.seg.scale), .acct { --control-h-sm: 44px; }
-		.opts :global(.opt-label), .acct :global(.trigger) { font-size: var(--fs-base); }
-	}
-	:global(.pk-body):has(.picker-marker) { container: picker-body / inline-size; }
-	/* Keep dense scales on full-width rows; otherwise align both labels above their bars. */
-	@container picker-body (min-width: 712px) {
-		.opts.paired:not(:has(:global(button:nth-of-type(6)))) {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-			& > :global(.opt-label) { grid-row: 1; }
-			& > :global(.seg.scale) { grid-row: 2; }
-		}
 	}
 	@container (min-width: 440px) {
 		.opts :global(.seg.scale > button) { font-size: var(--fs-base); }
