@@ -78,7 +78,7 @@ import { isAcpProvider, isAutoModel, publicLabel, type AcpAgentKind } from "./ac
 import { classifyAcpFailure, modelOnAccount, type AcpFailure, type AcpLimitMark } from "./acp/failover.ts";
 import { acpProfileOf, agentLocked, sameAgentFamily } from "./agent-family.ts";
 import { escapeHandoffHints, HANDOFF_MAX_CHARS, handoffContext, handoffNote, HandoffNotes, handoffTranscript, recentMessages, summarizeForHandoff } from "./session-handoff.ts";
-import { isElevatedMode } from "./acp/agent.ts";
+import { concreteCliModel, isElevatedMode } from "./acp/agent.ts";
 import { AcpStandby } from "./acp/standby.ts";
 import { chatLaunch, createAcpAgent, type AcpRuntimeDeps } from "./acp/runtime.ts";
 import type { LegacyResume } from "./acp/legacy-tty.ts";
@@ -1256,10 +1256,16 @@ export class SessionManager {
 	}
 
 	/** Resolve the preview through the same catalog as the agent; CLI profiles are not API targets. */
-	private instructionTarget(selection?: { provider?: string; model?: string }) {
-		if (!selection?.provider || !selection.model || isAcpProvider(selection.provider)) return;
+	private instructionTarget(selection?: { provider?: string; model?: string }, cliId?: string) {
+		if (!selection?.provider || !selection.model) return;
+		if (isAcpProvider(selection.provider)) return cliId ? { provider: selection.provider, id: cliId } : undefined;
 		const model = this.registry.models.getModel(selection.provider, selection.model);
 		return model && { provider: model.provider, id: model.id };
+	}
+
+	private cliRules(cwd: string, provider: string, id: string): string {
+		const { instructions } = this.currentInstructions(cwd, { provider, id });
+		return buildSystemPrompt("", instructions.filter(i => i.modelSpecific), []).trim();
 	}
 
 	private currentInstructions(cwd: string, model: { provider: string; id: string }) {
@@ -1284,7 +1290,7 @@ export class SessionManager {
 	instructionPaths(input: { id?: string; cwd?: string; provider?: string; model?: string }) {
 		const cwd = input.id ? this.get(input.id).cwd : this.previewCwd(input.cwd);
 		const live = input.id ? this.live.get(input.id) : undefined;
-		const target = this.instructionTarget(input.id ? this.get(input.id) : input);
+		const target = this.instructionTarget(input.id ? this.get(input.id) : input, live?.acp?.instructionModel);
 		if (live?.running && live.runSystem?.replace !== undefined) return { instructions: [] };
 		const { instructions } = (live?.running && live.instructionSet) || discoverInstructions(cwd, { home: this.home, target });
 		return { instructions: instructions.map(({ path }) => ({ path })) };
@@ -1295,7 +1301,7 @@ export class SessionManager {
 		const snapshot = this.store.context(id);
 		const live = this.live.get(id);
 		const active = live?.running ? live.instructionSet : undefined;
-		const target = active?.target ?? this.instructionTarget(record);
+		const target = active?.target ?? this.instructionTarget(record, live?.acp?.instructionModel);
 		const base = snapshot ?? previewContext(record, this.skills?.active(record.cwd, id), this.home, target);
 		const skills = snapshot ? this.currentSkills(id, snapshot) : (base.skills ?? []);
 		const { instructions: files, warnings } = active ?? (snapshot ? discoverInstructions(snapshot.cwd, { home: this.home, target }) : base);
@@ -4083,6 +4089,7 @@ export class SessionManager {
 			const restriction = this.store.cliRestriction(record.id);
 			acp = createAcpAgent(deps, {
 				standby: newChat ? this.standby : undefined,
+				modelInstructions: id => this.cliRules(record.cwd, model.provider, id),
 				sessionId: record.id, cwd: workDirOf(record), checkCwd: () => this.workdirOps.assertCurrent(this.get(record.id), workDirOf(record)), model, messages: history, bridge,
 				bridgeToolNames: () => this.bridgeToolNames(record.id),
 				questionGuidance: available => this.questionGuidance(record.id, available).trim(),
@@ -4763,6 +4770,16 @@ export class SessionManager {
 			return instructions.some(i => i.modelSpecific) ? buildSystemPrompt(rolePrompt, instructions, []) : rolePrompt;
 		};
 		let systemPrompt = delegatePrompt(model);
+		let lastCliId: string | undefined;
+		const cliPrompt = (value?: string) => {
+			const id = concreteCliModel(value);
+			if (id !== lastCliId) {
+				lastCliId = id;
+				const rules = id && this.cliRules(rec.cwd, provider, id);
+				systemPrompt = rules ? `${rolePrompt}\n\n${rules}` : rolePrompt;
+			}
+			return systemPrompt;
+		};
 		const contextUsed = (messages: AgentMessage[]) => cli ? cliContextTokens(messages as Message[], systemPrompt.length) : contextTokens(messages, systemPrompt.length) ?? 0;
 		const agent = new Agent({
 			sessionId: delegateId,
@@ -4771,7 +4788,7 @@ export class SessionManager {
 			streamFn: cli ? (m, ctx, opts) => {
 				// A child sharing its parent’s slot never acquires another one. Count it through settlement.
 				if (pendingId && parentProfile !== acpProfileOf(m.id)) this.startingCli.delete(pendingId);
-				return cliDelegate(this.acp!.profiles, m, ctx, opts, cliSession, parentProfile, watch);
+				return cliDelegate(this.acp!.profiles, m, ctx, cliPrompt, opts, cliSession, parentProfile, watch);
 			} : withUpstreamRetry((m, ctx, opts) => streamAtTier(this.registry, m, ctx, watched(opts), m.provider === provider && m.id === modelId ? tier : this.subagentTier(rec, m.provider, m.id)), DEFAULT_UPSTREAM_RETRY),
 			prepareRequest: (_request, requestSignal) => { requestSignal?.throwIfAborted(); turns++; },
 			prepareNextTurnWithContext: (turn) => {

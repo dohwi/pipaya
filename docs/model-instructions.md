@@ -2,7 +2,7 @@
 
 [한국어](model-instructions.ko.md)
 
-Keep rules for every model in `AGENTS.md`. To add guidance only for a particular API model, create a Markdown file directly in `~/.agents/models/` on the server (global) or `<directory>/.agents/models/` (project). No setting, restart or new chat is required. Use the provider and model IDs in **Context → Instructions**, not display names.
+Keep rules for every model in `AGENTS.md`. To add guidance only for a particular model, create a Markdown file directly in `~/.agents/models/` on the server (global) or `<directory>/.agents/models/` (project). No setting, restart or new chat is required. Use the provider and model IDs in **Context → Instructions**, not display names.
 
 For example, `~/.agents/models/10-coding.md`:
 
@@ -37,7 +37,9 @@ For GPT except 4o, use `models: ["gpt-*"]` and `excludeModels: ["gpt-4o*"]` on s
 
 The server includes only source headings and matching Markdown bodies, not YAML or diagnostic metadata. A run keeps its instructions through tool calls. Edits, renames, deletions and switches apply on the next run, including retry, restore and after compaction. Unmatched edits do not change the prompt prefix or rewrite history. A fallback or manual retry on another model uses its own set. Peers use their own session and directory. API delegates with matches get the common and matching files alongside their role, not the parent's model rules. Without a match they keep the original role-only prompt. Tool permissions do not change.
 
-Internal title, summary and search helpers do not opt in. External CLIs (including ACP and CLI delegates) manage prompts themselves; a profile/default or downstream alias is not a verified backend ID. Pipaya does not guess or inject via user messages. Extensions replacing the system prompt still replace its instruction section. Context shows Pipaya's own instructions, not later arbitrary extension rewrites or provider-internal routing.
+CLI chats match the live provider (e.g. `acp-codex`) and the CLI's raw model ID without the account prefix. Only matching model files are added, leaving native instructions alone. ACP has no portable system-prompt field: each ordinary prompt carries a separate `pipaya-hint` text block scoped to that turn. Earlier hints may remain in CLI history. Slash commands, missing IDs and placeholders such as `auto`, `default` and `router` are skipped. Context can show the target once the CLI reports it. CLI delegates add matches to their role for the exact model passed to the CLI (including a verified Antigravity default, not an implicit Claude default). Pipaya cannot see routing behind a model ID.
+
+Internal title, summary and search helpers do not opt in. Extensions replacing the system prompt still replace its instruction section. Context shows Pipaya's own instructions, not later arbitrary extension rewrites or provider-internal routing.
 
 ## Sharing global files
 

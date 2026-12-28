@@ -12,6 +12,12 @@ import { commandFailed, contentText, createReplay, mapTool, newTurns, type AcpCa
 import type { AcpAgentKind } from "./profiles.ts";
 import { AcpRpc, RpcError, type Wire } from "./rpc.ts";
 
+/** Use the CLI's raw ID, never a profile or a routing placeholder. */
+export function concreteCliModel(id?: string): string | undefined {
+	if (!id || id.trim() !== id || /(?:^|\/)(?:auto(?:matic)?|default|router|unknown|\*)$/i.test(id)) return;
+	return id;
+}
+
 /** After a stop, how long the run waits for the CLI to confirm it before it ends anyway. */
 const STOP_GRACE_MS = 500;
 /** After a stop, how long the CLI has to finish cancelling before its process is closed. */
@@ -64,6 +70,7 @@ export interface AcpAgentOptions {
 	/** The CLI's own model value to run on (from the model id); unset = the CLI's default. */
 	modelValue?: string;
 	bridgeInstructions?: () => string;
+	modelInstructions?: (id: string) => string;
 	expectBridge?: boolean;
 	codexBridge?: Extract<AcpMcpServer, { command: string }>;
 	promptNote?: () => string | null;
@@ -229,6 +236,7 @@ export class AcpAgent {
 	private contextUsed?: number;
 	/** The CLI's model/effort options as this session opened, and the values last sent, so a change goes out once. */
 	private options?: Omit<AcpCatalog, "fetchedAt">;
+	get instructionModel() { return this.acpState && concreteCliModel(this.options?.currentModel); }
 	/** Captured at each turn boundary; a switch while streaming must not relabel the answer already in progress. */
 	private nextModel?: { model: Model<Api>; value: string };
 	selectNextModel(model: Model<Api>, value: string) { this.nextModel = { model, value }; }
@@ -912,14 +920,16 @@ export class AcpAgent {
 			// A different model can have different defaults. Its reply may confirm them.
 			this.sent.effort = undefined;
 			this.sent.fast = undefined;
-			if (o.modelOption === "set_model") await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
-			else {
+			if (o.modelOption === "set_model") {
+				await rpc.request("session/set_model", { sessionId: this.id, modelId: model });
+				this.options!.currentModel = model;
+			} else {
 				const res = await rpc.request("session/set_config_option", { sessionId: this.id, configId: o.modelOption, value: model });
 				this.absorb(res);
 				const actual = readCatalog(res).currentModel;
+				this.options!.currentModel = actual;
 				if (actual && actual !== model) throw new Error(`the agent CLI kept model "${actual}" instead of "${model}"`);
 			}
-			this.options!.currentModel = model;
 			this.reportModel();
 			this.sent.model = model;
 		}
@@ -1048,6 +1058,9 @@ export class AcpAgent {
 				prompt.push({ type: "text", text: `<pipaya-hint>${target}${guidance}</pipaya-hint>` });
 				this.lastBridgeInstructions = guidance;
 			}
+			const id = !command && this.instructionModel;
+			const rules = id && this.opts.modelInstructions?.(id);
+			if (rules) prompt.push({ type: "text", text: `<pipaya-hint>Model instructions for this turn only:\n${rules}</pipaya-hint>` });
 			const note = this.opts.promptNote?.();
 			// Automatic continuations must carry the objective even when it has not changed.
 			const goalContinuation = prompt.some((part) => part.type === "text" && part.text === GOAL_NOTE);

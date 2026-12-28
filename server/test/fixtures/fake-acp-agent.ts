@@ -9,6 +9,11 @@ if (process.argv.includes("--print")) {
 	if (!["--safe-mode", "--restricted", "--strict-mcp-config", "--no-session-persistence"].every(k => args.includes(k)) || args[args.indexOf("--tools") + 1] !== "" || args[args.indexOf("--max-turns")+1] !== "1" || process.env.PIPAYA_ACP_BRIDGE_LEASE) process.exit(1);
 	const { transcript } = JSON.parse(await Bun.stdin.text());
 	const text = JSON.stringify(transcript);
+	if (text.includes("report-role-rules")) {
+		const prompt = transcript[0].content;
+		console.log(JSON.stringify({ result: JSON.stringify({ answer: ["Be brief.", "CLAUDE-RULE", "global rules", "providers:"].filter(s => prompt.includes(s)).join("|") }) }));
+		process.exit(0);
+	}
 	if (text.includes("orphan-test")) {
 		const { writeFileSync } = await import("node:fs");
 		const orphan = Bun.spawn([process.execPath, "-e", "setTimeout(() => {}, 60000)"], {stdout:"inherit", stderr:"ignore", stdin:"ignore"});
@@ -367,6 +372,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 					update("tool_call_update", { toolCallId, status: "completed", rawInput: { prompt: "Refined" }, rawOutput: [{ type: "text", text: "late handback" }] });
 					continue;
 				}
+				case "model rules": text(params.prompt.find((p: { text?: string }) => p.text?.startsWith("<pipaya-hint>Model instructions"))?.text ?? "no rules"); break;
 				case "bridge guidance": text(params.prompt.find((p: { text?: string }) => p.text?.includes("pipaya's peer"))?.text ?? "no hint"); break;
 				case "late updates": {
 					text("in time");

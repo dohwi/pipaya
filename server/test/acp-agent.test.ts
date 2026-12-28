@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { AcpAgent, singleRead, type AcpAgentOptions } from "../src/acp/agent.ts";
+import { AcpAgent, concreteCliModel, singleRead, type AcpAgentOptions } from "../src/acp/agent.ts";
 
 const launch = { command: process.execPath, args: [import.meta.dir + "/fixtures/fake-acp-agent.ts"], env: {} };
 const agents: AcpAgent[] = [];
@@ -739,3 +739,19 @@ test("too many distinct replay blocks stop load without waiting for a reply or i
 	expect(agent.warmed).toBe(false);
 	expect(agent.state.messages).toEqual([]);
 }, 15000);
+
+test("CLI rules follow the live model, never aliases, pending choices or slash commands", async () => {
+	for (const value of [undefined, "", "default", "AUTO", "openrouter/auto", "router", "*", "unknown"]) expect(concreteCliModel(value)).toBeUndefined();
+	expect(concreteCliModel("vendor/model")).toBe("vendor/model");
+	const seen: string[] = [];
+	const { agent, last } = setup({ modelInstructions: id => { seen.push(id); return `rules:${id}`; } });
+	await agent.prompt("model rules");
+	expect(last().content).toEqual([{ type: "text", text: "no rules" }]);
+	for (const value of ["big", "big", "small"]) {
+		agent.selectNextModel({ ...agent.state.model, id: `agy1/${value}` }, value);
+		await agent.prompt("model rules");
+		expect(last().content).toEqual([{ type: "text", text: `<pipaya-hint>Model instructions for this turn only:\nrules:${value}</pipaya-hint>` }]);
+	}
+	await agent.prompt("/help");
+	expect(seen).toEqual(["big", "big", "small"]);
+});

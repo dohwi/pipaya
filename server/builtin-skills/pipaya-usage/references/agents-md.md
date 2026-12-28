@@ -34,7 +34,7 @@ Writing the global file:
 
 ## Model instructions
 
-For a rule that only applies to certain API models, keep common `AGENTS.md` unchanged. Check **Context → Instructions** for exact provider and model IDs. Choose the server's `~/.agents/models/` for global or `<session home cwd>/.agents/models/` for project scope. Inspect an existing file before editing it; for a new one create the directory if needed and use a descriptive filename such as `10-coding.md`:
+For a rule that only applies to certain models, keep common `AGENTS.md` unchanged. Check **Context → Instructions** for exact provider and model IDs. Choose the server's `~/.agents/models/` for global or `<session home cwd>/.agents/models/` for project scope. Inspect an existing file before editing it; for a new one create the directory if needed and use a descriptive filename such as `10-coding.md`:
 
 ```markdown
 ---
@@ -47,7 +47,7 @@ Run a targeted test before reporting success.
 
 Only `models` (required), `providers`, `excludeModels`, `excludeProviders` are accepted: nonempty arrays of nonblank strings, at most 64 patterns combined. Match whole case-sensitive IDs; only `*` is special (zero or more characters including `/`). OR within fields, AND between inclusions, exclusions win. Omit `providers` for all. Never add secrets. Edit the header to retarget, or the Markdown body to change guidance; verify the next run's paths, body sizes and warnings in Context.
 
-Global first, then root to the session's home cwd (not temporary workdir); each scope's `AGENTS.md` precedes matching direct `.md` files sorted by filename. Same names accumulate, real paths deduplicate. First 256 candidates only; 64 KiB/file including YAML, 256 KiB total with common files first and only matched bodies charged. Invalid files are skipped. API peers and fallback use their own models. Matching API delegates add common and matched instructions to their role. No helper prompts, ACP or external CLIs.
+Global first, then root to the session's home cwd (not temporary workdir); each scope's `AGENTS.md` precedes matching direct `.md` files sorted by filename. Same names accumulate, real paths deduplicate. First 256 candidates only; 64 KiB/file including YAML, 256 KiB total with common files first and only matched bodies charged. Invalid files are skipped. API peers and fallback use their own models. Matching API delegates add common and matched instructions to their role. CLI sessions match `acp-<agent>` and the live raw model ID without the account prefix. Ordinary ACP turns add only model files as a turn-scoped hint, not a system prompt. CLI delegates add matches to the role for the explicit launch model (including a verified Antigravity default). Skip unresolved models, `auto`, `default`, `router`, slash commands and internal helpers.
 
 For sharing, both servers need compatible file synchronization extensions and must allow the item. Only regular global UTF-8 files directly under `~/.agents/models/` sync, not projects, links, hidden files or Windows device names. Use ASCII letters or digits first, then ASCII letters, digits, spaces, `.`, `_` or `-`, at most 100 characters including `.md`. The transport cap (512 KiB) does not raise the 64 KiB prompt file limit. In `syncignore` use `models/deepseek.md` or `models/**` to exclude one or all; after the latter, `!models/deepseek.md` re-includes one. Use `/` on all platforms.
 

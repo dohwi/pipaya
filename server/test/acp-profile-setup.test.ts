@@ -462,6 +462,35 @@ describe("skills and instructions in each profile's folder", () => {
 	});
 });
 
+test("CLI turns load only matching bodies, refreshing edits and removal without a restart", async () => {
+	const cwd = mkdtempSync(join(ws, "cli-rules-"));
+	const rules = join(cwd, ".agents", "models");
+	mkdirSync(rules, { recursive: true });
+	const file = join(rules, "match.md");
+	const write = (body: string) => writeFileSync(file, `---\nproviders: [acp-agy]\nmodels: [big]\n---\n${body}`);
+	write("RULE-ONE");
+	writeFileSync(join(rules, "other.md"), "---\nproviders: [acp-claude]\nmodels: [big]\n---\nWRONG");
+	await api("POST", "/acp/profiles/agy1/models", {});
+	await until(async () => (await api("GET", "/models")).json.models.some((m: { id: string }) => m.id === "agy1/big"), "agy models", 10000);
+	const id = (await api("POST", "/sessions", { cwd, provider: "acp-agy", model: "agy1/big" })).json.id as string;
+	const turn = async () => {
+		await app.sessions.send(id, { text: "model rules" });
+		await until(() => !app.sessions.status(id).running, "CLI rules");
+		return (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text;
+	};
+	try {
+		const first = await turn();
+		expect(first).toContain("RULE-ONE");
+		expect(first).not.toMatch(/global rules|WRONG|providers:/);
+		expect(app.sessions.context(id).instructionTarget).toEqual({ provider: "acp-agy", id: "big" });
+		expect(app.sessions.instructionPaths({ id }).instructions).toContainEqual({ path: file });
+		write("RULE-TWO");
+		expect(await turn()).toContain("RULE-TWO");
+		unlinkSync(file);
+		expect(await turn()).toBe("no rules");
+	} finally { await api("DELETE", `/sessions/${id}`); }
+}, 15000);
+
 describe("agent CLIs as subagents", () => {
 	async function delegate(task: string, role = "cli") {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "echo", model: ECHO_MODEL.id })).json.id as string;
@@ -484,6 +513,21 @@ describe("agent CLIs as subagents", () => {
 		expect(r.content[0].text).toContain("verified fixture");
 		expect(r.details).toMatchObject({ model: "acp-claude/claude1", turns: 2 });
 	});
+	test("Claude workers match explicit CLI model IDs but not an implicit default", async () => {
+		mkdirSync(join(dir, "acp-profiles", "claude1"), { recursive: true });
+		writeFileSync(join(dir, "acp-profiles", "claude1", ".fake-login"), "ok");
+		await api("POST", "/acp/profiles/claude1/models", {});
+		await until(async () => (await api("GET", "/models")).json.models.some((m: { id: string }) => m.id === "claude1/big"), "Claude models", 10000);
+		writeFileSync(join(home, ".agents", "subagents", "explicit.md"), "---\nname: explicit\ndescription: explicit worker\nmodel: acp-claude/claude1/big\ntools: [read]\n---\nBe brief.");
+		const rules = join(ws, ".agents", "models");
+		mkdirSync(rules, { recursive: true });
+		const file = join(rules, "claude.md");
+		writeFileSync(file, "---\nproviders: [acp-claude]\nmodels: ['*']\n---\nCLAUDE-RULE");
+		try {
+			expect((await delegate("report-role-rules", "explicit")).content[0].text).toBe("Be brief.|CLAUDE-RULE");
+			expect((await delegate("report-role-rules")).content[0].text).toBe("Be brief.");
+		} finally { unlinkSync(file); }
+	}, 15000);
 	test("a staggered automatic delegate counts a sibling sharing the parent turn", async () => {
 		const profiles = ["Claude", "Codex", "Agy"].map(name => ({ id: `${name.toLowerCase()}1`, label: `${name} 1`, agent: name.toLowerCase(), enabled: true }));
 		const second = { ...profiles[0]!, id: "claude2", label: "Claude 2" };
@@ -593,12 +637,20 @@ describe("agent CLIs as subagents", () => {
 			// the account's model list is read from the CLI first, like the settings screen does
 			await api("POST", "/acp/profiles/agy1/models", {});
 			await until(async () => ((await api("GET", "/models")).json.models as { id: string }[]).some((m) => m.id === "agy1/big"), "agy models", 10000);
+			const rules = join(ws, ".agents", "models");
+			mkdirSync(rules, { recursive: true });
+			writeFileSync(join(rules, "agy.md"), "---\nmodels: [big]\nproviders: [acp-agy]\n---\nAGY-ONLY");
 			// the model asks for the role's read tool; pipaya runs it, then the model answers
 			const r = await delegate("CALL-TOOL inspect sample.txt", "gem");
 			expect(r.isError).toBe(false);
 			expect(r.content[0].text).toStartWith("verified fixture");
 			expect(r.details).toMatchObject({ model: "acp-agy/agy1/big", turns: 2 });
-			expect(readFileSync(join(dir, "agy-seen.json.prompt"), "utf8")).toContain("agy-worker-sentinel");
+			const firstPrompt = readFileSync(join(dir, "agy-seen.json.prompt"), "utf8");
+			expect(firstPrompt).toContain("agy-worker-sentinel");
+			expect(firstPrompt).toContain("Be brief.");
+			expect(firstPrompt).toContain("AGY-ONLY");
+			expect(firstPrompt).not.toMatch(/global rules|providers:/);
+			unlinkSync(join(rules, "agy.md"));
 			// independent lookups come in one step: pipaya runs both, the model sees both results in one call
 			writeFileSync(join(ws, "other.txt"), "agy-second-sentinel");
 			const many = await delegate("CALL-MANY inspect two files", "gem");
