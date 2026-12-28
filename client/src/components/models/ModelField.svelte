@@ -5,6 +5,7 @@
 	import { clampServiceTier, takesTier, tierLabel } from "../../lib/service-tier";
 	import { t } from "../../lib/i18n";
 	import ModelLogo from "./ModelLogo.svelte";
+	import PinMark from "../ui/PinMark.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ModelPickerModal from "./ModelPickerModal.svelte";
 	import Select from "../ui/Select.svelte";
@@ -127,7 +128,7 @@
 	<span class="mname">{shownName ?? shown}</span>
 	{#if current?.reasoning && shownLevel}<span class="tag think opt" data-opt="level" data-level={shownLevel} data-tip={quick?.kind === "level" ? undefined : t("추론 강도")}>{shownLevel}</span>{/if}
 	{#if tierApi && takesTier(current) && !current?.imageGeneration}<span class="tag speed opt" data-opt="tier" data-tier={shownTier ?? "auto"} data-tip={quick?.kind === "tier" ? undefined : t("응답 속도")}>{shownTier ? tierLabel(shownTier) : t("자동")}</span>{/if}
-	{#if account}<span class="tag acct opt" data-opt="account" data-tip={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<Icon name="pin" />{/if}<span class="acct-name">{account}</span></span>{/if}
+	{#if account}<span class="tag acct opt" data-opt="account" data-tip={variant === "field" ? t("{name} 계정에서 실행", { name: account }) : pinned ? t("{name} 계정에 고정", { name: account }) : t("{name} 계정 (자동)", { name: account })}>{#if pinned}<PinMark inline />{/if}<span class="acct-name">{account}</span></span>{/if}
 	{#if invalid}<span class="warnmark"><Icon name="alert" /></span>{/if}
 	<span class="chev" class:up={open}><Icon name="chevron-down" /></span>
 </button>
@@ -261,11 +262,6 @@
 		gap: 4px;
 		max-width: 160px;
 		font-weight: 500;
-	}
-	.tag.acct :global(svg) {
-		flex: none;
-		width: 12px;
-		height: 12px;
 	}
 	.acct-name {
 		min-width: 0;

@@ -1143,6 +1143,11 @@
 		}
 	}
 	/* one lead column: the model's logo, or the terminal / split icon */
+	/* Centre a 16px tile on the same column as a 14px line icon without moving the name. */
+	:global(.side .dicon:has(> :is(.pmark, .tile))) {
+		width: 16px;
+		margin-inline: -1px;
+	}
 	:global(:where(.side) .lead) {
 		display: grid;
 		place-items: center;

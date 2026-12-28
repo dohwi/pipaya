@@ -28,6 +28,7 @@
 	import { platformName } from "../../lib/terminal";
 	import { openContextMenu, closeContextMenu } from "../../lib/context-menu";
 	import { pressMenu, type Point } from "../../lib/press-menu";
+	import PinMark from "../ui/PinMark.svelte";
 	import Icon from "../ui/Icon.svelte";
 	import ProjectMark from "./sidebar/ProjectMark.svelte";
 	import { folderIcon } from "@shared/sidebar-icons";
@@ -235,10 +236,6 @@
 	}
 </script>
 
-{#snippet pinned(sec: Section, d: DirBlock)}
-	{#if app.sidebar.isPinned(sec.server.id, d.path)}<span class="pin-mark" aria-hidden="true"><Icon name="pin" /></span>{/if}
-{/snippet}
-
 {#snippet dirBtn(sec: Section, d: DirBlock, member: boolean, m: { git: boolean; shown: boolean })}
 	{@const lbl = member ? memberLabel(d.path, home(sec), { git: m.git, repos: repos(sec), customName: app.sidebar.dirName(sec.server.id, d.path) }) : dirLabel(d.path, home(sec), app.sidebar.dirName(sec.server.id, d.path))}
 	{@const st = dirsState([d], sec.state)}
@@ -258,13 +255,15 @@
 		aria-current={cur ? "true" : undefined}
 		aria-disabled={empty ? "true" : undefined}
 	>
-		{#if member && (m.git || !custom)}
-			<span class="ini" class:pair={[...lbl.initial].length > 1}>{lbl.initial}</span>
-		{:else}
-			{@const face = faceOf(sec, d.path, repo?.root)}
-			<ProjectMark {...face} {custom} server={sec.server.id} dirs={[d]} fallback="folder" size={member ? 20 : 24} />
-		{/if}
-		{@render pinned(sec, d)}
+		<span class="rail-mark">
+			{#if member && (m.git || !custom)}
+				<span class="ini" class:pair={[...lbl.initial].length > 1}>{lbl.initial}</span>
+			{:else}
+				{@const face = faceOf(sec, d.path, repo?.root)}
+				<ProjectMark {...face} {custom} server={sec.server.id} dirs={[d]} fallback="folder" size={member ? 20 : 24} />
+			{/if}
+			{#if app.sidebar.isPinned(sec.server.id, d.path)}<PinMark />{/if}
+		</span>
 		{#if n > 0}<Pin count={n} tone={tone(st)} pulse={st === "working"} />{/if}
 	</button>
 {/snippet}
@@ -565,6 +564,10 @@
 		height: 38px;
 	}
 	.agent.dir.member .ini {
+		display: grid;
+		place-items: center;
+		width: 20px;
+		height: 20px;
 		font-weight: 700;
 		line-height: 1;
 		font-size: var(--fs-lg);
@@ -583,7 +586,7 @@
 		background: color-mix(in srgb, var(--bg-hover) 28%, transparent);
 	}
 	/* A picture or coloured tile does not inherit disabled-fg. Keep the corner pin at full contrast. */
-	.agent[aria-disabled="true"]:not(.active) > :global(:is(.tile, .pmark)) {
+	.agent[aria-disabled="true"]:not(.active) :global(:is(.tile, .pmark)) {
 		opacity: 0.45;
 	}
 	/* the left bar stays on the rail's edge: the tray's 4px padding + 1px border + its own offset from the 48px column */
@@ -595,20 +598,10 @@
 		top: 5px;
 		bottom: 5px;
 	}
-	/* a pinned folder: the pin glyph in the corner, a sibling of the tile's content (a PinMark inside .agent would mask it) */
-	.pin-mark {
-		position: absolute;
-		/* The 9px pin fits the 9px gutter around a member mark; the glyph itself is inset. */
-		bottom: 0;
-		right: 0;
+	/* Fit the glyph itself, independent of tray padding, button size and the count above it. */
+	.rail-mark {
+		position: relative;
 		display: grid;
-		pointer-events: none;
-	}
-	.pin-mark > :global(svg) {
-		width: 9px;
-		height: 9px;
-		color: var(--pinned);
-		transform: rotate(35deg);
 	}
 	.agent:focus-visible {
 		outline-offset: -2px;
