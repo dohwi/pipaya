@@ -1069,7 +1069,7 @@ export class Api {
 	/** Checks a profile's CLI again now (its login, then a start like a session's) and clears an old fault. */
 	checkAcpProfile = (profileId: string) => this.req<AcpProfilesInfo>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/check`);
 	installAcpTool = (agent: string) => this.req<AcpProfilesInfo>("POST", `/acp/tools/${encodeURIComponent(agent)}/install`);
-	startAcpLogin = (profileId: string) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login`);
+	startAcpLogin = (profileId: string, plaintext = false) => this.req<AcpLoginState>("POST", `/acp/profiles/${encodeURIComponent(profileId)}/login${plaintext ? "?plaintext=1" : ""}`);
 	acpLogin = (id: string, signal?: AbortSignal) => this.req<AcpLoginState>("GET", `/acp/logins/${encodeURIComponent(id)}`, undefined, signal);
 	answerAcpLogin = (id: string, code: string) => this.req<AcpLoginState>("POST", `/acp/logins/${encodeURIComponent(id)}/answer`, { code });
 	cancelAcpLogin = (id: string) => this.req<AcpLoginState>("DELETE", `/acp/logins/${encodeURIComponent(id)}`);

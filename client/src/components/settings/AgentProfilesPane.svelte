@@ -601,7 +601,12 @@
 													<Button size="sm" variant="primary" onclick={() => openExternal(l.url!)}><Icon name="globe" /> {t("로그인 페이지 열기")}</Button>
 													<IconButton size="sm" icon="copy" label={t("링크 복사")} onclick={() => copy(l.url!)} />
 												</div>
-												{#if l.userCode}<code class="device">{l.userCode}</code>{/if}
+												{#if l.userCode}
+													<div class="row">
+														<code class="device">{l.userCode}</code>
+														<IconButton size="sm" icon="copy" label={t("코드 복사")} onclick={() => copy(l.userCode!)} />
+													</div>
+												{/if}
 												{#if l.needsCode}
 													<form class="row" onsubmit={(e) => { e.preventDefault(); void watches?.answer(p.id, codes[p.id] ?? ""); }}>
 														<input class="field" bind:value={codes[p.id]} placeholder={t("코드 붙여넣기")} autocomplete="off" autocapitalize="off" spellcheck="false" aria-label={t("로그인 코드")} />
@@ -616,7 +621,17 @@
 											{#if l?.status === "running"}<div class="row"><Button size="sm" variant="ghost" disabled={request?.pending} onclick={() => watches?.cancel(p.id)}>{t("취소")}</Button></div>{/if}
 										</div>
 									{:else}
-										{#if l?.status === "error"}<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>{/if}
+										{#if l?.status === "error"}
+											{#if l.canRetryPlaintext && p.agent === "copilot" && !p.configDirOverride}
+												<Notice tone="warn" size="sm">{t("GitHub 승인을 확인하고 서버의 자격 증명 저장소를 잠금 해제한 뒤 다시 로그인하세요.")}</Notice>
+												<p class="note">{t("저장소를 쓸 수 없다면 이 계정의 토큰을 서버에 평문으로 저장할 수 있습니다. 파일을 읽을 수 있는 사람은 계정을 사용할 수 있습니다. 취소해도 이후 로그인에 이 설정이 유지됩니다.")}</p>
+												<div class="row">
+													<ConfirmButton size="sm" confirmLabel={t("평문 저장 허용")} onconfirm={() => watches?.start(p.id, true)}>{t("파일 저장으로 다시 로그인")}</ConfirmButton>
+												</div>
+											{:else}
+												<Notice tone="danger" size="sm">{l.error ?? t("로그인하지 못했습니다")}</Notice>
+											{/if}
+										{/if}
 										<!-- the models a past sign-in read stay choosable while signed out (an expired login keeps its choices) -->
 										{#if p.setup.loggedIn === true || p.models.list.length}
 											<EndpointDefaultField {serverId} endpoint={{provider:p.provider, profile:p.id}} />
@@ -818,7 +833,7 @@
 	/* the CLI's own name beside an alias, so the model stays recognisable */
 	.malias { font-size: var(--fs-xs); line-height: 16px; color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.mdesc { font-size: var(--fs-xs); line-height: 16px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-	.device { align-self: flex-start; padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
+	.device { padding: 4px 8px; border-radius: var(--radius-xs); background: var(--bg-code); font-family: var(--mono); font-size: var(--fs-lg); line-height: 24px; font-weight: 700; letter-spacing: 0.1em; /* a code read off the screen and typed: spaced like the device-code UIs */ user-select: all; }
 	.manual summary { cursor: pointer; font-size: var(--fs-xs); line-height: 20px; color: var(--text-dim); }
 	.manual .cmd { margin-top: 8px; }
 	.cmd { display: flex; align-items: center; gap: 8px; min-width: 0; }

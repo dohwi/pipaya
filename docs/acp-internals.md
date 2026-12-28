@@ -91,7 +91,7 @@ Here the CLI is used **for inference only**. pipaya's loop runs the tools, under
 
 ## GitHub Copilot
 
-`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
+`@github/copilot` ships a native platform package. Launch it directly for [ACP over stdio](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) and `login --device-code`. Both share `COPILOT_HOME` and a profile-local `GH_CONFIG_DIR`; inherited token, host and BYOK overrides are removed. The CLI owns credential storage. Only an explicit owner retry on a managed profile runs `copilot config storeTokenPlaintext true` before login, under the same folder reservation and timeout. Never infer consent from exit code 1: it can also mean authorization failed. Only a successful in-app login writes the marker; an ACP authentication refusal overrides it. Never parse credentials for identity or launch a chat to poll quota. Unsupported tool metadata uses generic ACP rendering and permission handling, not a guessed bridge identity.
 
 ## Adding a CLI
 

@@ -265,15 +265,18 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		},
 	});
 	app.post("/acp/profiles/:id/login", {
-		schema: { params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
+		schema: { querystring: Type.Object({ plaintext: Type.Optional(Type.Literal("1")) }), params: Type.Object({ id: Type.String() }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
 		handler: async (req, reply) => {
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
+			const plaintext = req.query.plaintext === "1";
+			if (plaintext && (p.agent !== "copilot" || p.configDir)) throw badRequest("file storage requires a managed Copilot profile");
 			const active = logins.active(p.id);
+			if (active && plaintext) throw conflict("finish or cancel the current sign-in before changing storage");
 			if (active) return active;
 			profiles.touchPending(p.id);
-			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p));
+			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p), plaintext);
 			changed(); // A pane reopened while the start request was in flight can discover it on the next list refresh.
 			return state;
 		},

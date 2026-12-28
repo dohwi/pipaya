@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Type from "typebox";
 import { forceKillProcess } from "../bg-bash.ts";
@@ -29,6 +29,7 @@ export interface AcpLoginState {
 	/** Kept for older clients; raw CLI diagnostics are not sent. */
 	output: string[];
 	error?: string;
+	canRetryPlaintext?: boolean;
 }
 
 export const AcpLoginStateSchema = Type.Object({
@@ -41,6 +42,7 @@ export const AcpLoginStateSchema = Type.Object({
 	expiresInMs: Type.Optional(Type.Number()),
 	output: Type.Array(Type.String()),
 	error: Type.Optional(Type.String()),
+	canRetryPlaintext: Type.Optional(Type.Boolean()),
 });
 
 interface Flow extends AcpLoginState {
@@ -71,7 +73,7 @@ export class AcpLogins {
 		private now: () => number = () => performance.now(),
 	) {}
 
-	start(profileId: string, agent: AcpAgentKind, configDir: string, cmd: AcpLoginCommand): AcpLoginState {
+	start(profileId: string, agent: AcpAgentKind, configDir: string, cmd: AcpLoginCommand, plaintext = false): AcpLoginState {
 		const existing = this.active(profileId);
 		if (existing) return existing;
 		mkdirSync(configDir, { recursive: true, mode: 0o700 });
@@ -85,7 +87,15 @@ export class AcpLogins {
 		if (!binding) throw badRequest("the sign-in folder is not available");
 		if (this.directories.has(binding)) throw conflict("a sign-in is already using this folder; try again shortly");
 		// its own process group: the Claude adapter starts the CLI as a child, which must end with it (cancel, timeout)
-		const proc = Bun.spawn([cmd.command, ...cmd.args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+		// Only the owner can opt a managed Copilot profile into the CLI's persistent file store.
+		if (plaintext) {
+			const dir = lstatSync(configDir);
+			if (agent !== "copilot" || !dir.isDirectory() || (process.platform !== "win32" && (dir.mode & 0o077 || dir.uid !== process.getuid?.()))) {
+				throw badRequest("file storage requires a private Copilot profile directory");
+			}
+		}
+		const launch = (args: string[]) => Bun.spawn([cmd.command, ...args], { windowsHide: true, cwd: configDir, env: cmd.env, stdin: "pipe", stdout: "pipe", stderr: "pipe", detached: process.platform !== "win32" });
+		let proc = launch(plaintext ? ["config", "storeTokenPlaintext", "true"] : cmd.args);
 		const deviceAuth = agent === "codex" || agent === "copilot" ? agent : undefined;
 		const flow: Flow = {
 			id: randomUUID(), profileId, status: "running", needsCode: !deviceAuth, output: [], proc, stream: { stdout: "", stderr: "" },
@@ -98,9 +108,22 @@ export class AcpLogins {
 			const dec = new TextDecoder();
 			for await (const chunk of proc[name] as ReadableStream<Uint8Array>) this.take(flow, name, dec.decode(chunk, { stream: true }));
 		};
-		void Promise.all([read("stdout"), read("stderr")]).catch(() => {});
-		void proc.exited.then(async (code) => {
+		// Reserve the folder and track cancellation across both commands. Never parse config output as a challenge.
+		const run = async () => {
 			try {
+				if (plaintext) {
+					void proc.stdout.pipeTo(new WritableStream()).catch(() => {});
+					void proc.stderr.pipeTo(new WritableStream()).catch(() => {});
+					const configured = await proc.exited;
+					if (!this.running(flow)) return;
+					if (configured !== 0 || folderIdentity() !== binding) {
+						this.finish(flow, "error", "Copilot could not enable file storage; check the profile folder and CLI version");
+						return;
+					}
+					flow.proc = proc = launch(cmd.args);
+				}
+				void Promise.all([read("stdout"), read("stderr")]).catch(() => {});
+				const code = await proc.exited;
 				if (!this.running(flow)) return;
 				// Let the stream readers receive the trailing output before finishing a live challenge.
 				await Bun.sleep(50);
@@ -113,11 +136,17 @@ export class AcpLogins {
 						writeFileSync(join(configDir, LOGIN_MARK), `${new Date().toISOString()}\n`, { mode: 0o600, flag: "wx" });
 					} catch { /* status still comes from the CLI */ }
 					this.finish(flow, "done");
+				} else if (!plaintext && agent === "copilot" && code === 1 && flow.userCode) {
+					flow.canRetryPlaintext = true;
+					this.finish(flow, "error", "Copilot sign-in failed. Check GitHub authorization and unlock the server credential store before retrying.");
 				} else this.finish(flow, "error", flow.answered
 					? "the sign-in failed after the code was entered (it may be wrong or expired); start it again and paste the new code"
 					: `the sign-in command ended before it was finished (${proc.signalCode ?? `exit code ${code}`}); start it again`);
+			} catch {
+				this.finish(flow, "error", "the sign-in command could not run; start it again");
 			} finally { this.directories.delete(binding); }
-		});
+		};
+		void run();
 		return this.view(flow);
 	}
 
@@ -232,5 +261,6 @@ export class AcpLogins {
 /** The active sign-in link stays whole so it works; never return raw provider diagnostics. */
 const view = (f: Flow): AcpLoginState => ({
 	id: f.id, profileId: f.profileId, status: f.status, needsCode: f.needsCode, output: [],
+	...(f.canRetryPlaintext ? { canRetryPlaintext: true } : {}),
 	...(f.url ? { url: f.url } : {}), ...(f.userCode ? { userCode: f.userCode } : {}), ...(f.error ? { error: f.error } : {}),
 });

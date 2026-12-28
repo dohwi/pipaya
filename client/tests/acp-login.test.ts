@@ -12,16 +12,17 @@ const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
 function fixture() {
 	const views = new Map<string, LoginView>();
 	const reads: { id: string; signal: AbortSignal; resolve: (s: AcpLoginState) => void; reject: (e: unknown) => void }[] = [];
+	const storage: boolean[] = [];
 	const starts: string[] = [], answers: [string, string][] = [], cancels: string[] = [], done: string[] = [];
 	let now = 0;
 	const api = {
-		startAcpLogin: async (id: string) => { starts.push(id); return state(`flow-${id}`, id); },
+		startAcpLogin: async (id: string, plaintext = false) => { storage.push(plaintext); starts.push(id); return state(`flow-${id}`, id); },
 		acpLogin: (id: string, signal: AbortSignal) => new Promise<AcpLoginState>((resolve, reject) => { reads.push({ id, signal, resolve, reject }); }),
 		answerAcpLogin: async (id: string, code: string) => { answers.push([id, code]); return { ...state(id, "a"), needsCode: false }; },
 		cancelAcpLogin: async (id: string) => { cancels.push(id); return state(id, "a", "cancelled"); },
 	};
 	const mount = () => new AcpLoginWatches(api, (id, view) => { if (view) views.set(id, view); else views.delete(id); }, (s) => done.push(s.id), () => {}, () => now, 5);
-	return { mount, reads, views, starts, answers, cancels, done, advance: (ms: number) => { now += ms; } };
+	return { mount, reads, views, storage, starts, answers, cancels, done, advance: (ms: number) => { now += ms; } };
 }
 
 test("a new pane restores advertised requests by profile without starting them again; closing aborts pending GETs", async () => {
@@ -161,5 +162,16 @@ test("when an advertised challenge disappears, hide it before the terminal read 
 		f.reads[1]!.resolve(state("flow-a", "a", "done"));
 		await tick();
 		expect(f.done).toEqual(["flow-a"]);
+	} finally { w.close(); }
+});
+
+test("file storage is requested only for an explicit retry, not subsequent sign-ins", async () => {
+	const f = fixture();
+	const w = f.mount();
+	try {
+		await w.start("a");
+		await w.start("b", true);
+		await w.start("c");
+		expect(f.storage).toEqual([false, true, false]);
 	} finally { w.close(); }
 });

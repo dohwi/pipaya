@@ -2,7 +2,7 @@ import { ApiError } from "./api";
 import type { AcpLoginState } from "./types";
 
 interface LoginApi {
-	startAcpLogin(profileId: string): Promise<AcpLoginState>;
+	startAcpLogin(profileId: string, plaintext?: boolean): Promise<AcpLoginState>;
 	acpLogin(id: string, signal: AbortSignal): Promise<AcpLoginState>;
 	answerAcpLogin(id: string, code: string): Promise<AcpLoginState>;
 	cancelAcpLogin(id: string): Promise<AcpLoginState>;
@@ -65,12 +65,12 @@ export class AcpLoginWatches {
 		}
 	}
 
-	async start(profile: string) {
+	async start(profile: string, plaintext = false) {
 		if (this.closed) return;
 		const prior = this.watches.get(profile);
 		if (prior?.pending || prior?.state?.status === "running" || (prior?.id && !prior.state)) return;
 		const w = this.watch(profile);
-		await this.act(profile, w, () => this.api.startAcpLogin(profile));
+		await this.act(profile, w, () => this.api.startAcpLogin(profile, plaintext));
 	}
 
 	async answer(profile: string, code: string) {

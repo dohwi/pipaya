@@ -1,6 +1,6 @@
 # Agent CLI sessions (Claude Code, Codex, Antigravity, GitHub Copilot)
 
-pipaya can run a chat on an official agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`. Copilot supports interactive ACP chats only. Use in-app GitHub device sign-in; the local marker is not a live token check. Email and quota readings are unavailable.
+pipaya can run a chat on an official agent CLI instead of a model API. The CLI runs on the server under its own login, speaks ACP to pipaya, and its turns appear in the normal chat view. Each CLI is its own provider: `acp-claude`, `acp-codex`, `acp-agy`, `acp-copilot`. Copilot supports interactive ACP chats only. Use in-app GitHub device sign-in; the local marker is not a live token check. Email and quota readings are unavailable. If device login fails, check GitHub authorization and the server credential store first. File storage is a persistent plaintext opt-in for the owner in Settings, never enable it automatically.
 
 ## Accounts (profiles)
 
