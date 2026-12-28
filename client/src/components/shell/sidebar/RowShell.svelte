@@ -132,6 +132,17 @@
 			background: transparent;
 		}
 	}
+	/* Paint the entire hover frame, including the gutter beyond the open button. */
+	.item :global(.open) {
+		--row-press: transparent;
+	}
+	.item:has(:global(button.open:is(:active, [data-touch-press]):enabled)) {
+		background-color: var(--bg-press);
+	}
+	.item .more:is(:active, :global([data-touch-press])):enabled {
+		background-color: color-mix(in srgb, var(--text) 20%, transparent);
+		color: var(--text);
+	}
 	/* Keep a lone handle clear of the actual menu button. Without the button
 	   it can borrow the metadata gap and both end paddings (4 + 8 + 8). */
 	.item {

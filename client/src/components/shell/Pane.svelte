@@ -470,8 +470,8 @@
 	.bar:focus-visible {
 		outline-offset: -2px;
 	}
-	.x:active {
-		background: var(--bg-active);
+	.x:enabled:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 	}
 	@media (hover: hover) {
 		.x:hover {

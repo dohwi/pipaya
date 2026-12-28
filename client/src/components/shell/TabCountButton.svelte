@@ -55,10 +55,6 @@
 			width: 100%;
 			height: max(100%, 36px);
 		}
-		.count:active {
-			background: var(--bg-active);
-			color: var(--text);
-		}
 	}
 	.count.on {
 		background: var(--bg-hover);
@@ -88,5 +84,9 @@
 	/* "99+" in the same square: a size smaller so the box stays near the icons' width */
 	.box.wide {
 		font-size: 9px; /* off the type scale on purpose: three glyphs inside the 18px square */
+	}
+	.count:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
+		color: var(--text);
 	}
 </style>

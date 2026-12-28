@@ -2117,7 +2117,7 @@
 	.unlock :global(.ripple) {
 		display: none;
 	}
-	.unlock :global(.btn.ghost:active:not(:disabled)) {
+	.unlock :global(.btn.ghost:is(:active, [data-touch-press]):not(:disabled)) {
 		background: transparent;
 		color: var(--text);
 	}

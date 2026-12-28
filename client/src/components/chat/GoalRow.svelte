@@ -97,9 +97,12 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in QueuedList) */
 		border-radius: var(--radius-xs);
+		--row-press: transparent;
 	}
-	.go:active {
-		background-color: transparent;
+	.go:is(:active, :global([data-touch-press])) .obj {
+		color: var(--text);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 	@media (hover: hover) {
 		.go:hover .obj {

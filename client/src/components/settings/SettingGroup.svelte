@@ -40,7 +40,4 @@
 	summary :global(svg) { width: 16px; height: 16px; color: var(--text-dim); }
 	details[open] { padding-bottom: var(--dlg-gap); }
 	details[open] summary :global(svg) { transform: rotate(180deg); }
-	@media (hover: hover) {
-		summary:hover { background: var(--bg-hover); }
-	}
 </style>

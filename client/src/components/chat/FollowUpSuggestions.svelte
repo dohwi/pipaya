@@ -102,7 +102,7 @@
 			color: var(--text);
 		}
 	}
-	.followups :global(.followup-btn:active:not(:disabled)) { background: var(--bg-active); }
+	.followups :global(.followup-btn:is(:active, [data-touch-press]):not(:disabled)) { background: var(--bg-active); }
 	.followups :global(.followup-btn:disabled),
 	.suggestion :global(.iconbtn:disabled) { color: var(--disabled-fg); }
 	.shortcut {

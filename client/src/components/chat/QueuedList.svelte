@@ -373,9 +373,12 @@
 		font-size: inherit;
 		line-height: 22px; /* the 22px row of the ✕ beside it (ROW in the script) */
 		border-radius: var(--radius-xs);
+		--row-press: transparent;
 	}
-	.qo:active {
-		background-color: transparent;
+	.qo:is(:active, :global([data-touch-press])) :global(.qt) {
+		color: var(--text);
+		text-decoration: underline;
+		text-underline-offset: 3px;
 	}
 	@media (hover: hover) {
 		.qo:hover :global(.qt) {

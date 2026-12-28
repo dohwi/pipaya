@@ -19,6 +19,7 @@ Flags, unless the same line or the line above carries a /* comment */ that says 
   halo      a focus halo `0 0 0 Npx var(--accent-soft | --danger-soft)`: focus is `outline: 2px solid` (offset -1px on bordered fields)
   disabled  `opacity` in a :disabled / .disabled rule (blanket fade): use --disabled-bg / --disabled-border / --disabled-fg
   motion    --ease-spring, a `shake` / `ping` keyframe, or box-shadow in a transition (use --motion-* tokens)
+  press     a scoped touch-press selector that Svelte prunes (use :global([data-touch-press]))
   tooltip   a native title on an HTML control (use data-tip and keep the accessible name)
   token     `var(--name)` whose custom property is never defined anywhere in `client/src` (even with a fallback, unless commented)
   rowfit    non-shrinking session branch / parent label (the glyph and text must give way together)
@@ -242,6 +243,13 @@ def main():
             for m in GLOW_FILTER.finditer(nc):
                 i = nc[: m.start()].count("\n")
                 (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "glow", lines[i].strip()[:90]))
+            # Svelte otherwise prunes the attribute installed by touch-press.ts, leaving only mouse feedback.
+            if f.suffix == ".svelte":
+                for m in re.finditer(r"\[data-touch-press\]", nc):
+                    i = nc[:m.start()].count("\n")
+                    prefix = nc[nc.rfind("{", 0, m.start()) + 1:m.start()].rpartition(":global(")
+                    if not prefix[1] or prefix[2].count(")") > prefix[2].count("("):
+                        hits.append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "press", "Use :global([data-touch-press])"))
             for i, sel in bare_hovers(css):
                 (allowed if commented(lines, i) else hits).append((f"{f.relative_to(ROOT)}:{offset + i + 1}", "hover", sel[:90]))
     for f in files:

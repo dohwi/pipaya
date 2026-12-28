@@ -940,7 +940,7 @@
 			background: var(--bg-hover);
 		}
 	}
-	.md :global(.copy:active) {
+	.md :global(.copy:is(:active, [data-touch-press])) {
 		background: var(--bg-active);
 	}
 	.md :global(:is(pre, .tablewrap):focus-visible) {

@@ -55,6 +55,7 @@
 		border-radius: 50%;
 		background: var(--text-dim);
 		transition:
+			width var(--motion-normal) var(--ease),
 			transform var(--motion-normal) var(--ease),
 			background-color var(--motion-fast) var(--ease-std);
 	}
@@ -65,6 +66,21 @@
 	.sw[aria-checked="true"] .knob {
 		transform: translateX(16px);
 		background: var(--bg);
+	}
+	@media (hover: hover) {
+		.sw:hover:not(:disabled) {
+			border-color: var(--text-dim);
+		}
+		.sw[aria-checked="true"]:hover:not(:disabled) {
+			background: color-mix(in srgb, var(--text) 85%, var(--bg));
+		}
+	}
+	.sw:is(:active, :global([data-touch-press])):not(:disabled) .knob {
+		width: 20px;
+		border-radius: var(--radius-pill);
+	}
+	.sw[aria-checked="true"]:is(:active, :global([data-touch-press])):not(:disabled) .knob {
+		transform: translateX(12px);
 	}
 	.sw:disabled {
 		cursor: default;

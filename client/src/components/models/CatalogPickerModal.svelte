@@ -236,8 +236,9 @@
 			color: var(--text);
 		}
 	}
-	.web:active {
-		scale: 0.85;
+	.web:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
 	}
 	.web :global(svg) {
 		width: 16px;

@@ -54,7 +54,7 @@
 		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
-		.pk-row:hover:not(.sel) {
+		.pk-row:hover:where(:has(.pk-opt:not(:disabled):not([aria-disabled="true"]))):not(.sel) {
 			background: var(--bg-hover);
 		}
 	}
@@ -62,11 +62,11 @@
 		background: var(--bg-active);
 	}
 	/* pressing the row tints the whole line (trailing controls and check included); switch off .wide's inner tint */
-	.pk-row:has(.pk-opt:active:not([aria-disabled="true"])) {
-		background: var(--bg-active);
+	.pk-row:has(.pk-opt:is(:active, :global([data-touch-press])):not(:disabled):not([aria-disabled="true"])) {
+		background: var(--bg-press);
 	}
-	.pk-row .pk-opt:active {
-		background-color: transparent;
+	.pk-opt {
+		--row-press: transparent;
 	}
 	.pk-opt {
 		flex: 1;

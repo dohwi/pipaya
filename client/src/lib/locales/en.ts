@@ -3343,7 +3343,6 @@ export const en: Record<string, string> = {
 	"저장소를 쓸 수 없다면 이 계정의 토큰을 서버에 평문으로 저장할 수 있습니다. 파일을 읽을 수 있는 사람은 계정을 사용할 수 있습니다. 취소해도 이후 로그인에 이 설정이 유지됩니다.": "If the store is unavailable, you can save this account’s token in plaintext on the server. Anyone who can read the file can use the account. This setting persists for future sign-ins even if you cancel.",
 	"평문 저장 허용": "Allow plaintext storage",
 	"파일 저장으로 다시 로그인": "Retry with file storage",
-	"로그인하지 못했습니다": "Could not sign in",
 	"로그인": "Sign in",
 	"다시 로그인": "Sign in again",
 	"OpenCode와 Pi Coding Agent는 서버 터미널에서 설정합니다. 나머지는 앱에서 로그인하세요.": "Set up OpenCode and Pi Coding Agent in a server terminal. Sign in to the others in the app.",

@@ -269,7 +269,7 @@
 		background: var(--bg-hover);
 		color: var(--text);
 	}
-	.cell:active { background: var(--bg-hover); }
+	.cell:is(:active, :global([data-touch-press])):enabled { background: var(--bg-press); }
 	.cell:focus-visible {
 		outline-offset: -2px; /* the grid clips at its edge */
 	}
@@ -309,7 +309,7 @@
 		background: var(--bg-hover);
 		color: var(--text);
 	}
-	.swatch:active {
+	.swatch:is(:active, :global([data-touch-press])) {
 		opacity: 0.8;
 	}
 	@media (pointer: coarse) {

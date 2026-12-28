@@ -640,7 +640,8 @@
 	.tab.menuopen:not(.on) .fill {
 		opacity: 1;
 	}
-	.tab:not(.on):active .fill {
+	.tab:not(.on):is(:active, :global([data-touch-press])):not(:has(.x:active)) .fill {
+		background: var(--bg-tabbar-press);
 		opacity: 1;
 	}
 	.tab.carried {
@@ -923,8 +924,8 @@
 			color: var(--text);
 		}
 	}
-	.x:active {
-		background-image: linear-gradient(color-mix(in srgb, var(--text) 14%, transparent), color-mix(in srgb, var(--text) 14%, transparent));
+	.x:is(:active, :global([data-touch-press])) {
+		background-image: linear-gradient(color-mix(in srgb, var(--text) 18%, transparent), color-mix(in srgb, var(--text) 18%, transparent));
 		color: var(--text);
 	}
 
@@ -957,9 +958,9 @@
 		.tab.on {
 			background: var(--bg-active);
 		}
-		/* the pill (.fill) is out here, so a press is the tab's own tint, one step under the selected tab */
-		.tab:not(.on):active {
-			background: var(--bg-hover);
+		/* the pill (.fill) is out here, so a press is the tab's own tint, distinct from the selected tab */
+		.tab:not(.on):is(:active, :global([data-touch-press])):not(:has(.x:active)) {
+			background: var(--bg-press);
 			color: var(--text);
 		}
 		.t {

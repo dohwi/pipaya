@@ -122,7 +122,11 @@
 		align-items: center;
 		min-height: var(--row);
 	}
+	.item.clickable:has(> .expand:is(:active, :global([data-touch-press]))) {
+		background: var(--bg-press);
+	}
 	.expand {
+		--row-press: transparent;
 		min-width: 0;
 		width: 100%;
 		display: flex;

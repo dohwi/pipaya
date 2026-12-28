@@ -498,14 +498,17 @@
 		color: var(--accent-fg);
 		transition:
 			opacity var(--motion-fast) var(--ease-std),
-			transform var(--motion-fast) var(--ease);
+			background-color var(--motion-feedback) var(--ease);
+	}
+	@media (hover: hover) {
+		.go:hover:enabled { background: var(--accent-hover); }
 	}
 	.go:disabled {
 		opacity: 0;
 		pointer-events: none; /* nothing to send yet: the arrow appears once there is text */
 	}
-	.go:active:not(:disabled) {
-		transform: scale(0.94);
+	.go:is(:active, :global([data-touch-press])):not(:disabled) {
+		background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
 	}
 	.go :global(svg) {
 		width: 16px;

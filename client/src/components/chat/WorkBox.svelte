@@ -325,8 +325,8 @@
 			color: var(--text-dim);
 		}
 	}
-	button.sumrow:active:not(:disabled) {
-		background-color: var(--bg-active);
+	button.sumrow:is(:active, :global([data-touch-press])):not(:disabled) {
+		background-color: var(--bg-press);
 	}
 	/* the summary keeps its words; only when the column is too narrow for it alone does it shrink to an ellipsis */
 	.what {

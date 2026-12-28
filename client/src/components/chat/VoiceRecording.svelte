@@ -224,11 +224,11 @@
 			background: color-mix(in srgb, var(--ok) 88%, var(--text));
 		}
 	}
-	.cancel:active {
+	.cancel:is(:active, :global([data-touch-press])) {
 		background: var(--danger-soft);
 		color: var(--danger);
 	}
-	.done:active {
+	.done:is(:active, :global([data-touch-press])) {
 		background: color-mix(in srgb, var(--ok) 76%, var(--text));
 	}
 	@container (max-width: 480px) {

@@ -810,7 +810,7 @@
 		.market-btn:hover:not(:disabled) .market-go { color: var(--text); }
 		.market-btn:hover:not(:disabled) .market-go :global(svg) { transform: translateX(2px); }
 	}
-	.market-btn:active:not(:disabled) { background: var(--bg-active); }
+	.market-btn:is(:active, :global([data-touch-press])):not(:disabled) { background: var(--bg-press); }
 	.market-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 	.market-btn:disabled { background: var(--disabled-bg); border-color: var(--disabled-border); color: var(--disabled-fg); cursor: default; }
 	.market-btn:disabled .market-ico, .market-btn:disabled .market-head strong, .market-btn:disabled .market-sub, .market-btn:disabled .market-go { color: var(--disabled-fg); }

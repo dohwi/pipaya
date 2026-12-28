@@ -279,6 +279,8 @@
 	--content-w: 760px;
 	/* a tab of the strip under the pointer: a step from the strip toward the text, so it reads on either theme (and on a theme
 	   pack's own --bg, which --bg-tabbar follows) */
+	--bg-press: color-mix(in srgb, var(--text) var(--press-ink), var(--bg-hover));
+	--bg-tabbar-press: color-mix(in srgb, var(--bg-tabbar) 84%, var(--text));
 	--bg-tabbar-hover: color-mix(in srgb, var(--bg-tabbar) 92%, var(--text));
 	/* the front tab: a grey pill sunk into the strip, a step past hover, without a ring or shadow of its own */
 	--bg-tabbar-on: color-mix(in srgb, var(--bg-tabbar) 88%, var(--text));
@@ -306,6 +308,7 @@
 	--bg-set: #161619; /* a group of settings on the dialog surface */
 	--bg-hover: #1c1c21;
 	--bg-active: #222227;
+	--press-ink: 7.5%;
 	--bg-code: #0c0c0e;
 	/* code syntax colours (GitHub dark): every one 6:1 or better on --bg-code */
 	--syn-keyword: #ff7b72;
@@ -380,6 +383,7 @@
 	--bg-set: #f5f5f7;
 	--bg-hover: #ededf0;
 	--bg-active: #ebebee;
+	--press-ink: 5.25%;
 	--bg-code: #f5f5f7;
 	/* code syntax colours (GitHub light): every one 4.5:1 or better on --bg-code */
 	--syn-keyword: #cf222e;
@@ -627,13 +631,11 @@ input[type="range"]:focus-visible {
 	white-space: nowrap;
 }
 @media (hover: hover) {
-	.btn:hover:not(:disabled) {
+	.btn:hover:not(:disabled, [aria-disabled="true"]) {
 		background: var(--bg-hover);
 	}
 }
-.btn:not(.wide):active:not(:disabled) {
-	transform: scale(0.985);
-}
+
 /* the one compact size; `small` was an alias and is gone */
 .btn.sm {
 	height: var(--control-h-sm);
@@ -764,13 +766,18 @@ input[type="range"]:focus-visible {
 	height: 16px;
 }
 @media (hover: hover) {
-	.iconbtn:hover:not(:disabled) {
+	.iconbtn:hover:not(:disabled, [aria-disabled="true"]) {
 		background: var(--bg-hover);
 		color: var(--text);
 	}
 }
-.iconbtn:active:not(:disabled) {
-	transform: scale(0.96);
+@media (prefers-reduced-motion: no-preference) {
+	html:not([data-reduced-motion="true"]) .btn:not(.wide, [aria-expanded]):is(:active, [data-touch-press]):not(:disabled, [aria-disabled="true"]) {
+		transform: scale(0.98);
+	}
+	html:not([data-reduced-motion="true"]) .iconbtn:is(:active, [data-touch-press]):not(:disabled, [aria-disabled="true"]) {
+		transform: scale(0.96);
+	}
 }
 .iconbtn:focus-visible,
 .btn:focus-visible {
@@ -879,15 +886,16 @@ input[type="checkbox"] {
 	transition:
 		background-color var(--motion-feedback) var(--ease-std),
 		border-color var(--motion-feedback) var(--ease-std),
-		transform var(--motion-feedback) var(--ease);
+		scale var(--motion-feedback) var(--ease);
 }
 @media (hover: hover) {
 	input[type="checkbox"]:hover:not(:disabled) {
 		border-color: var(--text-dim);
 	}
 }
-input[type="checkbox"]:active:not(:disabled) {
-	transform: scale(0.96);
+input[type="checkbox"]:is(:active, [data-touch-press]):not(:disabled) {
+	scale: var(--press-scale, 0.96);
+	border-color: var(--text);
 }
 input[type="checkbox"]:checked {
 	background-color: var(--accent);
@@ -1256,19 +1264,44 @@ html[data-reduced-motion="true"] .spin {
 		background-color var(--motion-feedback) var(--ease-std),
 		color var(--motion-feedback) var(--ease-std),
 		border-color var(--motion-feedback) var(--ease-std),
+		scale var(--motion-feedback) var(--ease),
 		opacity var(--motion-feedback) var(--ease-std);
 }
-:where(
-		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]),
-		[role="button"]:not(.wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not([aria-disabled="true"])
-	) {
-	scale: 0.985;
+/* A row keeps its geometry. If the outer frame paints the press, its inner button sets --row-press: transparent. */
+button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]),
+summary:is(:active, [data-touch-press]):not([aria-disabled="true"]),
+:is([role="button"], [role="option"], [role="menuitem"]):not(button):where(:not(:has(button:active))):is(:active, [data-touch-press]):not([aria-disabled="true"]) {
+	background-color: var(--row-press, var(--bg-press));
 }
-/* Row-shaped buttons (list rows, accordion heads, option rows, tabs) span a whole line: shrinking one on press
-   makes the entire row wobble sideways. They get a tint instead. Opt in with .wide; aria-expanded / option / tab / menuitem
-   elements are covered automatically. Specificity is deliberately above the components' own :hover rules. */
-button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"]):active:not(:disabled):not([aria-disabled="true"]) {
-	background-color: var(--bg-active);
+@media (hover: hover) {
+	summary:hover:not([aria-disabled="true"]):where(:not(:active, [data-touch-press])) {
+		background-color: var(--bg-hover);
+	}
+}
+.btn.primary:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+	background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
+}
+.btn.update:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+	background: color-mix(in srgb, var(--ok) 75%, #000);
+}
+.btn:is(.danger, .danger-text):is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+	border-color: var(--danger);
+}
+/* Keep a tint when motion is disabled. Buttons with their own solid fill keep their contrast. */
+.btn:not(.primary, .update, .danger, .danger-text):is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]),
+.iconbtn:is(:active, [data-touch-press]):not(:disabled):not([aria-disabled="true"]) {
+	background-color: var(--bg-press);
+}
+.iconbtn:is(:disabled, [aria-disabled="true"]) {
+	color: var(--disabled-fg);
+	cursor: not-allowed;
+}
+@media (prefers-reduced-motion: no-preference) {
+	:where(html:not([data-reduced-motion="true"])) :where(
+		button:not(.btn, .iconbtn, .wide, .tok, [aria-expanded], [role="option"], [role="tab"], [role="menuitem"], [role="switch"], :disabled, [aria-disabled="true"])
+	):where(:active, [data-touch-press]) {
+		scale: 0.97;
+	}
 }
 
 /* Segmented (fill/ring): one quiet framed bar, the options side by side in equal cells with a short hairline between
@@ -1307,7 +1340,7 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 	font-size: var(--fs-sm);
 	font-weight: 500;
 	white-space: nowrap;
-	transition: color var(--motion-feedback) var(--ease-std);
+	transition: color var(--motion-feedback) var(--ease-std), background-color var(--motion-feedback) var(--ease-std);
 }
 /* a short hairline between cells (the middle 16px), so the bar reads as one piece, not a grid */
 .seg > button + button::before {
@@ -1352,11 +1385,15 @@ button:is(.wide, [aria-expanded], [role="option"], [role="tab"], [role="menuitem
 	font-size: var(--fs-xs);
 }
 @media (hover: hover) {
-	.seg > button:hover:not(:disabled) {
+	.seg > button:hover:not(:disabled):where(:not(.on)) {
+		background-color: var(--bg-hover);
 		color: var(--text);
 	}
 }
 .seg > button.on {
+	/* The sliding indicator takes over this fill on mount. Don't start a second background
+	   transition inside a folded settings group (settings-focus waits for motion to finish). */
+	transition-property: color;
 	color: var(--text);
 	font-weight: 600;
 	background: var(--bg-active);
@@ -1781,6 +1818,10 @@ html.page-hidden *::after {
 		transition-duration: 0.01ms !important;
 	}
 }
+@media (prefers-reduced-motion: reduce) {
+	:root { --press-scale: none; }
+}
+html[data-reduced-motion="true"] { --press-scale: none; }
 html[data-reduced-motion="true"] .ripple,
 html[data-reduced-motion="true"] .skeleton-bar::after {
 	display: none;

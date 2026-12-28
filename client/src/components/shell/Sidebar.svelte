@@ -1331,8 +1331,8 @@
 			color: var(--text);
 		}
 	}
-	.navbtn:active {
-		background: var(--bg-active);
+	.navbtn:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 		color: var(--text);
 	}
 	.navbtn.on {

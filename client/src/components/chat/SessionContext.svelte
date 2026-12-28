@@ -296,7 +296,7 @@
 	/* hover only where a pointer hovers: on touch it stuck on the last tapped row and read as selected */
 	@media (hover: hover) { .fold:hover { background: var(--bg-hover); } }
 	/* a full-width row must not shrink when pressed (the global 0.97 press scale is meant for small buttons): feedback is a tint */
-	.fold:active { scale: none; background: var(--bg-active); }
+	.fold:is(:active, :global([data-touch-press])) { scale: none; background: var(--bg-press); }
 	/* name and its facts share one line; a long path pushes the facts under it */
 	.label { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; }
 	.label > .when-line { flex-basis: 100%; }

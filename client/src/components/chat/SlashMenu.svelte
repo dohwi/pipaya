@@ -236,8 +236,11 @@
 	}
 	.pin.on { color: var(--warn); }
 	.pin.on :global(svg) { fill: currentColor; }
-	.mv:active:not(:disabled) :global(svg),
-	.pin:active :global(svg) { scale: 0.85; }
+	.mv:is(:active, :global([data-touch-press])):not(:disabled),
+	.pin:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
+	}
 	.n {
 		flex: none;
 		min-width: 0;

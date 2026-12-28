@@ -83,8 +83,12 @@
 		align-items: center;
 		justify-content: space-between;
 		min-height: 40px;
+		padding-inline: 8px;
+		margin-inline: -8px; /* Extend the wash into the gutter without moving the label or chevron. */
+		border-radius: var(--radius-sm);
 		cursor: pointer;
 	}
+	summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 	summary::-webkit-details-marker { display: none; }
 	details[open] summary :global(svg) { transform: rotate(180deg); }
 	.hint {
@@ -130,6 +134,17 @@
 			background: var(--bg-hover);
 			color: var(--text);
 		}
+	}
+	/* Centres are 40px apart horizontally and 41px vertically. Cap every hit box in the row. */
+	@media (pointer: coarse) {
+		.item :global(.tap)::after {
+			width: 40px;
+			height: 40px;
+		}
+	}
+	.mv:is(:active, :global([data-touch-press])):not(:disabled) {
+		background: var(--bg-press);
+		color: var(--text);
 	}
 	.mv:disabled {
 		color: var(--disabled-fg);

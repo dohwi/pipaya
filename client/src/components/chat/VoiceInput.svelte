@@ -155,7 +155,7 @@
 			background: var(--bg-hover);
 		}
 	}
-	.mic:active:not(:disabled) {
-		background: var(--bg-active);
+	.mic:is(:active, :global([data-touch-press])):not(:disabled) {
+		background: var(--bg-press);
 	}
 </style>

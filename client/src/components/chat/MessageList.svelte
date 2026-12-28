@@ -852,8 +852,9 @@
 			color: var(--text);
 		}
 	}
-	.jump:active {
-		scale: 0.9;
+	.jump:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.96);
+		background-color: var(--bg-press);
 	}
 	.jump :global(svg) {
 		width: 18px;

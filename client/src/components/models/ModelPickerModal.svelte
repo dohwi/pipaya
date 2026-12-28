@@ -478,8 +478,9 @@
 			color: var(--text);
 		}
 	}
-	.fav:active {
-		scale: 0.85;
+	.fav:is(:active, :global([data-touch-press])) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
 	}
 	.fav :global(svg) {
 		width: 16px;
@@ -531,8 +532,9 @@
 			color: var(--text);
 		}
 	}
-	.mv:active:not(:disabled) {
-		scale: 0.85;
+	.mv:is(:active, :global([data-touch-press])):not(:disabled) {
+		scale: var(--press-scale, 0.94);
+		background-color: var(--bg-press);
 	}
 	.mv:disabled {
 		color: var(--disabled-fg);

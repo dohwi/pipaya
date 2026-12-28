@@ -162,12 +162,12 @@
 		}
 	}
 	/* pressing the name or the "+" darkens the whole strip one more step; the global row tint (a lighter square inside the strip) is switched off here */
-	.srvhead:has(.srvtoggle:active),
-	:global(:where(.side) .srvhead:has(.dirnew:active)) {
+	.srvhead:has(.srvtoggle:is(:active, :global([data-touch-press])):enabled),
+	:global(:where(.side) .srvhead:has(.dirnew:is(:active, [data-touch-press]):enabled)) {
 		background: color-mix(in srgb, var(--text) 9%, var(--bg-side));
 	}
-	.srvhead .srvtoggle:active:not(:disabled) {
-		background-color: transparent;
+	.srvtoggle {
+		--row-press: transparent;
 	}
 	:global(:where(.side) .srvhead .dirnew.on) {
 		background: color-mix(in srgb, var(--text) 15%, var(--bg-side));

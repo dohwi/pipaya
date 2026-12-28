@@ -357,7 +357,7 @@
 		transition:
 			background-color var(--motion-feedback) var(--ease-std),
 			color var(--motion-feedback) var(--ease-std),
-			transform var(--motion-feedback) var(--ease);
+			scale var(--motion-feedback) var(--ease);
 		flex: none;
 		-webkit-touch-callout: none;
 		user-select: none;
@@ -366,12 +366,20 @@
 		background: var(--accent);
 		color: var(--accent-fg);
 	}
-	.send:active:not(:disabled) {
-		transform: scale(0.96);
+	.send:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) {
+		scale: var(--press-scale, 0.96);
 	}
 	.send.stop {
 		background: var(--text);
 		color: var(--bg);
+	}
+	@media (hover: hover) {
+		.send:is(.on, .stop):enabled:hover {
+			background: var(--accent-hover);
+		}
+	}
+	.send:is(.on, .stop):enabled:is(:active, :global([data-touch-press])) {
+		background: color-mix(in srgb, var(--accent) 78%, var(--accent-fg));
 	}
 	.send :global(svg) {
 		width: 19px;
@@ -430,13 +438,16 @@
 		background: var(--bg-active);
 		color: var(--text-faint);
 	}
+	.stack .send.stop:enabled:is(:active, :global([data-touch-press])) {
+		background: color-mix(in srgb, var(--danger) 30%, transparent);
+	}
 	.stack .send.stop {
 		background: var(--danger-soft);
 		color: var(--danger);
 		box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
 	}
 	@media (hover: hover) {
-		.stack .send.stop:hover {
+		.stack .send.stop:hover:enabled:where(:not(:active, :global([data-touch-press]))) {
 			background: color-mix(in srgb, var(--danger) 22%, transparent);
 		}
 	}
@@ -458,7 +469,7 @@
 			background-color var(--motion-feedback) var(--ease-std),
 			color var(--motion-feedback) var(--ease-std),
 			opacity var(--motion-feedback) var(--ease-std),
-			transform var(--motion-feedback) var(--ease);
+			scale var(--motion-feedback) var(--ease);
 	}
 	@media (hover: hover) {
 		.mode:hover:not(:disabled) {
@@ -466,13 +477,14 @@
 			color: var(--text);
 		}
 	}
-	.mode:active:not(:disabled) {
-		transform: scale(0.96);
+	.mode:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) {
+		scale: var(--press-scale, 0.96);
 	}
 	.mode:disabled {
 		color: var(--disabled-fg);
 	}
 	.mode.primary {
+		--row-press: var(--accent-hover);
 		background: var(--accent);
 		border-color: var(--accent);
 		color: var(--accent-fg);
@@ -539,10 +551,10 @@
 		stroke-width: 2;
 	}
 	/* Override the generic aria-expanded row tint so the bolt keeps its contrast. */
-	.stack.merged .mode.primary:active:not(:disabled) {
+	.stack.merged .mode.primary:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) {
 		background: transparent;
 	}
-	.merged .primary:active:not(:disabled) .hold-mark {
+	.merged .primary:is(:active, :global([data-touch-press])):not(:disabled, [aria-disabled="true"]) .hold-mark {
 		background: var(--accent);
 		color: var(--accent-fg);
 	}
@@ -573,15 +585,12 @@
 		text-align: left;
 		transition: background-color var(--motion-feedback) var(--ease-std);
 	}
-	.opt:active {
-		background: var(--bg-active);
-	}
 	.opt:focus-visible {
 		outline-offset: -2px; /* the row fills the menu, which clips */
 	}
 	@media (hover: hover) {
 		.opt:hover {
-			background: var(--bg-active);
+			background: var(--bg-hover);
 		}
 	}
 	.opt .ico {

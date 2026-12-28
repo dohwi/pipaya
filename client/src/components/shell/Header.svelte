@@ -363,9 +363,9 @@
 				background: var(--bg-tabbar-hover);
 			}
 		}
-		:global(.app.has-tabbar) header .tool:active,
-		:global(.app.has-tabbar) header .where:active:not(:disabled) {
-			background: var(--bg-tabbar-on);
+		:global(.app.has-tabbar) header .tool:is(:active, :global([data-touch-press])),
+		:global(.app.has-tabbar) header .where:is(:active, :global([data-touch-press])):not(:disabled) {
+			background: var(--bg-tabbar-press);
 		}
 	}
 	.capsule {
@@ -622,8 +622,8 @@
 			color: currentColor;
 		}
 	}
-	.where:active:not(:disabled) {
-		background: var(--bg-active);
+	.where:is(:active, :global([data-touch-press])):not(:disabled) {
+		background: var(--bg-press);
 	}
 	.tool {
 		display: grid;
@@ -646,8 +646,8 @@
 			color: var(--text);
 		}
 	}
-	.tool:active {
-		background: var(--bg-active);
+	.tool:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 		color: var(--text);
 	}
 	.tool :global(svg) {

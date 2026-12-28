@@ -614,8 +614,8 @@
 			background: var(--bg-hover);
 		}
 	}
-	.agent:not(.active):not([aria-disabled="true"]):active {
-		background: var(--bg-active);
+	.agent:not(.active):not([aria-disabled="true"]):is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 	}
 	.agent.active {
 		background: var(--bg-active);
@@ -651,8 +651,8 @@
 			color: var(--text);
 		}
 	}
-	.nav:active {
-		background: var(--bg-active);
+	.nav:is(:active, :global([data-touch-press])) {
+		background: var(--bg-press);
 		color: var(--text);
 	}
 	.nav.on {

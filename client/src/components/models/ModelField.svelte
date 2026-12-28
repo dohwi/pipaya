@@ -192,7 +192,7 @@
 			border-color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
-		.trigger.field:hover:not(:disabled) {
+		.trigger.field:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) {
 			background: var(--bg-hover);
 		}
 	}
@@ -208,7 +208,7 @@
 			color var(--motion-feedback) var(--ease-std);
 	}
 	@media (hover: hover) {
-		.trigger.inline:hover:not(:disabled) {
+		.trigger.inline:hover:not(:disabled):where(:not(:active, :global([data-touch-press]))) {
 			background: var(--bg-hover);
 			color: var(--text);
 		}
