@@ -4,6 +4,8 @@
 
 ## English
 
+[Support](SUPPORT.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [How decisions are made](GOVERNANCE.md)
+
 ### Before you start
 
 - **Security issue?** [Report privately](SECURITY.md). Never post a public issue, PR or reproduction. Remove credentials, pairing codes and private data from all examples, logs and screenshots.
@@ -99,6 +101,8 @@ Every release raises the version by exactly 0.0.1, regardless of the change type
 Group work with a GitHub milestone named after the version, not with a long-lived version branch.
 
 ## 한국어
+
+[문의](SUPPORT.md) · [행동 강령](CODE_OF_CONDUCT.md#한국어) · [운영 원칙](GOVERNANCE.md#한국어)
 
 ### 시작하기 전에
 
