@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import Type from "typebox";
 import { AcpLoginStateSchema, type AcpLogins } from "../acp/login.ts";
-import { ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
+import { AGENT_SPECS, ACP_AGENT_KINDS, acpAgentList, AcpCompactionBody, AcpProfilesBody, AcpProfilesResult, type AcpAgentKind, type AcpProfiles } from "../acp/profiles.ts";
 import { AcpFailoverBody, AcpFailoverSchema, DEFAULT_ACP_FAILOVER, type AcpFailover } from "../acp/failover.ts";
 import { AcpQuotaView, type AcpQuotas } from "../acp/quota.ts";
 import { checkProxy, normalizeProxyUrl, ALL_PROXY_SCHEMES, restoreProxyPassword } from "../proxy-url.ts";
@@ -39,7 +39,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 	const installMissing = () => {
 		const agents = new Set(profiles.list().filter((p) => p.enabled).map((p) => p.agent));
 		for (const agent of agents) {
-			if (profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
+			if (AGENT_SPECS[agent].manual || profiles.view({ id: "_", label: "_", agent, enabled: true }).setup.installed || profiles.tools.installing(agent)) continue;
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 		}
 	};
@@ -236,7 +236,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			for (const p of profiles.list()) {
 				if ((id && p.id !== id) || !p.enabled) continue;
 				const v = profiles.view(p, undefined, false);
-				if (v.setup.loggedIn === false) continue;
+				if (v.setup.loggedIn === false && !v.setup.manual) continue;
 				profiles.refreshModels(p.id, changed);
 				if (quotas) { refresher?.noteInterest(); void quotas.read(p.id, true).catch(() => {}); }
 			}
@@ -260,6 +260,7 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req) => {
 			const agent = req.params.agent as AcpAgentKind;
 			if (!ACP_AGENT_KINDS.includes(agent)) throw badRequest(`unknown agent ${agent}`);
+			if (AGENT_SPECS[agent].manual) throw badRequest("install this CLI on the server PATH");
 			void profiles.tools.install(agent).then(() => profiles.clearAgentFaults(agent), () => {}).finally(changed);
 			return view();
 		},
