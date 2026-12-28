@@ -15,6 +15,11 @@ describe("tooltip content", () => {
 
 describe("tooltip geometry", () => {
 	const box = { width: 140, height: 28 };
+	test("mouse follows the dwell point on a wide row, flipping below the cursor near the top", () => {
+		const row = { left: 0, right: 800, top: 60, bottom: 104 };
+		expect(tipPosition(row, box, 800, 600, 1, { x: 610, y: 84 })).toEqual({ left: 540, top: 44, up: true });
+		expect(tipPosition(row, box, 800, 600, 2, { x: 798, y: 10 })).toEqual({ left: 322, top: 29, up: false });
+	});
 	test("centres above the trigger unless it needs to flip below", () => {
 		expect(tipPosition({ left: 150, right: 190, top: 100, bottom: 140 }, box, 320, 300, 1)).toEqual({ left: 100, top: 66, up: true });
 		expect(tipPosition({ left: 0, right: 40, top: 2, bottom: 42 }, box, 320, 300, 1)).toEqual({ left: 8, top: 48, up: false });

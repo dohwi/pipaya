@@ -299,8 +299,15 @@ def run_flows(a, out, client_url, api_base, token, api, console, work, seer):
                 child.dispatch_event('pointerover', {'pointerType': 'touch'})
                 page.wait_for_timeout(500)
                 expect(tip).to_have_count(0)
-                child.hover()
+                child.evaluate("e => e.style.cssText='display:block;width:400px'")
+                rect = child.bounding_box()
+                x, y = rect["x"] + 90, rect["y"] + rect["height"] / 2
+                page.mouse.move(x + 80, y)
+                page.mouse.move(x, y)
                 expect(tip).to_have_text('inner')
+                expect(tip).to_be_visible()
+                bounds = tip.bounding_box()
+                assert abs(bounds["x"] + bounds["width"] / 2 - x) <= 2, bounds
                 expect(child).to_have_attribute('aria-describedby', 'existing')
                 child.evaluate("e => e.dataset.tip = 'updated'")
                 expect(tip).to_have_text('updated')
