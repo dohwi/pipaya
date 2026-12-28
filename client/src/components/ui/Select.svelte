@@ -124,7 +124,7 @@
 		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
 		const up = below < want && above > below;
 		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
-		const w = Math.min(Math.max(r.width, centerMenu ? 192 : hinted || note ? 280 : 160), window.innerWidth - 16);
+		const w = Math.min(Math.max(r.width, !centerMenu && (hinted || note) ? 280 : 160), window.innerWidth - 16);
 		pos = {
 			left: Math.max(8, Math.min(centerMenu ? r.left + (r.width - w) / 2 : r.left, window.innerWidth - w - 8)),
 			top: up ? r.top - 6 : r.bottom + 6,

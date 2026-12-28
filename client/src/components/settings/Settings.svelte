@@ -440,7 +440,7 @@
 {/snippet}
 
 {#snippet serverPicker(inPane = false)}
-	<div class="srvbar" class:balanced={!inPane && !!chips.length}>
+	<div class="srvbar" class:aligned={!inPane && chips.length > 1}>
 		{#if !chips.length}
 			<Button variant="ghost" size="sm" onclick={() => (app.serverForm = "new")}><Icon name="plus" /> {t("서버 추가")}</Button>
 		{:else}
@@ -634,13 +634,8 @@
 		min-width: 0;
 	}
 	.pane > .srvbar { width: min(100%, 240px); }
-	/* Reserve the same space as the add button on the opposite side of the picker. */
-	.srvbar.balanced {
-		max-width: 304px;
-		margin-inline: auto;
-	}
-	.balanced::before { content: ""; flex: none; width: 32px; }
-	.balanced .srvname { padding-left: 0; text-align: center; }
+	/* Start at the section icons; put the add glyph on the phone rows’ chevron axis. */
+	.srvbar.aligned { padding-inline: 12px 4px; }
 	.target.external { --sel-icon: var(--info); }
 	.subopt { position: relative; --pin-ring: var(--bg); }
 	.target, .srvname { flex: 1; min-width: 0; }
