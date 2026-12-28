@@ -279,13 +279,11 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 			reply.header("cache-control", "no-store");
 			const p = profiles.get(req.params.id);
 			if (!p) throw notFound("agent profile");
-			const plaintext = req.query.plaintext === "1";
-			if (plaintext && (p.agent !== "copilot" || p.configDir)) throw badRequest("file storage requires a managed Copilot profile");
+			if (req.query.plaintext) throw badRequest("update the app to approve storage during sign-in");
 			const active = logins.active(p.id);
-			if (active && plaintext) throw conflict("finish or cancel the current sign-in before changing storage");
 			if (active) return active;
 			profiles.touchPending(p.id);
-			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p), plaintext);
+			const state = logins.start(p.id, p.agent, profiles.configDir(p), profiles.loginCommand(p), !p.configDir);
 			changed(); // A pane reopened while the start request was in flight can discover it on the next list refresh.
 			return state;
 		},
@@ -303,6 +301,15 @@ export function registerAcpRoutes(server: FastifyInstance, profiles: AcpProfiles
 		handler: async (req, reply) => {
 			reply.header("cache-control", "no-store");
 			return logins.answer(req.params.id, req.body.code);
+		},
+	});
+	app.post("/acp/logins/:id/consent", {
+		schema: { params: LoginParams, body: Type.Object({ allowPlaintext: Type.Literal(true) }), response: { 200: AcpLoginStateSchema, ...errors(400, 401, 404, 409) } },
+		handler: async (req, reply) => {
+			reply.header("cache-control", "no-store");
+			const p = profiles.get(logins.get(req.params.id).profileId);
+			if (!p || p.agent !== "copilot" || p.configDir) throw badRequest("file storage requires a managed Copilot profile");
+			return logins.consent(req.params.id);
 		},
 	});
 	app.delete("/acp/logins/:id", {

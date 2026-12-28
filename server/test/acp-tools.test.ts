@@ -165,7 +165,7 @@ describe("AcpProfiles with server-installed CLIs", () => {
 		for (const id of ["cp1", "cp2"]) {
 			const home = join(data, "acp-profiles", id);
 			const env = { COPILOT_HOME: home, GH_CONFIG_DIR: join(home, "gh") };
-			expect(profiles.loginCommand(profiles.get(id)!)).toMatchObject({ command: binary, args: ["login", "--device-code"], env });
+			expect(profiles.loginCommand(profiles.get(id)!)).toMatchObject({ command: binary, args: ["--headless", "--no-auto-update", "--stdio"], env });
 			expect(profiles.launch(id)).toMatchObject({ command: binary, args: ["--acp", "--stdio"], env });
 		}
 		const inherited = { COPILOT_GITHUB_TOKEN: "stub", GH_TOKEN: "stub", github_token: "stub", COPILOT_PROVIDER_API_KEY_COMMAND: "stub", GH_HOST: "stub" };
