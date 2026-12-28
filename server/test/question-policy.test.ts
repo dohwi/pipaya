@@ -7,6 +7,7 @@ test("an explicit opt-out covers the user and delegated work within existing aut
 			const guidance = questionPolicy(origin, disabled, available);
 			const optOut = (origin === "user" || origin === "peer") && disabled;
 			expect(guidance).toContain("Never bypass a refusal");
+			expect(guidance.includes("Treat the direct request as consent")).toBe(origin === "user" && disabled);
 			expect(guidance.includes("Proceed without asking again")).toBe(optOut);
 			// Chat is never a consent channel, in any mode.
 			expect(guidance).not.toContain("direct user reply");
@@ -38,6 +39,30 @@ test("a missing ask_user tool is not an opt-out and schedules and goals never ta
 	for (const origin of ["schedule", "goal"] as const) {
 		expect(questionPolicy(origin, true, false)).toBe(questionPolicy(origin, false, true));
 	}
+});
+
+test("an explicit ask_user opt-out never sends the model to settings", () => {
+	for (const origin of ["user", "peer"] as const) {
+		for (const available of [true, false]) {
+			const guidance = questionPolicy(origin, true, available);
+			expect(guidance).not.toContain("pipaya://settings");
+			expect(guidance).not.toContain("Session settings");
+			expect(guidance).not.toContain("Agent tools");
+			expect(guidance).not.toContain("enable it in");
+		}
+	}
+	// A direct user request stays actionable, but even the actions it names explicitly are not a standing approval.
+	const direct = questionPolicy("user", true, false);
+	expect(direct).toContain("including explicitly requested destructive or irreversible actions");
+	expect(direct).toContain("Do not suggest enabling ask_user");
+	expect(direct).toContain("Proceed without asking again");
+	// Without a direct turn the same opt-out grants no consent of its own: keep deferring what needs new consent.
+	const indirect = questionPolicy("user", true, false, false);
+	expect(indirect).not.toContain("Treat the direct request as consent");
+	expect(indirect).toContain("defer anything needing new consent");
+	expect(indirect).toContain("Proceed without asking again");
+	expect(indirect).not.toContain("Use built-in server approval flows directly");
+	expect(indirect).not.toContain("pipaya://settings");
 });
 
 test("user guidance never grants OS privileges and keeps the handoff manual", () => {

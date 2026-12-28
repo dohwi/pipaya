@@ -234,7 +234,7 @@ describe("skills and instructions in each profile's folder", () => {
 		}
 	});
 
-	test("agy: disabling questions rejects cached ask_user calls but still asks for CLI permission", async () => {
+	test("agy: disabling questions rejects cached ask_user calls without pointing at settings, yet still asks for CLI permission", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		const path = `/sessions/${id}`;
 		const turn = async (text: string) => {
@@ -246,8 +246,13 @@ describe("skills and instructions in each profile's folder", () => {
 			expect((await api("PATCH", path, { toolOverrides: { ask_user: false } })).status).toBe(200);
 			const hint = await turn("bridge guidance");
 			expect(hint).toContain("The user disabled questions");
+			expect(hint).toContain("Do not suggest enabling ask_user");
+			expect(hint).toContain("including explicitly requested destructive or irreversible actions");
+			expect(hint).not.toContain("pipaya://settings");
+			expect(hint).not.toContain("Session settings");
+			expect(hint).not.toContain("Agent tools");
 			const cached = (name: string) => app.sessions.callBridgeTool(id, "cached", name, {}, new AbortController().signal);
-			await expect(cached("ask_user")).rejects.toThrow("Session settings → Agent tools");
+			await expect(cached("ask_user")).rejects.toThrow(/^Tool ask_user is disabled\. Do not suggest enabling ask_user[^:]*chat\.$/);
 			await expect(cached("unknown")).rejects.toThrow("Tool is not available in this session");
 			expect(hint).toContain("Proceed without asking again");
 			expect(hint).not.toContain("direct user reply");
@@ -284,16 +289,22 @@ describe("skills and instructions in each profile's folder", () => {
 			const hint = (await api("GET", `${path}/messages`)).json.messages.at(-1).message.content[0].text;
 			expect(hint).toContain("This is a peer run");
 			expect(hint).toContain("Proceed without asking again");
+			expect(hint).not.toContain("pipaya://settings");
+			expect(hint).not.toContain("Session settings");
 		} finally { await api("DELETE", path); }
 	});
 
-	test("a cached CLI call names the server switch when no session override exists", async () => {
+	test("a cached CLI call without a session override refuses ask_user without naming the server switch", async () => {
 		const id = (await api("POST", "/sessions", { cwd: ws, provider: "acp-agy", model: "agy1" })).json.id;
 		try {
 			expect((await api("PUT", "/configuration/tools", { disabled: ["ask_user"] })).status).toBe(200);
 			await app.sessions.send(id, { text: "bridge guidance" });
 			await until(() => !app.sessions.isRunning(id), "bridge turn");
-			await expect(app.sessions.callBridgeTool(id, "cached", "ask_user", {}, new AbortController().signal)).rejects.toThrow("pipaya://settings/tools");
+			const hint = (await api("GET", `/sessions/${id}/messages`)).json.messages.at(-1).message.content[0].text;
+			expect(hint).toContain("The user disabled questions");
+			expect(hint).toContain("Do not suggest enabling ask_user");
+			expect(hint).not.toContain("pipaya://settings");
+			await expect(app.sessions.callBridgeTool(id, "cached", "ask_user", {}, new AbortController().signal)).rejects.toThrow(/^Tool ask_user is disabled\. Do not suggest enabling ask_user[^:]*chat\.$/);
 		} finally {
 			await api("PUT", "/configuration/tools", { disabled: [] });
 			await api("DELETE", `/sessions/${id}`);
