@@ -26,6 +26,7 @@
 		oninput,
 		label,
 		centered = false,
+		centerMenu = false,
 		id,
 		placeholder = "",
 		disabled = false,
@@ -55,6 +56,8 @@
 		/** accessible name when no <label for> points at the trigger */
 		label?: string;
 		centered?: boolean;
+		/** Compact list with its options and frame centered on the trigger. */
+		centerMenu?: boolean;
 		id?: string;
 		placeholder?: string;
 		disabled?: boolean;
@@ -121,9 +124,9 @@
 		const want = Math.min(320, options.length * (hinted ? 54 : 35) + 10 + (note ? 48 : 0));
 		const up = below < want && above > below;
 		// hinted lists get a fixed width so the hints wrap there; any list stays 8px inside the window
-		const w = Math.min(Math.max(r.width, hinted || note ? 280 : 160), window.innerWidth - 16);
+		const w = Math.min(Math.max(r.width, !centerMenu && (hinted || note) ? 280 : 160), window.innerWidth - 16);
 		pos = {
-			left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)),
+			left: Math.max(8, Math.min(centerMenu ? r.left + (r.width - w) / 2 : r.left, window.innerWidth - w - 8)),
 			top: up ? r.top - 6 : r.bottom + 6,
 			width: w,
 			maxHeight: Math.max(120, Math.min(note ? 320 : 280, up ? above : below)),
@@ -361,6 +364,7 @@
 		role="presentation"
 		class="list vfade"
 		class:up={pos.up}
+		class:centerMenu
 		class:sm={size === "sm"}
 		class:mono
 		in:surfaceIn={{ y: pos.up ? 4 : -4 }}
@@ -369,7 +373,7 @@
 		style:top={pos.up ? undefined : `${pos.top}px`}
 		style:bottom={pos.up ? `${window.innerHeight - pos.top}px` : undefined}
 		style:min-width="{pos.width}px"
-		style:width={hinted || note ? `${pos.width}px` : undefined}
+		style:width={centerMenu || hinted || note ? `${pos.width}px` : undefined}
 		style:max-height="{pos.maxHeight}px"
 		onpointerdown={(e) => e.preventDefault()}
 	>
@@ -610,6 +614,8 @@
 		cursor: pointer;
 		transition: background-color var(--motion-fast) var(--ease-std);
 	}
+	/* Mirror the checkmark and its gap to keep the option and hint on the same axis. */
+	.centerMenu .opt { padding-left: 32px; text-align: center; }
 	.list.sm .opt { font-size: var(--fs-md); }
 	.list.mono .opt { font-size: var(--fs-sm); }
 	.opt.act {
