@@ -72,7 +72,7 @@
 	.pct {
 		flex: none;
 		font-weight: 600;
-		color: var(--info);
+		color: var(--text);
 		min-width: 36px;
 	}
 	.track {
