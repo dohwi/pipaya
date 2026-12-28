@@ -791,7 +791,8 @@ export const en: Record<string, string> = {
 	"앞선 요청에 대해 추론을 짧게 하고 답변부터 작성해 주세요.": "Keep your reasoning brief and write the answer first for my previous request.",
 	"이어서 작성": "Continue",
 	"이어서 작성해 주세요. 앞부분은 다시 쓰지 말고 끊긴 곳부터 바로 시작해 주세요.": "Please continue. Do not repeat what you already wrote; pick up exactly where it was cut off.",
-	"이전 대화 더 보기": "Show earlier messages",
+	"이전 메시지 불러오기": "Load earlier messages",
+	"불러오기": "Load",
 	"{n} 토큰": "{n} tokens",
 	"최신 메시지로 이동": "Jump to latest message",
 
